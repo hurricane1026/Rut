@@ -25,9 +25,9 @@
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/ws_handshake.h"
 #include "rut/runtime/ws_terminate.h"
+#include <atomic>
 
 #include <errno.h>
-#include <atomic>
 #include <stdint.h>
 
 namespace rut {
