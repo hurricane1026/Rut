@@ -4,10 +4,10 @@
 
 namespace rut {
 
-// Connection identifiers are 24-bit values. The top three values are reserved
-// for cancel, timer, and listener events, so this is the largest usable count.
+// Connection identifiers are 24-bit values. The top four values are reserved
+// for background wake, cancel, timer, and listener events.
 inline constexpr u32 kDefaultConnectionCapacity = 16384;
-inline constexpr u32 kMaxConnectionCapacity = 0xFFFFFD;
+inline constexpr u32 kMaxConnectionCapacity = 0xFFFFFC;
 
 constexpr bool validate_connection_capacity(u32 capacity) {
     return capacity >= 1 && capacity <= kMaxConnectionCapacity;

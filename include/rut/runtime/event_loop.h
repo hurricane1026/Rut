@@ -718,6 +718,7 @@ public:
         auto* incoming = incoming_timer_target();
         bool draining = false;
         if constexpr (requires { self().is_draining(); }) draining = self().is_draining();
+        if (draining) background_timer_deadline_ns = 0;
         if (incoming) {
             BackgroundTimerMessage batch[BackgroundTimerDispatch::kCapacity];
             const i32 count = incoming->ring.drain(batch, ready_timers.available());

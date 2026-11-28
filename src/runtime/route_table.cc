@@ -27,21 +27,29 @@
 #include "rut/runtime/ws_terminate.h"
 
 #include <errno.h>
+#include <atomic>
 #include <stdint.h>
 
 namespace rut {
+
+namespace {
+bool allocate_timer_generation(i64& generation) {
+    static std::atomic<i64> last_generation{0};
+    i64 previous = last_generation.load(std::memory_order_relaxed);
+    do {
+        if (previous >= INT64_MAX) return false;
+        generation = previous + 1;
+    } while (
+        !last_generation.compare_exchange_weak(previous, generation, std::memory_order_relaxed));
+    return true;
+}
+}  // namespace
 
 bool RouteConfig::add_timer(
     const char* name, u32 name_len, u32 interval_ms, jit::HandlerFn fn, i32 shard) {
     if (timer_count >= kMaxTimers || fn == nullptr || interval_ms == 0) return false;
     if (timer_count == 0) {
-        static std::atomic<i64> last_generation{0};
-        i64 previous = last_generation.load(std::memory_order_relaxed);
-        do {
-            if (previous >= INT64_MAX) return false;
-            timer_generation = previous + 1;
-        } while (!last_generation.compare_exchange_weak(
-            previous, timer_generation, std::memory_order_relaxed));
+        if (!allocate_timer_generation(timer_generation)) return false;
     }
     TimerEntry& t = timers[timer_count];
     const u32 kN = name_len < sizeof(t.name) - 1 ? name_len : sizeof(t.name) - 1;
@@ -53,6 +61,14 @@ bool RouteConfig::add_timer(
     t.shard = shard;
     timer_count++;
     return true;
+}
+
+bool RouteConfig::refresh_timer_generation() {
+    if (timer_count == 0) {
+        timer_generation = 0;
+        return true;
+    }
+    return allocate_timer_generation(timer_generation);
 }
 
 bool RouteConfig::add_cache_instance(const char* name, u32 name_len, u32 capacity) {

@@ -561,6 +561,7 @@ bool load_native_program(const char* source,
         c.redirect_policy_count > c.kMaxRedirectPolicies ||
         c.strict_local_response_policy_count > c.kMaxStrictLocalResponsePolicies)
         return fail("invalid native configuration counts");
+    if (!c.refresh_timer_generation()) return fail("native timer generation exhausted");
     for (u32 i = 0; i < c.upstream_count; ++i) {
         const auto& target = c.upstreams[i];
         const size_t dns_len = strnlen(target.dns_host, sizeof(target.dns_host));

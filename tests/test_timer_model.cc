@@ -285,6 +285,14 @@ TEST(cross_shard, target_executes_admitted_timers_in_schedule_order) {
     target.pool.destroy();
 }
 
+TEST(cross_shard, imported_timer_table_gets_process_local_generation) {
+    RouteConfig config{};
+    REQUIRE(config.add_timer("timer", 5, 100, &record_timer_order<1>));
+    const i64 compiler_generation = config.timer_generation;
+    REQUIRE(config.refresh_timer_generation());
+    CHECK(config.timer_generation > compiler_generation);
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
