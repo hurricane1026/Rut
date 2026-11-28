@@ -802,7 +802,7 @@ void on_probe_response(void* lp, Connection& conn, IoEvent ev) {
             break;
         const u32 remaining = static_cast<u32>(static_cast<i64>(conn.upstream_recv_buf.len()) -
                                                static_cast<i64>(parser.header_end));
-        const u8* src = conn.upstream_recv_buf.data() + parser.header_end;
+        const u8* src = conn.upstream_recv_buf.data() + static_cast<i64>(parser.header_end);
         conn.upstream_recv_buf.reset();
         __builtin_memmove(conn.upstream_recv_buf.write_ptr(), src, remaining);
         conn.upstream_recv_buf.commit(remaining);
