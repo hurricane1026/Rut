@@ -291,6 +291,19 @@ TEST(cross_shard, imported_timer_table_gets_process_local_generation) {
     const i64 compiler_generation = config.timer_generation;
     REQUIRE(config.refresh_timer_generation());
     CHECK(config.timer_generation > compiler_generation);
+    RouteConfig empty{};
+    empty.timer_generation = 123;
+    REQUIRE(empty.refresh_timer_generation());
+    CHECK_EQ(empty.timer_generation, 0);
+}
+
+TEST(cross_shard, drain_clears_armed_background_deadline) {
+    EpollEventLoop target;
+    target.background_timer_deadline_ns = 1;
+    target.drain(1);
+    target.fire_due_timers();
+    CHECK_EQ(target.background_timer_deadline_ns, 0u);
+    CHECK_EQ(target.background_timer_wait_ms(1234), 1234u);
 }
 
 int main(int argc, char** argv) {
