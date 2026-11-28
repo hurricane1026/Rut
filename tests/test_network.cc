@@ -89661,7 +89661,7 @@ TEST(response_read_deadline, http_date_normalization_accepts_only_imf_fixdate_sh
 #ifdef __linux__
 TEST(connection_capacity, runtime_storage_bounds_and_backend_guards) {
     static_assert(kDefaultConnectionCapacity == 16384);
-    static_assert(kMaxConnectionCapacity == 0xFFFFFD);
+    static_assert(kMaxConnectionCapacity == 0xFFFFFC);
     CHECK_FALSE(validate_connection_capacity(0));
     CHECK(validate_connection_capacity(1));
     CHECK(validate_connection_capacity(32768));

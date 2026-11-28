@@ -855,6 +855,21 @@ TEST(native_program, timer_cache_activation_and_fail_closed) {
     CHECK_EQ(owner.p->library, nullptr);
 }
 
+TEST(native_program, imported_timer_generations_are_process_local) {
+    Source source;
+    REQUIRE(source.fd >= 0);
+    REQUIRE(source.append("timer cleanup, every: 5s { }\n"));
+    Program first;
+    Program second;
+    char first_error[512]{};
+    char second_error[512]{};
+    REQUIRE(load_native_program(source.path, *first.p, first_error, sizeof(first_error), 2));
+    REQUIRE(load_native_program(source.path, *second.p, second_error, sizeof(second_error), 2));
+    CHECK(first.p->config.timer_generation != 0);
+    CHECK(second.p->config.timer_generation != 0);
+    CHECK(first.p->config.timer_generation != second.p->config.timer_generation);
+}
+
 #if RUT_ENABLE_WEBSOCKET
 TEST(native_program, websocket_json_field_presence_survives_source_removal) {
     Source source;

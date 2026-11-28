@@ -516,6 +516,7 @@ struct RouteConfig {
     };
     TimerEntry timers[kMaxTimers];
     u32 timer_count = 0;
+    i64 timer_generation = 0;  // Identity of this immutable timer table.
 
     // A shard-pinned timer whose selector is >= the configured shard count can
     // never fire (fire_due_timers only matches selector == shard_id). Called at
@@ -532,6 +533,7 @@ struct RouteConfig {
 
     bool add_timer(
         const char* name, u32 name_len, u32 interval_ms, jit::HandlerFn fn, i32 shard = -1);
+    bool refresh_timer_generation();
 
     // Cache<K, i64> instance descriptors from top-level `let x = Cache<IP,
     // i64>(capacity: N)` declarations (docs/language-card.md, Cache section). Declarative
