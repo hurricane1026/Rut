@@ -1678,9 +1678,20 @@ Pointer plus configuration identity rejects old verdicts after reload/address
 reuse. Each shard tracks consecutive probe outcomes per target. The optional
 `failure_threshold` and `success_threshold` fields range from 1 to 255 and
 default independently to 1. Each completed probe resets the opposite streak.
+Alternatively, active checks may use independent `tcp_failures`, `timeouts`,
+and `http_failures` thresholds (0–255); zero and omitted classes are neutral,
+and at least one must be nonzero. This mode excludes `failure_threshold` and
+never increments the legacy shared failure counter; a healthy verdict still clears
+the existing passive cooldown. TCP probes reject nonzero HTTP thresholds, and
+classified HTTP probes require final healthy statuses. Transport and protocol errors,
+actual deadlines/socket timeouts, and unexpected complete final HTTP statuses
+advance their respective class; a healthy probe clears all class counters.
+Unexpected final statuses outside a configured `unhealthy_statuses` list remain
+neutral. Native artifact version 41
+carries the threshold layout.
 An active verdict changes when its threshold is reached. Business connections
 do not progress these streaks, and config replacement clears them. All-ejected
-fail-open remains the default selection contract. HTTPS and gRPC health
+fail-open remains the default selection contract. HTTP/2 and gRPC health
 protocols remain absent. See [scope and tests](docs/kong-active-health.md).
 
 An upstream may set `connect_timeout` to 1–63 whole seconds for fresh

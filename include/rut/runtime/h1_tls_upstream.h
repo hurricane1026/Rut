@@ -15,6 +15,7 @@ struct H1TlsUpstream {
     Connection* owner = nullptr;
     Connection* transport = nullptr;
     bool local_setup_failure = false;
+    bool socket_timeout = false;
     bool ready = false;
     bool receiving = false;
     bool driving = false;

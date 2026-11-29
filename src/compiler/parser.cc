@@ -4240,6 +4240,9 @@ struct Parser {
                     bool seen_timeout = false;
                     bool seen_failure_threshold = false;
                     bool seen_success_threshold = false;
+                    bool seen_tcp_failures = false;
+                    bool seen_timeouts = false;
+                    bool seen_http_failures = false;
                     bool seen_initial_success = false;
                     while (true) {
                         auto hc_field = expect(TokenType::Ident);
@@ -4441,6 +4444,27 @@ struct Parser {
                                                       span_from(*hc_field.value()),
                                                       hc_key);
                             seen_unhealthy_statuses = true;
+                        } else if (hc_key.eq({"tcp_failures", 12}) || hc_key.eq({"timeouts", 8}) ||
+                                   hc_key.eq({"http_failures", 13})) {
+                            const bool kTcp = hc_key.eq({"tcp_failures", 12});
+                            const bool kTimeout = hc_key.eq({"timeouts", 8});
+                            bool& seen = kTcp ? seen_tcp_failures
+                                              : (kTimeout ? seen_timeouts : seen_http_failures);
+                            if (seen)
+                                return frontend_error(FrontendError::UnexpectedToken,
+                                                      span_from(*hc_field.value()),
+                                                      hc_key);
+                            auto lit = expect(TokenType::IntLit);
+                            if (!lit) return core::make_unexpected(lit.error());
+                            auto value =
+                                parse_integer_literal(*lit.value(), ActiveHealthThresholds::kMax);
+                            if (!value) return core::make_unexpected(value.error());
+                            auto& thresholds = item.upstream.hc_thresholds;
+                            (kTcp ? thresholds.tcp_failures
+                                  : (kTimeout ? thresholds.timeouts : thresholds.http_failures)) =
+                                static_cast<u8>(value.value());
+                            thresholds.failures = 0;
+                            seen = true;
                         } else if (hc_key.eq({"failure_threshold", 17}) ||
                                    hc_key.eq({"success_threshold", 17})) {
                             const bool kFailure = hc_key.eq({"failure_threshold", 17});
@@ -4473,8 +4497,15 @@ struct Parser {
                     }
                     auto hc_rbrace = expect(TokenType::RBrace);
                     if (!hc_rbrace) return core::make_unexpected(hc_rbrace.error());
+                    if ((seen_failure_threshold &&
+                         (seen_tcp_failures || seen_timeouts || seen_http_failures)) ||
+                        !item.upstream.hc_thresholds.valid())
+                        return frontend_error(FrontendError::UnsupportedSyntax,
+                                              span_from(*field.value()),
+                                              {"health_check", 12});
                     const bool kTcp = item.upstream.hc_type == ActiveHealthType::Tcp;
-                    if (!seen_interval || (!kTcp && !seen_path) ||
+                    if ((kTcp && item.upstream.hc_thresholds.http_failures) || !seen_interval ||
+                        (!kTcp && !seen_path) ||
                         (kTcp && (seen_path || seen_status || hc_seen_host || seen_statuses ||
                                   seen_unhealthy_statuses))) {
                         const Str kDetail = !seen_interval ? Str{"interval", 8}
@@ -4484,6 +4515,11 @@ struct Parser {
                             FrontendError::UnsupportedSyntax, span_from(*field.value()), kDetail);
                     }
                     if (kTcp || seen_statuses) item.upstream.hc_expected_status = 0;
+                    if (!kTcp && item.upstream.hc_thresholds.classified() && !seen_statuses &&
+                        item.upstream.hc_expected_status < 200)
+                        return frontend_error(FrontendError::UnsupportedSyntax,
+                                              span_from(*field.value()),
+                                              {"status", 6});
                     if (seen_unhealthy_statuses) {
                         const auto& unhealthy = item.upstream.hc_unhealthy_statuses;
                         const auto& healthy = item.upstream.hc_healthy_statuses;

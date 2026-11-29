@@ -50908,3 +50908,49 @@ TEST(frontend, active_health_concurrency_validation) {
     REQUIRE(ast);
     CHECK_EQ(ast->items[0].upstream.hc_concurrency, 8u);
 }
+
+TEST(frontend, active_classified_thresholds) {
+    for (const char* fields :
+         {"tcp_failures: 2", "timeouts: 255 http_failures: 1", "type: .tcp tcp_failures: 1"}) {
+        char src[300];
+        const bool tcp = fields[0] == 't' && fields[1] == 'y';
+        snprintf(src,
+                 sizeof(src),
+                 "upstream api { host: \"127.0.0.1\", port: 8080, health_check: { %s "
+                 "interval: 1s %s } }",
+                 tcp ? "" : "path: \"/h\"",
+                 fields);
+        auto lexed = lex(lit(src));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        CHECK(ast->items[0].upstream.hc_thresholds.classified());
+        CHECK(ast->items[0].upstream.hc_thresholds.valid());
+    }
+    for (const char* fields : {"tcp_failures: 0",
+                               "tcp_failures: 256",
+                               "timeouts: -1",
+                               "tcp_failures: 1 tcp_failures: 2",
+                               "failure_threshold: 2 tcp_failures: 1",
+                               "tcp_failures: 1 failure_threshold: 2",
+                               "tcp_failures: 1 status: 101"}) {
+        char src[300];
+        snprintf(src,
+                 sizeof(src),
+                 "upstream api { host: \"127.0.0.1\", port: 8080, health_check: { path: \"/h\" "
+                 "interval: 1s %s } }",
+                 fields);
+        auto lexed = lex(lit(src));
+        REQUIRE(lexed);
+        CHECK(!parse_file_heap(lexed.value()));
+    }
+}
+
+TEST(frontend, tcp_classified_http_threshold_is_rejected) {
+    auto lexed =
+        lex(lit("upstream api { host: \"127.0.0.1\", port: 8080 "
+                "health_check: { type: .tcp interval: 1s tcp_failures: 1 "
+                "http_failures: 1 } }"));
+    REQUIRE(lexed);
+    CHECK(!parse_file_heap(lexed.value()));
+}

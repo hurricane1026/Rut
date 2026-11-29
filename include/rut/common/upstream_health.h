@@ -29,8 +29,15 @@ struct ActiveHealthThresholds {
 
     u8 failures = 1;
     u8 successes = 1;
+    u8 tcp_failures = 0;
+    u8 timeouts = 0;
+    u8 http_failures = 0;
 
-    constexpr bool valid() const { return failures != 0 && successes != 0; }
+    constexpr bool classified() const { return failures == 0; }
+    constexpr bool valid() const {
+        return successes != 0 && (classified() ? (tcp_failures || timeouts || http_failures)
+                                               : (!tcp_failures && !timeouts && !http_failures));
+    }
 };
 
 // Explicit, bounded passive policy. Omission preserves legacy connect-only health.
@@ -96,7 +103,9 @@ inline bool valid_active_health_check(ActiveHealthType type,
         return false;
     if (!statuses.valid() || !unhealthy.valid()) return false;
     if (type == ActiveHealthType::Tcp)
-        return path_len == 0 && status == 0 && statuses.empty() && unhealthy.empty();
+        return path_len == 0 && status == 0 && statuses.empty() && unhealthy.empty() &&
+               !thresholds.http_failures;
+    if (thresholds.classified() && statuses.empty() && status < 200) return false;
     if (!unhealthy.empty()) {
         if (statuses.empty() && (status < 200 || unhealthy.contains(status))) return false;
         for (u32 i = 0; i < ActiveHealthStatuses::kWords; ++i)

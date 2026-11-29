@@ -4470,3 +4470,25 @@ route GET "/" { return forward(api, load_balance: .roundRobin) }
     CHECK(target.hc_unhealthy_statuses.contains(429));
     CHECK(target.hc_unhealthy_statuses.contains(503));
 }
+
+TEST(native_program, active_classified_thresholds_survive_activation) {
+    Source source;
+    REQUIRE(source.append(R"rut(
+upstream api {
+    host: "127.0.0.1", port: 9001
+    health_check: { path: "/healthz", interval: 2s, tcp_failures: 2, timeouts: 3, http_failures: 255, success_threshold: 4 }
+}
+route GET "/" { return forward(api, load_balance: .roundRobin) }
+)rut"));
+    Program owner;
+    REQUIRE(owner.p);
+    REQUIRE(load(source, *owner.p));
+    activate_native_program(*owner.p);
+    const auto& t = owner.p->config.upstreams[0].hc_thresholds;
+    CHECK(t.valid());
+    CHECK(t.classified());
+    CHECK_EQ(t.tcp_failures, 2u);
+    CHECK_EQ(t.timeouts, 3u);
+    CHECK_EQ(t.http_failures, 255u);
+    CHECK_EQ(t.successes, 4u);
+}

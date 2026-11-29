@@ -68,6 +68,9 @@ struct BackendHealth {
     bool active_down;  // active verdict has no timed expiry
     u8 active_failures;
     u8 active_successes;
+    i16 active_tcp_failures;
+    i16 active_timeouts;
+    i16 active_http_failures;
     bool active_initial_success;
 };
 
@@ -236,14 +239,15 @@ inline void record_passive_timeout(Loop* loop, Connection& conn) {
 // opposite threshold is reached. Business connects update only passive state.
 inline void record_active_probe_result(u16 upstream_id,
                                        u32 backend_idx,
-                                       bool healthy,
+                                       ActiveProbeOutcome outcome,
                                        u64 now_us,
                                        ActiveHealthThresholds thresholds = {}) {
     (void)now_us;  // Active verdicts have no timed expiry.
     BackendHealth* h = backend_health(upstream_id, backend_idx);
     if (h == nullptr) return;
-    if (healthy) {
+    if (outcome == ActiveProbeOutcome::Healthy) {
         h->active_failures = 0;
+        h->active_tcp_failures = h->active_timeouts = h->active_http_failures = 0;
         if (h->active_successes < thresholds.successes) h->active_successes++;
         if (h->active_successes >= thresholds.successes) {
             h->active_down = false;
@@ -256,10 +260,39 @@ inline void record_active_probe_result(u16 upstream_id,
         h->eject_until_us = 0;
         return;
     }
+    if (thresholds.classified()) {
+        i16* counter = &h->active_tcp_failures;
+        i16 threshold = thresholds.tcp_failures;
+        if (outcome == ActiveProbeOutcome::Timeout) {
+            counter = &h->active_timeouts;
+            threshold = thresholds.timeouts;
+        } else if (outcome == ActiveProbeOutcome::Http) {
+            counter = &h->active_http_failures;
+            threshold = thresholds.http_failures;
+        }
+        if (!threshold) return;
+        h->active_successes = 0;
+        if (*counter < threshold) ++*counter;
+        if (*counter >= threshold) h->active_down = true;
+        return;
+    }
     h->active_successes = 0;
     if (h->active_failures < thresholds.failures) h->active_failures++;
     if (h->active_failures >= thresholds.failures) h->active_down = true;
     if (h->fails < 0xffff) h->fails++;
+}
+
+inline void record_active_probe_result(u16 upstream_id,
+                                       u32 backend_idx,
+                                       bool healthy,
+                                       u64 now_us,
+                                       ActiveHealthThresholds thresholds = {}) {
+    record_active_probe_result(
+        upstream_id,
+        backend_idx,
+        healthy ? ActiveProbeOutcome::Healthy : ActiveProbeOutcome::Transport,
+        now_us,
+        thresholds);
 }
 
 // In-flight guard for active probes: at most one outstanding probe per
@@ -577,10 +610,13 @@ inline const UpstreamTarget* current_probe_target(Loop* loop, const Connection& 
 }
 
 template <typename Loop>
-inline void record_probe_if_current(Loop* loop, Connection& conn, bool healthy, u64 now_us) {
+inline void record_probe_if_current(Loop* loop,
+                                    Connection& conn,
+                                    ActiveProbeOutcome outcome,
+                                    u64 now_us) {
     if (const auto* target = current_probe_target(loop, conn)) {
         record_active_probe_result(
-            conn.upstream_idx, conn.upstream_backend_idx, healthy, now_us, target->hc_thresholds);
+            conn.upstream_idx, conn.upstream_backend_idx, outcome, now_us, target->hc_thresholds);
         if constexpr (requires { loop->health_probe_issued[0][0]; }) {
             if (target->hc_interval_ms == 0 &&
                 !probe_backend_latched_down(conn.upstream_idx, conn.upstream_backend_idx))
@@ -726,12 +762,16 @@ void on_probe_connected(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
     if (ev.result < 0) {
-        record_probe_if_current(loop, conn, /*healthy=*/false, monotonic_us());
+        record_probe_if_current(
+            loop,
+            conn,
+            ev.result == -ETIMEDOUT ? ActiveProbeOutcome::Timeout : ActiveProbeOutcome::Transport,
+            monotonic_us());
         free_probe_conn(loop, conn);
         return;
     }
     if (conn.health_probe_tcp) {
-        record_probe_if_current(loop, conn, /*healthy=*/true, monotonic_us());
+        record_probe_if_current(loop, conn, ActiveProbeOutcome::Healthy, monotonic_us());
         free_probe_conn(loop, conn);
         return;
     }
@@ -752,8 +792,13 @@ void on_probe_sent(void* lp, Connection& conn, IoEvent ev) {
         free_probe_conn(loop, conn);
         return;
     }
-    if (ev.result < 0) {
-        record_probe_if_current(loop, conn, /*healthy=*/false, monotonic_us());
+    const auto* target = current_probe_target(loop, conn);
+    if (ev.result < 0 || (ev.result == 0 && target && target->hc_thresholds.classified())) {
+        record_probe_if_current(
+            loop,
+            conn,
+            ev.result == -ETIMEDOUT ? ActiveProbeOutcome::Timeout : ActiveProbeOutcome::Transport,
+            monotonic_us());
         free_probe_conn(loop, conn);
         return;
     }
@@ -785,7 +830,11 @@ void on_probe_response(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
     if (ev.result <= 0 && conn.upstream_recv_buf.len() == 0) {
-        record_probe_if_current(loop, conn, /*healthy=*/false, kNowUs);
+        record_probe_if_current(
+            loop,
+            conn,
+            ev.result == -ETIMEDOUT ? ActiveProbeOutcome::Timeout : ActiveProbeOutcome::Transport,
+            kNowUs);
         free_probe_conn(loop, conn);
         return;
     }
@@ -797,8 +846,9 @@ void on_probe_response(void* lp, Connection& conn, IoEvent ev) {
         parser.reset();
         status = parser.parse(conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), &resp);
         const auto* target = current_probe_target(loop, conn);
-        if (!target || target->hc_unhealthy_statuses.empty() || status != ParseStatus::Complete ||
-            resp.status_code >= 200 || resp.status_code == 101)
+        if (!target ||
+            (target->hc_unhealthy_statuses.empty() && !target->hc_thresholds.classified()) ||
+            status != ParseStatus::Complete || resp.status_code >= 200 || resp.status_code == 101)
             break;
         const u32 remaining = static_cast<u32>(static_cast<i64>(conn.upstream_recv_buf.len()) -
                                                static_cast<i64>(parser.header_end));
@@ -827,12 +877,20 @@ void on_probe_response(void* lp, Connection& conn, IoEvent ev) {
     // recording (the stale result must not touch the new backend at this index).
     if (const auto* target = current_probe_target(loop, conn)) {
         const bool kHealthy = status == ParseStatus::Complete &&
+                              (!target->hc_thresholds.classified() || resp.status_code >= 200) &&
                               (target->hc_healthy_statuses.empty()
                                    ? resp.status_code == target->hc_expected_status
                                    : target->hc_healthy_statuses.contains(resp.status_code));
         if (status != ParseStatus::Complete || kHealthy || target->hc_unhealthy_statuses.empty() ||
             resp.status_code < 200 || target->hc_unhealthy_statuses.contains(resp.status_code))
-            record_probe_if_current(loop, conn, kHealthy, kNowUs);
+            record_probe_if_current(loop,
+                                    conn,
+                                    kHealthy                  ? ActiveProbeOutcome::Healthy
+                                    : ev.result == -ETIMEDOUT ? ActiveProbeOutcome::Timeout
+                                    : status != ParseStatus::Complete || resp.status_code < 200
+                                        ? ActiveProbeOutcome::Transport
+                                        : ActiveProbeOutcome::Http,
+                                    kNowUs);
     }
     free_probe_conn(loop, conn);
 }

@@ -94,6 +94,7 @@ void h1_tls_closed(void* lp, Connection& transport) {
     const bool clean = state->ready && ssl && (SSL_get_shutdown(ssl) & SSL_RECEIVED_SHUTDOWN);
     const bool ready = state->ready;
     const bool local_setup_failure = state->local_setup_failure;
+    const bool socket_timeout = state->socket_timeout;
     const bool send_inflight = transport.on_send == &h1_tls_sent<Loop>;
     bool buffered_response_preserved = true;
     if (owner && ready && send_inflight && transport.recv_buf.len()) {
@@ -131,7 +132,9 @@ void h1_tls_closed(void* lp, Connection& transport) {
                  yield_kind_matches_event(owner->pending_yield_kind, IoEventType::UpstreamRecv))
             ? IoEventType::UpstreamRecv
             : IoEventType::UpstreamSend;
-    failure.result = clean && failure.type == IoEventType::UpstreamRecv ? 0 : -ECONNRESET;
+    failure.result = socket_timeout && owner->is_health_probe             ? -ETIMEDOUT
+                     : clean && failure.type == IoEventType::UpstreamRecv ? 0
+                                                                          : -ECONNRESET;
     // A failed handshake belongs to the connect continuation. After handshake,
     // a pending upload owns send failure; otherwise the response owns EOF.
     if (!buffered_response_preserved || !h1_tls_dispatch_owner_event(loop, *owner, failure))
@@ -201,6 +204,7 @@ void h1_tls_read(void* lp, Connection& transport, IoEvent ev) {
     if (!state) return;
     if (!state->ready) {
         if (ev.result < 0) {
+            state->socket_timeout = ev.result == -ETIMEDOUT;
             if (ev.aux == kLocalSubmitFailureAux) state->local_setup_failure = true;
             loop->close_conn(transport);
             return;
@@ -209,6 +213,9 @@ void h1_tls_read(void* lp, Connection& transport, IoEvent ev) {
         return;
     }
     if (ev.result < 0 && ev.result != -ENOBUFS) {
+        if (ev.aux == kLocalSubmitFailureAux && state->owner && state->owner->is_health_probe)
+            state->local_setup_failure = true;
+        state->socket_timeout = ev.result == -ETIMEDOUT;
         loop->close_conn(transport);
         return;
     }
@@ -228,6 +235,7 @@ void h1_tls_sent(void* lp, Connection& transport, IoEvent ev) {
     auto* state = transport.h1_tls_transport;
     if (!state || !state->owner) return;
     if (ev.result <= 0) {
+        state->socket_timeout = ev.result == -ETIMEDOUT;
         if (ev.aux == kLocalSubmitFailureAux) state->local_setup_failure = true;
         loop->close_conn(transport);
         return;
@@ -260,6 +268,7 @@ void h1_tls_connected(void* lp, Connection& transport, IoEvent ev) {
     auto* state = transport.h1_tls_transport;
     if (!state) return;
     if (ev.result < 0) {
+        state->socket_timeout = ev.result == -ETIMEDOUT;
         state->local_setup_failure = ev.aux == kLocalSubmitFailureAux;
         loop->close_conn(transport);
         return;

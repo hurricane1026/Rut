@@ -859,8 +859,20 @@ as a failure. Without the option, unexpected statuses count as failures as
 before. Connect/read errors, malformed responses and timeouts count as failures.
 `failure_threshold` ejects after that many consecutive failures, and
 `success_threshold` restores after that many consecutive successes. Each
-threshold accepts 1–255 and defaults to 1. An opposite result resets the streak,
-and successful business connections cannot restore an actively ejected target.
+threshold accepts 1–255 and defaults to 1. Alternatively, set one or more of
+`tcp_failures`, `timeouts`, and `http_failures` to 0–255. This mode cannot be
+combined with `failure_threshold`, and at least one class must be nonzero.
+Omitted or zero classes are neutral. TCP probes require `http_failures` to be
+zero, and HTTP probes in this mode require `status` to be 200–599. Informational
+responses are consumed until a final status; 101 is a protocol failure. Connect,
+send, socket, TLS verification, and malformed or truncated response failures
+count as TCP failures; expired probe
+deadlines and socket timeouts count as timeouts; unexpected complete final HTTP
+statuses count as HTTP failures. The optional `unhealthy_statuses` list still
+leaves unlisted final statuses neutral. The three counters are independent and a
+healthy result clears all of them. Disabled classes preserve all streaks.
+In aggregate mode an opposite result resets the streak. Successful business
+connections cannot restore an actively ejected target.
 An optional `concurrency: 1` limits in-flight probes for this upstream on each
 shard to 1–8, including cancellation drain. Omission retains the existing
 scheduling behavior. Each shard/target has at most one probe, including cancellation drain. Weight 0
