@@ -1284,7 +1284,10 @@ template bool ws_handle_timer_tick<NativeReactorEventLoop>(NativeReactorEventLoo
 template bool start_health_probe<NativeReactorEventLoop>(NativeReactorEventLoop*, u16, u32);
 #ifdef __linux__
 template bool start_health_probe<IoUringEventLoop>(IoUringEventLoop*, u16, u32);
-template void record_probe_if_current<IoUringEventLoop>(IoUringEventLoop*, Connection&, bool, u64);
+template void record_probe_if_current<IoUringEventLoop>(IoUringEventLoop*,
+                                                        Connection&,
+                                                        ActiveProbeOutcome,
+                                                        u64);
 #endif
 
 void release_health_probe_guard(Connection& conn) {
@@ -1322,7 +1325,7 @@ bool probe_in_flight(u16 upstream_id, u32 backend_idx) {
 template void free_probe_conn<NativeReactorEventLoop>(NativeReactorEventLoop*, Connection&);
 template void record_probe_if_current<NativeReactorEventLoop>(NativeReactorEventLoop*,
                                                               Connection&,
-                                                              bool,
+                                                              ActiveProbeOutcome,
                                                               u64);
 
 #ifdef __linux__

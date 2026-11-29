@@ -887,7 +887,8 @@ public:
                         // upstream; free_probe_conn clears probe_in_flight so the
                         // next sweep re-probes.
                         if (c->is_health_probe) {
-                            record_probe_if_current(this, *c, /*healthy=*/false, monotonic_us());
+                            record_probe_if_current(
+                                this, *c, ActiveProbeOutcome::Timeout, monotonic_us());
                             free_probe_conn(this, *c);
                             return;
                         }

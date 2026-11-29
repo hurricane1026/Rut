@@ -342,8 +342,9 @@ void free_probe_conn(Loop* loop, Connection& conn);
 // is still current (config-pin guard against a hot reload repointing the numeric
 // upstream index). Invoked from the per-shard timer tick. Defined in
 // callbacks_impl.h.
+enum class ActiveProbeOutcome : u8 { Healthy, Transport, Timeout, Http };
 template <typename Loop>
-void record_probe_if_current(Loop* loop, Connection& conn, bool healthy, u64 now_us);
+void record_probe_if_current(Loop* loop, Connection& conn, ActiveProbeOutcome outcome, u64 now_us);
 
 // Clear ALL per-(upstream, backend) active/passive health verdicts. Called from
 // sweep_health_probes on a config change (hot reload). Defined in callbacks_impl.h.

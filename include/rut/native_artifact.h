@@ -24,7 +24,7 @@ constexpr u64 kMagic = 0x5255544e41544956ull;
 // Version 38 records the upstream write timeout.
 // Version 39 records unresolved upstream DNS metadata.
 // Version 40 records active unhealthy status sets.
-constexpr u32 kVersion = 40;
+constexpr u32 kVersion = 41;
 struct StreamHeader {
     u64 magic;
     u32 version;

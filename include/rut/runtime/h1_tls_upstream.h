@@ -15,6 +15,7 @@ struct H1TlsUpstream {
     Connection* owner = nullptr;
     Connection* transport = nullptr;
     bool local_setup_failure = false;
+    bool socket_timeout = false;
     bool ready = false;
     bool receiving = false;
     bool driving = false;
@@ -23,6 +24,11 @@ struct H1TlsUpstream {
 
 inline void h1_tls_mark_local_setup_failure(Connection& transport) {
     if (transport.h1_tls_transport) transport.h1_tls_transport->local_setup_failure = true;
+}
+
+inline void h1_tls_mark_socket_timeout(Connection& transport, i32 result) {
+    if (result == -ETIMEDOUT && transport.h1_tls_transport)
+        transport.h1_tls_transport->socket_timeout = true;
 }
 
 template <typename Loop>

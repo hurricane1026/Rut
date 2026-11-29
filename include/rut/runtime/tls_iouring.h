@@ -274,6 +274,7 @@ template <class Self>
 void tls_on_out_drain(void* lp, Connection& c, IoEvent ev) {
     auto* loop = static_cast<Self*>(lp);
     if (loop == nullptr) return;
+    h1_tls_mark_socket_timeout(c, ev.result);
     if (ev.type != IoEventType::Send || ev.more || ev.aux != 0 || !c.tls_out_inflight ||
         c.tls_out_inflight_generation == 0 ||
         ev.non_upstream_generation != c.tls_out_inflight_generation || ev.result <= 0 ||
@@ -815,6 +816,7 @@ inline bool tls_recv_callback_is_current(const Connection& c) {
 template <class Self>
 void tls_recv(void* lp, Connection& c, IoEvent ev) {
     auto* loop = static_cast<Self*>(lp);
+    h1_tls_mark_socket_timeout(c, ev.result);
     // A parked prefix belongs to the request upload. Once an early response
     // has abandoned that upload, its owner must hand off before prefix handling:
     // discard it, or feed it to a pending TLS send that owns WANT_READ.

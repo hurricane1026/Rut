@@ -8705,6 +8705,40 @@ struct TlsIouringHarness : SmallLoop {
     void disarm_yield_timer(Connection& /*conn*/) {}
 };
 
+TEST(tls_iouring, raw_recv_timeout_preserves_h1_tls_socket_timeout) {
+    TlsIouringHarness loop;
+    Connection& conn = loop.conns[0];
+    H1TlsUpstream state{};
+    conn.reset();
+    conn.id = 0;
+    conn.fd = 42;
+    conn.h1_tls_transport = &state;
+    conn.tls_active = true;
+
+    tls_recv<TlsIouringHarness>(
+        &loop, conn, IoEvent{conn.id, -ETIMEDOUT, 0, 0, IoEventType::Recv, 0, 0, 0});
+
+    CHECK(state.socket_timeout);
+    CHECK(loop.closed);
+}
+
+TEST(tls_iouring, raw_send_timeout_preserves_h1_tls_socket_timeout) {
+    TlsIouringHarness loop;
+    Connection& conn = loop.conns[0];
+    H1TlsUpstream state{};
+    conn.reset();
+    conn.id = 0;
+    conn.fd = 42;
+    conn.h1_tls_transport = &state;
+    conn.tls_active = true;
+
+    tls_on_out_drain<TlsIouringHarness>(
+        &loop, conn, IoEvent{conn.id, -ETIMEDOUT, 0, 0, IoEventType::Send, 0, 0, 0});
+
+    CHECK(state.socket_timeout);
+    CHECK(loop.closed);
+}
+
 TEST(tls_iouring, connect_owner_overflow_preserves_tls_request_prefix) {
     TlsIouringHarness loop;
     Connection& conn = loop.conns[0];

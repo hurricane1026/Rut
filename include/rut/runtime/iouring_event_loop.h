@@ -8589,7 +8589,8 @@ public:
                             return;
                         }
                         if (c->is_health_probe && c->upstream_fd >= 0) {
-                            record_probe_if_current(this, *c, false, monotonic_us());
+                            record_probe_if_current(
+                                this, *c, ActiveProbeOutcome::Timeout, monotonic_us());
                             free_health_probe(*c);
                             return;
                         }

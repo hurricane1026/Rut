@@ -1275,7 +1275,8 @@ public:
                             return;
                         }
                         if (c->is_health_probe) {
-                            record_probe_if_current(this, *c, /*healthy=*/false, monotonic_us());
+                            record_probe_if_current(
+                                this, *c, ActiveProbeOutcome::Timeout, monotonic_us());
                             free_probe_conn(this, *c);
                             return;
                         }

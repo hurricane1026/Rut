@@ -1777,3 +1777,85 @@ TEST(health_probe, epoll_concurrency_old_guard) {
 TEST(health_probe, iouring_concurrency_old_guard) {
     concurrency_old_guard<IoUringEventLoop>(_tc);
 }
+
+TEST(health_probes, classified_failures_are_independent_and_disabled_are_neutral) {
+    reset_backend_health();
+    ActiveHealthThresholds t{};
+    t.failures = 0;
+    t.tcp_failures = 2;
+    t.http_failures = 2;
+    t.successes = 2;
+    REQUIRE(t.valid());
+    record_active_probe_result(0, 0, ActiveProbeOutcome::Transport, 0, t);
+    record_active_probe_result(0, 0, ActiveProbeOutcome::Http, 0, t);
+    CHECK_FALSE(backend_health(0, 0)->active_down);
+    CHECK_EQ(backend_health(0, 0)->fails, 0u);
+    record_active_probe_result(0, 0, ActiveProbeOutcome::Transport, 0, t);
+    CHECK(backend_health(0, 0)->active_down);
+    record_active_probe_result(0, 0, ActiveProbeOutcome::Healthy, 0, t);
+    CHECK_EQ(backend_health(0, 0)->active_tcp_failures, 0u);
+    CHECK_EQ(backend_health(0, 0)->active_http_failures, 0u);
+    record_active_probe_result(0, 0, ActiveProbeOutcome::Timeout, 0, t);
+    CHECK_EQ(backend_health(0, 0)->active_successes, 1u);
+    record_active_probe_result(0, 0, ActiveProbeOutcome::Healthy, 0, t);
+    CHECK_FALSE(backend_health(0, 0)->active_down);
+    reset_backend_health();
+}
+
+template <typename Loop>
+void classified_probe_outcomes(rut::test::TestCase* _tc) {
+    ProbeRig<Loop> rig;
+    REQUIRE(rig.init());
+    auto& t = rig.owner.config->upstreams[0].hc_thresholds;
+    t.failures = 0;
+    t.tcp_failures = 2;
+    t.http_failures = 2;
+    t.timeouts = 1;
+    t.successes = 2;
+    const auto respond = [&](const char* response) {
+        Socket peer;
+        char request[512]{};
+        return start_health_probe(rig.loop, 0, 0) &&
+               rig.receive_request(peer, request, sizeof(request)) && rig.respond(peer, response);
+    };
+    REQUIRE(respond("HTTP/1.1 500 Failed\r\nContent-Length: 0\r\n\r\n"));
+    REQUIRE(respond("bad response\r\n\r\n"));
+    CHECK_FALSE(backend_health(0, 0)->active_down);
+    CHECK_EQ(backend_health(0, 0)->active_http_failures, 1);
+    CHECK_EQ(backend_health(0, 0)->active_tcp_failures, 1);
+    REQUIRE(respond("HTTP/1.1 500 Failed\r\nContent-Length: 0\r\n\r\n"));
+    CHECK(backend_health(0, 0)->active_down);
+    REQUIRE(respond("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"));
+    CHECK_EQ(backend_health(0, 0)->active_tcp_failures, 0);
+    CHECK_EQ(backend_health(0, 0)->active_http_failures, 0);
+    REQUIRE(respond("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"));
+    CHECK_FALSE(backend_health(0, 0)->active_down);
+    REQUIRE(start_health_probe(rig.loop, 0, 0));
+    Socket peer;
+    char request[512]{};
+    REQUIRE(rig.receive_request(peer, request, sizeof(request)));
+    for (u32 i = 0; i < 3; ++i) rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
+    REQUIRE(rig.until([&] { return !probe_in_flight(0, 0); }));
+    CHECK(backend_health(0, 0)->active_down);
+    CHECK_EQ(backend_health(0, 0)->active_timeouts, 1);
+}
+
+TEST(health_probe, epoll_classified_outcomes) {
+    classified_probe_outcomes<EpollEventLoop>(_tc);
+}
+TEST(health_probe, iouring_classified_outcomes) {
+    classified_probe_outcomes<IoUringEventLoop>(_tc);
+}
+
+TEST(health_probe, classified_policy_shared_validation) {
+    ActiveHealthThresholds t{};
+    t.failures = 0;
+    CHECK_FALSE(t.valid());
+    t.http_failures = 1;
+    CHECK(t.valid());
+    CHECK_FALSE(valid_active_health_check(ActiveHealthType::Tcp, nullptr, 0, 1000, 0, t, 0));
+    CHECK_FALSE(valid_active_health_check(ActiveHealthType::Http, "/h", 2, 1000, 101, t, 0));
+    CHECK(valid_active_health_check(ActiveHealthType::Http, "/h", 2, 1000, 200, t, 0));
+    t.failures = 1;
+    CHECK_FALSE(t.valid());
+}

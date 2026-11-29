@@ -57,13 +57,20 @@ def main():
                 f'tls: {{ ca: "{ca}", server_name: "{hostname}" }}, '
                 'minimum_healthy_weight_percent: 100, '
                 f'health_check: {{ path: "/health", interval: 1s, timeout: 1s{host}, '
-                'healthy_statuses: [200, 302], unhealthy_statuses: [503] } }\n'
+                f'healthy_statuses: [200, 302], unhealthy_statuses: [503]{thresholds} }} }}\n'
                 f'route GET "/{name}" {{ let ev = wait(upstream({name}).connect()) '
                 'if ev.ok { return 204 } else { return 502 } }\n'
-                for name, ca, hostname, host in [('good', cert, 'localhost', ', host: "Tenant.Example:8443"'),
-                                           ('default', cert, 'localhost', ''),
-                                           ('wrong', cert, 'wrong.example', ''),
-                                           ('untrusted', other, 'localhost', '')]))
+                for name, ca, hostname, host, thresholds in [
+                    ('good', cert, 'localhost', ', host: "Tenant.Example:8443"', ''),
+                    ('default', cert, 'localhost', '', ''),
+                    ('wrong', cert, 'wrong.example', '', ''),
+                    ('untrusted', other, 'localhost', '', ''),
+                    ('bad_tcp', other, 'localhost', '', ', tcp_failures: 1'),
+                    ('bad_timeout', other, 'localhost', '', ', timeouts: 1'),
+                    ('bad_http', other, 'localhost', '', ', http_failures: 1'),
+                    ('stall_tcp', cert, 'localhost', '', ', tcp_failures: 1'),
+                    ('stall_timeout', cert, 'localhost', '', ', timeouts: 1'),
+                    ('stall_http', cert, 'localhost', '', ', http_failures: 1')]))
             log = root / 'gateway.log'
             with log.open('w') as output:
                 process = subprocess.Popen([args.server, '0', str(source), '--backend', args.backend,
@@ -105,20 +112,30 @@ def main():
                 assert 'localhost' in state['sni']
                 wait(lambda: request('/wrong') == 503 and request('/untrusted') == 503,
                      'invalid TLS identity or trust did not eject')
+                wait(lambda: request('/bad_tcp') == 503, 'TLS trust failure did not count as TCP')
+                assert request('/bad_timeout') != 503 and request('/bad_http') != 503, \
+                    'TLS trust failure entered the wrong class'
                 state['status'] = 301
                 before = state['probes']
                 wait(lambda: state['probes'] >= before + 3, 'neutral status was not probed')
                 assert request('/good') == 204, 'neutral status ejected healthy target'
                 state['status'] = 503
-                wait(lambda: request('/good') == 503, 'listed unhealthy status did not eject')
+                wait(lambda: request('/good') == 503 and request('/stall_http') == 503,
+                     'listed unhealthy status did not count as HTTP')
+                assert request('/stall_tcp') == 204 and request('/stall_timeout') == 204, \
+                    'HTTP status entered the wrong class'
                 state['status'] = 301
                 before = state['probes']
                 wait(lambda: state['probes'] >= before + 3, 'neutral status was not reprobed')
                 assert request('/good') == 503, 'neutral status restored unhealthy target'
                 state['status'] = 200
                 wait(lambda: request('/good') == 204, 'listed status did not recover')
+                wait(lambda: request('/stall_http') == 204, 'HTTP-only probe did not recover')
                 state['stall'] = True
-                wait(lambda: request('/good') == 503, 'stalled probe did not time out')
+                wait(lambda: request('/good') == 503 and request('/stall_timeout') == 503,
+                     'stalled probe did not count as timeout')
+                assert request('/stall_tcp') == 204 and request('/stall_http') == 204, \
+                    'deadline entered the wrong class'
                 state['stall'] = False
                 wait(lambda: request('/good') == 204, 'probe did not recover')
             finally:
