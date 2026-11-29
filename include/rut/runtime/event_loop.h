@@ -608,13 +608,14 @@ public:
     // --- Background timers (`timer name, every: D`) ---
     // The shard's wait is bounded by the nearest deadline. Background timers
     // do not advance the separate connection idle/keepalive wheel.
-    u64 timer_deadline_ns[RouteConfig::kMaxTimers]{};
+    u64 timer_deadline_ns[RouteConfig::kMaxTimers]{};  // Scheduled firing times.
     i64 timer_fire_count[RouteConfig::kMaxTimers]{};
     BackgroundTimerDispatch* timer_dispatch = nullptr;
     ShardReadyHeap<BackgroundTimerMessage, BackgroundTimerDispatch::kCapacity> ready_timers;
     bool local_timer_pending[RouteConfig::kMaxTimers]{};
     i64 stale_timer_triggers = 0;
     i64 late_timer_starts = 0;
+    i64 expired_timer_triggers = 0;
     i64 armed_timer_generation = 0;
     u64 background_timer_deadline_ns = 0;
 
@@ -687,8 +688,13 @@ public:
             if (changed) {
                 timer_deadline_ns[i] = deadline_after(now, entry.interval_ms);
             } else if (now >= timer_deadline_ns[i]) {
+                const u64 due_at = timer_deadline_ns[i];
                 const BackgroundTimerMessage message{
-                    {timer_deadline_ns[i], ShardWorkPriority::Normal}, generation, 0, i};
+                    {deadline_after(due_at, entry.interval_ms), ShardWorkPriority::Normal},
+                    due_at,
+                    generation,
+                    0,
+                    i};
                 if ((entry.shard < 0 || static_cast<u32>(entry.shard) == self().shard_id) &&
                     !local_timer_pending[i])
                     local_timer_pending[i] = ready_timers.push(message);
@@ -744,8 +750,13 @@ public:
             jit::HandlerCtx ctx{};
             SliceArena scratch{};
             if (!scratch.init(&self().pool)) continue;
-            if (monotonic_ns() > message.schedule.deadline_ns && late_timer_starts < INT64_MAX)
-                ++late_timer_starts;
+            const u64 now = monotonic_ns();
+            if (message.schedule.expires_before_start(now, ShardDeadlinePolicy::Hard)) {
+                if (expired_timer_triggers < INT64_MAX) ++expired_timer_triggers;
+                scratch.destroy();
+                continue;
+            }
+            if (now > message.due_at_ns && late_timer_starts < INT64_MAX) ++late_timer_starts;
             (void)cfg->timers[message.timer].fn(nullptr, &ctx, nullptr, 0, &scratch);
             scratch.destroy();
             auto& count = timer_fire_count[message.timer];

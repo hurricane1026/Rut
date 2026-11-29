@@ -274,15 +274,72 @@ TEST(cross_shard, target_executes_admitted_timers_in_schedule_order) {
     dispatch.shard_count = 2;
     target.timer_dispatch = &dispatch;
     auto& channel = dispatch.targets[1];
-    channel.stage({{20, ShardWorkPriority::High}, config.timer_generation, 0, 0});
-    channel.stage({{10, ShardWorkPriority::Low}, config.timer_generation, 0, 1});
-    channel.stage({{10, ShardWorkPriority::High}, config.timer_generation, 0, 2});
+    channel.stage({{UINT64_MAX - 10, ShardWorkPriority::High}, 1, config.timer_generation, 0, 0});
+    channel.stage({{UINT64_MAX - 20, ShardWorkPriority::Low}, 1, config.timer_generation, 0, 1});
+    channel.stage({{UINT64_MAX - 20, ShardWorkPriority::High}, 1, config.timer_generation, 0, 2});
     channel.flush();
     cross_shard_execution_order = 0;
     target.fire_due_timers();
     CHECK_EQ(cross_shard_execution_order, 321);
     CHECK_FALSE(target.has_background_work());
     target.pool.destroy();
+}
+
+TEST(cross_shard, expired_timer_is_skipped_and_releases_pending_slot) {
+    EpollEventLoop target;
+    REQUIRE(target.pool.init(8));
+    RouteConfig config{};
+    REQUIRE(config.add_timer("one", 3, 100, &record_timer_order<1>, 1));
+    const RouteConfig* active = &config;
+    target.config_ptr = &active;
+    target.shard_id = 1;
+
+    BackgroundTimerDispatch dispatch;
+    dispatch.shard_count = 2;
+    target.timer_dispatch = &dispatch;
+    auto& channel = dispatch.targets[1];
+    cross_shard_execution_order = 0;
+
+    channel.stage({{2, ShardWorkPriority::High}, 1, config.timer_generation, 0, 0});
+    channel.flush();
+    target.fire_due_timers();
+    CHECK_EQ(cross_shard_execution_order, 0);
+    CHECK_EQ(target.expired_timer_triggers, 1);
+    CHECK_FALSE(target.has_background_work());
+
+    channel.stage({{UINT64_MAX, ShardWorkPriority::Low}, 1, config.timer_generation, 0, 0});
+    channel.flush();
+    target.fire_due_timers();
+    CHECK_EQ(cross_shard_execution_order, 1);
+    CHECK_EQ(target.expired_timer_triggers, 1);
+    CHECK_EQ(channel.coalesced, 0);
+    target.pool.destroy();
+}
+
+TEST(timer, missed_start_window_skips_firing_and_rearms) {
+    EpollEventLoop loop;
+    REQUIRE(loop.pool.init(8));
+    RouteConfig config{};
+    REQUIRE(config.add_timer("one", 3, 1000, &record_timer_order<1>));
+    const RouteConfig* active = &config;
+    loop.config_ptr = &active;
+    loop.fire_due_timers();
+
+    cross_shard_execution_order = 0;
+    loop.timer_deadline_ns[0] = 1;
+    loop.background_timer_deadline_ns = 1;
+    loop.fire_due_timers();
+    CHECK_EQ(cross_shard_execution_order, 0);
+    CHECK_EQ(loop.expired_timer_triggers, 1);
+    CHECK_GT(loop.background_timer_deadline_ns, 1u);
+
+    const u64 now = monotonic_ns();
+    loop.timer_deadline_ns[0] = now;
+    loop.background_timer_deadline_ns = now;
+    loop.fire_due_timers();
+    CHECK_EQ(cross_shard_execution_order, 1);
+    CHECK_EQ(loop.expired_timer_triggers, 1);
+    loop.pool.destroy();
 }
 
 TEST(cross_shard, imported_timer_table_gets_process_local_generation) {
