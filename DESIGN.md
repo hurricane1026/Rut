@@ -1005,37 +1005,30 @@ zero locking. Per-shard counters are approximate (effective limit ≈ `limit × 
 
 **Cross-shard communication: `notify`**
 
-`notify` supports two statement forms for a `Cache<IP, i64>.set` operation.
+`notify(shard)` targets an explicit zero-based shard index for a
+`Cache<IP, i64>.set` operation.
 
 ```swift
 let hints = Cache<IP, i64>(capacity: 100000)
 
 route POST "/admin/hint" {
+    guard let shard = parseInt(req.query("shard").or("")) else { return 400 }
     guard let ip = IP.parse(req.body) else { return 400 }
-    notify all hints.set(ip, 1)
-    return 204
-}
-
-route POST "/admin/hint-owner" {
-    guard let ip = IP.parse(req.body) else { return 400 }
-    notify(ip) hints.set(ip, 1)
+    notify(shard) hints.set(ip, 1)
     return 204
 }
 ```
 
-- `notify all` sends to the other N−1 shards. A local write is a separate
-  ordinary Cache operation.
-- `notify(key)` hashes a non-optional IP with the process cache seed to
-  select one owner shard. A sender that owns the key applies the update
-  immediately on that shard.
+- The caller computes the destination as a plain `i32` or `i64` expression.
+  The runtime checks that the index names a configured shard before converting
+  it to the internal shard ID. A local target applies the update immediately.
 - Place consecutive notifications after all guards, immediately before a
-  direct return. The same forms are available in timer bodies.
+  direct return. Timer bodies also support this placement.
 - Each directed pair uses a bounded SPSC ring. The sender copies the cache
   identity, declaration incarnation, IP and i64 into the ring. Each
   destination applies admitted updates in per-sender FIFO order in its own
-  event loop. Admission failure produces HTTP 503 in a request handler. A
-  broadcast checks capacity on all its outgoing rings before publishing to
-  any of them.
+  event loop. An invalid shard index or failed admission produces HTTP 503
+  in a request handler.
 
 **Single-owner state: `consistent: true`**
 
@@ -1074,12 +1067,11 @@ Compiler emits a warning — user must acknowledge with `// rut:allow(consistent
 | Mode | Declaration | Cost | Consistency |
 |------|-------------|------|-------------|
 | per-shard | default | zero | approximate |
-| notify all | `notify all expr` | N-1 SPSC writes | eventual |
-| notify(key) | `notify(key) expr` | 1 SPSC write | eventual, targeted |
+| explicit notification | `notify(shard) expr` | 1 SPSC write for a remote target | eventual, targeted |
 | consistent | `consistent: true` | 1 SPSC round-trip | single-owner (lossy containers stay approximate) |
 
-All three use SPSC message passing with minimal atomics (relaxed stores +
-release/acquire on queue tail pointer). No mutexes, no STM, no contended locks.
+Remote operations use SPSC message passing with relaxed stores and
+release/acquire publication on the queue tail pointer.
 
 **Cross-node state: `backend:` parameter (⏳ future)**
 
@@ -1098,14 +1090,12 @@ clear but the contract is underspecified.
 **Ordering**
 
 - Operations issued by one shard to one destination shard are processed in send order
-- `notify(key)` preserves per-key send order only insofar as all operations for that key hash to the same owner shard
-- `notify all` does **not** provide a single global total order across all shards
+- Callers that require per-key ordering send that key's operations from the
+  same source to the same destination
 
 **Queue pressure**
 
-- `notify` is best-effort only if the program opts into lossy behavior explicitly
-- Default language contract: if the cross-shard queue is full, the operation is a runtime failure for that request path, not silent drop
-- Future syntax may allow `notify all?, lossy: true` or equivalent, but silent loss should not be the default
+- A full or closed cross-shard queue fails the operation for that request path
 
 **`consistent: true`**
 
@@ -5097,8 +5087,7 @@ bitwise.shiftRight(a, n)      // a >> n
 | Recursion | `func foo() { foo() }` | "recursive call detected: foo → foo" |
 | While loop | `while cond { }` | "while loops not supported, use for...in" |
 | Consistent cost | `Cache<IP, i64>(..., consistent: true)` | warning: "cross-shard round-trip on every op, suppress with // rut:allow(consistent)" |
-| Consistent read-only | `Set<IP>(..., consistent: true)` with only `.contains()` | warning: "reads are local, consistent only affects writes, use notify all for rare writes" |
-| Broadcast in handler | `notify` inside a route handler | warning: "executes on every request, did you mean to put this in an admin endpoint?" |
+| Consistent read-only | `Set<IP>(..., consistent: true)` with only `.contains()` | warning: "reads are local and consistent only affects writes" |
 | Post-middleware + zero-copy | `@addSecurityHeaders *` bound to `=> forward(x, load_balance: .roundRobin)` | warning: "post-middleware forces buffered mode, zero-copy disabled" |
 | State key type | `Cache<Order, i64>` | "Cache key must be scalar type" |
 | State no capacity | `Cache<IP, i64>()` | "capacity is required" |
@@ -5344,7 +5333,6 @@ route {
         post /ban {
             guard let ip = req.body(IP) else { return 400 }
             blacklist.add(ip)
-            notify all blacklist.add(ip)
             return 200
         }
     }
@@ -6865,8 +6853,7 @@ general operation registry and reply protocols are extensions to these paths.
 - Admission returns `accepted`, `full`, or `closed` per destination. An
   accepted message owns a ring slot or local ready slot. A full ring remains
   intact. A full destination ready queue leaves ingress entries in their rings
-  to propagate backpressure. Cache broadcasts check all outgoing rings
-  before reserving any slot. Rings and wake handles remain alive until all
+  to propagate backpressure. Rings and wake handles remain alive until all
   producers have stopped and joined.
 - The first version copies bounded inline payloads. The message contains a
   registered operation ID and value data. Dispatch resolves the implementation
@@ -9526,7 +9513,6 @@ are updated:
 post /admin/ban {
     guard let ip = req.body(IP) else { return 400 }
     blacklist.add(ip)               // userspace Set (immediate)
-    notify all blacklist.add(ip)    // all shard userspace Sets
     // compiler auto-generates: update eBPF map via Node Agent
     return 200
 }

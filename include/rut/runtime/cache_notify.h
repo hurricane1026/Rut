@@ -59,31 +59,17 @@ public:
         endpoints_[destination].closed.store(true, std::memory_order_release);
     }
 
-    bool send(u32 source, u32 destination, const CacheNotifyMessage& message) {
+    bool send(u32 source, i64 target_shard, const CacheNotifyMessage& message) {
+        if (source >= shard_count_ || target_shard < 0 ||
+            target_shard >= static_cast<i64>(shard_count_))
+            return false;
+        const u32 destination = static_cast<u32>(target_shard);
         if (destination == source) return apply_(message) == CacheNotifyApplyResult::Applied;
         auto& endpoint = endpoints_[destination];
         auto& queue = ring(source, destination);
         if (endpoint.closed.load(std::memory_order_acquire) || !queue.stage(message)) return false;
         queue.publish();
         endpoint.wake->notify_published();
-        return true;
-    }
-
-    bool broadcast(u32 source, const CacheNotifyMessage& message) {
-        // The sender is the only producer of these rings. Once all have room,
-        // consumers can only make more room before this sender stages the batch.
-        for (u32 target = 0; target < shard_count_; ++target) {
-            if (target == source) continue;
-            if (endpoints_[target].closed.load(std::memory_order_acquire) ||
-                !ring(source, target).can_stage())
-                return false;
-        }
-        for (u32 target = 0; target < shard_count_; ++target) {
-            if (target == source) continue;
-            (void)ring(source, target).stage(message);
-            ring(source, target).publish();
-            endpoints_[target].wake->notify_published();
-        }
         return true;
     }
 

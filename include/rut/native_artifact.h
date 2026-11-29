@@ -25,7 +25,8 @@ constexpr u64 kMagic = 0x5255544e41544956ull;
 // Version 39 records unresolved upstream DNS metadata.
 // Version 40 records active unhealthy status sets.
 // Version 42 records active probe headers.
-constexpr u32 kVersion = 42;
+// Version 43 changes the native notification helper to accept a shard index.
+constexpr u32 kVersion = 43;
 struct StreamHeader {
     u64 magic;
     u32 version;

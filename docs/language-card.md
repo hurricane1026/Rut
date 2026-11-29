@@ -689,24 +689,19 @@ let flags     = Bitmap(size: 256)                                        // ⏳ 
 let flags = Cache<IP, i64>(capacity: 4096)
 
 route POST "/propagate" {
-    guard let ip = IP.parse(req.body) else { return 400 }
-    notify all flags.set(ip, 1)
-    return 204
-}
-
-route POST "/owner" {
-    notify(req.remoteAddr) flags.set(req.remoteAddr, 1)
+    guard let target = parseInt(req.query("shard").or("")) else { return 400 }
+    notify(target) flags.set(req.remoteAddr, 1)
     return 204
 }
 ```
 
-`notify all` sends to every other shard. A separate local `set` uses the
-ordinary Cache rules. `notify(key)` hashes a non-optional `IP` to its owner
-shard, which may be the caller. The sender evaluates the arguments and the
-destination applies the copied values to its own cache. HTTP success confirms
-admission. If any destination queue is full or closed, that statement fails
-with HTTP 503 before publishing to any destination. Updates already admitted
-by earlier statements remain admitted.
+`notify(shard)` takes a non-optional, non-fallible `i32` or `i64` expression.
+The target is a zero-based index into the configured shards. The caller
+computes the index, and a local target applies the write immediately. For a
+remote target, the sender evaluates the arguments and the destination applies
+the copied values to its own cache. HTTP success confirms admission. An index
+outside the configured range or a full or closed destination queue returns
+HTTP 503. Updates already admitted by earlier statements remain admitted.
 
 Use one or more consecutive notifications after the guards and immediately
 before a direct return in a route or timer body. The supported operation is

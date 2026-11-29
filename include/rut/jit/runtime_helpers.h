@@ -656,8 +656,10 @@ void rut_helper_cache_set_bound(rut::u32 instance,
                                 rut::u64 identity,
                                 rut::u32 key_ip,
                                 rut::i64 val);
-rut::u8 rut_helper_notify_cache_set(
-    rut::u64 identity, rut::u32 key, rut::i64 value, rut::u32 owner_key, rut::u8 broadcast);
+rut::u8 rut_helper_notify_cache_set_to_shard(rut::u64 identity,
+                                             rut::u32 key,
+                                             rut::i64 value,
+                                             rut::i64 target_shard);
 rut::CacheNotifyApplyResult rut_helper_apply_cache_notification(
     const rut::CacheNotifyMessage& message);
 // Harness hook for multiplexing logical shards on one thread. Production shard

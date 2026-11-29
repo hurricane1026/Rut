@@ -37,17 +37,14 @@ class ShardSpscRing {
     static i32 next(i32 cursor) { return cursor + 1 == kSlots ? 0 : cursor + 1; }
 
 public:
-    bool can_stage() {
-        const i32 after = next(producer_.local);
-        if (after == producer_.cached_peer)
-            producer_.cached_peer = consumer_.published.load(std::memory_order_acquire);
-        return after != producer_.cached_peer;
-    }
-
     bool stage(const Message& message) {
-        if (!can_stage()) return false;
+        const i32 after = next(producer_.local);
+        if (after == producer_.cached_peer) {
+            producer_.cached_peer = consumer_.published.load(std::memory_order_acquire);
+            if (after == producer_.cached_peer) return false;
+        }
         slots_[producer_.local] = message;
-        producer_.local = next(producer_.local);
+        producer_.local = after;
         return true;
     }
 

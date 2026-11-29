@@ -26574,24 +26574,20 @@ static FrontendResult<HirModule*> analyze_file_internal(
 
                 const u32 guard_count = route.guards.len;
                 const u32 local_count = route.locals.len;
-                HirExpr* owner_key = nullptr;
-                if (stmt.notify_key) {
-                    auto key = analyze_expr(*stmt.notify_key,
-                                            &route,
-                                            mod,
-                                            route.locals.data,
-                                            route.locals.len,
-                                            nullptr);
-                    if (!key) return core::make_unexpected(key.error());
-                    if (key->type != HirTypeKind::IP || key->may_nil || key->may_error)
-                        return frontend_error(
-                            FrontendError::UnsupportedSyntax,
-                            stmt.notify_key->span,
-                            lit_str("notify requires a non-optional IP owner key"));
-                    if (!route.exprs.push(key.value()))
-                        return frontend_error(FrontendError::OutOfMemory, stmt.span);
-                    owner_key = &route.exprs[route.exprs.len - 1];
-                }
+                constexpr auto kNotifyTarget = lit_str("notify requires an i32 or i64 shard index");
+                if (!stmt.notify_target)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax, stmt.span, kNotifyTarget);
+                auto target = analyze_expr(
+                    *stmt.notify_target, &route, mod, route.locals.data, route.locals.len, nullptr);
+                if (!target) return core::make_unexpected(target.error());
+                if ((target->type != HirTypeKind::I32 && target->type != HirTypeKind::I64) ||
+                    target->may_nil || target->may_error)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax, stmt.notify_target->span, kNotifyTarget);
+                if (!route.exprs.push(target.value()))
+                    return frontend_error(FrontendError::OutOfMemory, stmt.span);
+                HirExpr* target_expr = &route.exprs[route.exprs.len - 1];
                 route.cache_set_stmt_ok = true;
                 auto effect = analyze_expr(
                     stmt.expr, &route, mod, route.locals.data, route.locals.len, nullptr);
@@ -26604,7 +26600,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, stmt.span, kNotifyPosition);
                 effect->kind = HirExprKind::CacheNotify;
-                if (owner_key && !effect->args.push(owner_key))
+                if (!effect->args.push(target_expr))
                     return frontend_error(FrontendError::OutOfMemory, stmt.span);
                 HirLocal local{};
                 local.span = stmt.span;

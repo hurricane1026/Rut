@@ -1597,20 +1597,17 @@ struct Builder {
     }
 
     Result<ValueId> emit_cache_notify(
-        u32 instance, ValueId key, ValueId value, ValueId owner, SourceLoc loc = {}) {
+        u32 instance, ValueId key, ValueId value, ValueId target_shard, SourceLoc loc = {}) {
         if (!valid_val(key) || !val_has_type(key, TypeKind::IP) || !valid_val(value) ||
-            !val_has_type(value, TypeKind::I64) ||
-            (owner != kNoValue && (!valid_val(owner) || !val_has_type(owner, TypeKind::IP))))
+            !val_has_type(value, TypeKind::I64) || !valid_val(target_shard) ||
+            !val_has_type(target_shard, TypeKind::I64))
             return err(RirError::InvalidState);
         auto* ty = TRY(make_type(TypeKind::I64));
         auto [inst, vid] = TRY(emit(Opcode::CacheNotify, ty, loc));
         inst->operands[0] = key;
         inst->operands[1] = value;
-        inst->operand_count = 2;
-        if (owner != kNoValue) {
-            inst->operands[2] = owner;
-            inst->operand_count = 3;
-        }
+        inst->operands[2] = target_shard;
+        inst->operand_count = 3;
         inst->imm.i32_val = static_cast<i32>(instance);
         return vid;
     }

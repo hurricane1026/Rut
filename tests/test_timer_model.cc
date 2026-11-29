@@ -203,7 +203,7 @@ TEST(cross_shard, bounded_ring_wraps_and_publishes_batches) {
     }
 }
 
-TEST(cross_shard, cache_notify_fifo_wake_full_and_closed) {
+TEST(cross_shard, cache_notify_fifo_wake_full_invalid_and_closed) {
     static i64 received[128];
     static i32 received_count;
     received_count = 0;
@@ -236,7 +236,10 @@ TEST(cross_shard, cache_notify_fifo_wake_full_and_closed) {
     while (staged < 128 && dispatch.send(1, 2, {5, staged, 2, 0})) ++staged;
     REQUIRE(staged > 0);
     REQUIRE(staged < 128);
-    CHECK_FALSE(dispatch.broadcast(1, {5, -1, 2, 0}));
+    CHECK_FALSE(dispatch.send(1, 2, {5, -1, 2, 0}));
+    CHECK_FALSE(dispatch.send(1, -1, {5, -1, 2, 0}));
+    CHECK_FALSE(dispatch.send(1, 3, {5, -1, 2, 0}));
+    CHECK_FALSE(dispatch.send(1, i64{1} << 32, {5, -1, 2, 0}));
     CHECK_FALSE(dispatch.has_incoming(0));
     CHECK_FALSE(dispatch.has_incoming(1));
     for (i32 turn = 0; turn < staged && dispatch.has_incoming(2); ++turn) dispatch.drain(2);
@@ -244,16 +247,15 @@ TEST(cross_shard, cache_notify_fifo_wake_full_and_closed) {
     REQUIRE_EQ(received_count, staged + 2);
     for (i32 i = 0; i < staged; ++i) CHECK_EQ(received[i + 2], i);
 
-    REQUIRE(dispatch.broadcast(1, {5, 10, 2, 0}));
+    REQUIRE(dispatch.send(1, 0, {5, 10, 2, 0}));
     CHECK(dispatch.has_incoming(0));
     CHECK_FALSE(dispatch.has_incoming(1));
-    CHECK(dispatch.has_incoming(2));
+    CHECK_FALSE(dispatch.has_incoming(2));
     REQUIRE(dispatch.send(1, 1, {5, 11, 2, 0}));
     CHECK_EQ(received[received_count - 1], 11);
     dispatch.drain(0);
     dispatch.close(2);
     CHECK_FALSE(dispatch.send(1, 2, {5, 12, 2, 0}));
-    CHECK_FALSE(dispatch.broadcast(1, {5, 12, 2, 0}));
     CHECK_FALSE(dispatch.has_incoming(0));
 }
 
