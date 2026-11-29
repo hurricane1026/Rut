@@ -16607,10 +16607,10 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   stmt.span,
                                   lit_str("consistentHash cannot use failover"));
-        if (!up.has_address || up.dns_host.len != 0)
+        if (!up.has_address)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   stmt.span,
-                                  lit_str("consistentHash requires static IPv4 endpoints"));
+                                  lit_str("consistentHash requires IPv4 endpoints"));
         for (u32 i = 0; i < up.extra_count; ++i) {
             if (up.extra_ips[i] == up.ip && up.extra_ports[i] == up.port)
                 return frontend_error(FrontendError::UnsupportedSyntax,

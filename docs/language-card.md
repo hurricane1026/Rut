@@ -779,8 +779,7 @@ it does not contain or supply a selection policy. The `at "ip:port"` upstream
 form can remain: its callers must supply the argument. There is no default,
 inheritance, string spelling, numeric spelling, or policy alias.
 
-Consistent hashing uses weighted rendezvous selection over distinct static IPv4
-endpoints. Both `hash_key` and `hash_seed` are required only for `.consistentHash`:
+Consistent hashing uses weighted rendezvous selection over distinct IPv4 endpoints, including DNS startup snapshots. Both `hash_key` and `hash_seed` are required only for `.consistentHash`:
 
 ```swift
 route GET "/sticky" {
@@ -1083,8 +1082,10 @@ A native CLI gateway may declare one DNS upstream with
 `upstream api { host: "api.example", port: 8080 }`. Before creating listeners
 or shards, the gateway resolves a bounded IPv4 A/CNAME snapshot and assigns equal
 weight to up to eight distinct addresses. The compiler never queries DNS. The
-snapshot remains fixed after TTL expiry; live refresh, AAAA/SRV, DNS names in
-backend lists, and consistent-hash selection for DNS targets are absent. The
+snapshot remains fixed after TTL expiry; live refresh, AAAA/SRV,
+and DNS names in backend lists are absent. Consistent hashing uses the resolved
+IPv4 address and port as endpoint identity; answer order and duplicate A records
+do not change the mapping for the same snapshot. The
 name selects dial addresses only: HTTP Host, health-check authority, TLS SNI,
 and certificate identity retain their explicit existing configuration. Failure,
 no answer, timeout, or more than eight addresses prevents startup. The default

@@ -48776,6 +48776,34 @@ TEST(frontend, consistent_hash_arguments_and_key_types) {
     }
 }
 
+TEST(frontend, consistent_hash_dns_snapshot_and_endpoint_restrictions) {
+    const char* upstreams[] = {
+        "upstream api { host: \"service.test\" port: 9001 }",
+        "upstream api { }",
+        "upstream api { backends: [\"127.0.0.1:9001\", \"127.0.0.1:09001\"] }",
+        "upstream api { backends: [\"127.0.0.1:9001\", \"127.0.0.1:9002\"] failover: "
+        "[\"127.0.0.1:9002\"] }",
+    };
+    for (u32 i = 0; i < 4; ++i) {
+        const std::string source =
+            std::string(upstreams[i]) +
+            "\nroute GET \"/\" { return forward(api, load_balance: .consistentHash, "
+            "hash_key: req.path, hash_seed: \"0123456789abcdef0123456789abcdef\") }";
+        auto tokens = lex(lit(source.c_str()));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        if (!ast) {
+            CHECK(i != 0);
+            continue;
+        }
+        auto hir = analyze_file_heap(ast.value());
+        if (i == 0)
+            CHECK(hir);
+        else
+            CHECK_FALSE(hir);
+    }
+}
+
 TEST(frontend, passive_health_explicit_policy_validation) {
     const char* cases[] = {
         "tcp_failures: 2, timeouts: 1, http_failures: 3, successes: 1, "
@@ -50358,7 +50386,7 @@ TEST(frontend, upstream_connect_attempts_bounds_and_prebound) {
     CHECK_FALSE(parse_file_heap(duplicate.value()));
 }
 
-TEST(frontend, upstream_dns_is_native_artifact_only_and_static_hash_rejected) {
+TEST(frontend, upstream_dns_is_native_artifact_only_and_rejects_unsupported_forms) {
     auto tokens =
         lex(lit("upstream api { host: \"Api.Example.\" port: 8080 }\n"
                 "route GET \"/\" { return forward(api, load_balance: .roundRobin) }"));
@@ -50379,14 +50407,6 @@ TEST(frontend, upstream_dns_is_native_artifact_only_and_static_hash_rejected) {
     CHECK_EQ(strcmp(cfg.upstreams[0].dns_host, "api.example"), 0);
     CHECK_EQ(cfg.upstreams[0].dns_port, 8080u);
     rir.destroy();
-    auto hash_tokens =
-        lex(lit("upstream api { host: \"api.example\" port: 8080 }\n"
-                "route GET \"/\" { return forward(api, load_balance: .consistentHash, "
-                "hash_key: req.path, hash_seed: \"0123456789abcdef0123456789abcdef\") }"));
-    REQUIRE(hash_tokens);
-    auto hash_ast = parse_file_heap(hash_tokens.value());
-    REQUIRE(hash_ast);
-    CHECK_FALSE(analyze_file_heap(hash_ast.value()));
     for (const char* source :
          {"upstream api at \"service.test:8080\"",
           "upstream api { backends: [\"service.test:8080\"] }",
