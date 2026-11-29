@@ -1840,11 +1840,12 @@ shutdown { ... }     // per-shard, after drain
 ```
 
 Shard 0 schedules background timers and wakes the selected shards. Each selected
-shard executes the callback locally, taking the earliest scheduled firing
-first among admitted work. Timers use normal priority and soft deadlines, so
-a late trigger can still run. A busy shard keeps at most one queued firing per
-timer. Timers restart their intervals on reload and a shard discards messages
-for a different configuration.
+shard executes callbacks locally in order of earliest start deadline among
+admitted work. Timers use normal priority. A trigger must start before one
+interval has elapsed from its scheduled firing time. A busy shard keeps at
+most one queued firing per timer and skips expired triggers. Timers restart
+their intervals on reload and a shard discards messages for a different
+configuration.
 
 ## Rate limiting in Rut (the blessed algorithms — examples/ratelimit.rut)
 

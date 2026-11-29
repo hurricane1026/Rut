@@ -1919,11 +1919,18 @@ TEST(timer_dsl, out_of_range_shard_selector_detected_at_startup) {
     CHECK_EQ(cfg.first_out_of_range_timer_shard(/*shard_count=*/1), 1);
 }
 
+template <typename Loop>
+static void make_test_timer_due(Loop& loop, u32 timer) {
+    const u64 now = rut::monotonic_ns();
+    loop.timer_deadline_ns[timer] = now;
+    loop.background_timer_deadline_ns = now;
+}
+
 // Runtime filter: a shard-pinned timer fires only on the matching shard's loop.
 TEST(timer, shard_pinned_timer_fires_on_matching_shard_only) {
     using namespace rut;
     RouteConfig cfg{};
-    REQUIRE(cfg.add_timer("t", 1, /*interval_ms=*/1, &timer_probe_fn, /*shard=*/1));
+    REQUIRE(cfg.add_timer("t", 1, /*interval_ms=*/1000, &timer_probe_fn, /*shard=*/1));
 
     auto loop0 = std::make_unique<EpollEventLoop>();
     auto loop1 = std::make_unique<EpollEventLoop>();
@@ -1937,7 +1944,7 @@ TEST(timer, shard_pinned_timer_fires_on_matching_shard_only) {
 
     loop0->fire_due_timers();  // arm
     loop1->fire_due_timers();  // arm
-    usleep(5000);
+    make_test_timer_due(*loop1, 0);
     loop0->fire_due_timers();
     loop1->fire_due_timers();
     CHECK_EQ(loop0->timer_fire_count[0], 0);            // wrong shard: never fires
@@ -1949,10 +1956,10 @@ TEST(timer, shard_pinned_timer_fires_on_matching_shard_only) {
 
 TEST(timer, coordinator_dispatches_and_coalesces_by_config) {
     RouteConfig cfg{};
-    REQUIRE(cfg.add_timer("all", 3, 100, &timer_probe_fn));
-    REQUIRE(cfg.add_timer("remote", 6, 100, &timer_probe_fn, 1));
+    REQUIRE(cfg.add_timer("all", 3, 1000, &timer_probe_fn));
+    REQUIRE(cfg.add_timer("remote", 6, 1000, &timer_probe_fn, 1));
     RouteConfig replacement{};
-    REQUIRE(replacement.add_timer("replacement", 11, 100, &timer_probe_fn, 1));
+    REQUIRE(replacement.add_timer("replacement", 11, 1000, &timer_probe_fn, 1));
 
     auto scheduler = std::make_unique<EpollEventLoop>();
     auto worker = std::make_unique<EpollEventLoop>();
@@ -1975,9 +1982,8 @@ TEST(timer, coordinator_dispatches_and_coalesces_by_config) {
     scheduler->fire_due_timers();
 
     auto fire_scheduler = [&] {
-        scheduler->background_timer_deadline_ns = 1;
-        scheduler->timer_deadline_ns[0] = 1;
-        scheduler->timer_deadline_ns[1] = 1;
+        make_test_timer_due(*scheduler, 0);
+        scheduler->timer_deadline_ns[1] = scheduler->timer_deadline_ns[0];
         scheduler->fire_due_timers();
     };
     REQUIRE(worker->prepare_background_wait());
@@ -2016,16 +2022,16 @@ TEST(timer, coordinator_dispatches_and_coalesces_by_config) {
 TEST(timer, event_loop_fires_due_timer) {
     using namespace rut;
     RouteConfig cfg{};
-    REQUIRE(cfg.add_timer("t", 1, /*interval_ms=*/1, &timer_probe_fn));
+    REQUIRE(cfg.add_timer("t", 1, /*interval_ms=*/1000, &timer_probe_fn));
     auto loop = std::make_unique<EpollEventLoop>();
     REQUIRE(loop->pool.init(8));
     const RouteConfig* active = &cfg;
     loop->config_ptr = &active;
     g_timer_probe_calls = 0;
 
-    loop->fire_due_timers();  // first call arms the deadline (now + 1ms)
+    loop->fire_due_timers();  // first call arms the deadline
     CHECK_EQ(loop->timer_fire_count[0], 0);
-    usleep(5000);             // exceed the 1ms interval
+    make_test_timer_due(*loop, 0);
     loop->fire_due_timers();  // now due → fire
     CHECK_GE(loop->timer_fire_count[0], 1);
     CHECK_GE(g_timer_probe_calls, 1u);
@@ -2036,7 +2042,7 @@ TEST(timer, event_loop_fires_due_timer) {
 TEST(timer, event_loop_timer_json_allocates_scratch_and_counts_invocation) {
     using namespace rut;
     RouteConfig cfg{};
-    REQUIRE(cfg.add_timer("json", 1, 1, &timer_json_fn));
+    REQUIRE(cfg.add_timer("json", 1, 1000, &timer_json_fn));
     auto loop = std::make_unique<EpollEventLoop>();
     REQUIRE(loop->pool.init(8));
     const RouteConfig* active = &cfg;
@@ -2044,7 +2050,7 @@ TEST(timer, event_loop_timer_json_allocates_scratch_and_counts_invocation) {
     g_timer_json_calls = 0;
     g_timer_json_successes = 0;
     loop->fire_due_timers();
-    usleep(5000);
+    make_test_timer_due(*loop, 0);
     loop->fire_due_timers();
     CHECK_EQ(g_timer_json_calls, 1u);
     CHECK_EQ(g_timer_json_successes, 1u);
@@ -2055,7 +2061,7 @@ TEST(timer, event_loop_timer_json_allocates_scratch_and_counts_invocation) {
 TEST(timer, event_loop_timer_pool_failure_skips_and_reschedules) {
     using namespace rut;
     RouteConfig cfg{};
-    REQUIRE(cfg.add_timer("json", 1, 1, &timer_json_fn));
+    REQUIRE(cfg.add_timer("json", 1, 1000, &timer_json_fn));
     auto loop = std::make_unique<EpollEventLoop>();
     REQUIRE(loop->pool.init(8));
     const RouteConfig* active = &cfg;
@@ -2063,7 +2069,7 @@ TEST(timer, event_loop_timer_pool_failure_skips_and_reschedules) {
     g_timer_json_calls = 0;
     g_timer_json_successes = 0;
     loop->fire_due_timers();
-    usleep(5000);
+    make_test_timer_due(*loop, 0);
     u8* held[16]{};
     u32 held_count = 0;
     while (held_count < 16 && (held[held_count] = loop->pool.alloc()) != nullptr) held_count++;
@@ -2073,7 +2079,7 @@ TEST(timer, event_loop_timer_pool_failure_skips_and_reschedules) {
     CHECK_EQ(g_timer_json_successes, 0u);
     CHECK_EQ(loop->timer_fire_count[0], 0);
     for (u32 i = 0; i < held_count; ++i) loop->pool.free(held[i]);
-    usleep(5000);
+    make_test_timer_due(*loop, 0);
     loop->fire_due_timers();
     CHECK_EQ(g_timer_json_calls, 1u);
     CHECK_EQ(g_timer_json_successes, 1u);
@@ -2090,7 +2096,7 @@ TEST(timer, event_loop_timer_pool_failure_skips_and_reschedules) {
 TEST(timer, io_uring_loop_fires_due_timer) {
     using namespace rut;
     RouteConfig cfg{};
-    REQUIRE(cfg.add_timer("t", 1, /*interval_ms=*/1, &timer_probe_fn));
+    REQUIRE(cfg.add_timer("t", 1, /*interval_ms=*/1000, &timer_probe_fn));
     auto loop = std::make_unique<IoUringEventLoop>();
     REQUIRE(loop->pool.init(8));
     const RouteConfig* active = &cfg;
@@ -2099,7 +2105,7 @@ TEST(timer, io_uring_loop_fires_due_timer) {
 
     loop->fire_due_timers();  // arm
     CHECK_EQ(loop->timer_fire_count[0], 0);
-    usleep(5000);
+    make_test_timer_due(*loop, 0);
     loop->fire_due_timers();  // now due → fire
     CHECK_GE(loop->timer_fire_count[0], 1);
     CHECK_GE(g_timer_probe_calls, 1u);
@@ -2207,7 +2213,7 @@ TEST(timer, rearms_on_config_swap) {
     RouteConfig cfg_a{};
     REQUIRE(cfg_a.add_timer("a", 1, /*interval_ms=*/1, &timer_probe_fn));
     RouteConfig cfg_b{};
-    REQUIRE(cfg_b.add_timer("b", 1, /*interval_ms=*/1, &timer_probe_fn));
+    REQUIRE(cfg_b.add_timer("b", 1, /*interval_ms=*/1000, &timer_probe_fn));
 
     auto loop = std::make_unique<EpollEventLoop>();
     REQUIRE(loop->pool.init(8));
@@ -2217,11 +2223,14 @@ TEST(timer, rearms_on_config_swap) {
 
     // Hot reload: swap the active config. The next call must re-arm (not fire at
     // A's stale deadline), then fire only after B's interval elapses.
+    make_test_timer_due(*loop, 0);
+    const u64 before_swap = loop->timer_deadline_ns[0];
     active = &cfg_b;
     g_timer_probe_calls = 0;
     loop->fire_due_timers();  // detects the swap → re-arm, no fire
     CHECK_EQ(loop->timer_fire_count[0], 0);
-    usleep(5000);
+    CHECK_GT(loop->timer_deadline_ns[0], before_swap);
+    make_test_timer_due(*loop, 0);
     loop->fire_due_timers();  // B's timer now due → fire
     CHECK_GE(loop->timer_fire_count[0], 1);
     loop->pool.destroy();

@@ -7,7 +7,8 @@
 namespace rut {
 
 struct BackgroundTimerMessage {
-    ShardWorkSchedule schedule;
+    ShardWorkSchedule schedule;  // Hard start deadline.
+    u64 due_at_ns = 0;
     i64 generation = 0;
     i64 sequence = 0;
     u32 timer = 0;

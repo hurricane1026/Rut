@@ -4693,7 +4693,9 @@ the target is busy. Target wakeups are independent of the connection timeout whe
 Shard 0 arms deadlines when it activates a configuration. Messages carry the
 timer table's generation. A target discards a message whose generation differs
 from its active configuration, including during staggered reload adoption.
-After a delayed firing, the next interval starts from that firing without
+A trigger expires one interval after its scheduled firing time. A shard skips
+an expired trigger before invoking its callback. When shard 0 sees a due timer,
+it schedules the next firing one interval from the current time without
 replaying missed periods.
 
 Current callbacks run synchronously on their owning shard with scratch storage.
@@ -6923,8 +6925,11 @@ event loop through its normal shutdown sequence.
 
 #### Background timers as the first consumer
 
-Use a soft deadline equal to the scheduled firing time, and `normal` priority
-for existing DSL timers. Shard 0 publishes when that time arrives. An omitted
+Use `normal` priority for existing DSL timers. Shard 0 publishes when the
+scheduled firing time arrives. The message carries that time and a hard start
+deadline one interval later. The target orders admitted work by that deadline
+and skips a trigger if its deadline has arrived before the callback starts.
+Priority breaks deadline ties and execution remains cooperative. An omitted
 `shard:` targets each shard, including shard 0 through its own ready queue.
 `shard: N` targets only N. The receiving shard resolves the timer slot against
 its active config before invoking the callback. If multiple timers have the same
@@ -6944,8 +6949,8 @@ scheduled it. On reload, shard 0 rearms the intervals. A destination discards a
 trigger for a generation it has not adopted or has already replaced. If a
 target ring is full, skip that occurrence for that target and try again next
 period. The runtime records full-ring, coalesced, stale-generation, and
-late-start counts in shard-owned state. Exporting those counters to operators
-is a follow-up.
+expired-trigger and late-start counts in shard-owned state. Exporting those
+counters to operators is a follow-up.
 
 Timer links carry a typed inline payload containing the config generation,
 timer slot, and trigger sequence. The receiving shard orders the messages in
