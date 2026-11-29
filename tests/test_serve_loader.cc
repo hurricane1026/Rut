@@ -6402,13 +6402,13 @@ route POST "/http" {
         source += test.comparison;
         source += " else { return 403 }\nreturn 200\n}\n";
         auto path = write_file(dir, "app.rut", source.c_str());
-        LoadedProgram program;
+        auto program = std::make_unique<LoadedProgram>();
         LoadError err;
-        REQUIRE(load_rut_program(path.c_str(), program, err));
+        REQUIRE(load_rut_program(path.c_str(), *program, err));
         std::filesystem::remove(path);
         std::filesystem::remove(helper_path);
-        REQUIRE_EQ(program.config.route_count, 2u);
-        const auto handler = program.config.routes[0].ws_frame_handler;
+        REQUIRE_EQ(program->config.route_count, 2u);
+        const auto handler = program->config.routes[0].ws_frame_handler;
         REQUIRE(handler);
         for (bool client : {false, true}) {
             for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
@@ -6441,11 +6441,11 @@ route GET "/ws" { return websocket(ws) { msg in
     msg.forward(text)
 } })rut";
     auto path = write_file(dir, "pointer.rut", source);
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
     std::filesystem::remove(path);
-    const auto& route = program.config.routes[0];
+    const auto& route = program->config.routes[0];
     REQUIRE(route.ws_frame_handler);
     CHECK(route.ws_forward_text.source == WsTextSource::Dynamic);
     for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
@@ -7769,10 +7769,10 @@ TEST(serve_loader, websocket_close_reason_is_owned_and_validated) {
                                  "upstream backend at \"127.0.0.1:9999\"\n"
                                  "route GET \"/ws\" { return websocket(backend) { message in "
                                  "message.close(1008, \"policy\\0\\u{20ac}\") } }\n");
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
-    const auto& route = program.config.routes[0];
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
+    const auto& route = program->config.routes[0];
     const char expected[] = "policy\0\xe2\x82\xac";
     REQUIRE_EQ(route.ws_close_reason.len, sizeof(expected) - 1);
     CHECK(memcmp(route.ws_close_reason.ptr, expected, sizeof(expected) - 1) == 0);
@@ -7807,7 +7807,7 @@ TEST(serve_loader, websocket_close_reason_is_owned_and_validated) {
             "/bad", 0, id.value(), route.ws_frame_handler, 4, 1008, {}, reason));
     }
     CHECK_EQ(cfg.route_count, 0u);
-    program.destroy();
+    program->destroy();
 }
 
 TEST(serve_loader, websocket_guard_close_policies_reach_wire) {
@@ -7824,10 +7824,10 @@ TEST(serve_loader, websocket_guard_close_policies_reach_wire) {
         "guard !message.fromClient || !message.text.hasPrefix(\"d\") else { message.close(4001, "
         "\"fourth\") }\n"
         "message.close(1000, \"default\") } }\n");
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
-    const auto& route = program.config.routes[0];
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
+    const auto& route = program->config.routes[0];
     REQUIRE_EQ(route.ws_close_policy_count, 4u);
     const u16 codes[] = {1008, 1009, 1011, 4001, 1000};
     const Str reasons[] = {
@@ -7878,7 +7878,7 @@ TEST(serve_loader, websocket_guard_close_policies_reach_wire) {
     CHECK_FALSE(cfg.add_ws_terminate(
         "/bad", 0, id.value(), route.ws_frame_handler, 4, 1000, {}, {}, invalid, 5));
     CHECK_EQ(cfg.route_count, 0u);
-    program.destroy();
+    program->destroy();
 }
 
 TEST(serve_loader, websocket_guard_close_first_failure_and_bare_default) {
@@ -9192,17 +9192,17 @@ route GET "/old" { return redirect({scheme: .http, authority: .static,
   target_path: "/new", body: b"fixed-302"}) }
 )rut";
     const std::string path = write_file("/tmp/rut_serve_loader_fixed_302", "app.rut", source);
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
     REQUIRE(std::filesystem::remove(path));
     CHECK_FALSE(std::filesystem::exists(path));
-    REQUIRE_EQ(program.rir.module.redirect_policy_count, 1u);
-    REQUIRE_EQ(program.config.redirect_policy_count, 1u);
-    REQUIRE_EQ(program.config.route_count, 1u);
-    REQUIRE(program.config.redirect_policy_id_is_valid(1));
-    const auto& lowered = program.rir.module.redirect_policies[0];
-    const auto& owned = program.config.redirect_policies[0];
+    REQUIRE_EQ(program->rir.module.redirect_policy_count, 1u);
+    REQUIRE_EQ(program->config.redirect_policy_count, 1u);
+    REQUIRE_EQ(program->config.route_count, 1u);
+    REQUIRE(program->config.redirect_policy_id_is_valid(1));
+    const auto& lowered = program->rir.module.redirect_policies[0];
+    const auto& owned = program->config.redirect_policies[0];
     CHECK_EQ(owned.status_code, 302u);
     CHECK(owned.reason.eq({"Moved Temporarily", 17}));
     CHECK(owned.static_authority.eq({"redirect.example", 16}));
@@ -9210,13 +9210,13 @@ route GET "/old" { return redirect({scheme: .http, authority: .static,
     CHECK_NE(owned.reason.ptr, lowered.reason.ptr);
     CHECK_NE(owned.static_authority.ptr, lowered.static_authority.ptr);
     CHECK_NE(owned.body.ptr, lowered.body.ptr);
-    REQUIRE_EQ(program.config.routes[0].action, RouteAction::JitHandler);
-    REQUIRE(program.config.routes[0].fn != nullptr);
-    program.rir.destroy();
-    REQUIRE(program.config.redirect_policy_id_is_valid(1));
-    CHECK(program.config.redirect_policies[0].reason.eq({"Moved Temporarily", 17}));
-    CHECK(program.config.redirect_policies[0].body.eq({"fixed-302", 9}));
-    program.destroy();
+    REQUIRE_EQ(program->config.routes[0].action, RouteAction::JitHandler);
+    REQUIRE(program->config.routes[0].fn != nullptr);
+    program->rir.destroy();
+    REQUIRE(program->config.redirect_policy_id_is_valid(1));
+    CHECK(program->config.redirect_policies[0].reason.eq({"Moved Temporarily", 17}));
+    CHECK(program->config.redirect_policies[0].body.eq({"fixed-302", 9}));
+    program->destroy();
 
     const char invalid_source[] = R"rut(
 route GET "/old" { return redirect({scheme: .http, authority: .static,
@@ -9228,14 +9228,14 @@ route GET "/old" { return redirect({scheme: .http, authority: .static,
 )rut";
     const std::string invalid_path =
         write_file("/tmp/rut_serve_loader_fixed_303", "app.rut", invalid_source);
-    LoadedProgram rejected;
+    auto rejected = std::make_unique<LoadedProgram>();
     LoadError rejected_error;
-    CHECK_FALSE(load_rut_program(invalid_path.c_str(), rejected, rejected_error));
-    CHECK_EQ(rejected.config.redirect_policy_count, 0u);
-    CHECK_EQ(rejected.config.route_count, 0u);
-    CHECK_FALSE(rejected.jit_inited);
-    CHECK_EQ(rejected.rir.module.redirect_policy_count, 0u);
-    rejected.destroy();
+    CHECK_FALSE(load_rut_program(invalid_path.c_str(), *rejected, rejected_error));
+    CHECK_EQ(rejected->config.redirect_policy_count, 0u);
+    CHECK_EQ(rejected->config.route_count, 0u);
+    CHECK_FALSE(rejected->jit_inited);
+    CHECK_EQ(rejected->rir.module.redirect_policy_count, 0u);
+    rejected->destroy();
 }
 
 TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
@@ -9522,10 +9522,10 @@ TEST(serve_loader, websocket_guard_text_policies_reach_wire) {
                    " guard message.text != \"c\" else { message.forward(\"third\") }\n"
                    " guard message.text != \"d\" else { message.forward(\"fourth\") }\n"
                    " message.forward(\"default\") } }\n");
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
-    const auto& route = program.config.routes[0];
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
+    const auto& route = program->config.routes[0];
 
     REQUIRE_EQ(route.ws_forward_text_count, 4u);
     const Str texts[] = {{"one\0\xe2\x82\xac", 7}, {}, {"third", 5}, {"fourth", 6}, {"default", 7}};
@@ -9607,7 +9607,7 @@ TEST(serve_loader, websocket_guard_text_policies_reach_wire) {
     CHECK_FALSE(cfg.add_ws_terminate(
         "/bad", 0, id.value(), route.ws_frame_handler, 4, 1000, {}, {}, nullptr, 0, nullptr, 5));
     CHECK_EQ(cfg.route_count, 0u);
-    program.destroy();
+    program->destroy();
 }
 
 TEST(serve_loader, websocket_mixed_guard_text_and_close_policies) {
@@ -9865,20 +9865,20 @@ TEST(serve_loader, websocket_connection_context_keeps_owned_metadata_and_helper_
 TEST(serve_loader, websocket_cache_effects_keep_identity_and_clock_across_messages) {
     const auto path =
         write_file("/tmp/rut_ws_cache_context", "app.rut", test::ws_cache_context::kSource);
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError error;
-    REQUIRE(load_rut_program(path.c_str(), program, error));
-    activate_rut_program(program);
+    REQUIRE(load_rut_program(path.c_str(), *program, error));
+    activate_rut_program(*program);
     const auto changed_path = write_file(
         "/tmp/rut_ws_cache_context", "changed.rut", test::ws_cache_context::kReorderedSource);
-    LoadedProgram changed;
-    REQUIRE(load_rut_program(changed_path.c_str(), changed, error));
+    auto changed = std::make_unique<LoadedProgram>();
+    REQUIRE(load_rut_program(changed_path.c_str(), *changed, error));
     REQUIRE_EQ(unlink(path.c_str()), 0);
     REQUIRE_EQ(unlink(changed_path.c_str()), 0);
     test::ws_cache_context::check(
-        _tc, program.config, changed.config, [&]() { activate_rut_program(changed); });
-    changed.destroy();
-    program.destroy();
+        _tc, program->config, changed->config, [&]() { activate_rut_program(*changed); });
+    changed->destroy();
+    program->destroy();
 }
 #endif
 
