@@ -84,7 +84,8 @@ void live_dns_tick() {
                                            now,
                                            expires);
     if (result == 0 && now - live_dns_started < 3000) return;
-    if (result == 1 && !live_dns_query.result.overflow && live_dns_query.result.count == 1) {
+    if (result == 1 && !live_dns_query.result.overflow && live_dns_query.result.count == 1 &&
+        live_dns_query.result.addresses[0] != 0) {
         live_dns_control.slots[i].publish(live_dns_query.result.addresses[0],
                                           live_dns_deadline(expires));
         live_dns_next[i] = expires > now ? expires : now + 1000;
@@ -1635,8 +1636,9 @@ int main(int argc, char** argv) {
             for (u32 i = 0; i < program.config.upstream_count; ++i) {
                 const auto& target = program.config.upstreams[i];
                 if (!target.dns_host[0]) continue;
-                if (target.addr_count != 1 || target.tls.enabled || target.http2 ||
-                    target.failover_mask || target.hc_enabled || target.passive_health.enabled ||
+                if (target.addr_count != 1 || target.addrs[0].sin_addr.s_addr == 0 ||
+                    target.tls.enabled || target.http2 || target.failover_mask ||
+                    target.hc_enabled || target.passive_health.enabled ||
                     target.hc_require_initial_success || target.minimum_healthy_weight_percent) {
                     write_str(
                         "live upstream DNS requires one IPv4 address and no TLS, H2, failover or "

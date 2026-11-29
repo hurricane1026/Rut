@@ -19,6 +19,7 @@ class State:
     mode = 'alias'
     queries = 0
     tcp_queries = 0
+    zero_answered = threading.Event()
 
     def answer(self, data, tcp=False):
         self.queries += 1
@@ -38,10 +39,21 @@ class State:
             return None
         if self.mode == 'missing':
             return data[:2] + struct.pack('!HHHHH', 0x8183, 1, 0, 0, 0) + question
+        if self.mode == 'zero':
+            self.zero_answered.set()
         ips = [1, 2] if self.mode == 'multi' else [2 if self.mode == 'two' else 1]
         records = b''.join(b'\xc0\x0c' + struct.pack('!HHIH', 1, 1, 1, 4) +
-                           bytes([127, 0, 0, i]) for i in ips)
+                           (bytes(4) if self.mode == 'zero' else bytes([127, 0, 0, i])) for i in ips)
         return data[:2] + struct.pack('!HHHHH', 0x8180, 1, len(ips), 0, 0) + question + records
+
+
+class CountingServer(http.server.ThreadingHTTPServer):
+    accepted = 0
+
+    def get_request(self):
+        request = super().get_request()
+        self.accepted += 1
+        return request
 
 
 class Origin(http.server.BaseHTTPRequestHandler):
@@ -72,8 +84,8 @@ def main():
     udp = socketserver.ThreadingUDPServer(('127.0.0.1', tcp.server_address[1]), Udp)
     tcp.daemon_threads = udp.daemon_threads = True
     tcp.state = udp.state = state
-    origins = [http.server.ThreadingHTTPServer(('127.0.0.1', 0), Origin)]
-    origins.append(http.server.ThreadingHTTPServer(('127.0.0.2', origins[0].server_port), Origin))
+    origins = [CountingServer(('127.0.0.1', 0), Origin)]
+    origins.append(CountingServer(('127.0.0.2', origins[0].server_port), Origin))
     for server in [tcp, udp, *origins]:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -81,17 +93,20 @@ def main():
             root = Path(directory)
             source = root / 'gateway.rut'
             source.write_text(f'upstream api {{ host: "service.test" port: {origins[0].server_port} }}\n'
-                              'route GET "/" { return forward(api, load_balance: .roundRobin) }\n')
+                              'route GET "/" { return forward(api, load_balance: .roundRobin) }\n'
+                              'route GET "/connect" { let ev = wait(upstream(api).connect()) '
+                              'if ev.ok { return 204 } else { return 502 } }\n')
             for value in ('-1', '3601', 'bad'):
                 invalid = subprocess.run([args.server, '--upstream-dns-stale-ttl', value],
                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=5)
                 assert invalid.returncode != 0 and b'upstream-dns-stale-ttl' in invalid.stdout
-            state.mode = 'multi'
-            rejected = subprocess.run([args.server, '0', str(source), '--backend', args.backend,
-                                       '--upstream-dns-resolver', f'127.0.0.1:{tcp.server_address[1]}',
-                                       '--upstream-dns-stale-ttl', '2', '--shards', '2'],
-                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
-            assert rejected.returncode != 0 and b'one IPv4 address' in rejected.stdout, rejected.stdout
+            for invalid_mode in ('multi', 'zero'):
+                state.mode = invalid_mode
+                rejected = subprocess.run([args.server, '0', str(source), '--backend', args.backend,
+                                           '--upstream-dns-resolver', f'127.0.0.1:{tcp.server_address[1]}',
+                                           '--upstream-dns-stale-ttl', '2', '--shards', '2'],
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+                assert rejected.returncode != 0 and b'one IPv4 address' in rejected.stdout, rejected.stdout
             state.mode = 'alias'
             log = root / 'log'
             with log.open('wb') as output:
@@ -131,6 +146,10 @@ def main():
                     raise AssertionError((expected, result, log.read_text(errors='replace')))
 
                 wait_for((200, b'127.0.0.1'))
+                accepted = sum(server.accepted for server in origins)
+                assert request('/connect')[0] == 503
+                time.sleep(.2)
+                assert sum(server.accepted for server in origins) == accepted
                 old = []
                 worker = threading.Thread(target=lambda: old.append(request('/slow')))
                 worker.start()
@@ -152,6 +171,19 @@ def main():
                 assert status == 503 and time.monotonic() - changed < 5
                 state.mode = 'one'
                 wait_for((200, b'127.0.0.1'))
+                state.zero_answered.clear()
+                state.mode = 'zero'
+                assert state.zero_answered.wait(3)  # refresh has received 0.0.0.0
+                assert request() == (200, b'127.0.0.1')
+                end = time.monotonic() + 3
+                while time.monotonic() < end:
+                    status, _ = request()
+                    if status == 503:
+                        break
+                    time.sleep(.1)
+                assert status == 503
+                state.mode = 'one'
+                wait_for((200, b'127.0.0.1'))
                 state.mode = 'timeout'
                 changed = time.monotonic()
                 while time.monotonic() - changed < 5:
@@ -160,6 +192,42 @@ def main():
                         break
                     time.sleep(.1)
                 assert status == 503 and time.monotonic() - changed < 5
+                state.mode = 'two'
+                wait_for((200, b'127.0.0.2'), timeout=10)
+            finally:
+                proc.terminate()
+                proc.wait(timeout=10)
+
+            # With zero grace, a failed refresh cannot serve beyond the last TTL.
+            state.mode = 'one'
+            zero_log = root / 'zero.log'
+            with zero_log.open('wb') as output:
+                proc = subprocess.Popen([args.server, '0', str(source), '--backend', args.backend,
+                                         '--upstream-dns-resolver', f'127.0.0.1:{tcp.server_address[1]}',
+                                         '--upstream-dns-stale-ttl', '0', '--no-pin', '--shards', '2',
+                                         '--drain', '0'], stdout=output, stderr=subprocess.STDOUT)
+            try:
+                end = time.monotonic() + 60
+                match = None
+                while time.monotonic() < end:
+                    text = zero_log.read_text(errors='replace')
+                    match = re.search(r'Listening on port (\d+)', text)
+                    if match or proc.poll() is not None:
+                        break
+                    time.sleep(.05)
+                assert match, text
+                port = int(match[1])
+                wait_for((200, b'127.0.0.1'))
+                state.mode = 'timeout'
+                changed = time.monotonic()
+                while time.monotonic() - changed < 2.5:
+                    status, _ = request()
+                    if status == 503:
+                        break
+                    time.sleep(.05)
+                assert status == 503 and time.monotonic() - changed < 2.5
+                time.sleep(.3)
+                assert request()[0] == 503
                 state.mode = 'two'
                 wait_for((200, b'127.0.0.2'), timeout=10)
             finally:

@@ -5161,8 +5161,12 @@ void handle_jit_outcome(Loop* loop,
                     return;
                 }
                 const auto& target = config->upstreams[upstream_id];
+                bool live_dns_wait = false;
+                if constexpr (requires { loop->live_dns_target(config, upstream_id); })
+                    live_dns_wait = loop->live_dns_target(config, upstream_id);
                 const u64 kStartUs = monotonic_us();
                 const bool kCanConnect =
+                    !live_dns_wait &&
                     ((target.failover_mask == 0 && !target.hc_require_initial_success) ||
                      current_health_generation(loop, config)) &&
                     !target.http2 && !(target.tls.enabled && conn.req_wants_upgrade) &&
