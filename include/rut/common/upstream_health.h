@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/http_header_validation.h"
 #include "rut/common/route_host.h"
 #include "rut/common/types.h"
 
@@ -23,6 +24,44 @@ inline bool active_health_host_valid(Str authority) {
     u16 length = 0;
     return route_host_from_authority(authority, normalized, &length);
 }
+
+// Fixed, owned probe-only fields. Each dictionary entry emits one wire field.
+struct ActiveHealthHeaders {
+    static constexpr u32 kMaxCount = 8;
+    static constexpr u32 kMaxName = 63;
+    static constexpr u32 kMaxValue = 255;
+    struct Entry {
+        char name[kMaxName]{};
+        char value[kMaxValue]{};
+        u16 name_len = 0;
+        u16 value_len = 0;
+    };
+    Entry entries[kMaxCount]{};
+    u32 count = 0;
+
+    bool valid() const {
+        if (count > kMaxCount) return false;
+        for (u32 i = 0; i < count; ++i) {
+            const auto& e = entries[i];
+            if (e.name_len > kMaxName || e.value_len > kMaxValue ||
+                validate_response_header(e.name, e.name_len, e.value, e.value_len) !=
+                    HttpHeaderValidation::Ok ||
+                http_header_name_eq_ci(e.name, e.name_len, "Host", 4) ||
+                http_header_name_eq_ci(e.name, e.name_len, "User-Agent", 10) ||
+                http_header_name_eq_ci(e.name, e.name_len, "Keep-Alive", 10) ||
+                http_header_name_eq_ci(e.name, e.name_len, "Trailer", 7) ||
+                http_header_name_eq_ci(e.name, e.name_len, "TE", 2) ||
+                http_header_name_eq_ci(e.name, e.name_len, "Upgrade", 7) ||
+                http_header_name_eq_ci(e.name, e.name_len, "Proxy-Connection", 16))
+                return false;
+            for (u32 j = 0; j < i; ++j)
+                if (http_header_name_eq_ci(
+                        e.name, e.name_len, entries[j].name, entries[j].name_len))
+                    return false;
+        }
+        return true;
+    }
+};
 
 struct ActiveHealthThresholds {
     static constexpr u32 kMax = 255;

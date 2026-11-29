@@ -4724,10 +4724,10 @@ TEST(serve_loader, websocket_terminate_rewrites_fixed_text) {
                                  " guard message.fromClient else { message.forward() }\n"
                                  " guard message.isText else { message.drop() }\n"
                                  " message.forward(\"rewritten\\0text\")\n} }\n");
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
-    const auto& route = program.config.routes[0];
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
+    const auto& route = program->config.routes[0];
     REQUIRE_EQ(route.ws_forward_text.prefix.len, 14u);
     CHECK(memcmp(route.ws_forward_text.prefix.ptr, "rewritten\0text", 14) == 0);
     const auto handler = route.ws_frame_handler;
@@ -4758,7 +4758,7 @@ TEST(serve_loader, websocket_terminate_rewrites_fixed_text) {
     REQUIRE_EQ(produced, 16u);
     CHECK_EQ(out[0], 0x81);
     CHECK(memcmp(out + 2, "rewritten\0text", 14) == 0);
-    program.destroy();
+    program->destroy();
 }
 
 TEST(serve_loader, websocket_binary_replacements_retain_bytes_and_select_mixed_branch_types) {
@@ -4775,10 +4775,10 @@ route GET "/ws" { return websocket(backend, maxMessageSize: 4b) { message in
 } }
 )rut");
     // The default must fit the route limit too.
-    LoadedProgram invalid;
+    auto invalid = std::make_unique<LoadedProgram>();
     LoadError err;
-    CHECK_FALSE(load_rut_program(path.c_str(), invalid, err));
-    invalid.destroy();
+    CHECK_FALSE(load_rut_program(path.c_str(), *invalid, err));
+    invalid->destroy();
     const auto valid_path = write_file(dir, "valid.rut", R"rut(
 upstream backend at "127.0.0.1:9999"
 route GET "/ws" { return websocket(backend, maxMessageSize: 5b) { message in
@@ -4789,10 +4789,10 @@ route GET "/ws" { return websocket(backend, maxMessageSize: 5b) { message in
     message.forward(b"\x80\x00end")
 } }
 )rut");
-    LoadedProgram program;
-    REQUIRE(load_rut_program(valid_path.c_str(), program, err));
+    auto program = std::make_unique<LoadedProgram>();
+    REQUIRE(load_rut_program(valid_path.c_str(), *program, err));
     REQUIRE_EQ(unlink(valid_path.c_str()), 0);
-    const auto& route = program.config.routes[0];
+    const auto& route = program->config.routes[0];
     REQUIRE_EQ(route.ws_forward_text_count, 3u);
     CHECK(route.ws_forward_text.source == WsTextSource::LiteralBinary);
     const Str expected[] = {{"\0\xff", 2}, {"text", 4}, {"c", 1}, {}, {"\x80\0end", 5}};
@@ -4822,7 +4822,7 @@ route GET "/ws" { return websocket(backend, maxMessageSize: 5b) { message in
         CHECK_EQ(out[0], i == 1 || i == 2 ? 0x81u : 0x82u);
         if (expected[i].len) CHECK(memcmp(out + 2, expected[i].ptr, expected[i].len) == 0);
     }
-    program.destroy();
+    program->destroy();
 }
 
 TEST(serve_loader, websocket_affix_rewrites_retain_independent_branch_and_default_views) {
@@ -4839,10 +4839,10 @@ TEST(serve_loader, websocket_affix_rewrites_retain_independent_branch_and_defaul
                    " guard message.text != \"c\" else { message.forward(\"pre\" + message.text) }\n"
                    " guard message.text != \"d\" else { message.forward(\"fixed\") }\n"
                    " message.forward(\"[\" + message.text + \"]\") } }\n");
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
-    const auto& route = program.config.routes[0];
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
+    const auto& route = program->config.routes[0];
 
     REQUIRE_EQ(route.ws_forward_text_count, 4u);
     const Str expected[] = {
@@ -4896,7 +4896,7 @@ TEST(serve_loader, websocket_affix_rewrites_retain_independent_branch_and_defaul
                                             1));
     }
     CHECK_EQ(config.route_count, 0u);
-    program.destroy();
+    program->destroy();
 }
 
 TEST(serve_loader, websocket_terminate_empty_rewrite_and_invalid_config) {
@@ -4905,10 +4905,10 @@ TEST(serve_loader, websocket_terminate_empty_rewrite_and_invalid_config) {
         "app.rut",
         "upstream backend at \"127.0.0.1:9999\"\n"
         "route GET \"/ws\" { return websocket(backend) { message in message.forward(\"\") } }\n");
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
-    const auto& route = program.config.routes[0];
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
+    const auto& route = program->config.routes[0];
     CHECK_EQ(route.ws_forward_text.prefix.len, 0u);
     CHECK(route.ws_frame_handler(nullptr, WsOpcode::Text, nullptr, 0, true) ==
           WsFrameAction::ForwardText);
@@ -4923,7 +4923,7 @@ TEST(serve_loader, websocket_terminate_empty_rewrite_and_invalid_config) {
     CHECK_FALSE(config.add_ws_terminate(
         "/c", 0, id.value(), route.ws_frame_handler, 4, 1000, {nullptr, 1}));
     CHECK_EQ(config.route_count, 0u);
-    program.destroy();
+    program->destroy();
 }
 
 TEST(serve_loader, attach_ws_terminate_to_jit_is_exact_and_fail_atomic) {
@@ -4932,10 +4932,10 @@ TEST(serve_loader, attach_ws_terminate_to_jit_is_exact_and_fail_atomic) {
         "app.rut",
         "upstream backend at \"127.0.0.1:9999\"\n"
         "route GET \"/ws\" { return websocket(backend) { message in message.forward() } }\n");
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
-    const RouteEntry& source_route = program.config.routes[0];
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
+    const RouteEntry& source_route = program->config.routes[0];
     REQUIRE(source_route.fn);
     REQUIRE(source_route.ws_frame_handler);
 
@@ -4966,7 +4966,7 @@ TEST(serve_loader, attach_ws_terminate_to_jit_is_exact_and_fail_atomic) {
     CHECK(config.attach_ws_terminate_to_jit(0, "/ws", 'G', upstream.value(), handler, capacity));
     CHECK(config.routes[0].ws_terminate);
     CHECK(config.routes[0].ws_frame_handler == handler);
-    program.destroy();
+    program->destroy();
 }
 
 TEST(serve_loader, websocket_json_string_regex_matches_decoded_whole_values) {
@@ -5047,10 +5047,10 @@ route GET "/ws" { return websocket(ws) { message in
  guard message.text.matches(re".+") && text.matches(re"a\x00€b") else { message.drop() }
  message.forward(text)
 } })rut");
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
-    const auto handler = program.config.routes[0].ws_frame_handler;
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
+    const auto handler = program->config.routes[0].ws_frame_handler;
     for (const char* payload : {R"("a\u0000\u20acb")", R"("a\u0000€b")"}) {
         CHECK(handler(nullptr,
                       WsOpcode::Binary,
@@ -5065,7 +5065,7 @@ route GET "/ws" { return websocket(ws) { message in
                       strlen(payload),
                       true) == WsFrameAction::Drop);
     }
-    program.destroy();
+    program->destroy();
 }
 
 TEST(serve_loader, websocket_direct_json_scalar_comparisons_preserve_optional_truth_tables) {
@@ -5351,10 +5351,10 @@ route GET "/ws" { return websocket(backend) { message in
         source += conditions[c];
         source += " else { message.close(1008) }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_json_fields", "app.rut", source.c_str());
-        LoadedProgram program;
+        auto program = std::make_unique<LoadedProgram>();
         LoadError err;
-        REQUIRE(load_rut_program(path.c_str(), program, err));
-        const auto& route = program.config.routes[0];
+        REQUIRE(load_rut_program(path.c_str(), *program, err));
+        const auto& route = program->config.routes[0];
         const auto handler = route.ws_frame_handler;
         REQUIRE(handler);
         for (u32 i = 0; i < 8; ++i) {
@@ -5421,7 +5421,7 @@ route GET "/ws" { return websocket(backend) { message in
                 }
             }
         }
-        program.destroy();
+        program->destroy();
     }
 }
 
@@ -5671,10 +5671,10 @@ TEST(serve_loader, websocket_json_bool_alias_comparison_truth_table) {
         source += kCases[i].condition;
         source += " else { message.drop() }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_json_bool_truth_table", "app.rut", source.c_str());
-        LoadedProgram program;
+        auto program = std::make_unique<LoadedProgram>();
         LoadError err;
-        REQUIRE(load_rut_program(path.c_str(), program, err));
-        const auto& route = program.config.routes[0];
+        REQUIRE(load_rut_program(path.c_str(), *program, err));
+        const auto& route = program->config.routes[0];
         const auto handler = route.ws_frame_handler;
         REQUIRE(handler);
         for (const auto& [payload, expected] :
@@ -5702,7 +5702,7 @@ TEST(serve_loader, websocket_json_bool_alias_comparison_truth_table) {
         CHECK(handler(nullptr, WsOpcode::Text, reinterpret_cast<const u8*>("{"), 1, true) ==
               WsFrameAction::ClosePolicy0);
         REQUIRE_EQ(route.ws_close_policy_count, 3u);
-        program.destroy();
+        program->destroy();
     }
 
     const char* root_source = R"rut(upstream backend at "127.0.0.1:9999"
@@ -5764,10 +5764,10 @@ TEST(serve_loader, websocket_json_int_alias_uses_exact_signed64_comparisons) {
         source += kCases[c].condition;
         source += " else { message.drop() }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_json_int_comparisons", "app.rut", source.c_str());
-        LoadedProgram program;
+        auto program = std::make_unique<LoadedProgram>();
         LoadError err;
-        REQUIRE(load_rut_program(path.c_str(), program, err));
-        const auto& route = program.config.routes[0];
+        REQUIRE(load_rut_program(path.c_str(), *program, err));
+        const auto& route = program->config.routes[0];
         const auto handler = route.ws_frame_handler;
         REQUIRE(handler);
         const bool expected[] = {kCases[c].accepts_min,
@@ -5805,7 +5805,7 @@ TEST(serve_loader, websocket_json_int_alias_uses_exact_signed64_comparisons) {
         CHECK(handler(nullptr, WsOpcode::Text, reinterpret_cast<const u8*>("{"), 1, true) ==
               WsFrameAction::ClosePolicy0);
         REQUIRE_EQ(route.ws_close_policy_count, 3u);
-        program.destroy();
+        program->destroy();
     }
 
     const char* range_source = R"rut(upstream backend at "127.0.0.1:9999"
@@ -5933,10 +5933,10 @@ TEST(serve_loader, websocket_json_kind_and_count_guards_use_exact_types) {
             source.replace(pos, 6, test.literal);
             source += " else { message.drop() }\nmessage.forward() } }\n";
             auto path = write_file("/tmp/rut_ws_json_kind_policy", "app.rut", source.c_str());
-            LoadedProgram program;
+            auto program = std::make_unique<LoadedProgram>();
             LoadError err;
-            REQUIRE(load_rut_program(path.c_str(), program, err));
-            const auto handler = program.config.routes[0].ws_frame_handler;
+            REQUIRE(load_rut_program(path.c_str(), *program, err));
+            const auto handler = program->config.routes[0].ws_frame_handler;
             REQUIRE(handler);
             for (bool from_client : kDirections) {
                 for (WsOpcode opcode : kOpcodes) {
@@ -5957,8 +5957,8 @@ TEST(serve_loader, websocket_json_kind_and_count_guards_use_exact_types) {
                           true) == ((strcmp(test.literal, "null") == 0) != invert
                                         ? WsFrameAction::Forward
                                         : WsFrameAction::Drop));
-            REQUIRE_EQ(program.config.routes[0].ws_close_policy_count, 3u);
-            program.destroy();
+            REQUIRE_EQ(program->config.routes[0].ws_close_policy_count, 3u);
+            program->destroy();
         }
     }
 
@@ -5972,10 +5972,10 @@ route GET "/ws" { return websocket(backend) { message in
 } }
 )rut";
     auto kind_or_path = write_file("/tmp/rut_ws_json_kind_or", "app.rut", kind_or_source);
-    LoadedProgram kind_or_program;
+    auto kind_or_program = std::make_unique<LoadedProgram>();
     LoadError kind_or_err;
-    REQUIRE(load_rut_program(kind_or_path.c_str(), kind_or_program, kind_or_err));
-    const auto kind_or_handler = kind_or_program.config.routes[0].ws_frame_handler;
+    REQUIRE(load_rut_program(kind_or_path.c_str(), *kind_or_program, kind_or_err));
+    const auto kind_or_handler = kind_or_program->config.routes[0].ws_frame_handler;
     REQUIRE(kind_or_handler);
     struct KindOrCase {
         const char* payload;
@@ -5992,7 +5992,7 @@ route GET "/ws" { return websocket(backend) { message in
                               strlen(test.payload),
                               true) == test.expected);
     }
-    kind_or_program.destroy();
+    kind_or_program->destroy();
 
     struct CountCase {
         const char* condition;
@@ -6029,10 +6029,10 @@ route GET "/ws" { return websocket(backend) { message in
         source += test.condition;
         source += " else { message.drop() }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_json_count_policy", "app.rut", source.c_str());
-        LoadedProgram program;
+        auto program = std::make_unique<LoadedProgram>();
         LoadError err;
-        REQUIRE(load_rut_program(path.c_str(), program, err));
-        const auto handler = program.config.routes[0].ws_frame_handler;
+        REQUIRE(load_rut_program(path.c_str(), *program, err));
+        const auto handler = program->config.routes[0].ws_frame_handler;
         REQUIRE(handler);
         const bool expected[] = {test.zero, test.one, test.two, test.zero, test.two};
         for (u32 i = 0; i < sizeof(kPayloads) / sizeof(kPayloads[0]); ++i) {
@@ -6058,8 +6058,8 @@ route GET "/ws" { return websocket(backend) { message in
         }
         CHECK(handler(nullptr, WsOpcode::Text, reinterpret_cast<const u8*>("{}"), 2, true) ==
               WsFrameAction::ClosePolicy1);
-        REQUIRE_EQ(program.config.routes[0].ws_close_policy_count, 3u);
-        program.destroy();
+        REQUIRE_EQ(program->config.routes[0].ws_close_policy_count, 3u);
+        program->destroy();
     }
 
     const char* root_count_source = R"rut(upstream backend at "127.0.0.1:9999"
@@ -6071,10 +6071,10 @@ route GET "/ws" { return websocket(backend) { message in
 } }
 )rut";
     auto path = write_file("/tmp/rut_ws_json_count_root", "app.rut", root_count_source);
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
-    const auto handler = program.config.routes[0].ws_frame_handler;
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
+    const auto handler = program->config.routes[0].ws_frame_handler;
     REQUIRE(handler);
     CHECK(handler(nullptr, WsOpcode::Text, reinterpret_cast<const u8*>("[]"), 2, true) ==
           WsFrameAction::Forward);
@@ -6082,7 +6082,7 @@ route GET "/ws" { return websocket(backend) { message in
           WsFrameAction::Forward);
     CHECK(handler(nullptr, WsOpcode::Text, reinterpret_cast<const u8*>("null"), 4, true) ==
           WsFrameAction::ClosePolicy1);
-    program.destroy();
+    program->destroy();
 }
 
 TEST(serve_loader, websocket_typed_message_helpers_share_scalar_predicates_with_http) {
@@ -6098,11 +6098,11 @@ route GET "/ws" { return websocket(backend) { message in
 } }
 )rut";
     auto path = write_file("/tmp/rut_ws_typed_helpers", "app.rut", source);
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
-    REQUIRE_EQ(program.config.route_count, 2u);
-    const auto handler = program.config.routes[1].ws_frame_handler;
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
+    REQUIRE_EQ(program->config.route_count, 2u);
+    const auto handler = program->config.routes[1].ws_frame_handler;
     REQUIRE(handler);
     const Str payloads[] = {{"o\0k", 3}, {"oak", 3}, {"no", 2}, {"", 0}, {"oaks", 4}};
     const bool flags[] = {false, true};
@@ -6120,7 +6120,7 @@ route GET "/ws" { return websocket(backend) { message in
             }
         }
     }
-    program.destroy();
+    program->destroy();
 }
 
 TEST(serve_loader, websocket_typed_boolean_comparisons_and_constants) {
@@ -6144,10 +6144,10 @@ TEST(serve_loader, websocket_typed_boolean_comparisons_and_constants) {
         source += conditions[i];
         source += " else { message.drop() }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_typed_bools", "app.rut", source.c_str());
-        LoadedProgram program;
+        auto program = std::make_unique<LoadedProgram>();
         LoadError err;
-        REQUIRE(load_rut_program(path.c_str(), program, err));
-        const auto handler = program.config.routes[0].ws_frame_handler;
+        REQUIRE(load_rut_program(path.c_str(), *program, err));
+        const auto handler = program->config.routes[0].ws_frame_handler;
         REQUIRE(handler);
         for (bool client : flags) {
             for (WsOpcode op : opcodes) {
@@ -6160,7 +6160,7 @@ TEST(serve_loader, websocket_typed_boolean_comparisons_and_constants) {
                       (pass ? WsFrameAction::Forward : WsFrameAction::Drop));
             }
         }
-        program.destroy();
+        program->destroy();
     }
 }
 
@@ -6402,13 +6402,13 @@ route POST "/http" {
         source += test.comparison;
         source += " else { return 403 }\nreturn 200\n}\n";
         auto path = write_file(dir, "app.rut", source.c_str());
-        LoadedProgram program;
+        auto program = std::make_unique<LoadedProgram>();
         LoadError err;
-        REQUIRE(load_rut_program(path.c_str(), program, err));
+        REQUIRE(load_rut_program(path.c_str(), *program, err));
         std::filesystem::remove(path);
         std::filesystem::remove(helper_path);
-        REQUIRE_EQ(program.config.route_count, 2u);
-        const auto handler = program.config.routes[0].ws_frame_handler;
+        REQUIRE_EQ(program->config.route_count, 2u);
+        const auto handler = program->config.routes[0].ws_frame_handler;
         REQUIRE(handler);
         for (bool client : {false, true}) {
             for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
@@ -6441,11 +6441,11 @@ route GET "/ws" { return websocket(ws) { msg in
     msg.forward(text)
 } })rut";
     auto path = write_file(dir, "pointer.rut", source);
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
     std::filesystem::remove(path);
-    const auto& route = program.config.routes[0];
+    const auto& route = program->config.routes[0];
     REQUIRE(route.ws_frame_handler);
     CHECK(route.ws_forward_text.source == WsTextSource::Dynamic);
     for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
@@ -7769,10 +7769,10 @@ TEST(serve_loader, websocket_close_reason_is_owned_and_validated) {
                                  "upstream backend at \"127.0.0.1:9999\"\n"
                                  "route GET \"/ws\" { return websocket(backend) { message in "
                                  "message.close(1008, \"policy\\0\\u{20ac}\") } }\n");
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
-    const auto& route = program.config.routes[0];
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
+    const auto& route = program->config.routes[0];
     const char expected[] = "policy\0\xe2\x82\xac";
     REQUIRE_EQ(route.ws_close_reason.len, sizeof(expected) - 1);
     CHECK(memcmp(route.ws_close_reason.ptr, expected, sizeof(expected) - 1) == 0);
@@ -7807,7 +7807,7 @@ TEST(serve_loader, websocket_close_reason_is_owned_and_validated) {
             "/bad", 0, id.value(), route.ws_frame_handler, 4, 1008, {}, reason));
     }
     CHECK_EQ(cfg.route_count, 0u);
-    program.destroy();
+    program->destroy();
 }
 
 TEST(serve_loader, websocket_guard_close_policies_reach_wire) {
@@ -7824,10 +7824,10 @@ TEST(serve_loader, websocket_guard_close_policies_reach_wire) {
         "guard !message.fromClient || !message.text.hasPrefix(\"d\") else { message.close(4001, "
         "\"fourth\") }\n"
         "message.close(1000, \"default\") } }\n");
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
-    const auto& route = program.config.routes[0];
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
+    const auto& route = program->config.routes[0];
     REQUIRE_EQ(route.ws_close_policy_count, 4u);
     const u16 codes[] = {1008, 1009, 1011, 4001, 1000};
     const Str reasons[] = {
@@ -7878,7 +7878,7 @@ TEST(serve_loader, websocket_guard_close_policies_reach_wire) {
     CHECK_FALSE(cfg.add_ws_terminate(
         "/bad", 0, id.value(), route.ws_frame_handler, 4, 1000, {}, {}, invalid, 5));
     CHECK_EQ(cfg.route_count, 0u);
-    program.destroy();
+    program->destroy();
 }
 
 TEST(serve_loader, websocket_guard_close_first_failure_and_bare_default) {
@@ -9192,17 +9192,17 @@ route GET "/old" { return redirect({scheme: .http, authority: .static,
   target_path: "/new", body: b"fixed-302"}) }
 )rut";
     const std::string path = write_file("/tmp/rut_serve_loader_fixed_302", "app.rut", source);
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
     REQUIRE(std::filesystem::remove(path));
     CHECK_FALSE(std::filesystem::exists(path));
-    REQUIRE_EQ(program.rir.module.redirect_policy_count, 1u);
-    REQUIRE_EQ(program.config.redirect_policy_count, 1u);
-    REQUIRE_EQ(program.config.route_count, 1u);
-    REQUIRE(program.config.redirect_policy_id_is_valid(1));
-    const auto& lowered = program.rir.module.redirect_policies[0];
-    const auto& owned = program.config.redirect_policies[0];
+    REQUIRE_EQ(program->rir.module.redirect_policy_count, 1u);
+    REQUIRE_EQ(program->config.redirect_policy_count, 1u);
+    REQUIRE_EQ(program->config.route_count, 1u);
+    REQUIRE(program->config.redirect_policy_id_is_valid(1));
+    const auto& lowered = program->rir.module.redirect_policies[0];
+    const auto& owned = program->config.redirect_policies[0];
     CHECK_EQ(owned.status_code, 302u);
     CHECK(owned.reason.eq({"Moved Temporarily", 17}));
     CHECK(owned.static_authority.eq({"redirect.example", 16}));
@@ -9210,13 +9210,13 @@ route GET "/old" { return redirect({scheme: .http, authority: .static,
     CHECK_NE(owned.reason.ptr, lowered.reason.ptr);
     CHECK_NE(owned.static_authority.ptr, lowered.static_authority.ptr);
     CHECK_NE(owned.body.ptr, lowered.body.ptr);
-    REQUIRE_EQ(program.config.routes[0].action, RouteAction::JitHandler);
-    REQUIRE(program.config.routes[0].fn != nullptr);
-    program.rir.destroy();
-    REQUIRE(program.config.redirect_policy_id_is_valid(1));
-    CHECK(program.config.redirect_policies[0].reason.eq({"Moved Temporarily", 17}));
-    CHECK(program.config.redirect_policies[0].body.eq({"fixed-302", 9}));
-    program.destroy();
+    REQUIRE_EQ(program->config.routes[0].action, RouteAction::JitHandler);
+    REQUIRE(program->config.routes[0].fn != nullptr);
+    program->rir.destroy();
+    REQUIRE(program->config.redirect_policy_id_is_valid(1));
+    CHECK(program->config.redirect_policies[0].reason.eq({"Moved Temporarily", 17}));
+    CHECK(program->config.redirect_policies[0].body.eq({"fixed-302", 9}));
+    program->destroy();
 
     const char invalid_source[] = R"rut(
 route GET "/old" { return redirect({scheme: .http, authority: .static,
@@ -9228,14 +9228,14 @@ route GET "/old" { return redirect({scheme: .http, authority: .static,
 )rut";
     const std::string invalid_path =
         write_file("/tmp/rut_serve_loader_fixed_303", "app.rut", invalid_source);
-    LoadedProgram rejected;
+    auto rejected = std::make_unique<LoadedProgram>();
     LoadError rejected_error;
-    CHECK_FALSE(load_rut_program(invalid_path.c_str(), rejected, rejected_error));
-    CHECK_EQ(rejected.config.redirect_policy_count, 0u);
-    CHECK_EQ(rejected.config.route_count, 0u);
-    CHECK_FALSE(rejected.jit_inited);
-    CHECK_EQ(rejected.rir.module.redirect_policy_count, 0u);
-    rejected.destroy();
+    CHECK_FALSE(load_rut_program(invalid_path.c_str(), *rejected, rejected_error));
+    CHECK_EQ(rejected->config.redirect_policy_count, 0u);
+    CHECK_EQ(rejected->config.route_count, 0u);
+    CHECK_FALSE(rejected->jit_inited);
+    CHECK_EQ(rejected->rir.module.redirect_policy_count, 0u);
+    rejected->destroy();
 }
 
 TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
@@ -9522,10 +9522,10 @@ TEST(serve_loader, websocket_guard_text_policies_reach_wire) {
                    " guard message.text != \"c\" else { message.forward(\"third\") }\n"
                    " guard message.text != \"d\" else { message.forward(\"fourth\") }\n"
                    " message.forward(\"default\") } }\n");
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError err;
-    REQUIRE(load_rut_program(path.c_str(), program, err));
-    const auto& route = program.config.routes[0];
+    REQUIRE(load_rut_program(path.c_str(), *program, err));
+    const auto& route = program->config.routes[0];
 
     REQUIRE_EQ(route.ws_forward_text_count, 4u);
     const Str texts[] = {{"one\0\xe2\x82\xac", 7}, {}, {"third", 5}, {"fourth", 6}, {"default", 7}};
@@ -9607,7 +9607,7 @@ TEST(serve_loader, websocket_guard_text_policies_reach_wire) {
     CHECK_FALSE(cfg.add_ws_terminate(
         "/bad", 0, id.value(), route.ws_frame_handler, 4, 1000, {}, {}, nullptr, 0, nullptr, 5));
     CHECK_EQ(cfg.route_count, 0u);
-    program.destroy();
+    program->destroy();
 }
 
 TEST(serve_loader, websocket_mixed_guard_text_and_close_policies) {
@@ -9865,20 +9865,20 @@ TEST(serve_loader, websocket_connection_context_keeps_owned_metadata_and_helper_
 TEST(serve_loader, websocket_cache_effects_keep_identity_and_clock_across_messages) {
     const auto path =
         write_file("/tmp/rut_ws_cache_context", "app.rut", test::ws_cache_context::kSource);
-    LoadedProgram program;
+    auto program = std::make_unique<LoadedProgram>();
     LoadError error;
-    REQUIRE(load_rut_program(path.c_str(), program, error));
-    activate_rut_program(program);
+    REQUIRE(load_rut_program(path.c_str(), *program, error));
+    activate_rut_program(*program);
     const auto changed_path = write_file(
         "/tmp/rut_ws_cache_context", "changed.rut", test::ws_cache_context::kReorderedSource);
-    LoadedProgram changed;
-    REQUIRE(load_rut_program(changed_path.c_str(), changed, error));
+    auto changed = std::make_unique<LoadedProgram>();
+    REQUIRE(load_rut_program(changed_path.c_str(), *changed, error));
     REQUIRE_EQ(unlink(path.c_str()), 0);
     REQUIRE_EQ(unlink(changed_path.c_str()), 0);
     test::ws_cache_context::check(
-        _tc, program.config, changed.config, [&]() { activate_rut_program(changed); });
-    changed.destroy();
-    program.destroy();
+        _tc, program->config, changed->config, [&]() { activate_rut_program(*changed); });
+    changed->destroy();
+    program->destroy();
 }
 #endif
 

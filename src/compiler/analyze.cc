@@ -22967,6 +22967,25 @@ static FrontendResult<HirModule*> analyze_file_internal(
         up.tls = item.upstream.tls;
         up.http2 = item.upstream.http2;
         up.hc_enabled = item.upstream.hc_enabled;
+        up.hc_headers.count = item.upstream.hc_header_count;
+        for (u32 h = 0; h < up.hc_headers.count; ++h) {
+            const Str name = item.upstream.hc_header_names[h];
+            auto decoded =
+                decoded_expression_string(item.upstream.hc_header_values[h], mod, item.span);
+            if (!decoded) return core::make_unexpected(decoded.error());
+            const Str value = decoded.value();
+            if (value.len > ActiveHealthHeaders::kMaxValue ||
+                validate_response_header(name.ptr, name.len, value.ptr, value.len) !=
+                    HttpHeaderValidation::Ok)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      item.span,
+                                      lit_str("invalid active health header value"));
+            auto& entry = up.hc_headers.entries[h];
+            entry.name_len = static_cast<u16>(name.len);
+            entry.value_len = static_cast<u16>(value.len);
+            for (u32 j = 0; j < name.len; ++j) entry.name[j] = name.ptr[j];
+            for (u32 j = 0; j < value.len; ++j) entry.value[j] = value.ptr[j];
+        }
         up.hc_host = item.upstream.hc_host_lit;
         up.hc_path = item.upstream.hc_path_lit;
         up.hc_interval_ms = item.upstream.hc_interval_ms;

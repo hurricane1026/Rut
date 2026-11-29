@@ -674,11 +674,13 @@ bool RouteConfig::set_upstream_health_check(u32 uid,
                                             bool require_initial_success,
                                             u32 unhealthy_interval_ms,
                                             u8 concurrency,
-                                            ActiveHealthStatuses unhealthy) {
+                                            ActiveHealthStatuses unhealthy,
+                                            ActiveHealthHeaders headers) {
     if (uid >= upstream_count) return false;
     UpstreamTarget& up = upstreams[uid];
     if ((interval_ms == 0 && (!up.passive_health.valid() || up.http2)) ||
-        concurrency > UpstreamTarget::kMaxBackends ||
+        concurrency > UpstreamTarget::kMaxBackends || !headers.valid() ||
+        (headers.count && type == ActiveHealthType::Tcp) ||
         (host.len && (!active_health_host_valid(host) || type == ActiveHealthType::Tcp)) ||
         path_len >= sizeof(up.hc_path) ||
         !valid_active_health_check(type,
@@ -695,6 +697,7 @@ bool RouteConfig::set_upstream_health_check(u32 uid,
                                    unhealthy) ||
         (up.http2 && type != ActiveHealthType::Tcp))
         return false;
+    up.hc_headers = headers;
     for (u32 i = 0; i < host.len; ++i) up.hc_host[i] = host.ptr[i];
     up.hc_host[host.len] = '\0';
     up.hc_host_len = host.len;

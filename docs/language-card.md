@@ -1023,6 +1023,15 @@ through `wait(upstream(...).connect())` use target eligibility but do not report
 business HTTP verdicts. No retry-on-status, live DNS refresh, manual health API or
 cross-shard health synchronization is not implied. Native ABI 28 requires rebuilding
 older artifacts. See [passive-health implementation](passive-health.md).
+Active HTTP/HTTPS `health_check` supports optional static `headers: { "X-Probe": "ready" }`.
+It accepts at most eight distinct case-insensitive names, each an HTTP token of at most
+63 bytes, and one value per name of at most 255 bytes (empty is allowed). Thus the
+aggregate name and value bytes are at most 2544. Values reject control bytes except
+horizontal tab; values use normal string literal escapes. Host, User-Agent, Content-Length, Transfer-Encoding, Connection,
+Keep-Alive, Proxy-Connection, TE, Trailer and Upgrade are reserved. TCP checks reject
+this field. These headers are sent only on probes; the existing `host` option still
+controls the probe Host authority.
+
 An active `health_check` may also set `unhealthy_interval: 2s` using the same
 positive duration bounds as `interval`. For a positive `interval`, the first check uses `interval`.
 After each issued probe, the next due time uses `unhealthy_interval` while

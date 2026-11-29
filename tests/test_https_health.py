@@ -18,12 +18,13 @@ def main():
     parser.add_argument('--backend', required=True)
     args = parser.parse_args()
     fixtures = Path(__file__).resolve().parent / 'fixtures'
-    state = {'stall': False, 'probes': 0, 'hosts': set(), 'sni': set(), 'status': 302}
+    state = {'stall': False, 'probes': 0, 'hosts': set(), 'headers': set(), 'sni': set(), 'status': 302}
 
     class Origin(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             state['probes'] += 1
             state['hosts'].add(self.headers.get('Host'))
+            state['headers'].add((self.headers.get('Host'), self.headers.get('X-Probe')))
             if state['stall']:
                 time.sleep(4)
             try:
@@ -61,7 +62,7 @@ def main():
                 f'route GET "/{name}" {{ let ev = wait(upstream({name}).connect()) '
                 'if ev.ok { return 204 } else { return 502 } }\n'
                 for name, ca, hostname, host, thresholds in [
-                    ('good', cert, 'localhost', ', host: "Tenant.Example:8443"', ''),
+                    ('good', cert, 'localhost', ', host: "Tenant.Example:8443", headers: { "X-Probe": "ready" }', ''),
                     ('default', cert, 'localhost', '', ''),
                     ('wrong', cert, 'wrong.example', '', ''),
                     ('untrusted', other, 'localhost', '', ''),
@@ -109,6 +110,7 @@ def main():
                 wait(lambda: request('/default') == 204 and
                      f'127.0.0.1:{origin.server_port}' in state['hosts'] and
                      'Tenant.Example:8443' in state['hosts'], 'probe Host mismatch')
+                assert ('Tenant.Example:8443', 'ready') in state['headers']
                 assert 'localhost' in state['sni']
                 wait(lambda: request('/wrong') == 503 and request('/untrusted') == 503,
                      'invalid TLS identity or trust did not eject')

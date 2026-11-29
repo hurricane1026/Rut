@@ -17,6 +17,15 @@ upstream api {
 route GET "/" { return forward(api, load_balance: .roundRobin) }
 ```
 
+Active HTTP/HTTPS `health_check` supports optional static `headers: { "X-Probe": "ready" }`.
+It accepts at most eight distinct case-insensitive names, each an HTTP token of at most
+63 bytes, and one value per name of at most 255 bytes (empty is allowed). Thus the
+aggregate name and value bytes are at most 2544. Values reject control bytes except
+horizontal tab; values use normal string literal escapes. Host, User-Agent, Content-Length, Transfer-Encoding, Connection,
+Keep-Alive, Proxy-Connection, TE, Trailer and Upgrade are reserved. TCP checks reject
+this field. These headers are sent only on probes; the existing `host` option still
+controls the probe Host authority.
+
 ## Probe modes
 
 - HTTP is the default, optionally spelled `type: .http`. Linux epoll and io_uring

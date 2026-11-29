@@ -1773,6 +1773,15 @@ own cadence and deferred targets rotate fairly under the cap. Global sweep and
 resource limits still apply. Native artifact version 36 requires rebuilding
 older artifacts.
 
+Active HTTP/HTTPS `health_check` supports optional static `headers: { "X-Probe": "ready" }`.
+It accepts at most eight distinct case-insensitive names, each an HTTP token of at most
+63 bytes, and one value per name of at most 255 bytes (empty is allowed). Thus the
+aggregate name and value bytes are at most 2544. Values reject control bytes except
+horizontal tab; values use normal string literal escapes. Host, User-Agent, Content-Length, Transfer-Encoding, Connection,
+Keep-Alive, Proxy-Connection, TE, Trailer and Upgrade are reserved. TCP checks reject
+this field. These headers are sent only on probes; the existing `host` option still
+controls the probe Host authority.
+
 An active `health_check` may also set `unhealthy_interval: 2s` using the same
 positive duration bounds as `interval`. For a positive `interval`, the first check uses `interval`.
 After each issued probe, the next due time uses `unhealthy_interval` while

@@ -24,6 +24,8 @@ def main():
     healthy = {'A': 200, 'B': 200, 'disabled': 200}
     probes = Counter()
     hosts = {}
+    probe_headers = {}
+    business_headers = []
     data_requests = Counter()
     servers, threads = [], []
     process = None
@@ -35,8 +37,10 @@ def main():
                         if self.path in ('/healthz', '/strict-healthz', '/backup-healthz'):
                             probes[self.path, label] += 1
                             hosts[self.path, label] = self.headers.get('Host')
+                            probe_headers[self.path, label] = self.headers.get('X-Probe')
                             code = healthy[label]
                         else:
+                            business_headers.append(self.headers.get('X-Probe'))
                             data_requests[label] += 1
                             code = 200  # Health endpoint controls eligibility independently.
                     body = label.encode()
@@ -76,6 +80,7 @@ upstream strict {{
     backends: [{entries}]
     minimum_healthy_weight_percent: 51
     health_check: {{ path: "/strict-healthz", interval: 1s, host: "Probe.Example:8080",
+                     headers: {{ "X-Probe": "ready", "X-Empty": "" }},
                      healthy_statuses: [200, 302],
                     failure_threshold: 2, success_threshold: 3 }}
 }}
@@ -143,11 +148,15 @@ route GET "/strict-connect" {{
                 for label, origin in zip(('A', 'B'), servers):
                     assert hosts['/healthz', label] == f'127.0.0.1:{origin.server_port}', hosts
                     assert hosts['/strict-healthz', label] == 'Probe.Example:8080', hosts
+                    assert probe_headers['/strict-healthz', label] == 'ready'
+                    assert probe_headers['/healthz', label] is None
             for protocol, request, strict in [
                     ('H1', h1, lambda: h1('/strict')),
                     ('H2', lambda: h2_request(port, '/', []),
                      lambda: h2_request(port, '/strict', []))]:
                 initial = Counter(request() for _ in range(20))
+                with lock:
+                    assert all(value is None for value in business_headers)
                 assert initial == {(200, b'A'): 10, (200, b'B'): 10}, (protocol, initial)
                 assert h1('/strict-connect')[0] == 204
                 assert all(h1('/backup') == (200, b'A') for _ in range(4))

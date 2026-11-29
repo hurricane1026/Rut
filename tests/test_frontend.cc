@@ -50954,3 +50954,57 @@ TEST(frontend, tcp_classified_http_threshold_is_rejected) {
     REQUIRE(lexed);
     CHECK(!parse_file_heap(lexed.value()));
 }
+
+TEST(frontend, active_probe_headers_validation) {
+    for (const char* fields :
+         {"path: \"/\" interval: 1s headers: { \"X-Test\": \"ok\", \"x-test\": \"two\" }",
+          "path: \"/\" interval: 1s headers: { \"Host\": \"example\" }",
+          "path: \"/\" interval: 1s headers: { \"Keep-Alive\": \"x\" }",
+          "path: \"/\" interval: 1s headers: { \"Content-Length\": \"0\" }",
+          "path: \"/\" interval: 1s headers: { \"bad name\": \"x\" }",
+          "type: .tcp interval: 1s headers: { \"X-Test\": \"x\" }",
+          "path: \"/\" interval: 1s headers: {} headers: {}"}) {
+        char source[512];
+        snprintf(source, sizeof(source), "upstream api { health_check: { %s } }", fields);
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        CHECK_FALSE(parse_file_heap(tokens.value()));
+    }
+    ActiveHealthHeaders headers{};
+    headers.count = 1;
+    auto& entry = headers.entries[0];
+    entry.name[0] = 'X';
+    entry.name_len = 1;
+    entry.value[0] = '\n';
+    entry.value_len = 1;
+    CHECK_FALSE(headers.valid());
+    entry.value_len = 0;
+    CHECK(headers.valid());
+    headers.count = ActiveHealthHeaders::kMaxCount + 1;
+    CHECK_FALSE(headers.valid());
+}
+
+TEST(frontend, active_probe_header_decodes_and_validates_values) {
+    for (const char* value : {R"rut(a\nb)rut", R"rut(a\rb)rut", R"rut(a\0b)rut"}) {
+        char source[512];
+        snprintf(source,
+                 sizeof(source),
+                 "upstream api { health_check: { path: \"/\", interval: 1s, headers: { \"X\": "
+                 "\"%s\" } } }",
+                 value);
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        CHECK_FALSE(analyze_file_heap(ast.value()));
+    }
+    auto tokens = lex(lit(
+        R"rut(upstream api { host: "127.0.0.1", port: 80, health_check: { path: "/", interval: 1s, headers: { "X": "a\"b" } } })rut"));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    const auto& header = hir.value().upstreams[0].hc_headers.entries[0];
+    CHECK((Str{header.value, header.value_len}.eq(lit("a\"b"))));
+}

@@ -591,6 +591,10 @@ bool load_native_program(const char* source,
             return fail("invalid native upstream response header timeout");
         if (!target.passive_health.valid() || (target.passive_health.enabled && target.http2))
             return fail("invalid native upstream passive health policy");
+        if (!target.hc_headers.valid() ||
+            (target.hc_headers.count &&
+             (!target.hc_enabled || target.hc_type == ActiveHealthType::Tcp)))
+            return fail("invalid native upstream health headers");
         if (target.hc_host_len >= sizeof(target.hc_host) ||
             (target.hc_host_len &&
              (!target.hc_enabled ||
