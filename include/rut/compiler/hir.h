@@ -74,6 +74,7 @@ struct HirUpstream {
     bool http2 = false;
     bool hc_enabled = false;
     Str hc_host{};
+    Str hc_https_sni{};
     ActiveHealthHeaders hc_headers{};
     Str hc_path{};
     u32 hc_interval_ms = 0;

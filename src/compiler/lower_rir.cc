@@ -4541,6 +4541,15 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         out.module.upstreams[i].http2 = mir.upstreams[i].http2;
         out.module.upstreams[i].hc_enabled = mir.upstreams[i].hc_enabled;
         out.module.upstreams[i].hc_headers = mir.upstreams[i].hc_headers;
+        const Str src_hc_sni = mir.upstreams[i].hc_https_sni;
+        char* hc_sni_buf = nullptr;
+        if (src_hc_sni.len) {
+            hc_sni_buf = out.module.arena->alloc_array<char>(src_hc_sni.len);
+            if (!hc_sni_buf)
+                return frontend_error(FrontendError::OutOfMemory, mir.upstreams[i].span);
+            for (u32 k = 0; k < src_hc_sni.len; ++k) hc_sni_buf[k] = src_hc_sni.ptr[k];
+        }
+        out.module.upstreams[i].hc_https_sni = {hc_sni_buf, src_hc_sni.len};
         const Str src_hc_host = mir.upstreams[i].hc_host;
         char* hc_host_buf = nullptr;
         if (src_hc_host.len > 0) {

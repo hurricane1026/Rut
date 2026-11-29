@@ -595,6 +595,13 @@ bool load_native_program(const char* source,
             (target.hc_headers.count &&
              (!target.hc_enabled || target.hc_type == ActiveHealthType::Tcp)))
             return fail("invalid native upstream health headers");
+        if (target.hc_https_sni_len >= sizeof(target.hc_https_sni) ||
+            (target.hc_https_sni_len &&
+             (!target.hc_enabled || !target.tls.enabled || target.http2 ||
+              target.hc_type != ActiveHealthType::Http ||
+              target.hc_https_sni[target.hc_https_sni_len] != 0 ||
+              !valid_probe_tls_name({target.hc_https_sni, target.hc_https_sni_len}))))
+            return fail("invalid native upstream health TLS identity");
         if (target.hc_host_len >= sizeof(target.hc_host) ||
             (target.hc_host_len &&
              (!target.hc_enabled ||

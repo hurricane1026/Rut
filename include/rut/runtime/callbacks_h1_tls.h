@@ -343,7 +343,12 @@ bool h1_tls_connect(Loop* loop, Connection& owner, const void* addr, u32 addr_le
     state->owner = &owner;
     state->transport = transport;
     state->owner_upstream_episode = owner.upstream_episode;
-    state->tls_spec = owner.request_config->upstreams[owner.upstream_idx].tls;
+    const auto& upstream = owner.request_config->upstreams[owner.upstream_idx];
+    state->tls_spec = upstream.tls;
+    if (owner.is_health_probe && upstream.hc_https_sni_len) {
+        for (u32 i = 0; i <= upstream.hc_https_sni_len; ++i)
+            state->tls_spec.server_name[i] = upstream.hc_https_sni[i];
+    }
     if (!init_tls_client_context(state->context, state->tls_spec, false)) {
         loop->pool.free(memory);
         loop->free_conn(*transport);

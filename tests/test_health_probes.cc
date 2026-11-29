@@ -6,7 +6,9 @@
 #include <new>
 
 #include <arpa/inet.h>
+#include <openssl/ssl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -1256,6 +1258,114 @@ TEST(health_probe, iouring_tls_detach_keeps_guard_until_recv_cancel_drains) {
     CHECK_EQ(rig.loop->active_count(), 0u);
     rig.loop->sweep_health_probes();
     CHECK(probe_in_flight(0, 1));
+}
+
+struct ProbeTlsPeer {
+    i32 listener = -1;
+    SSL_CTX* ctx = nullptr;
+    pthread_t thread{};
+    bool started = false;
+    char sni[254]{};
+    char request[512]{};
+    bool start(i32 fd) {
+        listener = fd;
+        ctx = SSL_CTX_new(TLS_server_method());
+        if (!ctx ||
+            SSL_CTX_use_certificate_chain_file(ctx, RUT_TLS_FIXTURES "/localhost_cert.pem") != 1 ||
+            SSL_CTX_use_PrivateKey_file(
+                ctx, RUT_TLS_FIXTURES "/localhost_key.pem", SSL_FILETYPE_PEM) != 1)
+            return false;
+        started = pthread_create(&thread, nullptr, run, this) == 0;
+        return started;
+    }
+    static void* run(void* arg) {
+        auto& self = *static_cast<ProbeTlsPeer*>(arg);
+        pollfd event{self.listener, POLLIN, 0};
+        if (poll(&event, 1, 3000) <= 0) return nullptr;
+        const i32 fd = accept(self.listener, nullptr, nullptr);
+        if (fd < 0) return nullptr;
+        timeval timeout{3, 0};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+        SSL* ssl = SSL_new(self.ctx);
+        if (ssl && SSL_set_fd(ssl, fd) == 1 && SSL_accept(ssl) == 1) {
+            const char* name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+            if (name) snprintf(self.sni, sizeof(self.sni), "%s", name);
+            if (SSL_read(ssl, self.request, sizeof(self.request) - 1) > 0) {
+                static constexpr char response[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+                (void)SSL_write(ssl, response, sizeof(response) - 1);
+            }
+        }
+        if (ssl) SSL_free(ssl);
+        close(fd);
+        return nullptr;
+    }
+    void join() {
+        if (started) {
+            pthread_join(thread, nullptr);
+            started = false;
+        }
+    }
+    ~ProbeTlsPeer() {
+        join();
+        if (ctx) SSL_CTX_free(ctx);
+    }
+};
+
+template <typename Loop>
+void tls_probe_identity_verification(rut::test::TestCase* _tc, bool mismatch) {
+    ProbeRig<Loop> rig;
+    REQUIRE(rig.init());
+    auto& target = rig.owner.config->upstreams[0];
+    target.tls.enabled = true;
+    strcpy(target.tls.ca, RUT_TLS_FIXTURES "/localhost_cert.pem");
+    strcpy(target.tls.server_name, "business.example");
+    const char* name = mismatch ? "wrong.example" : "localhost";
+    strcpy(target.hc_https_sni, name);
+    target.hc_https_sni_len = static_cast<u32>(strlen(name));
+    ProbeTlsPeer peer;
+    REQUIRE(peer.start(rig.listener.fd));
+    REQUIRE(start_health_probe(rig.loop, 0, 0));
+    REQUIRE(rig.until([&] { return !probe_in_flight(0, 0); }));
+    peer.join();
+    CHECK_EQ(backend_ejected(0, 0, ~u64{0}), mismatch);
+    if (!mismatch) {
+        CHECK_EQ(strcmp(peer.sni, "localhost"), 0);
+        CHECK(strstr(peer.request, "Host: 127.0.0.1:") != nullptr);
+        CHECK_EQ(strcmp(target.tls.server_name, "business.example"), 0);
+    }
+}
+TEST(health_probe, epoll_tls_probe_identity_verification) {
+    tls_probe_identity_verification<EpollEventLoop>(_tc, false);
+    tls_probe_identity_verification<EpollEventLoop>(_tc, true);
+}
+TEST(health_probe, iouring_tls_probe_identity_verification) {
+    tls_probe_identity_verification<IoUringEventLoop>(_tc, false);
+    tls_probe_identity_verification<IoUringEventLoop>(_tc, true);
+}
+
+template <typename Loop>
+void tls_probe_identity_snapshot(rut::test::TestCase* _tc) {
+    ProbeRig<Loop> rig;
+    REQUIRE(rig.init());
+    auto& target = rig.owner.config->upstreams[0];
+    target.tls.enabled = true;
+    strcpy(target.tls.ca, RUT_TLS_FIXTURES "/localhost_cert.pem");
+    strcpy(target.tls.server_name, "business.example");
+    strcpy(target.hc_https_sni, "localhost");
+    target.hc_https_sni_len = 9;
+    REQUIRE(start_health_probe(rig.loop, 0, 0));
+    REQUIRE(rig.until([&] { return rig.probe() && rig.probe()->h1_tls_upstream; }));
+    CHECK_EQ(strcmp(rig.probe()->h1_tls_upstream->tls_spec.server_name, "localhost"), 0);
+    CHECK_EQ(strcmp(target.tls.server_name, "business.example"), 0);
+    rig.loop->force_close_all();
+}
+
+TEST(health_probe, epoll_tls_probe_identity_snapshot) {
+    tls_probe_identity_snapshot<EpollEventLoop>(_tc);
+}
+TEST(health_probe, iouring_tls_probe_identity_snapshot) {
+    tls_probe_identity_snapshot<IoUringEventLoop>(_tc);
 }
 
 template <typename Loop>

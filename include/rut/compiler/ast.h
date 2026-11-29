@@ -438,6 +438,7 @@ struct AstUpstreamDecl {
     bool http2 = false;
     bool hc_enabled = false;
     Str hc_host_lit{};
+    Str hc_https_sni_lit{};
     u32 hc_header_count = 0;
     Str hc_header_names[ActiveHealthHeaders::kMaxCount]{};
     Str hc_header_values[ActiveHealthHeaders::kMaxCount]{};

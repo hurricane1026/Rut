@@ -26,7 +26,8 @@ constexpr u64 kMagic = 0x5255544e41544956ull;
 // Version 40 records active unhealthy status sets.
 // Version 42 records active probe headers.
 // Version 43 changes the native notification helper to accept a shard index.
-constexpr u32 kVersion = 43;
+// Version 44 records the active probe TLS identity.
+constexpr u32 kVersion = 44;
 struct StreamHeader {
     u64 magic;
     u32 version;

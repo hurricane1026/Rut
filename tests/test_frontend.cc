@@ -51064,3 +51064,52 @@ TEST(frontend, active_probe_header_decodes_and_validates_values) {
     const auto& header = hir.value().upstreams[0].hc_headers.entries[0];
     CHECK((Str{header.value, header.value_len}.eq(lit("a\"b"))));
 }
+
+TEST(frontend, upstream_health_probe_tls_identity) {
+    const char* source =
+        "upstream api { host: \"127.0.0.1\", port: 443, "
+        "tls: { ca: \"ca.pem\", server_name: \"business.example\" }, "
+        "health_check: { path: \"/\", interval: 1s, https_sni: \"probe.example\" } }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    rut::test::RouteConfigFixture owner;
+    REQUIRE(owner.config);
+    REQUIRE(populate_route_config(*owner.config, rir.module));
+    const auto& target = owner.config->upstreams[0];
+    CHECK((Str{target.hc_https_sni, target.hc_https_sni_len}.eq(lit("probe.example"))));
+    CHECK((lit(target.tls.server_name).eq(lit("business.example"))));
+    rir.destroy();
+    for (const char* name : {"", "-bad.example", "bad..example", "*.example", "bad:443"}) {
+        char text[512];
+        snprintf(text,
+                 sizeof(text),
+                 "upstream api { health_check: { path: \"/\", interval: 1s, https_sni: \"%s\" } }",
+                 name);
+        auto bad = lex(lit(text));
+        if (bad) CHECK_FALSE(parse_file_heap(bad.value()));
+    }
+    auto duplicate =
+        lex(lit("upstream api { health_check: { path: \"/\", interval: 1s, https_sni: \"a\", "
+                "https_sni: \"b\" } }"));
+    REQUIRE(duplicate);
+    CHECK_FALSE(parse_file_heap(duplicate.value()));
+    for (const char* declaration :
+         {"upstream api { health_check: { path: \"/\", interval: 1s, https_sni: \"probe.example\" "
+          "} }",
+          "upstream api { protocol: .http2, tls: { ca: \"ca.pem\", server_name: \"x.example\" }, "
+          "health_check: { path: \"/\", interval: 1s, https_sni: \"probe.example\" } }"}) {
+        auto rejected = lex(lit(declaration));
+        REQUIRE(rejected);
+        auto parsed = parse_file_heap(rejected.value());
+        REQUIRE(parsed);
+        CHECK_FALSE(analyze_file_heap(parsed.value()));
+    }
+}
