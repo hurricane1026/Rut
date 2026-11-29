@@ -565,25 +565,52 @@ inline u32 format_probe_host(char* out, const struct sockaddr_in& addr) {
 // Build `GET <hc_path> HTTP/1.1\r\nHost: <ip:port>\r\nConnection: close\r\n
 // User-Agent: rut-healthcheck\r\n\r\n` into the connection-owned recv_buf (a
 // probe never receives client bytes, so recv_buf is free for the request).
-inline void build_probe_request(Connection& conn, const UpstreamTarget& target, u32 backend_idx) {
+inline bool build_probe_request(Connection& conn, const UpstreamTarget& target, u32 backend_idx) {
     Buffer& buf = conn.recv_buf;
-    static const char kGet[] = "GET ";
-    buf.write(reinterpret_cast<const u8*>(kGet), 4);
+    static constexpr char kGet[] = "GET ";
+    static constexpr char kProto[] = " HTTP/1.1\r\nHost: ";
+    static constexpr char kTail[] = "\r\nConnection: close\r\nUser-Agent: rut-healthcheck\r\n";
+    static constexpr char kColon[] = ": ";
+    static constexpr char kCrLf[] = "\r\n";
+    char host[24];
+    constexpr u32 kSeparators = sizeof(kColon) - 1 + sizeof(kCrLf) - 1;
+    static_assert(
+        sizeof(kGet) - 1 + sizeof(target.hc_path) - 1 + sizeof(kProto) - 1 +
+            sizeof(target.hc_host) - 1 + sizeof(kTail) - 1 + sizeof(kCrLf) - 1 +
+            ActiveHealthHeaders::kMaxCount *
+                (ActiveHealthHeaders::kMaxName + ActiveHealthHeaders::kMaxValue + kSeparators) <=
+        SlicePool::kSliceSize);
+    static_assert(sizeof(host) <= sizeof(target.hc_host));
+    // Buffer::write can truncate; preflight against the actual available capacity.
+    u32 required = sizeof(kGet) - 1 + (target.hc_path_len ? target.hc_path_len : 1) +
+                   sizeof(kProto) - 1 + (target.hc_host_len ? target.hc_host_len : sizeof(host)) +
+                   sizeof(kTail) - 1 + sizeof(kCrLf) - 1;
+    for (u32 i = 0; i < target.hc_headers.count; ++i)
+        required += target.hc_headers.entries[i].name_len + target.hc_headers.entries[i].value_len +
+                    kSeparators;
+    if (required > buf.write_avail()) return false;
+    buf.write(reinterpret_cast<const u8*>(kGet), sizeof(kGet) - 1);
     if (target.hc_path_len > 0)
         buf.write(reinterpret_cast<const u8*>(target.hc_path), target.hc_path_len);
     else
         buf.write(reinterpret_cast<const u8*>("/"), 1);
-    static const char kProto[] = " HTTP/1.1\r\nHost: ";
     buf.write(reinterpret_cast<const u8*>(kProto), sizeof(kProto) - 1);
     if (target.hc_host_len) {
         buf.write(reinterpret_cast<const u8*>(target.hc_host), target.hc_host_len);
     } else {
-        char host[24];
         const u32 kHostLen = format_probe_host(host, target.addrs[backend_idx]);
         buf.write(reinterpret_cast<const u8*>(host), kHostLen);
     }
-    static const char kTail[] = "\r\nConnection: close\r\nUser-Agent: rut-healthcheck\r\n\r\n";
     buf.write(reinterpret_cast<const u8*>(kTail), sizeof(kTail) - 1);
+    for (u32 i = 0; i < target.hc_headers.count; ++i) {
+        const auto& entry = target.hc_headers.entries[i];
+        buf.write(reinterpret_cast<const u8*>(entry.name), entry.name_len);
+        buf.write(reinterpret_cast<const u8*>(kColon), sizeof(kColon) - 1);
+        buf.write(reinterpret_cast<const u8*>(entry.value), entry.value_len);
+        buf.write(reinterpret_cast<const u8*>(kCrLf), sizeof(kCrLf) - 1);
+    }
+    buf.write(reinterpret_cast<const u8*>(kCrLf), sizeof(kCrLf) - 1);
+    return true;
 }
 
 template <typename Loop>
@@ -642,7 +669,8 @@ bool start_health_probe(Loop* loop, u16 upstream_idx, u32 backend_idx) {
     const UpstreamTarget& target = config->upstreams[upstream_idx];
     if (backend_idx >= target.addr_count || target.weights[backend_idx] == 0 ||
         !target.hc_enabled || target.hc_path_len >= sizeof(target.hc_path) ||
-        target.hc_host_len >= sizeof(target.hc_host) ||
+        target.hc_host_len >= sizeof(target.hc_host) || !target.hc_headers.valid() ||
+        (target.hc_headers.count && target.hc_type == ActiveHealthType::Tcp) ||
         (target.hc_host_len && (!active_health_host_valid({target.hc_host, target.hc_host_len}) ||
                                 target.hc_type == ActiveHealthType::Tcp)) ||
         !valid_active_health_check(target.hc_type,
@@ -723,7 +751,10 @@ bool start_health_probe(Loop* loop, u16 upstream_idx, u32 backend_idx) {
     }
 
     conn.reset_request_receive_buffer();
-    if (!conn.health_probe_tcp) build_probe_request(conn, target, backend_idx);
+    if (!conn.health_probe_tcp && !build_probe_request(conn, target, backend_idx)) {
+        free_probe_conn(loop, conn);
+        return false;
+    }
 
     // io_uring reads the connect address after submission. Keep it in an owned,
     // otherwise unused send slice instead of borrowing a reloadable config.

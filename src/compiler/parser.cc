@@ -4230,6 +4230,7 @@ struct Parser {
                     if (!hc_lbrace) return core::make_unexpected(hc_lbrace.error());
                     bool seen_path = false;
                     bool hc_seen_host = false;
+                    bool seen_headers = false;
                     bool seen_interval = false;
                     bool seen_unhealthy_interval = false;
                     bool seen_concurrency = false;
@@ -4295,6 +4296,43 @@ struct Parser {
                                                       hc_key);
                             item.upstream.hc_timeout_ms = kTimeout;
                             seen_timeout = true;
+                        } else if (hc_key.eq({"headers", 7})) {
+                            if (seen_headers)
+                                return frontend_error(FrontendError::UnexpectedToken,
+                                                      span_from(*hc_field.value()),
+                                                      hc_key);
+                            seen_headers = true;
+                            auto open = expect(TokenType::LBrace);
+                            if (!open) return core::make_unexpected(open.error());
+                            ActiveHealthHeaders headers{};
+                            while (cur().type != TokenType::RBrace) {
+                                auto name = expect(TokenType::StringLit);
+                                if (!name) return core::make_unexpected(name.error());
+                                auto colon = expect(TokenType::Colon);
+                                if (!colon) return core::make_unexpected(colon.error());
+                                auto value = expect(TokenType::StringLit);
+                                if (!value) return core::make_unexpected(value.error());
+                                if (headers.count == ActiveHealthHeaders::kMaxCount ||
+                                    name.value()->text.len > ActiveHealthHeaders::kMaxName)
+                                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                                          span_from(*name.value()),
+                                                          hc_key);
+                                auto& entry = headers.entries[headers.count++];
+                                entry.name_len = static_cast<u16>(name.value()->text.len);
+                                for (u32 i = 0; i < entry.name_len; ++i)
+                                    entry.name[i] = name.value()->text.ptr[i];
+                                if (!headers.valid())
+                                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                                          span_from(*name.value()),
+                                                          hc_key);
+                                const u32 index = headers.count - 1;
+                                item.upstream.hc_header_names[index] = name.value()->text;
+                                item.upstream.hc_header_values[index] = value.value()->text;
+                                item.upstream.hc_header_count = headers.count;
+                                if (!take(TokenType::Comma)) break;
+                            }
+                            auto close = expect(TokenType::RBrace);
+                            if (!close) return core::make_unexpected(close.error());
                         } else if (hc_key.eq({"host", 4})) {
                             if (hc_seen_host)
                                 return frontend_error(FrontendError::UnexpectedToken,
@@ -4506,8 +4544,8 @@ struct Parser {
                     const bool kTcp = item.upstream.hc_type == ActiveHealthType::Tcp;
                     if ((kTcp && item.upstream.hc_thresholds.http_failures) || !seen_interval ||
                         (!kTcp && !seen_path) ||
-                        (kTcp && (seen_path || seen_status || hc_seen_host || seen_statuses ||
-                                  seen_unhealthy_statuses))) {
+                        (kTcp && (seen_path || seen_status || hc_seen_host || seen_headers ||
+                                  seen_statuses || seen_unhealthy_statuses))) {
                         const Str kDetail = !seen_interval ? Str{"interval", 8}
                                             : kTcp         ? Str{"type", 4}
                                                            : Str{"path", 4};

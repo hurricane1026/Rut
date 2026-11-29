@@ -436,6 +436,9 @@ struct AstUpstreamDecl {
     bool http2 = false;
     bool hc_enabled = false;
     Str hc_host_lit{};
+    u32 hc_header_count = 0;
+    Str hc_header_names[ActiveHealthHeaders::kMaxCount]{};
+    Str hc_header_values[ActiveHealthHeaders::kMaxCount]{};
     Str hc_path_lit{};       // raw `path:` string literal
     u32 hc_interval_ms = 0;  // `interval:` DurLit converted to ms
     u32 hc_unhealthy_interval_ms = 0;

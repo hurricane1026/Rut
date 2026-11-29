@@ -3860,7 +3860,7 @@ upstream api {
     response_header_timeout: 7s
     response_body_idle_timeout: 6s
     write_timeout: 6s
-    health_check: { path: "/healthz", interval: 2s, unhealthy_interval: 7s, host: "Probe.Example:8080", failure_threshold: 3, success_threshold: 2, require_initial_success: true }
+    health_check: { path: "/healthz", interval: 2s, unhealthy_interval: 7s, host: "Probe.Example:8080", headers: { "X-Probe": "a\"b", "X-Empty": "" }, failure_threshold: 3, success_threshold: 2, require_initial_success: true }
     connect_timeout: 3s
 }
 route GET "/" { return forward(api, load_balance: .roundRobin) }
@@ -3883,6 +3883,12 @@ route GET "/" { return forward(api, load_balance: .roundRobin) }
     CHECK(target.hc_enabled);
     CHECK_EQ(target.hc_interval_ms, 2000u);
     CHECK((Str{target.hc_host, target.hc_host_len}.eq(lit_str("Probe.Example:8080"))));
+    REQUIRE_EQ(target.hc_headers.count, 2u);
+    CHECK((Str{target.hc_headers.entries[0].name, target.hc_headers.entries[0].name_len}.eq(
+        lit_str("X-Probe"))));
+    CHECK((Str{target.hc_headers.entries[0].value, target.hc_headers.entries[0].value_len}.eq(
+        lit_str("a\"b"))));
+    CHECK_EQ(target.hc_headers.entries[1].value_len, 0u);
     CHECK_EQ(target.hc_unhealthy_interval_ms, 7000u);
     CHECK_EQ(target.hc_thresholds.failures, 3u);
     CHECK_EQ(target.hc_thresholds.successes, 2u);
