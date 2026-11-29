@@ -26,6 +26,11 @@ inline void h1_tls_mark_local_setup_failure(Connection& transport) {
     if (transport.h1_tls_transport) transport.h1_tls_transport->local_setup_failure = true;
 }
 
+inline void h1_tls_mark_socket_timeout(Connection& transport, i32 result) {
+    if (result == -ETIMEDOUT && transport.h1_tls_transport)
+        transport.h1_tls_transport->socket_timeout = true;
+}
+
 template <typename Loop>
 bool h1_tls_connect(Loop*, Connection&, const void*, u32);
 template <typename Loop>
