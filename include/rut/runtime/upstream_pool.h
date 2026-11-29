@@ -48,6 +48,7 @@ struct UpstreamPool {
     u32 idle_timeout_sec = 0;
     u32 endpoint_capacity = kMaxConns;
     i32 max_requests = 0;
+    bool disabled_upstreams[RouteConfig::kMaxUpstreams]{};
     u16 endpoint_counts[RouteConfig::kMaxUpstreams][UpstreamTarget::kMaxBackends]{};
     // Parked slots form an intrusive list, most recently parked first, so
     // take_idle() and sweep() visit only idle entries instead of every slot.
@@ -94,7 +95,7 @@ struct UpstreamPool {
                               completed_after >= max_requests)))
             return false;
         if (fd < 0 || upstream_id >= RouteConfig::kMaxUpstreams ||
-            backend_idx >= UpstreamTarget::kMaxBackends ||
+            disabled_upstreams[upstream_id] || backend_idx >= UpstreamTarget::kMaxBackends ||
             endpoint_counts[upstream_id][backend_idx] >= endpoint_capacity || !pop_free_slot(idx))
             return false;
         ++endpoint_counts[upstream_id][backend_idx];
@@ -151,7 +152,9 @@ struct UpstreamPool {
     // residual probe-vs-send race is handled by the caller's idempotent resend.
     // Candidates are tried most recently parked first (the likeliest to be live).
     i32 take_idle(u16 upstream_id, u8 backend_idx, i32* completed = nullptr) {
-        if (idle_count.load(std::memory_order_acquire) == 0) return -1;
+        if (upstream_id >= RouteConfig::kMaxUpstreams || disabled_upstreams[upstream_id] ||
+            idle_count.load(std::memory_order_acquire) == 0)
+            return -1;
         return take_idle_at(upstream_id,
                             backend_idx,
                             idle_timeout_configured && idle_timeout_sec ? clock_us() : 0,
@@ -159,6 +162,7 @@ struct UpstreamPool {
     }
 
     i32 take_idle_at(u16 upstream_id, u8 backend_idx, u64 now_us, i32* completed = nullptr) {
+        if (upstream_id >= RouteConfig::kMaxUpstreams || disabled_upstreams[upstream_id]) return -1;
         for (u32 i = idle_head; i != kNoSlot;) {
             const u32 next = idle_next[i];
             const UpstreamConn& c = conns[i];

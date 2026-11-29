@@ -12,6 +12,7 @@
 #endif
 #include "rut/runtime/listener.h"
 #include "rut/runtime/listener_context.h"
+#include "rut/runtime/live_dns.h"
 #include "rut/runtime/shard.h"
 #include "rut/runtime/socket.h"
 #include "rut/runtime/tls.h"
@@ -40,6 +41,61 @@
 #include <unistd.h>
 
 using namespace rut;
+
+namespace {
+LiveDnsControl live_dns_control;
+DnsResolver live_dns_resolver;
+DnsQuery live_dns_query;
+const RouteConfig* live_dns_config = nullptr;
+u64 live_dns_next[RouteConfig::kMaxUpstreams]{};
+u64 live_dns_started = 0;
+u64 live_dns_stale_ms = 0;
+u32 live_dns_server = 0;
+u16 live_dns_port = 53;
+u32 live_dns_cursor = 0;
+u32 live_dns_active = RouteConfig::kMaxUpstreams;
+
+u64 live_dns_deadline(u64 ttl) {
+    u64 deadline;
+    return __builtin_add_overflow(ttl, live_dns_stale_ms, &deadline) ? ~u64{0} : deadline;
+}
+void live_dns_tick() {
+    if (!live_dns_config) return;
+    const u64 now = monotonic_us() / 1000;
+    if (live_dns_active == RouteConfig::kMaxUpstreams) {
+        for (u32 n = 0; n < live_dns_config->upstream_count; ++n) {
+            const u32 i = (live_dns_cursor + n) % live_dns_config->upstream_count;
+            if (live_dns_control.slots[i].enabled && now >= live_dns_next[i]) {
+                live_dns_active = i;
+                live_dns_cursor = (i + 1) % live_dns_config->upstream_count;
+                live_dns_started = now;
+                break;
+            }
+        }
+    }
+    if (live_dns_active == RouteConfig::kMaxUpstreams) return;
+    const u32 i = live_dns_active;
+    u64 expires = 0;
+    int result = live_dns_resolver.resolve(live_dns_query,
+                                           live_dns_config->upstreams[i].dns_host,
+                                           live_dns_server,
+                                           live_dns_port,
+                                           1,
+                                           now,
+                                           expires);
+    if (result == 0 && now - live_dns_started < 3000) return;
+    if (result == 1 && !live_dns_query.result.overflow && live_dns_query.result.count == 1) {
+        live_dns_control.slots[i].publish(live_dns_query.result.addresses[0],
+                                          live_dns_deadline(expires));
+        live_dns_next[i] = expires > now ? expires : now + 1000;
+    } else {
+        live_dns_next[i] = now + 1000;
+    }
+    live_dns_query.close();
+    live_dns_query = DnsQuery{};
+    live_dns_active = RouteConfig::kMaxUpstreams;
+}
+}  // namespace
 
 // kMaxShards moved to rut/common/shard_limits.h (shared with the
 // compiler front-end, which validates `shard:` selectors against it).
@@ -523,6 +579,11 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
         // from this pointer. A null config keeps the legacy route-less
         // behavior (every request falls through to the default action).
         shards[i].route_config = route_config;
+        shards[i].loop->live_dns = live_dns_config ? &live_dns_control : nullptr;
+        shards[i].loop->live_dns_config = live_dns_config;
+        if (live_dns_config)
+            for (u32 j = 0; j < route_config->upstream_count; ++j)
+                shards[i].upstream->disabled_upstreams[j] = live_dns_control.slots[j].enabled;
     }
 
     for (u32 i = 0; i < shard_count; ++i) {
@@ -971,11 +1032,14 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
         if (sig == SIGINT || sig == SIGTERM) break;
         if (sig < 0 && errno != EAGAIN && errno != EINTR) {
             write_str("Failed to wait for shutdown signal\n");
+            live_dns_query.close();
             (void)stop_all_shards();
             return {RunShardsOutcomeKind::Failure};
         }
+        live_dns_tick();
     }
 
+    live_dns_query.close();
     if (source_live_fatal.kind != SourceLiveAccessLogFatalKind::None || backend_error != 0) {
         report_runtime_failures();
         (void)stop_all_shards();
@@ -1057,6 +1121,8 @@ int main(int argc, char** argv) {
     enum class BackendSelection : u8 { Auto, Epoll, IoUring };
     BackendSelection backend_selection = BackendSelection::Auto;
     bool backend_specified = false;
+    bool live_dns_enabled = false;
+    u32 upstream_dns_stale_ttl = 0;
     u32 upstream_dns_server = 0;
     u16 upstream_dns_port = 53;
     bool upstream_dns_specified = false;
@@ -1116,6 +1182,24 @@ int main(int argc, char** argv) {
             }
             upstream_idle_timeout = value;
             upstream_idle_timeout_set = true;
+            continue;
+        }
+        if (str_eq(argv[i], "--upstream-dns-stale-ttl")) {
+            if (live_dns_enabled || i + 1 >= argc || !is_all_digits(argv[i + 1])) {
+                write_str("--upstream-dns-stale-ttl requires one integer from 0 to 3600\n");
+                return 1;
+            }
+            u32 value = 0;
+            for (const char* p = argv[++i]; *p; ++p) {
+                u32 digit = static_cast<u32>(*p - '0');
+                if (value > (3600u - digit) / 10u) {
+                    write_str("invalid --upstream-dns-stale-ttl\n");
+                    return 1;
+                }
+                value = value * 10u + digit;
+            }
+            upstream_dns_stale_ttl = value;
+            live_dns_enabled = true;
             continue;
         }
         if (str_eq(argv[i], "--upstream-dns-resolver")) {
@@ -1542,6 +1626,32 @@ int main(int argc, char** argv) {
             program.destroy();
             destroy_tls_server_context(tls_server);
             return ok ? 0 : 1;
+        }
+        if (live_dns_enabled) {
+            live_dns_stale_ms = static_cast<u64>(upstream_dns_stale_ttl) * 1000;
+            live_dns_server = upstream_dns_server;
+            live_dns_port = upstream_dns_port;
+            live_dns_resolver.init();
+            for (u32 i = 0; i < program.config.upstream_count; ++i) {
+                const auto& target = program.config.upstreams[i];
+                if (!target.dns_host[0]) continue;
+                if (target.addr_count != 1 || target.tls.enabled || target.http2 ||
+                    target.failover_mask || target.hc_enabled || target.passive_health.enabled ||
+                    target.hc_require_initial_success || target.minimum_healthy_weight_percent) {
+                    write_str(
+                        "live upstream DNS requires one IPv4 address and no TLS, H2, failover or "
+                        "health checks\n");
+                    program.destroy();
+                    destroy_tls_server_context(tls_server);
+                    return 1;
+                }
+                auto& slot = live_dns_control.slots[i];
+                slot.enabled = true;
+                slot.publish(target.addrs[0].sin_addr.s_addr,
+                             live_dns_deadline(program.dns_expires[i]));
+                live_dns_next[i] = program.dns_expires[i];
+            }
+            live_dns_config = &program.config;
         }
         route_config = &program.config;
         source_listener_present = program.has_listener;

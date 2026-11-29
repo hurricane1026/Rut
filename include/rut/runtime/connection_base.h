@@ -387,6 +387,8 @@ struct ConnectionBase {
             backend_active = nullptr;
         }
     }
+    sockaddr_in live_dns_address{};
+    bool live_dns_pinned = false;
     u16 upstream_idx;
     u8 upstream_attempts;            // connect attempts so far (initial + retries) this request
     u8 upstream_backend_idx;         // which backend endpoint the current connect targets
@@ -2222,6 +2224,7 @@ struct ConnectionBase {
         forward_load_balance = {};
         backend_active = nullptr;
         upstream_idx = 0;
+        live_dns_pinned = false;
         upstream_attempts = 0;
         connect_timeout_episode = 0;
         connect_retry_pending = false;

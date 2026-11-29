@@ -18,6 +18,7 @@
 #include "rut/runtime/io_event.h"
 #include "rut/runtime/jit_dispatch.h"  // jit::HandlerCtx for fire_due_timers
 #include "rut/runtime/listener_context.h"
+#include "rut/runtime/live_dns.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/metrics.h"
 #include "rut/runtime/rate_limit.h"
@@ -64,6 +65,17 @@ class EventLoopCRTP {
     Connection* jit_ready_tail_ = nullptr;
 
 public:
+    const LiveDnsControl* live_dns = nullptr;
+    const RouteConfig* live_dns_config = nullptr;
+    bool live_dns_target(const RouteConfig* cfg, u32 id) const {
+        return live_dns && cfg == live_dns_config && id < RouteConfig::kMaxUpstreams &&
+               live_dns->slots[id].enabled;
+    }
+    bool pin_live_dns(Connection& c, const RouteConfig* cfg, u32 id) const {
+        return live_dns_target(cfg, id) &&
+               live_dns->slots[id].snapshot(
+                   monotonic_us() / 1000, c.live_dns_address, cfg->upstreams[id].addrs[0].sin_port);
+    }
     // This option owns only the serialized plaintext HTTP/1 response pump.
     bool response_body_idle_configured(const Connection& c) const {
         const RouteConfig* cfg = c.request_config;
@@ -320,6 +332,14 @@ public:
         return self().submit_send_impl(c, buf, len);
     }
     bool submit_connect(Connection& c, const void* addr, u32 addr_len) {
+        if (live_dns_target(c.request_config, c.upstream_idx)) {
+            if (!c.live_dns_pinned || c.is_health_probe || c.protocol != ConnProtocol::Http11 ||
+                c.upstream_backend_idx != 0)
+                return false;
+            c.live_dns_pinned = false;
+            addr = &c.live_dns_address;
+            addr_len = sizeof(c.live_dns_address);
+        }
         c.upstream_completed_requests = 0;
         c.reset_passive_health_observations();
         if constexpr (

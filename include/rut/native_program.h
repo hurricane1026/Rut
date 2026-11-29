@@ -12,6 +12,7 @@ struct NativeProgram {
     Rs256Policies rs256;
     Es256Policies es256;
     RouteConfig config;
+    u64 dns_expires[RouteConfig::kMaxUpstreams]{};
     bool has_listener = false;
     ListenerSpec listener{};
     AccessLogSinkSpec access_log{};
