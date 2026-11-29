@@ -573,22 +573,27 @@ inline bool build_probe_request(Connection& conn, const UpstreamTarget& target, 
     static constexpr char kColon[] = ": ";
     static constexpr char kCrLf[] = "\r\n";
     char host[24];
-    constexpr u32 kSeparators = sizeof(kColon) - 1 + sizeof(kCrLf) - 1;
+    constexpr i64 kSeparators = static_cast<i64>(sizeof(kColon)) - 1 +
+                                 static_cast<i64>(sizeof(kCrLf)) - 1;
     static_assert(
-        sizeof(kGet) - 1 + sizeof(target.hc_path) - 1 + sizeof(kProto) - 1 +
-            sizeof(target.hc_host) - 1 + sizeof(kTail) - 1 + sizeof(kCrLf) - 1 +
-            ActiveHealthHeaders::kMaxCount *
-                (ActiveHealthHeaders::kMaxName + ActiveHealthHeaders::kMaxValue + kSeparators) <=
-        SlicePool::kSliceSize);
+        static_cast<i64>(sizeof(kGet)) - 1 + static_cast<i64>(sizeof(target.hc_path)) - 1 +
+            static_cast<i64>(sizeof(kProto)) - 1 + static_cast<i64>(sizeof(target.hc_host)) - 1 +
+            static_cast<i64>(sizeof(kTail)) - 1 + static_cast<i64>(sizeof(kCrLf)) - 1 +
+            static_cast<i64>(ActiveHealthHeaders::kMaxCount) *
+                (static_cast<i64>(ActiveHealthHeaders::kMaxName) +
+                 static_cast<i64>(ActiveHealthHeaders::kMaxValue) + kSeparators) <=
+        static_cast<i64>(SlicePool::kSliceSize));
     static_assert(sizeof(host) <= sizeof(target.hc_host));
     // Buffer::write can truncate; preflight against the actual available capacity.
-    u32 required = sizeof(kGet) - 1 + (target.hc_path_len ? target.hc_path_len : 1) +
-                   sizeof(kProto) - 1 + (target.hc_host_len ? target.hc_host_len : sizeof(host)) +
-                   sizeof(kTail) - 1 + sizeof(kCrLf) - 1;
+    i64 required = static_cast<i64>(sizeof(kGet)) - 1 +
+                   static_cast<i64>(target.hc_path_len ? target.hc_path_len : 1) +
+                   static_cast<i64>(sizeof(kProto)) - 1 +
+                   static_cast<i64>(target.hc_host_len ? target.hc_host_len : sizeof(host)) +
+                   static_cast<i64>(sizeof(kTail)) - 1 + static_cast<i64>(sizeof(kCrLf)) - 1;
     for (u32 i = 0; i < target.hc_headers.count; ++i)
-        required += target.hc_headers.entries[i].name_len + target.hc_headers.entries[i].value_len +
-                    kSeparators;
-    if (required > buf.write_avail()) return false;
+        required += static_cast<i64>(target.hc_headers.entries[i].name_len) +
+                    static_cast<i64>(target.hc_headers.entries[i].value_len) + kSeparators;
+    if (required > static_cast<i64>(buf.write_avail())) return false;
     buf.write(reinterpret_cast<const u8*>(kGet), sizeof(kGet) - 1);
     if (target.hc_path_len > 0)
         buf.write(reinterpret_cast<const u8*>(target.hc_path), target.hc_path_len);
