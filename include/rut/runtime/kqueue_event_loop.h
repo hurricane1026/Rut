@@ -263,6 +263,7 @@ public:
     }
 
     void run() {
+        ScopedCacheNotify notify_scope(this->cache_notify_dispatch, shard_id);
         if (config_ptr && *config_ptr) (void)(*config_ptr)->activate_rs256(shard_id);
         if (config_ptr && *config_ptr) (void)(*config_ptr)->activate_es256(shard_id);
         backend.add_accept();
@@ -290,7 +291,10 @@ public:
             dispatch_batch(events, n);
             poll_command();
             // Run due timers and arm any newly activated config after reload.
-            if (is_running()) this->fire_due_timers();
+            if (is_running()) {
+                this->drain_cache_notifications();
+                this->fire_due_timers();
+            }
             // Reset/arm active-health state the instant a hot reload installs a
             // new config, so it doesn't route off stale numeric-slot verdicts
             // until the next 1s sweep (#161 F4). No-op when unchanged; advances

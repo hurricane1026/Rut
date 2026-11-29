@@ -3029,7 +3029,26 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!out) return frontend_error(FrontendError::OutOfMemory, span);
         return out.value();
     }
-    if (value.kind == MirValueKind::CacheGet || value.kind == MirValueKind::CacheSet) {
+    if (value.kind == MirValueKind::CacheGet || value.kind == MirValueKind::CacheSet ||
+        value.kind == MirValueKind::CacheNotify) {
+        rir::ValueId owner = rir::kNoValue;
+        if (value.args.len != 0) {
+            auto selector = materialize_value(*value.args[0],
+                                              mir,
+                                              variant_infos,
+                                              tuple_infos,
+                                              tuple_info_count,
+                                              error_scalar_infos,
+                                              error_variant_infos,
+                                              error_struct_infos,
+                                              user_struct_defs,
+                                              b,
+                                              locals,
+                                              local_count,
+                                              span);
+            if (!selector) return core::make_unexpected(selector.error());
+            owner = selector.value();
+        }
         auto key = materialize_value(*value.lhs,
                                      mir,
                                      variant_infos,
@@ -3064,7 +3083,11 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      span);
         if (!val) return core::make_unexpected(val.error());
         auto out =
-            b.emit_cache_set(value.cache_index, key.value(), val.value(), {span.line, span.col});
+            value.kind == MirValueKind::CacheNotify
+                ? b.emit_cache_notify(
+                      value.cache_index, key.value(), val.value(), owner, {span.line, span.col})
+                : b.emit_cache_set(
+                      value.cache_index, key.value(), val.value(), {span.line, span.col});
         if (!out) return frontend_error(FrontendError::OutOfMemory, span);
         return out.value();
     }

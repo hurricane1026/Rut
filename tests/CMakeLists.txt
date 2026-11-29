@@ -5195,6 +5195,16 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT)
     foreach(backend IN ITEMS epoll io_uring)
+        add_test(NAME test_cli_notify_${backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_notify.py
+                    $<TARGET_FILE:rut> ${backend})
+        set_tests_properties(test_cli_notify_${backend} PROPERTIES
+            LABELS "cli;compiler;network" TIMEOUT 30 SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT)
+    foreach(backend IN ITEMS epoll io_uring)
         add_test(NAME test_cli_http_cache_${backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_http_cache.py
                     $<TARGET_FILE:rut> ${backend})

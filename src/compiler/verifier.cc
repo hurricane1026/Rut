@@ -131,6 +131,9 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                     return verify_fail(
                         summary, VerifyIssueCode::InvalidStrLength, function_index, bi, ii);
             }
+            if (!valid_cache_notification(*fn, inst))
+                return verify_fail(
+                    summary, VerifyIssueCode::InvalidCacheNotification, function_index, bi, ii);
             if (!valid_collected_instruction(*fn, inst))
                 return verify_fail(
                     summary, VerifyIssueCode::InvalidStringOperation, function_index, bi, ii);
@@ -637,6 +640,11 @@ VerifyResult verify_module_impl(const Module& mod,
             if (block.insts == nullptr) continue;
             for (u32 ii = 0; ii < block.inst_count; ii++) {
                 const Instruction& inst = block.insts[ii];
+                if (inst.op == Opcode::CacheNotify &&
+                    (static_cast<u32>(inst.imm.i32_val) >= mod.cache_instance_count ||
+                     static_cast<u32>(inst.imm.i32_val) >= Module::kMaxCacheInstances))
+                    return verify_fail(
+                        summary, VerifyIssueCode::InvalidCacheNotification, fi, bi, ii);
                 if (inst.op == Opcode::RetForward || inst.op == Opcode::RetForwardBundle) {
                     const u32 encoded = static_cast<u32>(inst.imm.i32_val);
                     const ForwardLoadBalance lb{static_cast<u16>(encoded >> 8),

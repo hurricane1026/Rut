@@ -432,6 +432,9 @@ void print_opcode(PrintBuf& buf, Opcode op) {
         case Opcode::CacheSet:
             buf.put_cstr("cache.set");
             break;
+        case Opcode::CacheNotify:
+            buf.put_cstr("cache.notify");
+            break;
         case Opcode::StructField:
             buf.put_cstr("struct.field");
             break;
@@ -1055,11 +1058,11 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             break;
         case Opcode::CacheGet:
         case Opcode::CacheSet:
+        case Opcode::CacheNotify:
             buf.put(' ');
-            print_value_ref(buf, inst.operands[0]);
-            if (inst.op == Opcode::CacheSet) {
-                buf.put_cstr(", ");
-                print_value_ref(buf, inst.operands[1]);
+            for (u32 i = 0; i < inst.operand_count; ++i) {
+                if (i != 0) buf.put_cstr(", ");
+                print_value_ref(buf, inst.operand(i));
             }
             buf.put_cstr(", inst=");
             buf.put_i64(static_cast<i64>(inst.imm.i32_val));

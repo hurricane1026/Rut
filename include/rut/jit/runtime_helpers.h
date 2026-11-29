@@ -4,6 +4,7 @@
 
 namespace rut {
 struct CacheLocalState;
+struct CacheNotifyMessage;
 inline constexpr u32 kMaxConstantTimeEqualBytes = 16 * 1024;
 }  // namespace rut
 
@@ -654,6 +655,9 @@ void rut_helper_cache_set_bound(rut::u32 instance,
                                 rut::u64 identity,
                                 rut::u32 key_ip,
                                 rut::i64 val);
+rut::u8 rut_helper_notify_cache_set(
+    rut::u64 identity, rut::u32 key, rut::i64 value, rut::u32 owner_key, rut::u8 broadcast);
+bool rut_helper_apply_cache_notification(const rut::CacheNotifyMessage& message);
 // Harness hook for multiplexing logical shards on one thread. Production shard
 // threads leave the default shard selected. Returns the previously selected shard.
 rut::u32 rut_helper_cache_select_local_shard(rut::u32 shard_id);

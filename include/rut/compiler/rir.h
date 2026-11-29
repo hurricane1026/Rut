@@ -308,8 +308,9 @@ enum class Opcode : u8 {
     BytesHex,        // %r = bytes.hex %b            → str
 
     // ── Cache state (per-shard lossy slots; docs/language-card.md, Cache section) ──
-    CacheGet,  // %r = cache.get %key, inst=N        → Optional(i64)  (imm.i32_val = instance)
-    CacheSet,  // %r = cache.set %key, %val, inst=N  → i64 (echoes %val)
+    CacheGet,     // %r = cache.get %key, inst=N        → Optional(i64)  (imm.i32_val = instance)
+    CacheSet,     // %r = cache.set %key, %val, inst=N  → i64 (echoes %val)
+    CacheNotify,  // cache.set on other shards, with optional owner key
 
     // ── Struct operations ──
     StructField,   // %r = struct.field %s, "name"  → T

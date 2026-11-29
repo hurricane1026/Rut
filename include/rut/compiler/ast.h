@@ -63,6 +63,7 @@ struct AstAccessLogDecl {
 
 enum class AstStmtKind : u8 {
     Expr,
+    Notify,
     Let,
     Guard,
     ReturnStatus,
@@ -294,6 +295,7 @@ struct AstStatement {
     bool has_type = false;
     AstTypeRef type{};
     AstExpr expr{};
+    AstExpr* notify_key = nullptr;  // Null selects every other shard.
     // Dual use: HTTP status code for `return <N>`, or milliseconds for
     // `wait(N)`. u32 fits both the HTTP range and the full u32 yield
     // payload range (~49 days); semantic validation is in analyze.

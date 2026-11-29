@@ -678,13 +678,42 @@ let blacklist = Set<IP>(capacity: 100000)          // ⏳ pending (Set<CIDR> = L
 let seen      = Bloom<str>(capacity: 1000000, errorRate: 0.01)           // ⏳ pending
 let flags     = Bitmap(size: 256)                                        // ⏳ pending
 
-notify all blacklist.add(ip)      // ⏳ target: fan-out to all shards (eventual)
-notify(ip) blacklist.add(ip)      // ⏳ target: to owner shard by key hash (expr form;
-                                  // bare-statement cache.set does not nest)
 // ⏳ single-owner routing: consistent: true (+ // rut:allow(consistent)); Cache
 // remains lossy and separate get/set operations are not an atomic update.
 // ⏳ cross-node backend is unspecified until Cache has a freshness contract.
 ```
+
+### Cross-shard notification
+
+```swift
+let flags = Cache<IP, i64>(capacity: 4096)
+
+route POST "/propagate" {
+    guard let ip = IP.parse(req.body) else { return 400 }
+    notify all flags.set(ip, 1)
+    return 204
+}
+
+route POST "/owner" {
+    notify(req.remoteAddr) flags.set(req.remoteAddr, 1)
+    return 204
+}
+```
+
+`notify all` sends to every other shard. A separate local `set` uses the
+ordinary Cache rules. `notify(key)` hashes a non-optional `IP` to its owner
+shard, which may be the caller. The sender evaluates the arguments and the
+destination applies the copied values to its own cache. HTTP success confirms
+admission. If any destination queue is full or closed, that statement fails
+with HTTP 503 before publishing to any destination. Updates already admitted
+by earlier statements remain admitted.
+
+Use one or more consecutive notifications after the guards and immediately
+before a direct return in a route or timer body. The supported operation is
+`Cache<IP, i64>.set`. Within a sender and destination pair, delivery follows
+send order. Pending updates apply across a reload when the cache declaration
+keeps its identity and capacity. A removed or resized cache invalidates
+pending updates for its previous incarnation.
 
 ## Routing
 

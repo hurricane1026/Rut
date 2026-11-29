@@ -118,6 +118,7 @@ struct Ctx {
     LLVMValueRef fn_req_content_length;
     LLVMValueRef fn_cache_get;
     LLVMValueRef fn_cache_set;
+    LLVMValueRef fn_cache_notify;
     LLVMValueRef fn_time_now_micros;
     LLVMValueRef fn_parse_prime;
     LLVMValueRef fn_parse_unprime;
@@ -615,6 +616,15 @@ struct Ctx {
             fn_cache_set = LLVMAddFunction(llvm_mod, "rut_helper_cache_set_bound", ft);
         }
         return fn_cache_set;
+    }
+
+    LLVMValueRef get_cache_notify() {
+        if (!fn_cache_notify) {
+            LLVMTypeRef params[] = {i64_ty, i32_ty, i64_ty, i32_ty, i8_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 5, 0);
+            fn_cache_notify = LLVMAddFunction(llvm_mod, "rut_helper_notify_cache_set", ft);
+        }
+        return fn_cache_notify;
     }
 
     // i64 rut_helper_time_now_micros()
@@ -3461,6 +3471,36 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             break;
         }
 
+        case rir::Opcode::CacheNotify: {
+            const auto index = static_cast<u32>(inst.imm.i32_val);
+            const Str name = c.source_module->cache_instances[index].name;
+            const bool broadcast = inst.operand_count == 2;
+            LLVMValueRef value = c.get_value(inst.operands[1]);
+            LLVMValueRef args[] = {
+                LLVMConstInt(c.i64_ty, cache_instance_identity(name.ptr, name.len), 0),
+                c.get_value(inst.operands[0]),
+                value,
+                broadcast ? LLVMConstInt(c.i32_ty, 0, 0) : c.get_value(inst.operands[2]),
+                LLVMConstInt(c.i8_ty, broadcast, 0),
+            };
+            LLVMValueRef helper = c.get_cache_notify();
+            LLVMValueRef admitted = LLVMBuildCall2(
+                c.builder, LLVMGlobalGetValueType(helper), helper, args, 5, "notify.admitted");
+            LLVMValueRef function = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c.builder));
+            auto* ok = LLVMAppendBasicBlockInContext(c.llvm_ctx, function, "notify.ok");
+            auto* failed = LLVMAppendBasicBlockInContext(c.llvm_ctx, function, "notify.failed");
+            auto* success = LLVMBuildICmp(
+                c.builder, LLVMIntNE, admitted, LLVMConstInt(c.i8_ty, 0, 0), "notify.success");
+            LLVMBuildCondBr(c.builder, success, ok, failed);
+            LLVMPositionBuilderAtEnd(c.builder, failed);
+            c.emit_parse_unprime();
+            const u64 result = static_cast<u64>(HandlerAction::ReturnStatus) | (u64{503} << 8);
+            LLVMBuildRet(c.builder, LLVMConstInt(c.i64_ty, result, 0));
+            LLVMPositionBuilderAtEnd(c.builder, ok);
+            c.set_value(inst.result, value);
+            break;
+        }
+
         // ── Comparisons ──
         case rir::Opcode::CmpEq:
         case rir::Opcode::CmpNe:
@@ -4376,13 +4416,17 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                     !rir::valid_collected_instruction(fn, inst) ||
                     !rir::valid_bytes_construction(fn, inst))
                     return {nullptr, nullptr, false};
-                if (inst.op == rir::Opcode::CacheGet || inst.op == rir::Opcode::CacheSet) {
+                if (inst.op == rir::Opcode::CacheGet || inst.op == rir::Opcode::CacheSet ||
+                    inst.op == rir::Opcode::CacheNotify) {
                     const u32 kIndex = static_cast<u32>(inst.imm.i32_val);
                     if (kIndex >= rir_mod.cache_instance_count ||
                         kIndex >= rir::Module::kMaxCacheInstances)
                         return {nullptr, nullptr, false};
                     const Str kName = rir_mod.cache_instances[kIndex].name;
                     if (!kName.ptr || kName.len == 0 || kName.len > 31)
+                        return {nullptr, nullptr, false};
+                    if (inst.op == rir::Opcode::CacheNotify &&
+                        (ws_body_mode || !rir::valid_cache_notification(fn, inst)))
                         return {nullptr, nullptr, false};
                 }
                 // Neither HTTP inputs nor HTTP mutation/response effects belong
@@ -4608,6 +4652,7 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
     c.fn_req_content_length = nullptr;
     c.fn_cache_get = nullptr;
     c.fn_cache_set = nullptr;
+    c.fn_cache_notify = nullptr;
     c.fn_time_now_micros = nullptr;
     c.fn_parse_prime = nullptr;
     c.fn_parse_unprime = nullptr;

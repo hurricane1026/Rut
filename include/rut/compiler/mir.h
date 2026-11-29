@@ -126,6 +126,7 @@ enum class MirValueKind : u8 {
     WaitField,
     CacheGet,
     CacheSet,
+    CacheNotify,
     SignedRequestValid,
     JwtClaimsValidWithLifetime,
     BytesCount,
