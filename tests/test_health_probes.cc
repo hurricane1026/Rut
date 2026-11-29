@@ -379,12 +379,17 @@ TEST(health_probe, iouring_connect_timeout_wheel_ownership) {
 }
 
 template <typename Loop>
-void connect_timeout_closes_and_drains_pending_connect(rut::test::TestCase* _tc) {
+void connect_timeout_closes_and_drains_pending_connect(rut::test::TestCase* _tc, bool tls = false) {
     ProbeRig<Loop> rig;
     REQUIRE(rig.init());
     rig.loop->upstream_timeout = 10;
     auto& target = rig.owner.config->upstreams[0];
     target.connect_timeout_seconds = 1;
+    if (tls) {
+        target.tls.enabled = true;
+        strcpy(target.tls.ca, RUT_TLS_FIXTURES "/localhost_cert.pem");
+        strcpy(target.tls.server_name, "localhost");
+    }
     reset_backend_health();
     target.passive_health.enabled = true;
     target.passive_health.timeouts = 2;
@@ -424,9 +429,12 @@ void connect_timeout_closes_and_drains_pending_connect(rut::test::TestCase* _tc)
     c->set_slots(nullptr, nullptr, nullptr, &on_upstream_connected<Loop>);
     REQUIRE(rig.loop->submit_connect(*c, &target.addrs[0], sizeof(target.addrs[0])));
     const u32 episode = c->upstream_episode;
+    const u32 transport_id = tls ? c->h1_tls_upstream->transport->id : id;
+    const u32 transport_episode = tls ? c->h1_tls_upstream->transport->upstream_episode : episode;
     arm_connect_timeout(rig.loop, *c, target);
     rig.pump();  // Submit any queued io_uring SQE and detect unexpected completion.
     REQUIRE_EQ(c->connect_timeout_episode, episode);
+    if (tls) h1_tls_refresh_timer(rig.loop, *c);
     pollfd pending{c->upstream_fd, POLLOUT, 0};
     REQUIRE_EQ(poll(&pending, 1, 0), 0);
     rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
@@ -440,11 +448,13 @@ void connect_timeout_closes_and_drains_pending_connect(rut::test::TestCase* _tc)
     rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
     CHECK_EQ(health->passive_timeouts, 1u);
     if constexpr (requires { rig.loop->backend.sq_head; }) {
-        CHECK_EQ(c->upstream_close_episode, episode);
-        CHECK((c->upstream_close_target_owned & kUpstreamOpConnect) != 0);
+        const auto& transport = rig.loop->conns[transport_id];
+        CHECK_EQ(transport.upstream_close_episode, transport_episode);
+        CHECK((transport.upstream_close_target_owned & kUpstreamOpConnect) != 0);
     }
     REQUIRE(rig.until([&] { return rig.loop->active_count() == 0; }));
     CHECK_EQ(rig.loop->conns[id].pending_ops, 0u);
+    CHECK_EQ(rig.loop->conns[transport_id].pending_ops, 0u);
     reset_backend_health();
 }
 
@@ -611,6 +621,62 @@ TEST(health_probe, epoll_connect_timeout_reload_before_resume) {
 }
 TEST(health_probe, iouring_connect_timeout_reload_before_resume) {
     connect_timeout_retries_pending_socket<IoUringEventLoop>(_tc, false, true);
+}
+
+template <typename Loop>
+void tls_connect_deadline_ends_before_handshake(rut::test::TestCase* _tc) {
+    ProbeRig<Loop> rig;
+    REQUIRE(rig.init());
+    rig.loop->upstream_timeout = 10;
+    auto& target = rig.owner.config->upstreams[0];
+    target.connect_timeout_seconds = 1;
+    target.tls.enabled = true;
+    strcpy(target.tls.ca, RUT_TLS_FIXTURES "/localhost_cert.pem");
+    strcpy(target.tls.server_name, "localhost");
+    int downstream[2];
+    REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, downstream), 0);
+    Socket peer;
+    peer.fd = downstream[1];
+    Connection* c = rig.loop->alloc_conn();
+    REQUIRE(c);
+    c->fd = downstream[0];
+    c->protocol = ConnProtocol::Http11;
+    c->state = ConnState::Proxying;
+    c->request_config = rig.active;
+    c->upstream_idx = 0;
+    c->upstream_attempts = 1;
+    c->upstream_fd = UpstreamPool::create_socket();
+    REQUIRE(c->upstream_fd >= 0);
+    c->set_slots(nullptr, nullptr, nullptr, &on_upstream_connected<Loop>);
+    REQUIRE(rig.loop->submit_connect(*c, &target.addrs[0], sizeof(target.addrs[0])));
+    arm_connect_timeout(rig.loop, *c, target);
+    REQUIRE(c->connect_timeout_episode != 0);
+    Socket origin;
+    REQUIRE(rig.until([&] {
+        if (origin.fd < 0)
+            origin.fd = accept4(rig.listener.fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        return origin.fd >= 0 && c->connect_timeout_episode == 0;
+    }));
+    REQUIRE(c->h1_tls_upstream);
+    CHECK_FALSE(c->h1_tls_upstream->ready);
+    rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
+    rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
+    CHECK(c->h1_tls_upstream);
+    CHECK_FALSE(c->h1_tls_upstream->ready);
+}
+
+TEST(health_probe, epoll_tls_connect_deadline_ends_before_handshake) {
+    tls_connect_deadline_ends_before_handshake<EpollEventLoop>(_tc);
+}
+TEST(health_probe, iouring_tls_connect_deadline_ends_before_handshake) {
+    tls_connect_deadline_ends_before_handshake<IoUringEventLoop>(_tc);
+}
+
+TEST(health_probe, epoll_tls_connect_timeout_dispatch) {
+    connect_timeout_closes_and_drains_pending_connect<EpollEventLoop>(_tc, true);
+}
+TEST(health_probe, iouring_tls_connect_timeout_dispatch) {
+    connect_timeout_closes_and_drains_pending_connect<IoUringEventLoop>(_tc, true);
 }
 
 TEST(health_probe, epoll_connect_timeout_dispatch) {

@@ -2870,7 +2870,7 @@ inline bool request_fully_resendable(const Connection& conn) {
 template <typename Loop>
 void arm_connect_timeout(Loop* loop, Connection& conn, const UpstreamTarget& target) {
     if constexpr (requires { Loop::kSupportsConnectTimeout; }) {
-        if (target.connect_timeout_seconds != 0 && !target.http2 && !target.tls.enabled &&
+        if (target.connect_timeout_seconds != 0 && !target.http2 &&
             conn.protocol == ConnProtocol::Http11 && !conn.tls_active && !conn.is_health_probe &&
             conn.state == ConnState::Proxying &&
             conn.on_upstream_send == &on_upstream_connected<Loop> &&
