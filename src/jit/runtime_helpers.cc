@@ -1471,7 +1471,8 @@ struct CacheRegistrySnapshot {
     }
 };
 
-bool read_cache_registry(CacheRegistrySnapshot& snapshot) {
+bool read_cache_registry(CacheRegistrySnapshot& snapshot, bool* retryable = nullptr) {
+    if (retryable != nullptr) *retryable = false;
     auto& reg = rut::cache_registry();
     // Read descriptors from one complete registry publication.
     for (i32 tries = 0; tries <= 8; ++tries) {
@@ -1490,12 +1491,14 @@ bool read_cache_registry(CacheRegistrySnapshot& snapshot) {
         std::atomic_thread_fence(std::memory_order_acq_rel);
         if (reg.generation.load(std::memory_order_acquire) == generation) return true;
     }
+    if (retryable != nullptr) *retryable = true;
     return false;
 }
 
 rut::CacheTable* cache_table_for(rut::u32 instance,
                                  rut::u64 expected_identity = 0,
-                                 u32 expected_birth = 0) {
+                                 u32 expected_birth = 0,
+                                 bool* registry_retryable = nullptr) {
     rut::CacheLocalState::ShardTables* t_state_ptr = shard_cache_tables();
     if (t_state_ptr == nullptr) {
         log_cache_state_error_once();
@@ -1508,7 +1511,9 @@ rut::CacheTable* cache_table_for(rut::u32 instance,
     rut::u32& t_generation = t_state.generation;
     auto* t_alloc_failed_logged = t_state.alloc_failed_logged;
     CacheRegistrySnapshot snapshot;
-    if (!read_cache_registry(snapshot)) return nullptr;
+    if (!read_cache_registry(snapshot, registry_retryable)) {
+        return nullptr;
+    }
     const u32 gen = snapshot.generation;
     const u32 live_count = snapshot.count;
     const auto* snap_caps = snapshot.capacities;
@@ -1618,13 +1623,20 @@ u8 rut_helper_notify_cache_set(u64 identity, u32 key, i64 value, u32 owner_key, 
     return dispatch->send(shard, destination, message);
 }
 
-bool rut_helper_apply_cache_notification(const rut::CacheNotifyMessage& message) {
-    if (message.identity == 0 || message.birth_generation == 0) return false;
-    auto* table = cache_table_for(
-        rut::CacheRegistry::kMaxInstances, message.identity, message.birth_generation);
-    if (!table) return false;
+rut::CacheNotifyApplyResult rut_helper_apply_cache_notification(
+    const rut::CacheNotifyMessage& message) {
+    if (message.identity == 0 || message.birth_generation == 0)
+        return rut::CacheNotifyApplyResult::Discard;
+    bool registry_retryable = false;
+    auto* table = cache_table_for(rut::CacheRegistry::kMaxInstances,
+                                  message.identity,
+                                  message.birth_generation,
+                                  &registry_retryable);
+    if (!table)
+        return registry_retryable ? rut::CacheNotifyApplyResult::Retry
+                                  : rut::CacheNotifyApplyResult::Discard;
     table->set(message.key, message.value);
-    return true;
+    return rut::CacheNotifyApplyResult::Applied;
 }
 
 u32 rut_helper_cache_select_local_shard(u32 shard_id) {

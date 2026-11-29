@@ -14,9 +14,11 @@ struct CacheNotifyMessage {
     u32 key;
 };
 
+enum class CacheNotifyApplyResult : u8 { Applied, Discard, Retry };
+
 class CacheNotifyDispatch {
 public:
-    using Apply = bool (*)(const CacheNotifyMessage&);
+    using Apply = CacheNotifyApplyResult (*)(const CacheNotifyMessage&);
 
 private:
     static constexpr i32 kRingCapacity = 32;
@@ -33,7 +35,11 @@ private:
     u32 shard_count_ = 0;
     Apply apply_ = nullptr;
 
-    Ring& ring(u32 source, u32 destination) { return rings_[destination * shard_count_ + source]; }
+    Ring& ring(u32 source, u32 destination) {
+        const i32 index = static_cast<i32>(destination) * static_cast<i32>(shard_count_) +
+                          static_cast<i32>(source);
+        return rings_[static_cast<u32>(index)];
+    }
 
 public:
     bool init(u32 shard_count, Apply apply_operation) {
@@ -54,7 +60,7 @@ public:
     }
 
     bool send(u32 source, u32 destination, const CacheNotifyMessage& message) {
-        if (destination == source) return apply_(message);
+        if (destination == source) return apply_(message) == CacheNotifyApplyResult::Applied;
         auto& endpoint = endpoints_[destination];
         auto& queue = ring(source, destination);
         if (endpoint.closed.load(std::memory_order_acquire) || !queue.stage(message)) return false;
@@ -95,12 +101,20 @@ public:
         i32 remaining = kPerTurn;
         for (u32 visited = 0; visited < shard_count_ && remaining > 0; ++visited) {
             const u32 source = next;
-            next = next + 1 == shard_count_ ? 0 : next + 1;
+            const i32 next_index = static_cast<i32>(next);
+            const i32 shard_limit = static_cast<i32>(shard_count_);
+            next = next_index + 1 == shard_limit ? 0 : static_cast<u32>(next_index + 1);
             if (source == destination) continue;
-            CacheNotifyMessage messages[kPerSource];
-            const i32 count = ring(source, destination)
-                                  .drain(messages, remaining < kPerSource ? remaining : kPerSource);
-            for (i32 i = 0; i < count; ++i) (void)apply_(messages[i]);
+            auto& queue = ring(source, destination);
+            i32 count = 0;
+            while (count < kPerSource && count < remaining) {
+                CacheNotifyMessage message{};
+                if (!queue.peek(message)) break;
+                const CacheNotifyApplyResult result = apply_(message);
+                if (result == CacheNotifyApplyResult::Retry) break;
+                queue.consume_one();
+                ++count;
+            }
             remaining -= count;
         }
     }

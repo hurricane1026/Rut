@@ -209,9 +209,9 @@ TEST(cross_shard, cache_notify_fifo_wake_full_and_closed) {
     received_count = 0;
     CacheNotifyDispatch dispatch;
     REQUIRE(dispatch.init(3, [](const CacheNotifyMessage& message) {
-        if (received_count == 128) return false;
+        if (received_count == 128) return CacheNotifyApplyResult::Discard;
         received[received_count++] = message.value;
-        return true;
+        return CacheNotifyApplyResult::Applied;
     }));
     ShardWakeChannel channels[3];
     i32 signals[3]{};
@@ -254,6 +254,52 @@ TEST(cross_shard, cache_notify_fifo_wake_full_and_closed) {
     dispatch.close(2);
     CHECK_FALSE(dispatch.send(1, 2, {5, 12, 2, 0}));
     CHECK_FALSE(dispatch.broadcast(1, {5, 12, 2, 0}));
+    CHECK_FALSE(dispatch.has_incoming(0));
+}
+
+namespace {
+i32 retry_apply_calls;
+bool retry_head = true;
+i64 retry_received[4];
+i32 retry_received_count;
+
+CacheNotifyApplyResult retrying_cache_apply(const CacheNotifyMessage& message) {
+    ++retry_apply_calls;
+    if (retry_head) return CacheNotifyApplyResult::Retry;
+    if (message.value == 9) return CacheNotifyApplyResult::Discard;
+    retry_received[retry_received_count++] = message.value;
+    return CacheNotifyApplyResult::Applied;
+}
+
+}  // namespace
+
+TEST(cross_shard, cache_notify_retry_keeps_head_and_fifo) {
+    retry_apply_calls = 0;
+    retry_head = true;
+    retry_received_count = 0;
+    CacheNotifyDispatch dispatch;
+    REQUIRE(dispatch.init(2, retrying_cache_apply));
+    ShardWakeChannel channels[2];
+    dispatch.attach(0, channels[0]);
+    dispatch.attach(1, channels[1]);
+    REQUIRE(dispatch.send(1, 0, {5, 7, 2, 0}));
+    REQUIRE(dispatch.send(1, 0, {5, 8, 2, 0}));
+
+    dispatch.drain(0);
+    CHECK_EQ(retry_apply_calls, 1);
+    CHECK(dispatch.has_incoming(0));
+    retry_head = false;
+    dispatch.drain(0);
+    CHECK_EQ(retry_received_count, 2);
+    CHECK_EQ(retry_received[0], 7);
+    CHECK_EQ(retry_received[1], 8);
+    CHECK_FALSE(dispatch.has_incoming(0));
+
+    REQUIRE(dispatch.send(1, 0, {5, 9, 2, 0}));
+    REQUIRE(dispatch.send(1, 0, {5, 10, 2, 0}));
+    dispatch.drain(0);
+    CHECK_EQ(retry_received_count, 3);
+    CHECK_EQ(retry_received[2], 10);
     CHECK_FALSE(dispatch.has_incoming(0));
 }
 

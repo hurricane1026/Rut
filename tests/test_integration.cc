@@ -24925,7 +24925,12 @@ TEST(route, cache_notify_preserves_compatible_inflight_update_across_reload) {
     const CacheNotifyMessage update{identity, 17, birth, key};
 
     cache_registry_publish(initial, &identity, 1, &owner);
-    CHECK(rut_helper_apply_cache_notification(update));
+    auto& registry = cache_registry();
+    const u32 stable_generation = registry.generation.load(std::memory_order_acquire);
+    registry.generation.store(stable_generation + 1, std::memory_order_release);
+    CHECK_EQ(rut_helper_apply_cache_notification(update), CacheNotifyApplyResult::Retry);
+    registry.generation.store(stable_generation, std::memory_order_release);
+    CHECK_EQ(rut_helper_apply_cache_notification(update), CacheNotifyApplyResult::Applied);
     i64 value = 0;
     u8 has = 0;
     rut_helper_cache_get_bound(0, identity, key, &has, &value);
@@ -24933,7 +24938,7 @@ TEST(route, cache_notify_preserves_compatible_inflight_update_across_reload) {
     CHECK_EQ(value, 17);
 
     cache_registry_publish(resized, &identity, 1, &owner);
-    CHECK_FALSE(rut_helper_apply_cache_notification(update));
+    CHECK_EQ(rut_helper_apply_cache_notification(update), CacheNotifyApplyResult::Discard);
     rut_helper_cache_get_bound(0, identity, key, &has, &value);
     CHECK_EQ(has, 0);
     CHECK(cache_registry_unpublish_if_owner(&owner));
