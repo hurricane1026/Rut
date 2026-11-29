@@ -1293,7 +1293,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.lhs = &fn->values[fn->values.len - 1];
         return v;
     }
-    if (expr.kind == HirExprKind::CacheSet) {
+    if (expr.kind == HirExprKind::CacheSet || expr.kind == HirExprKind::CacheNotify) {
         auto key = mir_value(*expr.lhs, module, fn, ctx);
         if (!key) return core::make_unexpected(key.error());
         auto value = mir_value(*expr.rhs, module, fn, ctx);
@@ -1303,11 +1303,18 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         MirValue* key_ptr = &fn->values[fn->values.len - 1];
         if (!fn->values.push(value.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        v.kind = MirValueKind::CacheSet;
+        v.kind =
+            expr.kind == HirExprKind::CacheSet ? MirValueKind::CacheSet : MirValueKind::CacheNotify;
         v.type = MirTypeKind::I64;
         v.cache_index = expr.cache_index;
         v.lhs = key_ptr;
         v.rhs = &fn->values[fn->values.len - 1];
+        if (expr.args.len != 0) {
+            auto owner = mir_value(*expr.args[0], module, fn, ctx);
+            if (!owner) return core::make_unexpected(owner.error());
+            if (!fn->values.push(owner.value()) || !v.args.push(&fn->values[fn->values.len - 1]))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+        }
         return v;
     }
     if (expr.kind == HirExprKind::IfElse) {
@@ -1779,7 +1786,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
         }
 
         for (u32 li = 0; li < source_route.locals.len; li++) {
-            if (source_route.locals[li].run_at_response_return) continue;
+            if (source_route.locals[li].run_at_route_return) continue;
             // Tuple-valued locals have no runtime carrier except the hidden
             // destructuring carrier emitted by `let (a, b) = pair`, which the
             // slot locals read through LocalRef so the tuple is built once.
@@ -1977,10 +1984,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             }
             return {};
         };
-        auto set_response_return_effects = [&](MirBlock& block) -> FrontendResult<void> {
+        auto set_route_return_effects = [&](MirBlock& block) -> FrontendResult<void> {
             for (u32 li = 0; li < source_route.locals.len; li++) {
                 const auto& local = source_route.locals[li];
-                if (!local.run_at_response_return) continue;
+                if (!local.run_at_route_return) continue;
                 auto effect = mir_value(local.init, module, &fn);
                 if (!effect) return core::make_unexpected(effect.error());
                 if (!fn.values.push(effect.value()))
@@ -3728,7 +3735,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 MirBlock cont_block{};
                 cont_block.label = cont_label();
                 set_term_from_hir(&cont_block.term, source_route.control.direct_term);
-                auto effects = set_response_return_effects(cont_block);
+                auto effects = set_route_return_effects(cont_block);
                 if (!effects) return core::make_unexpected(effects.error());
                 if (!fn.blocks.push(cont_block))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
@@ -4210,7 +4217,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             }
         } else {
             set_term_from_hir(&block.term, source_route.control.direct_term);
-            auto effects = set_response_return_effects(block);
+            auto effects = set_route_return_effects(block);
             if (!effects) return core::make_unexpected(effects.error());
             if (!fn.blocks.push(block)) return frontend_error(FrontendError::TooManyItems, fn.span);
         }

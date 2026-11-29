@@ -284,6 +284,7 @@ enum class HirExprKind : u8 {
     // the value in rhs and echoes it (type I64).
     CacheGet,
     CacheSet,
+    CacheNotify,
     // A projection from a callback-scoped WebSocketMessage. lhs retains the
     // typed receiver through ordinary helper inlining; str_value names the field.
     WsMessageField,
@@ -917,7 +918,7 @@ struct HirLocal {
     bool is_wait_result = false;
     bool is_magic_request_proxy = false;
     bool is_runtime_synthetic = false;
-    bool run_at_response_return = false;
+    bool run_at_route_return = false;
     WaitEventKind wait_event_kind = WaitEventKind::Timer;
     u32 wait_payload = 0;
     u8 wait_arm_mask = kWaitEventArmTimer;

@@ -3793,6 +3793,30 @@ struct Parser {
         // explicit and consistent with `return response(...)`.
         if (cur().type == TokenType::Eof)
             return frontend_error(FrontendError::UnexpectedEof, span_from(cur()));
+        // Contextual statement: a cache named notify can still use notify.set(...).
+        if (cur().type == TokenType::Ident && cur().text.eq(lit_str("notify")) &&
+            (peek().type == TokenType::LParen ||
+             (peek().type == TokenType::Ident && peek().text.eq(lit_str("all"))))) {
+            ++pos;
+            AstStatement stmt{};
+            stmt.kind = AstStmtKind::Notify;
+            if (take(TokenType::LParen)) {
+                auto key = parse_expr();
+                if (!key) return core::make_unexpected(key.error());
+                auto rparen = expect(TokenType::RParen);
+                if (!rparen) return core::make_unexpected(rparen.error());
+                auto owned = alloc_expr(key.value());
+                if (!owned) return core::make_unexpected(owned.error());
+                stmt.notify_key = owned.value();
+            } else {
+                ++pos;  // all
+            }
+            auto operation = parse_expr();
+            if (!operation) return core::make_unexpected(operation.error());
+            stmt.expr = operation.value();
+            stmt.span = Span{start.start, operation->span.end, start.line, start.col};
+            return stmt;
+        }
         // Bare method-call statement (`buckets.set(k, v)`): the only
         // expression form accepted in statement position. Analyze restricts
         // it further (cache state writes only, before guards/waits).
@@ -6179,8 +6203,8 @@ struct Parser {
             // generic unexpected-token error.
             if (stmt->kind != AstStmtKind::Let && stmt->kind != AstStmtKind::Guard &&
                 stmt->kind != AstStmtKind::Wait && stmt->kind != AstStmtKind::For &&
-                stmt->kind != AstStmtKind::Expr && stmt->kind != AstStmtKind::Break &&
-                stmt->kind != AstStmtKind::Continue)
+                stmt->kind != AstStmtKind::Expr && stmt->kind != AstStmtKind::Notify &&
+                stmt->kind != AstStmtKind::Break && stmt->kind != AstStmtKind::Continue)
                 break;
         }
         auto rbrace = expect(TokenType::RBrace);

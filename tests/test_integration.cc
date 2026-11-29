@@ -2143,7 +2143,7 @@ static void test_precise_background_timer_on_idle_shard(rut::test::TestCase* _tc
     dispatch.shard_count = 2;
     auto scheduler = remote ? std::make_unique<Loop>() : nullptr;
     if (remote) {
-        const bool attached = loop->attach_background_timers(dispatch);
+        const bool attached = loop->attach_shard_work(dispatch);
         if (!attached) {
             loop->shutdown();
             close(listener);
@@ -2152,7 +2152,7 @@ static void test_precise_background_timer_on_idle_shard(rut::test::TestCase* _tc
         }
         scheduler->shard_id = 0;
         scheduler->config_ptr = &active;
-        REQUIRE(scheduler->attach_background_timers(dispatch));
+        REQUIRE(scheduler->attach_shard_work(dispatch));
         scheduler->fire_due_timers();
     }
     precise_timer_calls.store(0, std::memory_order_relaxed);
@@ -24896,6 +24896,53 @@ TEST(route, req_cookie_all_requires_present_value_real_socket) {
         {kMissingReq, sizeof(kMissingReq) - 1, "401"},
     };
     REQUIRE(run_jit_real_socket_status_cases(src, cases, 3));
+}
+
+TEST(route, notify_admission_failure_returns_service_unavailable) {
+    const char* source = R"rut(
+let c = Cache<IP, i64>(capacity: 64)
+route POST "/notify" {
+    notify all c.set(req.remoteAddr, 1)
+    return 204
+}
+)rut";
+    const char request[] = "POST /notify HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n";
+    // The direct JIT harness has no shard transport attached. Admission
+    // failure must abort the handler before it returns success.
+    const RealSocketStatusCase cases[] = {{request, sizeof(request) - 1, "503"}};
+    REQUIRE(run_jit_real_socket_status_cases(source, cases, 1));
+}
+
+TEST(route, cache_notify_preserves_compatible_inflight_update_across_reload) {
+    using namespace rut;
+    const u64 identity = cache_instance_identity("notified", 8);
+    const u32 initial[] = {64};
+    const u32 resized[] = {128};
+    const u32 key = 0x7f000001;
+    i32 owner = 0;
+    cache_registry_publish(initial, &identity, 1, &owner);
+    const u32 birth = cache_registry().birth_generations[0].load(std::memory_order_relaxed);
+    const CacheNotifyMessage update{identity, 17, birth, key};
+
+    cache_registry_publish(initial, &identity, 1, &owner);
+    auto& registry = cache_registry();
+    const u32 stable_generation = registry.generation.load(std::memory_order_acquire);
+    registry.generation.store(stable_generation + 1, std::memory_order_release);
+    CHECK_EQ(rut_helper_apply_cache_notification(update), CacheNotifyApplyResult::Retry);
+    registry.generation.store(stable_generation, std::memory_order_release);
+    CHECK_EQ(rut_helper_apply_cache_notification(update), CacheNotifyApplyResult::Applied);
+    i64 value = 0;
+    u8 has = 0;
+    rut_helper_cache_get_bound(0, identity, key, &has, &value);
+    CHECK_EQ(has, 1);
+    CHECK_EQ(value, 17);
+
+    cache_registry_publish(resized, &identity, 1, &owner);
+    CHECK_EQ(rut_helper_apply_cache_notification(update), CacheNotifyApplyResult::Discard);
+    rut_helper_cache_get_bound(0, identity, key, &has, &value);
+    CHECK_EQ(has, 0);
+    CHECK(cache_registry_unpublish_if_owner(&owner));
+    rut_helper_cache_reset_local_state();
 }
 
 TEST(route, rut_gcra_matches_ratelimit_decorator_real_socket) {

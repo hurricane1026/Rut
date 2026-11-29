@@ -26555,8 +26555,73 @@ static FrontendResult<HirModule*> analyze_file_internal(
         constexpr auto kGuardedResponseSuffix = lit_str(
             "dynamic response header mutations in a guarded route must immediately precede "
             "the Response return");
+        bool notify_suffix = false;
         for (u32 si = 0; si < route_decl.statements.len; si++) {
             const AstStatement& stmt = *route_decl.statements[si];
+            constexpr auto kNotifyPosition = lit_str(
+                "notify must follow all guards and immediately precede a direct route return");
+            if (stmt.kind == AstStmtKind::Notify) {
+                constexpr auto kNotifyOperation =
+                    lit_str("notify currently requires Cache<IP, i64>.set(key, value)");
+                if (response_runtime_mutation_blocked || si < last_explicit_guard ||
+                    si + 1 == route_decl.statements.len || guarded_response_mutations ||
+                    route.is_ws_terminate)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax, stmt.span, kNotifyPosition);
+                if (stmt.expr.kind != AstExprKind::MethodCall || !stmt.expr.name.eq(lit_str("set")))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax, stmt.span, kNotifyOperation);
+
+                const u32 guard_count = route.guards.len;
+                const u32 local_count = route.locals.len;
+                HirExpr* owner_key = nullptr;
+                if (stmt.notify_key) {
+                    auto key = analyze_expr(*stmt.notify_key,
+                                            &route,
+                                            mod,
+                                            route.locals.data,
+                                            route.locals.len,
+                                            nullptr);
+                    if (!key) return core::make_unexpected(key.error());
+                    if (key->type != HirTypeKind::IP || key->may_nil || key->may_error)
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            stmt.notify_key->span,
+                            lit_str("notify requires a non-optional IP owner key"));
+                    if (!route.exprs.push(key.value()))
+                        return frontend_error(FrontendError::OutOfMemory, stmt.span);
+                    owner_key = &route.exprs[route.exprs.len - 1];
+                }
+                route.cache_set_stmt_ok = true;
+                auto effect = analyze_expr(
+                    stmt.expr, &route, mod, route.locals.data, route.locals.len, nullptr);
+                route.cache_set_stmt_ok = false;
+                if (!effect) return core::make_unexpected(effect.error());
+                if (effect->kind != HirExprKind::CacheSet)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax, stmt.span, kNotifyOperation);
+                if (route.guards.len != guard_count || route.locals.len != local_count)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax, stmt.span, kNotifyPosition);
+                effect->kind = HirExprKind::CacheNotify;
+                if (owner_key && !effect->args.push(owner_key))
+                    return frontend_error(FrontendError::OutOfMemory, stmt.span);
+                HirLocal local{};
+                local.span = stmt.span;
+                local.ref_index = next_local_ref_index(&route, route.locals.data, route.locals.len);
+                local.type = effect->type;
+                local.run_at_route_return = true;
+                local.init = effect.value();
+                if (!route.locals.push(local))
+                    return frontend_error(FrontendError::TooManyItems, stmt.span);
+                notify_suffix = true;
+                continue;
+            }
+            if (notify_suffix &&
+                (si + 1 != route_decl.statements.len ||
+                 (stmt.kind != AstStmtKind::ReturnStatus &&
+                  stmt.kind != AstStmtKind::ForwardUpstream && stmt.kind != AstStmtKind::Redirect)))
+                return frontend_error(FrontendError::UnsupportedSyntax, stmt.span, kNotifyPosition);
             if (guarded_response_mutations && stmt.kind != AstStmtKind::Expr &&
                 stmt.kind != AstStmtKind::ReturnStatus)
                 return frontend_error(
@@ -26671,7 +26736,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             carrier.ref_index =
                                 next_local_ref_index(&route, route.locals.data, route.locals.len);
                             carrier.type = HirTypeKind::Str;
-                            carrier.run_at_response_return = after_guard;
+                            carrier.run_at_route_return = after_guard;
                             carrier.init = effect;
                             guarded_response_mutations = after_guard;
                             if (!route.locals.push(carrier))

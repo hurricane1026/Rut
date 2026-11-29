@@ -14,6 +14,7 @@
 #include "rut/runtime/arena.h"
 #include "rut/runtime/auth.h"
 #include "rut/runtime/bytes_concat.h"
+#include "rut/runtime/cache_notify.h"
 #include "rut/runtime/cache_table.h"
 #include "rut/runtime/collected_values.h"
 #include "rut/runtime/connection.h"
@@ -1453,7 +1454,51 @@ rut::CacheLocalState::ShardTables* shard_cache_tables() {
     return &state->shards[t_active_cache_shard];
 }
 
-rut::CacheTable* cache_table_for(rut::u32 instance, rut::u64 expected_identity = 0) {
+struct CacheRegistrySnapshot {
+    u32 generation;
+    u32 count;
+    u64 seed;
+    u32 capacities[rut::CacheRegistry::kMaxInstances];
+    u64 identities[rut::CacheRegistry::kMaxInstances];
+    u32 births[rut::CacheRegistry::kMaxInstances];
+
+    u32 resolve(u64 identity, u32 hint) const {
+        if (hint < count && identities[hint] == identity) return hint;
+        for (u32 i = 0; i < count; ++i) {
+            if (identities[i] == identity) return i;
+        }
+        return count;
+    }
+};
+
+bool read_cache_registry(CacheRegistrySnapshot& snapshot, bool* retryable = nullptr) {
+    if (retryable != nullptr) *retryable = false;
+    auto& reg = rut::cache_registry();
+    // Read descriptors from one complete registry publication.
+    for (i32 tries = 0; tries <= 8; ++tries) {
+        const u32 generation = reg.generation.load(std::memory_order_acquire);
+        if (generation == 0) return false;
+        if ((generation & 1u) != 0) continue;
+        snapshot.generation = generation;
+        snapshot.count = reg.count.load(std::memory_order_relaxed);
+        snapshot.seed = reg.seed.load(std::memory_order_relaxed);
+        for (u32 i = 0; i < rut::CacheRegistry::kMaxInstances; ++i) {
+            snapshot.capacities[i] = reg.capacities[i].load(std::memory_order_relaxed);
+            snapshot.identities[i] = reg.identities[i].load(std::memory_order_relaxed);
+            snapshot.births[i] = reg.birth_generations[i].load(std::memory_order_relaxed);
+        }
+        // Keep the descriptor loads before the validation read.
+        std::atomic_thread_fence(std::memory_order_acq_rel);
+        if (reg.generation.load(std::memory_order_acquire) == generation) return true;
+    }
+    if (retryable != nullptr) *retryable = true;
+    return false;
+}
+
+rut::CacheTable* cache_table_for(rut::u32 instance,
+                                 rut::u64 expected_identity = 0,
+                                 u32 expected_birth = 0,
+                                 bool* registry_retryable = nullptr) {
     rut::CacheLocalState::ShardTables* t_state_ptr = shard_cache_tables();
     if (t_state_ptr == nullptr) {
         log_cache_state_error_once();
@@ -1465,41 +1510,15 @@ rut::CacheTable* cache_table_for(rut::u32 instance, rut::u64 expected_identity =
     auto* t_birth_generations = t_state.birth_generations;
     rut::u32& t_generation = t_state.generation;
     auto* t_alloc_failed_logged = t_state.alloc_failed_logged;
-    auto& reg = rut::cache_registry();
-    // Seqlock-style snapshot: the acquire on `generation` orders the
-    // descriptor loads AFTER the bump we observed, but a publish running
-    // concurrently could still overwrite them before we read — so re-check
-    // the generation after reading and retry. Without this, a reader could
-    // pair the old generation with the NEXT publish's half-written
-    // descriptors (e.g. observe count == 0 mid-publish and degrade a live
-    // handler to miss/no-op, or build a table against a future capacity).
-    rut::u32 gen = 0;
-    rut::u32 live_count = 0;
-    rut::u64 snap_seed = 0;
-    rut::u32 snap_caps[rut::CacheRegistry::kMaxInstances];
-    rut::u64 snap_idents[rut::CacheRegistry::kMaxInstances];
-    rut::u32 snap_births[rut::CacheRegistry::kMaxInstances];
-    for (int tries = 0;; tries++) {
-        gen = reg.generation.load(std::memory_order_acquire);
-        if (gen == 0) return nullptr;  // nothing published yet
-        if ((gen & 1u) == 0) {         // odd = publish in progress, retry
-            live_count = reg.count.load(std::memory_order_relaxed);
-            snap_seed = reg.seed.load(std::memory_order_relaxed);
-            for (rut::u32 i = 0; i < rut::CacheRegistry::kMaxInstances; i++) {
-                snap_caps[i] = reg.capacities[i].load(std::memory_order_relaxed);
-                snap_idents[i] = reg.identities[i].load(std::memory_order_relaxed);
-                snap_births[i] = reg.birth_generations[i].load(std::memory_order_relaxed);
-            }
-            // A seqlock reader needs a read barrier before validation. The
-            // release half keeps the descriptor reads above the fence; the
-            // acquire half keeps the validation read below it. Otherwise a
-            // weak CPU/compiler may validate the old even generation first
-            // and only then consume descriptors from the next publication.
-            std::atomic_thread_fence(std::memory_order_acq_rel);
-            if (reg.generation.load(std::memory_order_acquire) == gen) break;
-        }
-        if (tries >= 8) return nullptr;  // publish storm — treat as miss
+    CacheRegistrySnapshot snapshot;
+    if (!read_cache_registry(snapshot, registry_retryable)) {
+        return nullptr;
     }
+    const u32 gen = snapshot.generation;
+    const u32 live_count = snapshot.count;
+    const auto* snap_caps = snapshot.capacities;
+    const auto* snap_idents = snapshot.identities;
+    const auto* snap_births = snapshot.births;
     if (gen != t_generation) {
         // A publish happened since this shard last looked. Drop tables
         // whose instance disappeared, moved (identity change from a
@@ -1528,24 +1547,16 @@ rut::CacheTable* cache_table_for(rut::u32 instance, rut::u64 expected_identity =
     // A long-lived handler may retain its old declaration index across reload.
     // Resolve its compiled name identity inside THIS validated snapshot, before
     // touching a table; a separate registry lookup could race another publish.
-    if (expected_identity != 0 &&
-        (instance >= live_count || snap_idents[instance] != expected_identity)) {
-        instance = live_count;
-        for (rut::u32 i = 0; i < live_count; ++i) {
-            if (snap_idents[i] == expected_identity) {
-                instance = i;
-                break;
-            }
-        }
-    }
-    if (instance >= live_count) return nullptr;
+    if (expected_identity != 0) instance = snapshot.resolve(expected_identity, instance);
+    if (instance >= live_count || (expected_birth != 0 && snap_births[instance] != expected_birth))
+        return nullptr;
     const rut::u32 cap = snap_caps[instance];
     if (cap == 0) return nullptr;
     rut::CacheTable& t = t_tables[instance];
     const rut::u32 rounded = rut::CacheTable::round_capacity(cap);
     if (rounded == 0) return nullptr;
     if (t.slot_count != rounded) {
-        if (!t.init(cap, snap_seed)) {
+        if (!t.init(cap, snapshot.seed)) {
             // Fail VISIBLY (fixed-capacity axiom): a silent nullptr would
             // degrade every cache op on this shard to miss/no-op — for a
             // rate limit that silently admits all traffic. Fail-closed
@@ -1596,6 +1607,36 @@ void rut_helper_cache_get_bound(u32 instance, u64 identity, u32 key_ip, u8* out_
 void rut_helper_cache_set_bound(u32 instance, u64 identity, u32 key_ip, i64 value) {
     rut::CacheTable* table = identity != 0 ? cache_table_for(instance, identity) : nullptr;
     if (table) table->set(key_ip, value);
+}
+
+u8 rut_helper_notify_cache_set(u64 identity, u32 key, i64 value, u32 owner_key, u8 broadcast) {
+    const auto [dispatch, shard] = rut::active_cache_notify;
+    if (!dispatch || identity == 0) return 0;
+    CacheRegistrySnapshot snapshot;
+    if (!read_cache_registry(snapshot)) return 0;
+    const u32 instance = snapshot.resolve(identity, snapshot.count);
+    if (instance == snapshot.count) return 0;
+    const rut::CacheNotifyMessage message{identity, value, snapshot.births[instance], key};
+    if (broadcast) return dispatch->broadcast(shard, message);
+    const u64 owner_hash = rut::CacheTable::mix(owner_key, snapshot.seed);
+    const u32 destination = static_cast<u32>(owner_hash % dispatch->shard_count());
+    return dispatch->send(shard, destination, message);
+}
+
+rut::CacheNotifyApplyResult rut_helper_apply_cache_notification(
+    const rut::CacheNotifyMessage& message) {
+    if (message.identity == 0 || message.birth_generation == 0)
+        return rut::CacheNotifyApplyResult::Discard;
+    bool registry_retryable = false;
+    auto* table = cache_table_for(rut::CacheRegistry::kMaxInstances,
+                                  message.identity,
+                                  message.birth_generation,
+                                  &registry_retryable);
+    if (!table)
+        return registry_retryable ? rut::CacheNotifyApplyResult::Retry
+                                  : rut::CacheNotifyApplyResult::Discard;
+    table->set(message.key, message.value);
+    return rut::CacheNotifyApplyResult::Applied;
 }
 
 u32 rut_helper_cache_select_local_shard(u32 shard_id) {

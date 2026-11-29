@@ -203,6 +203,106 @@ TEST(cross_shard, bounded_ring_wraps_and_publishes_batches) {
     }
 }
 
+TEST(cross_shard, cache_notify_fifo_wake_full_and_closed) {
+    static i64 received[128];
+    static i32 received_count;
+    received_count = 0;
+    CacheNotifyDispatch dispatch;
+    REQUIRE(dispatch.init(3, [](const CacheNotifyMessage& message) {
+        if (received_count == 128) return CacheNotifyApplyResult::Discard;
+        received[received_count++] = message.value;
+        return CacheNotifyApplyResult::Applied;
+    }));
+    ShardWakeChannel channels[3];
+    i32 signals[3]{};
+    for (u32 shard = 0; shard < 3; ++shard) {
+        channels[shard].context = &signals[shard];
+        channels[shard].signal = [](void* count) { ++*static_cast<i32*>(count); };
+        dispatch.attach(shard, channels[shard]);
+    }
+
+    REQUIRE(channels[0].prepare_wait([&] { return dispatch.has_incoming(0); }));
+    REQUIRE(dispatch.send(1, 0, {5, 7, 2, 0}));
+    REQUIRE(dispatch.send(1, 0, {5, 8, 2, 0}));
+    CHECK_EQ(signals[0], 1);
+    CHECK_EQ(received_count, 0);
+    dispatch.drain(0);
+    REQUIRE_EQ(received_count, 2);
+    CHECK_EQ(received[0], 7);
+    CHECK_EQ(received[1], 8);
+    CHECK_FALSE(dispatch.has_incoming(0));
+
+    i32 staged = 0;
+    while (staged < 128 && dispatch.send(1, 2, {5, staged, 2, 0})) ++staged;
+    REQUIRE(staged > 0);
+    REQUIRE(staged < 128);
+    CHECK_FALSE(dispatch.broadcast(1, {5, -1, 2, 0}));
+    CHECK_FALSE(dispatch.has_incoming(0));
+    CHECK_FALSE(dispatch.has_incoming(1));
+    for (i32 turn = 0; turn < staged && dispatch.has_incoming(2); ++turn) dispatch.drain(2);
+    CHECK_FALSE(dispatch.has_incoming(2));
+    REQUIRE_EQ(received_count, staged + 2);
+    for (i32 i = 0; i < staged; ++i) CHECK_EQ(received[i + 2], i);
+
+    REQUIRE(dispatch.broadcast(1, {5, 10, 2, 0}));
+    CHECK(dispatch.has_incoming(0));
+    CHECK_FALSE(dispatch.has_incoming(1));
+    CHECK(dispatch.has_incoming(2));
+    REQUIRE(dispatch.send(1, 1, {5, 11, 2, 0}));
+    CHECK_EQ(received[received_count - 1], 11);
+    dispatch.drain(0);
+    dispatch.close(2);
+    CHECK_FALSE(dispatch.send(1, 2, {5, 12, 2, 0}));
+    CHECK_FALSE(dispatch.broadcast(1, {5, 12, 2, 0}));
+    CHECK_FALSE(dispatch.has_incoming(0));
+}
+
+namespace {
+i32 retry_apply_calls;
+bool retry_head = true;
+i64 retry_received[4];
+i32 retry_received_count;
+
+CacheNotifyApplyResult retrying_cache_apply(const CacheNotifyMessage& message) {
+    ++retry_apply_calls;
+    if (retry_head) return CacheNotifyApplyResult::Retry;
+    if (message.value == 9) return CacheNotifyApplyResult::Discard;
+    retry_received[retry_received_count++] = message.value;
+    return CacheNotifyApplyResult::Applied;
+}
+
+}  // namespace
+
+TEST(cross_shard, cache_notify_retry_keeps_head_and_fifo) {
+    retry_apply_calls = 0;
+    retry_head = true;
+    retry_received_count = 0;
+    CacheNotifyDispatch dispatch;
+    REQUIRE(dispatch.init(2, retrying_cache_apply));
+    ShardWakeChannel channels[2];
+    dispatch.attach(0, channels[0]);
+    dispatch.attach(1, channels[1]);
+    REQUIRE(dispatch.send(1, 0, {5, 7, 2, 0}));
+    REQUIRE(dispatch.send(1, 0, {5, 8, 2, 0}));
+
+    dispatch.drain(0);
+    CHECK_EQ(retry_apply_calls, 1);
+    CHECK(dispatch.has_incoming(0));
+    retry_head = false;
+    dispatch.drain(0);
+    CHECK_EQ(retry_received_count, 2);
+    CHECK_EQ(retry_received[0], 7);
+    CHECK_EQ(retry_received[1], 8);
+    CHECK_FALSE(dispatch.has_incoming(0));
+
+    REQUIRE(dispatch.send(1, 0, {5, 9, 2, 0}));
+    REQUIRE(dispatch.send(1, 0, {5, 10, 2, 0}));
+    dispatch.drain(0);
+    CHECK_EQ(retry_received_count, 3);
+    CHECK_EQ(retry_received[2], 10);
+    CHECK_FALSE(dispatch.has_incoming(0));
+}
+
 TEST(cross_shard, ordering_and_deadline_policies) {
     struct Message {
         ShardWorkSchedule schedule;

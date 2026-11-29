@@ -3064,6 +3064,32 @@ route GET "/x" {
     rir.destroy();
 }
 
+TEST(frontend, cache_notify_rejects_unsupported_operations_keys_and_positions) {
+    const char* sources[] = {
+        R"rut(let c = Cache<IP, i64>(capacity: 64)
+route GET "/x" { notify all c.get(req.remoteAddr) return 204 })rut",
+        R"rut(let c = Cache<IP, i64>(capacity: 64)
+route GET "/x" { notify(1) c.set(req.remoteAddr, 1) return 204 })rut",
+        R"rut(let c = Cache<IP, i64>(capacity: 64)
+route GET "/x" { notify all c.set(req.remoteAddr, 1)
+    guard req.http11 else { return 400 }
+    return 204
+})rut",
+        R"rut(let c = Cache<IP, i64>(capacity: 64)
+route GET "/x" { notify all c.set(req.remoteAddr, 1) })rut",
+        R"rut(let c = Cache<IP, i64>(capacity: 64)
+route GET "/x" { wait(10ms) notify all c.set(req.remoteAddr, 1) return 204 })rut",
+    };
+    for (const char* source : sources) {
+        auto lexed = lex(lit(source));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        CHECK_FALSE(hir.has_value());
+    }
+}
+
 TEST(frontend, cache_get_feeds_guard_let_and_nil_test) {
     const auto src = R"rut(
 let seen = Cache<IP, i64>(capacity: 64)

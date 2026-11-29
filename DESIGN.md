@@ -44,7 +44,7 @@ This is intentionally coarse-grained. It exists to separate "designed" from
 | Full Rutlang lexer / parser / type checker | **Partial / in progress** | Token surface is declared, but the front-end is not yet complete |
 | Route conflict analysis and full diagnostics | **Designed** | Mentioned throughout this doc, not fully enforced end-to-end today |
 | Full surface language in examples below | **Designed** | Many examples are target syntax, not necessarily accepted by current code |
-| Cross-shard language primitives (`notify`, `consistent`) | **Designed** | Runtime direction is defined here; treat semantics as target contract |
+| Cross-shard language primitives | **Partial** | `notify` supports Cache writes. `consistent: true` is designed. |
 | External state backends (`backend: .redis`) | **Designed** | Not a current repository guarantee |
 | Zero-downtime hot reload of full `.rut` programs | **Partially designed / partial runtime pieces** | Runtime has design direction; full language-level flow is not complete yet |
 
@@ -1005,33 +1005,37 @@ zero locking. Per-shard counters are approximate (effective limit ≈ `limit × 
 
 **Cross-shard communication: `notify`**
 
-`notify` is Rutlang's only cross-shard primitive. Two forms:
+`notify` supports two statement forms for a `Cache<IP, i64>.set` operation.
 
 ```swift
-notify all expr                    // all shards — eventual consistency
-notify(key) expr                   // hash(key) → owner shard — targeted
+let hints = Cache<IP, i64>(capacity: 100000)
 
-let blacklist = Set<IP>(capacity: 100000)
+route POST "/admin/hint" {
+    guard let ip = IP.parse(req.body) else { return 400 }
+    notify all hints.set(ip, 1)
+    return 204
+}
 
-post /admin/ban {
-    guard let ip = req.body(IP) else { return 400 }
-    blacklist.add(ip)              // local shard — immediate
-    notify all blacklist.add(ip)   // all other shards — next event loop tick
-    return 200
+route POST "/admin/hint-owner" {
+    guard let ip = IP.parse(req.body) else { return 400 }
+    notify(ip) hints.set(ip, 1)
+    return 204
 }
 ```
 
-- `notify all` — fan-out to N-1 shards, eventual consistency
-- `notify(key)` — hash(key) to determine owner shard, send to that shard only
-
-Implementation: each shard pair has a wait-free SPSC (single-producer single-consumer)
-ring buffer. `notify` enqueues the operation using `relaxed` stores with `release`
-on the tail pointer. Receiving shards drain their queues on each event loop tick
-with `acquire` on the tail read. No `seq_cst`, no full barrier, no cache line
-contention (head and tail on separate cache lines).
-
-Cost: `notify all` = N-1 relaxed writes. `notify(key)` = 1 relaxed write.
-Propagation latency is one event loop tick (~microseconds).
+- `notify all` sends to the other N−1 shards. A local write is a separate
+  ordinary Cache operation.
+- `notify(key)` hashes a non-optional IP with the process cache seed to
+  select one owner shard. A sender that owns the key applies the update
+  immediately on that shard.
+- Place consecutive notifications after all guards, immediately before a
+  direct return. The same forms are available in timer bodies.
+- Each directed pair uses a bounded SPSC ring. The sender copies the cache
+  identity, declaration incarnation, IP and i64 into the ring. Each
+  destination applies admitted updates in per-sender FIFO order in its own
+  event loop. Admission failure produces HTTP 503 in a request handler. A
+  broadcast checks capacity on all its outgoing rings before publishing to
+  any of them.
 
 **Single-owner state: `consistent: true`**
 
@@ -1118,7 +1122,10 @@ clear but the contract is underspecified.
 **Reload / shutdown**
 
 - Hot reload must not silently discard acknowledged consistent operations
-- In-flight best-effort `notify` operations may be dropped during shutdown unless the API used is documented as durable
+- In-flight `notify` operations may be dropped during shutdown.
+- A queued Cache update is valid across compatible reloads. If the declaration
+  is removed or its capacity changes, the destination discards updates for the
+  old incarnation.
 - Persistent state schema incompatibility remains a compile-time reload rejection, not a best-effort migration
 
 These rules are deliberately conservative. They keep the language contract tighter
@@ -6818,42 +6825,24 @@ if (!(mask & (1 << upstream_id))) skip_upstream();
 ### 8.6 Language-Level Exposure
 
 All state types (Cache, LRU, Set, Bloom, Bitmap) are per-shard. The following
-`notify` syntax and lowering are a target language contract. The runtime
-message dispatcher in §8.7 can be used independently of this syntax:
-
-```swift
-// All state is per-shard, single-threaded, zero locking
-let blacklist = Set<IP>(capacity: 100000)
-let buckets = Cache<IP, i64>(capacity: 100000)
-
-// Per-shard mutation — immediate, no cross-core cost
-blacklist.add(ip)
-let now = time.nowMicros()
-let tat = max(buckets.get(req.remoteAddr).or(0), now)
-buckets.set(req.remoteAddr, tat + 600000)          // packed GCRA update
-
-// Cross-shard propagation — via SPSC queues, eventual consistency
-notify all blacklist.add(ip)    // N-1 relaxed writes, microsecond propagation
-```
-
-The compiler generates:
-- State mutation → plain memory write (per-shard, single thread)
-- `notify all expr` → serialize operation and enqueue to the other shards
-  using the bounded transport in §8.7.
+The compiler generates a local write for a bare Cache `set`. A `notify`
+statement evaluates the arguments on the sender and uses the bounded transport
+in §8.7 to apply the operation on the destination.
 
 ### 8.7 Runtime Message Dispatch
 
 The sender publishes an operation and the destination shard executes it against
 its own state. Shard 0 coordinates background timers. Other runtime producers
 can send directly to the shard that owns their operation. The transport does
-not require a central broker. Background timers are the first runtime consumer.
-The operation registry, other producer links, and reply protocols below are
-extensions to that first consumer.
+not require a central broker. Background timers and Cache notifications use
+separate typed rings and share the wake channel for each destination. The
+general operation registry and reply protocols are extensions to these paths.
 
 #### Transport and ownership
 
-- Preallocate a bounded SPSC ring for each enabled directed pair. Initially
-  enable the timer links from shard 0. The producer owns the tail and the
+- Preallocate a bounded SPSC ring for each enabled directed pair. Timer links
+  originate on shard 0. Cache notification links connect all serving shards.
+  The producer owns the tail and the
   consumer owns the head. Place those cursors on separate cache lines and
   cache the peer cursor locally. Refresh it with an acquire load when the
   cached cursor gives insufficient space or work for the next batch.
@@ -6874,9 +6863,9 @@ extensions to that first consumer.
 - Admission returns `accepted`, `full`, or `closed` per destination. An
   accepted message owns a ring slot or local ready slot. A full ring remains
   intact. A full destination ready queue leaves ingress entries in their rings
-  to propagate backpressure. A broadcast may be partially accepted. Senders
-  handle that per destination without a blocking wait. Rings and wake handles
-  remain alive until all producers have stopped and joined.
+  to propagate backpressure. Cache broadcasts check all outgoing rings
+  before reserving any slot. Rings and wake handles remain alive until all
+  producers have stopped and joined.
 - The first version copies bounded inline payloads. The message contains a
   registered operation ID and value data. Dispatch resolves the implementation
   and any state handles on the destination. Borrowed pointers, connection
@@ -6920,8 +6909,9 @@ support the same wakeup proof.
 | Priority | `high`, `normal`, or `low`. Each operation defines which values its producer can set. |
 | Work key | Optional operation-specific identity, such as timer slot and config generation. |
 
-The destination pulls from inbound rings in bounded round-robin batches and
-orders the work it has admitted into its fixed-capacity ready heap. Compare the earliest
+The destination drains Cache notifications in bounded round-robin batches
+and applies them in per-sender FIFO order. The timer path orders work admitted
+into its fixed-capacity ready heap. Compare the earliest
 deadline first, with no deadline sorting after any finite deadline. Break ties
 by higher priority, then admission order. A message still in an ingress ring
 enters the ordering once admitted. Operations that need strict execution order

@@ -738,6 +738,7 @@ public:
     }
 
     void run() {
+        ScopedCacheNotify notify_scope(this->cache_notify_dispatch, shard_id);
         if (config_ptr && *config_ptr) (void)(*config_ptr)->activate_rs256(shard_id);
         if (config_ptr && *config_ptr) (void)(*config_ptr)->activate_es256(shard_id);
         rearm_accept();
@@ -788,7 +789,10 @@ public:
             retry_deferred_accepts();
             poll_command();
             // Run due timers and arm any newly activated config after reload.
-            if (is_running()) this->fire_due_timers();
+            if (is_running()) {
+                this->drain_cache_notifications();
+                this->fire_due_timers();
+            }
             // Reset/arm active-health state on hot reload (#161 F4). No-op when
             // unchanged; advances health_armed_config so the later sweep doesn't
             // double-reset.

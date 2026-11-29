@@ -6,6 +6,7 @@
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/access_log_live_producer.h"
 #include "rut/runtime/background_timer.h"
+#include "rut/runtime/cache_notify.h"
 #include "rut/runtime/callbacks.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/connection_capacity.h"
@@ -611,6 +612,7 @@ public:
     u64 timer_deadline_ns[RouteConfig::kMaxTimers]{};  // Scheduled firing times.
     i64 timer_fire_count[RouteConfig::kMaxTimers]{};
     BackgroundTimerDispatch* timer_dispatch = nullptr;
+    CacheNotifyDispatch* cache_notify_dispatch = nullptr;
     ShardReadyHeap<BackgroundTimerMessage, BackgroundTimerDispatch::kCapacity> ready_timers;
     bool local_timer_pending[RouteConfig::kMaxTimers]{};
     i64 stale_timer_triggers = 0;
@@ -633,15 +635,18 @@ public:
         return ms < static_cast<i64>(limit) ? static_cast<u32>(ms) : limit;
     }
 
-    bool attach_background_timers(BackgroundTimerDispatch& dispatch) {
-        if (self().shard_id != 0) {
+    bool attach_shard_work(BackgroundTimerDispatch& dispatch,
+                           CacheNotifyDispatch* notify = nullptr) {
+        if (self().shard_id != 0 || (notify && notify->shard_count() > 1)) {
             if (!self().backend.enable_background_timer_wakeup()) return false;
             auto& wake = dispatch.targets[self().shard_id].wake;
             wake.context = &self();
             wake.signal = [](void* loop) {
                 static_cast<Derived*>(loop)->backend.wake_background_timers();
             };
+            if (notify) notify->attach(self().shard_id, wake);
         }
+        cache_notify_dispatch = notify;
         timer_dispatch = &dispatch;
         return true;
     }
@@ -653,17 +658,19 @@ public:
 
     bool has_background_work() {
         auto* target = incoming_timer_target();
-        return !ready_timers.empty() || (target && target->ring.has_incoming());
+        return !ready_timers.empty() || (target && target->ring.has_incoming()) ||
+               (cache_notify_dispatch && cache_notify_dispatch->has_incoming(self().shard_id));
     }
 
     bool prepare_background_wait() {
-        if (!ready_timers.empty()) return false;
-        auto* target = incoming_timer_target();
-        return !target || target->wake.prepare_wait([&] { return target->ring.has_incoming(); });
+        if (!timer_dispatch) return ready_timers.empty();
+        auto& wake = timer_dispatch->targets[self().shard_id].wake;
+        if (!wake.signal) return !has_background_work();
+        return wake.prepare_wait([&] { return has_background_work(); });
     }
 
     void finish_background_wait() {
-        if (auto* target = incoming_timer_target()) target->wake.finish_wait();
+        if (timer_dispatch) timer_dispatch->targets[self().shard_id].wake.finish_wait();
     }
 
     void schedule_background_timers(const RouteConfig* cfg) {
@@ -717,6 +724,10 @@ public:
             recipients &= ~(u64{1} << shard);
             timer_dispatch->targets[shard].flush();
         }
+    }
+
+    void drain_cache_notifications() {
+        if (cache_notify_dispatch) cache_notify_dispatch->drain(self().shard_id);
     }
 
     void fire_due_timers() {

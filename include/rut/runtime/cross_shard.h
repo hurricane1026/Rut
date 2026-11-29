@@ -37,14 +37,17 @@ class ShardSpscRing {
     static i32 next(i32 cursor) { return cursor + 1 == kSlots ? 0 : cursor + 1; }
 
 public:
-    bool stage(const Message& message) {
+    bool can_stage() {
         const i32 after = next(producer_.local);
-        if (after == producer_.cached_peer) {
+        if (after == producer_.cached_peer)
             producer_.cached_peer = consumer_.published.load(std::memory_order_acquire);
-            if (after == producer_.cached_peer) return false;
-        }
+        return after != producer_.cached_peer;
+    }
+
+    bool stage(const Message& message) {
+        if (!can_stage()) return false;
         slots_[producer_.local] = message;
-        producer_.local = after;
+        producer_.local = next(producer_.local);
         return true;
     }
 
@@ -56,6 +59,23 @@ public:
 
     bool has_incoming() const {
         return consumer_.local != producer_.published.load(std::memory_order_acquire);
+    }
+
+    // Inspect the oldest published message without returning its slot to the
+    // producer.  Consumers can acknowledge it only after applying it, which
+    // is required for retryable cross-shard operations.
+    bool peek(Message& out) const {
+        const i32 published = producer_.published.load(std::memory_order_acquire);
+        if (consumer_.local == published) return false;
+        out = slots_[consumer_.local];
+        return true;
+    }
+
+    void consume_one() {
+        const i32 published = producer_.published.load(std::memory_order_acquire);
+        if (consumer_.local == published) return;
+        consumer_.local = next(consumer_.local);
+        consumer_.published.store(consumer_.local, std::memory_order_release);
     }
 
     // The receiver copies out before giving this batch's slots back.

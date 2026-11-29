@@ -17,6 +17,7 @@
 #include "rut/runtime/tls.h"
 
 #ifdef RUT_ENABLE_JIT
+#include "rut/jit/runtime_helpers.h"
 #include "rut/native_program.h"
 #include "rut/runtime/mapped_array.h"
 #endif
@@ -419,6 +420,17 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
     Shard<EventLoopType> shards[kMaxShards];
     BackgroundTimerDispatch timer_dispatch{};
     timer_dispatch.shard_count = shard_count;
+    CacheNotifyDispatch* notify = nullptr;
+#ifdef RUT_ENABLE_JIT
+    CacheNotifyDispatch notify_dispatch;
+    if (route_config) {
+        if (!notify_dispatch.init(shard_count, rut_helper_apply_cache_notification)) {
+            write_str("Failed to initialize cross-shard notification queues\n");
+            return {RunShardsOutcomeKind::Failure};
+        }
+        notify = &notify_dispatch;
+    }
+#endif
     // Cross-shard metrics registry for the built-in /metrics endpoint. Lives
     // for the whole serve duration (outlives the shard threads, which join
     // before this returns). Only populated under --metrics.
@@ -514,8 +526,8 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
     }
 
     for (u32 i = 0; i < shard_count; ++i) {
-        if (shards[i].loop->attach_background_timers(timer_dispatch)) continue;
-        write_str("Failed to initialize background timer wakeup for shard ");
+        if (shards[i].loop->attach_shard_work(timer_dispatch, notify)) continue;
+        write_str("Failed to initialize cross-shard wakeup for shard ");
         write_u32(i);
         write_str("\n");
         for (u32 j = 0; j < shard_count; ++j) shards[j].shutdown();
