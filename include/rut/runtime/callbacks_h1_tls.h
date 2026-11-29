@@ -267,6 +267,13 @@ void h1_tls_connected(void* lp, Connection& transport, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
     auto* state = transport.h1_tls_transport;
     if (!state) return;
+    // TCP is complete; the configured connect deadline does not cover TLS.
+    if (state->owner && state->owner->connect_timeout_episode != 0 &&
+        state->owner->connect_timeout_episode == state->owner_upstream_episode &&
+        state->owner->upstream_episode == state->owner_upstream_episode) {
+        state->owner->connect_timeout_episode = 0;
+        h1_tls_refresh_timer(loop, *state->owner);
+    }
     if (ev.result < 0) {
         state->socket_timeout = ev.result == -ETIMEDOUT;
         state->local_setup_failure = ev.aux == kLocalSubmitFailureAux;
@@ -335,6 +342,7 @@ bool h1_tls_connect(Loop* loop, Connection& owner, const void* addr, u32 addr_le
     *state = {};
     state->owner = &owner;
     state->transport = transport;
+    state->owner_upstream_episode = owner.upstream_episode;
     state->tls_spec = owner.request_config->upstreams[owner.upstream_idx].tls;
     if (!init_tls_client_context(state->context, state->tls_spec, false)) {
         loop->pool.free(memory);

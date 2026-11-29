@@ -1695,11 +1695,13 @@ fail-open remains the default selection contract. HTTP/2 and gRPC health
 protocols remain absent. See [scope and tests](docs/kong-active-health.md).
 
 An upstream may set `connect_timeout` to 1–63 whole seconds for fresh
-ordinary plaintext HTTP/1 forwarding connects on Linux epoll and io_uring.
+ordinary HTTP/1 forwarding TCP connects to plaintext or verified HTTPS origins on
+Linux epoll and io_uring.
 Expiry records a passive timeout. A fully buffered request can retry a distinct
 eligible backend within its connect attempt budget after the timed-out connect
 is retired. An incomplete request, a disconnected client, exhausted budget,
-failed retirement, or unavailable backend closes without a response. Completed
+failed retirement, or unavailable backend closes without a response. HTTPS timeout
+closes without retry, and its deadline ends at TCP completion before TLS handshake. Completed
 connect failures retain their normal attempt budget. Other protocols and
 explicit connect waits retain existing timing. Native artifact version 29
 records the setting.
