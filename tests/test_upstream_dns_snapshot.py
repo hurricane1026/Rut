@@ -45,9 +45,12 @@ class DnsState:
             target = wire_name('alias.test')
             record = b'\xc0\x0c' + struct.pack('!HHIH', 5, 1, 1, len(target)) + target
             return data[:2] + struct.pack('!HHHHH', 0x8180, 1, 1, 0, 0) + question + record
-        count = 9 if self.mode == 'overflow' else 2
+        addresses = ([1, 2, 1] if self.mode == 'hash' else
+                     [2, 1, 2] if self.mode == 'hash_reversed' else
+                     list(range(1, 10 if self.mode == 'overflow' else 3)))
+        count = len(addresses)
         records = b''.join(b'\xc0\x0c' + struct.pack('!HHIH', 1, 1, 1, 4) +
-                           bytes([127, 0, 0, i + 1]) for i in range(count))
+                           bytes([127, 0, 0, i]) for i in addresses)
         return data[:2] + struct.pack('!HHHHH', 0x8180, 1, count, 0, 0) + question + records
 
 
@@ -104,7 +107,9 @@ def main():
             source.write_text(f'upstream api {{ host: "Service.Test." port: {origins[0].server_port} }}\n'
                               f'upstream literal {{ host: "127.0.0.1" port: {origins[0].server_port} }}\n'
                               'route GET "/" { return forward(api, load_balance: .roundRobin) }\n'
-                              'route GET "/numeric" { return forward(literal, load_balance: .roundRobin) }\n')
+                              'route GET "/numeric" { return forward(literal, load_balance: .roundRobin) }\n'
+                              'route GET "/hash" { return forward(api, load_balance: .consistentHash, '
+                              'hash_key: req.header("X-Key").or("fallback"), hash_seed: "0123456789abcdef0123456789abcdef") }\n')
             compiler = str(Path(args.server).resolve().with_name('rut-compile'))
             result = subprocess.run([compiler, str(source), '0'], stdout=subprocess.DEVNULL,
                                     stderr=subprocess.PIPE, timeout=30)
@@ -118,7 +123,8 @@ def main():
                 failed = subprocess.run([args.server, '--upstream-dns-resolver', invalid],
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=5)
                 assert failed.returncode != 0 and b'upstream-dns-resolver' in failed.stdout
-            for mode in ('alias', 'tcp', 'missing', 'overflow', 'timeout'):
+            affinity = None
+            for mode in ('alias', 'tcp', 'missing', 'overflow', 'timeout', 'hash', 'hash_reversed'):
                 state.mode = mode
                 log = root / (mode + '.log')
                 with log.open('wb') as output:
@@ -138,10 +144,28 @@ def main():
                         raise AssertionError(text)
                     if args.backend == 'io_uring' and 'io_uring is unavailable' in text:
                         return 77
-                    if mode in ('alias', 'tcp'):
+                    if mode in ('alias', 'tcp', 'hash', 'hash_reversed'):
                         assert match, text
                         queries_at_start = state.queries
                         time.sleep(1.2)  # TTL expires, but this is a cold-start snapshot.
+                        if mode.startswith('hash'):
+                            mapping = {}
+                            for key in range(40):
+                                choices = []
+                                for _ in range(2):
+                                    conn = http.client.HTTPConnection('127.0.0.1', int(match[1]), timeout=5)
+                                    conn.request('GET', '/hash', headers={'X-Key': str(key)})
+                                    response = conn.getresponse()
+                                    assert response.status == 200
+                                    choices.append(response.read())
+                                    conn.close()
+                                assert choices[0] == choices[1], (key, choices)
+                                mapping[key] = choices[0]
+                            assert set(mapping.values()) == {b'127.0.0.1', b'127.0.0.2'}, mapping
+                            if affinity is not None:
+                                assert mapping == affinity, (mapping, affinity)
+                            affinity = mapping
+                            assert state.queries == queries_at_start
                         seen = set()
                         for _ in range(6):
                             conn = http.client.HTTPConnection('127.0.0.1', int(match[1]), timeout=5)

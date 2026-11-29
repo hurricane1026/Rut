@@ -48750,6 +48750,34 @@ TEST(frontend, consistent_hash_arguments_and_key_types) {
     }
 }
 
+TEST(frontend, consistent_hash_dns_snapshot_and_endpoint_restrictions) {
+    const char* upstreams[] = {
+        "upstream api { host: \"service.test\" port: 9001 }",
+        "upstream api { }",
+        "upstream api { backends: [\"127.0.0.1:9001\", \"127.0.0.1:09001\"] }",
+        "upstream api { backends: [\"127.0.0.1:9001\", \"127.0.0.1:9002\"] failover: "
+        "[\"127.0.0.1:9002\"] }",
+    };
+    for (u32 i = 0; i < 4; ++i) {
+        const std::string source =
+            std::string(upstreams[i]) +
+            "\nroute GET \"/\" { return forward(api, load_balance: .consistentHash, "
+            "hash_key: req.path, hash_seed: \"0123456789abcdef0123456789abcdef\") }";
+        auto tokens = lex(lit(source.c_str()));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        if (!ast) {
+            CHECK(i != 0);
+            continue;
+        }
+        auto hir = analyze_file_heap(ast.value());
+        if (i == 0)
+            CHECK(hir);
+        else
+            CHECK_FALSE(hir);
+    }
+}
+
 TEST(frontend, passive_health_explicit_policy_validation) {
     const char* cases[] = {
         "tcp_failures: 2, timeouts: 1, http_failures: 3, successes: 1, "

@@ -26,8 +26,9 @@ on epoll/io_uring and JIT/Native artifacts. Enable WebSocket only after verifyin
 that handshake forwarding uses the same key and selection path, with separate
 tests. Until integrated, reject that combination at compile time rather than
 falling back to round-robin. Explicit `wait(upstream(...).connect())` keeps its
-current contract and gains no hash arguments. DNS-driven targets, Target management
-APIs, automatic Cookie issuance and Kong configuration import are outside this scope.
+current contract and gains no hash arguments. DNS startup snapshots are now also
+supported; live DNS refresh, Target management APIs, automatic Cookie issuance
+and Kong configuration import remain outside this scope.
 
 ## 2. Proposed Rut interface
 
@@ -354,8 +355,9 @@ This proposal chooses explicit per-forward policies, required keys/seeds,
 weighted HRW, deterministic integer scores, static endpoint identities and reuse
 of existing health/retry policies. It introduces no ring-size or virtual-node
 settings, hash_on string enum, automatic Cookies, dynamic target IDs or state
-store. Before extending to DNS, IPv6 or a management plane, define stable target
-identities and distributed configuration consistency. Resolver-result array
+store. DNS startup snapshots use the resolved IPv4 address and port as the stable target
+identity. IPv6 and management-plane extensions still require defined identities
+and distributed configuration consistency. Resolver-result array
 indexes must never serve as target identities.
 
 
