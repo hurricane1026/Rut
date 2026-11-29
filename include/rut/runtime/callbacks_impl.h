@@ -585,10 +585,11 @@ inline bool build_probe_request(Connection& conn, const UpstreamTarget& target, 
                   static_cast<i64>(SlicePool::kSliceSize));
     static_assert(sizeof(host) <= sizeof(target.hc_host));
     // Buffer::write can truncate; preflight against the actual available capacity.
+    const i64 host_bytes =
+        target.hc_host_len ? static_cast<i64>(target.hc_host_len) : static_cast<i64>(sizeof(host));
     i64 required = static_cast<i64>(sizeof(kGet)) - 1 +
                    static_cast<i64>(target.hc_path_len ? target.hc_path_len : 1) +
-                   static_cast<i64>(sizeof(kProto)) - 1 +
-                   static_cast<i64>(target.hc_host_len ? target.hc_host_len : sizeof(host)) +
+                   static_cast<i64>(sizeof(kProto)) - 1 + host_bytes +
                    static_cast<i64>(sizeof(kTail)) - 1 + static_cast<i64>(sizeof(kCrLf)) - 1;
     for (u32 i = 0; i < target.hc_headers.count; ++i)
         required += static_cast<i64>(target.hc_headers.entries[i].name_len) +
