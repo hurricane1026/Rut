@@ -33,6 +33,8 @@ inline void h1_tls_mark_socket_timeout(Connection& transport, i32 result) {
 }
 
 template <typename Loop>
+void h1_tls_connected(void*, Connection&, IoEvent);
+template <typename Loop>
 bool h1_tls_connect(Loop*, Connection&, const void*, u32);
 template <typename Loop>
 bool h1_tls_send(Loop*, Connection&, const u8*, u32);

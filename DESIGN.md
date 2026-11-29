@@ -1707,8 +1707,8 @@ Linux epoll and io_uring.
 Expiry records a passive timeout. A fully buffered request can retry a distinct
 eligible backend within its connect attempt budget after the timed-out connect
 is retired. An incomplete request, a disconnected client, exhausted budget,
-failed retirement, or unavailable backend closes without a response. HTTPS timeout
-closes without retry, and its deadline ends at TCP completion before TLS handshake. Completed
+failed retirement, or unavailable backend closes without a response. For HTTPS the
+deadline ends at TCP completion before TLS handshake. Completed
 connect failures retain their normal attempt budget. Other protocols and
 explicit connect waits retain existing timing. Native artifact version 29
 records the setting.
