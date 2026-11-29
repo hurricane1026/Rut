@@ -573,16 +573,16 @@ inline bool build_probe_request(Connection& conn, const UpstreamTarget& target, 
     static constexpr char kColon[] = ": ";
     static constexpr char kCrLf[] = "\r\n";
     char host[24];
-    constexpr i64 kSeparators = static_cast<i64>(sizeof(kColon)) - 1 +
-                                 static_cast<i64>(sizeof(kCrLf)) - 1;
-    static_assert(
-        static_cast<i64>(sizeof(kGet)) - 1 + static_cast<i64>(sizeof(target.hc_path)) - 1 +
-            static_cast<i64>(sizeof(kProto)) - 1 + static_cast<i64>(sizeof(target.hc_host)) - 1 +
-            static_cast<i64>(sizeof(kTail)) - 1 + static_cast<i64>(sizeof(kCrLf)) - 1 +
-            static_cast<i64>(ActiveHealthHeaders::kMaxCount) *
-                (static_cast<i64>(ActiveHealthHeaders::kMaxName) +
-                 static_cast<i64>(ActiveHealthHeaders::kMaxValue) + kSeparators) <=
-        static_cast<i64>(SlicePool::kSliceSize));
+    constexpr i64 kSeparators =
+        static_cast<i64>(sizeof(kColon)) - 1 + static_cast<i64>(sizeof(kCrLf)) - 1;
+    static_assert(static_cast<i64>(sizeof(kGet)) - 1 + static_cast<i64>(sizeof(target.hc_path)) -
+                      1 + static_cast<i64>(sizeof(kProto)) - 1 +
+                      static_cast<i64>(sizeof(target.hc_host)) - 1 +
+                      static_cast<i64>(sizeof(kTail)) - 1 + static_cast<i64>(sizeof(kCrLf)) - 1 +
+                      static_cast<i64>(ActiveHealthHeaders::kMaxCount) *
+                          (static_cast<i64>(ActiveHealthHeaders::kMaxName) +
+                           static_cast<i64>(ActiveHealthHeaders::kMaxValue) + kSeparators) <=
+                  static_cast<i64>(SlicePool::kSliceSize));
     static_assert(sizeof(host) <= sizeof(target.hc_host));
     // Buffer::write can truncate; preflight against the actual available capacity.
     i64 required = static_cast<i64>(sizeof(kGet)) - 1 +
