@@ -3156,7 +3156,9 @@ bool jwt_decode_claims(Str token,
                     !algorithm.eq(lit_str("HS512")))))
         return false;
     if (token.ptr == nullptr || secret.ptr == nullptr) return false;
-    if (token.len > json::kMaxBytes * 3) return false;
+    constexpr i64 kMaxEncodedBytes =
+        range_int<json::kMaxBytes, __int128_t{json::kMaxBytes} + 1>{}.scaled_by<3>().to<i64>();
+    if (token.len > kMaxEncodedBytes) return false;
     const char* first = nullptr;
     const char* second = nullptr;
     for (u32 i = 0; i < token.len; ++i) {
