@@ -85,8 +85,11 @@ struct Arena {
     struct Block {
         Block* prev;
         // Published blocks satisfy kHeaderSize <= size and 0 <= used <= size - kHeaderSize.
-        i64 size;  // total block size (including this header)
-        i64 used;  // payload bytes reserved so far, also the next allocation offset
+        range_int<0> size;  // total block size (including this header)
+        i64 used;           // payload bytes reserved so far, also the next allocation offset
+
+        static_assert(sizeof(decltype(size)) == sizeof(i64));
+        static_assert(alignof(decltype(size)) == alignof(i64));
 
         static constexpr i64 kHeaderSize = [] {
             constexpr i64 kBlockSize = sizeof(Block);
@@ -94,7 +97,7 @@ struct Arena {
             return (kBlockSize + 15) / 16 * 16;
         }();
         u8* data() { return reinterpret_cast<u8*>(this) + kHeaderSize; }
-        i64 capacity() const { return size - kHeaderSize; }
+        [[nodiscard]] i64 capacity() const { return size.value() - kHeaderSize; }
         i64 remaining() const { return capacity() - used; }
     };
 
@@ -115,15 +118,94 @@ struct Arena {
     }
 
     // Bump allocate, 8-byte aligned.
-    [[nodiscard]] void* alloc(u64 requested_size) {
-        if (!current) return nullptr;
-        constexpr i64 kAlignment = 8;
-        constexpr auto kAlignmentPadding =
-            range_int<kAlignment - 1, kAlignment>::constant<kAlignment - 1>();
-        range_int<0, kI64ExclusiveEnd - (kAlignment - 1)> request;
-        if (!decltype(request)::try_from_u64(requested_size, &request)) return nullptr;
-        const auto padded = request + kAlignmentPadding;
-        const i64 aligned_size = padded.value() / kAlignment * kAlignment;
+    [[nodiscard]] void* alloc(i64 requested_size) {
+        AllocationSize size;
+        if (!current || !AllocationSize::try_from_i64(requested_size, &size)) return nullptr;
+        return alloc_aligned(size);
+    }
+
+    template <typename Size>
+        requires(__is_same(Size, unsigned long) || __is_same(Size, unsigned long long))
+    [[nodiscard]] void* alloc(Size requested_size) {
+        AllocationSize size;
+        if (!current || !AllocationSize::try_from_u64(requested_size, &size)) return nullptr;
+        return alloc_aligned(size);
+    }
+
+    // Typed bump alloc + placement new.
+    template <typename T, typename... Args>
+    [[nodiscard]] T* alloc_t(Args&&... args) {
+        void* p = alloc(i64{sizeof(T)});
+        if (!p) return nullptr;
+        return ::new (p) T(static_cast<Args&&>(args)...);
+    }
+
+    // Array bump alloc, value-initialized via placement new.
+    template <typename T>
+    [[nodiscard]] T* alloc_array(u32 count) {
+        i64 bytes;
+        if (mul_overflow(i64{sizeof(T)}, count, &bytes)) return nullptr;
+        auto* a = static_cast<T*>(alloc(bytes));
+        if (!a) return nullptr;
+        for (u32 i = 0; i < count; i++) {
+            // NOLINTNEXTLINE(bugprone-multi-level-implicit-pointer-conversion)
+            void* slot = static_cast<void*>(a + static_cast<i64>(i));
+            ::new (slot) T{};
+        }
+        return a;
+    }
+
+    // Free all blocks except first, reset pointer. O(blocks).
+    void reset() {
+        if (!current) return;
+        while (current->prev) {
+            Block* prev = current->prev;
+            backend.release(reinterpret_cast<u8*>(current), current->size.to_u64());
+            current = prev;
+        }
+        current->used = 0;
+        // Only the original block remains. Its validated size is the total.
+        total_allocated = current->size.to_u64();
+    }
+
+    // Free everything.
+    void destroy() {
+        while (current) {
+            Block* prev = current->prev;
+            backend.release(reinterpret_cast<u8*>(current), current->size.to_u64());
+            current = prev;
+        }
+        current = nullptr;
+        total_allocated = 0;
+    }
+
+    // Valid usage is below the allocated total because each block includes a header.
+    // The sentinel makes budget checks fail closed when the accounting is invalid.
+    static constexpr u64 kInvalidSpaceUsed = UINT64_MAX;
+
+    [[nodiscard]] u64 space_used() const {
+        u64 used = 0;
+        for (const Block* b = current; b; b = b->prev) {
+            range_int<0> block_used;
+            if (!decltype(block_used)::try_from_i64(b->used, &block_used)) return kInvalidSpaceUsed;
+            const u64 bytes = block_used.to_u64();
+            if (add_overflow(used, bytes, &used)) return kInvalidSpaceUsed;
+        }
+        return used;
+    }
+
+    u64 space_allocated() const { return total_allocated; }
+
+private:
+    static constexpr i64 kAllocationAlignment = 8;
+    using AllocationSize = range_int<0, kI64ExclusiveEnd - (kAllocationAlignment - 1)>;
+
+    [[nodiscard]] void* alloc_aligned(AllocationSize request) {
+        constexpr auto kPadding =
+            range_int<kAllocationAlignment - 1,
+                      kAllocationAlignment>::constant<kAllocationAlignment - 1>();
+        const auto padded = request + kPadding;
+        const i64 aligned_size = padded.value() / kAllocationAlignment * kAllocationAlignment;
         if (aligned_size <= current->remaining()) {
             void* p = current->data() + current->used;
             current->used += aligned_size;
@@ -140,67 +222,6 @@ struct Arena {
         return b->data();
     }
 
-    // Typed bump alloc + placement new.
-    template <typename T, typename... Args>
-    [[nodiscard]] T* alloc_t(Args&&... args) {
-        void* p = alloc(sizeof(T));
-        if (!p) return nullptr;
-        return ::new (p) T(static_cast<Args&&>(args)...);
-    }
-
-    // Array bump alloc, value-initialized via placement new.
-    template <typename T>
-    [[nodiscard]] T* alloc_array(u32 count) {
-        T* a = nullptr;
-        // NOLINTNEXTLINE(bugprone-sizeof-expression)
-        if (count > 0 && sizeof(a[0]) > static_cast<u64>(-1) / count) return nullptr;
-        // NOLINTNEXTLINE(bugprone-sizeof-expression)
-        void* p = alloc(static_cast<u64>(sizeof(a[0])) * count);
-        if (!p) return nullptr;
-        a = static_cast<T*>(p);
-        for (u32 i = 0; i < count; i++) {
-            // NOLINTNEXTLINE(bugprone-multi-level-implicit-pointer-conversion)
-            void* slot = static_cast<void*>(a + static_cast<i64>(i));
-            ::new (slot) T{};
-        }
-        return a;
-    }
-
-    // Free all blocks except first, reset pointer. O(blocks).
-    void reset() {
-        if (!current) return;
-        while (current->prev) {
-            Block* prev = current->prev;
-            backend.release(reinterpret_cast<u8*>(current), static_cast<u64>(current->size));
-            current = prev;
-        }
-        current->used = 0;
-        // Only the original block remains. Its validated size is the total.
-        total_allocated = static_cast<u64>(current->size);
-    }
-
-    // Free everything.
-    void destroy() {
-        while (current) {
-            Block* prev = current->prev;
-            backend.release(reinterpret_cast<u8*>(current), static_cast<u64>(current->size));
-            current = prev;
-        }
-        current = nullptr;
-        total_allocated = 0;
-    }
-
-    u64 space_used() const {
-        // Each block has 0 <= used <= size. Every partial sum is bounded by
-        // total_allocated, which alloc_block updates with checked addition.
-        __int128_t used = 0;
-        for (const Block* b = current; b; b = b->prev) used += b->used;
-        return static_cast<u64>(used);
-    }
-
-    u64 space_allocated() const { return total_allocated; }
-
-private:
     [[nodiscard]] Block* alloc_block(i64 needed, Block* prev) {
         u64 actual_size = 0;
         u8* mem = backend.acquire(static_cast<u64>(needed), &actual_size);
@@ -216,7 +237,7 @@ private:
         }
         auto* b = reinterpret_cast<Block*>(mem);
         b->prev = prev;
-        b->size = block_size.value();
+        b->size = block_size;
         b->used = 0;
         u64 next_total = 0;
         if (add_overflow(total_allocated, actual_size, &next_total)) {
