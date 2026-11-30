@@ -1009,9 +1009,8 @@ public:
     u64 health_probe_last_issue_ns[RouteConfig::kMaxUpstreams][UpstreamTarget::kMaxBackends]{};
     bool health_probe_issued[RouteConfig::kMaxUpstreams][UpstreamTarget::kMaxBackends]{};
     u8 health_probe_backend_cursor[RouteConfig::kMaxUpstreams]{};
-    static u64 deadline_after(u64 now, u32 interval_ms) {
-        u64 delay = 0;
-        if (mul_overflow(static_cast<u64>(interval_ms), u64{1'000'000}, &delay)) return UINT64_MAX;
+    [[nodiscard]] static u64 deadline_after(u64 now, u32 interval_ms) {
+        const u64 delay = range_int(interval_ms).scaled_by<1'000'000>().to_u64();
         u64 deadline = 0;
         if (add_overflow(now, delay, &deadline)) return UINT64_MAX;
         return deadline;
@@ -1985,7 +1984,7 @@ public:
                 const i32 max_ticks = static_cast<i32>(TimerWheel::kSlots);
                 if (ticks > max_ticks) ticks = max_ticks;  // clamp to wheel size
                 for (i32 t = 0; t < ticks; t++) {
-                    timer.tick([this](Connection* c) {
+                    timer.advance([this](Connection* c) {
 #if RUT_ENABLE_WEBSOCKET
                         if (ws_handle_timer_tick(this, *c)) return;
 #endif

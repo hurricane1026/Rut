@@ -369,7 +369,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
                 break;
             }
             case IoEventType::Timeout:
-                timer.tick([this](Connection* c) {
+                timer.advance([this](Connection* c) {
 #if RUT_ENABLE_WEBSOCKET
                     if (ws_handle_timer_tick(this, *c)) return;
 #endif
@@ -855,7 +855,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
                 }
                 break;
             case IoEventType::Timeout:
-                timer.tick([this](Connection* c) {
+                timer.advance([this](Connection* c) {
 #if RUT_ENABLE_WEBSOCKET
                     if (ws_handle_timer_tick(this, *c)) return;
 #endif

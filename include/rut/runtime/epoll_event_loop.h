@@ -45,7 +45,7 @@ namespace epoll_yield {
 // their sizes from this single source so they can't drift.
 static constexpr u32 kMaxConns = kDefaultConnectionCapacity;
 
-inline u64 monotonic_ns() {
+[[nodiscard]] inline u64 monotonic_ns() {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     u64 seconds = 0;
@@ -1075,8 +1075,7 @@ public:
         // recv interest until the next submit_recv rearms it.
         backend.pause_recv(conn.id);
         u64 now = epoll_yield::monotonic_ns();
-        u64 delay_ns = 0;
-        if (mul_overflow(static_cast<u64>(ms), u64{1'000'000}, &delay_ns)) return false;
+        const u64 delay_ns = range_int(ms).scaled_by<1'000'000>().to_u64();
         u64 deadline = 0;
         if (add_overflow(now, delay_ns, &deadline)) deadline = UINT64_MAX;
         if (yield_heap.push(deadline, conn.handler_gen, conn.id)) {
@@ -1253,7 +1252,7 @@ public:
                 if (!catchup_reaches_probe_timeout && !is_draining())
                     request_health_sweep_after_batch();
                 for (i32 t = 0; t < ticks; t++) {
-                    timer.tick([this](Connection* c) {
+                    timer.advance([this](Connection* c) {
                         // A stalled active health probe: it accepted the connect
                         // (or stayed pending) but never produced a parseable
                         // response within upstream_timeout. Record a health FAILURE
