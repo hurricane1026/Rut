@@ -596,7 +596,7 @@ inline u32 h2_synth_h1_request(const hpack::Header* hs, u32 n, u8* out, u32 cap)
                            range_int{cap}.template to<i64>() - range_int{o}.template to<i64>())
             return false;
         for (u32 i = 0; i < len; i++) {
-            out[range_int{o}.template to<i64>()] = static_cast<u8>(s[i]);
+            out[range_int{o}.template to<i64>()] = byte_value(s[i]);
             o = wrapping_add(range_int{o}.template to<u32>(), u32{1});
         }
         return true;

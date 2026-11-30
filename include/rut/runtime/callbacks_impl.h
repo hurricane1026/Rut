@@ -7757,11 +7757,11 @@ inline bool apply_request_header_overrides(Connection& conn) {
         if (write_line) {
             u32 p = pos;
             for (u32 i = 0; i < name.len; i++)
-                buf[range_int{p++}.template to<i64>()] = static_cast<u8>(name.ptr[i]);
+                buf[range_int{p++}.template to<i64>()] = byte_value(name.ptr[i]);
             buf[p++] = ':';
             buf[p++] = ' ';
             for (u32 i = 0; i < val.len; i++)
-                buf[range_int{p++}.template to<i64>()] = static_cast<u8>(val.ptr[i]);
+                buf[range_int{p++}.template to<i64>()] = byte_value(val.ptr[i]);
             buf[p++] = '\r';
             buf[p++] = '\n';
         }

@@ -369,7 +369,7 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
             char c = source.name.ptr[j];
             if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
             x.response_mutation_storage[range_int{x.response_mutation_bytes}.template to<i64>() +
-                                        range_int{j}.template to<i64>()] = static_cast<u8>(c);
+                                        range_int{j}.template to<i64>()] = byte_value(c);
         }
         x.response_mutation_bytes = name_end;
         target.value_offset = static_cast<u16>(x.response_mutation_bytes);
