@@ -582,23 +582,36 @@ inline bool build_probe_request(Connection& conn, const UpstreamTarget& target, 
     static constexpr char kCrLf[] = "\r\n";
     char host[24];
     constexpr i64 kSeparators =
-        static_cast<i64>(sizeof(kColon)) - 1 + static_cast<i64>(sizeof(kCrLf)) - 1;
+        range_int<(sizeof(kColon)), __int128_t{(sizeof(kColon))} + 1>{}.template to<i64>() - 1 +
+        range_int<(sizeof(kCrLf)), __int128_t{(sizeof(kCrLf))} + 1>{}.template to<i64>() - 1;
     static_assert(
-        static_cast<i64>(sizeof(kGet)) - 1 + static_cast<i64>(sizeof(target.hc_path)) - 1 +
-            static_cast<i64>(sizeof(kProto)) - 1 + static_cast<i64>(sizeof(target.hc_host)) - 1 +
-            static_cast<i64>(sizeof(kTail)) - 1 + static_cast<i64>(sizeof(kCrLf)) - 1 +
+        range_int<(sizeof(kGet)), __int128_t{(sizeof(kGet))} + 1>{}.template to<i64>() - 1 +
+            range_int<(sizeof(target.hc_path)), __int128_t{(sizeof(target.hc_path))} + 1>{}
+                .template to<i64>() -
+            1 + range_int<(sizeof(kProto)), __int128_t{(sizeof(kProto))} + 1>{}.template to<i64>() -
+            1 +
+            range_int<(sizeof(target.hc_host)), __int128_t{(sizeof(target.hc_host))} + 1>{}
+                .template to<i64>() -
+            1 + range_int<(sizeof(kTail)), __int128_t{(sizeof(kTail))} + 1>{}.template to<i64>() -
+            1 + range_int<(sizeof(kCrLf)), __int128_t{(sizeof(kCrLf))} + 1>{}.template to<i64>() -
+            1 +
             range_int{ActiveHealthHeaders::kMaxCount}.template to<i64>() *
                 (range_int{ActiveHealthHeaders::kMaxName}.template to<i64>() +
                  range_int{ActiveHealthHeaders::kMaxValue}.template to<i64>() + kSeparators) <=
         range_int{SlicePool::kSliceSize}.template to<i64>());
     static_assert(sizeof(host) <= sizeof(target.hc_host));
     // Buffer::write can truncate; preflight against the actual available capacity.
-    const i64 host_bytes = target.hc_host_len ? range_int{target.hc_host_len}.template to<i64>()
-                                              : static_cast<i64>(sizeof(host));
-    i64 required = static_cast<i64>(sizeof(kGet)) - 1 +
-                   range_int{target.hc_path_len ? target.hc_path_len : 1}.template to<i64>() +
-                   static_cast<i64>(sizeof(kProto)) - 1 + host_bytes +
-                   static_cast<i64>(sizeof(kTail)) - 1 + static_cast<i64>(sizeof(kCrLf)) - 1;
+    const i64 host_bytes =
+        target.hc_host_len
+            ? range_int{target.hc_host_len}.template to<i64>()
+            : range_int<(sizeof(host)), __int128_t{(sizeof(host))} + 1>{}.template to<i64>();
+    i64 required =
+        range_int<(sizeof(kGet)), __int128_t{(sizeof(kGet))} + 1>{}.template to<i64>() - 1 +
+        range_int{target.hc_path_len ? target.hc_path_len : 1}.template to<i64>() +
+        range_int<(sizeof(kProto)), __int128_t{(sizeof(kProto))} + 1>{}.template to<i64>() - 1 +
+        host_bytes +
+        range_int<(sizeof(kTail)), __int128_t{(sizeof(kTail))} + 1>{}.template to<i64>() - 1 +
+        range_int<(sizeof(kCrLf)), __int128_t{(sizeof(kCrLf))} + 1>{}.template to<i64>() - 1;
     for (u32 i = 0; i < target.hc_headers.count; ++i)
         required += range_int{target.hc_headers.entries[i].name_len}.template to<i64>() +
                     range_int{target.hc_headers.entries[i].value_len}.template to<i64>() +
@@ -7275,8 +7288,13 @@ void respond_upstream_timeout(Loop* loop, Connection& conn) {
         if (http1_request_is_head(conn)) {
             conn.send_buf.append_up_to_capacity(
                 reinterpret_cast<const u8*>(k504),
-                static_cast<u32>(static_cast<i64>(sizeof(k504)) - 1 -
-                                 (static_cast<i64>(sizeof("Gateway Timeout")) - 1)));
+                static_cast<u32>(
+                    range_int<(sizeof(k504)), __int128_t{(sizeof(k504))} + 1>{}.template to<i64>() -
+                    1 -
+                    (range_int<(sizeof("Gateway Timeout")),
+                               __int128_t{(sizeof("Gateway Timeout"))} + 1>{}
+                         .template to<i64>() -
+                     1)));
         } else {
             conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k504), sizeof(k504) - 1);
         }
@@ -7560,9 +7578,14 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
         "Payload Too Large";
     conn.send_buf.reset();
     if (http1_request_is_head(conn)) {
-        conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k413),
-                            static_cast<u32>(static_cast<i64>(sizeof(k413)) - 1 -
-                                             (static_cast<i64>(sizeof("Payload Too Large")) - 1)));
+        conn.send_buf.append_up_to_capacity(
+            reinterpret_cast<const u8*>(k413),
+            static_cast<u32>(
+                range_int<(sizeof(k413)), __int128_t{(sizeof(k413))} + 1>{}.template to<i64>() - 1 -
+                (range_int<(sizeof("Payload Too Large")),
+                           __int128_t{(sizeof("Payload Too Large"))} + 1>{}
+                     .template to<i64>() -
+                 1)));
     } else {
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k413), sizeof(k413) - 1);
     }
@@ -15615,9 +15638,17 @@ inline bool build_redirect_response(const Connection& conn,
     constexpr i64 kCommonBytes =
         sizeof("HTTP/1.1 000 \r\nServer: \r\nDate: \r\nContent-Type: \r\nContent-Length: ") - 1;
     constexpr u32 kLegacyBytes =
-        kCommonBytes + static_cast<i64>(sizeof(kLocationPrefix) + sizeof(kLegacyTail)) - 2;
+        kCommonBytes +
+        range_int<(sizeof(kLocationPrefix) + sizeof(kLegacyTail)),
+                  __int128_t{(sizeof(kLocationPrefix) + sizeof(kLegacyTail))} + 1>{}
+            .template to<i64>() -
+        2;
     constexpr u32 kFixedBytes =
-        kCommonBytes + static_cast<i64>(sizeof(kFixedLocationPrefix) + sizeof(kFixedTail)) - 2;
+        kCommonBytes +
+        range_int<(sizeof(kFixedLocationPrefix) + sizeof(kFixedTail)),
+                  __int128_t{(sizeof(kFixedLocationPrefix) + sizeof(kFixedTail))} + 1>{}
+            .template to<i64>() -
+        2;
     const u32 kFixedLength = legacy_profile ? kLegacyBytes : kFixedBytes;
     const u32 kPortDigits = append_listener_port ? actual_port_digits : 0;
     const u8 kPortColon = append_listener_port ? 1 : 0;

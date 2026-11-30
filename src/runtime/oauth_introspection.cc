@@ -53,7 +53,9 @@ bool resource_identifier_valid(Str resource) {
         while (close < end && resource.ptr[close] != ']') ++close;
         char address[INET6_ADDRSTRLEN];
         const i64 address_len = range_int{close}.template to<i64>() - 9;
-        if (close == end || close == 9 || address_len >= static_cast<i64>(sizeof(address)))
+        if (close == end || close == 9 ||
+            address_len >= range_int<(sizeof(address)), __int128_t{(sizeof(address))} + 1>{}
+                               .template to<i64>())
             return false;
         for (u32 i = 9; i < close; ++i) {
             const char kByte = resource.ptr[i];

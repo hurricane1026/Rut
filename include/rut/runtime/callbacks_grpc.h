@@ -82,7 +82,8 @@ inline bool grpc_attach(Http2Conn& h, GrpcExchange* x) {
 inline void grpc_queue_cancel(Http2Conn& h, u32 stream_id) {
     if (h.grpc.websocket_http1) return;  // the dedicated HTTP/1 socket closes on detach
     auto& g = h.grpc;
-    if (range_int{g.control_len}.template to<i64>() + 13 <= static_cast<i64>(sizeof(g.control))) {
+    if (range_int{g.control_len}.template to<i64>() + 13 <=
+        range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{}.template to<i64>()) {
         const u32 written = write_rst_stream(
             g.control + range_int{g.control_len}.template to<i64>(), stream_id, Http2Error::Cancel);
         g.control_len = static_cast<u32>(range_int{g.control_len}.template to<i64>() +
@@ -95,9 +96,11 @@ inline void grpc_queue_cancel(Http2Conn& h, u32 stream_id) {
 }
 inline void grpc_flush_pending_cancels(Http2Conn& h) {
     auto& g = h.grpc;
-    while (g.pending_cancel_count &&
-           static_cast<i64>(sizeof(g.control)) - range_int{g.control_len}.template to<i64>() >=
-               13) {
+    while (
+        g.pending_cancel_count &&
+        range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{}.template to<i64>() -
+                range_int{g.control_len}.template to<i64>() >=
+            13) {
         const u32 stream_id = g.pending_cancels[--g.pending_cancel_count];
         const u32 written = write_rst_stream(
             g.control + range_int{g.control_len}.template to<i64>(), stream_id, Http2Error::Cancel);
@@ -963,14 +966,18 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
     g.busy = true;
     grpc_flush_pending_cancels(h);
     if (h.conn_recv_credit &&
-        static_cast<i64>(sizeof(g.control)) - range_int{g.control_len}.template to<i64>() >= 26) {
+        range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{}.template to<i64>() -
+                range_int{g.control_len}.template to<i64>() >=
+            26) {
         u32 written = 0;
-        const auto result = h.process(nullptr,
-                                      0,
-                                      g.control + range_int{g.control_len}.template to<i64>(),
-                                      static_cast<u32>(static_cast<i64>(sizeof(g.control)) -
-                                                       range_int{g.control_len}.template to<i64>()),
-                                      &written);
+        const auto result = h.process(
+            nullptr,
+            0,
+            g.control + range_int{g.control_len}.template to<i64>(),
+            static_cast<u32>(range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{}
+                                 .template to<i64>() -
+                             range_int{g.control_len}.template to<i64>()),
+            &written);
         if (result.close) {
             g.busy = false;
             loop->close_conn(conn);
@@ -1140,12 +1147,14 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
             downstreams[downstream_count++] = {
                 x->downstream, x->downstream->h2, x->downstream->handler_gen};
     }
-    const auto result = h.process(conn.recv_buf.data(),
-                                  conn.recv_buf.len(),
-                                  g.control + range_int{g.control_len}.template to<i64>(),
-                                  static_cast<u32>(static_cast<i64>(sizeof(g.control)) -
-                                                   range_int{g.control_len}.template to<i64>()),
-                                  &written);
+    const auto result = h.process(
+        conn.recv_buf.data(),
+        conn.recv_buf.len(),
+        g.control + range_int{g.control_len}.template to<i64>(),
+        static_cast<u32>(range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{}
+                             .template to<i64>() -
+                         range_int{g.control_len}.template to<i64>()),
+        &written);
     g.control_len = static_cast<u32>(range_int{g.control_len}.template to<i64>() +
                                      range_int{written}.template to<i64>());
     grpc_flush_pending_cancels(h);
@@ -1432,7 +1441,9 @@ template <typename Loop>
             if (http_header_name_eq_ci(header.name.ptr, header.name.len, "host", 4)) continue;
             if (filtered_n >= Http2Conn::kMaxHeadersPerReq ||
                 static_cast<i64>(header.name.len) >
-                    static_cast<i64>(sizeof(inspected_names)) -
+                    range_int<(sizeof(inspected_names)),
+                              __int128_t{(sizeof(inspected_names))} + 1>{}
+                            .template to<i64>() -
                         range_int{inspected_name_bytes}.template to<i64>()) {
                 filtered_n = 0;
                 break;
@@ -1507,8 +1518,11 @@ template <typename Loop>
         grpc_log_target(entry, kPath, loop->access_log && loop->access_log->path_only);
         break;
     }
-    for (i64 i = 0; i + 1 < static_cast<i64>(sizeof(entry.upstream)) &&
-                    i < static_cast<i64>(sizeof(target.name));
+    for (i64 i = 0;
+         i + 1 < range_int<(sizeof(entry.upstream)), __int128_t{(sizeof(entry.upstream))} + 1>{}
+                     .template to<i64>() &&
+         i < range_int<(sizeof(target.name)), __int128_t{(sizeof(target.name))} + 1>{}
+                 .template to<i64>();
          i++) {
         entry.upstream[i] = target.name[i];
         if (!target.name[i]) break;
@@ -1991,7 +2005,8 @@ bool grpc_start_synth(H2Dispatch<Loop>& d,
             continue;
         if (n >= Http2Conn::kMaxHeadersPerReq ||
             static_cast<i64>(header.name.len) >
-                static_cast<i64>(sizeof(names)) - range_int{used}.template to<i64>())
+                range_int<(sizeof(names)), __int128_t{(sizeof(names))} + 1>{}.template to<i64>() -
+                    range_int{used}.template to<i64>())
             return false;
         for (u32 j = 0; j < header.name.len; j++) {
             char c = header.name.ptr[j];
