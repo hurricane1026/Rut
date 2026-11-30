@@ -1276,7 +1276,7 @@ bool h2_suspend_timer(H2Dispatch<Loop>& d,
         auto& value = ctx->route_params[i].value;
         if (value == nullptr) continue;
         const auto* ptr = reinterpret_cast<const u8*>(value);
-        if (ptr < synth || ptr + static_cast<i64>(ctx->route_params[i].value_len) >
+        if (ptr < synth || ptr + range_int{ctx->route_params[i].value_len}.template to<i64>() >
                                synth + range_int{synth_len}.template to<i64>())
             continue;
         value = reinterpret_cast<const char*>(h2->pending_synth + (ptr - synth));
@@ -1429,7 +1429,8 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
     if (d.conn->target_transform_recorded &&
         (kOutcome.kind != JitDispatchOutcome::Kind::Forward || cfg == nullptr ||
          !cfg->target_transform_id_is_valid(d.conn->target_transform_id) ||
-         cfg->target_transforms[static_cast<u32>(static_cast<i64>(d.conn->target_transform_id) - 1)]
+         cfg->target_transforms[static_cast<u32>(
+                                    range_int{d.conn->target_transform_id}.template to<i64>() - 1)]
                  .mode == ForwardTargetTransformMode::CleanPrefix)) {
         h2_emit_status(d, stream_id, 400);
         return;

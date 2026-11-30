@@ -795,7 +795,7 @@ public:
                 // Advance nonblocking TLS state regularly on an idle shard
                 // without spinning while the fetch socket has no gateway slot.
                 const u32 delay_ms = this->background_timer_wait_ms(10);
-                struct timespec pause = {0, static_cast<long>(delay_ms) * 1'000'000};
+                struct timespec pause = {0, range_int{delay_ms}.template to<long>() * 1'000'000};
                 while (clock_nanosleep(CLOCK_MONOTONIC, 0, &pause, &pause) == EINTR) {
                 }
             }
@@ -8324,7 +8324,9 @@ public:
                            ? -1
                            : syscall(SYS_process_madvise, fd, &iov, 1ul, MADV_DONTNEED, 0u);
         const bool ok =
-            r == static_cast<long>(SlicePool::kSliceSize) && *static_cast<volatile u8*>(page) == 0;
+            r == range_int<SlicePool::kSliceSize, __int128_t{SlicePool::kSliceSize} + 1>{}
+                     .template to<long>() &&
+            *static_cast<volatile u8*>(page) == 0;
         munmap(page, SlicePool::kSliceSize);
         if (!ok) {
             ::close(static_cast<i32>(fd));

@@ -884,9 +884,12 @@ struct ConnectionBase {
     }
     // Dedicated inline control storage is never reused while its send is pending.
     u8 ws_close_frame_client[range_int{kWsMaxHeaderSize}.template to<i64>() +
-                             static_cast<i64>(kWsMaxControlPayload)];
+                             range_int<kWsMaxControlPayload, __int128_t{kWsMaxControlPayload} + 1>{}
+                                 .template to<i64>()];
     u8 ws_close_frame_upstream[range_int{kWsMaxHeaderSize}.template to<i64>() +
-                               static_cast<i64>(kWsMaxControlPayload)];
+                               range_int<kWsMaxControlPayload,
+                                         __int128_t{kWsMaxControlPayload} + 1>{}
+                                   .template to<i64>()];
 
     // JIT handler state.
     //   handler_state: current state-machine index; handler reads this at
@@ -1071,9 +1074,9 @@ struct ConnectionBase {
     template <typename Self, typename Visitor>
     static void visit_response_read_timer_owner_fields(Self& c, Visitor&& visit) {
         visit(c.response_read_timer_timespec.tv_sec,
-              static_cast<decltype(c.response_read_timer_timespec.tv_sec)>(0));
+              decltype(c.response_read_timer_timespec.tv_sec){0});
         visit(c.response_read_timer_timespec.tv_nsec,
-              static_cast<decltype(c.response_read_timer_timespec.tv_nsec)>(0));
+              decltype(c.response_read_timer_timespec.tv_nsec){0});
         visit(c.response_read_timer_owner_generation, u32{0});
         visit(c.response_read_timer_deadline_generation, u32{0});
         visit(c.response_read_timer_upstream_episode, u32{0});

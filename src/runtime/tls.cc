@@ -185,7 +185,7 @@ BIO* new_nosigpipe_socket_bio(BIO_METHOD* method, i32 fd) {
     // The descriptor lives in BIO's opaque data pointer; it is never dereferenced.
     BIO_set_data(bio,
                  reinterpret_cast<void*>(  // NOLINT(performance-no-int-to-ptr)
-                     static_cast<intptr_t>(fd)));
+                     range_int{fd}.template to<intptr_t>()));
     BIO_set_init(bio, 1);
     return bio;
 }

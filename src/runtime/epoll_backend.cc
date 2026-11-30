@@ -711,7 +711,7 @@ bool EpollBackend::add_send_upstream(
     // its completion slot without needing a separate reservation counter.
     ssize_t nw = send(fd, buf, len, MSG_NOSIGNAL);
 
-    if (nw == static_cast<ssize_t>(len)) {
+    if (nw == range_int{len}.template to<ssize_t>()) {
         return queue_pending_completion(pending_completions,
                                         pending_count,
                                         conn_id,
@@ -847,7 +847,7 @@ bool EpollBackend::add_send(i32 fd, u32 conn_id, const u8* buf, u32 len, bool mo
     // producer can append; partial/EAGAIN uses epoll and consumes no slot.
     ssize_t nw = send(fd, buf, len, MSG_NOSIGNAL | extra_flags);
 
-    if (nw == static_cast<ssize_t>(len)) {
+    if (nw == range_int{len}.template to<ssize_t>()) {
         return queue_pending_completion(
             pending_completions, pending_count, conn_id, IoEventType::Send, static_cast<i32>(nw));
     }
@@ -1258,7 +1258,9 @@ u32 EpollBackend::wait(
             i32 fd = (type == IoEventType::HandlerTimer) ? yield_timer_fd : timer_fd;
             u64 ticks = 0;
             ssize_t rr = read(fd, &ticks, sizeof(ticks));
-            if (rr != static_cast<ssize_t>(sizeof(ticks))) continue;
+            if (rr !=
+                range_int<sizeof(ticks), __int128_t{sizeof(ticks)} + 1>{}.template to<ssize_t>())
+                continue;
             if (out < max_events) {
                 events[out] = {};
                 events[out].conn_id = 0;
