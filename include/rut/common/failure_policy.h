@@ -109,8 +109,8 @@ inline bool response_read_timeout_seconds_valid(u8 seconds) {
 }
 
 inline bool failure_policy_safe_text(Str value, u32 cap, bool allow_empty = false) {
-    if ((value.ptr == nullptr && !(allow_empty && value.len == 0)) || value.len > cap ||
-        (!allow_empty && value.len == 0))
+    if (value.len < 0 || (value.ptr == nullptr && !(allow_empty && value.len == 0)) ||
+        value.len > cap || (!allow_empty && value.len == 0))
         return false;
     for (u32 i = 0; i < value.len; i++) {
         const u8 c = static_cast<u8>(value.ptr[i]);
@@ -122,7 +122,8 @@ inline bool failure_policy_safe_text(Str value, u32 cap, bool allow_empty = fals
 // Failure bodies are byte payloads, not header/text fields.  In particular,
 // NUL and LF are valid here; the serializer will frame them by Content-Length.
 inline bool failure_policy_safe_body(Str value) {
-    return (value.ptr != nullptr || value.len == 0) && value.len <= kMaxFailurePolicyBodyLen;
+    return value.len >= 0 && (value.ptr != nullptr || value.len == 0) &&
+           value.len <= kMaxFailurePolicyBodyLen;
 }
 
 inline bool forward_failure_policy_spec_scalar_valid(const ForwardFailurePolicySpec& policy) {

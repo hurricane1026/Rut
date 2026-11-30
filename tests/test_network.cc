@@ -1073,6 +1073,41 @@ TEST(header_validation, failure_content_type_preserves_stricter_value_validation
     }
 }
 
+TEST(header_validation, failure_policy_rejects_negative_string_lengths) {
+    ForwardFailurePolicySpec policy{};
+    policy.version = ForwardFailurePolicyVersion::Http11;
+    policy.status_code = 502;
+    policy.date = ForwardFailurePolicyDate::Current;
+    policy.connection = ForwardFailurePolicyConnection::Request;
+    policy.reason = lit_str("Bad Gateway");
+    policy.content_type = lit_str("text/plain");
+    policy.server = lit_str("rut");
+    policy.body = lit_str("");
+    REQUIRE(forward_failure_policy_spec_shape_valid(policy));
+    for (const i64 invalid : {-1L, INT64_MIN}) {
+        CHECK_FALSE(failure_policy_safe_text({"x", invalid}, 8, false));
+        CHECK_FALSE(failure_policy_safe_text({"x", invalid}, 8, true));
+        CHECK_FALSE(failure_policy_safe_body({"x", invalid}));
+        for (Str* field : {&policy.reason, &policy.content_type, &policy.server, &policy.body}) {
+            const Str saved = *field;
+            *field = {"x", invalid};
+            CHECK_FALSE(forward_failure_policy_spec_shape_valid(policy));
+            *field = saved;
+        }
+    }
+    CHECK_FALSE(failure_policy_safe_text({nullptr, 0}, 8));
+    CHECK_FALSE(failure_policy_safe_text({"", 0}, 8));
+    CHECK(failure_policy_safe_text({nullptr, 0}, 8, true));
+    CHECK(failure_policy_safe_text({"", 0}, 8, true));
+    CHECK(failure_policy_safe_body({nullptr, 0}));
+    CHECK(failure_policy_safe_body({"", 0}));
+    const char binary[] = {'\0', '\n', char(0xff)};
+    CHECK(failure_policy_safe_body({binary, sizeof(binary)}));
+    char max_body[kMaxFailurePolicyBodyLen + 1]{};
+    CHECK(failure_policy_safe_body({max_body, kMaxFailurePolicyBodyLen}));
+    CHECK_FALSE(failure_policy_safe_body({max_body, kMaxFailurePolicyBodyLen + 1}));
+}
+
 TEST(set_header, replaces_all_duplicate_client_fields) {
     SmallLoop loop;
     loop.setup();
