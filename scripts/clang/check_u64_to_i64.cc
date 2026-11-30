@@ -1,11 +1,13 @@
 // Check native integer conversions after Clang resolves aliases and promotions.
 #include "clang/AST/ParentMapContext.h"
 #include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/AST/TypeLoc.h"
 #include "clang/Analysis/CFG.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendPluginRegistry.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 
 using namespace clang;
 
@@ -128,7 +130,9 @@ bool proves_bound(ASTContext& context, const Expr* condition, const VarDecl* cur
         rhs = lhs;
     }
     if (!taken) op = BinaryOperator::negateComparisonOp(op);
-    return (op == BO_LT || op == BO_LE || op == BO_EQ) && fits_i64(context, rhs, op == BO_LT);
+    // A dependent upper bound is checked when the visitor sees the instantiated body.
+    return (op == BO_LT || op == BO_LE || op == BO_EQ) &&
+           (rhs->isValueDependent() || fits_i64(context, rhs, op == BO_LT));
 }
 
 class SignedConversionVisitor : public RecursiveASTVisitor<SignedConversionVisitor> {
@@ -297,8 +301,15 @@ public:
         if (!namespace_decl || namespace_decl->getName() != "rut" ||
             (name != "add_overflow" && name != "sub_overflow" && name != "mul_overflow"))
             return true;
-        if (function && function->hasAttr<WarnUnusedResultAttr>() && returns_status(*call))
+        if (function && returns_status(*call)) {
+            if (!function->hasAttr<WarnUnusedResultAttr>()) {
+                auto& diagnostics = context.getDiagnostics();
+                const auto id = diagnostics.getCustomDiagID(
+                    DiagnosticsEngine::Warning, "checked arithmetic status requires [[nodiscard]]");
+                diagnostics.Report(call->getExprLoc(), id) << call->getSourceRange();
+            }
             return true;
+        }
         auto& diagnostics = context.getDiagnostics();
         const auto id = diagnostics.getCustomDiagID(
             DiagnosticsEngine::Warning,
@@ -702,6 +713,117 @@ class IntegerArithmeticAction : public PluginASTAction {
         return true;
     }
 };
+class NodiscardVisitor : public RecursiveASTVisitor<NodiscardVisitor> {
+    ASTContext& context;
+    llvm::DenseSet<unsigned> reported;
+
+    bool discards_nodiscard(const Expr* expr) const {
+        expr = expr->IgnoreParenImpCasts();
+        if (const auto* call = dyn_cast<CallExpr>(expr)) return call->hasUnusedResultAttr(context);
+        if (const auto* construct = dyn_cast<CXXConstructExpr>(expr))
+            return Expr::getUnusedResultAttrImpl(construct->getConstructor(), expr->getType())
+                       .second != nullptr;
+        if (isa<InitListExpr>(expr))
+            return Expr::getUnusedResultAttrImpl(nullptr, expr->getType()).second != nullptr;
+        if (const auto* cast = dyn_cast<ExplicitCastExpr>(expr))
+            return cast->getCastKind() != CK_ToVoid &&
+                   discards_nodiscard(cast->getSubExprAsWritten());
+        if (const auto* conditional = dyn_cast<AbstractConditionalOperator>(expr))
+            return discards_nodiscard(conditional->getTrueExpr()) ||
+                   discards_nodiscard(conditional->getFalseExpr());
+        if (const auto* binary = dyn_cast<BinaryOperator>(expr);
+            binary && binary->getOpcode() == BO_Comma)
+            return discards_nodiscard(binary->getRHS());
+        return false;
+    }
+
+public:
+    explicit NodiscardVisitor(ASTContext& context) : context(context) {}
+
+    bool shouldVisitTemplateInstantiations() const { return true; }
+
+    bool VisitExplicitCastExpr(const ExplicitCastExpr* cast) {
+        const auto loc = cast->getExprLoc();
+        if (cast->getCastKind() != CK_ToVoid || loc.isInvalid() ||
+            context.getSourceManager().isInSystemHeader(loc) ||
+            !discards_nodiscard(cast->getSubExprAsWritten()) ||
+            !reported.insert(loc.getRawEncoding()).second)
+            return true;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning,
+                                                    "void cast discards a [[nodiscard]] result");
+        diagnostics.Report(loc, id) << cast->getSourceRange();
+        return true;
+    }
+
+    bool VisitParmVarDecl(const ParmVarDecl* param) {
+        const auto* function = dyn_cast<FunctionDecl>(param->getDeclContext());
+        // An overloaded unary operator takes the operand itself.
+        if (function && (function->getOverloadedOperator() == OO_PlusPlus ||
+                         function->getOverloadedOperator() == OO_MinusMinus))
+            return true;
+        const auto loc = param->getLocation();
+        if (loc.isInvalid() || param->isImplicit() ||
+            context.getSourceManager().isInSystemHeader(loc))
+            return true;
+        const auto* reference = param->getType()->getAs<LValueReferenceType>();
+        if (!reference) return true;
+        const auto value = reference->getPointeeType();
+        if (value.isConstQualified() || !value->isScalarType()) return true;
+        if (!reported.insert(loc.getRawEncoding()).second) return true;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning,
+                                                    "use a pointer for a mutable scalar parameter");
+        diagnostics.Report(loc, id) << param->getSourceRange();
+        return true;
+    }
+
+    bool VisitFunctionDecl(const FunctionDecl* decl) {
+        const auto loc = decl->getLocation();
+        const auto result = decl->getReturnType();
+        if (loc.isInvalid() || decl->isImplicit() || result->isVoidType() ||
+            (result->isDependentType() && !result->isPointerType() && !result->isReferenceType()) ||
+            decl->hasAttr<WarnUnusedResultAttr>() ||
+            isa<CXXConstructorDecl, CXXDestructorDecl, CXXDeductionGuideDecl>(decl) ||
+            context.getSourceManager().isInSystemHeader(loc))
+            return true;
+        if (const auto* method = dyn_cast<CXXMethodDecl>(decl);
+            method && method->getParent()->isLambda())
+            return true;
+        if (!reported.insert(loc.getRawEncoding()).second) return true;
+        auto end = loc;
+        if (const auto* type = decl->getTypeSourceInfo()) {
+            if (const auto function = type->getTypeLoc().getAs<FunctionTypeLoc>()) {
+                if (function.getRParenLoc().isValid()) end = function.getRParenLoc();
+                const auto result_end = function.getReturnLoc().getEndLoc();
+                if (result_end.isValid() &&
+                    context.getSourceManager().isBeforeInTranslationUnit(end, result_end))
+                    end = result_end;
+            }
+        }
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning,
+                                                    "non-void functions require [[nodiscard]]");
+        diagnostics.Report(loc, id) << SourceRange(decl->getBeginLoc(), end);
+        return true;
+    }
+};
+
+class NodiscardConsumer : public ASTConsumer {
+    void HandleTranslationUnit(ASTContext& context) override {
+        NodiscardVisitor(context).TraverseDecl(context.getTranslationUnitDecl());
+    }
+};
+
+class NodiscardAction : public PluginASTAction {
+    std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
+        return std::make_unique<NodiscardConsumer>();
+    }
+
+    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>&) override {
+        return true;
+    }
+};
 }  // namespace
 
 static FrontendPluginRegistry::Add<SignedConversionAction> registration(
@@ -713,3 +835,6 @@ static FrontendPluginRegistry::Add<OverflowResultAction> overflow_registration(
 
 static FrontendPluginRegistry::Add<IntegerArithmeticAction> arithmetic_registration(
     "rut-integer-arithmetic", "Find native integer operations without a type-range proof");
+
+static FrontendPluginRegistry::Add<NodiscardAction> nodiscard_registration(
+    "rut-nodiscard", "Require [[nodiscard]] on non-void functions");
