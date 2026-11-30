@@ -42,10 +42,11 @@ bool scope_list_matches(Str scopes, Str required, bool& found) {
     for (u32 i = 0; i <= scopes.len; ++i) {
         if (i == scopes.len || scopes.ptr[i] == ' ') {
             if (i == start) return false;
-            found |= Str{scopes.ptr + static_cast<i64>(start),
-                         static_cast<u32>(static_cast<i64>(i) - static_cast<i64>(start))}
+            found |= Str{scopes.ptr + range_int{start}.template to<i64>(),
+                         static_cast<u32>(range_int{i}.template to<i64>() -
+                                          range_int{start}.template to<i64>())}
                          .eq(required);
-            start = static_cast<u32>(static_cast<i64>(i) + 1);
+            start = static_cast<u32>(range_int{i}.template to<i64>() + 1);
         } else if (!scope_token_byte(static_cast<unsigned char>(scopes.ptr[i]))) {
             return false;
         }
@@ -179,13 +180,14 @@ bool scope_set_matches(json::Document& document,
         if (i != required_scopes.len && required[i] != ' ') continue;
         bool found = false;
         if (!scope_list_matches(kGranted,
-                                {required + static_cast<i64>(start),
-                                 static_cast<u32>(static_cast<i64>(i) - static_cast<i64>(start))},
+                                {required + range_int{start}.template to<i64>(),
+                                 static_cast<u32>(range_int{i}.template to<i64>() -
+                                                  range_int{start}.template to<i64>())},
                                 found) ||
             (require_all && !found))
             return false;
         any |= found;
-        start = static_cast<u32>(static_cast<i64>(i) + 1);
+        start = static_cast<u32>(range_int{i}.template to<i64>() + 1);
     }
     return require_all || any;
 }

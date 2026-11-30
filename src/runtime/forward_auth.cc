@@ -92,7 +92,7 @@ bool ForwardAuthPolicy::load(Str configuration) {
         } else
             return false;
         if (seen & bit) return false;
-        json::Writer value{out, static_cast<u32>(static_cast<i64>(cap) - 1)};
+        json::Writer value{out, static_cast<u32>(range_int{cap}.template to<i64>() - 1)};
         if (!document.string(n, value) || !value.ok || !value.len) return false;
         for (u32 i = 0; i < value.len; ++i)
             if (out[i] == 0) return false;

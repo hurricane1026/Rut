@@ -41,9 +41,9 @@ bool coordinate(Str input, u8 (&output)[32]) {
         else
             return false;
         accumulator = (accumulator << 6) | value;
-        bits = static_cast<u32>(static_cast<i64>(bits) + 6);
+        bits = static_cast<u32>(range_int{bits}.template to<i64>() + 6);
         if (bits >= 8) {
-            bits = static_cast<u32>(static_cast<i64>(bits) - 8);
+            bits = static_cast<u32>(range_int{bits}.template to<i64>() - 8);
             if (length == sizeof(output)) return false;
             output[length++] = static_cast<u8>((accumulator >> bits) & 255);
         }

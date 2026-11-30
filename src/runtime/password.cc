@@ -57,7 +57,7 @@ bool derive(Str password, Str salt, u8 (&result)[32]) {
 
 void hex(const u8* bytes, u32 count, char* output) {
     for (u32 i = 0; i < count; ++i) {
-        const i64 offset = static_cast<i64>(i) * 2;
+        const i64 offset = range_int{i}.template to<i64>() * 2;
         output[offset] = kHex[bytes[i] >> 4];
         output[offset + 1] = kHex[bytes[i] & 15];
     }
@@ -71,7 +71,7 @@ int nibble(char c) {
 
 bool unhex(const char* input, u32 count, u8* output) {
     for (u32 i = 0; i < count; ++i) {
-        const i64 offset = static_cast<i64>(i) * 2;
+        const i64 offset = range_int{i}.template to<i64>() * 2;
         const int kA = nibble(input[offset]);
         const int kB = nibble(input[offset + 1]);
         if (kA < 0 || kB < 0) return false;
