@@ -12,6 +12,11 @@
 #include "rut/runtime/timer_wheel.h"
 #include "test.h"
 #include <memory>
+#ifdef __linux__
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 using namespace rut;
 
@@ -1228,6 +1233,57 @@ TEST(h2_request, rejects_malformed_signed_header_carriers) {
     headers[1].value = {nullptr, 1};
     CHECK_FALSE(h2_headers_to_request(headers, 3, &request));
 }
+
+#ifdef __linux__
+TEST(h2_request, wide_header_carriers_are_fully_validated) {
+    constexpr size_t kChunk = 4 * 1024 * 1024;
+    constexpr size_t kLength = size_t{UINT32_MAX} + 2;
+    const long page_result = sysconf(_SC_PAGESIZE);
+    REQUIRE(page_result > 0);
+    const size_t page = range_int{page_result}.max(range_int<0, 1>{}).to_u64();
+    const size_t mapped = (kLength + page - 1) / page * page;
+    const long fd_result = syscall(SYS_memfd_create, "rut-h2-wide-test", 0);
+    range_int<0, __int128_t{INT32_MAX} + 1> bounded_fd;
+    REQUIRE(bounded_fd.try_set(fd_result));
+    const int fd = bounded_fd.to<i32>();
+    REQUIRE_EQ(ftruncate(fd, kChunk), 0);
+    void* source = mmap(nullptr, kChunk, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    REQUIRE(source != MAP_FAILED);
+    memset(source, '0', kChunk);
+    void* reserved = mmap(nullptr, mapped, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    REQUIRE(reserved != MAP_FAILED);
+    char* region = reinterpret_cast<char*>(reserved);
+    size_t offset = 0;
+    while (mapped - offset >= kChunk) {
+        REQUIRE(mmap(region + offset, kChunk, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, 0) !=
+                MAP_FAILED);
+        offset += kChunk;
+    }
+    REQUIRE(mmap(region + offset,
+                 mapped - offset,
+                 PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
+                 -1,
+                 0) != MAP_FAILED);
+    memset(region + offset, '0', mapped - offset);
+    constexpr i64 kWideLength = i64{UINT32_MAX} + 2;
+    hpack::Header headers[] = {{{":method", 7}, {"GET", 3}},
+                               {{":path", 5}, {"/", 1}},
+                               {{region, kWideLength}, {region, kWideLength}}};
+    ParsedRequest request;
+    CHECK(h2_headers_to_request(headers, 3, &request));
+    region[kLength - 1] = 'A';
+    headers[2].value = {"v", 1};
+    CHECK_FALSE(h2_headers_to_request(headers, 3, &request));
+    headers[2].name = {"x", 1};
+    headers[2].value = {region, kWideLength};
+    region[kLength - 1] = '\n';
+    CHECK_FALSE(h2_headers_to_request(headers, 3, &request));
+    CHECK_EQ(munmap(region, mapped), 0);
+    CHECK_EQ(munmap(source, kChunk), 0);
+    CHECK_EQ(close(fd), 0);
+}
+#endif
 
 TEST(h2_request, canon_strips_query_and_trailing_slash) {
     hpack::Header hs[] = {{{":method", 7}, {"GET", 3}}, {{":path", 5}, {"/api/users/?id=1", 16}}};
