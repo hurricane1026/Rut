@@ -193,17 +193,21 @@ TEST(parse_integer, wide_span_length_is_not_truncated_before_validation) {
 TEST(parse_integer, wide_leading_zero_span_preserves_i64_length) {
     constexpr size_t kChunk = 4 * 1024 * 1024;
     constexpr size_t kLength = size_t{UINT32_MAX} + 2;
-    const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    const long page_result = sysconf(_SC_PAGESIZE);
+    REQUIRE(page_result > 0);
+    const size_t page = range_int{page_result}.max(range_int<0, 1>{}).to_u64();
     const size_t mapped = (kLength + page - 1) / page * page;
-    const int fd = static_cast<int>(syscall(SYS_memfd_create, "rut-parser-wide-test", 0));
-    REQUIRE(fd >= 0);
+    const long fd_result = syscall(SYS_memfd_create, "rut-parser-wide-test", 0);
+    range_int<0, __int128_t{INT32_MAX} + 1> bounded_fd;
+    REQUIRE(bounded_fd.try_set(fd_result));
+    const int fd = bounded_fd.to<i32>();
     REQUIRE_EQ(ftruncate(fd, kChunk), 0);
     void* source = mmap(nullptr, kChunk, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     REQUIRE(source != MAP_FAILED);
     memset(source, '0', kChunk);
     void* reserved = mmap(nullptr, mapped, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     REQUIRE(reserved != MAP_FAILED);
-    char* region = static_cast<char*>(reserved);
+    char* region = reinterpret_cast<char*>(reserved);
     size_t offset = 0;
     while (mapped - offset >= kChunk) {
         REQUIRE(mmap(region + offset, kChunk, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, 0) !=
