@@ -281,9 +281,13 @@ inline bool decode(Str s, u32& p, Writer& out) {
                         p = wrapping_add(range_int{p}.template to<u32>(), u32{2});
                         u32 lo;
                         if (!hex4(s, p, lo) || lo < 0xdc00 || lo > 0xdfff) return false;
-                        cp = static_cast<u32>(0x10000 +
-                                              ((range_int{cp}.template to<i64>() - 0xd800) << 10) +
-                                              range_int{lo}.template to<i64>() - 0xdc00);
+                        range_int<0xd800, 0xdc00> high;
+                        range_int<0xdc00, 0xe000> low;
+                        if (!high.try_set(cp) || !low.try_set(lo)) return false;
+                        cp = (range_int<0x10000, 0x10001>{} +
+                              (high - range_int<0xd800, 0xd801>{}).scaled_by<1024>() +
+                              (low - range_int<0xdc00, 0xdc01>{}))
+                                 .to<u32>();
                     } else if (cp >= 0xdc00 && cp <= 0xdfff)
                         return false;
                     break;
