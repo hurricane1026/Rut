@@ -132,10 +132,9 @@ struct UpstreamPool {
             UpstreamConn& c = conns[i];
             const u32 idle = wrapping_sub(now_sec, static_cast<u32>(c.parked_time));
             u64 idle_us = 0;
-            if (idle_timeout_configured
-                    ? !sub_overflow(now_us, c.parked_time, &idle_us) &&
-                          idle_us >= static_cast<u64>(max_idle_sec) * 1000000u
-                    : idle >= max_idle_sec) {
+            if (idle_timeout_configured ? !sub_overflow(now_us, c.parked_time, &idle_us) &&
+                                              idle_us >= static_cast<u64>(max_idle_sec) * 1000000u
+                                        : idle >= max_idle_sec) {
                 ::close(c.fd);
                 release_slot(i);
             }

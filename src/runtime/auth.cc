@@ -17,8 +17,7 @@ Str auth_payload(Str authorization, Str scheme) {
         authorization.ptr[scheme.len] != ' ')
         return {nullptr, 0};
     i64 begin = scheme.len + 1;
-    while (begin < authorization.len && authorization.ptr[begin] == ' ')
-        ++begin;
+    while (begin < authorization.len && authorization.ptr[begin] == ' ') ++begin;
     return {authorization.ptr + begin, authorization.len - begin};
 }
 

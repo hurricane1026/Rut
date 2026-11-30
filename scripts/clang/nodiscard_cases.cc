@@ -27,7 +27,9 @@ T identity(T value) {
     return value;
 }
 
-[[nodiscard]] int use() { return identity(7); }
+[[nodiscard]] int use() {
+    return identity(7);
+}
 
 struct [[nodiscard]] Status {};
 [[nodiscard]] Status make_status();

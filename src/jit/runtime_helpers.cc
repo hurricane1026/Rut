@@ -512,16 +512,16 @@ extern "C" void* rut_helper_http_call_frame(
     return frame;
 }
 extern "C" [[nodiscard]] u64 rut_helper_net_call(void* connection,
-                                   u32 operation,
-                                   u32 handle,
-                                   const char* data,
-                                   i64 data_length,
-                                   i32 amount,
-                                   u32 timeout,
-                                   u8* has,
-                                   u32* scalar,
-                                   const char** out,
-                                   i64* length) {
+                                                 u32 operation,
+                                                 u32 handle,
+                                                 const char* data,
+                                                 i64 data_length,
+                                                 i32 amount,
+                                                 u32 timeout,
+                                                 u8* has,
+                                                 u32* scalar,
+                                                 const char** out,
+                                                 i64* length) {
     *has = 0;
     *scalar = 0;
     *out = nullptr;
@@ -573,14 +573,14 @@ extern "C" i32 rut_helper_net_error(void* connection) {
 }
 
 extern "C" [[nodiscard]] u64 rut_helper_http_call(void* connection,
-                                    const char* policy,
-                                    i64 policy_len,
-                                    const char* request,
-                                    i64 request_len,
-                                    u32 timeout,
-                                    u8* has,
-                                    const char** out,
-                                    i64* length) {
+                                                  const char* policy,
+                                                  i64 policy_len,
+                                                  const char* request,
+                                                  i64 request_len,
+                                                  u32 timeout,
+                                                  u8* has,
+                                                  const char** out,
+                                                  i64* length) {
     *has = 0;
     *out = nullptr;
     *length = 0;
@@ -3912,10 +3912,10 @@ extern "C" void rut_helper_resp_body(
 }
 
 extern "C" [[nodiscard]] rut::i32 rut_helper_bytes_find(const char* data,
-                                          rut::i64 length,
-                                          const char* delimiter,
-                                          rut::i64 delimiter_length,
-                                          rut::i32 start) {
+                                                        rut::i64 length,
+                                                        const char* delimiter,
+                                                        rut::i64 delimiter_length,
+                                                        rut::i32 start) {
     if (length < 0 || delimiter_length < 0 || length > INT32_MAX || start < 0 || start > length ||
         (!data && length) || (!delimiter && delimiter_length))
         return -1;
@@ -3953,12 +3953,12 @@ extern "C" const void* rut_helper_collect_get(const void* collection,
 }
 
 extern "C" [[nodiscard]] const char* rut_helper_bytes_concat(void* conn,
-                                               void* arena,
-                                               const char* left,
-                                               rut::i64 left_len,
-                                               const char* right,
-                                               rut::i64 right_len,
-                                               rut::i32 limit) {
+                                                             void* arena,
+                                                             const char* left,
+                                                             rut::i64 left_len,
+                                                             const char* right,
+                                                             rut::i64 right_len,
+                                                             rut::i32 limit) {
     auto* storage = static_cast<rut::SliceArena*>(arena);
     if (!storage && conn) storage = &static_cast<rut::ConnectionBase*>(conn)->json_arena;
     return rut::concat_bytes(storage, {left, left_len}, {right, right_len}, limit);

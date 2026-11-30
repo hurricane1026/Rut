@@ -794,7 +794,7 @@ bool start_health_probe(Loop* loop, u16 upstream_idx, u32 backend_idx) {
     // otherwise unused send slice instead of borrowing a reloadable config.
     conn.send_buf.reset();
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&target.addrs[backend_idx]),
-                        sizeof(target.addrs[backend_idx]));
+                                        sizeof(target.addrs[backend_idx]));
 
     conn.set_slots(nullptr, nullptr, nullptr, &on_probe_connected<Loop>);
     if (!loop->submit_connect(conn, conn.send_buf.data(), sizeof(target.addrs[backend_idx]))) {
@@ -3080,20 +3080,17 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
         resp_size < 0
             ? 0u
             : range_int{resp_size}.max(range_int(u32{0})).min(range_int(UINT32_MAX)).to<u32>();
-    const u32 req_size_u32 =
-        conn.downstream_req_size < 0
-            ? 0u
-            : range_int{conn.downstream_req_size}
-                  .max(range_int(u32{0}))
-                  .min(range_int(UINT32_MAX))
-                  .to<u32>();
-    const u32 req_content_length_u32 =
-        conn.req_content_length < 0
-            ? 0u
-            : range_int{conn.req_content_length}
-                  .max(range_int(u32{0}))
-                  .min(range_int(UINT32_MAX))
-                  .to<u32>();
+    const u32 req_size_u32 = conn.downstream_req_size < 0 ? 0u
+                                                          : range_int{conn.downstream_req_size}
+                                                                .max(range_int(u32{0}))
+                                                                .min(range_int(UINT32_MAX))
+                                                                .to<u32>();
+    const u32 req_content_length_u32 = conn.req_content_length < 0
+                                           ? 0u
+                                           : range_int{conn.req_content_length}
+                                                 .max(range_int(u32{0}))
+                                                 .min(range_int(UINT32_MAX))
+                                                 .to<u32>();
     const bool legacy_access_log_enabled = loop->access_log != nullptr;
     const bool live_access_log_enabled = loop->live_access_log != nullptr;
     if (legacy_access_log_enabled && live_access_log_enabled) {
@@ -4097,10 +4094,11 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         if (response_version == HttpVersion::Http11 && !headers_only) {
             conn.send_buf.reset();
             if (conn.keep_alive)
-                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(kResponse200), kResponse200Len);
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(kResponse200),
+                                                    kResponse200Len);
             else
                 conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(kResponse200Close),
-                                    kResponse200CloseLen);
+                                                    kResponse200CloseLen);
         } else {
             format_static_response(conn, 200, conn.keep_alive, headers_only, response_version);
         }
@@ -7296,7 +7294,8 @@ void respond_upstream_timeout(Loop* loop, Connection& conn) {
                          .template to<i64>() -
                      1)));
         } else {
-            conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k504), sizeof(k504) - 1);
+            conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k504),
+                                                sizeof(k504) - 1);
         }
     }
     conn.keep_alive = false;
@@ -10031,7 +10030,8 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
             if (http1_request_is_head(conn)) {
                 format_static_response(conn, 500, /*keep_alive=*/false, /*headers_only=*/true);
             } else {
-                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k500), sizeof(k500) - 1);
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k500),
+                                                    sizeof(k500) - 1);
             }
             conn.keep_alive = false;
             conn.resp_status = kStatusInternalServerError;
@@ -16879,7 +16879,8 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 "\r\n"
                 "Bad Gateway";
             conn.send_buf.reset();
-            conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k502), sizeof(k502) - 1);
+            conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k502),
+                                                sizeof(k502) - 1);
         }
         conn.keep_alive = false;
         conn.resp_status = kStatusBadGateway;
@@ -17590,7 +17591,8 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                         "\r\n"
                         "Bad Gateway";
                     conn.send_buf.reset();
-                    conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k502), sizeof(k502) - 1);
+                    conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k502),
+                                                        sizeof(k502) - 1);
                     conn.keep_alive = false;
                     conn.resp_status = kStatusBadGateway;
                     conn.transition_to_sending(&on_response_sent<Loop>);
@@ -17667,7 +17669,8 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                     "\r\n"
                     "Bad Gateway";
                 conn.send_buf.reset();
-                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k502), sizeof(k502) - 1);
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k502),
+                                                    sizeof(k502) - 1);
                 conn.keep_alive = false;
                 conn.resp_status = kStatusBadGateway;
                 conn.transition_to_sending(&on_response_sent<Loop>);
@@ -17759,7 +17762,8 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 conn.send_buf.reset();
                 conn.send_buf.append_up_to_capacity(
                     d, wrapping_add(range_int{kHdrEnd}.template to<u32>(), u32{2}));
-                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(kConnClose), kConnCloseLen);
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(kConnClose),
+                                                    kConnCloseLen);
                 conn.send_buf.append_up_to_capacity(
                     d + range_int{kHdrEnd}.template to<i64>() + 2,
                     wrapping_add(range_int{body_len}.template to<u32>(), u32{2}));

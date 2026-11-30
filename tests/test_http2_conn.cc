@@ -2157,9 +2157,14 @@ TEST(http2_conn, write_head_headers_with_representation_length_is_transactional)
     hpack::Encoder negative_enc;
     negative_enc.init(4096);
     const u32 negative_entries = negative_enc.dyn.nent;
-    CHECK_EQ(http2_write_head_response_headers(
-                 negative_out, sizeof(negative_out), negative_enc, 1, 200, hdrs, 1,
-                 /*representation_length=*/-1),
+    CHECK_EQ(http2_write_head_response_headers(negative_out,
+                                               sizeof(negative_out),
+                                               negative_enc,
+                                               1,
+                                               200,
+                                               hdrs,
+                                               1,
+                                               /*representation_length=*/-1),
              0u);
     CHECK_EQ(negative_enc.dyn.nent, negative_entries);
     CHECK_EQ(negative_enc.pending_size_update, -1);

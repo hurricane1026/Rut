@@ -30,33 +30,33 @@ extern "C" {
                                            rut::i64* output);
 // Raw byte search; returns an absolute byte offset, or -1 for missing/invalid input.
 [[nodiscard]] rut::i32 rut_helper_bytes_find(const char* data,
-                               rut::i64 length,
-                               const char* delimiter,
-                               rut::i64 delimiter_length,
-                               rut::i32 start);
+                                             rut::i64 length,
+                                             const char* delimiter,
+                                             rut::i64 delimiter_length,
+                                             rut::i32 start);
 void* rut_helper_http_call_frame(
     void* conn, void* ctx, rut::u64 size, const rut::u8* request, rut::u32 length);
 [[nodiscard]] rut::u64 rut_helper_net_call(void* connection,
-                             rut::u32 operation,
-                             rut::u32 handle,
-                             const char* data,
-                             rut::i64 data_length,
-                             rut::i32 amount,
-                             rut::u32 timeout,
-                             rut::u8* has,
-                             rut::u32* scalar,
-                             const char** out,
-                             rut::i64* length);
+                                           rut::u32 operation,
+                                           rut::u32 handle,
+                                           const char* data,
+                                           rut::i64 data_length,
+                                           rut::i32 amount,
+                                           rut::u32 timeout,
+                                           rut::u8* has,
+                                           rut::u32* scalar,
+                                           const char** out,
+                                           rut::i64* length);
 rut::i32 rut_helper_net_error(void* connection);
 [[nodiscard]] rut::u64 rut_helper_http_call(void* conn,
-                              const char* policy,
-                              rut::i64 policy_len,
-                              const char* request,
-                              rut::i64 request_len,
-                              rut::u32 timeout,
-                              rut::u8* has,
-                              const char** out,
-                              rut::i64* length);
+                                            const char* policy,
+                                            rut::i64 policy_len,
+                                            const char* request,
+                                            rut::i64 request_len,
+                                            rut::u32 timeout,
+                                            rut::u8* has,
+                                            const char** out,
+                                            rut::i64* length);
 
 // ── Request Access ─────────────────────────────────────────────────
 [[nodiscard]] rut::u8 rut_helper_sha256_hex_valid(const char* value, rut::i64 len);
@@ -760,12 +760,12 @@ extern "C" const void* rut_helper_collect_get(const void* collection,
                                               rut::u32 width);
 
 extern "C" [[nodiscard]] const char* rut_helper_bytes_concat(void* conn,
-                                               void* arena,
-                                               const char* left,
-                                               rut::i64 left_len,
-                                               const char* right,
-                                               rut::i64 right_len,
-                                               rut::i32 limit);
+                                                             void* arena,
+                                                             const char* left,
+                                                             rut::i64 left_len,
+                                                             const char* right,
+                                                             rut::i64 right_len,
+                                                             rut::i32 limit);
 
 extern "C" [[nodiscard]] rut::u8 rut_helper_format_int(
     void* conn, void* arena, rut::i64 value, const char** out_ptr, rut::i64* out_size);

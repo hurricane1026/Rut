@@ -516,8 +516,7 @@ u64 http_cache_config_identity() {
     constexpr i64 kMaxWholeSeconds = UINT64_MAX / kMicrosPerSecond;
     range_int<1, kMaxWholeSeconds + 1> seconds;
     range_int<0, 1'000'000'000> nanos;
-    if (!seconds.try_set(now.tv_sec) || !nanos.try_set(now.tv_nsec))
-        return 0;
+    if (!seconds.try_set(now.tv_sec) || !nanos.try_set(now.tv_nsec)) return 0;
     const u64 whole = seconds.to_u64() * kMicrosPerSecond;
     const u64 fractional = nanos.divided_by<1000>().to_u64();
     u64 result;

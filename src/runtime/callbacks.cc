@@ -483,9 +483,9 @@ void capture_request_metadata(Connection& conn) {
                                    range_int{parser.header_end}.template to<u32>())
                     : 0;
             const u32 kBodyInInitial = range_int{conn.req_content_length}
-                                            .max(range_int{u32{0}})
-                                            .min(range_int{kBodyInBuf})
-                                            .to<u32>();
+                                           .max(range_int{u32{0}})
+                                           .min(range_int{kBodyInBuf})
+                                           .to<u32>();
             conn.req_initial_send_len =
                 wrapping_add(range_int{parser.header_end}.template to<u32>(),
                              range_int{kBodyInInitial}.template to<u32>());
