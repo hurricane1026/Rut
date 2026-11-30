@@ -65,7 +65,7 @@ bool resource_identifier_valid(Str resource) {
         address[address_len] = 0;
         struct in6_addr parsed{};
         if (inet_pton(AF_INET6, address, &parsed) != 1) return false;
-        port = static_cast<u32>(range_int{close}.template to<i64>() + 1);
+        if (!(range_int{close} + range_int<1, 2>{}).to(&port)) return false;
         if (port != end && resource.ptr[port] != ':') return false;
     } else {
         u32 host_end = 8;
@@ -109,11 +109,11 @@ bool resource_identifier_valid(Str resource) {
     for (u32 i = end; i < resource.len; ++i) {
         const char kByte = resource.ptr[i];
         if (kByte == '%') {
-            if (static_cast<i64>(resource.len) - range_int{i}.template to<i64>() < 3 ||
+            if (resource.len - range_int{i}.template to<i64>() < 3 ||
                 !hex_byte(resource.ptr[range_int{i}.template to<i64>() + 1]) ||
                 !hex_byte(resource.ptr[range_int{i}.template to<i64>() + 2]))
                 return false;
-            i = static_cast<u32>(range_int{i}.template to<i64>() + 2);
+            if (!(range_int{i} + range_int<2, 3>{}).to(&i)) return false;
         } else {
             const bool kAllowed =
                 (kByte >= 'a' && kByte <= 'z') || (kByte >= 'A' && kByte <= 'Z') ||
