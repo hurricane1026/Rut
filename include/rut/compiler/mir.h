@@ -126,6 +126,12 @@ enum class MirValueKind : u8 {
     WaitField,
     CacheGet,
     CacheSet,
+    TimerSchedule,
+    TimerHandleCancel,
+    TimerHandleReschedule,
+    TimerScheduled,
+    TimerScheduleError,
+    TimerCancel,
     CacheNotify,
     SignedRequestValid,
     JwtClaimsValidWithLifetime,
@@ -421,6 +427,7 @@ struct MirFunction {
     WsCallbackPhase ws_callback_phase = WsCallbackPhase::Message;
     bool is_timer = false;
     u32 timer_interval_ms = 0;
+    bool timer_one_shot = false;
     i32 timer_shard = -1;
 
     MirFunction() = default;
@@ -447,6 +454,7 @@ struct MirFunction {
           ws_callback_phase(other.ws_callback_phase),
           is_timer(other.is_timer),
           timer_interval_ms(other.timer_interval_ms),
+          timer_one_shot(other.timer_one_shot),
           timer_shard(other.timer_shard) {
         for (u32 i = 0; i < kMaxWaits + 1; i++) resume_blocks[i] = other.resume_blocks[i];
         rebase_from(other);
@@ -476,6 +484,7 @@ struct MirFunction {
         ws_callback_phase = other.ws_callback_phase;
         is_timer = other.is_timer;
         timer_interval_ms = other.timer_interval_ms;
+        timer_one_shot = other.timer_one_shot;
         timer_shard = other.timer_shard;
         rebase_from(other);
         return *this;
@@ -503,6 +512,7 @@ struct MirFunction {
           ws_callback_phase(other.ws_callback_phase),
           is_timer(other.is_timer),
           timer_interval_ms(other.timer_interval_ms),
+          timer_one_shot(other.timer_one_shot),
           timer_shard(other.timer_shard) {
         for (u32 i = 0; i < kMaxWaits + 1; i++) resume_blocks[i] = other.resume_blocks[i];
         rebase_from(other);
@@ -532,6 +542,7 @@ struct MirFunction {
         ws_callback_phase = other.ws_callback_phase;
         is_timer = other.is_timer;
         timer_interval_ms = other.timer_interval_ms;
+        timer_one_shot = other.timer_one_shot;
         timer_shard = other.timer_shard;
         rebase_from(other);
         return *this;

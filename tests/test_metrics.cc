@@ -584,6 +584,33 @@ TEST(prometheus, serializes_aggregated_metrics) {
     CHECK(prom_contains(buf, n, "rut_requests_total 17\n"));
 }
 
+TEST(prometheus, aggregates_background_timer_events) {
+    ShardMetrics scheduler, worker;
+    scheduler.init();
+    worker.init();
+    scheduler.on_background_timer(BackgroundTimerEvent::Started);
+    scheduler.on_background_timer(BackgroundTimerEvent::Coalesced);
+    scheduler.on_background_timer(BackgroundTimerEvent::QueueFull);
+    worker.on_background_timer(BackgroundTimerEvent::Started);
+    worker.on_background_timer(BackgroundTimerEvent::LateStart);
+    worker.on_background_timer(BackgroundTimerEvent::Stale);
+    worker.on_background_timer(BackgroundTimerEvent::Expired);
+    ShardMetrics* const shards[] = {&scheduler, &worker};
+    const auto total = aggregate_metrics(shards, 2);
+    char buf[8192];
+    const u32 len = format_prometheus(total, buf, sizeof(buf));
+    REQUIRE(len > 0);
+    CHECK(prom_contains(buf, len, "# TYPE rut_background_timer_triggers_total counter\n"));
+    CHECK(prom_contains(buf, len, "rut_background_timer_triggers_total{outcome=\"started\"} 2\n"));
+    CHECK(
+        prom_contains(buf, len, "rut_background_timer_triggers_total{outcome=\"coalesced\"} 1\n"));
+    CHECK(
+        prom_contains(buf, len, "rut_background_timer_triggers_total{outcome=\"queue_full\"} 1\n"));
+    CHECK(prom_contains(buf, len, "rut_background_timer_triggers_total{outcome=\"stale\"} 1\n"));
+    CHECK(prom_contains(buf, len, "rut_background_timer_triggers_total{outcome=\"expired\"} 1\n"));
+    CHECK(prom_contains(buf, len, "rut_background_timer_late_starts_total 1\n"));
+}
+
 TEST(grpc_metrics, aggregation_and_exposition) {
     ShardMetrics a, b;
     a.init();

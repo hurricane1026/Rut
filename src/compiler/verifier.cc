@@ -131,7 +131,8 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                     return verify_fail(
                         summary, VerifyIssueCode::InvalidStrLength, function_index, bi, ii);
             }
-            if (!valid_cache_notification(*fn, inst))
+            if (!valid_persistent_scalar(*fn, inst) || !valid_dynamic_timer(*fn, inst) ||
+                !valid_cache_notification(*fn, inst))
                 return verify_fail(
                     summary, VerifyIssueCode::InvalidCacheNotification, function_index, bi, ii);
             if (!valid_collected_instruction(*fn, inst))

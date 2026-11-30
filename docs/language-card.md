@@ -1903,7 +1903,9 @@ let closed = conn.close()                       // also automatic on terminal ex
 throttle(downstream: 100kb per 1s, burst: 256kb)
 
 // Background / lifecycle
+timer refresh { return 204 }                   // manual callback; no startup firing
 timer checkHealth, every: 5s, shard: 0 { ... }   // shard: omitted = every shard
+timer once, after: 250ms, shard: 0 { return 204 } // one attempt per config activation
 timer sample, every: 250ms { ... }             // millisecond interval, scheduled by shard 0
 init { ... }         // per-shard, before accepting
 shutdown { ... }     // per-shard, after drain
@@ -1916,6 +1918,89 @@ interval has elapsed from its scheduled firing time. A busy shard keeps at
 most one queued firing per timer and skips expired triggers. Timers restart
 their intervals on reload and a shard discards messages for a different
 configuration.
+
+A named background timer supports `name.cancel()` immediately before a direct
+return in a route or timer body. Cancellation applies to the current shard,
+including queued triggers, and lasts until configuration reload. A callback
+may cancel itself. Cancellation is idempotent and does not interrupt a running
+callback.
+
+A named timer provides dynamic one-shot instances. Omit both `every:` and
+`after:` to register a manual callback with no startup, periodic or reload
+firing. `timer refresh, shard: 1 { ... }` restricts manual admission to shard 1.
+A callback may schedule itself; other timer names must be declared before use.
+Names must be unique across automatic and manual timers and occupy 1...31 bytes.
+All forms share the existing 16-callback limit.
+
+For example:
+
+```swift
+timer refresh { return 204 }
+route POST "/refresh" {
+    guard req.header("X-Allow") == "yes" else { return 403 }
+    let handle = refresh.schedule(after: 250ms)
+    guard handle.scheduled else { return 503 }
+    let changed = handle.reschedule(after: 1s)
+    let cancelled = handle.cancel()
+    if cancelled { return 204 } else { return 503 }
+}
+```
+
+Scheduling creates an instance on the calling shard. For a declaration with
+`every:` or `after:`, its automatic firing is independent of dynamic instances.
+A manual declaration has no automatic firing. A timer restricted to another shard
+cannot be scheduled locally. Delays accept duration literals or integer
+milliseconds in `1...4294967295`. Each shard admits at most 64 pending dynamic
+instances. Admission failure returns an invalid opaque handle. Its `scheduled`
+Bool and `error` string retain the original admission outcome. `error` is empty
+on success; failures are `invalid_delay`, `capacity`, `sequence_exhausted`,
+`cancelled`, `shard_mismatch`, `shutdown`, or `unavailable`. These fields describe
+admission, so a successful handle keeps `scheduled == true` after cancellation
+or firing; they are not a pending-instance query. `cancel()` and
+`reschedule(after:)` return `Bool`; invalid, expired or canceled handles return
+`false`. Invalid rescheduling leaves a live instance unchanged. Handles cannot
+be used as integers. Firing, named-timer cancellation, reload and shutdown
+invalidate the affected instances; rescheduling preserves the handle.
+
+Operations accept direct `let` bindings and handle method statements, including
+after guards, inside guard failure bodies, and inside selected `if`/`match`
+branches. They execute at their source control boundary: a failed guard skips
+later operations, and an unselected branch has no timer effects. Branch method
+statements follow the branch's bindings and guards, using the existing bounded branch-effect list.
+Explicit wait routes also support these dynamic operations before and after a
+wait. Timer handles and nonoptional Bool/i32/i64 locals retain their values
+across up to four waits; their initializers execute once at the source boundary.
+This profile rejects optional, string/view and composite locals rather than
+re-evaluating them on resume. Wait-result event fields use separate frame slots.
+The background instance may fire while the request waits; canceling it then
+returns false. A request ending does not implicitly cancel an admitted instance.
+
+```swift
+let h = refresh.schedule(after: 500ms)
+wait(10ms)
+let changed = h.reschedule(after: 1s)
+wait(10ms)
+let cancelled = h.cancel()
+```
+
+Operations nested inside other expressions, static loops and WebSocket callbacks
+remain rejected. Any fallible locals must be explicitly recovered. Handles cannot
+be stored across requests or sent to another shard. Dynamic callbacks have the same synchronous restrictions as
+declared timers.
+
+One-shot background timers use `after:` in place of `every:`. Their delay
+starts at configuration activation and restarts on reload. Each selected shard
+receives at most one trigger per activation. The trigger has a start window
+equal to its delay, matching periodic timer expiry. Queue-full, stale-config,
+shutdown and expired triggers are discarded under the same bounded scheduling
+rules as periodic timers.
+
+With `--metrics`, GET `/metrics` exposes the process-wide counter
+`rut_background_timer_triggers_total{outcome="..."}`. The fixed outcomes are
+`started`, `coalesced`, `queue_full`, `stale`, and `expired`. Outcomes are
+counted per target shard. The counter
+`rut_background_timer_late_starts_total` counts callbacks that started after
+their scheduled time and are also counted as `started`.
 
 ## Rate limiting in Rut (the blessed algorithms — examples/ratelimit.rut)
 

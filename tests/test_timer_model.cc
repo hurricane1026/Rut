@@ -389,6 +389,9 @@ TEST(cross_shard, target_executes_admitted_timers_in_schedule_order) {
 
 TEST(cross_shard, expired_timer_is_skipped_and_releases_pending_slot) {
     EpollEventLoop target;
+    ShardMetrics metrics{};
+    metrics.init();
+    target.metrics = &metrics;
     REQUIRE(target.pool.init(8));
     RouteConfig config{};
     REQUIRE(config.add_timer("one", 3, 100, &record_timer_order<1>, 1));
@@ -406,20 +409,26 @@ TEST(cross_shard, expired_timer_is_skipped_and_releases_pending_slot) {
     channel.flush();
     target.fire_due_timers();
     CHECK_EQ(cross_shard_execution_order, 0);
-    CHECK_EQ(target.expired_timer_triggers, 1);
+    CHECK_EQ(metrics.background_timer_count(BackgroundTimerEvent::Expired), 1);
     CHECK_FALSE(target.has_background_work());
 
-    channel.stage({{UINT64_MAX, ShardWorkPriority::Low}, 1, config.timer_generation, 0, 0});
+    CHECK_EQ(
+        channel.stage({{UINT64_MAX, ShardWorkPriority::Low}, 1, config.timer_generation, 0, 0}),
+        BackgroundTimerDispatch::Admission::Queued);
     channel.flush();
     target.fire_due_timers();
     CHECK_EQ(cross_shard_execution_order, 1);
-    CHECK_EQ(target.expired_timer_triggers, 1);
-    CHECK_EQ(channel.coalesced, 0);
+    CHECK_EQ(metrics.background_timer_count(BackgroundTimerEvent::Expired), 1);
+    CHECK_EQ(metrics.background_timer_count(BackgroundTimerEvent::Started), 1);
+    CHECK_EQ(metrics.background_timer_count(BackgroundTimerEvent::LateStart), 1);
     target.pool.destroy();
 }
 
 TEST(timer, missed_start_window_skips_firing_and_rearms) {
     EpollEventLoop loop;
+    ShardMetrics metrics{};
+    metrics.init();
+    loop.metrics = &metrics;
     REQUIRE(loop.pool.init(8));
     RouteConfig config{};
     REQUIRE(config.add_timer("one", 3, 1000, &record_timer_order<1>));
@@ -432,7 +441,7 @@ TEST(timer, missed_start_window_skips_firing_and_rearms) {
     loop.background_timer_deadline_ns = 1;
     loop.fire_due_timers();
     CHECK_EQ(cross_shard_execution_order, 0);
-    CHECK_EQ(loop.expired_timer_triggers, 1);
+    CHECK_EQ(metrics.background_timer_count(BackgroundTimerEvent::Expired), 1);
     CHECK_GT(loop.background_timer_deadline_ns, 1u);
 
     const u64 now = monotonic_ns();
@@ -440,7 +449,237 @@ TEST(timer, missed_start_window_skips_firing_and_rearms) {
     loop.background_timer_deadline_ns = now;
     loop.fire_due_timers();
     CHECK_EQ(cross_shard_execution_order, 1);
-    CHECK_EQ(loop.expired_timer_triggers, 1);
+    CHECK_EQ(metrics.background_timer_count(BackgroundTimerEvent::Expired), 1);
+    loop.pool.destroy();
+}
+
+TEST(timer, counts_remote_queue_admission_failure) {
+    EpollEventLoop scheduler;
+    ShardMetrics metrics{};
+    metrics.init();
+    scheduler.metrics = &metrics;
+
+    RouteConfig config{};
+    REQUIRE(config.add_timer("one", 3, 1000, &record_timer_order<1>, 1));
+    const RouteConfig* active = &config;
+    scheduler.config_ptr = &active;
+    BackgroundTimerDispatch dispatch{};
+    dispatch.shard_count = 2;
+    scheduler.timer_dispatch = &dispatch;
+    scheduler.fire_due_timers();
+
+    auto& ring = dispatch.targets[1].ring;
+    for (i32 i = 0; i < BackgroundTimerDispatch::kCapacity; ++i) REQUIRE(ring.stage({}));
+    scheduler.timer_deadline_ns[0] = 1;
+    scheduler.background_timer_deadline_ns = 1;
+    scheduler.fire_due_timers();
+    CHECK_EQ(metrics.background_timer_count(BackgroundTimerEvent::QueueFull), 1);
+    CHECK_EQ(metrics.background_timer_count(BackgroundTimerEvent::Started), 0);
+}
+
+TEST(timer, dynamic_handles_reject_reuse_cross_shard_and_preserve_reset_order) {
+    DynamicTimers timers;
+    const auto first = timers.schedule(1, 0, 7, 20);
+    REQUIRE(first.sequence != 0);
+    CHECK_FALSE(timers.cancel(first, 0));
+    CHECK_EQ(timers.next_deadline(), 20u);
+    CHECK(timers.reschedule(first, 1, 40));
+    CHECK_EQ(timers.next_deadline(), 40u);
+    CHECK(timers.cancel(first, 1));
+    CHECK_FALSE(timers.cancel(first, 1));
+    const auto second = timers.schedule(1, 1, 7, 30);
+    CHECK_EQ(first.slot, second.slot);
+    CHECK_FALSE(first == second);
+    CHECK_FALSE(timers.reschedule(first, 1, 1));
+    DynamicTimers::Due due{};
+    CHECK_FALSE(timers.pop_due(1, 29, due));
+    CHECK(timers.pop_due(1, 30, due));
+    CHECK(due.handle == second);
+    CHECK_EQ(due.timer, 1u);
+    CHECK_FALSE(timers.cancel(second, 1));
+    for (i32 i = 0; i < DynamicTimers::kCapacity; ++i)
+        REQUIRE(timers.schedule(1, 0, 7, 50).sequence != 0);
+    CHECK_EQ(timers.schedule(1, 0, 7, 50).sequence, 0);
+    timers.clear();
+    CHECK_EQ(timers.next_deadline(), 0u);
+    CHECK(timers.schedule(1, 0, 8, 50).sequence > second.sequence);
+}
+
+TEST(timer, language_timer_tokens_keep_shards_and_invalid_changes_separate) {
+    EpollEventLoop loop;
+    loop.shard_id = 63;
+    RouteConfig cfg{};
+    REQUIRE(cfg.add_timer("callback", 8, 60000, &record_timer_order<1>));
+    const RouteConfig* active = &cfg;
+    loop.config_ptr = &active;
+    const auto control = loop.timer_control();
+    const i64 token = control.schedule(control.context, "callback", 8, 1000);
+    REQUIRE(token > 0);
+    CHECK_EQ(token % 64, 63);
+    CHECK_FALSE(control.change(control.context, token, 0, false));
+    CHECK_FALSE(control.change(control.context, token, -1, false));
+    CHECK(control.change(control.context, token, 2000, false));
+    CHECK_EQ(loop.dynamic_timers.from_token(token, 0).sequence, 0);
+    CHECK(control.change(control.context, token, 0, true));
+    CHECK_FALSE(control.change(control.context, token, 0, true));
+    CHECK_EQ(control.schedule(control.context, "callback", 8, 0),
+             static_cast<i64>(TimerScheduleFailure::InvalidDelay));
+    CHECK_EQ(control.schedule(control.context, "callback", 8, INT64_MAX),
+             static_cast<i64>(TimerScheduleFailure::InvalidDelay));
+    CHECK_EQ(control.schedule(control.context, "missing", 7, 1000),
+             static_cast<i64>(TimerScheduleFailure::Unavailable));
+    const i64 successor = control.schedule(control.context, "callback", 8, 1000);
+    REQUIRE(successor > token);
+    REQUIRE(cfg.refresh_timer_generation());
+    CHECK_FALSE(control.change(control.context, successor, 1000, false));
+    for (i32 i = 0; i < DynamicTimers::kCapacity; ++i)
+        REQUIRE(control.schedule(control.context, "callback", 8, 1000) > 0);
+    CHECK_EQ(control.schedule(control.context, "callback", 8, 1000),
+             static_cast<i64>(TimerScheduleFailure::Capacity));
+    REQUIRE(control.cancel(control.context, "callback", 8));
+    CHECK_EQ(control.schedule(control.context, "callback", 8, 1000),
+             static_cast<i64>(TimerScheduleFailure::Cancelled));
+    REQUIRE(cfg.refresh_timer_generation());
+    cfg.timers[0].shard = 0;
+    CHECK_EQ(control.schedule(control.context, "callback", 8, 1000),
+             static_cast<i64>(TimerScheduleFailure::ShardMismatch));
+}
+
+TEST(timer, manual_callbacks_stay_unarmed_and_reload_never_creates_an_automatic_firing) {
+    EpollEventLoop loop;
+    REQUIRE(loop.pool.init(8));
+    RouteConfig manual{};
+    REQUIRE(manual.add_timer("callback", 8, 0, &record_timer_order<1>));
+    CHECK_FALSE(manual.add_timer("broken", 6, 0, &record_timer_order<1>, -1, true));
+    CHECK_FALSE(manual.add_timer("callback", 8, 100, &record_timer_order<1>));
+    CHECK_EQ(manual.timer_count, 1u);
+    const RouteConfig* active = &manual;
+    loop.config_ptr = &active;
+    cross_shard_execution_order = 0;
+    loop.fire_due_timers();
+    CHECK_EQ(loop.timer_deadline_ns[0], 0u);
+    CHECK_EQ(loop.background_timer_deadline_ns, 0u);
+    CHECK_EQ(loop.background_timer_wait_ms(1000), 1000u);
+    CHECK_EQ(cross_shard_execution_order, 0);
+    auto handle = loop.schedule_dynamic_timer(0, 100);
+    REQUIRE(handle.sequence != 0);
+    REQUIRE(loop.dynamic_timers.reschedule(handle, 0, 1));
+    loop.fire_due_timers();
+    CHECK_EQ(cross_shard_execution_order, 1);
+    CHECK_EQ(loop.next_background_deadline(), 0u);
+    CHECK_FALSE(loop.cancel_dynamic_timer(handle));
+    auto control = loop.timer_control();
+    REQUIRE(control.cancel(control.context, "callback", 8));
+    CHECK_EQ(loop.schedule_dynamic_timer(0, 100).sequence, 0);
+    REQUIRE(manual.refresh_timer_generation());
+    loop.fire_due_timers();
+    CHECK_EQ(cross_shard_execution_order, 1);
+    handle = loop.schedule_dynamic_timer(0, 100);
+    REQUIRE(handle.sequence != 0);
+    REQUIRE(manual.refresh_timer_generation());
+    loop.fire_due_timers();
+    CHECK_FALSE(loop.cancel_dynamic_timer(handle));
+    CHECK_EQ(loop.next_background_deadline(), 0u);
+    RouteConfig periodic{};
+    REQUIRE(periodic.add_timer("callback", 8, 1000, &record_timer_order<1>));
+    active = &periodic;
+    loop.fire_due_timers();
+    CHECK(loop.timer_deadline_ns[0] != 0);
+    active = &manual;
+    loop.fire_due_timers();
+    CHECK_EQ(loop.timer_deadline_ns[0], 0u);
+    CHECK_EQ(loop.next_background_deadline(), 0u);
+    CHECK_EQ(cross_shard_execution_order, 1);
+    loop.pool.destroy();
+}
+
+TEST(timer, dynamic_timer_executes_registered_callback_and_reload_invalidates_handle) {
+    EpollEventLoop loop;
+    ShardMetrics metrics{};
+    metrics.init();
+    loop.metrics = &metrics;
+    REQUIRE(loop.pool.init(8));
+    RouteConfig cfg{};
+    REQUIRE(cfg.add_timer("callback", 8, 60000, &record_timer_order<1>));
+    const RouteConfig* active = &cfg;
+    loop.config_ptr = &active;
+    auto handle = loop.schedule_dynamic_timer(0, 1000);
+    REQUIRE(handle.sequence != 0);
+    CHECK(loop.reschedule_dynamic_timer(handle, 2000));
+    CHECK(loop.dynamic_timers.reschedule(handle, 0, 1));
+    CHECK_EQ(loop.background_timer_wait_ms(1000), 0u);
+    cross_shard_execution_order = 0;
+    loop.fire_due_timers();
+    CHECK_EQ(cross_shard_execution_order, 1);
+    CHECK_EQ(metrics.background_timer_count(BackgroundTimerEvent::Started), 1);
+    CHECK_EQ(metrics.background_timer_count(BackgroundTimerEvent::LateStart), 1);
+    CHECK_FALSE(loop.cancel_dynamic_timer(handle));
+    handle = loop.schedule_dynamic_timer(0, 1000);
+    REQUIRE(handle.sequence != 0);
+    REQUIRE(cfg.refresh_timer_generation());
+    CHECK_FALSE(loop.cancel_dynamic_timer(handle));
+    CHECK_EQ(loop.dynamic_timers.next_deadline(), 0u);
+    handle = loop.schedule_dynamic_timer(0, 1000);
+    REQUIRE(handle.sequence != 0);
+    const auto control = loop.timer_control();
+    CHECK(control.cancel(control.context, "callback", 8));
+    CHECK_FALSE(loop.cancel_dynamic_timer(handle));
+    CHECK_EQ(loop.dynamic_timers.next_deadline(), 0u);
+    CHECK_EQ(loop.schedule_dynamic_timer(0, 1000).sequence, 0);
+    loop.pool.destroy();
+}
+
+TEST(timer, cancellation_skips_queued_trigger_and_reload_restores_timer) {
+    EpollEventLoop loop;
+    REQUIRE(loop.pool.init(8));
+    RouteConfig cfg{};
+    REQUIRE(cfg.add_timer("pulse", 5, 1000, &record_timer_order<1>));
+    const RouteConfig* active = &cfg;
+    loop.config_ptr = &active;
+    loop.fire_due_timers();
+    auto control = loop.timer_control();
+    loop.timer_deadline_ns[0] = monotonic_ns();
+    loop.background_timer_deadline_ns = loop.timer_deadline_ns[0];
+    loop.schedule_background_timers(&cfg);
+    CHECK(loop.has_background_work());
+    CHECK(control.cancel(control.context, "pulse", 5));
+    CHECK(control.cancel(control.context, "pulse", 5));
+    loop.fire_due_timers();
+    CHECK_EQ(loop.timer_fire_count[0], 0);
+    REQUIRE(cfg.refresh_timer_generation());
+    loop.fire_due_timers();
+    loop.timer_deadline_ns[0] = monotonic_ns();
+    loop.background_timer_deadline_ns = loop.timer_deadline_ns[0];
+    loop.fire_due_timers();
+    CHECK_EQ(loop.timer_fire_count[0], 1);
+    loop.pool.destroy();
+}
+
+TEST(timer, one_shot_disarms_without_disarming_periodic_peer_and_rearms_on_reload) {
+    EpollEventLoop loop;
+    REQUIRE(loop.pool.init(8));
+    RouteConfig config{};
+    REQUIRE(config.add_timer("once", 4, 1000, &record_timer_order<1>, -1, true));
+    REQUIRE(config.add_timer("periodic", 8, 1000, &record_timer_order<2>));
+    const RouteConfig* active = &config;
+    loop.config_ptr = &active;
+    loop.fire_due_timers();
+    const u64 now = monotonic_ns();
+    loop.timer_deadline_ns[0] = now;
+    loop.background_timer_deadline_ns = now;
+    loop.fire_due_timers();
+    CHECK_EQ(loop.timer_fire_count[0], 1);
+    CHECK_EQ(loop.timer_deadline_ns[0], 0u);
+    CHECK_GT(loop.background_timer_deadline_ns, 0u);
+    loop.fire_due_timers();
+    CHECK_EQ(loop.timer_fire_count[0], 1);
+    REQUIRE(config.refresh_timer_generation());
+    loop.fire_due_timers();
+    CHECK_GT(loop.timer_deadline_ns[0], 0u);
+    loop.timer_deadline_ns[0] = monotonic_ns();
+    loop.background_timer_deadline_ns = loop.timer_deadline_ns[0];
+    loop.fire_due_timers();
+    CHECK_EQ(loop.timer_fire_count[0], 2);
     loop.pool.destroy();
 }
 

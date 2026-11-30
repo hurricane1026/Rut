@@ -139,6 +139,25 @@ inline u32 format_prometheus(const ShardMetrics& m, char* buf, u32 cap) {
             w.ch('\n');
         }
     }
+    static constexpr const char* kTimerOutcomes[] = {
+        "started", "coalesced", "queue_full", "stale", "expired"};
+    static_assert(sizeof(kTimerOutcomes) / sizeof(kTimerOutcomes[0]) ==
+                  static_cast<u32>(BackgroundTimerEvent::LateStart));
+    w.str("# HELP rut_background_timer_triggers_total Background timer triggers by outcome.\n");
+    w.str("# TYPE rut_background_timer_triggers_total counter\n");
+    for (u32 outcome = 0; outcome < static_cast<u32>(BackgroundTimerEvent::LateStart); ++outcome) {
+        w.str("rut_background_timer_triggers_total{outcome=\"");
+        w.str(kTimerOutcomes[outcome]);
+        w.str("\"} ");
+        w.u64v(
+            static_cast<u64>(m.background_timer_count(static_cast<BackgroundTimerEvent>(outcome))));
+        w.ch('\n');
+    }
+    emit_scalar(w,
+                "rut_background_timer_late_starts_total",
+                "Background timer callbacks started after their scheduled time.",
+                "counter",
+                static_cast<u64>(m.background_timer_count(BackgroundTimerEvent::LateStart)));
     emit_scalar(
         w, "rut_connections_total", "Total accepted connections.", "counter", m.connections_total);
     emit_scalar(

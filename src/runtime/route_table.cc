@@ -46,18 +46,23 @@ bool allocate_timer_generation(i64& generation) {
 }  // namespace
 
 bool RouteConfig::add_timer(
-    const char* name, u32 name_len, u32 interval_ms, jit::HandlerFn fn, i32 shard) {
-    if (timer_count >= kMaxTimers || fn == nullptr || interval_ms == 0) return false;
+    const char* name, u32 name_len, u32 interval_ms, jit::HandlerFn fn, i32 shard, bool one_shot) {
+    if (timer_count >= kMaxTimers || !name || name_len == 0 || name_len >= sizeof(timers[0].name) ||
+        fn == nullptr || (interval_ms == 0 && one_shot))
+        return false;
+    for (u32 i = 0; i < timer_count; ++i)
+        if (Str{timers[i].name, timers[i].name_len}.eq(Str{name, name_len})) return false;
     if (timer_count == 0) {
         if (!allocate_timer_generation(timer_generation)) return false;
     }
     TimerEntry& t = timers[timer_count];
-    const u32 kN = name_len < sizeof(t.name) - 1 ? name_len : sizeof(t.name) - 1;
+    const u32 kN = name_len;
     for (u32 i = 0; i < kN; i++) t.name[i] = name[i];
     t.name[kN] = '\0';
     t.name_len = kN;
     t.fn = fn;
     t.interval_ms = interval_ms;
+    t.one_shot = one_shot;
     t.shard = shard;
     timer_count++;
     return true;

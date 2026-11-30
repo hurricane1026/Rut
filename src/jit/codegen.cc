@@ -1346,6 +1346,49 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             c.set_value(inst.result, v);
             break;
         }
+        case rir::Opcode::CtxSlotCount: {
+            auto off =
+                LLVMConstInt(c.i32_ty, static_cast<u32>(offsetof(HandlerCtx, slot_count)), 0);
+            auto ptr = LLVMBuildGEP2(c.builder, c.i8_ty, c.param_ctx, &off, 1, "frame.count.ptr");
+            c.set_value(inst.result, LLVMBuildLoad2(c.builder, c.i32_ty, ptr, "frame.count"));
+            break;
+        }
+        case rir::Opcode::CtxLoadSlotScalar:
+        case rir::Opcode::CtxStoreSlotScalar: {
+            const auto slot = static_cast<u32>(inst.imm.i32_val);
+            auto off =
+                LLVMConstInt(c.i32_ty, static_cast<u32>(offsetof(HandlerCtx, slot_count)), 0);
+            auto count_ptr =
+                LLVMBuildGEP2(c.builder, c.i8_ty, c.param_ctx, &off, 1, "frame.count.ptr");
+            auto count = LLVMBuildLoad2(c.builder, c.i32_ty, count_ptr, "frame.count");
+            auto available = LLVMBuildICmp(
+                c.builder, LLVMIntUGT, count, LLVMConstInt(c.i32_ty, slot, 0), "frame.available");
+            const u32 byte_offset = static_cast<u32>(sizeof(HandlerCtx)) + slot * 8u;
+            off = LLVMConstInt(c.i32_ty, byte_offset, 0);
+            auto ptr = LLVMBuildGEP2(c.builder, c.i8_ty, c.param_ctx, &off, 1, "frame.slot.ptr");
+            auto selected =
+                LLVMBuildSelect(c.builder, available, ptr, c.ctx_store_sink, "frame.safe.ptr");
+            if (inst.op == rir::Opcode::CtxLoadSlotScalar) {
+                LLVMBuildStore(c.builder, LLVMConstInt(c.i64_ty, 0, 0), c.ctx_store_sink);
+                auto value = LLVMBuildLoad2(c.builder, c.i64_ty, selected, "frame.scalar");
+                const auto kind = c.cur_fn->values[inst.result.id].type->kind;
+                if (kind == rir::TypeKind::Bool)
+                    value = LLVMBuildICmp(
+                        c.builder, LLVMIntNE, value, LLVMConstInt(c.i64_ty, 0, 0), "frame.bool");
+                else if (kind == rir::TypeKind::I32)
+                    value = LLVMBuildTrunc(c.builder, value, c.i32_ty, "frame.i32");
+                c.set_value(inst.result, value);
+            } else {
+                auto value = c.get_value(inst.operands[0]);
+                const auto kind = c.cur_fn->values[inst.operands[0].id].type->kind;
+                if (kind == rir::TypeKind::Bool)
+                    value = LLVMBuildZExt(c.builder, value, c.i64_ty, "frame.bool64");
+                else if (kind == rir::TypeKind::I32)
+                    value = LLVMBuildSExt(c.builder, value, c.i64_ty, "frame.i64");
+                LLVMBuildStore(c.builder, value, selected);
+            }
+            break;
+        }
         case rir::Opcode::CtxLoadSlotI32: {
             const u32 slot = static_cast<u32>(inst.imm.i32_val);
             LLVMValueRef count_off =
@@ -3388,6 +3431,47 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             c.set_value(inst.result, result);
             break;
         }
+        case rir::Opcode::TimerSchedule: {
+            LLVMTypeRef params[] = {c.ptr_ty, c.i32_ty, c.i64_ty};
+            auto type = LLVMFunctionType(c.i64_ty, params, 3, 0);
+            auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_timer_schedule");
+            if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_timer_schedule", type);
+            LLVMValueRef args[] = {c.make_global_str(inst.imm.str_val, "timer.name"),
+                                   LLVMConstInt(c.i32_ty, inst.imm.str_val.len, 0),
+                                   c.get_value(inst.operands[0])};
+            c.set_value(inst.result,
+                        LLVMBuildCall2(c.builder, type, helper, args, 3, "timer.handle"));
+            break;
+        }
+        case rir::Opcode::TimerHandleCancel:
+        case rir::Opcode::TimerHandleReschedule: {
+            LLVMTypeRef params[] = {c.i64_ty, c.i64_ty, c.i32_ty};
+            auto type = LLVMFunctionType(c.i64_ty, params, 3, 0);
+            auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_timer_change");
+            if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_timer_change", type);
+            LLVMValueRef args[] = {
+                c.get_value(inst.operands[0]),
+                inst.op == rir::Opcode::TimerHandleCancel ? LLVMConstInt(c.i64_ty, 0, 0)
+                                                          : c.get_value(inst.operands[1]),
+                LLVMConstInt(c.i32_ty, inst.op == rir::Opcode::TimerHandleCancel, 0)};
+            const auto result = LLVMBuildCall2(c.builder, type, helper, args, 3, "timer.changed");
+            c.set_value(
+                inst.result,
+                LLVMBuildICmp(
+                    c.builder, LLVMIntNE, result, LLVMConstInt(c.i64_ty, 0, 0), "timer.ok"));
+            break;
+        }
+        case rir::Opcode::TimerCancel: {
+            LLVMTypeRef params[] = {c.ptr_ty, c.i32_ty};
+            LLVMTypeRef type = LLVMFunctionType(c.i64_ty, params, 2, 0);
+            auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_timer_cancel");
+            if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_timer_cancel", type);
+            auto name = c.make_global_str(inst.imm.str_val, "timer.name");
+            LLVMValueRef args[] = {name, LLVMConstInt(c.i32_ty, inst.imm.str_val.len, 0)};
+            c.set_value(inst.result,
+                        LLVMBuildCall2(c.builder, type, helper, args, 2, "timer.cancel"));
+            break;
+        }
         case rir::Opcode::TimeNowMicros: {
             LLVMValueRef v = LLVMBuildCall2(c.builder,
                                             LLVMGlobalGetValueType(c.get_time_now_micros()),
@@ -4409,11 +4493,24 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
             if (block.inst_count > 0 && block.insts == nullptr) return {nullptr, nullptr, false};
             for (u32 ii = 0; ii < block.inst_count; ++ii) {
                 const rir::Instruction& inst = block.insts[ii];
-                if (!rir::valid_string_instruction(fn, inst) || !rir::valid_bytes_read(fn, inst) ||
+                if (!rir::valid_persistent_scalar(fn, inst) ||
+                    !rir::valid_dynamic_timer(fn, inst) ||
+                    (ws_body_mode && (inst.op == rir::Opcode::TimerSchedule ||
+                                      inst.op == rir::Opcode::TimerHandleCancel ||
+                                      inst.op == rir::Opcode::TimerHandleReschedule)) ||
+                    !rir::valid_string_instruction(fn, inst) || !rir::valid_bytes_read(fn, inst) ||
                     !rir::valid_integer_parse(fn, inst) || !rir::valid_bytes_field(fn, inst) ||
                     !rir::valid_collected_instruction(fn, inst) ||
                     !rir::valid_bytes_construction(fn, inst))
                     return {nullptr, nullptr, false};
+                if (inst.op == rir::Opcode::TimerCancel) {
+                    if (ws_body_mode || fn.yield_count != 0 || inst.operand_count != 0 ||
+                        !inst.imm.str_val.ptr || inst.imm.str_val.len == 0 ||
+                        inst.imm.str_val.len > 31 || !fn.values ||
+                        inst.result.id >= fn.value_count || !fn.values[inst.result.id].type ||
+                        fn.values[inst.result.id].type->kind != rir::TypeKind::I64)
+                        return {nullptr, nullptr, false};
+                }
                 if (inst.op == rir::Opcode::CacheGet || inst.op == rir::Opcode::CacheSet ||
                     inst.op == rir::Opcode::CacheNotify) {
                     const u32 kIndex = static_cast<u32>(inst.imm.i32_val);

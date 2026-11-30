@@ -263,6 +263,7 @@ public:
     }
 
     void run() {
+        ScopedTimerControl timer_scope(this->timer_control());
         ScopedCacheNotify notify_scope(this->cache_notify_dispatch, shard_id);
         if (config_ptr && *config_ptr) (void)(*config_ptr)->activate_rs256(shard_id);
         if (config_ptr && *config_ptr) (void)(*config_ptr)->activate_es256(shard_id);
@@ -374,6 +375,7 @@ public:
     }
 
     void shutdown() {
+        this->dynamic_timers.clear();
         this->discard_ready_jit_handlers();
         backend.shutdown();
         h2_pool.destroy();

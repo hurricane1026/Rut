@@ -225,6 +225,9 @@ enum class Opcode : u8 {
     ReqHttpVersion,          // %r = req.httpVersion          → str
     ResumeEventKind,         // %r = ctx.resume_event_kind    → i32
     ResumeEventResult,       // %r = ctx.resume_event_result → i32
+    CtxSlotCount,            // number of available persistent frame slots
+    CtxLoadSlotScalar,       // bool/i32/i64 local restored from a bounded frame slot
+    CtxStoreSlotScalar,      // bool/i32/i64 local saved to a bounded frame slot
     CtxLoadSlotI32,          // %r = ctx.slot[i] if i < ctx.slot_count → i32
                              // Otherwise reads current resume metadata:
                              // even index slots read resume_event_kind,
@@ -311,6 +314,12 @@ enum class Opcode : u8 {
     CacheGet,     // %r = cache.get %key, inst=N        → Optional(i64)  (imm.i32_val = instance)
     CacheSet,     // %r = cache.set %key, %val, inst=N  → i64 (echoes %val)
     CacheNotify,  // cache.set on the specified shard
+
+    // Background callback scheduling and local lifecycle controls.
+    TimerSchedule,
+    TimerHandleCancel,
+    TimerHandleReschedule,
+    TimerCancel,
 
     // ── Struct operations ──
     StructField,   // %r = struct.field %s, "name"  → T
@@ -490,11 +499,12 @@ struct Function {
     u32 throttle_down_bps = 0;
     u32 request_body_limit = 0;
     u32 http_cache_ttl = 0;
-    // Timer function: a `timer name, every: D {...}` periodic task (route_pattern
-    // holds the name). register_jit_timers registers it into RouteConfig.timers[]
-    // and the shard event loop fires it every timer_interval_ms.
+    // Named background callback (route_pattern holds its name), registered
+    // by register_jit_timers in RouteConfig.timers[]. A zero timer_interval_ms
+    // registers a manual callback without automatic dispatch.
     bool is_timer = false;
     u32 timer_interval_ms = 0;
+    bool timer_one_shot = false;
     i32 timer_shard = -1;
 
     // Blocks: arena-allocated array. blocks[0] is always entry.

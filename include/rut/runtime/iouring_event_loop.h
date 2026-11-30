@@ -738,6 +738,7 @@ public:
     }
 
     void run() {
+        ScopedTimerControl timer_scope(this->timer_control());
         ScopedCacheNotify notify_scope(this->cache_notify_dispatch, shard_id);
         if (config_ptr && *config_ptr) (void)(*config_ptr)->activate_rs256(shard_id);
         if (config_ptr && *config_ptr) (void)(*config_ptr)->activate_es256(shard_id);
@@ -762,7 +763,7 @@ public:
                                                  conns,
                                                  slots_initialized,
                                                  can_block,
-                                                 this->background_timer_deadline_ns);
+                                                 this->next_background_deadline());
             if (can_block) this->finish_background_wait();
             if (backend.failure_code() != 0) {
                 // A zero-event wait is valid; a sticky backend error is not. Stop
@@ -914,6 +915,7 @@ public:
     }
 
     void shutdown() {
+        this->dynamic_timers.clear();
         this->discard_ready_jit_handlers();
         for (u32 i = 0; i < slots_initialized; ++i) {
             if (conns[i].is_health_probe && conns[i].upstream_fd >= 0) free_health_probe(conns[i]);

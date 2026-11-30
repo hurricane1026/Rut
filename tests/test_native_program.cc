@@ -855,6 +855,32 @@ TEST(native_program, timer_cache_activation_and_fail_closed) {
     CHECK_EQ(owner.p->library, nullptr);
 }
 
+TEST(native_program, manual_timer_callback_metadata_and_function_survive_import) {
+    Source source;
+    REQUIRE(
+        source.append("timer callback { return 204 }\n"
+                      "timer pinned, shard: 1 { return 205 }\n"));
+    Program owner;
+    REQUIRE(owner.p);
+    REQUIRE(load(source, *owner.p, 2));
+    const auto& config = owner.p->config;
+    REQUIRE_EQ(config.timer_count, 2u);
+    CHECK_EQ(config.timers[0].interval_ms, 0u);
+    CHECK_FALSE(config.timers[0].one_shot);
+    CHECK_EQ(config.timers[0].shard, -1);
+    CHECK_EQ(config.timers[1].interval_ms, 0u);
+    CHECK_EQ(config.timers[1].shard, 1);
+    REQUIRE(config.timers[0].fn);
+    REQUIRE(config.timers[1].fn);
+    jit::HandlerCtx context{};
+    auto result =
+        jit::HandlerResult::unpack(config.timers[0].fn(nullptr, &context, nullptr, 0, nullptr));
+    CHECK_EQ(result.status_code, 204);
+    result =
+        jit::HandlerResult::unpack(config.timers[1].fn(nullptr, &context, nullptr, 0, nullptr));
+    CHECK_EQ(result.status_code, 205);
+}
+
 TEST(native_program, imported_timer_generations_are_process_local) {
     Source source;
     REQUIRE(source.fd >= 0);

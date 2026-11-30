@@ -2,6 +2,7 @@
 
 #include "core/expected.h"
 #include "rut/common/integer_conversion.h"
+#include "rut/common/timer_status.h"
 #include "rut/common/types.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/access_log_live_producer.h"
@@ -12,6 +13,7 @@
 #include "rut/runtime/connection_capacity.h"
 #include "rut/runtime/consistent_hash.h"
 #include "rut/runtime/drain.h"
+#include "rut/runtime/dynamic_timer.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/h1_tls_upstream.h"
 #include "rut/runtime/http2_conn.h"
@@ -27,6 +29,7 @@
 #include "rut/runtime/route_table.h"  // RouteConfig::kMaxTimers / timers[] for fire_due_timers
 #include "rut/runtime/shard_control.h"
 #include "rut/runtime/slice_pool.h"
+#include "rut/runtime/timer_control.h"
 #include "rut/runtime/timer_wheel.h"
 #include "rut/runtime/tls.h"
 #include "rut/runtime/upstream_concurrency.h"
@@ -668,18 +671,24 @@ public:
     CacheNotifyDispatch* cache_notify_dispatch = nullptr;
     ShardReadyHeap<BackgroundTimerMessage, BackgroundTimerDispatch::kCapacity> ready_timers;
     bool local_timer_pending[RouteConfig::kMaxTimers]{};
-    i64 stale_timer_triggers = 0;
-    i64 late_timer_starts = 0;
-    i64 expired_timer_triggers = 0;
     i64 armed_timer_generation = 0;
     u64 background_timer_deadline_ns = 0;
 
+    u64 next_background_deadline() const {
+        const u64 dynamic_deadline = dynamic_timers.next_deadline();
+        const u64 deadline = background_timer_deadline_ns;
+        return dynamic_deadline != 0 && (deadline == 0 || dynamic_deadline < deadline)
+                   ? dynamic_deadline
+                   : deadline;
+    }
+
     u32 background_timer_wait_ms(u32 limit) const {
-        if (background_timer_deadline_ns == 0) return limit;
+        const u64 deadline = next_background_deadline();
+        if (deadline == 0) return limit;
         const u64 now = monotonic_ns();
-        if (background_timer_deadline_ns <= now) return 0;
+        if (deadline <= now) return 0;
         u64 remaining = 0;
-        (void)__builtin_sub_overflow(background_timer_deadline_ns, now, &remaining);
+        (void)__builtin_sub_overflow(deadline, now, &remaining);
         const u64 whole_ms = remaining / 1'000'000;
         // epoll takes a signed millisecond timeout. Saturate before rounding.
         if (whole_ms >= static_cast<u64>(INT32_MAX))
@@ -730,6 +739,131 @@ public:
         if (timer_dispatch) timer_dispatch->targets[self().shard_id].wake.finish_wait();
     }
 
+    DynamicTimers dynamic_timers;
+    bool cancelled_timers[RouteConfig::kMaxTimers]{};
+    i64 timer_control_generation = 0;
+
+    void sync_timer_control() {
+        const RouteConfig* cfg = self().config_ptr ? *self().config_ptr : nullptr;
+        const i64 generation = cfg ? cfg->timer_generation : 0;
+        if (generation == timer_control_generation) return;
+        timer_control_generation = generation;
+        dynamic_timers.clear();
+        for (auto& cancelled : cancelled_timers) cancelled = false;
+    }
+
+    DynamicTimerHandle schedule_dynamic_timer(u32 timer_index, u32 delay_ms) {
+        sync_timer_control();
+        const RouteConfig* cfg = self().config_ptr ? *self().config_ptr : nullptr;
+        if (!cfg || timer_index >= cfg->timer_count || delay_ms == 0 ||
+            cancelled_timers[timer_index] ||
+            (cfg->timers[timer_index].shard >= 0 &&
+             static_cast<u32>(cfg->timers[timer_index].shard) != self().shard_id))
+            return {};
+        if constexpr (requires { self().is_draining(); })
+            if (self().is_draining()) return {};
+        return dynamic_timers.schedule(self().shard_id,
+                                       timer_index,
+                                       cfg->timer_generation,
+                                       deadline_after(monotonic_ns(), delay_ms));
+    }
+
+    bool cancel_dynamic_timer(DynamicTimerHandle handle) {
+        sync_timer_control();
+        return dynamic_timers.cancel(handle, self().shard_id);
+    }
+
+    bool reschedule_dynamic_timer(DynamicTimerHandle handle, u32 delay_ms) {
+        sync_timer_control();
+        if (delay_ms == 0) return false;
+        if constexpr (requires { self().is_draining(); })
+            if (self().is_draining()) return false;
+        return dynamic_timers.reschedule(
+            handle, self().shard_id, deadline_after(monotonic_ns(), delay_ms));
+    }
+
+    void fire_dynamic_timers() {
+        sync_timer_control();
+        if constexpr (requires { self().is_draining(); }) {
+            if (self().is_draining()) {
+                dynamic_timers.clear();
+                return;
+            }
+        }
+        DynamicTimers::Due due{};
+        const u64 now = monotonic_ns();
+        for (i32 count = 0; count < 8 && dynamic_timers.pop_due(self().shard_id, now, due);
+             ++count) {
+            const RouteConfig* cfg = self().config_ptr ? *self().config_ptr : nullptr;
+            if (!cfg || cfg->timer_generation != due.config_generation ||
+                due.timer >= cfg->timer_count || cancelled_timers[due.timer])
+                continue;
+            SliceArena scratch{};
+            if (!scratch.init(&self().pool)) continue;
+            jit::HandlerCtx context{};
+            record_background_timer(BackgroundTimerEvent::Started);
+            if (now > due.deadline_ns) record_background_timer(BackgroundTimerEvent::LateStart);
+            (void)cfg->timers[due.timer].fn(nullptr, &context, nullptr, 0, &scratch);
+            scratch.destroy();
+        }
+    }
+
+    TimerControl timer_control() {
+        TimerControl result{
+            &self(), [](void* context, const char* name, u32 len) {
+                auto& loop = *static_cast<Derived*>(context);
+                loop.sync_timer_control();
+                const auto* cfg = loop.config_ptr ? *loop.config_ptr : nullptr;
+                if (!cfg) return false;
+                for (u32 i = 0; i < cfg->timer_count; ++i) {
+                    if (!Str{cfg->timers[i].name, cfg->timers[i].name_len}.eq(Str{name, len}))
+                        continue;
+                    loop.cancelled_timers[i] = true;
+                    loop.dynamic_timers.cancel_callback(i);
+                    return true;
+                }
+                return false;
+            }};
+        result.schedule = [](void* context, const char* name, u32 length, i64 delay) -> i64 {
+            auto& loop = *static_cast<Derived*>(context);
+            const auto fail = [](TimerScheduleFailure reason) { return static_cast<i64>(reason); };
+            if (delay <= 0 || delay > UINT32_MAX) return fail(TimerScheduleFailure::InvalidDelay);
+            loop.sync_timer_control();
+            const auto* cfg = loop.config_ptr ? *loop.config_ptr : nullptr;
+            if (!cfg) return fail(TimerScheduleFailure::Unavailable);
+            if constexpr (requires { loop.is_draining(); })
+                if (loop.is_draining()) return fail(TimerScheduleFailure::Shutdown);
+            for (u32 i = 0; i < cfg->timer_count; ++i) {
+                if (!Str{cfg->timers[i].name, cfg->timers[i].name_len}.eq(Str{name, length}))
+                    continue;
+                if (loop.cancelled_timers[i]) return fail(TimerScheduleFailure::Cancelled);
+                if (cfg->timers[i].shard >= 0 &&
+                    static_cast<u32>(cfg->timers[i].shard) != loop.shard_id)
+                    return fail(TimerScheduleFailure::ShardMismatch);
+                const auto handle = loop.schedule_dynamic_timer(i, static_cast<u32>(delay));
+                if (handle.sequence != 0)
+                    return handle.sequence * 64 + static_cast<i64>(handle.shard);
+                return fail(loop.dynamic_timers.sequence_exhausted()
+                                ? TimerScheduleFailure::SequenceExhausted
+                                : TimerScheduleFailure::Capacity);
+            }
+            return fail(TimerScheduleFailure::Unavailable);
+        };
+        result.change = [](void* context, i64 token, i64 delay, bool cancel) {
+            auto& loop = *static_cast<Derived*>(context);
+            loop.sync_timer_control();
+            const auto handle = loop.dynamic_timers.from_token(token, loop.shard_id);
+            if (cancel) return loop.cancel_dynamic_timer(handle);
+            if (delay <= 0 || delay > UINT32_MAX) return false;
+            return loop.reschedule_dynamic_timer(handle, static_cast<u32>(delay));
+        };
+        return result;
+    }
+
+    void record_background_timer(BackgroundTimerEvent event) {
+        if (self().metrics) self().metrics->on_background_timer(event);
+    }
+
     void schedule_background_timers(const RouteConfig* cfg) {
         const i64 generation = cfg ? cfg->timer_generation : 0;
         const bool changed = generation != armed_timer_generation;
@@ -743,6 +877,10 @@ public:
         background_timer_deadline_ns = 0;
         for (u32 i = 0; i < cfg->timer_count; ++i) {
             const auto& entry = cfg->timers[i];
+            if (entry.interval_ms == 0) {
+                timer_deadline_ns[i] = 0;
+                continue;
+            }
             if (entry.shard >= 0) {
                 const auto target = static_cast<u32>(entry.shard);
                 if (timer_dispatch ? target >= timer_dispatch->shard_count
@@ -751,7 +889,7 @@ public:
             }
             if (changed) {
                 timer_deadline_ns[i] = deadline_after(now, entry.interval_ms);
-            } else if (now >= timer_deadline_ns[i]) {
+            } else if (timer_deadline_ns[i] != 0 && now >= timer_deadline_ns[i]) {
                 const u64 due_at = timer_deadline_ns[i];
                 const BackgroundTimerMessage message{
                     {deadline_after(due_at, entry.interval_ms), ShardWorkPriority::Normal},
@@ -759,21 +897,32 @@ public:
                     generation,
                     0,
                     i};
-                if ((entry.shard < 0 || static_cast<u32>(entry.shard) == self().shard_id) &&
-                    !local_timer_pending[i])
-                    local_timer_pending[i] = ready_timers.push(message);
+                if (entry.shard < 0 || static_cast<u32>(entry.shard) == self().shard_id) {
+                    if (local_timer_pending[i]) {
+                        record_background_timer(BackgroundTimerEvent::Coalesced);
+                    } else if (ready_timers.push(message)) {
+                        local_timer_pending[i] = true;
+                    } else {
+                        record_background_timer(BackgroundTimerEvent::QueueFull);
+                    }
+                }
                 if (timer_dispatch) {
                     for (u32 shard = 1; shard < timer_dispatch->shard_count; ++shard) {
                         if (entry.shard >= 0 && static_cast<u32>(entry.shard) != shard) continue;
-                        timer_dispatch->targets[shard].stage(message);
-                        recipients |= u64{1} << shard;
+                        const auto admission = timer_dispatch->targets[shard].stage(message);
+                        if (admission == BackgroundTimerDispatch::Admission::Queued)
+                            recipients |= u64{1} << shard;
+                        else if (admission == BackgroundTimerDispatch::Admission::Coalesced)
+                            record_background_timer(BackgroundTimerEvent::Coalesced);
+                        else if (admission == BackgroundTimerDispatch::Admission::Full)
+                            record_background_timer(BackgroundTimerEvent::QueueFull);
                     }
                 }
                 // A stalled scheduler never replays missed periods.
-                timer_deadline_ns[i] = deadline_after(now, entry.interval_ms);
+                timer_deadline_ns[i] = entry.one_shot ? 0 : deadline_after(now, entry.interval_ms);
             }
-            if (background_timer_deadline_ns == 0 ||
-                timer_deadline_ns[i] < background_timer_deadline_ns)
+            if (timer_deadline_ns[i] != 0 && (background_timer_deadline_ns == 0 ||
+                                              timer_deadline_ns[i] < background_timer_deadline_ns))
                 background_timer_deadline_ns = timer_deadline_ns[i];
         }
         while (recipients != 0) {
@@ -798,6 +947,8 @@ public:
     }
 
     void fire_due_timers() {
+        fire_dynamic_timers();
+        sync_timer_control();
         const RouteConfig* cfg = self().config_ptr ? *self().config_ptr : nullptr;
         auto* incoming = incoming_timer_target();
         bool draining = false;
@@ -807,7 +958,10 @@ public:
             BackgroundTimerMessage batch[BackgroundTimerDispatch::kCapacity];
             const i32 count = incoming->ring.drain(batch, ready_timers.available());
             for (i32 i = 0; i < count; ++i) {
-                if (!ready_timers.push(batch[i])) incoming->acknowledge(batch[i]);
+                if (!ready_timers.push(batch[i])) {
+                    incoming->acknowledge(batch[i]);
+                    record_background_timer(BackgroundTimerEvent::QueueFull);
+                }
             }
         } else if (!draining) {
             schedule_background_timers(cfg);
@@ -822,19 +976,21 @@ public:
                 local_timer_pending[message.timer] = false;
             if (draining) continue;
             if (!cfg || message.generation != cfg->timer_generation) {
-                if (stale_timer_triggers < INT64_MAX) ++stale_timer_triggers;
+                record_background_timer(BackgroundTimerEvent::Stale);
                 continue;
             }
+            if (cancelled_timers[message.timer]) continue;
             jit::HandlerCtx ctx{};
             SliceArena scratch{};
             if (!scratch.init(&self().pool)) continue;
             const u64 now = monotonic_ns();
             if (message.schedule.expires_before_start(now, ShardDeadlinePolicy::Hard)) {
-                if (expired_timer_triggers < INT64_MAX) ++expired_timer_triggers;
+                record_background_timer(BackgroundTimerEvent::Expired);
                 scratch.destroy();
                 continue;
             }
-            if (now > message.due_at_ns && late_timer_starts < INT64_MAX) ++late_timer_starts;
+            record_background_timer(BackgroundTimerEvent::Started);
+            if (now > message.due_at_ns) record_background_timer(BackgroundTimerEvent::LateStart);
             (void)cfg->timers[message.timer].fn(nullptr, &ctx, nullptr, 0, &scratch);
             scratch.destroy();
             auto& count = timer_fire_count[message.timer];

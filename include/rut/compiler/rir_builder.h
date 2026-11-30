@@ -2,6 +2,7 @@
 
 #include "rut/common/http_header_validation.h"
 #include "rut/common/http_query.h"
+#include "rut/common/wait_limits.h"
 #include "rut/common/ws_message.h"
 #include "rut/compiler/rir.h"
 #include "rut/jit/handler_abi.h"
@@ -635,6 +636,35 @@ struct Builder {
     Result<ValueId> emit_resume_event_result(SourceLoc loc = {}) {
         auto* ty = TRY(make_type(TypeKind::I32));
         return TRY(emit(Opcode::ResumeEventResult, ty, loc)).vid;
+    }
+
+    Result<ValueId> emit_ctx_slot_count(SourceLoc loc = {}) {
+        auto* ty = TRY(make_type(TypeKind::I32));
+        auto [inst, value] = TRY(emit(Opcode::CtxSlotCount, ty, loc));
+        (void)inst;
+        return value;
+    }
+
+    Result<ValueId> emit_ctx_load_scalar(u32 slot, TypeKind kind, SourceLoc loc = {}) {
+        if (slot < kPersistentLocalSlotBase || slot >= kMaxJitHandlerSlots ||
+            (kind != TypeKind::Bool && kind != TypeKind::I32 && kind != TypeKind::I64))
+            return err(RirError::InvalidState);
+        auto* ty = TRY(make_type(kind));
+        auto [inst, value] = TRY(emit(Opcode::CtxLoadSlotScalar, ty, loc));
+        inst->imm.i32_val = static_cast<i32>(slot);
+        return value;
+    }
+
+    VoidResult emit_ctx_store_scalar(u32 slot, ValueId value, SourceLoc loc = {}) {
+        if (slot < kPersistentLocalSlotBase || slot >= kMaxJitHandlerSlots || !valid_val(value) ||
+            (!val_has_type(value, TypeKind::Bool) && !val_has_type(value, TypeKind::I32) &&
+             !val_has_type(value, TypeKind::I64)))
+            return err(RirError::InvalidState);
+        auto result = TRY(emit(Opcode::CtxStoreSlotScalar, nullptr, loc));
+        result.inst->imm.i32_val = static_cast<i32>(slot);
+        result.inst->operand_count = 1;
+        result.inst->operands[0] = value;
+        return {};
     }
 
     Result<ValueId> emit_ctx_load_slot_i32(u32 slot, SourceLoc loc = {}) {
@@ -1593,6 +1623,31 @@ struct Builder {
         inst->operands[1] = value;
         inst->operand_count = 2;
         inst->imm.i32_val = static_cast<i32>(instance);
+        return vid;
+    }
+
+    Result<ValueId> emit_dynamic_timer(
+        Opcode op, Str name, ValueId handle, ValueId delay, SourceLoc loc = {}) {
+        const bool schedule = op == Opcode::TimerSchedule;
+        const bool cancel = op == Opcode::TimerHandleCancel;
+        if ((!schedule && !cancel && op != Opcode::TimerHandleReschedule) ||
+            (schedule && (!name.ptr || name.len == 0 || name.len > 31 || handle != kNoValue)) ||
+            (!schedule && (!valid_val(handle) || !val_has_type(handle, TypeKind::I64))) ||
+            (cancel ? delay != kNoValue
+                    : (!valid_val(delay) || !val_has_type(delay, TypeKind::I64))))
+            return err(RirError::InvalidState);
+        auto* ty = TRY(make_type(op == Opcode::TimerSchedule ? TypeKind::I64 : TypeKind::Bool));
+        auto [inst, value] = TRY(emit(op, ty, loc));
+        inst->imm.str_val = name;
+        if (handle != kNoValue) inst->operands[inst->operand_count++] = handle;
+        if (delay != kNoValue) inst->operands[inst->operand_count++] = delay;
+        return value;
+    }
+
+    Result<ValueId> emit_timer_cancel(Str name, SourceLoc loc = {}) {
+        auto* ty = TRY(make_type(TypeKind::I64));
+        auto [inst, vid] = TRY(emit(Opcode::TimerCancel, ty, loc));
+        inst->imm.str_val = name;
         return vid;
     }
 

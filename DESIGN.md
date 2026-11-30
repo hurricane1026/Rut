@@ -4726,8 +4726,21 @@ timer pushMetrics, every: 60s, shard: 0 {
 ```
 
 Parameters:
-- `every:` (required) — interval as Duration
-- `shard: N` (optional) — run on specific shard only; default is every shard
+- `every:` — periodic interval as Duration
+- `after:` — one-shot delay as Duration, used in place of `every:`
+- Omit both scheduling options for a manual callback: `timer refresh { return 204 }`.
+- `shard: N` (optional) — run on a specific shard only; automatic timers default to
+  every shard, and manual callbacks permit admission on any calling shard.
+
+A manual callback occupies the same bounded timer table as automatic callbacks
+but has no startup or reload deadline. Internally its interval is zero and its
+one-shot flag is false. Explicit zero durations remain invalid. The coordinator
+skips manual entries and clears any prior automatic deadline at that table slot
+on reload. Dynamic admission, cancellation and generation invalidation use the
+same paths for all callback kinds. A callback may schedule itself after a
+positive delay; other callbacks must be declared before use. Timer names must
+be unique and contain 1...31 bytes, preventing truncated callback identities.
+Native artifact version 46 admits manual callback metadata.
 
 Intervals use positive duration literals with millisecond resolution. Shard 0
 owns the deadlines and bounds its event wait by the earliest one. On each firing
@@ -4742,6 +4755,60 @@ A trigger expires one interval after its scheduled firing time. A shard skips
 an expired trigger before invoking its callback. When shard 0 sees a due timer,
 it schedules the next firing one interval from the current time without
 replaying missed periods.
+
+One-shot timers use `timer name, after: 250ms { return 204 }`. Shard 0
+disarms each one-shot deadline after its first dispatch attempt. Reload starts
+a new delay. The start window equals the delay. Admission failures and expired
+triggers follow periodic timer discard rules.
+
+Named timers expose `name.cancel()` on their local shard. Cancellation
+suppresses future and already queued callbacks until configuration reload.
+The statement immediately precedes a direct return. Timer callbacks can
+cancel themselves. The scheduler may continue publishing to other shards.
+
+The runtime also owns a bounded table of 64 dynamic one-shot timer instances
+per shard. Each instance selects a callback from the active configuration's
+timer table. Handles contain the shard, slot, and monotonically increasing
+allocation sequence. Cancellation, firing and configuration reload invalidate
+the instance. Rescheduling retains its handle. Slot reuse cannot revive a
+previous handle. Earliest-deadline order uses allocation order to break ties.
+Event waits include the nearest dynamic deadline on every backend, and each
+turn dispatches at most eight dynamic callbacks.
+
+Rutlang exposes these instances through a previously declared timer's (or the current callback's)
+`let h = name.schedule(after: delay)`, `h.cancel()` and
+`h.reschedule(after: delay)`. The handle is opaque in source and encoded as a
+bounded allocation sequence plus owning shard at the helper ABI. Scheduling
+returns an invalid handle on admission failure. `handle.scheduled` and
+`handle.error` retain the admission outcome without thread-local last-error
+state; success has an empty error string. Distinct failures cover delay bounds,
+capacity, sequence exhaustion, named cancellation, shard mismatch, shutdown and
+missing configuration/callback. These fields retain the initial admission
+result after firing or cancellation. Cancel and reschedule return Bool, with
+false for invalid handles or delays. Delays are integer milliseconds or duration
+literals, bounded to positive u32 milliseconds. A zero or negative reschedule
+never cancels the instance.
+
+Timer operations reuse the callout compiler's lexical local placement: each
+binding executes at the next source control boundary rather than being hoisted
+to route entry. This supports guards and selected if/match branches, preserving
+once-only effects and their source order. Branch statement effects use the
+existing bounded arm-effect list after that arm's bindings and guards.
+
+Explicit wait routes with dynamic timer operations preserve nonoptional scalar
+locals in 16 additional eight-byte HandlerCtx slots, after the eight reserved
+wait-result slots. Connection-owned inline frame storage grows by 128 bytes;
+this adds no allocation to suspension or timer operations. Each local initializes
+once at its lexical boundary and stores its value; each resumed block loads its
+inputs from the frame. No timer operation is re-materialized by resume. Frame
+capacity is checked at every dispatch entry, returning 503 before any side effect
+when storage is missing or short. Bool/i32/i64 values and timer handles are
+supported; optional, borrowed and composite locals are rejected. Timer-instance
+lifetime remains shard-owned and independent of a request ending. Native
+artifact version 45 marks the expanded frame contract. Static loops, WebSocket
+callbacks and implicit error propagation remain outside this profile. Instances remain local to the calling shard and reuse
+its configured callback without capturing request data. A timer's automatic
+declaration schedule is independent of dynamically created instances.
 
 Current callbacks run synchronously on their owning shard with scratch storage.
 Request access, forwarding, and suspending I/O remain unavailable in background
@@ -6973,9 +7040,11 @@ retains its original deadline and the generation of the configuration that
 scheduled it. On reload, shard 0 rearms the intervals. A destination discards a
 trigger for a generation it has not adopted or has already replaced. If a
 target ring is full, skip that occurrence for that target and try again next
-period. The runtime records full-ring, coalesced, stale-generation, and
-expired-trigger and late-start counts in shard-owned state. Exporting those
-counters to operators is a follow-up.
+period. The runtime records callback starts, coalesced firings, queue
+admission failures, stale generations, expired triggers, and late starts
+in shard-owned state. The built-in `/metrics` endpoint aggregates them
+process-wide. Outcomes are counted per target shard. Late starts are a
+subset of callback starts.
 
 Timer links carry a typed inline payload containing the config generation,
 timer slot, and trigger sequence. The receiving shard orders the messages in

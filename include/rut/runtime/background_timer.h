@@ -17,29 +17,25 @@ struct BackgroundTimerMessage {
 struct BackgroundTimerDispatch {
     static constexpr i32 kCapacity = RouteConfig::kMaxTimers;
 
+    enum class Admission : u8 { Queued, Coalesced, Full, SequenceExhausted };
+
     struct Target {
         ShardWakeChannel wake;
         ShardSpscRing<BackgroundTimerMessage, kCapacity> ring;
 
         // Shard 0 writes sent. The destination alone writes acknowledged.
         alignas(64) i64 sent[kCapacity]{};
-        i64 coalesced = 0;
-        i64 full = 0;
         alignas(64) std::atomic<i64> acknowledged[kCapacity]{};
 
-        void stage(BackgroundTimerMessage message) {
+        Admission stage(BackgroundTimerMessage message) {
             auto& sequence = sent[message.timer];
-            if (sequence != acknowledged[message.timer].load(std::memory_order_acquire)) {
-                if (coalesced < INT64_MAX) ++coalesced;
-                return;
-            }
-            if (sequence == INT64_MAX) return;
+            if (sequence != acknowledged[message.timer].load(std::memory_order_acquire))
+                return Admission::Coalesced;
+            if (sequence == INT64_MAX) return Admission::SequenceExhausted;
             message.sequence = sequence + 1;
-            if (!ring.stage(message)) {
-                if (full < INT64_MAX) ++full;
-                return;
-            }
+            if (!ring.stage(message)) return Admission::Full;
             sequence = message.sequence;
+            return Admission::Queued;
         }
 
         void flush() {

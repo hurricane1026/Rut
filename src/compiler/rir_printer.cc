@@ -219,6 +219,15 @@ void print_opcode(PrintBuf& buf, Opcode op) {
         case Opcode::ResumeEventResult:
             buf.put_cstr("resume.event_result");
             break;
+        case Opcode::CtxSlotCount:
+            buf.put_cstr("ctx.slot.count");
+            break;
+        case Opcode::CtxLoadSlotScalar:
+            buf.put_cstr("ctx.slot.scalar.load");
+            break;
+        case Opcode::CtxStoreSlotScalar:
+            buf.put_cstr("ctx.slot.scalar.store");
+            break;
         case Opcode::CtxLoadSlotI32:
             buf.put_cstr("ctx.load_slot_i32");
             break;
@@ -431,6 +440,18 @@ void print_opcode(PrintBuf& buf, Opcode op) {
             break;
         case Opcode::CacheSet:
             buf.put_cstr("cache.set");
+            break;
+        case Opcode::TimerSchedule:
+            buf.put_cstr("timer.schedule");
+            break;
+        case Opcode::TimerHandleCancel:
+            buf.put_cstr("timer.handle.cancel");
+            break;
+        case Opcode::TimerHandleReschedule:
+            buf.put_cstr("timer.handle.reschedule");
+            break;
+        case Opcode::TimerCancel:
+            buf.put_cstr("timer.cancel");
             break;
         case Opcode::CacheNotify:
             buf.put_cstr("cache.notify");
@@ -849,6 +870,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
                 print_value_ref(buf, inst.operand(i));
             }
             break;
+        case Opcode::CtxLoadSlotScalar:
         case Opcode::CtxLoadSlotI32:
             buf.put(' ');
             buf.put_i64(static_cast<i64>(inst.imm.i32_val));
@@ -892,6 +914,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             buf.put(' ');
             buf.put_i64(static_cast<i64>(inst.imm.i32_val));
             break;
+        case Opcode::CtxStoreSlotScalar:
         case Opcode::CtxStoreSlotI32:
             buf.put(' ');
             buf.put_i64(static_cast<i64>(inst.imm.i32_val));

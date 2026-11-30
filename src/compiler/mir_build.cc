@@ -309,7 +309,7 @@ static MirTypeKind mir_type_kind(HirTypeKind kind) {
            : (kind == HirTypeKind::I32 || kind == HirTypeKind::TcpConnection ||
               kind == HirTypeKind::UdpSocket || is_ws_enum_type(kind))
                ? MirTypeKind::I32
-           : kind == HirTypeKind::I64 ? MirTypeKind::I64
+           : (kind == HirTypeKind::I64 || kind == HirTypeKind::TimerHandle) ? MirTypeKind::I64
            : (kind == HirTypeKind::Str || kind == HirTypeKind::Json || kind == HirTypeKind::Bytes)
                ? MirTypeKind::Str
            : kind == HirTypeKind::Method    ? MirTypeKind::Method
@@ -1088,6 +1088,50 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.type = MirTypeKind::Str;
         return v;
     }
+    if (expr.kind == HirExprKind::TimerScheduled || expr.kind == HirExprKind::TimerScheduleError) {
+        if (!expr.lhs) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+        auto base = mir_value(*expr.lhs, module, fn, ctx);
+        if (!base) return core::make_unexpected(base.error());
+        if (!fn->values.push(base.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        v.kind = expr.kind == HirExprKind::TimerScheduled ? MirValueKind::TimerScheduled
+                                                          : MirValueKind::TimerScheduleError;
+        v.type = expr.kind == HirExprKind::TimerScheduled ? MirTypeKind::Bool : MirTypeKind::Str;
+        v.may_nil = false;
+        v.lhs = &fn->values[fn->values.len - 1];
+        return v;
+    }
+    if (expr.kind == HirExprKind::TimerSchedule || expr.kind == HirExprKind::TimerHandleCancel ||
+        expr.kind == HirExprKind::TimerHandleReschedule) {
+        v.kind = expr.kind == HirExprKind::TimerSchedule ? MirValueKind::TimerSchedule
+                 : expr.kind == HirExprKind::TimerHandleCancel
+                     ? MirValueKind::TimerHandleCancel
+                     : MirValueKind::TimerHandleReschedule;
+        v.type = expr.kind == HirExprKind::TimerSchedule ? MirTypeKind::I64 : MirTypeKind::Bool;
+        v.may_nil = expr.may_nil;
+        v.str_value = expr.str_value;
+        if (expr.lhs) {
+            auto handle = mir_value(*expr.lhs, module, fn, ctx);
+            if (!handle) return core::make_unexpected(handle.error());
+            if (!fn->values.push(handle.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            v.lhs = &fn->values[fn->values.len - 1];
+        }
+        if (expr.rhs) {
+            auto delay = mir_value(*expr.rhs, module, fn, ctx);
+            if (!delay) return core::make_unexpected(delay.error());
+            if (!fn->values.push(delay.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            v.rhs = &fn->values[fn->values.len - 1];
+        }
+        return v;
+    }
+    if (expr.kind == HirExprKind::TimerCancel) {
+        v.kind = MirValueKind::TimerCancel;
+        v.type = MirTypeKind::I64;
+        v.str_value = expr.str_value;
+        return v;
+    }
     if (expr.kind == HirExprKind::TimeNowMicros) {
         v.kind = MirValueKind::TimeNowMicros;
         v.type = MirTypeKind::I64;
@@ -1775,6 +1819,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
         fn.ws_callback_phase = source_route.ws_callback_phase;
         fn.is_timer = source_route.is_timer;
         fn.timer_interval_ms = source_route.timer_interval_ms;
+        fn.timer_one_shot = source_route.timer_one_shot;
         fn.timer_shard = source_route.timer_shard;
 
         // Propagate wait(ms) list 1:1. Codegen will turn each into a yield
@@ -2038,7 +2083,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             if (guard.fail_kind == HirGuard::FailKind::Body) {
                 ForLoopCtx scoped_ctx{};
                 const ForLoopCtx* body_ctx = ctx;
-                if (guard.fail_body.locals.len != 0) {
+                if (guard.fail_body.locals.len != 0 && !guard.fail_body.lexical_timer_locals) {
                     if (ctx != nullptr) scoped_ctx = *ctx;
                     body_ctx = &scoped_ctx;
                     for (u32 li = 0; li < guard.fail_body.locals.len; li++) {
@@ -2470,6 +2515,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         } else {
                             set_term_from_hir(&case_block.term, arm.direct_term);
                         }
+                        if (!arm.has_arm_guard && arm.guards.len == 0) {
+                            auto effects = set_arm_effects(&case_block, arm);
+                            if (!effects) return core::make_unexpected(effects.error());
+                        }
                         if (!fn.blocks.push(case_block))
                             return frontend_error(FrontendError::TooManyItems, fn.span);
                         auto guard_blocks =
@@ -2493,6 +2542,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             } else {
                                 set_term_from_hir(&body_block.term, arm.direct_term);
                             }
+                            auto effects = set_arm_effects(&body_block, arm);
+                            if (!effects) return core::make_unexpected(effects.error());
                             if (!fn.blocks.push(body_block))
                                 return frontend_error(FrontendError::TooManyItems, fn.span);
                             for (u32 gi = 0; gi < arm.guards.len; gi++) {

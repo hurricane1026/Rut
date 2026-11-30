@@ -893,9 +893,14 @@ TEST(metrics_endpoint, serves_prometheus_exposition) {
     ShardMetrics m;
     m.init();
     loop->metrics = &m;
-    ShardMetrics* reg[1] = {&m};
+    ShardMetrics remote;
+    remote.init();
+    m.on_background_timer(BackgroundTimerEvent::Started);
+    remote.on_background_timer(BackgroundTimerEvent::Started);
+    remote.on_background_timer(BackgroundTimerEvent::LateStart);
+    ShardMetrics* reg[2] = {&m, &remote};
     loop->all_shard_metrics = reg;  // enable the endpoint
-    loop->shard_metrics_count = 1;
+    loop->shard_metrics_count = 2;
 
     LoopThread lt = {loop, {}, 100};
     lt.start();
@@ -918,6 +923,11 @@ TEST(metrics_endpoint, serves_prometheus_exposition) {
     CHECK(buf_contains(buf, total, "# TYPE rut_requests_total counter", 33));
     CHECK(buf_contains(buf, total, "rut_request_duration_seconds_bucket{le=\"+Inf\"}", 46));
     CHECK(buf_contains(buf, total, "rut_connections_active", 22));
+
+    constexpr char kTimerStarted[] = "rut_background_timer_triggers_total{outcome=\"started\"} 2";
+    constexpr char kTimerLate[] = "rut_background_timer_late_starts_total 1";
+    CHECK(buf_contains(buf, total, kTimerStarted, sizeof(kTimerStarted) - 1));
+    CHECK(buf_contains(buf, total, kTimerLate, sizeof(kTimerLate) - 1));
 
     lt.stop();
     loop->shutdown();
@@ -1629,6 +1639,121 @@ TEST(timer_dsl, rejects_wait_in_body) {
 // executable handler: locals, guards, and branches run; the returned status
 // reflects the body's control flow (the firing path ignores it, but it proves
 // the body executed).
+TEST(timer_dsl, wait_frame_preserves_handle_and_rejects_short_frames_before_effects) {
+    using namespace rut;
+    const char* source =
+        "timer tick, after: 60s { return 204 } route GET \"/\" { "
+        "let h = tick.schedule(after: 100ms) let wide = 4294967296 "
+        "let ev = wait(downstream.send()) let observed = ev.result "
+        "let changed = h.reschedule(after: 50) wait(1) let cancelled = h.cancel() "
+        "if changed && cancelled && wide == 4294967296 && observed == 37 "
+        "{ return 204 } else { return 503 } }";
+    auto lexed = lex(Str{source, static_cast<u32>(strlen(source))});
+    REQUIRE(lexed);
+    auto ast = parse_file(lexed.value());
+    REQUIRE(ast);
+    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto hir = analyze_file(*ast_owned);
+    REQUIRE(hir);
+    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto mir = build_mir(*hir_owned);
+    REQUIRE(mir);
+    std::unique_ptr<MirModule> mir_owned(mir.value());
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(*mir_owned, rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    auto cg = jit::codegen(rir.module);
+    REQUIRE(cg.ok);
+    jit::JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto handler = reinterpret_cast<jit::HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(handler != nullptr);
+    struct Probe {
+        i64 token = 0x123456789abc;
+        i32 scheduled = 0;
+        i32 changed = 0;
+    } probe;
+    TimerControl control{};
+    control.context = &probe;
+    control.schedule = [](void* context, const char*, u32, i64) -> i64 {
+        auto& p = *static_cast<Probe*>(context);
+        ++p.scheduled;
+        return p.token;
+    };
+    control.change = [](void* context, i64 token, i64 delay, bool cancel) {
+        auto& p = *static_cast<Probe*>(context);
+        ++p.changed;
+        return token == p.token && (cancel || delay == 50);
+    };
+    ScopedTimerControl timer_scope(control);
+    struct Frame {
+        jit::HandlerCtx context{};
+        i64 slots[kMaxJitHandlerSlots]{};
+    } frame;
+    static_assert(offsetof(Frame, slots) == sizeof(jit::HandlerCtx));
+    auto invoke = [&] {
+        return jit::HandlerResult::unpack(handler(nullptr, &frame.context, nullptr, 0, nullptr));
+    };
+    for (u32 count : {0u, kMaxJitHandlerSlots - 1}) {
+        frame.context.slot_count = count;
+        auto result = invoke();
+        CHECK(result.action == jit::HandlerAction::ReturnStatus);
+        CHECK_EQ(result.status_code, 503);
+        CHECK_EQ(probe.scheduled, 0);
+    }
+    frame.context.slot_count = kMaxJitHandlerSlots;
+    frame.slots[kMaxJitHandlerSlots - 1] = 0x76543210;
+    auto first = invoke();
+    REQUIRE(first.action == jit::HandlerAction::Yield);
+    CHECK_EQ(first.next_state, 1);
+    CHECK(first.yield_kind == jit::YieldKind::Send);
+    CHECK_EQ(probe.scheduled, 1);
+    CHECK_EQ(frame.slots[kPersistentLocalSlotBase], probe.token);
+    frame.context.state = first.next_state;
+    frame.context.resume_event_kind = static_cast<u32>(jit::YieldKind::Send);
+    frame.context.resume_event_result = 37;
+    frame.context.slot_count = kMaxJitHandlerSlots - 1;
+    auto short_resume = invoke();
+    CHECK(short_resume.action == jit::HandlerAction::ReturnStatus);
+    CHECK_EQ(short_resume.status_code, 503);
+    CHECK_EQ(probe.scheduled, 1);
+    CHECK_EQ(probe.changed, 0);
+    frame.context.slot_count = kMaxJitHandlerSlots;
+    auto second = invoke();
+    REQUIRE(second.action == jit::HandlerAction::Yield);
+    CHECK_EQ(second.next_state, 2);
+    CHECK_EQ(probe.scheduled, 1);
+    CHECK_EQ(probe.changed, 1);
+    frame.context.state = second.next_state;
+    frame.context.resume_event_kind = static_cast<u32>(jit::YieldKind::Timer);
+    frame.context.resume_event_result = 0;
+    auto final = invoke();
+    CHECK(final.action == jit::HandlerAction::ReturnStatus);
+    CHECK_EQ(final.status_code, 204);
+    CHECK_EQ(probe.scheduled, 1);
+    CHECK_EQ(probe.changed, 2);
+    CHECK_EQ(frame.slots[kMaxJitHandlerSlots - 1], 0x76543210);
+    // Malformed scalar slots must fail verification before native pointer arithmetic.
+    bool checked = false;
+    auto& function = rir.module.functions[1];
+    for (u32 bi = 0; bi < function.block_count && !checked; ++bi)
+        for (u32 ii = 0; ii < function.blocks[bi].inst_count && !checked; ++ii) {
+            auto& instruction = function.blocks[bi].insts[ii];
+            if (instruction.op != rir::Opcode::CtxStoreSlotScalar) continue;
+            const i32 slot = instruction.imm.i32_val;
+            instruction.imm.i32_val = 0;
+            CHECK_FALSE(rir::verify_module(rir.module).ok);
+            instruction.imm.i32_val = static_cast<i32>(kMaxJitHandlerSlots);
+            CHECK_FALSE(rir::verify_module(rir.module).ok);
+            instruction.imm.i32_val = slot;
+            checked = true;
+        }
+    CHECK(checked);
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(timer_dsl, body_compiles_to_executable_handler) {
     using namespace rut;
     const char* src =
@@ -1965,6 +2090,11 @@ TEST(timer, coordinator_dispatches_and_coalesces_by_config) {
     auto worker = std::make_unique<EpollEventLoop>();
     REQUIRE(scheduler->pool.init(8));
     REQUIRE(worker->pool.init(8));
+    ShardMetrics scheduler_metrics{}, worker_metrics{};
+    scheduler_metrics.init();
+    worker_metrics.init();
+    scheduler->metrics = &scheduler_metrics;
+    worker->metrics = &worker_metrics;
     scheduler->shard_id = 0;
     worker->shard_id = 1;
     const RouteConfig* scheduler_config = &cfg;
@@ -1991,7 +2121,7 @@ TEST(timer, coordinator_dispatches_and_coalesces_by_config) {
     fire_scheduler();
     worker->finish_background_wait();
     CHECK_EQ(wakes, 1);
-    CHECK_EQ(dispatch.targets[1].coalesced, 2);
+    CHECK_EQ(scheduler_metrics.background_timer_count(BackgroundTimerEvent::Coalesced), 2);
     CHECK_EQ(scheduler->timer_fire_count[0], 2);
     CHECK_EQ(scheduler->timer_fire_count[1], 0);
     CHECK_EQ(worker->timer_fire_count[0], 0);
@@ -2007,7 +2137,7 @@ TEST(timer, coordinator_dispatches_and_coalesces_by_config) {
     worker->fire_due_timers();
     CHECK_EQ(worker->timer_fire_count[0], 1);  // Old config's slot 0 is stale.
     CHECK_EQ(worker->timer_fire_count[1], 1);
-    CHECK_EQ(worker->stale_timer_triggers, 2);
+    CHECK_EQ(worker_metrics.background_timer_count(BackgroundTimerEvent::Stale), 2);
     scheduler_config = &replacement;
     scheduler->fire_due_timers();
     CHECK_GT(scheduler->background_timer_deadline_ns, 1u);
@@ -2187,6 +2317,59 @@ static void test_precise_background_timer_on_idle_shard(rut::test::TestCase* _tc
     if constexpr (std::is_same_v<Loop, IoUringEventLoop>) CHECK_EQ(loop->backend.failure_code(), 0);
     loop->shutdown();
     close(listener);
+}
+
+template <typename Loop>
+static void check_dynamic_timer_wakes_idle_loop(rut::test::TestCase* _tc) {
+    RouteConfig cfg{};
+    REQUIRE(cfg.add_timer("callback", 8, 60000, &precise_timer_probe));
+    auto loop = std::make_unique<Loop>();
+    const i32 listener = create_listen_socket(0).value_or(-1);
+    REQUIRE(listener >= 0);
+    const auto initialized = loop->init(0, listener, 0, 32);
+    if (!initialized) {
+        close(listener);
+        if constexpr (std::is_same_v<Loop, IoUringEventLoop>) {
+            if (io_uring_init_error_is_unsupported(initialized.error(),
+                                                   loop->backend.init_failure_detail()))
+                SKIP("io_uring unavailable");
+        }
+        REQUIRE(initialized.has_value());
+        return;
+    }
+    const RouteConfig* active = &cfg;
+    loop->config_ptr = &active;
+    const auto cancelled = loop->schedule_dynamic_timer(0, 1);
+    REQUIRE(loop->cancel_dynamic_timer(cancelled));
+    REQUIRE(loop->schedule_dynamic_timer(0, 25).sequence != 0);
+    precise_timer_calls.store(0, std::memory_order_relaxed);
+    pthread_t thread{};
+    REQUIRE_EQ(pthread_create(
+                   &thread,
+                   nullptr,
+                   [](void* value) -> void* {
+                       static_cast<Loop*>(value)->run();
+                       return nullptr;
+                   },
+                   loop.get()),
+               0);
+    const i64 deadline = test_mono_ms() + 700;
+    while (precise_timer_calls.load(std::memory_order_acquire) == 0 && test_mono_ms() < deadline)
+        usleep(1000);
+    const auto calls = precise_timer_calls.load(std::memory_order_acquire);
+    loop->stop();
+    pthread_join(thread, nullptr);
+    CHECK_EQ(calls, 1u);
+    loop->shutdown();
+    close(listener);
+}
+
+TEST(timer, epoll_dynamic_timer_wakes_idle_loop) {
+    check_dynamic_timer_wakes_idle_loop<EpollEventLoop>(_tc);
+}
+
+TEST(timer, io_uring_dynamic_timer_wakes_idle_loop) {
+    check_dynamic_timer_wakes_idle_loop<IoUringEventLoop>(_tc);
 }
 
 TEST(timer, epoll_wakes_idle_shard_for_background_deadline) {
