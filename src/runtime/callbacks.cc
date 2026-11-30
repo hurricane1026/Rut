@@ -217,10 +217,11 @@ static bool connect_authority_target_is_valid(const u8* data, u32 start, u32 end
     for (; host_end < end; host_end++) {
         const u8 c = data[host_end];
         if (c < '0' || c > '9') return false;
-        port =
-            static_cast<u32>(range_int{port}.template to<i64>() * 10 +
-                             range_int{c}.template to<i64>() - range_int{'0'}.template to<i64>());
-        if (port > 65535u) return false;
+        range_int<0, 65536> prior;
+        range_int<0, 10> digit;
+        if (!prior.try_set(port) || !digit.try_set(range_int{c}.to<i64>() - '0')) return false;
+        const auto next = prior.scaled_by<10>() + digit;
+        if (next.value() > 65535 || !next.to(&port)) return false;
     }
     return port != 0;
 }
@@ -548,9 +549,7 @@ void capture_request_metadata(Connection& conn) {
 
     u32 copy_len = path_len;
     if (copy_len >= sizeof(conn.req_path)) copy_len = sizeof(conn.req_path) - 1;
-    for (u32 i = 0; i < copy_len; i++)
-        conn.req_path[i] = static_cast<char>(
-            data[range_int{kPathStart}.template to<i64>() + range_int{i}.template to<i64>()]);
+    __builtin_memmove(conn.req_path, data + range_int{kPathStart}.template to<i64>(), copy_len);
     conn.req_path[copy_len] = '\0';
     // The strict parser failed (no path_canon emitted), but we recovered
     // a valid origin-form request-target. Synthesize a canonical view
