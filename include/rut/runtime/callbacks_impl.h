@@ -6039,7 +6039,8 @@ void handle_jit_outcome(Loop* loop,
                 send_terminal_response(loop, conn);
                 return;
             }
-            conn.upstream_attempted_backends |= static_cast<u8>(1u << kBackend);
+            conn.upstream_attempted_backends |=
+                static_cast<u8>(1u << (live_dns_target ? conn.live_dns_index : kBackend));
             if (outcome.request_policy_id != 0) {
                 if (!apply_request_policy(
                         conn, target.addrs[kBackend], outcome.request_policy_id)) {
@@ -6523,17 +6524,25 @@ bool try_connect_next_backend_impl(Loop* loop,
                                    ForwardLoadBalance load_balance,
                                    Connection::Callback on_connected) {
     if (!config || conn.upstream_idx >= config->upstream_count) return false;
+    bool live_dns = false;
     if constexpr (requires { loop->live_dns_target(config, conn.upstream_idx); })
-        if (loop->live_dns_target(config, conn.upstream_idx)) return false;
+        live_dns = loop->live_dns_target(config, conn.upstream_idx);
     const UpstreamTarget& target = config->upstreams[conn.upstream_idx];
     if ((target.minimum_healthy_weight_percent != 0 || target.hc_require_initial_success ||
          target.failover_mask != 0) &&
         !current_health_generation(loop, config))
         return false;
+    const u32 address_count = live_dns ? conn.live_dns_count : target.addr_count;
+    if (live_dns &&
+        (monotonic_us() / 1000 >= conn.live_dns_stale_until || conn.upstream_connect_armed ||
+         conn.upstream_episode_quarantined || conn.upstream_retirement_active ||
+         conn.upstream_retirement_target_owned || conn.upstream_retirement_cancel_owned ||
+         conn.upstream_retirement_cancel_retry))
+        return false;
     const u32 kBudget =
-        target.addr_count < target.connect_attempts ? target.addr_count : target.connect_attempts;
+        address_count < target.connect_attempts ? address_count : target.connect_attempts;
     if (conn.upstream_attempts >= kBudget) return false;  // budget exhausted
-    if (conn.upstream_backend_idx < target.addr_count)
+    if (!live_dns && conn.upstream_backend_idx < target.addr_count)
         conn.upstream_attempted_backends |= static_cast<u8>(1u << conn.upstream_backend_idx);
 
     if (conn.upstream_fd >= 0 && !detach_upstream_close(loop, conn)) return false;
@@ -6544,21 +6553,58 @@ bool try_connect_next_backend_impl(Loop* loop,
     conn.release_backend_active();
     conn.upstream_start_us = monotonic_us();
     conn.set_slots(nullptr, nullptr, nullptr, on_connected);
-    const u32 kBackend = select_forward_backend(config,
-                                                conn.shard_id,
-                                                load_balance,
-                                                conn.upstream_idx,
-                                                target.addr_count,
-                                                conn.upstream_start_us,
-                                                conn.upstream_attempted_backends);
-    if (kBackend >= target.addr_count) {
+    u32 kBackend = address_count;
+    if (live_dns) {
+        if (load_balance.policy == LoadBalancePolicy::ConsistentHash) {
+            sockaddr_in addresses[UpstreamTarget::kMaxBackends]{};
+            u16 weights[UpstreamTarget::kMaxBackends]{};
+            for (u32 i = 0; i < address_count; ++i) {
+                addresses[i] = conn.live_dns_address;
+                addresses[i].sin_addr.s_addr = conn.live_dns_addresses[i];
+                weights[i] = 1;
+            }
+            const u8 eligible = static_cast<u8>(~conn.upstream_attempted_backends);
+            kBackend =
+                select_consistent_hash(load_balance, addresses, weights, address_count, eligible);
+        } else {
+            for (i32 step = 1; step <= static_cast<i32>(address_count); ++step) {
+                const u32 candidate =
+                    static_cast<u32>((static_cast<i32>(conn.live_dns_index) + step) %
+                                     static_cast<i32>(address_count));
+                if ((conn.upstream_attempted_backends & (1u << candidate)) == 0) {
+                    kBackend = candidate;
+                    break;
+                }
+            }
+        }
+    } else {
+        kBackend = select_forward_backend(config,
+                                          conn.shard_id,
+                                          load_balance,
+                                          conn.upstream_idx,
+                                          address_count,
+                                          conn.upstream_start_us,
+                                          conn.upstream_attempted_backends);
+    }
+    if (kBackend >= address_count) {
         (void)detach_upstream_close(loop, conn);
         return false;
     }
-    conn.upstream_backend_idx = static_cast<u8>(kBackend);
     conn.upstream_attempted_backends |= static_cast<u8>(1u << kBackend);
-    hold_backend_active(conn, config);
-    if (loop->submit_connect(conn, &target.addrs[kBackend], sizeof(target.addrs[kBackend]))) {
+    if (live_dns) {
+        conn.live_dns_index = static_cast<u8>(kBackend);
+        conn.live_dns_address.sin_addr.s_addr = conn.live_dns_addresses[kBackend];
+        conn.set_live_dns_pinned(true);
+    } else {
+        conn.upstream_backend_idx = static_cast<u8>(kBackend);
+        hold_backend_active(conn, config);
+    }
+    if (live_dns && monotonic_us() / 1000 >= conn.live_dns_stale_until) {
+        (void)detach_upstream_close(loop, conn);
+        return false;
+    }
+    if (loop->submit_connect(
+            conn, live_dns ? nullptr : &target.addrs[kBackend], sizeof(target.addrs[0]))) {
         arm_connect_timeout(loop, conn, target);
         return true;
     }
@@ -6609,8 +6655,13 @@ bool connect_retry_identity_valid(Loop* loop, const Connection& c) {
         c.upstream_idx >= c.request_config->upstream_count || !request_resendable_from_recv_buf(c))
         return false;
     const auto& target = c.request_config->upstreams[c.upstream_idx];
-    if (target.http2 || target.tls.enabled != c.connect_retry_tls_detached ||
-        c.upstream_attempts >= target.connect_attempts || c.upstream_attempts >= target.addr_count)
+    bool live_dns = false;
+    if constexpr (requires { loop->live_dns_target(c.request_config, c.upstream_idx); })
+        live_dns = loop->live_dns_target(c.request_config, c.upstream_idx);
+    const u32 count = live_dns ? c.live_dns_count : target.addr_count;
+    if ((live_dns && monotonic_us() / 1000 >= c.live_dns_stale_until) || target.http2 ||
+        target.tls.enabled != c.connect_retry_tls_detached ||
+        c.upstream_attempts >= target.connect_attempts || c.upstream_attempts >= count)
         return false;
     return true;
 }
@@ -6698,15 +6749,13 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
         loop->close_conn(c);
         return;
     }
-    if constexpr (requires { loop->live_dns_target(c.request_config, c.upstream_idx); }) {
-        if (loop->live_dns_target(c.request_config, c.upstream_idx)) {
-            loop->close_conn(c);
-            return;
-        }
-    }
     const auto& target = c.request_config->upstreams[c.upstream_idx];
-    if (target.http2 || c.upstream_attempts >= target.connect_attempts ||
-        c.upstream_attempts >= target.addr_count) {
+    bool live_dns = false;
+    if constexpr (requires { loop->live_dns_target(c.request_config, c.upstream_idx); })
+        live_dns = loop->live_dns_target(c.request_config, c.upstream_idx);
+    const u32 count = live_dns ? c.live_dns_count : target.addr_count;
+    if ((live_dns && monotonic_us() / 1000 >= c.live_dns_stale_until) || target.http2 ||
+        c.upstream_attempts >= target.connect_attempts || c.upstream_attempts >= count) {
         loop->close_conn(c);
         return;
     }
@@ -9795,6 +9844,20 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
         return;
 
     if (ev.result < 0) {
+        bool live_dns = false;
+        if constexpr (requires { loop->live_dns_target(conn.request_config, conn.upstream_idx); })
+            live_dns = loop->live_dns_target(conn.request_config, conn.upstream_idx);
+        if (live_dns) {
+            if (ev.type != IoEventType::UpstreamConnect || ev.more || ev.aux ||
+                ev.upstream_episode == 0 || ev.upstream_episode != conn.upstream_episode)
+                return;
+            bool draining = false;
+            if constexpr (requires { loop->is_draining(); }) draining = loop->is_draining();
+            if (ev.result == -ECANCELED || conn.fd < 0 || draining) {
+                loop->close_conn(conn);
+                return;
+            }
+        }
         // Connect failed (e.g. ECONNREFUSED). Record the failure against this
         // backend (passive health → ejection past the threshold), then try the
         // next backend within the retry budget; only answer 502 once all
@@ -9803,6 +9866,19 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
         if (conn.response_read_deadline_state == ResponseReadDeadlineState::Validated) {
             loop->close_conn(conn);
             return;
+        }
+        if (live_dns && conn.request_config &&
+            conn.upstream_idx < conn.request_config->upstream_count &&
+            conn.upstream_attempts < conn.live_dns_count &&
+            conn.upstream_attempts <
+                conn.request_config->upstreams[conn.upstream_idx].connect_attempts &&
+            monotonic_us() / 1000 < conn.live_dns_stale_until) {
+            if constexpr (requires { loop->advance_upstream_retirement_tombstone(conn); }) {
+                if (!loop->advance_upstream_retirement_tombstone(conn)) {
+                    loop->close_conn(conn);
+                    return;
+                }
+            }
         }
         if (try_connect_next_backend(loop, conn)) return;
         respond_upstream_connect_failure(loop, conn, /*fresh_connect_failure=*/true);

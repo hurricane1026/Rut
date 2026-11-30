@@ -464,7 +464,11 @@ template <typename Loop>
 void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
                                             bool disconnect = false,
                                             bool reload = false,
-                                            bool tls = false) {
+                                            bool tls = false,
+                                            bool live = false,
+                                            bool expire_live = false) {
+    LiveDnsDispatch dispatch;
+    UpstreamConcurrency concurrency{};
     ProbeRig<Loop> rig;
     REQUIRE(rig.init());
     auto& target = rig.owner.config->upstreams[0];
@@ -486,12 +490,26 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
     REQUIRE(alternate.fd >= 0);
     sockaddr_in address{};
     address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_addr.s_addr = htonl(live ? 0x7f000002 : INADDR_LOOPBACK);
+    if (live) address.sin_port = htons(rig.port);
     REQUIRE_EQ(bind(alternate.fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)), 0);
     REQUIRE_EQ(listen(alternate.fd, 16), 0);
     socklen_t len = sizeof(address);
     REQUIRE_EQ(getsockname(alternate.fd, reinterpret_cast<sockaddr*>(&address), &len), 0);
     target.addrs[1] = address;
+    concurrency.reset();
+    if (live) {
+        rig.loop->upstream_cc = &concurrency;
+        target.hc_enabled = false;
+        target.passive_health.enabled = false;
+        REQUIRE(dispatch.init(1));
+        rig.loop->live_dns_dispatch = &dispatch;
+        rig.loop->live_dns_config = rig.active;
+        auto& slot = rig.loop->live_dns_slots[0];
+        slot.enabled = true;
+        const u32 ips[] = {target.addrs[0].sin_addr.s_addr, address.sin_addr.s_addr};
+        REQUIRE(slot.snapshot.set(ips, 2, ~u64{0}));
+    }
     REQUIRE_EQ(listen(rig.listener.fd, 0), 0);
     Socket filler;
     filler.fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -514,6 +532,11 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
     c->upstream_backend_idx = 0;
     c->upstream_attempts = 1;
     c->upstream_attempted_backends = 1;
+    if (live) {
+        REQUIRE(rig.loop->upstream_acquire(0, 1));
+        c->upstream_slot_held = true;
+        c->upstream_slot_uid = 0;
+    }
     c->req_start_us = monotonic_us();
     rig.loop->epoch_enter();
     constexpr char request[] = "GET /retry HTTP/1.1\r\nHost: test\r\n\r\n";
@@ -526,6 +549,12 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
     c->req_method = static_cast<u8>(LogHttpMethod::Get);
     c->upstream_fd = UpstreamPool::create_socket();
     REQUIRE(c->upstream_fd >= 0);
+    if (live) {
+        c->forward_load_balance.policy = LoadBalancePolicy::RoundRobin;
+        c->forward_load_balance.site = 1;
+        REQUIRE(rig.loop->pin_live_dns(*c, rig.active, 0));
+        c->set_live_dns_pinned(true);
+    }
     c->set_slots(nullptr, nullptr, nullptr, &on_upstream_connected<Loop>);
     REQUIRE(rig.loop->submit_connect(*c, &target.addrs[0], sizeof(target.addrs[0])));
     REQUIRE(rig.loop->submit_recv(*c));
@@ -535,6 +564,29 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
     rig.pump();
     pollfd pending{c->upstream_fd, POLLOUT, 0};
     REQUIRE_EQ(poll(&pending, 1, 0), 0);
+    if (live) {
+        const u32 replacement[] = {htonl(0x7f000003)};
+        REQUIRE(rig.loop->live_dns_slots[0].snapshot.set(replacement, 1, ~u64{0}));
+        expire_connect_attempt(rig.loop, *c);
+        CHECK_EQ(c->live_dns_address.sin_addr.s_addr, htonl(0x7f000001));
+        CHECK(c->connect_retry_pending);
+        CHECK_EQ(concurrency.inflight[0].load(), 1u);
+        if constexpr (requires { rig.loop->begin_upstream_retirement(*c, kUpstreamOpConnect); }) {
+            CHECK_EQ(c->upstream_retiring_episode, old_transport_episode);
+            CHECK((c->upstream_retirement_target_owned & kUpstreamOpConnect) != 0);
+            CHECK(!try_connect_next_backend(rig.loop, *c));
+            CHECK_EQ(c->live_dns_address.sin_addr.s_addr, htonl(0x7f000001));
+            CHECK_EQ(concurrency.inflight[0].load(), 1u);
+        }
+        if (expire_live) c->live_dns_stale_until = 1;
+        if (!disconnect) rig.loop->dispatch_batch(nullptr, 0);
+        if (expire_live) {
+            REQUIRE(rig.until([&] { return rig.loop->active_count() == 0; }));
+            CHECK_EQ(accept4(alternate.fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC), -1);
+            CHECK_EQ(concurrency.inflight[0].load(), 0u);
+            return;
+        }
+    }
     IoEvent tick{0, 2, 0, 0, IoEventType::Timeout, 0};
     if (reload) {
         // A configuration change after retirement starts invalidates the lease
@@ -572,10 +624,15 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
         CHECK_EQ(accept4(alternate.fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC), -1);
         BackendHealth* health = backend_health(0, 0);
         REQUIRE(health);
-        CHECK_EQ(health->passive_timeouts, 1u);
+        CHECK_EQ(health->passive_timeouts, live ? 0u : 1u);
+        if (live) CHECK_EQ(concurrency.inflight[0].load(), 0u);
         return;
     }
-    if constexpr (requires { rig.loop->begin_upstream_retirement(*c, kUpstreamOpConnect); }) {
+    if (live) {
+        // Retirement was initiated above while the old address remained pinned.
+    } else if constexpr (requires {
+                             rig.loop->begin_upstream_retirement(*c, kUpstreamOpConnect);
+                         }) {
         rig.loop->dispatch_batch(&tick, 1);
     } else {
         // A success already returned by epoll in the timer's batch belongs to
@@ -653,15 +710,121 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
     CHECK_EQ(used, sizeof(request) - 1);
     CHECK_EQ(memcmp(wire, request, sizeof(request) - 1), 0);
     CHECK_EQ(c->upstream_attempts, 2u);
-    CHECK_EQ(c->upstream_backend_idx, 1u);
+    CHECK_EQ(c->upstream_backend_idx, live ? 0u : 1u);
+    if (live) {
+        CHECK_EQ(c->live_dns_index, 1u);
+        CHECK(c->backend_active == nullptr);
+        CHECK(c->upstream_episode != old_transport_episode);
+        CHECK_EQ(concurrency.inflight[0].load(), 1u);
+    }
     REQUIRE(rig.until([&] { return c->pipeline_stash_len == sizeof(successor) - 1; }));
     CHECK_EQ(memcmp(c->send_buf.data() + c->retry_req_send_len, successor, sizeof(successor) - 1),
              0);
     BackendHealth* health = backend_health(0, 0);
     REQUIRE(health);
-    CHECK_EQ(health->passive_timeouts, 1u);
+    CHECK_EQ(health->passive_timeouts, live ? 0u : 1u);
     rig.loop->close_conn(*c);
     REQUIRE(rig.until([&] { return rig.loop->active_count() == 0; }));
+    if (live) CHECK_EQ(concurrency.inflight[0].load(), 0u);
+}
+
+template <typename Loop>
+void live_dns_refused_connect_retries(rut::test::TestCase* _tc) {
+    LiveDnsDispatch dispatch;
+    ProbeRig<Loop> rig;
+    REQUIRE(rig.init());
+    auto& target = rig.owner.config->upstreams[0];
+    target.hc_enabled = false;
+    target.connect_attempts = 2;
+    Socket alternate;
+    alternate.fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    REQUIRE(alternate.fd >= 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(rig.port);
+    address.sin_addr.s_addr = htonl(0x7f000002);
+    REQUIRE_EQ(bind(alternate.fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)), 0);
+    REQUIRE_EQ(listen(alternate.fd, 16), 0);
+    ::close(rig.listener.fd);
+    rig.listener.fd = -1;
+    REQUIRE(dispatch.init(1));
+    rig.loop->live_dns_dispatch = &dispatch;
+    rig.loop->live_dns_config = rig.active;
+    auto& slot = rig.loop->live_dns_slots[0];
+    slot.enabled = true;
+    const u32 ips[] = {htonl(0x7f000001), htonl(0x7f000002)};
+    REQUIRE(slot.snapshot.set(ips, 2, ~u64{0}));
+    int downstream[2];
+    REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, downstream), 0);
+    Socket peer;
+    peer.fd = downstream[1];
+    Connection* c = rig.loop->alloc_conn();
+    REQUIRE(c);
+    c->fd = downstream[0];
+    c->protocol = ConnProtocol::Http11;
+    c->state = ConnState::Proxying;
+    c->request_config = rig.active;
+    c->upstream_idx = 0;
+    c->upstream_backend_idx = 0;
+    c->upstream_attempts = 1;
+    c->upstream_attempted_backends = 1;
+    c->req_start_us = monotonic_us();
+    c->forward_load_balance.policy = LoadBalancePolicy::RoundRobin;
+    c->forward_load_balance.site = 1;
+    rig.loop->epoch_enter();
+    constexpr char request[] = "GET / HTTP/1.1\r\nHost: test\r\n\r\n";
+    REQUIRE(c->recv_buf.write(reinterpret_cast<const u8*>(request), sizeof(request) - 1));
+    c->req_initial_send_len = sizeof(request) - 1;
+    c->req_header_end = sizeof(request) - 1;
+    c->req_method = static_cast<u8>(LogHttpMethod::Get);
+    REQUIRE(rig.loop->pin_live_dns(*c, rig.active, 0));
+    c->set_live_dns_pinned(true);
+    c->upstream_fd = UpstreamPool::create_socket();
+    REQUIRE(c->upstream_fd >= 0);
+    c->set_slots(nullptr, nullptr, nullptr, &on_upstream_connected<Loop>);
+    REQUIRE(rig.loop->submit_connect(*c, nullptr, 0));
+    const u32 old_episode = c->upstream_episode;
+    const u32 replacement[] = {htonl(0x7f000003)};
+    REQUIRE(slot.snapshot.set(replacement, 1, ~u64{0}));
+    Socket origin;
+    REQUIRE(rig.until([&] {
+        if (origin.fd < 0)
+            origin.fd = accept4(alternate.fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        return origin.fd >= 0;
+    }));
+    CHECK_EQ(c->upstream_attempts, 2u);
+    CHECK_EQ(c->live_dns_address.sin_addr.s_addr, htonl(0x7f000002));
+    CHECK(c->upstream_episode != old_episode);
+    CHECK_EQ(c->upstream_backend_idx, 0u);
+    CHECK(c->backend_active == nullptr);
+    rig.loop->close_conn(*c);
+    REQUIRE(rig.until([&] { return rig.loop->active_count() == 0; }));
+}
+
+TEST(health_probe, epoll_live_dns_refused_connect_retries) {
+    live_dns_refused_connect_retries<EpollEventLoop>(_tc);
+}
+TEST(health_probe, iouring_live_dns_refused_connect_retries) {
+    live_dns_refused_connect_retries<IoUringEventLoop>(_tc);
+}
+
+TEST(health_probe, epoll_live_dns_connect_timeout_expired) {
+    connect_timeout_retries_pending_socket<EpollEventLoop>(_tc, false, false, false, true, true);
+}
+TEST(health_probe, iouring_live_dns_connect_timeout_expired) {
+    connect_timeout_retries_pending_socket<IoUringEventLoop>(_tc, false, false, false, true, true);
+}
+TEST(health_probe, epoll_live_dns_connect_timeout_disconnect) {
+    connect_timeout_retries_pending_socket<EpollEventLoop>(_tc, true, false, false, true);
+}
+TEST(health_probe, iouring_live_dns_connect_timeout_disconnect) {
+    connect_timeout_retries_pending_socket<IoUringEventLoop>(_tc, true, false, false, true);
+}
+TEST(health_probe, epoll_live_dns_connect_timeout_retry) {
+    connect_timeout_retries_pending_socket<EpollEventLoop>(_tc, false, false, false, true);
+}
+TEST(health_probe, iouring_live_dns_connect_timeout_retry) {
+    connect_timeout_retries_pending_socket<IoUringEventLoop>(_tc, false, false, false, true);
 }
 
 TEST(health_probe, epoll_connect_timeout_retries_pending_socket) {

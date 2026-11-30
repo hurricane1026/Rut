@@ -44,6 +44,7 @@ class State:
         ips = (list(range(1, 10)) if self.mode == 'overflow' else
                [2, 1] if self.mode == 'reorder' else
                [3] if self.mode == 'dead' else
+               [1, 3] if self.mode == 'retry' else
                [1, 2] if self.mode == 'multi' else [2 if self.mode == 'two' else 1])
         records = b''.join(b'\xc0\x0c' + struct.pack('!HHIH', 1, 1, 1, 4) +
                            (bytes(4) if self.mode == 'zero' else bytes([127, 0, 0, i])) for i in ips)
@@ -96,11 +97,13 @@ def main():
             root = Path(directory)
             source = root / 'gateway.rut'
             source.write_text(f'upstream api {{ host: "service.test" port: {origins[0].server_port} }}\n'
+                              f'upstream single {{ host: "service.test" port: {origins[0].server_port} connect_attempts: 1 }}\n'
                               'route GET "/" { return forward(api, load_balance: .roundRobin) }\n'
                               'route GET "/hash" { return forward(api, load_balance: .consistentHash, '
                               'hash_key: req.header("X-Key").or("fixed"), hash_seed: "0123456789abcdef0123456789abcdef") }\n'
                               'route GET "/invalid" { return forward(api, load_balance: .consistentHash, '
                               'hash_key: req.header("X-Key").or(""), hash_seed: "0123456789abcdef0123456789abcdef") }\n'
+                              'route GET "/single" { return forward(single, load_balance: .roundRobin) }\n'
                               'route GET "/least" { return forward(api, load_balance: .leastRequests) }\n'
                               'route GET "/connect" { let ev = wait(upstream(api).connect()) '
                               'if ev.ok { return 204 } else { return 502 } }\n')
@@ -136,9 +139,9 @@ def main():
                 assert match, text
                 port = int(match[1])
 
-                def request(path='/'):
+                def request(path='/', headers=None):
                     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=8)
-                    conn.request('GET', path)
+                    conn.request('GET', path, headers=headers or {})
                     response = conn.getresponse()
                     result = response.status, response.read()
                     conn.close()
@@ -255,6 +258,22 @@ def main():
                 assert match, text
                 port = int(match[1])
                 assert request()[0] == 200
+                state.mode = 'retry'
+                end = time.monotonic() + 8
+                observed = False
+                while time.monotonic() < end:
+                    if request('/single')[0] == 502:
+                        observed = True
+                        break
+                    time.sleep(.05)
+                assert observed
+                # The dead address alternates with .1. Two attempts must recover;
+                # the single-attempt route exposes the refused address instead.
+                assert all(request() == (200, b'127.0.0.1') for _ in range(12))
+                assert all(request('/hash', {'X-Key': str(i)}) == (200, b'127.0.0.1')
+                           for i in range(40))
+                statuses = [request('/single')[0] for _ in range(20)]
+                assert 200 in statuses and 502 in statuses, statuses
                 state.mode = 'dead'
                 time.sleep(1.5)
                 accepted = sum(server.accepted for server in origins)

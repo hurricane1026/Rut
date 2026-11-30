@@ -108,6 +108,9 @@ TEST(live_dns_connection, selection_and_pin_survive_refresh) {
     CHECK_EQ(connection.live_dns_address.sin_addr.s_addr, ips[0]);
     connection.set_live_dns_pinned(true);
     REQUIRE(slot.snapshot.set(ips + 1, 1, 1));
+    CHECK_EQ(connection.live_dns_count, 2u);
+    CHECK_EQ(connection.live_dns_addresses[0], ips[1]);
+    CHECK_EQ(connection.live_dns_addresses[1], ips[0]);
     REQUIRE(loop.submit_connect(connection, nullptr, 0));
     CHECK_EQ(loop.submitted->sin_addr.s_addr, ips[0]);
     CHECK(!loop.pin_live_dns(connection, &config, 0));
