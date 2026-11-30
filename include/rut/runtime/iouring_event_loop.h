@@ -4432,9 +4432,9 @@ public:
                 if (!submit_recv_upstream(c)) close_conn(c);
             }
         }
-        const i64 relay_calls = range_int{start_calls}.template to<i64>() -
-                                range_int{relay_budget_calls}.template to<i64>();
-        study_relay_calls = wrapping_add(study_relay_calls, static_cast<u64>(relay_calls));
+        const u64 relay_calls =
+            wrapping_sub(range_int{start_calls}.to_u64(), range_int{relay_budget_calls}.to_u64());
+        study_relay_calls = wrapping_add(study_relay_calls, relay_calls);
         u64 flush_phase_ns = 0;
         if (!sub_overflow(monotonic_ns(), phase_started, &flush_phase_ns))
             study_flush_phase_ns = wrapping_add(study_flush_phase_ns, u64{flush_phase_ns});

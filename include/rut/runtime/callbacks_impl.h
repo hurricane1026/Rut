@@ -1093,10 +1093,15 @@ inline bool refresh_initial_connect_request_boundary(Connection& conn) {
             request.content_length != conn.req_content_length || request.chunked ||
             request.content_length > body_len)
             return false;
+        range_int<0, __int128_t{UINT32_MAX} + 1> buffered_body;
+        u32 initial_send_len = 0;
+        if (!buffered_body.try_set(request.content_length) ||
+            !(range_int{parser.header_end} + buffered_body).to(&initial_send_len) ||
+            initial_send_len > conn.recv_buf.len())
+            return false;
         conn.req_body_mode = request.content_length == 0 ? BodyMode::None : BodyMode::ContentLength;
         conn.req_body_remaining = 0;
-        conn.req_initial_send_len = static_cast<u32>(
-            range_int{parser.header_end}.template to<i64>() + (request.content_length));
+        conn.req_initial_send_len = initial_send_len;
         conn.downstream_req_size = conn.req_initial_send_len;
         conn.req_size = conn.req_initial_send_len;
         conn.request_body_fully_buffered = true;
@@ -3285,12 +3290,12 @@ inline bool http1_raw_header_has_transfer_encoding(const u8* data, u32 header_en
         }
 
         request_line = false;
-        pos = static_cast<u32>(
-            range_int{line_end}.template to<i64>() +
-            (data[line_end] == '\r' && range_int{line_end}.template to<i64>() + 1 < header_end &&
-                     data[wrapping_add(range_int{line_end}.template to<u32>(), u32{1})] == '\n'
-                 ? 2
-                 : 1));
+        const u32 line_break =
+            data[line_end] == '\r' && range_int{line_end}.template to<i64>() + 1 < header_end &&
+                    data[wrapping_add(range_int{line_end}.template to<u32>(), u32{1})] == '\n'
+                ? 2u
+                : 1u;
+        if (!(range_int{line_end} + range_int{line_break}).to(&pos)) return false;
     }
     return false;
 }
@@ -4108,6 +4113,15 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     }
 }
 
+[[nodiscard]] inline bool checked_buffered_request_end(const Connection& conn,
+                                                       i64 remaining,
+                                                       u32* end) {
+    if (remaining < 0 || conn.req_content_length < remaining) return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> buffered_body;
+    return buffered_body.try_set(conn.req_content_length - remaining) &&
+           (range_int{conn.req_header_end} + buffered_body).to(end) && *end <= conn.recv_buf.len();
+}
+
 template <typename Loop>
 void on_jit_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
@@ -4138,12 +4152,16 @@ void on_jit_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         loop->close_conn(conn);
         return;
     }
-    conn.req_body_remaining -= range_int{consume}.template to<i64>();
+    const i64 remaining = conn.req_body_remaining - range_int{consume}.template to<i64>();
+    u32 initial_send_len = 0;
+    if (!checked_buffered_request_end(conn, remaining, &initial_send_len)) {
+        loop->close_conn(conn);
+        return;
+    }
+    conn.req_body_remaining = remaining;
     conn.downstream_req_size += range_int{consume}.template to<i64>();
     conn.req_size += range_int{consume}.template to<i64>();
-    conn.req_initial_send_len = static_cast<u32>(
-        range_int{conn.req_header_end}.template to<i64>() +
-        (static_cast<i64>(conn.req_content_length) - static_cast<i64>(conn.req_body_remaining)));
+    conn.req_initial_send_len = initial_send_len;
 
     if (conn.req_body_remaining > 0) {
         conn.transition_to_reading_body(&on_jit_request_body_recvd<Loop>);
@@ -4240,12 +4258,16 @@ void on_request_policy_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         loop->close_conn(conn);
         return;
     }
-    conn.req_body_remaining -= range_int{consume}.template to<i64>();
+    const i64 remaining = conn.req_body_remaining - range_int{consume}.template to<i64>();
+    u32 initial_send_len = 0;
+    if (!checked_buffered_request_end(conn, remaining, &initial_send_len)) {
+        loop->close_conn(conn);
+        return;
+    }
+    conn.req_body_remaining = remaining;
     conn.downstream_req_size += range_int{consume}.template to<i64>();
     conn.req_size += range_int{consume}.template to<i64>();
-    conn.req_initial_send_len = static_cast<u32>(
-        range_int{conn.req_header_end}.template to<i64>() +
-        (static_cast<i64>(conn.req_content_length) - static_cast<i64>(conn.req_body_remaining)));
+    conn.req_initial_send_len = initial_send_len;
     if (conn.req_body_remaining > 0) {
         if (fixed_upload && !response_read_deadline_fixed_upload_route_stable(conn, false)) {
             loop->close_conn(conn);
@@ -7671,16 +7693,21 @@ inline bool rewrite_request_line_path(Connection& conn) {
     const i64 delta = range_int{new_len}.template to<i64>() - range_int{old_len}.template to<i64>();
     if (delta > 0 && range_int{total}.template to<i64>() + delta > (conn.recv_buf.capacity()))
         return false;
+    u32 tail_length = 0, new_total = 0, tail_destination = 0;
+    if (!(range_int{total} - range_int{j}).to(&tail_length) ||
+        !range_int{range_int{total}.template to<i64>() + delta}.to(&new_total) ||
+        !range_int{range_int{j}.template to<i64>() + delta}.to(&tail_destination) ||
+        new_total > conn.recv_buf.capacity() || tail_destination > new_total)
+        return false;
     if (delta != 0) {
-        __builtin_memmove(buf + (range_int{j}.template to<i64>() + delta),
+        __builtin_memmove(buf + range_int{tail_destination}.template to<i64>(),
                           buf + range_int{j}.template to<i64>(),
-                          static_cast<size_t>(range_int{total}.template to<i64>() -
-                                              range_int{j}.template to<i64>()));
+                          tail_length);
     }
     conn.clear_raw_request_target_witness();
     __builtin_memcpy(
         buf + range_int{path_start}.template to<i64>(), conn.req_path_override.ptr, new_len);
-    conn.recv_buf.set_len(static_cast<u32>(range_int{total}.template to<i64>() + delta));
+    conn.recv_buf.set_len(new_total);
     // The path sits at the front of the request, so every absolute offset past
     // it shifts by delta: the initial-forward length AND req_header_end (which
     // the ContentLength body-streaming path uses to locate later body bytes in
@@ -7741,13 +7768,17 @@ inline bool apply_request_header_overrides(Connection& conn) {
             range_int{ins_len}.template to<i64>() - range_int{old_span}.template to<i64>();
         if (delta > 0 && range_int{total}.template to<i64>() + delta > (conn.recv_buf.capacity()))
             return false;
-        const u32 tail_src =
-            wrapping_add(range_int{pos}.template to<u32>(), range_int{old_span}.template to<u32>());
+        u32 tail_src = 0, tail_length = 0, new_total = 0, tail_destination = 0;
+        if (!(range_int{pos} + range_int{old_span}).to(&tail_src) ||
+            !(range_int{total} - range_int{tail_src}).to(&tail_length) ||
+            !range_int{range_int{total}.template to<i64>() + delta}.to(&new_total) ||
+            !range_int{range_int{tail_src}.template to<i64>() + delta}.to(&tail_destination) ||
+            new_total > conn.recv_buf.capacity() || tail_destination > new_total)
+            return false;
         if (delta != 0)
-            __builtin_memmove(buf + (range_int{tail_src}.template to<i64>() + delta),
+            __builtin_memmove(buf + range_int{tail_destination}.template to<i64>(),
                               buf + range_int{tail_src}.template to<i64>(),
-                              static_cast<size_t>(range_int{total}.template to<i64>() -
-                                                  range_int{tail_src}.template to<i64>()));
+                              tail_length);
         if (write_line) {
             u32 p = pos;
             for (u32 i = 0; i < name.len; i++)
@@ -7759,7 +7790,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
             buf[p++] = '\r';
             buf[p++] = '\n';
         }
-        conn.recv_buf.set_len(static_cast<u32>(range_int{total}.template to<i64>() + delta));
+        conn.recv_buf.set_len(new_total);
         if (delta != 0) {
             const i64 he = range_int{conn.req_header_end}.template to<i64>() + delta;
             conn.req_header_end = he > 0 ? static_cast<u32>(he) : 0;
@@ -7934,10 +7965,11 @@ inline void strip_ws_extensions(Connection& conn) {
             if (line_end < total) line_end++;  // include the LF
             const u32 removed = wrapping_sub(range_int{line_end}.template to<u32>(),
                                              range_int{i}.template to<u32>());
+            u32 tail_length = 0;
+            if (!(range_int{total} - range_int{line_end}).to(&tail_length)) return;
             __builtin_memmove(buf + range_int{i}.template to<i64>(),
                               buf + range_int{line_end}.template to<i64>(),
-                              static_cast<size_t>(range_int{total}.template to<i64>() -
-                                                  range_int{line_end}.template to<i64>()));
+                              tail_length);
             conn.recv_buf.set_len(wrapping_sub(range_int{total}.template to<u32>(),
                                                range_int{removed}.template to<u32>()));
             limit = wrapping_sub(range_int{limit}.template to<u32>(),
@@ -8187,25 +8219,25 @@ inline void strip_ws_extensions(Connection& conn) {
                                  range_int{strip_prefix_len}.template to<i64>());
     const u32 suffix_dest = u32(range_int{target_start}.template to<i64>() +
                                 range_int{replace_prefix_len}.template to<i64>());
+    u32 suffix_copy_len = 0, trailing_len = 0;
+    if (!(range_int{suffix_len} + range_int{query_len}).to(&suffix_copy_len) ||
+        !(range_int{total} - range_int{target_end}).to(&trailing_len))
+        return false;
     conn.clear_raw_request_target_witness();
     if (delta < 0) {
         __builtin_memmove(data + range_int{suffix_dest}.template to<i64>(),
                           data + range_int{suffix_start}.template to<i64>(),
-                          static_cast<size_t>(range_int{suffix_len}.template to<i64>() +
-                                              range_int{query_len}.template to<i64>()));
+                          suffix_copy_len);
         __builtin_memmove(data + range_int{new_target_end}.template to<i64>(),
                           data + range_int{target_end}.template to<i64>(),
-                          static_cast<size_t>(range_int{total}.template to<i64>() -
-                                              range_int{target_end}.template to<i64>()));
+                          trailing_len);
     } else {
-        __builtin_memmove(
-            data + range_int{target_end}.template to<i64>() + delta,
-            data + range_int{target_end}.template to<i64>(),
-            size_t(range_int{total}.template to<i64>() - range_int{target_end}.template to<i64>()));
+        __builtin_memmove(data + range_int{target_end}.template to<i64>() + delta,
+                          data + range_int{target_end}.template to<i64>(),
+                          trailing_len);
         __builtin_memmove(data + range_int{suffix_dest}.template to<i64>(),
                           data + range_int{suffix_start}.template to<i64>(),
-                          size_t(range_int{suffix_len}.template to<i64>() +
-                                 range_int{query_len}.template to<i64>()));
+                          suffix_copy_len);
     }
     __builtin_memcpy(data + range_int{target_start}.template to<i64>(),
                      spec.replace_prefix.ptr,
@@ -9786,8 +9818,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
     if (!append_lit("\r\n", 2)) return false;
     const u32 new_header_len = conn.send_buf.len();
     if (trim_sp_preserve_htab &&
-        measured_id3_length != static_cast<u64>(range_int{new_header_len}.template to<i64>() +
-                                                range_int{body_len}.template to<i64>()))
+        measured_id3_length != (range_int{new_header_len} + range_int{body_len}).to_u64())
         return false;
     const u32 body_start = parser.header_end;
     const i64 request_end_wide =
@@ -14414,8 +14445,11 @@ inline bool build_no_content204_response_bytes(const Connection& conn,
     // The fixed portion includes the 29-byte RFC-style Date produced below.
     // Complete-tuple validation caps server.len at 64, so this addition cannot
     // overflow u32.
-    const u32 required = static_cast<u32>(range_int{keep_alive ? 98u : 93u}.template to<i64>() +
-                                          static_cast<i64>(policy.server.len));
+    range_int<0, 65> server_len;
+    u32 required = 0;
+    if (!server_len.try_set(policy.server.len) ||
+        !(range_int{keep_alive ? 98u : 93u} + server_len).to(&required))
+        return false;
     if (out_cap < required) return false;
 
     char date[32];
@@ -16169,14 +16203,19 @@ inline bool build_strict_response_headers(
             response_policy_hides_header(policy, h.name))
             continue;
         if (!put(h.name.ptr, h.name.len) || !put_lit(": ")) return false;
+        range_int<0, __int128_t{UINT32_MAX} + 1> raw_length;
+        if (!raw_length.try_set(h.raw_value.len) ||
+            (h.raw_value.len != 0 && h.raw_value.ptr == nullptr))
+            return false;
         u32 start = 0;
         while (start < h.raw_value.len &&
                (h.raw_value.ptr[start] == ' ' || h.raw_value.ptr[start] == '\t'))
             start++;
-        if (!put(h.raw_value.ptr + range_int{start}.template to<i64>(),
-                 static_cast<u32>((h.raw_value.len) - range_int{start}.template to<i64>())) ||
-            !put_lit("\r\n"))
-            return false;
+        u32 value_length = 0;
+        if (!(raw_length - range_int{start}).to(&value_length)) return false;
+        const char* value =
+            start == 0 ? h.raw_value.ptr : h.raw_value.ptr + range_int{start}.template to<i64>();
+        if (!put(value, value_length) || !put_lit("\r\n")) return false;
     }
     return put_lit("\r\n");
 }
