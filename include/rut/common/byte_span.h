@@ -59,4 +59,23 @@ template <ByteSpanSize Size>
     return distance <= last_start_offset;
 }
 
+// Legacy physical-buffer callers may still expose a u32 capacity while Str
+// carries its logical i64 length. Narrow only after proving the view is a
+// nonnegative representable physical span.
+[[nodiscard]] inline bool byte_span_within(const char* pool, u32 used, const char* data, i64 len) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> checked;
+    u32 narrow = 0;
+    return checked.try_set(len) && checked.to(&narrow) &&
+           byte_span_within(pool, used, data, narrow);
+}
+
+[[nodiscard]] inline bool byte_span_offset_within(
+    const void* buffer, u32 used, const void* data, i64 len, u32* out) {
+    if (out == nullptr) return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> checked;
+    u32 narrow = 0;
+    return checked.try_set(len) && checked.to(&narrow) &&
+           byte_span_offset_within(buffer, used, data, narrow, out);
+}
+
 }  // namespace rut
