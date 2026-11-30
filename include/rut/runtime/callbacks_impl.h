@@ -13956,11 +13956,13 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
             u32 port = 0;
             for (u32 i = wrapping_add(range_int{colon}.template to<u32>(), u32{1}); i < value.len;
                  i++) {
-                const u8 c = static_cast<u8>(value.ptr[i]);
+                const u8 c = byte_value(value.ptr[i]);
                 if (c < '0' || c > '9' || port > 6553u || (port == 6553u && c > '5')) return false;
-                port = static_cast<u32>(range_int{port}.template to<i64>() * 10 +
-                                        range_int{c}.template to<i64>() -
-                                        range_int{'0'}.template to<i64>());
+                range_int<0, 6554> prior;
+                range_int<0, 10> digit;
+                if (!prior.try_set(port) || !digit.try_set(range_int{c}.template to<i64>() - '0'))
+                    return false;
+                port = (prior.template scaled_by<10>() + digit).template to<u32>();
             }
             if (port == 0) return false;
         }
@@ -15467,12 +15469,15 @@ inline bool redirect_authority_syntax_valid(Str value, RedirectAuthorityView* ou
         if (range_int{colon}.template to<i64>() + 1 == (value.len)) return false;
         for (u32 i = wrapping_add(range_int{colon}.template to<u32>(), u32{1}); i < value.len;
              i++) {
-            const u8 c = static_cast<u8>(value.ptr[i]);
+            const u8 c = byte_value(value.ptr[i]);
             if (c < '0' || c > '9') return false;
             if (parsed_port > 6553u || (parsed_port == 6553u && c > '5')) return false;
-            parsed_port = static_cast<u32>(range_int{parsed_port}.template to<i64>() * 10 +
-                                           range_int{c}.template to<i64>() -
-                                           range_int{'0'}.template to<i64>());
+            range_int<0, 6554> prior;
+            range_int<0, 10> digit;
+            if (!prior.try_set(parsed_port) ||
+                !digit.try_set(range_int{c}.template to<i64>() - '0'))
+                return false;
+            parsed_port = (prior.template scaled_by<10>() + digit).template to<u32>();
         }
         if (parsed_port == 0) return false;
     }
@@ -16248,9 +16253,13 @@ inline bool configured_forward_failure_status_line_witness(const u8* data,
         return false;
     const u8 d0 = data[9], d1 = data[10], d2 = data[11];
     if (d0 < '0' || d0 > '9' || d1 < '0' || d1 > '9' || d2 < '0' || d2 > '9') return false;
-    const u16 status = static_cast<u16>(((range_int{d0}.template to<i64>() - '0') * 100) +
-                                        ((range_int{d1}.template to<i64>() - '0') * 10) +
-                                        (range_int{d2}.template to<i64>() - '0'));
+    range_int<0, 10> hundreds, tens, ones;
+    if (!hundreds.try_set(range_int{d0}.template to<i64>() - '0') ||
+        !tens.try_set(range_int{d1}.template to<i64>() - '0') ||
+        !ones.try_set(range_int{d2}.template to<i64>() - '0'))
+        return false;
+    const u16 status = (hundreds.template scaled_by<100>() + tens.template scaled_by<10>() + ones)
+                           .template to<u16>();
     if (status < 100u || status > 599u) return false;
     u32 pos = 12u;
     if (pos >= len || (data[pos] != ' ' && data[pos] != '\r')) return false;
