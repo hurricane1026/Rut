@@ -100,7 +100,7 @@ inline bool h2_prepare_forward_request(Connection& conn,
 
     u8* saved_slice = conn.recv_slice;
     const u32 saved_slice_capacity = conn.recv_slice_capacity;
-    SliceBuffer saved_buf = static_cast<SliceBuffer&&>(conn.recv_buf);
+    SliceBuffer saved_buf = conn.recv_buf.take();
     const u32 saved_header_end = conn.req_header_end;
     const u32 saved_initial_send_len = conn.req_initial_send_len;
     const RequestTransferEncoding saved_transfer_encoding = conn.req_client_transfer_encoding;
@@ -126,7 +126,7 @@ inline bool h2_prepare_forward_request(Connection& conn,
         }
     }
     if (ok) *out_len = conn.recv_buf.len();
-    conn.recv_buf = static_cast<SliceBuffer&&>(saved_buf);
+    conn.recv_buf.take_from(saved_buf);
     conn.recv_slice = saved_slice;
     conn.recv_slice_capacity = saved_slice_capacity;
     conn.req_header_end = saved_header_end;

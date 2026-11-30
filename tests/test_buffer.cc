@@ -137,6 +137,75 @@ TEST(buffer, buffer_move_invalidates_source) {
     CHECK_EQ(b2.len(), 2u);
 }
 
+TEST(buffer, named_transfer_preserves_ownership_and_self_transfer) {
+    auto verify = [&]<typename B>() {
+        u8 source_storage[16]{};
+        u8 destination_storage[8]{};
+        B source(source_storage, sizeof(source_storage));
+        source.append_up_to_capacity(reinterpret_cast<const u8*>("hi"), 2);
+        B saved = source.take();
+        CHECK(!source.valid());
+        CHECK(saved.valid());
+        CHECK_EQ(saved.len(), 2);
+        saved.take_from(saved);
+        CHECK(saved.valid());
+        CHECK_EQ(saved.len(), 2);
+        B destination(destination_storage, sizeof(destination_storage));
+        destination.take_from(saved);
+        CHECK(!saved.valid());
+        CHECK_EQ(destination.data(), source_storage);
+        CHECK_EQ(destination.len(), 2);
+        CHECK_EQ(destination.capacity(), sizeof(source_storage));
+    };
+    verify.template operator()<Buffer>();
+    verify.template operator()<SliceBuffer>();
+}
+
+TEST(buffer, named_transfer_with_live_views_traps) {
+    for (int scenario = 0; scenario < 3; ++scenario) {
+        int diagnostics[2];
+        REQUIRE_EQ(pipe(diagnostics), 0);
+        const pid_t child = fork();
+        if (child == 0) {
+            close(diagnostics[0]);
+            const rlimit no_core{};
+            if (dup2(diagnostics[1], STDERR_FILENO) < 0 || setrlimit(RLIMIT_CORE, &no_core) != 0)
+                _exit(2);
+            close(diagnostics[1]);
+            u8 first[16]{}, second[16]{};
+            Buffer source(first, sizeof(first)), destination(second, sizeof(second));
+            if (scenario == 0) {
+                View view = source.release();
+                Buffer moved = source.take();
+            } else if (scenario == 1) {
+                View view = source.release();
+                destination.take_from(source);
+            } else {
+                View view = destination.release();
+                destination.take_from(source);
+            }
+            _exit(0);
+        }
+        close(diagnostics[1]);
+        if (child < 0) close(diagnostics[0]);
+        REQUIRE(child > 0);
+        int status = 0;
+        const pid_t waited = waitpid(child, &status, 0);
+        char message[2048]{};
+        const ssize_t count = read(diagnostics[0], message, sizeof(message) - 1);
+        close(diagnostics[0]);
+        REQUIRE_EQ(waited, child);
+        CHECK(count > 0);
+        CHECK(WIFSIGNALED(status));
+        CHECK(!WIFSIGNALED(status) || WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
+        const char* expected = scenario == 0 ? "Buffer move construction while a view is alive"
+                               : scenario == 1
+                                   ? "Buffer move assignment from a buffer with a live view"
+                                   : "Buffer move assignment to a buffer with a live view";
+        CHECK(strstr(message, expected) != nullptr);
+    }
+}
+
 TEST(buffer, move_with_live_view_logs_before_trapping) {
     int diagnostics[2];
     REQUIRE_EQ(pipe(diagnostics), 0);

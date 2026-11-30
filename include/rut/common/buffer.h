@@ -103,7 +103,17 @@ public:
         o.released_ = false;
     }
 
-    void operator=(BasicBuffer&& o) noexcept {
+    void operator=(BasicBuffer&& o) noexcept { take_from(o); }
+
+    [[nodiscard]] BasicBuffer take() noexcept {
+        if (released_) RUT_TRAP("Buffer move construction while a view is alive");
+        BasicBuffer result;
+        result.take_from(*this);
+        return result;
+    }
+
+    // Transfer the same ownership state as move assignment from a named buffer.
+    void take_from(BasicBuffer& o) noexcept {
         if (o.released_) RUT_TRAP("Buffer move assignment from a buffer with a live view");
         if (released_) RUT_TRAP("Buffer move assignment to a buffer with a live view");
         if (this != &o) {
