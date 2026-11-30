@@ -12523,22 +12523,24 @@ bool ws_resume_client_recv(Loop* loop, Connection& conn) {
 // bytes are read after the FIN — otherwise the drain-then-close contract (stop
 // reading new data) would be violated and the tunnel would keep relaying.
 template <typename Loop>
-void ws_stop_upstream_poll(Loop* loop, Connection& conn) {
+[[nodiscard]] bool ws_stop_upstream_poll(Loop* loop, Connection& conn) {
     if constexpr (requires(Loop* lp, Connection& c) { lp->ws_unpoll_upstream(c); }) {
         loop->ws_unpoll_upstream(conn);
     } else if constexpr (requires(Loop* lp, Connection& c) { lp->pause_upstream_recv(c); }) {
-        (void)loop->pause_upstream_recv(conn);  // async: cancel the multishot recv
+        return loop->pause_upstream_recv(conn);
     }
+    return true;
 }
 
 // Symmetric to ws_stop_upstream_poll for the client fd.
 template <typename Loop>
-void ws_stop_client_poll(Loop* loop, Connection& conn) {
+[[nodiscard]] bool ws_stop_client_poll(Loop* loop, Connection& conn) {
     if constexpr (requires(Loop* lp, Connection& c) { lp->ws_unpoll_client(c); }) {
         loop->ws_unpoll_client(conn);
     } else if constexpr (requires(Loop* lp, Connection& c) { lp->pause_recv(c); }) {
-        (void)loop->pause_recv(conn);  // async: cancel the multishot recv
+        return loop->pause_recv(conn);
     }
+    return true;
 }
 
 // True for backends whose recv eagerly consumes socket data into a provided
@@ -12640,9 +12642,9 @@ bool ws_receive_closing(Loop* loop, Connection& conn) {
     if (received || kEof) {
         consume(input.len());  // trailing bytes cannot create more application events
         if constexpr (FromClient)
-            ws_stop_client_poll(loop, conn);
+            return ws_stop_client_poll(loop, conn);
         else
-            ws_stop_upstream_poll(loop, conn);
+            return ws_stop_upstream_poll(loop, conn);
     }
     return true;
 }
@@ -12979,9 +12981,7 @@ bool ws_drain_pump(Loop* loop, Connection& conn) {
         if (!ws_try_send_client_to_upstream(loop, conn)) return false;
     if (!conn.ws_upstream_send_pending && conn.upstream_recv_buf.len() > 0)
         if (!ws_try_send_upstream_to_client(loop, conn)) return false;
-    ws_stop_client_poll(loop, conn);
-    ws_stop_upstream_poll(loop, conn);
-    return true;
+    return ws_stop_client_poll(loop, conn) && ws_stop_upstream_poll(loop, conn);
 }
 
 template <typename Loop>
@@ -13247,7 +13247,7 @@ void on_ws_pre_tunnel_upstream_recv(void* lp, Connection& conn, IoEvent ev) {
         // Stop polling the hung-up upstream fd so a slow 101 drain to the client
         // doesn't spin the level-triggered loop on redelivered EPOLLHUP. The fd
         // is still ::closed by close_conn once the tunnel is entered/torn down.
-        ws_stop_upstream_poll(loop, conn);
+        if (!ws_stop_upstream_poll(loop, conn)) close_conn_if_live(loop, conn);
         return;
     }
     if (!ws_pause_upstream_recv(loop, conn)) close_conn_if_live(loop, conn);
@@ -17129,7 +17129,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         // client FIN during a backpressured 101 send would spin the loop on
         // redelivered Recv/0. It preserves the 101 send's EPOLLOUT and cancels
         // the io_uring recv; on_ws_101_sent re-arms once the tunnel is up.
-        ws_stop_client_poll(loop, conn);
+        if (!ws_stop_client_poll(loop, conn)) close_conn_if_live(loop, conn);
         return;
     }
 #endif
