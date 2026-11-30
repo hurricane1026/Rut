@@ -1435,11 +1435,12 @@ template <typename Loop>
         for (u32 i = 0; i < opening_request->header_count; ++i) {
             const auto& header = opening_request->headers[i];
             if (http_header_name_eq_ci(header.name.ptr, header.name.len, "host", 4)) continue;
+            range_int<0, __int128_t{sizeof(inspected_names)} + 1> name_length;
+            u32 name_end = 0;
             if (filtered_n >= Http2Conn::kMaxHeadersPerReq ||
-                (header.name.len) > range_int<(sizeof(inspected_names)),
-                                              __int128_t{(sizeof(inspected_names))} + 1>{}
-                                            .template to<i64>() -
-                                        range_int{inspected_name_bytes}.template to<i64>()) {
+                !name_length.try_set(header.name.len) ||
+                !(range_int{inspected_name_bytes} + name_length).to(&name_end) ||
+                name_end > sizeof(inspected_names)) {
                 filtered_n = 0;
                 break;
             }
@@ -1448,8 +1449,7 @@ template <typename Loop>
                 const char kCh = header.name.ptr[j];
                 name[j] = kCh >= 'A' && kCh <= 'Z' ? static_cast<char>(kCh + 'a' - 'A') : kCh;
             }
-            inspected_name_bytes = static_cast<u32>(
-                range_int{inspected_name_bytes}.template to<i64>() + (header.name.len));
+            inspected_name_bytes = name_end;
             const hpack::Header kNormalized{{name, header.name.len}, header.value};
             if (grpc_request_header_allowed(kNormalized)) filtered[filtered_n++] = kNormalized;
         }
@@ -1999,10 +1999,10 @@ bool grpc_start_synth(H2Dispatch<Loop>& d,
             grpc_header_name(header.name, {"te", 2}) ||
             grpc_header_name(header.name, {"connection", 10}))
             continue;
-        if (n >= Http2Conn::kMaxHeadersPerReq ||
-            static_cast<i64>(header.name.len) >
-                range_int<(sizeof(names)), __int128_t{(sizeof(names))} + 1>{}.template to<i64>() -
-                    range_int{used}.template to<i64>())
+        range_int<0, __int128_t{sizeof(names)} + 1> name_length;
+        u32 name_end = 0;
+        if (n >= Http2Conn::kMaxHeadersPerReq || !name_length.try_set(header.name.len) ||
+            !(range_int{used} + name_length).to(&name_end) || name_end > sizeof(names))
             return false;
         for (u32 j = 0; j < header.name.len; j++) {
             char c = header.name.ptr[j];
@@ -2013,7 +2013,7 @@ bool grpc_start_synth(H2Dispatch<Loop>& d,
                   header.name.len},
                  header.value};
         n = wrapping_add(range_int{n}.template to<u32>(), u32{1});
-        used = static_cast<u32>(range_int{used}.template to<i64>() + (header.name.len));
+        used = name_end;
     }
     return grpc_start(d.loop, *d.conn, sid, cfg, uid, hs, n, req, end);
 }
