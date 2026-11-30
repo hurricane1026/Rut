@@ -11646,14 +11646,20 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
         loop->close_conn(conn);
         return;
     }
+    range_int<1, __int128_t{UINT32_MAX} + 1> bounded_send_len;
+    if (!bounded_send_len.try_set(available)) {
+        loop->close_conn(conn);
+        return;
+    }
+    const u32 send_len = bounded_send_len.to<u32>();
     conn.response_read_deadline_post_commit_downstream_submitted = completed + available;
     conn.response_read_deadline_post_commit_inflight_body = available;
     conn.resp_body_remaining -= range_int{available}.template to<i64>();
     conn.resp_body_sent += range_int{available}.template to<i64>();
-    conn.upstream_send_len = static_cast<u32>(available);
+    conn.upstream_send_len = send_len;
     conn.response_read_deadline_post_commit_phase = ResponseReadDeadlinePostCommitPhase::BodySend;
     conn.transition_to_sending(&on_response_body_sent<Loop>);
-    if (!client_send(loop, conn, conn.buffered_response_data(), static_cast<u32>(available)))
+    if (!client_send(loop, conn, conn.buffered_response_data(), send_len))
         close_conn_if_live(loop, conn);
 }
 
