@@ -286,7 +286,7 @@ static bool authenticate(json::Document& document,
         now_seconds = static_cast<i64>(now.tv_sec);
     }
     if (registry.has_windows && now_seconds <= 0) return false;
-    if (!presented.ptr || !presented.len) return false;
+    if (!presented.ptr || presented.len <= 0) return false;
     SensitiveDigest presented_digest;
     bool has_presented_digest = false;
     if ((method.eq(lit_str("bearer")) && registry.has_hashed_bearer) ||
@@ -413,7 +413,7 @@ bool decode_field(Str raw, char* bytes, u32 capacity, u32& length) {
 }
 }  // namespace
 bool consumer_credential_name_valid(Str name) {
-    if (!name.ptr || !name.len || name.len > 64) return false;
+    if (!name.ptr || name.len <= 0 || name.len > 64) return false;
     for (u32 i = 0; i < name.len; ++i) {
         const char byte = name.ptr[i];
         if (!((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
@@ -430,7 +430,7 @@ static bool authenticate_fields(json::Document& document,
                                 json::Writer& output,
                                 bool injected_time,
                                 i64 injected_seconds) {
-    if (!consumer_credential_name_valid(name) || !input.ptr || !input.len || input.len > 4096)
+    if (!consumer_credential_name_valid(name) || !input.ptr || input.len <= 0 || input.len > 4096)
         return false;
     if (query) {
         if (input.ptr[0] != '/') return false;

@@ -102,7 +102,8 @@ constexpr Str kQuestionDetail =
 FrontendResult<void> lex_into(Str source, LexedTokens& out) {
     out.tokens.len = 0;
     // EOF and source locations are one-based for line and column.
-    if (source.len == UINT32_MAX)
+    u32 source_len = 0;
+    if (!range_int(source.len).to(&source_len) || source_len == UINT32_MAX)
         return frontend_error(
             FrontendError::TooManyItems, {}, lit_str("source position exceeds 32 bits"));
     u32 pos = 0;
@@ -111,7 +112,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
     constexpr auto kOne = range_int<1, 2>{};
     constexpr auto kTwo = range_int<2, 3>{};
     constexpr auto kThree = range_int<3, 4>{};
-    const auto end = range_int(source.len);
+    const auto end = range_int(source_len);
     const auto location_limit =
         (end + kOne).min(range_int<UINT32_MAX, __int128_t{UINT32_MAX} + 1>{});
     auto position_after = [&](auto step) { return range_int(pos) + step; };
@@ -123,7 +124,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
         col = (range_int(col) + step).min(location_limit).template to<u32>();
     };
 
-    while (pos < source.len) {
+    while (pos < source_len) {
         const char c = source.ptr[pos];
 
         if (is_space(c)) {
@@ -137,9 +138,9 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
             continue;
         }
 
-        if (c == '/' && after(kOne) < source.len && source.ptr[after(kOne)] == '/') {
+        if (c == '/' && after(kOne) < source_len && source.ptr[after(kOne)] == '/') {
             advance(kTwo);
-            while (pos < source.len && source.ptr[pos] != '\n') {
+            while (pos < source_len && source.ptr[pos] != '\n') {
                 advance(kOne);
             }
             continue;
@@ -150,7 +151,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
         tok.line = line;
         tok.col = col;
 
-        if (c == 'r' && after(kTwo) < source.len && source.ptr[after(kOne)] == 'e' &&
+        if (c == 'r' && after(kTwo) < source_len && source.ptr[after(kOne)] == 'e' &&
             source.ptr[after(kTwo)] == '"') {
             const u32 literal_start = pos;
             const u32 literal_col = col;
@@ -158,11 +159,11 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
             advance(kThree);
             tok.start = (range_int(quote_start) + kOne).min(end).to<u32>();
             tok.col = (range_int(tok.col) + kThree).min(location_limit).to<u32>();
-            while (pos < source.len) {
+            while (pos < source_len) {
                 const char cur = source.ptr[pos];
                 if (cur == '"') break;
                 if (cur == '\\') {
-                    if (after(kOne) >= source.len) {
+                    if (after(kOne) >= source_len) {
                         return frontend_error(FrontendError::UnterminatedString,
                                               Span{literal_start, pos, tok.line, literal_col});
                     }
@@ -175,7 +176,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
                 }
                 advance(kOne);
             }
-            if (pos >= source.len || source.ptr[pos] != '"') {
+            if (pos >= source_len || source.ptr[pos] != '"') {
                 return frontend_error(FrontendError::UnterminatedString,
                                       Span{literal_start, pos, tok.line, literal_col});
             }
@@ -190,7 +191,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
 
         if (is_ident_start(c)) {
             advance(kOne);
-            while (pos < source.len && is_ident_continue(source.ptr[pos])) {
+            while (pos < source_len && is_ident_continue(source.ptr[pos])) {
                 advance(kOne);
             }
             tok.end = pos;
@@ -210,9 +211,9 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
             // adjacent unit identifier. `0b1`/`0b_1`/`0b2` keep their binary
             // prefix diagnostics.
             const bool zero_byte_suffix =
-                c == '0' && after(kOne) < source.len && source.ptr[after(kOne)] == 'b' &&
-                (after(kTwo) >= source.len || !is_ident_continue(source.ptr[after(kTwo)]));
-            if (!zero_byte_suffix && c == '0' && after(kOne) < source.len &&
+                c == '0' && after(kOne) < source_len && source.ptr[after(kOne)] == 'b' &&
+                (after(kTwo) >= source_len || !is_ident_continue(source.ptr[after(kTwo)]));
+            if (!zero_byte_suffix && c == '0' && after(kOne) < source_len &&
                 (source.ptr[after(kOne)] == 'b' || source.ptr[after(kOne)] == 'o' ||
                  source.ptr[after(kOne)] == 'x')) {
                 const char kPrefix = source.ptr[after(kOne)];
@@ -220,7 +221,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
                 advance(kTwo);
                 const u32 kDigitsStart = pos;
                 bool valid = true;
-                while (pos < source.len && is_ident_continue(source.ptr[pos])) {
+                while (pos < source_len && is_ident_continue(source.ptr[pos])) {
                     const char kDigit = source.ptr[pos];
                     if (kDigit == '_') {
                         if (pos == kDigitsStart) valid = false;
@@ -249,7 +250,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
             }
             advance(kOne);
             bool separated = false;
-            while (pos < source.len && (is_digit(source.ptr[pos]) || source.ptr[pos] == '_')) {
+            while (pos < source_len && (is_digit(source.ptr[pos]) || source.ptr[pos] == '_')) {
                 separated |= source.ptr[pos] == '_';
                 advance(kOne);
             }
@@ -259,15 +260,15 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
             // token boundary (not followed by another identifier char)
             // so e.g. `5mystery` isn't consumed as "5m" + "ystery".
             auto is_boundary = [&](i64 after) {
-                return after >= source.len || !is_ident_continue(source.ptr[after]);
+                return after >= source_len || !is_ident_continue(source.ptr[after]);
             };
             bool dur_matched = false;
             u32 unit_end = pos;
-            if (after(kOne) < source.len && source.ptr[pos] == 'm' &&
+            if (after(kOne) < source_len && source.ptr[pos] == 'm' &&
                 source.ptr[after(kOne)] == 's' && is_boundary(after(kTwo))) {
                 unit_end = position_after(kTwo).min(end).to<u32>();
                 dur_matched = true;
-            } else if (pos < source.len && is_boundary(after(kOne)) &&
+            } else if (pos < source_len && is_boundary(after(kOne)) &&
                        (source.ptr[pos] == 's' || source.ptr[pos] == 'm' ||
                         source.ptr[pos] == 'h')) {
                 unit_end = position_after(kOne).min(end).to<u32>();
@@ -297,11 +298,11 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
         if (c == '"') {
             const u32 quote_start = pos;
             advance(kOne);
-            while (pos < source.len) {
+            while (pos < source_len) {
                 const char cur = source.ptr[pos];
                 if (cur == '"') break;
                 if (cur == '\\') {
-                    if (after(kOne) >= source.len) {
+                    if (after(kOne) >= source_len) {
                         return frontend_error(FrontendError::UnterminatedString,
                                               Span{quote_start, pos, tok.line, tok.col});
                     }
@@ -314,7 +315,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
                 }
                 advance(kOne);
             }
-            if (pos >= source.len || source.ptr[pos] != '"') {
+            if (pos >= source_len || source.ptr[pos] != '"') {
                 return frontend_error(FrontendError::UnterminatedString,
                                       Span{quote_start, pos, tok.line, tok.col});
             }
@@ -332,7 +333,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
         advance(kOne);
         tok.end = pos;
         tok.text = source.slice(tok.start, tok.end);
-        if (c == '=' && pos < source.len && source.ptr[pos] == '=') {
+        if (c == '=' && pos < source_len && source.ptr[pos] == '=') {
             advance(kOne);
             tok.end = pos;
             tok.text = source.slice(tok.start, tok.end);
@@ -341,7 +342,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
                 return frontend_error(FrontendError::TooManyTokens, token_span(tok));
             continue;
         }
-        if (c == '=' && pos < source.len && source.ptr[pos] == '>') {
+        if (c == '=' && pos < source_len && source.ptr[pos] == '>') {
             advance(kOne);
             tok.end = pos;
             tok.text = source.slice(tok.start, tok.end);
@@ -350,7 +351,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
                 return frontend_error(FrontendError::TooManyTokens, token_span(tok));
             continue;
         }
-        if (c == '-' && pos < source.len && source.ptr[pos] == '>') {
+        if (c == '-' && pos < source_len && source.ptr[pos] == '>') {
             advance(kOne);
             tok.end = pos;
             tok.text = source.slice(tok.start, tok.end);
@@ -361,7 +362,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
         }
         // Two-char operators (Swift-identical boolean/comparison set).
         {
-            const char next = pos < source.len ? source.ptr[pos] : '\0';
+            const char next = pos < source_len ? source.ptr[pos] : '\0';
             // Removed shift symbol `<<` gets the bitwise migration fix-it, caught
             // here before `<` would tokenize as two comparison ops (which reports an
             // unrelated unexpected `<` instead of pointing to bitwise.shiftLeft).
@@ -499,11 +500,11 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
 
     Token eof{};
     eof.type = TokenType::Eof;
-    eof.start = source.len;
-    eof.end = source.len;
+    eof.start = source_len;
+    eof.end = source_len;
     eof.line = line;
     eof.col = col;
-    eof.text = {source.ptr + source.len, 0};
+    eof.text = {source.ptr + source_len, 0};
     if (!out.tokens.push(eof)) return frontend_error(FrontendError::TooManyTokens, token_span(eof));
     return {};
 }

@@ -131,7 +131,7 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
     }
     constexpr u64 kMaxHandlerTimeUs = u64{INT64_MAX};
     range_int<0> initial_time;
-    if (!decltype(initial_time)::try_from_u64(driver.initial_virtual_time_us, &initial_time)) {
+    if (!initial_time.try_set(driver.initial_virtual_time_us)) {
         out.harness.outcome = Outcome::Invalid;
         copy_detail(out.harness.detail,
                     sizeof(out.harness.detail),
@@ -182,7 +182,7 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
         CompletionStatus completion = CompletionStatus::Ready;
         if (result.yield_kind == jit::YieldKind::Timer ||
             (result.yield_kind == jit::YieldKind::Any && result.yield_payload_u32() != 0)) {
-            const u64 delay_us = static_cast<u64>(result.yield_payload_u32()) * 1000u;
+            const u64 delay_us = u64{result.yield_payload_u32()} * 1000u;
             if (delay_us > virtual_deadline_us - environment.now_us)
                 completion = CompletionStatus::TimeLimit;
             else
@@ -282,25 +282,22 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
         out.harness.backend_completions++;
         if (event.logical_fault_point) {
             out.harness.fault_points_reached++;
-            if (!publisher.emit(
-                    ObservationKind::FaultReached, static_cast<u64>(event.kind), event.target_id))
+            if (!publisher.emit(ObservationKind::FaultReached, u64(event.kind), event.target_id))
                 return out;
         }
         if (event.injected_fault) out.harness.faults_injected++;
-        if (event.injected_fault &&
-            !publisher.emit(ObservationKind::FaultInjected,
-                            static_cast<u64>(event.kind),
-                            static_cast<u64>(static_cast<i64>(event.result))))
+        if (event.injected_fault && !publisher.emit(ObservationKind::FaultInjected,
+                                                    u64(event.kind),
+                                                    u64(range_int{event.result}.to<i64>())))
             return out;
         if (!publisher.emit(ObservationKind::WaitCompleted,
-                            static_cast<u64>(event.kind),
-                            static_cast<u64>(static_cast<i64>(event.result))))
+                            u64(event.kind),
+                            u64(range_int{event.result}.to<i64>())))
             return out;
         out.harness.handler_resumes++;
         result = execution.resume(result, event.kind, event.result);
-        if (!publisher.emit(ObservationKind::HandlerResumed,
-                            static_cast<u64>(event.kind),
-                            out.harness.handler_resumes))
+        if (!publisher.emit(
+                ObservationKind::HandlerResumed, u64(event.kind), out.harness.handler_resumes))
             return out;
     }
 

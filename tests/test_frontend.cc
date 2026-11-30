@@ -305,7 +305,7 @@ static HeapFrontendResult<MirModule> build_mir_heap_for_internal_propagation(
 #if RUT_ENABLE_WEBSOCKET
 TEST(frontend, websocket_inputs_lower_through_shared_typed_mir_and_rir) {
     const char* source = R"rut(
-func score(_ msg: WebSocketMessage) -> i32 => msg.payload.count * 2 + msg.len
+func score(_ msg: WebSocketMessage) -> i64 => i64(msg.payload.count * 2) + msg.len
 )rut";
     auto tokens = lex(lit(source));
     REQUIRE(tokens);
@@ -319,7 +319,7 @@ func score(_ msg: WebSocketMessage) -> i32 => msg.payload.count * 2 + msg.len
     callback->is_ws_callback = true;
     HirLocal result{};
     result.name = lit("decision");
-    result.type = HirTypeKind::I32;
+    result.type = HirTypeKind::I64;
     result.ref_index = 0;
     result.init = hir->functions[0].body;
     REQUIRE(callback->locals.push(result));
@@ -9778,7 +9778,7 @@ TEST(frontend, analyze_accepts_websocket_text_match_guard_positive) {
 TEST(frontend, websocket_message_concept_uses_common_types_and_helpers) {
     const char* source = R"rut(upstream ws
 func accepted(_ text: str) -> bool => text.matches(re"ok")
-func bounded(_ size: i32) -> bool => size > 0 && size <= 8
+func bounded(_ size: i64) -> bool => size > 0 && size <= 8
 func allowed(_ msg: WebSocketMessage) -> bool =>
     !msg.fromClient || (msg.isText == true && accepted(msg.text) && bounded(msg.len))
 route GET "/http" { guard accepted(req.path) else { return 403 } return 200 }
@@ -46305,12 +46305,26 @@ TEST(frontend, string_literals_decode_expression_escapes) {
     CHECK(!analyze_file_heap(invalid_ast.value()));
 }
 
-TEST(frontend, user_declared_i64_type_is_rejected) {
-    auto tokens = lex(lit("struct User { value: i64 } route GET \"/x\" { return 200 }"));
+TEST(frontend, user_declared_i64_type_supports_wide_ws_helpers) {
+    auto tokens =
+        lex(lit("func identity(_ value: i64) -> i64 => value\n"
+                "route GET \"/x\" { return 200 }"));
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    CHECK(!analyze_file_heap(ast.value()));
+    REQUIRE(analyze_file_heap(ast.value()));
+
+    auto struct_tokens = lex(lit("struct User { value: i64 } route GET \"/x\" { return 200 }"));
+    REQUIRE(struct_tokens);
+    auto struct_ast = parse_file_heap(struct_tokens.value());
+    REQUIRE(struct_ast);
+    CHECK(!analyze_file_heap(struct_ast.value()));
+
+    auto variant_tokens = lex(lit("variant User { value(i64) } route GET \"/x\" { return 200 }"));
+    REQUIRE(variant_tokens);
+    auto variant_ast = parse_file_heap(variant_tokens.value());
+    REQUIRE(variant_ast);
+    CHECK(!analyze_file_heap(variant_ast.value()));
 }
 
 TEST(frontend, json_struct_decode_rejects_invalid_types_and_wrapped_inputs) {
@@ -48022,7 +48036,7 @@ func ignore(_ unused: str) -> str => "safe"
 func hidden() -> str { let unused = req.body "safe" }
 func folded() -> bool => false && req.path == "/"
 func nested() -> str => hidden()
-func messageOnly(_ req: WebSocketMessage) -> i32 => req.len
+func messageOnly(_ req: WebSocketMessage) -> i64 => req.len
 )rut";
     for (const char* body : {"msg.forward(ignore(req.body))",
                              "msg.forward(hidden())",

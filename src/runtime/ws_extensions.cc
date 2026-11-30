@@ -171,8 +171,10 @@ u32 ws_format_deflate_agreement(const WsDeflateAgreement& agreement, char* outpu
         return 0;
     u32 written = 0;
     auto append = [&](Str text) {
+        range_int<0, UINT32_MAX + 1LL> text_len;
+        if (!text_len.try_set(text.len)) return false;
         const auto start = range_int(written);
-        const auto end = start + range_int(text.len);
+        const auto end = start + text_len;
         if (end.value() > capacity) return false;
         memcpy(output + start.index(), text.ptr, text.len);
         written = end.min(range_int(capacity)).to<u32>();
@@ -243,7 +245,9 @@ u32 ws_rewrite_extensions(
         range_int<kPrefix.len, range_int{kPrefix.len}.template to<i64>() + 1>{};
     constexpr u32 kLineOverhead = (kPrefixLen + range_int<2, 3>{}).to<u32>();
     const u32 kOverhead = extension_value.len ? kLineOverhead : 0;
-    const auto added = range_int(extension_value.len) + range_int(kOverhead);
+    range_int<0, UINT32_MAX + 1LL> extension_len;
+    if (!extension_len.try_set(extension_value.len)) return 0;
+    const auto added = extension_len + range_int(kOverhead);
     // Each removed byte belongs to a distinct scanned field in this header.
     range_int<0, 1LL << 32> removed_range;
     if (!removed_range.try_set(removed)) return 0;

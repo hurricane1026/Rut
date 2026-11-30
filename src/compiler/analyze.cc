@@ -82,7 +82,11 @@ struct ScopedAnalyzeOwnedBuffers {
 // outlives the source AstFile and any HirModule copy.
 static FrontendResult<Str> intern_owned_response_body(Str body) {
     if (g_analyze_owned_buffers == nullptr || body.ptr == nullptr) return body;
-    const GeneratedNameSegment segment{body.ptr, body.len};
+    u32 body_len = 0;
+    if (!range_int(body.len).to(&body_len))
+        return frontend_error(
+            FrontendError::TooManyItems, {}, lit_str("generated response body exceeds 32 bits"));
+    const GeneratedNameSegment segment{body.ptr, body_len};
     return store_generated_name(*g_analyze_owned_buffers, &segment, 1);
 }
 
@@ -252,10 +256,14 @@ static Str stash_owned_string(std::deque<std::string>& store, const std::string&
 
 #if RUT_VALIDATE_REGEX_WITH_VECTORSCAN
 static bool validate_regex_literal(Str pattern, std::string* error) {
+    if (pattern.ptr == nullptr || pattern.len < 0) return false;
+    range_int<0, kI64ExclusiveEnd> pattern_range;
+    if (!pattern_range.try_set(pattern.len)) return false;
+    const size_t pattern_len = pattern_range.to_u64();
     std::string wrapped;
-    wrapped.reserve(size_t{pattern.len} + 7);
+    wrapped.reserve(pattern_len + size_t{7});
     wrapped.append("^(?:", 4);
-    wrapped.append(pattern.ptr, pattern.len);
+    wrapped.append(pattern.ptr, pattern_len);
     wrapped.append(")$", 2);
 
     hs_database_t* db = nullptr;
@@ -1920,10 +1928,16 @@ static FrontendResult<Str> make_protocol_default_function_name(HirGeneratedNames
                                                                Str protocol_name,
                                                                Str method_name) {
     static constexpr char kPrefix[] = "__proto_";
+    u32 protocol_len = 0;
+    u32 method_len = 0;
+    if (!range_int(protocol_name.len).to(&protocol_len) ||
+        !range_int(method_name.len).to(&method_len))
+        return frontend_error(
+            FrontendError::TooManyItems, {}, lit_str("generated function name exceeds 32 bits"));
     const GeneratedNameSegment segments[] = {{kPrefix, sizeof(kPrefix) - 1u},
-                                             {protocol_name.ptr, protocol_name.len},
+                                             {protocol_name.ptr, protocol_len},
                                              {"_", 1u},
-                                             {method_name.ptr, method_name.len}};
+                                             {method_name.ptr, method_len}};
     return store_generated_name(store, segments, sizeof(segments) / sizeof(segments[0]));
 }
 
@@ -1957,12 +1971,19 @@ static FrontendResult<Str> make_impl_function_name(HirGeneratedNames*& store,
                                                    Str type_name,
                                                    Str method_name) {
     static constexpr char kPrefix[] = "__impl_";
+    u32 protocol_len = 0;
+    u32 type_len = 0;
+    u32 method_len = 0;
+    if (!range_int(protocol_name.len).to(&protocol_len) ||
+        !range_int(type_name.len).to(&type_len) || !range_int(method_name.len).to(&method_len))
+        return frontend_error(
+            FrontendError::TooManyItems, {}, lit_str("generated function name exceeds 32 bits"));
     const GeneratedNameSegment segments[] = {{kPrefix, sizeof(kPrefix) - 1u},
-                                             {protocol_name.ptr, protocol_name.len},
+                                             {protocol_name.ptr, protocol_len},
                                              {"_", 1u},
-                                             {type_name.ptr, type_name.len},
+                                             {type_name.ptr, type_len},
                                              {"_", 1u},
-                                             {method_name.ptr, method_name.len}};
+                                             {method_name.ptr, method_len}};
     return store_generated_name(store, segments, sizeof(segments) / sizeof(segments[0]));
 }
 
@@ -2598,6 +2619,48 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                 : (kind.value() == HirTypeKind::Generic ? elem_generic_index : 0xffffffffu);
     }
     return HirTypeKind::Tuple;
+}
+
+// i64 is currently a function-signature-only carrier for wide runtime helper
+// lengths. Keep the shared type resolver closed over storage declarations and
+// make this exception explicit at the function parameter/result boundary.
+[[nodiscard]] static FrontendResult<HirTypeKind> resolve_function_signature_type_ref(
+    const HirModule& mod,
+    const AstTypeRef& ref,
+    const FixedVec<HirFunction::TypeParamDecl, HirFunction::kMaxTypeParams>* type_params,
+    u32* generic_index,
+    u32* variant_index,
+    u32* struct_index,
+    u32* tuple_len,
+    HirTypeKind* tuple_types,
+    u32* tuple_variant_indices,
+    u32* tuple_struct_indices,
+    Span span,
+    u32* array_elem_shape_index_out = nullptr,
+    Str* associated_name_out = nullptr) {
+    if (!ref.is_tuple && ref.namespace_name.len == 0 && ref.type_arg_names.len == 0 &&
+        ref.type_args.len == 0 && ref.name.eq({"i64", 3})) {
+        if (generic_index) *generic_index = 0xffffffffu;
+        *variant_index = 0xffffffffu;
+        *struct_index = 0xffffffffu;
+        *tuple_len = 0;
+        if (array_elem_shape_index_out) *array_elem_shape_index_out = 0xffffffffu;
+        if (associated_name_out) *associated_name_out = {};
+        return HirTypeKind::I64;
+    }
+    return resolve_func_type_ref(mod,
+                                 ref,
+                                 type_params,
+                                 generic_index,
+                                 *variant_index,
+                                 *struct_index,
+                                 *tuple_len,
+                                 tuple_types,
+                                 tuple_variant_indices,
+                                 tuple_struct_indices,
+                                 span,
+                                 array_elem_shape_index_out,
+                                 associated_name_out);
 }
 
 static u32 collection_element_shape(const HirModule& mod, u32 index) {
@@ -3588,9 +3651,12 @@ struct WsOutputLiteralBounds {
 static WsOutputLiteralBounds ws_output_literal_bounds(
     const HirExpr& value, const HirLocal* locals, u32 count, u32& visits, u32 depth = 0) {
     if (++visits > 4096 || depth > 128) return {0, true, false};
-    if (value.kind == HirExprKind::StrLit)
-        return {value.str_value.len, ws_valid_text_payload(value.str_value)};
-    if (value.kind == HirExprKind::BytesLit) return {value.str_value.len, true};
+    if (value.kind == HirExprKind::StrLit || value.kind == HirExprKind::BytesLit) {
+        u32 length = 0;
+        if (!range_int(value.str_value.len).to(&length)) return {0, true, false};
+        return {length,
+                value.kind == HirExprKind::BytesLit || ws_valid_text_payload(value.str_value)};
+    }
     if (value.kind == HirExprKind::LocalRef) {
         for (u32 i = 0; i < count; ++i)
             if (locals[i].ref_index == value.local_index)
@@ -6530,7 +6596,7 @@ static FrontendResult<HirExpr> function_call_body(const HirFunction& fn,
         hir_has_string_construction(fn.body) || fn.body.type == HirTypeKind::Struct ||
         fn.body.type == HirTypeKind::Tuple || fn.body.type == HirTypeKind::Variant ||
         fn.body.type == HirTypeKind::Bool || fn.body.type == HirTypeKind::Bytes ||
-        fn.body.type == HirTypeKind::Collected;
+        fn.body.type == HirTypeKind::I64 || fn.body.type == HirTypeKind::Collected;
     if (!kLexical && (!kValueBody || fn.lexical_body_index >= fn.exprs.len)) return fn.body;
     if (fn.lexical_body_index >= fn.exprs.len)
         return frontend_error(FrontendError::UnsupportedSyntax,
@@ -7853,7 +7919,9 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                 if (!value) return core::make_unexpected(value.error());
                 if (value->may_nil || value->may_error ||
                     (kForward ? value->type != HirTypeKind::Str && value->type != HirTypeKind::Bytes
-                              : value->type != (i == 0 ? HirTypeKind::I32 : HirTypeKind::Str)))
+                              : (i == 0 ? (value->type != HirTypeKind::I32 &&
+                                           value->type != HirTypeKind::I64)
+                                        : value->type != HirTypeKind::Str)))
                     return frontend_error(FrontendError::UnsupportedSyntax, call.args[i]->span);
                 ConstValue known{};
                 if (const_eval_expr(value.value(), locals, local_count, &known, 0)) {
@@ -12430,7 +12498,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 expr.name.eq(lit_str("isBinary")))
                 out.type = HirTypeKind::Bool;
             else if (expr.name.eq(lit_str("len")))
-                out.type = HirTypeKind::I32;
+                out.type = HirTypeKind::I64;
             else if (expr.name.eq(lit_str("text")))
                 out.type = HirTypeKind::Str;
             else if (expr.name.eq(lit_str("payload")))
@@ -23657,19 +23725,19 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 tuple_len = 0;
                 return HirTypeKind::Associated;
             }
-            return resolve_func_type_ref(mod,
-                                         ref,
-                                         nullptr,
-                                         generic_index,
-                                         variant_index,
-                                         struct_index,
-                                         tuple_len,
-                                         tuple_types,
-                                         tuple_variant_indices,
-                                         tuple_struct_indices,
-                                         item.protocol.span,
-                                         nullptr,
-                                         associated_name);
+            return resolve_function_signature_type_ref(mod,
+                                                       ref,
+                                                       nullptr,
+                                                       generic_index,
+                                                       &variant_index,
+                                                       &struct_index,
+                                                       &tuple_len,
+                                                       tuple_types,
+                                                       tuple_variant_indices,
+                                                       tuple_struct_indices,
+                                                       item.protocol.span,
+                                                       nullptr,
+                                                       associated_name);
         };
         for (u32 mi = 0; mi < item.protocol.methods.len; mi++) {
             HirProtocol::MethodDecl method{};
@@ -24321,33 +24389,33 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             fn.return_struct_index = concrete.value();
                         }
                     } else {
-                        auto ret_type = resolve_func_type_ref(mod,
-                                                              ret_ref,
-                                                              &fn.type_params,
-                                                              &fn.return_generic_index,
-                                                              fn.return_variant_index,
-                                                              fn.return_struct_index,
-                                                              fn.return_tuple_len,
-                                                              fn.return_tuple_types,
-                                                              fn.return_tuple_variant_indices,
-                                                              fn.return_tuple_struct_indices,
-                                                              span,
-                                                              ret_ref.name.eq(lit_str("Collected"))
-                                                                  ? &fn.return_shape_index
+                        auto ret_type = resolve_function_signature_type_ref(
+                            mod,
+                            ret_ref,
+                            &fn.type_params,
+                            &fn.return_generic_index,
+                            &fn.return_variant_index,
+                            &fn.return_struct_index,
+                            &fn.return_tuple_len,
+                            fn.return_tuple_types,
+                            fn.return_tuple_variant_indices,
+                            fn.return_tuple_struct_indices,
+                            span,
+                            ret_ref.name.eq(lit_str("Collected")) ? &fn.return_shape_index
                                                                   : nullptr,
-                                                              &fn.return_associated_name);
+                            &fn.return_associated_name);
                         if (!ret_type) return core::make_unexpected(ret_type.error());
                         fn.return_type = ret_type.value();
                     }
                 } else {
-                    auto ret_type = resolve_func_type_ref(
+                    auto ret_type = resolve_function_signature_type_ref(
                         mod,
                         ret_ref,
                         &fn.type_params,
                         &fn.return_generic_index,
-                        fn.return_variant_index,
-                        fn.return_struct_index,
-                        fn.return_tuple_len,
+                        &fn.return_variant_index,
+                        &fn.return_struct_index,
+                        &fn.return_tuple_len,
                         fn.return_tuple_types,
                         fn.return_tuple_variant_indices,
                         fn.return_tuple_struct_indices,
@@ -24358,14 +24426,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     fn.return_type = ret_type.value();
                 }
             } else {
-                auto ret_type = resolve_func_type_ref(
+                auto ret_type = resolve_function_signature_type_ref(
                     mod,
                     ast_func.return_type,
                     &fn.type_params,
                     &fn.return_generic_index,
-                    fn.return_variant_index,
-                    fn.return_struct_index,
-                    fn.return_tuple_len,
+                    &fn.return_variant_index,
+                    &fn.return_struct_index,
+                    &fn.return_tuple_len,
                     fn.return_tuple_types,
                     fn.return_tuple_variant_indices,
                     fn.return_tuple_struct_indices,
@@ -24480,14 +24548,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             param.struct_index = concrete.value();
                         }
                     } else {
-                        auto param_type = resolve_func_type_ref(
+                        auto param_type = resolve_function_signature_type_ref(
                             mod,
                             param_ref,
                             &fn.type_params,
                             &param.generic_index,
-                            param.variant_index,
-                            param.struct_index,
-                            param.tuple_len,
+                            &param.variant_index,
+                            &param.struct_index,
+                            &param.tuple_len,
                             param.tuple_types,
                             param.tuple_variant_indices,
                             param.tuple_struct_indices,
@@ -24498,14 +24566,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         param.type = param_type.value();
                     }
                 } else {
-                    auto param_type = resolve_func_type_ref(
+                    auto param_type = resolve_function_signature_type_ref(
                         mod,
                         param_ref,
                         &fn.type_params,
                         &param.generic_index,
-                        param.variant_index,
-                        param.struct_index,
-                        param.tuple_len,
+                        &param.variant_index,
+                        &param.struct_index,
+                        &param.tuple_len,
                         param.tuple_types,
                         param.tuple_variant_indices,
                         param.tuple_struct_indices,
@@ -24516,14 +24584,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     param.type = param_type.value();
                 }
             } else {
-                auto param_type = resolve_func_type_ref(
+                auto param_type = resolve_function_signature_type_ref(
                     mod,
                     param_ref,
                     &fn.type_params,
                     &param.generic_index,
-                    param.variant_index,
-                    param.struct_index,
-                    param.tuple_len,
+                    &param.variant_index,
+                    &param.struct_index,
+                    &param.tuple_len,
                     param.tuple_types,
                     param.tuple_variant_indices,
                     param.tuple_struct_indices,
@@ -25294,33 +25362,33 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             fn.return_struct_index = concrete.value();
                         }
                     } else {
-                        auto ret_type = resolve_func_type_ref(mod,
-                                                              ret_ref,
-                                                              &fn.type_params,
-                                                              &fn.return_generic_index,
-                                                              fn.return_variant_index,
-                                                              fn.return_struct_index,
-                                                              fn.return_tuple_len,
-                                                              fn.return_tuple_types,
-                                                              fn.return_tuple_variant_indices,
-                                                              fn.return_tuple_struct_indices,
-                                                              item.func.span,
-                                                              ret_ref.name.eq(lit_str("Collected"))
-                                                                  ? &fn.return_shape_index
+                        auto ret_type = resolve_function_signature_type_ref(
+                            mod,
+                            ret_ref,
+                            &fn.type_params,
+                            &fn.return_generic_index,
+                            &fn.return_variant_index,
+                            &fn.return_struct_index,
+                            &fn.return_tuple_len,
+                            fn.return_tuple_types,
+                            fn.return_tuple_variant_indices,
+                            fn.return_tuple_struct_indices,
+                            item.func.span,
+                            ret_ref.name.eq(lit_str("Collected")) ? &fn.return_shape_index
                                                                   : nullptr,
-                                                              &fn.return_associated_name);
+                            &fn.return_associated_name);
                         if (!ret_type) return core::make_unexpected(ret_type.error());
                         fn.return_type = ret_type.value();
                     }
                 } else {
-                    auto ret_type = resolve_func_type_ref(
+                    auto ret_type = resolve_function_signature_type_ref(
                         mod,
                         ret_ref,
                         &fn.type_params,
                         &fn.return_generic_index,
-                        fn.return_variant_index,
-                        fn.return_struct_index,
-                        fn.return_tuple_len,
+                        &fn.return_variant_index,
+                        &fn.return_struct_index,
+                        &fn.return_tuple_len,
                         fn.return_tuple_types,
                         fn.return_tuple_variant_indices,
                         fn.return_tuple_struct_indices,
@@ -25331,14 +25399,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     fn.return_type = ret_type.value();
                 }
             } else {
-                auto ret_type = resolve_func_type_ref(
+                auto ret_type = resolve_function_signature_type_ref(
                     mod,
                     ret_ref,
                     &fn.type_params,
                     &fn.return_generic_index,
-                    fn.return_variant_index,
-                    fn.return_struct_index,
-                    fn.return_tuple_len,
+                    &fn.return_variant_index,
+                    &fn.return_struct_index,
+                    &fn.return_tuple_len,
                     fn.return_tuple_types,
                     fn.return_tuple_variant_indices,
                     fn.return_tuple_struct_indices,
@@ -25454,14 +25522,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             param.struct_index = concrete.value();
                         }
                     } else {
-                        auto param_type = resolve_func_type_ref(
+                        auto param_type = resolve_function_signature_type_ref(
                             mod,
                             param_ref,
                             &fn.type_params,
                             &param.generic_index,
-                            param.variant_index,
-                            param.struct_index,
-                            param.tuple_len,
+                            &param.variant_index,
+                            &param.struct_index,
+                            &param.tuple_len,
                             param.tuple_types,
                             param.tuple_variant_indices,
                             param.tuple_struct_indices,
@@ -25472,14 +25540,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         param.type = param_type.value();
                     }
                 } else {
-                    auto param_type = resolve_func_type_ref(
+                    auto param_type = resolve_function_signature_type_ref(
                         mod,
                         param_ref,
                         &fn.type_params,
                         &param.generic_index,
-                        param.variant_index,
-                        param.struct_index,
-                        param.tuple_len,
+                        &param.variant_index,
+                        &param.struct_index,
+                        &param.tuple_len,
                         param.tuple_types,
                         param.tuple_variant_indices,
                         param.tuple_struct_indices,
@@ -25490,14 +25558,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     param.type = param_type.value();
                 }
             } else {
-                auto param_type = resolve_func_type_ref(
+                auto param_type = resolve_function_signature_type_ref(
                     mod,
                     param_ref,
                     &fn.type_params,
                     &param.generic_index,
-                    param.variant_index,
-                    param.struct_index,
-                    param.tuple_len,
+                    &param.variant_index,
+                    &param.struct_index,
+                    &param.tuple_len,
                     param.tuple_types,
                     param.tuple_variant_indices,
                     param.tuple_struct_indices,

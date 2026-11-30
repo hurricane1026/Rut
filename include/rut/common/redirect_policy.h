@@ -181,7 +181,9 @@ inline bool redirect_policy_table_valid(const RedirectPolicySpec* specs, u32 cou
                               specs[i].target_path,
                               specs[i].body};
         for (const Str field : fields) {
-            const auto kNext = total + range_int{field.len};
+            range_int<0, __int128_t{kRedirectPolicyBytes} + 1> field_len;
+            if (!field_len.try_set(field.len)) return false;
+            const auto kNext = total + field_len;
             if (!total.try_set(kNext.to<i64>())) return false;
         }
         for (u32 j = 0; j < i; j++) {

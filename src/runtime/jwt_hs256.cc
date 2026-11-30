@@ -1,6 +1,7 @@
 #include "rut/runtime/jwt_hs256.h"
 
 #include "rut/common/byte_span.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/json.h"
@@ -23,7 +24,7 @@ bool ranges_overlap(const void* left, u32 left_length, const void* right, u32 ri
 }
 
 bool valid_claim_string(Str value) {
-    if (!value.ptr || value.len == 0 || value.len > json::kMaxBytes) return false;
+    if (!value.ptr || value.len <= 0 || value.len > json::kMaxBytes) return false;
     u32 position = 0;
     while (position < value.len) {
         u32 codepoint = 0;
@@ -80,26 +81,34 @@ bool issue(Str key,
            u32 capacity,
            u32& output_len) {
     output_len = 0;
-    if (ranges_overlap(output, capacity, key.ptr, key.len) ||
-        ranges_overlap(output, capacity, subject.ptr, subject.len) ||
-        ranges_overlap(output, capacity, issuer.ptr, issuer.len) ||
-        ranges_overlap(output, capacity, audience.ptr, audience.len) ||
-        (include_id && ranges_overlap(output, capacity, token_id.ptr, token_id.len)) ||
-        (include_scope && ranges_overlap(output, capacity, scope.ptr, scope.len)) ||
-        ranges_overlap(&output_len, sizeof(output_len), output, capacity) ||
-        ranges_overlap(&output_len, sizeof(output_len), key.ptr, key.len) ||
-        ranges_overlap(&output_len, sizeof(output_len), subject.ptr, subject.len) ||
-        ranges_overlap(&output_len, sizeof(output_len), issuer.ptr, issuer.len) ||
-        ranges_overlap(&output_len, sizeof(output_len), audience.ptr, audience.len) ||
-        (include_id &&
-         ranges_overlap(&output_len, sizeof(output_len), token_id.ptr, token_id.len)) ||
-        (include_scope && ranges_overlap(&output_len, sizeof(output_len), scope.ptr, scope.len)))
-        return false;
     if (!key.ptr || key.len < 32 || key.len > kMaxJwtHs256KeyBytes ||
         !valid_claim_string(subject) || !valid_claim_string(issuer) ||
         !valid_claim_string(audience) || (include_id && !valid_claim_string(token_id)) ||
         (include_scope && !jwt_scope_list_valid(scope)) || unix_seconds <= 0 || ttl_seconds <= 0 ||
         ttl_seconds > 86400 || unix_seconds > 0x7fffffffffffffffLL - ttl_seconds || !output)
+        return false;
+    using InputLength = range_int<0, __int128_t{json::kMaxBytes} + 1>;
+    InputLength key_length, subject_length, issuer_length, audience_length, id_length, scope_length;
+    if (!key_length.try_set(key.len) || !subject_length.try_set(subject.len) ||
+        !issuer_length.try_set(issuer.len) || !audience_length.try_set(audience.len) ||
+        (include_id && !id_length.try_set(token_id.len)) ||
+        (include_scope && !scope_length.try_set(scope.len)))
+        return false;
+    if (ranges_overlap(output, capacity, key.ptr, key_length.to<u32>()) ||
+        ranges_overlap(output, capacity, subject.ptr, subject_length.to<u32>()) ||
+        ranges_overlap(output, capacity, issuer.ptr, issuer_length.to<u32>()) ||
+        ranges_overlap(output, capacity, audience.ptr, audience_length.to<u32>()) ||
+        (include_id && ranges_overlap(output, capacity, token_id.ptr, id_length.to<u32>())) ||
+        (include_scope && ranges_overlap(output, capacity, scope.ptr, scope_length.to<u32>())) ||
+        ranges_overlap(&output_len, sizeof(output_len), output, capacity) ||
+        ranges_overlap(&output_len, sizeof(output_len), key.ptr, key_length.to<u32>()) ||
+        ranges_overlap(&output_len, sizeof(output_len), subject.ptr, subject_length.to<u32>()) ||
+        ranges_overlap(&output_len, sizeof(output_len), issuer.ptr, issuer_length.to<u32>()) ||
+        ranges_overlap(&output_len, sizeof(output_len), audience.ptr, audience_length.to<u32>()) ||
+        (include_id &&
+         ranges_overlap(&output_len, sizeof(output_len), token_id.ptr, id_length.to<u32>())) ||
+        (include_scope &&
+         ranges_overlap(&output_len, sizeof(output_len), scope.ptr, scope_length.to<u32>())))
         return false;
 
     char payload[kMaxJwtHs256PayloadBytes];

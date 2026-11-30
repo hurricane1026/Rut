@@ -2,18 +2,18 @@
 
 namespace rut::test::ws_general_expressions {
 inline constexpr const char* kSource = R"rut(upstream backend at "127.0.0.1:9999"
-func allowed(_ size: i32, _ client: bool) -> bool =>
+func allowed(_ size: i64, _ client: bool) -> bool =>
     !client || bitwise.and(size, 3) == 2
-func maybeCount(_ msg: WebSocketMessage) -> i32 {
+func maybeCount(_ msg: WebSocketMessage) -> i64 {
     if msg.fromClient { msg.len + 1 } else { nil }
 }
 route POST "/http" {
-    let size = req.bodyBytes.count + 1
+    let size = i64(req.bodyBytes.count) + 1
     guard allowed(size, true) else { return 403 }
     return 200
 }
 route GET "/ws" { return websocket(backend) { msg in
-    let size = msg.payload.count + 1
+    let size = msg.len + 1
     guard size >= 1 else { msg.close() }
     guard size <= 12 else { msg.close() }
     guard allowed(size, msg.fromClient) else { msg.drop() }

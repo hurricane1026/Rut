@@ -44,7 +44,7 @@ route GET "/many" { return websocket(ws) { msg in
     guard msg.len >= 0 else { msg.drop() }
     guard msg.len < 999 else { msg.drop() }
     guard msg.isText || msg.isBinary else { msg.drop() }
-    guard msg.payload.count == msg.len else { msg.drop() }
+    guard i64(msg.payload.count) == msg.len else { msg.drop() }
     guard !msg.fromClient || accepted(msg.text) else { msg.drop() }
     msg.forward()
 } }

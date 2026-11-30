@@ -10,7 +10,7 @@
 namespace rut::test::ws_bool_select {
 inline constexpr char kSource[] = R"rut(upstream ws at "127.0.0.1:9999"
 func identity<T>(_ value: T) -> T => value
-func accepted(_ client: bool, _ text: bool, _ size: i32) -> bool {
+func accepted(_ client: bool, _ text: bool, _ size: i64) -> bool {
     if client { text && size <= 4 } else { !text || size == 0 }
 }
 func nested(_ msg: WebSocketMessage) -> bool {
@@ -33,7 +33,7 @@ route GET "/direct" { return websocket(ws) { msg in
     msg.forward()
 } }
 route GET "/let" { return websocket(ws) { msg in
-    let allowed: bool = identity(accepted(msg.fromClient, msg.isText, msg.payload.count))
+    let allowed: bool = identity(accepted(msg.fromClient, msg.isText, msg.len))
     guard !allowed == false else { msg.drop() }
     msg.forward()
 } }
@@ -50,7 +50,7 @@ route GET "/optional" { return websocket(ws) { msg in
     msg.forward(bytes)
 } }
 route POST "/http" {
-    guard accepted(true, req.bodyBytes.isEmpty, req.bodyBytes.count) else { return 403 }
+    guard accepted(true, req.bodyBytes.isEmpty, i64(req.bodyBytes.count)) else { return 403 }
     return 200
 }
 )rut";

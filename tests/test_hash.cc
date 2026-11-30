@@ -478,6 +478,7 @@ TEST(password, random_salt_failure_and_preflight) {
         return -1;
     };
     CHECK(!detail::password_hash_random({}, output, sizeof(output), length, entropy));
+    CHECK(!detail::password_hash_random({"x", -1}, output, sizeof(output), length, entropy));
     CHECK(!detail::password_hash_random({nullptr, 3}, output, sizeof(output), length, entropy));
     CHECK(!detail::password_hash_random(
         lit_str("password"), nullptr, sizeof(output), length, entropy));
@@ -556,6 +557,7 @@ TEST(password_worker, lifecycle_and_invalid_inputs) {
     REQUIRE(worker.start().has_value());
     CHECK(!worker.start().has_value());
     CHECK(worker.submit({}, kPasswordRecord).owner == nullptr);
+    CHECK(worker.submit({"x", INT64_MIN}, kPasswordRecord).owner == nullptr);
     CHECK(worker.submit({nullptr, 1}, kPasswordRecord).owner == nullptr);
     char oversized[kPasswordMaxBytes + 1]{};
     CHECK(worker.submit({oversized, sizeof(oversized)}, kPasswordRecord).owner == nullptr);
@@ -856,4 +858,12 @@ TEST(hash, consistent_hash_distribution_remapping_and_eligibility) {
 
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
+}
+
+TEST(password, rejects_negative_signed_password_before_derivation) {
+    char output[kPasswordRecordBytes]{};
+    u32 length = 17;
+    CHECK(!password_hash({"x", -1}, {kPasswordSalt, 16}, output, sizeof(output), length));
+    CHECK_EQ(length, 0u);
+    CHECK(!password_verify({"x", INT64_MIN}, kPasswordRecord));
 }

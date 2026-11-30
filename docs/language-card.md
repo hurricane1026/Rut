@@ -1707,7 +1707,7 @@ route "/ws" { return websocket(chatH2) }
 return websocket(chat)
 
 // `message` is a borrowed WebSocketMessage (any parameter name is valid).
-// fromClient/isText/isBinary: bool; len: i32; text: str; payload: Bytes.
+// fromClient/isText/isBinary: bool; len: i64; text: str; payload: Bytes.
 // Text is validated UTF-8 before dispatch. Binary can contain arbitrary bytes;
 // text is still its raw byte view, not an assertion that Binary is UTF-8.
 // payload.count / payload.isEmpty measure bytes; no implicit Bytes/String cast.

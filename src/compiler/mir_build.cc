@@ -960,8 +960,8 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
             (kForward
                  ? (expr.lhs->type != HirTypeKind::Str && expr.lhs->type != HirTypeKind::Bytes) ||
                        expr.rhs || expr.int_value != (expr.lhs->type == HirTypeKind::Bytes ? 2 : 1)
-                 : expr.lhs->type != HirTypeKind::I32 || !expr.rhs ||
-                       expr.rhs->type != HirTypeKind::Str || expr.rhs->may_nil ||
+                 : (expr.lhs->type != HirTypeKind::I32 && expr.lhs->type != HirTypeKind::I64) ||
+                       !expr.rhs || expr.rhs->type != HirTypeKind::Str || expr.rhs->may_nil ||
                        expr.rhs->may_error))
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
         auto lhs = mir_value(*expr.lhs, module, fn, ctx);
@@ -1019,7 +1019,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         if ((kText && expr.type == HirTypeKind::Str) ||
             (kBytes && expr.type == HirTypeKind::Bytes) ||
             (kBool && expr.type == HirTypeKind::Bool) ||
-            (expr.str_value.eq(lit_str("len")) && expr.type == HirTypeKind::I32) ||
+            (expr.str_value.eq(lit_str("len")) && expr.type == HirTypeKind::I64) ||
             (expr.str_value.eq(lit_str("kind")) &&
              expr.type == HirTypeKind::WebSocketMessageKind) ||
             (expr.str_value.eq(lit_str("direction")) &&

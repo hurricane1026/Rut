@@ -1397,14 +1397,17 @@ TEST(rate_limit_dsl, decorator_compiles_to_route_limit) {
     rir.destroy();
 }
 
-TEST(rate_limit_dsl, rejects_unrepresentable_window_duration) {
+TEST(rate_limit_dsl, rejects_unrepresentable_gcra_interval_after_i64_parse) {
     using namespace rut;
     const char* src =
-        "@rateLimit(limit: 1, window: 4294967295h)\n"
+        "@rateLimit(limit: 1, window: 9223372036854775807s)\n"
         "route GET \"/api\" { return 200 }\n";
     auto lexed = lex(Str{src, static_cast<u32>(strlen(src))});
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
+    // The i64 duration itself is valid; the decorator must reject the derived
+    // microsecond interval because it cannot be represented by the u64 GCRA
+    // fields.  This is intentionally far beyond the old u32-second boundary.
     CHECK_FALSE(ast);
 }
 
@@ -1430,7 +1433,7 @@ TEST(rate_limit_dsl, accepts_exact_u32_second_window_boundary) {
     rir.destroy();
 }
 
-TEST(rate_limit_dsl, rejects_one_millisecond_past_u32_second_window_boundary) {
+TEST(rate_limit_dsl, accepts_one_millisecond_past_legacy_u32_second_boundary) {
     using namespace rut;
     const char* src =
         "@rateLimit(limit: 1, window: 4294967295001ms)\n"
@@ -1438,7 +1441,18 @@ TEST(rate_limit_dsl, rejects_one_millisecond_past_u32_second_window_boundary) {
     auto lexed = lex(Str{src, static_cast<u32>(strlen(src))});
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
-    CHECK_FALSE(ast);
+    REQUIRE(ast);
+    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto hir = analyze_file(*ast_owned);
+    REQUIRE(hir);
+    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto mir = build_mir(*hir_owned);
+    REQUIRE(mir);
+    std::unique_ptr<MirModule> mir_owned(mir.value());
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(*mir_owned, rir));
+    CHECK_EQ(rir.module.functions[0].rate_limit.rules[0].window_sec, 4294967296);
+    rir.destroy();
 }
 
 TEST(rate_limit_dsl, rejects_unrepresentable_burst_tau) {
@@ -1567,6 +1581,11 @@ TEST(timer_dsl, registration_idempotent_for_timer_only) {
     rir.destroy();
 }
 #endif  // RUT_ENABLE_JIT_TESTS
+#if !RUT_ENABLE_JIT_TESTS
+int main(int argc, char** argv) {
+    return rut::test::run_all(argc, argv);
+}
+#endif
 
 // A non-empty timer body must end in an explicit terminal statement, exactly
 // like a route body (a body that never returns has nothing observable to do
@@ -2081,7 +2100,6 @@ TEST(timer_dsl, body_guard_else_path_executes) {
     rir.destroy();
 }
 #endif  // RUT_ENABLE_JIT_TESTS
-
 // `guard match` fail arms live in mod.guard_match_arms; a `=> forward u` arm
 // must be rejected in a timer body like any other forward (PR #171 review).
 TEST(timer_dsl, rejects_guard_match_forward_in_body) {
@@ -54965,16 +54983,17 @@ TEST(route, public_paired_head_source_connect_failure) {
 }
 #endif
 
-int main(int argc, char** argv) {
-    return rut::test::run_all(argc, argv);
-}
-
+#if RUT_ENABLE_JIT_TESTS
 static u64 event_loop_ready_wait_handler(void*, jit::HandlerCtx* ctx, const u8*, u32, void*) {
     if (ctx->state != 0 && (ctx->resume_event_kind != static_cast<u32>(jit::YieldKind::Send) ||
                             ctx->resume_event_result != 0))
         return jit::HandlerResult::make_status(500).pack();
     if (ctx->state == 256) return jit::HandlerResult::make_status(204).pack();
     return jit::HandlerResult::make_yield(ctx->state + 1, jit::YieldKind::Send).pack();
+}
+
+int main(int argc, char** argv) {
+    return rut::test::run_all(argc, argv);
 }
 
 template <typename Loop>
@@ -55181,3 +55200,4 @@ TEST(route, failover_configuration_rejects_invalid_masks_and_duplicates) {
     target.addrs[1] = target.addrs[0];
     CHECK_FALSE(target.failover_valid());
 }
+#endif  // RUT_ENABLE_JIT_TESTS

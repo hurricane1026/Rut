@@ -632,7 +632,9 @@ struct ConnectionBase {
             if (!byte_span_within(source_chars, source_len, value.ptr, value.len)) continue;
             // Both operands fit in u32. Their i64 difference fits in u32 only
             // when this value fits in the remaining space.
-            if (!(range_int(remaining) - range_int(value.len)).to(&remaining)) return false;
+            range_int<0, UINT32_MAX + 1LL> value_len;
+            if (!value_len.try_set(value.len) || !(range_int(remaining) - value_len).to(&remaining))
+                return false;
         }
 
         response_header_buf.reset();
@@ -2351,8 +2353,8 @@ struct ConnectionBase {
         ws_forward_text_count = 0;
         ws_c2u.reset();
         ws_u2c.reset();
-        ws_c2u.message_len = 0;
-        ws_u2c.message_len = 0;
+        ws_c2u.message_len = {};
+        ws_u2c.message_len = {};
         ws_c2u_msg = nullptr;
         ws_u2c_msg = nullptr;
         ws_c2u_out = nullptr;

@@ -275,7 +275,11 @@ u16 RouteTrie::match_key(Str path,
             if (is_param_segment(kName)) {
                 if (captured < kCap) {
                     const Str name = kName.slice(1, kName.len);
-                    out_params[captured++] = RouteParam{name.ptr, name.len, kValue.ptr, kValue.len};
+                    u32 name_len = 0;
+                    u32 value_len = 0;
+                    if (!range_int(name.len).to(&name_len) || !range_int(kValue.len).to(&value_len))
+                        return TrieNode::kInvalidRoute;
+                    out_params[captured++] = RouteParam{name.ptr, name_len, kValue.ptr, value_len};
                 }
             } else if (!kName.eq(kValue)) {
                 break;
@@ -395,8 +399,12 @@ u16 RouteTrie::match_key(Str path,
             if (!is_param_segment(kName)) continue;
             const Str kValue = segs[i];
             const Str name = kName.slice(1, kName.len);
+            u32 name_len = 0;
+            u32 value_len = 0;
+            if (!range_int(name.len).to(&name_len) || !range_int(kValue.len).to(&value_len))
+                return TrieNode::kInvalidRoute;
             out_params[(*out_param_count)++] =
-                RouteParam{name.ptr, name.len, kValue.ptr, kValue.len};
+                RouteParam{name.ptr, name_len, kValue.ptr, value_len};
         }
     }
     return best.route_idx;

@@ -709,3 +709,30 @@ TEST(jwt_hs256_issue, scope_list_preserves_bytes_and_matches_independent_signatu
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
+
+TEST(jwt_hs256_issue, rejects_invalid_signed_spans_before_overlap_checks) {
+    char output[128]{};
+    const char key[32]{};
+    u32 length = 17;
+    CHECK(!jwt_hs256_issue({key, sizeof(key)},
+                           {"x", -1},
+                           lit_str("iss"),
+                           lit_str("aud"),
+                           1,
+                           1,
+                           output,
+                           sizeof(output),
+                           length));
+    CHECK_EQ(length, 0u);
+    length = 17;
+    CHECK(!jwt_hs256_issue({"x", INT64_MAX},
+                           lit_str("sub"),
+                           lit_str("iss"),
+                           lit_str("aud"),
+                           1,
+                           1,
+                           output,
+                           sizeof(output),
+                           length));
+    CHECK_EQ(length, 0u);
+}

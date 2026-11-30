@@ -39,7 +39,9 @@ constexpr i64 kMaxBufferedResponse =
         --text.len;
     }
     while (text.len) {
-        const char last = *(text.ptr + range_int{text.len}.index() - 1);
+        range_int<1, __int128_t{INT64_MAX} + 1> text_len;
+        if (!text_len.try_set(text.len)) return text;
+        const char last = *(text.ptr + text_len.index() - 1);
         if (last != ' ' && last != '\t') break;
         --text.len;
     }
@@ -47,8 +49,9 @@ constexpr i64 kMaxBufferedResponse =
 }
 [[nodiscard]] bool decimal(Str text, u32* value) {
     text = trim(text);
-    if (text.len >= 2 && text.ptr[0] == '"' &&
-        *(text.ptr + range_int{text.len}.index() - 1) == '"') {
+    range_int<2, __int128_t{INT64_MAX} + 1> text_len;
+    if (text.len >= 2 && text.ptr[0] == '"' && text_len.try_set(text.len) &&
+        *(text.ptr + text_len.index() - 1) == '"') {
         ++text.ptr;
         --text.len;
         --text.len;

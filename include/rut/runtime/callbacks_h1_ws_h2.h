@@ -20,8 +20,10 @@ void h1ws_h2_drive(Loop*, Connection&);
                                           u32 capacity) {
     u32 used = 0;
     auto put = [&](Str value) {
+        range_int<0, UINT32_MAX + 1LL> value_len;
+        if (!value_len.try_set(value.len)) return false;
         const auto offset = range_int(used);
-        const auto end = offset + range_int(value.len);
+        const auto end = offset + value_len;
         if (end.value() > capacity) return false;
         __builtin_memcpy(output + offset.index(), value.ptr, value.len);
         used = end.min(range_int(capacity)).to<u32>();
@@ -292,13 +294,17 @@ inline bool h1ws_h2_hop_header(const ParsedRequest& req, Str name) {
                 --token.len;
             }
             while (token.len) {
-                const char last = token.ptr[range_int{token.len}.template to<i64>() - 1];
+                range_int<1, UINT32_MAX + 1LL> token_len;
+                if (!token_len.try_set(token.len)) return false;
+                const char last = token.ptr[token_len.index() - 1];
                 if (last != ' ' && last != '\t') break;
                 --token.len;
             }
             if (http_header_name_eq_ci(name.ptr, name.len, token.ptr, token.len)) return true;
             if (end == header.value.len) break;
-            start = (range_int(end) + range_int<1, 2>{}).min(range_int(header.value.len)).to<u32>();
+            range_int<0, UINT32_MAX + 1LL> header_len;
+            if (!header_len.try_set(header.value.len)) return false;
+            start = (range_int(end) + range_int<1, 2>{}).min(header_len).to<u32>();
         }
     }
     return false;
@@ -389,8 +395,10 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
                 names[range_int{used}.template to<i64>() + range_int{j}.template to<i64>()] =
                     kCh >= 'A' && kCh <= 'Z' ? static_cast<char>(kCh + 'a' - 'A') : kCh;
             }
-            hs[n++] = {{names + range_int{used}.template to<i64>(), h.name.len}, h.value};
-            used = (range_int(used) + range_int(h.name.len))
+            range_int<0, UINT32_MAX + 1LL> name_len;
+            if (!name_len.try_set(h.name.len)) return false;
+            hs[n++] = {{names + range_int{used}.template to<i64>(), name_len.to<u32>()}, h.value};
+            used = (range_int(used) + name_len)
                        .min(range_int<sizeof(names),
                                       range_int<(sizeof(names)), __int128_t{(sizeof(names))} + 1>{}
                                               .template to<i64>() +

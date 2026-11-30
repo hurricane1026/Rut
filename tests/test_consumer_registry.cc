@@ -538,3 +538,8 @@ TEST(consumer_registry, credential_group_schema_is_strict_and_membership_is_snap
     CHECK((Str{bytes, inherited.len}.eq(lit_str(
         R"({"consumerId":"alice","credentialId":"inherited","method":"bearer","groups":["reader","admin"]})"))));
 }
+
+TEST(consumer_registry, rejects_negative_credential_name) {
+    CHECK(!consumer_credential_name_valid({"x", -1}));
+    CHECK(!consumer_credential_name_valid({"x", INT64_MIN}));
+}

@@ -104,7 +104,7 @@ bool PasswordWorker::drain_completions() {
 }
 
 PasswordTask PasswordWorker::submit(Str password, Str record) {
-    if (!started || next_generation == 0 || !password.ptr || password.len == 0 ||
+    if (!started || next_generation == 0 || !password.ptr || password.len <= 0 ||
         password.len > kPasswordMaxBytes || !record.ptr || record.len != kPasswordRecordBytes)
         return {};
     for (u32 i = 0; i < kCapacity; ++i) {

@@ -126,9 +126,14 @@ inline bool forward_target_transform_table_valid(const ForwardTargetTransformSpe
     range_int<0, __int128_t{kForwardTargetTransformBytes} + 1> total;
     for (u32 i = 0; i < count; i++) {
         if (!forward_target_transform_spec_valid(specs[i])) return false;
-        const auto kAfterStrip = total + range_int{specs[i].strip_prefix.len};
+        range_int<0, __int128_t{kForwardTargetTransformBytes} + 1> strip_len;
+        range_int<0, __int128_t{kForwardTargetTransformBytes} + 1> replacement_len;
+        if (!strip_len.try_set(specs[i].strip_prefix.len) ||
+            !replacement_len.try_set(specs[i].replace_prefix.len))
+            return false;
+        const auto kAfterStrip = total + strip_len;
         if (!total.try_set(kAfterStrip.to<i64>())) return false;
-        const auto kAfterReplacement = total + range_int{specs[i].replace_prefix.len};
+        const auto kAfterReplacement = total + replacement_len;
         if (!total.try_set(kAfterReplacement.to<i64>())) return false;
         for (u32 j = 0; j < i; j++) {
             if (forward_target_transform_spec_equal(specs[i], specs[j])) return false;

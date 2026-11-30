@@ -287,7 +287,9 @@ inline bool strict_local_response_policy_table_valid_impl(
             return false;
         const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
         for (const Str field : fields) {
-            const auto kFieldEnd = total_bytes + range_int{field.len};
+            range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> field_len;
+            if (!field_len.try_set(field.len)) return false;
+            const auto kFieldEnd = total_bytes + field_len;
             if (kFieldEnd > kMaxStrictLocalResponsePolicyBytes) return false;
             if (!total_bytes.try_set(kFieldEnd.value())) return false;
         }
@@ -362,7 +364,9 @@ inline bool strict_local_response_source_table_valid_impl(
             return false;
         const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
         for (const Str field : fields) {
-            const auto kFieldEnd = total_bytes + range_int{field.len};
+            range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> field_len;
+            if (!field_len.try_set(field.len)) return false;
+            const auto kFieldEnd = total_bytes + field_len;
             if (kFieldEnd > kMaxStrictLocalResponsePolicyBytes) return false;
             if (!total_bytes.try_set(kFieldEnd.value())) return false;
         }

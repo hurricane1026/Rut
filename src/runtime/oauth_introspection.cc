@@ -155,7 +155,7 @@ bool form_request(Str body, Str authorization, json::Writer& output) {
 
 bool oauth_client_basic_authorization(Str client_id, Str client_secret, json::Writer& output) {
     const auto kValid = [](Str value) {
-        if (!value.ptr || !value.len || value.len > 256) return false;
+        if (!value.ptr || value.len <= 0 || value.len > 256) return false;
         for (u32 i = 0; i < value.len; ++i) {
             const auto kByte = static_cast<u8>(value.ptr[i]);
             if (kByte < 0x20 || kByte > 0x7e) return false;
@@ -287,8 +287,9 @@ bool oauth_token_exchange_request(json::Document& scratch,
 }
 
 bool oauth_introspection_valid(json::Document& doc, Str claims, Str audience, i64 unix_seconds) {
-    if (!audience.ptr || !audience.len || audience.len > 1024 || unix_seconds <= 0 ||
-        !doc.parse(claims) || doc.nodes[0].kind != json::Kind::Object)
+    if (!claims.ptr || claims.len <= 0 || !audience.ptr || audience.len <= 0 ||
+        audience.len > 1024 || unix_seconds <= 0 || !doc.parse(claims) ||
+        doc.nodes[0].kind != json::Kind::Object)
         return false;
     const auto kActive = doc.pointer(lit_str("/active"));
     if (kActive == json::kNone || doc.nodes[kActive].kind != json::Kind::Boolean ||

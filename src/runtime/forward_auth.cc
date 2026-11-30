@@ -20,7 +20,7 @@
 namespace rut {
 namespace {
 bool safe_field(Str name) {
-    if (!name.ptr || !name.len || name.len > 128 ||
+    if (!name.ptr || name.len <= 0 || name.len > 128 ||
         validate_response_header(name.ptr, name.len, "", 0) != HttpHeaderValidation::Ok)
         return false;
     // Neither credentials nor identities may control transport/routing or the
@@ -40,7 +40,7 @@ bool safe_field(Str name) {
     return true;
 }
 bool wire_value(Str value, u32 max) {
-    if (!value.ptr || !value.len || value.len > max) return false;
+    if (!value.ptr || value.len <= 0 || value.len > max) return false;
     for (u32 i = 0; i < value.len; ++i)
         if (static_cast<u8>(value.ptr[i]) < 0x21 || static_cast<u8>(value.ptr[i]) > 0x7e)
             return false;
@@ -49,7 +49,7 @@ bool wire_value(Str value, u32 max) {
 }  // namespace
 bool ForwardAuthPolicy::load(Str configuration) {
     *this = {};
-    if (!configuration.ptr || !configuration.len || configuration.len > 2048) return false;
+    if (!configuration.ptr || configuration.len <= 0 || configuration.len > 2048) return false;
     json::Document document;
     if (!document.parse(configuration) || document.nodes[0].kind != json::Kind::Object)
         return false;
@@ -198,7 +198,7 @@ ForwardAuthReply ForwardAuthWorker::authorize(u32 connection,
                                    policy.identity_header,
                                    static_cast<u32>(__builtin_strlen(policy.identity_header))) ||
             !wire_value(method, 16) || !wire_value(target, 2048) || target.ptr[0] != '/' ||
-            !credential.ptr || !credential.len || credential.len > 2048 ||
+            !credential.ptr || credential.len <= 0 || credential.len > 2048 ||
             validate_response_header(header.ptr, header.len, credential.ptr, credential.len) !=
                 HttpHeaderValidation::Ok)
             return {};

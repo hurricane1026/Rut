@@ -2030,11 +2030,12 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         const bool kForward = value.kind == MirValueKind::WsForward;
         if (value.type != MirTypeKind::I32 || value.may_nil || value.may_error || !value.lhs ||
             value.lhs->may_nil || value.lhs->may_error ||
-            (kForward ? value.lhs->type != MirTypeKind::Str || value.rhs ||
-                            (value.int_value != 1 && value.int_value != 2)
-                      : value.lhs->type != MirTypeKind::I32 || !value.rhs ||
-                            value.rhs->type != MirTypeKind::Str || value.rhs->may_nil ||
-                            value.rhs->may_error))
+            (kForward
+                 ? value.lhs->type != MirTypeKind::Str || value.rhs ||
+                       (value.int_value != 1 && value.int_value != 2)
+                 : (value.lhs->type != MirTypeKind::I32 && value.lhs->type != MirTypeKind::I64) ||
+                       !value.rhs || value.rhs->type != MirTypeKind::Str || value.rhs->may_nil ||
+                       value.rhs->may_error))
             return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto materialize = [&](const MirValue& child) {
             return materialize_value(child,
@@ -2105,8 +2106,9 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         const MirTypeKind kExpected = ws_message_field_is_string(field) ? MirTypeKind::Str
                                       : field == WsMessageFieldId::ConnectionRemoteAddr
                                           ? MirTypeKind::IP
-                                      : kBool ? MirTypeKind::Bool
-                                              : MirTypeKind::I32;
+                                      : kBool                             ? MirTypeKind::Bool
+                                      : field == WsMessageFieldId::Length ? MirTypeKind::I64
+                                                                          : MirTypeKind::I32;
         if (value.type != kExpected || value.may_nil || value.may_error || value.lhs != nullptr ||
             value.rhs != nullptr || value.args.len != 0 || value.field_inits.len != 0)
             return frontend_error(FrontendError::UnsupportedSyntax, span);

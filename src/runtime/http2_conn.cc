@@ -16,17 +16,17 @@ namespace {
         .to<u32>();
 }
 
-constexpr auto kFrameHeader = range_int<kFrameHeaderSize, i64{kFrameHeaderSize} + 1>{};
+constexpr auto kFrameHeader = range_int<kFrameHeaderSize, __int128_t{kFrameHeaderSize} + 1>{};
 constexpr u32 kShortControlFrame = (kFrameHeader + range_int<4, 5>{}).to<u32>();
 constexpr u32 kLongControlFrame = (kFrameHeader + range_int<8, 9>{}).to<u32>();
-using ConnectionWindow = range_int<0, i64{kMaxWindowSize} + 1>;
+using ConnectionWindow = range_int<0, range_int{kMaxWindowSize}.template to<i64>() + 1>;
 
 [[nodiscard]] bool connection_window_add(i64 current, u32 credit, i64* out) {
     ConnectionWindow window;
     ConnectionWindow next;
     if (!window.try_set(current) || !next.try_set((window + range_int{credit}).value()))
         return false;
-    *out = next.to<i64>();
+    *out = next.template to<i64>();
     return true;
 }
 
@@ -237,7 +237,7 @@ void Http2Conn::init_client() {
 namespace {
 [[nodiscard]] constexpr i64 hpack_string_length_octets(u32 value) {
     constexpr auto kPrefixMax = (1 << 7) - 1;
-    const i64 kValue = range_int{value}.to<i64>();
+    const i64 kValue = range_int{value}.template to<i64>();
     if (kValue < kPrefixMax) return 1;
     i64 n = 1;
     i64 remainder = kValue - kPrefixMax;
@@ -256,21 +256,24 @@ namespace {
 [[nodiscard]] u32 http2_write_headers(
     u8* out, u32 out_cap, u32 stream_id, const hpack::Header* hs, u32 n, bool end_stream) {
     if (out_cap < kFrameHeaderSize) return 0;
-    const i64 output_capacity = range_int{out_cap}.to<i64>();
+    const i64 output_capacity = range_int{out_cap}.template to<i64>();
     i64 o = kFrameHeaderSize;
     for (u32 i = 0; i < n; i++) {
         // Prefix width follows the actual 32-bit lengths; check in i64 so huge
         // direct inputs are rejected before any pointer arithmetic.
-        const auto field_size = range_int{hs[i].name.len} + range_int{hs[i].value.len};
-        const i64 kWorst =
-            o + field_size.to<i64>() + hpack_field_overhead(hs[i].name.len, hs[i].value.len);
+        range_int<0, UINT32_MAX + 1LL> name_len;
+        range_int<0, UINT32_MAX + 1LL> value_len;
+        if (!name_len.try_set(hs[i].name.len) || !value_len.try_set(hs[i].value.len)) return 0;
+        const auto field_size = name_len + value_len;
+        const i64 kWorst = o + field_size.template to<i64>() +
+                           hpack_field_overhead(hs[i].name.len, hs[i].value.len);
         if (kWorst > output_capacity || kWorst - kFrameHeader.value() > kMaxAllowedFrameSize)
             return 0;
         const i64 kEncoded = hpack::encode_header(out + o, hs[i].name, hs[i].value);
         // kWorst is a complete write-before bound for encode_header.
         o += kEncoded;
     }
-    range_int<0, i64{kMaxAllowedFrameSize} + 1> payload;
+    range_int<0, range_int{kMaxAllowedFrameSize}.template to<i64>() + 1> payload;
     if (!payload.try_set(o - kFrameHeader.value())) return 0;
     u8 flags = http2_flag::kEndHeaders;
     if (end_stream) flags |= http2_flag::kEndStream;
@@ -285,7 +288,7 @@ namespace {
 
 [[nodiscard]] u32 http2_write_data(
     u8* out, u32 stream_id, const u8* data, u32 len, bool end_stream) {
-    range_int<0, i64{kMaxAllowedFrameSize} + 1> payload;
+    range_int<0, range_int{kMaxAllowedFrameSize}.template to<i64>() + 1> payload;
     if (!payload.try_set(len)) return 0;
     Http2FrameHeader h;
     h.length = len;
@@ -324,11 +327,15 @@ namespace {
     }
     char tmp[19];
     u32 n = 0;
-    while (v > 0) {
-        tmp[n++] = last_decimal_digit(v % 10);
-        v /= 10;
+    range_int<0> magnitude;
+    if (!magnitude.try_set(v)) return 0;
+    while (magnitude != 0) {
+        tmp[n++] = last_decimal_digit(magnitude.to_u64());
+        const auto kQuotient = magnitude.divided_by<10>();
+        if (!magnitude.try_set(kQuotient.value())) return 0;
     }
-    for (u32 i = 0; i < n; ++i) buf[i] = tmp[n - 1 - i];
+    for (u32 i = 0; i < n; ++i)
+        buf[i] = tmp[range_int{n}.template to<i64>() - range_int{i}.template to<i64>() - 1];
     return n;
 }
 }  // namespace
@@ -370,11 +377,16 @@ namespace {
     // Room the trailing content-length line needs when there's a body, reserved
     // during the loop so the loop can't fill hblock and then overflow on the CL.
     const bool has_content_length = body_len > 0 || (headers_only && advertised_length >= 0);
-    const i64 cl_value = headers_only ? advertised_length : i64{body_len};
+    const i64 cl_value = headers_only && advertised_length >= 0
+                             ? advertised_length
+                             : range_int{body_len}.template to<i64>();
     const i64 kClReserve = has_content_length ? 14 + 19 + hpack_field_overhead(14, 19) : 0;
     for (u32 i = 0; i < nhdrs; i++) {
-        const auto field_size = range_int{hdrs[i].name.len} + range_int{hdrs[i].value.len};
-        const i64 kWorst = hb + field_size.to<i64>() +
+        range_int<0, UINT32_MAX + 1LL> name_len;
+        range_int<0, UINT32_MAX + 1LL> value_len;
+        if (!name_len.try_set(hdrs[i].name.len) || !value_len.try_set(hdrs[i].value.len)) return 0;
+        const auto field_size = name_len + value_len;
+        const i64 kWorst = hb + field_size.template to<i64>() +
                            hpack_field_overhead(hdrs[i].name.len, hdrs[i].value.len) + kClReserve;
         if (kWorst > kCapacity.value()) return 0;
         // HTTP/2 header names MUST be lowercase (RFC 7540 §8.1.2); the route
@@ -411,7 +423,7 @@ namespace {
         const u32 kClLen = headers_only ? i64_to_dec(cl_value, clbuf) : u32_to_dec(body_len, clbuf);
         if (kClLen == 0) return 0;
         const auto field_size = range_int<14, 15>{} + range_int{kClLen};
-        const i64 kWorst = hb + field_size.to<i64>() + hpack_field_overhead(14, kClLen);
+        const i64 kWorst = hb + field_size.template to<i64>() + hpack_field_overhead(14, kClLen);
         if (kWorst > kCapacity.value()) return 0;  // (reserved above)
         const i64 kClEncoded =
             enc.encode(hblock + hb, Str{"content-length", 14}, Str{clbuf, kClLen});
@@ -421,8 +433,9 @@ namespace {
 
     const bool kEndOnHeaders = headers_only ? end_stream : (body_len == 0);
     const auto data_size_with_header = kFrameHeader + range_int{body_len};
-    const i64 kNeed = kFrameHeader.value() + hb +
-                      (!headers_only && body_len > 0 ? data_size_with_header.to<i64>() : 0);
+    const i64 kNeed =
+        kFrameHeader.value() + hb +
+        (!headers_only && body_len > 0 ? data_size_with_header.template to<i64>() : 0);
     if (!headers_only && body_len > kMaxAllowedFrameSize) return 0;
     if (kNeed > out_cap) return 0;
     range_int<0, sizeof(hblock) + 1> header_bytes;
@@ -737,7 +750,8 @@ struct OutWriter {
         const auto cursor = range_int{len};
         const auto end = cursor + range_int<Size, __int128_t{Size} + 1>{};
         auto next = cursor;
-        if (!next.try_set(end.value()) || next.value() > cap) return false;
+        if (end.value() > range_int{cap}.template to<i64>() || !next.try_set(end.value()))
+            return false;
         write(out + cursor.index(), args...);
         len = next.template to<u32>();
         return true;
@@ -844,7 +858,7 @@ struct OutWriter {
 // Append a header-block fragment, guarding the assembly buffer.
 [[nodiscard]] Http2Error append_fragment(Http2Conn& c, const u8* p, u32 n) {
     constexpr auto kCap =
-        range_int<Http2Conn::kHeaderBlockCap, i64{Http2Conn::kHeaderBlockCap} + 1>{};
+        range_int<Http2Conn::kHeaderBlockCap, __int128_t{Http2Conn::kHeaderBlockCap} + 1>{};
     const auto cursor = range_int{c.hdr_block_len};
     const auto end = cursor + range_int{n};
     if (end.value() > kCap.value()) return Http2Error::CompressionError;
@@ -1117,10 +1131,12 @@ struct FrameResult {
             ConnectionWindow current;
             ConnectionWindow remaining_conn;
             const auto frame_payload = range_int{h.length};
-            if (!current.try_set(c.conn_recv_window) ||
-                !remaining_conn.try_set((current - frame_payload).value()))
+            if (!current.try_set(c.conn_recv_window)) return Http2Error::FlowControlError;
+            const i64 remaining_value = (current - frame_payload).value();
+            if (remaining_value < 0 || remaining_value > current ||
+                !remaining_conn.try_set(remaining_value))
                 return Http2Error::FlowControlError;
-            c.conn_recv_window = remaining_conn.to<i64>();
+            c.conn_recv_window = remaining_conn.template to<i64>();
 
             Http2Stream* s = c.find_stream(h.stream_id);
             if (!s || s->state == Http2StreamState::HalfClosedRemote) {
@@ -1128,7 +1144,7 @@ struct FrameResult {
                         write_rst_stream, h.stream_id, Http2Error::StreamClosed))
                     return Http2Error::InternalError;
                 // Still replenish the connection window for the consumed octets.
-                c.conn_recv_window = current.to<i64>();
+                c.conn_recv_window = current.template to<i64>();
                 if (h.length > 0 &&
                     !w.emit<kShortControlFrame>(write_window_update, u32{0}, h.length))
                     return Http2Error::InternalError;

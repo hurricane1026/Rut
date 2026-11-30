@@ -90,7 +90,9 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                 const bool kForward = inst.op == Opcode::WsForward;
                 if (inst.operand_count != (kForward ? 1u : 2u) || inst.extra_operands ||
                     !kExactType(inst.result, TypeKind::I32) ||
-                    !kExactType(inst.operands[0], kForward ? TypeKind::Str : TypeKind::I32) ||
+                    (kForward ? !kExactType(inst.operands[0], TypeKind::Str)
+                              : (!kExactType(inst.operands[0], TypeKind::I32) &&
+                                 !kExactType(inst.operands[0], TypeKind::I64))) ||
                     (kForward ? inst.imm.i32_val != 1 && inst.imm.i32_val != 2
                               : !kExactType(inst.operands[1], TypeKind::Str)))
                     return verify_fail(
@@ -103,8 +105,9 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                 const TypeKind kExpected = ws_message_field_is_string(kFieldId) ? TypeKind::Str
                                            : kFieldId == WsMessageFieldId::ConnectionRemoteAddr
                                                ? TypeKind::IP
-                                           : kBool ? TypeKind::Bool
-                                                   : TypeKind::I32;
+                                           : kBool                                ? TypeKind::Bool
+                                           : kFieldId == WsMessageFieldId::Length ? TypeKind::I64
+                                                                                  : TypeKind::I32;
                 const Type* type = inst.result != kNoValue && inst.result.id < fn->value_count &&
                                            fn->values != nullptr
                                        ? fn->values[inst.result.id].type

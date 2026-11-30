@@ -1015,3 +1015,23 @@ TEST(oauth_client, basic_authorization_bounds_and_failure_leave_output_unchanged
     CHECK_EQ(too_small.len, 3u);
     CHECK(memcmp(bytes + 1, "oldzzzzz", 8) == 0 && bytes[0] == 'z' && bytes[9] == 'z');
 }
+
+TEST(jwt_claims, rejects_negative_signed_carriers) {
+    json::Document document;
+    const Str claims = lit_str(R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200})");
+    CHECK(!jwt_claims_valid(document, {"x", -1}, lit_str("issuer"), lit_str("gateway"), 100));
+    CHECK(!jwt_has_scope(document, {"x", INT64_MIN}, lit_str("read")));
+    CHECK(!jwt_has_all_scopes(document, {"x", -1}, lit_str("read")));
+    CHECK(!jwt_has_group(document, {"x", -1}, lit_str("group")));
+    CHECK(!jwt_certificate_bound(
+        document,
+        {"x", -1},
+        lit_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")));
+    CHECK(!oauth_introspection_valid(document, {"x", INT64_MIN}, lit_str("aud"), 100));
+    CHECK(!jwt_scope_token_valid({"x", -1}));
+    CHECK(!jwt_scope_list_valid({"x", INT64_MIN}));
+    CHECK(!jwt_has_all_scopes(document, claims, {"x", -1}));
+    CHECK(!jwt_has_group(document, claims, {"x", INT64_MIN}));
+    CHECK(!jwt_claims_valid(document, claims, {"x", -1}, lit_str("gateway"), 100));
+    CHECK(!jwt_claims_valid(document, claims, lit_str("issuer"), {"x", INT64_MIN}, 100));
+}

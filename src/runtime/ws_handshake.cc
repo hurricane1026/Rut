@@ -119,9 +119,11 @@ bool request_protocols_valid(const ParsedRequest& request, u32* out_canonical_le
             if (!protocol_token_valid(kToken) ||
                 token_was_offered_before(request, i, start, kToken))
                 return false;
+            u32 token_len = 0;
+            if (!range_int(kToken.len).to(&token_len)) return false;
             const auto separator = canonical_len == 0 ? range_int<0, 2>::constant<0>()
                                                       : range_int<0, 2>::constant<1>();
-            if (!(range_int{canonical_len} + separator + range_int{kToken.len}).to(&canonical_len))
+            if (!(range_int{canonical_len} + separator + range_int{token_len}).to(&canonical_len))
                 return false;
             if (end == header.value.len) break;
             start = end;
@@ -167,16 +169,18 @@ bool append_request_protocols(const ParsedRequest& request,
             while (end < kValue.len && kValue.ptr[end] != ',') end++;
             const Str kToken = trim_ows(kValue.slice(start, end));
             if (!protocol_token_valid(kToken)) return false;
+            u32 token_len = 0;
+            if (!range_int(kToken.len).to(&token_len)) return false;
             const bool needs_separator = cursor.value() != 0;
             const auto separator =
                 needs_separator ? range_int<0, 2>::constant<1>() : range_int<0, 2>::constant<0>();
             const auto token_start = cursor + separator;
-            const auto next = token_start + range_int{kToken.len};
+            const auto next = token_start + range_int{token_len};
             decltype(cursor) end_of_token;
             if (next.value() < 0 || next.value() > capacity || !end_of_token.try_set(next.value()))
                 return false;
             if (needs_separator) offers[cursor.index()] = ',';
-            __builtin_memcpy(offers + token_start.index(), kToken.ptr, kToken.len);
+            __builtin_memcpy(offers + token_start.index(), kToken.ptr, token_len);
             cursor = end_of_token;
             if (end == kValue.len) break;
             start = end;
@@ -189,7 +193,9 @@ bool append_request_protocols(const ParsedRequest& request,
 
 bool encode_accept(Str key, u8* out, u32 out_capacity) {
     static constexpr char kGuid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    const rut_crypto_span_v1 kParts[] = {{reinterpret_cast<const u8*>(key.ptr), key.len},
+    u32 key_input_len = 0;
+    if (!range_int(key.len).to(&key_input_len)) return false;
+    const rut_crypto_span_v1 kParts[] = {{reinterpret_cast<const u8*>(key.ptr), key_input_len},
                                          {reinterpret_cast<const u8*>(kGuid), sizeof(kGuid) - 1}};
     u8 digest[20];
     u32 digest_len = 0;
@@ -481,11 +487,13 @@ u32 ws_build_h1_handshake(const ParsedRequest& request,
     auto used = range_int{u32{0}};
     const auto limit = range_int{capacity};
     auto put = [&](Str text) {
-        const auto end = used + range_int{text.len};
+        u32 text_len = 0;
+        if (!range_int(text.len).to(&text_len)) return false;
+        const auto end = used + range_int{text_len};
         decltype(used) next;
         if (end.value() < 0 || end.value() > limit.value() || !next.try_set(end.value()))
             return false;
-        __builtin_memcpy(output + used.index(), text.ptr, text.len);
+        __builtin_memcpy(output + used.index(), text.ptr, text_len);
         used = next;
         return true;
     };
@@ -512,6 +520,8 @@ u32 ws_restrict_subprotocol(u8* request, u32 header_len, u32 total_len, Str requ
     if (request == nullptr || header_len > total_len || header_len < 4 ||
         total_len > SlicePool::kSliceSize || !ws_valid_subprotocol(required_subprotocol))
         return 0;
+    u32 required_len = 0;
+    if (!range_int(required_subprotocol.len).to(&required_len)) return 0;
     const Str headers{reinterpret_cast<const char*>(request), header_len};
     const auto header_size = range_int{header_len};
     const auto last = (range_int{header_len} - range_int<1, 2>{}).value();
@@ -546,13 +556,12 @@ u32 ws_restrict_subprotocol(u8* request, u32 header_len, u32 total_len, Str requ
             if (!selected && contains) {
                 static constexpr char kHeader[] = "Sec-WebSocket-Protocol:";
                 constexpr i64 kHeaderBytes = sizeof(kHeader) - 1;
-                const auto length = range_int<kHeaderBytes + 2, kHeaderBytes + 3>{} +
-                                    range_int{required_subprotocol.len};
+                const auto length =
+                    range_int<kHeaderBytes + 2, kHeaderBytes + 3>{} + range_int{required_len};
                 if (length.value() > (next - range_int{read}).value()) return 0;
                 __builtin_memcpy(request + write, kHeader, sizeof(kHeader) - 1);
                 write += kHeaderBytes;
-                __builtin_memcpy(
-                    request + write, required_subprotocol.ptr, required_subprotocol.len);
+                __builtin_memcpy(request + write, required_subprotocol.ptr, required_len);
                 write += range_int{required_subprotocol.len}.template to<i64>();
                 request[write] = '\r';
                 ++write;

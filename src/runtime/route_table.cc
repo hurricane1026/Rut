@@ -190,10 +190,13 @@ u16 RouteConfig::add_validated_strict_local_response_policy(
         return 0;
     u32 cursor = strict_local_response_bytes_used;
     auto copy = [&](Str src, Str& dst) {
+        u32 src_len = 0;
+        if (!range_int(src.len).to(&src_len)) return false;
         char* out = strict_local_response_bytes + range_int{cursor}.index();
-        if (src.len != 0) __builtin_memcpy(out, src.ptr, src.len);
-        cursor = u32((range_int{cursor} + range_int{src.len}).template to<i64>());
-        dst = {out, src.len};
+        if (src_len != 0) __builtin_memcpy(out, src.ptr, src_len);
+        cursor = u32((range_int{cursor} + range_int{src_len}).template to<i64>());
+        dst = {out, src_len};
+        return true;
     };
     auto& dst = strict_local_response_policies[strict_local_response_policy_count];
     dst.version = policy.version;
@@ -203,10 +206,9 @@ u16 RouteConfig::add_validated_strict_local_response_policy(
     dst.connection = policy.connection;
     dst.head_mode = policy.head_mode;
     dst.header_order = policy.header_order;
-    copy(policy.reason, dst.reason);
-    copy(policy.content_type, dst.content_type);
-    copy(policy.server, dst.server);
-    copy(policy.body, dst.body);
+    if (!copy(policy.reason, dst.reason) || !copy(policy.content_type, dst.content_type) ||
+        !copy(policy.server, dst.server) || !copy(policy.body, dst.body))
+        return 0;
     strict_local_response_bytes_used = next_used;
     return static_cast<u16>(++strict_local_response_policy_count);
 }

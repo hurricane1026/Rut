@@ -25,7 +25,7 @@ using Port = range_int<1, UINT16_MAX + 1>;
 
 bool net_endpoint(Str configuration, bool datagram, NetEndpoint& endpoint) {
     endpoint = {};
-    if (!configuration.ptr || !configuration.len || configuration.len > 2048) return false;
+    if (!configuration.ptr || configuration.len <= 0 || configuration.len > 2048) return false;
     thread_local json::Document doc;
     if (!doc.parse(configuration) || doc.nodes[0].kind != json::Kind::Object) return false;
     u32 seen = 0;

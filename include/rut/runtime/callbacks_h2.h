@@ -730,7 +730,7 @@ void h2_async_epoch_enter(Loop* loop, Connection& conn);
 inline void h2_clear_async(Http2Conn& h2);
 
 template <typename Loop>
-bool h2_park_local_outcome(H2Dispatch<Loop>& d,
+[[nodiscard]] bool h2_park_local_outcome(H2Dispatch<Loop>& d,
                            u32 stream_id,
                            const JitDispatchOutcome& o,
                            const RouteConfig* cfg,
@@ -772,25 +772,46 @@ bool h2_park_local_outcome(H2Dispatch<Loop>& d,
             break;
         }
         const auto& src = d.conn->resp_header_mutations[i];
-        const i64 need_wide = static_cast<i64>(src.name.len) + static_cast<i64>(src.value.len);
-        if (need_wide > static_cast<i64>(Http2Conn::kBodySynthCap) -
-                            static_cast<i64>(h2.pending_local_mutation_bytes)) {
+        if (h2.pending_local_mutation_bytes > Http2Conn::kBodySynthCap) {
             h2.pending_local_mutation_overflow = true;
             break;
         }
-        const u32 need = static_cast<u32>(need_wide);
+        const auto kRemaining =
+            range_int<Http2Conn::kBodySynthCap, __int128_t{Http2Conn::kBodySynthCap} + 1>{} -
+            range_int{h2.pending_local_mutation_bytes};
+        range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1> nlen;
+        range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1> vlen;
+        if (!nlen.try_set(src.name.len) || !vlen.try_set(src.value.len)) {
+            h2.pending_local_mutation_overflow = true;
+            break;
+        }
+        const auto kNeed = nlen + vlen;
+        if (kNeed.value() > kRemaining.value()) {
+            h2.pending_local_mutation_overflow = true;
+            break;
+        }
+        u32 name_end = 0;
+        u32 value_end = 0;
+        if (!(range_int{h2.pending_local_mutation_bytes} + nlen).to(&name_end) ||
+            !(range_int{name_end} + vlen).to(&value_end))
+            return false;
+        u16 name_offset = 0;
+        u16 name_len = 0;
+        u16 value_offset = 0;
+        u16 value_len = 0;
+        if (!range_int{h2.pending_local_mutation_bytes}.to(&name_offset) || !nlen.to(&name_len) ||
+            !range_int{name_end}.to(&value_offset) || !vlen.to(&value_len))
+            return false;
         auto& dst = h2.pending_local_mutations[h2.pending_local_mutation_count++];
-        u8* storage = h2.pending_synth + static_cast<i64>(h2.pending_local_mutation_bytes);
-        dst.name_offset = static_cast<u16>(h2.pending_local_mutation_bytes);
-        dst.name_len = static_cast<u16>(src.name.len);
-        for (u32 j = 0; j < src.name.len; j++) storage[j] = static_cast<u8>(src.name.ptr[j]);
-        storage += static_cast<i64>(src.name.len);
-        dst.value_offset = static_cast<u16>(static_cast<i64>(h2.pending_local_mutation_bytes) +
-                                            static_cast<i64>(src.name.len));
-        dst.value_len = static_cast<u16>(src.value.len);
-        for (u32 j = 0; j < src.value.len; j++) storage[j] = static_cast<u8>(src.value.ptr[j]);
-        h2.pending_local_mutation_bytes = static_cast<u32>(
-            static_cast<i64>(h2.pending_local_mutation_bytes) + static_cast<i64>(need));
+        u8* storage = h2.pending_synth + range_int{h2.pending_local_mutation_bytes}.index();
+        dst.name_offset = name_offset;
+        dst.name_len = name_len;
+        __builtin_memcpy(storage, src.name.ptr, nlen.to<u32>());
+        storage += nlen.index();
+        dst.value_offset = value_offset;
+        dst.value_len = value_len;
+        __builtin_memcpy(storage, src.value.ptr, vlen.to<u32>());
+        h2.pending_local_mutation_bytes = value_end;
         dst.mode = static_cast<u8>(src.mode);
     }
     if (replace_owned_async) h2_clear_async(h2);

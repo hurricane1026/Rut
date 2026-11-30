@@ -389,7 +389,7 @@ enum class Opcode : u8 {
     // predecessor blocks. Phi instructions precede ordinary merge-block work.
     Phi,
     WsForward,  // Str carrier operand; Text/Binary opcode immediate; I32 action
-    WsClose,    // I32 code and Str reason operands; I32 action
+    WsClose,    // I32/I64 code and Str reason operands; I32 action
     ArrayNew,   // optional collection storage, bounded capacity
     ArrayPush,  // private collector initialization; returns success
 };

@@ -74,21 +74,20 @@ inline bool route_host_pattern_valid(Str host) {
 // Exact names outrank wildcards; longer wildcard fixed parts outrank shorter ones.
 inline u32 route_host_match_score(Str pattern, Str host) {
     range_int<1, __int128_t{UINT32_MAX} + 1> pattern_length;
-    if (!pattern_length.try_set(pattern.len) || host.len == 0) return 0;
+    if (!pattern_length.try_set(pattern.len) || host.len <= 0 || host.len > UINT32_MAX) return 0;
     const auto kFixedLength = pattern_length - range_int<1, 2>{};
     if (pattern.ptr[0] == '*') {
-        Str suffix{pattern.ptr + 1, kFixedLength.to<u32>()};
+        Str suffix{pattern.ptr + 1, kFixedLength.to<i64>()};
         range_int<1, __int128_t{UINT32_MAX} + 1> offset;
-        if (host.len > suffix.len &&
-            offset.try_set((range_int{host.len} - kFixedLength).to<i64>()) &&
+        if (host.len > suffix.len && offset.try_set(host.len - suffix.len) &&
             route_host_equal({host.ptr + offset.index(), suffix.len}, suffix))
-            return suffix.len;
+            return kFixedLength.to<u32>();
         return 0;
     }
     if (pattern.ptr[kFixedLength.index()] == '*') {
-        Str prefix{pattern.ptr, kFixedLength.to<u32>()};
+        Str prefix{pattern.ptr, kFixedLength.to<i64>()};
         return host.len > prefix.len && route_host_equal({host.ptr, prefix.len}, prefix)
-                   ? prefix.len
+                   ? kFixedLength.to<u32>()
                    : 0;
     }
     return route_host_equal(pattern, host) ? 512 : 0;

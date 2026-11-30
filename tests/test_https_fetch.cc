@@ -190,6 +190,8 @@ TEST(https_fetch, authenticated_tls_fetch_and_wrong_hostname_rejection) {
     REQUIRE(origin.init());
     HttpsFetch fetch;
     REQUIRE(fetch.init(origin.endpoint()));
+    CHECK(!fetch.set_address({"x", -1}));
+    CHECK(!fetch.set_address({"x", INT64_MIN}));
     const u64 now = jwt_monotonic_ms();
     REQUIRE(fetch.start(now, 5000));
     for (u32 i = 0; i < 5000 && fetch.state() == HttpsFetch::State::Busy; ++i) {
@@ -830,12 +832,14 @@ static void failed_remote_activation(test::TestCase* _tc) {
     const Str token = fixture.sign(Fixture::header, Fixture::claims, token_bytes);
     json::Document document;
     u32 length = 99;
-    CHECK(!policies.verify(0, policy, document, token, 100, payload, sizeof(payload), &length, 100));
+    CHECK(
+        !policies.verify(0, policy, document, token, 100, payload, sizeof(payload), &length, 100));
     CHECK_EQ(length, 0u);
     CHECK(!document.valid);
     policies.maintain(0, 100);
     policies.cancel(0);
-    CHECK(!policies.verify(0, policy, document, token, 100, payload, sizeof(payload), &length, 100));
+    CHECK(
+        !policies.verify(0, policy, document, token, 100, payload, sizeof(payload), &length, 100));
 }
 
 TEST(https_fetch, failed_tls_activation_cannot_serve_bootstrap_or_initialize_on_verification) {
@@ -962,6 +966,8 @@ TEST(https_fetch, forward_auth_policy_rejects_unsafe_identity_and_endpoint) {
     const Str policy = lit_str(
         R"json({"address":"127.0.0.1","serverName":"localhost","caFile":"/ca.pem","path":"/auth","identityHeader":"X-Consumer-ID"})json");
     CHECK(forward_auth_policy_valid(lit_str("Authorization"), policy, 5000));
+    CHECK(!forward_auth_policy_valid({"x", -1}, policy, 5000));
+    CHECK(!forward_auth_policy_valid(lit_str("Authorization"), {"x", INT64_MIN}, 5000));
     CHECK(!forward_auth_policy_valid(lit_str("Authorization"), policy, 0));
     CHECK(!forward_auth_policy_valid(lit_str("Authorization"), policy, 60001));
     CHECK(!forward_auth_policy_valid(lit_str("x-consumer-id"), policy, 5000));
@@ -1921,4 +1927,21 @@ TEST(https_fetch, conditional_jwks_bodyless_profile_is_opt_in) {
     conditional.reset();
     CHECK(conditional.append(lit_str("HTTP/1.1 304 Not Modified\r\n\r\n")) ==
           BoundedJsonResponse::Result::Error);
+}
+
+TEST(https_fetch, rejects_negative_signed_request_inputs_before_initialization) {
+    HttpsEndpoint endpoint;
+    HttpsFetch fetch;
+    CHECK(!fetch.init_authorization(endpoint, {"x", -1}));
+    CHECK(!fetch.init_callout(endpoint, {"x", INT64_MIN}));
+    CHECK(fetch.state() == HttpsFetch::State::Idle);
+    CHECK(!fetch.set_dns_query({"x", -1}));
+    CHECK(!fetch.set_address({"x", -1}));
+    NetEndpoint net;
+    CHECK(!net_endpoint({"x", INT64_MIN}, false, net));
+    CHECK(!http_call_policy({"x", -1}, endpoint));
+    char output[32]{};
+    u32 length = 99;
+    CHECK(!http_call_request(endpoint, {"x", -1}, output, sizeof(output), length));
+    CHECK_EQ(length, 0u);
 }

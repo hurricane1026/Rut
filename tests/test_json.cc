@@ -185,14 +185,16 @@ TEST(json, integer_encoding_covers_signed_limits) {
                  {-9, lit_str("-9")}};
     for (const auto& c : cases) {
         char buffer[kFormatIntegerBufferSize];
-        json::Writer writer{buffer, c.text.len};
+        u32 text_len = 0;
+        REQUIRE(range_int(c.text.len).to(&text_len));
+        json::Writer writer{buffer, text_len};
         Str view;
         i64 scalar = 0;
         REQUIRE(
             json::apply(document, json::Op::Integer, {}, {}, {}, c.value, writer, view, scalar));
         CHECK((Str{buffer, writer.len}.eq(c.text)));
 
-        json::Writer short_writer{buffer, c.text.len - 1};
+        json::Writer short_writer{buffer, text_len - 1};
         CHECK_FALSE(json::apply(
             document, json::Op::Integer, {}, {}, {}, c.value, short_writer, view, scalar));
         CHECK_EQ(short_writer.len, 0u);
@@ -396,4 +398,22 @@ TEST(json, exact_byte_node_and_depth_budgets) {
 
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
+}
+
+TEST(json, invalid_signed_carriers_fail_before_writing) {
+    char buffer[16]{};
+    json::Writer writer{buffer, sizeof(buffer)};
+    writer.text({"x", -1});
+    CHECK(!writer.ok);
+    CHECK_EQ(writer.len, 0u);
+    json::Writer quoted{buffer, sizeof(buffer)};
+    CHECK(!json::quote({nullptr, 1}, quoted));
+    CHECK_EQ(quoted.len, 0u);
+    json::Document doc;
+    CHECK(!doc.parse({"x", INT64_MIN}));
+    REQUIRE(doc.parse(lit_str("{}")));
+    CHECK_EQ(doc.pointer({"x", -1}), json::kNone);
+    u32 index = 7;
+    CHECK(!json::Document::index({"x", -1}, &index));
+    CHECK_EQ(index, 7u);
 }

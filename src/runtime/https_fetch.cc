@@ -108,8 +108,10 @@ BoundedJsonResponse::Result BoundedJsonResponse::append(Str bytes) {
     const auto cursor = range_int{wire_len_};
     using WireLength = range_int<0, range_int{kMaxWire}.template to<i64>() + 1>;
     WireLength end;
-    if (result_ != Result::More || (bytes.len && !bytes.ptr) ||
-        !end.try_set((cursor + range_int{bytes.len}).value()))
+    using AppendedLength = range_int<0, range_int{kMaxWire}.template to<i64>() + 1>;
+    AppendedLength appended;
+    if (result_ != Result::More || (bytes.len && !bytes.ptr) || !appended.try_set(bytes.len) ||
+        !end.try_set((cursor + appended).value()))
         return result_ = Result::Error;
     if (bytes.len) __builtin_memcpy(wire_ + cursor.index(), bytes.ptr, bytes.len);
     wire_len_ = end.to<u32>();
@@ -336,10 +338,10 @@ bool HttpsFetch::set_jwks_condition(Str entity_tag) {
 }
 
 bool HttpsFetch::init_authorization(const HttpsEndpoint& endpoint, Str request) {
-    if (!request.ptr || !request.len || request.len > sizeof(request_) || !init(endpoint))
-        return false;
-    __builtin_memcpy(request_, request.ptr, request.len);
-    request_len_ = request.len;
+    range_int<1, __int128_t{sizeof(request_)} + 1> request_length;
+    if (!request.ptr || !request_length.try_set(request.len) || !init(endpoint)) return false;
+    __builtin_memcpy(request_, request.ptr, request_length.to<u32>());
+    request_len_ = request_length.to<u32>();
     authorization_ = true;
     return true;
 }
@@ -356,9 +358,12 @@ bool HttpsFetch::init_dns(const HttpsEndpoint& endpoint) {
     return true;
 }
 bool HttpsFetch::set_dns_query(Str query) {
-    if (!dns_ || state_ == State::Busy || !query.ptr || !query.len ||
+    if (!dns_ || state_ == State::Busy || !query.ptr || query.len <= 0 ||
         query.len > kJwksDnsMessageLimit)
         return false;
+    using QueryLength = range_int<1, __int128_t{kJwksDnsMessageLimit} + 1>;
+    QueryLength query_length;
+    if (!query_length.try_set(query.len)) return false;
     request_len_ = 0;
     const int kHeaderLength = snprintf(
         request_,
@@ -369,26 +374,28 @@ bool HttpsFetch::set_dns_query(Str query) {
         endpoint_.path,
         endpoint_.tls.server_name,
         range_int{endpoint_.port}.to<u32>(),
-        query.len);
+        query_length.to<u32>());
     using HeaderLength = range_int<1, sizeof(request_)>;
     using RequestLength = range_int<1, sizeof(request_) + 1>;
     HeaderLength header;
     RequestLength length;
-    if (!header.try_set(kHeaderLength) || !length.try_set((header + range_int{query.len}).value()))
+    if (!header.try_set(kHeaderLength) || !length.try_set((header + query_length).value()))
         return false;
-    __builtin_memcpy(request_ + header.index(), query.ptr, query.len);
+    __builtin_memcpy(request_ + header.index(), query.ptr, query_length.index());
     request_len_ = length.to<u32>();
     return true;
 }
 bool HttpsFetch::set_address(Str address) {
-    if (!context_.ssl_ctx || state_ == State::Busy || !address.ptr || !address.len ||
+    if (!context_.ssl_ctx || state_ == State::Busy || !address.ptr || address.len <= 0 ||
         address.len >= sizeof(endpoint_.address))
         return false;
-    for (u32 i = 0; i < address.len; ++i)
+    range_int<1, sizeof(endpoint_.address)> address_length;
+    if (!address_length.try_set(address.len)) return false;
+    for (u32 i = 0; i < address_length.to<u32>(); ++i)
         if (!address.ptr[i]) return false;
     HttpsEndpoint candidate = endpoint_;
-    __builtin_memcpy(candidate.address, address.ptr, address.len);
-    candidate.address[address.len] = 0;
+    __builtin_memcpy(candidate.address, address.ptr, address_length.to<u32>());
+    candidate.address[address_length.index()] = 0;
     if (!candidate.valid()) return false;
     endpoint_ = candidate;
     return true;

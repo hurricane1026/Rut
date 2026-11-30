@@ -3324,7 +3324,7 @@ handled by the runtime; application policies do not observe wire frame boundarie
 
 The callback parameter has the built-in borrowed type `WebSocketMessage`.
 Its `fromClient`, `isText` and `isBinary` fields have type `bool`, `len` has
-type `i32`, and `text` has type `str`. The last remains a raw-byte view of
+type `i64`, and `text` has type `str`. The last remains a raw-byte view of
 either message kind; it does not assert UTF-8 for Binary messages. Ordinary
 pure helpers can accept this type or its scalar projections, using the same
 type checker and function inliner as HTTP expressions. The WS predicate

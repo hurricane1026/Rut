@@ -7696,7 +7696,7 @@ TEST(serve_loader, websocket_terminate_text_contains) {
             CHECK(handler(nullptr, WsOpcode::Text, nullptr, 2, true) ==
                   ((empty != negate) ? WsFrameAction::Forward : WsFrameAction::Drop));
             CHECK(handler(nullptr, WsOpcode::Text, nullptr, 0x100000003ULL, true) ==
-                  (negate ? WsFrameAction::Forward : WsFrameAction::Drop));
+                  ((empty != negate) ? WsFrameAction::Forward : WsFrameAction::Drop));
             program.destroy();
         }
     }

@@ -4502,8 +4502,12 @@ inline bool collect_effective_response_headers(const Connection& conn,
         }
         if (!remove) {
             if (*out_count >= capacity) return false;
-            out[(*out_count)++] = {
-                mutation.name.ptr, mutation.name.len, mutation.value.ptr, mutation.value.len};
+            u32 name_len = 0;
+            u32 value_len = 0;
+            if (!range_int(mutation.name.len).to(&name_len) ||
+                !range_int(mutation.value.len).to(&value_len))
+                return false;
+            out[(*out_count)++] = {mutation.name.ptr, name_len, mutation.value.ptr, value_len};
         }
     }
     return true;
@@ -7892,38 +7896,47 @@ inline void strip_ws_extensions(Connection& conn) {
         return static_cast<char*>(arena.alloc(bytes));
     };
     Str target = request.path;
+    u32 request_path_len = 0;
+    if (!range_int(request.path.len).to(&request_path_len)) return false;
+    u32 strip_prefix_len = 0;
+    u32 replace_prefix_len = 0;
+    if (!range_int(spec.strip_prefix.len).to(&strip_prefix_len) ||
+        !range_int(spec.replace_prefix.len).to(&replace_prefix_len))
+        return false;
     if (spec.mode == ForwardTargetTransformMode::NormalizedPrefix) {
-        char* normalized = allocate(target.len);
+        char* normalized = allocate(request_path_len);
         u32 length = 0;
-        if (!normalized || !normalize_forward_target(target, normalized, target.len, &length))
+        if (!normalized || !normalize_forward_target(target, normalized, request_path_len, &length))
             return false;
         target = {normalized, length};
     }
+    u32 target_len = 0;
+    if (!range_int(target.len).to(&target_len)) return false;
     u32 path_length = 0;
-    while (path_length < target.len && target.ptr[path_length] != '?') path_length++;
-    if (spec.strip_prefix.len > path_length ||
-        __builtin_memcmp(target.ptr, spec.strip_prefix.ptr, spec.strip_prefix.len) != 0)
+    while (path_length < target_len && target.ptr[path_length] != '?') path_length++;
+    if (strip_prefix_len > path_length ||
+        __builtin_memcmp(target.ptr, spec.strip_prefix.ptr, strip_prefix_len) != 0)
         return false;
-    const u32 kTail =
-        static_cast<u32>(static_cast<i64>(target.len) - static_cast<i64>(spec.strip_prefix.len));
-    const i64 kSize_wide = static_cast<i64>(spec.replace_prefix.len) + static_cast<i64>(kTail);
-    if (kSize_wide > static_cast<i64>(UINT32_MAX)) return false;
-    const u32 kSize = static_cast<u32>(kSize_wide);
+    const auto kTailRange = range_int{target_len} - range_int{strip_prefix_len};
+    u32 kTail = 0;
+    if (!kTailRange.to(&kTail)) return false;
+    u32 kSize = 0;
+    if (!(range_int(replace_prefix_len) + range_int(kTail)).to(&kSize)) return false;
     if (kSize > 8192) return false;
     char* rewritten = allocate(kSize);
     if (rewritten == nullptr) return false;
-    __builtin_memcpy(rewritten, spec.replace_prefix.ptr, spec.replace_prefix.len);
-    __builtin_memcpy(rewritten + static_cast<i64>(spec.replace_prefix.len),
-                     target.ptr + static_cast<i64>(spec.strip_prefix.len),
+    __builtin_memcpy(rewritten, spec.replace_prefix.ptr, replace_prefix_len);
+    __builtin_memcpy(rewritten + range_int{replace_prefix_len}.template to<i64>(),
+                     target.ptr + range_int{strip_prefix_len}.template to<i64>(),
                      kTail);
     u32 final_length = kSize;
     if (spec.mode == ForwardTargetTransformMode::NormalizedPrefix &&
         !normalize_forward_target({rewritten, kSize}, rewritten, kSize, &final_length))
         return false;
     if (!forward_target_valid({rewritten, final_length})) return false;
-    const i64 kFinalBytes = static_cast<i64>(conn.recv_buf.len()) + static_cast<i64>(final_length) -
-                            static_cast<i64>(request.path.len);
-    if (kFinalBytes < 0 || static_cast<u64>(kFinalBytes) > conn.recv_buf.capacity()) return false;
+    const auto kFinalBytes =
+        range_int{conn.recv_buf.len()} + range_int{final_length} - range_int{request_path_len};
+    if (kFinalBytes < 0 || kFinalBytes > conn.recv_buf.capacity()) return false;
     // H2 has already stabilized response values before constructing its synth;
     // its send_buf contains protocol frames and must not be used as H1 scratch.
     if (conn.protocol != ConnProtocol::Http2 &&
@@ -7993,7 +8006,8 @@ inline void strip_ws_extensions(Connection& conn) {
     }
     if (req.version != HttpVersion::Http11) return false;
 
-    const u32 target_len = req.path.len;
+    u32 target_len = 0;
+    if (!range_int(req.path.len).to(&target_len)) return false;
     u32 target_start;
     if (!byte_span_offset_within(data, total, req.path.ptr, target_len, &target_start))
         return false;
@@ -8031,17 +8045,22 @@ inline void strip_ws_extensions(Connection& conn) {
     }
 
     const auto& spec =
-        config.target_transforms[static_cast<u32>(static_cast<i64>(conn.target_transform_id) - 1)];
-    if (!forward_target_transform_spec_valid(spec) || path_len < spec.strip_prefix.len ||
-        __builtin_memcmp(path, spec.strip_prefix.ptr, spec.strip_prefix.len) != 0)
+        config.target_transforms[u32(range_int{conn.target_transform_id}.template to<i64>() - 1)];
+    u32 strip_prefix_len = 0;
+    u32 replace_prefix_len = 0;
+    if (!range_int(spec.strip_prefix.len).to(&strip_prefix_len) ||
+        !range_int(spec.replace_prefix.len).to(&replace_prefix_len) ||
+        !forward_target_transform_spec_valid(spec) || path_len < strip_prefix_len ||
+        __builtin_memcmp(path, spec.strip_prefix.ptr, strip_prefix_len) != 0)
         return false;
 
-    const u32 suffix_len =
-        static_cast<u32>(static_cast<i64>(path_len) - static_cast<i64>(spec.strip_prefix.len));
-    const u32 query_len =
-        static_cast<u32>(static_cast<i64>(target_len) - static_cast<i64>(path_len));
+    u32 suffix_len = 0;
+    u32 query_len = 0;
+    if (!(range_int{path_len} - range_int{strip_prefix_len}).to(&suffix_len) ||
+        !(range_int{target_len} - range_int{path_len}).to(&query_len))
+        return false;
     const auto new_target_len =
-        range_int(spec.replace_prefix.len) + range_int(suffix_len) + range_int(query_len);
+        range_int(replace_prefix_len) + range_int(suffix_len) + range_int(query_len);
     const auto length_delta = new_target_len - range_int(target_len);
     const i64 delta = length_delta.value();
     const auto final_total = range_int(total) + length_delta;
@@ -8060,10 +8079,10 @@ inline void strip_ws_extensions(Connection& conn) {
         !(range_int(conn.req_initial_send_len) + length_delta).to(&initial_send_len) ||
         !final_total.to(&buffer_len))
         return false;
-    const u32 suffix_start =
-        static_cast<u32>(static_cast<i64>(target_start) + static_cast<i64>(spec.strip_prefix.len));
-    const u32 suffix_dest = static_cast<u32>(static_cast<i64>(target_start) +
-                                             static_cast<i64>(spec.replace_prefix.len));
+    const u32 suffix_start = u32(range_int{target_start}.template to<i64>() +
+                                 range_int{strip_prefix_len}.template to<i64>());
+    const u32 suffix_dest = u32(range_int{target_start}.template to<i64>() +
+                                range_int{replace_prefix_len}.template to<i64>());
     conn.clear_raw_request_target_witness();
     if (delta < 0) {
         __builtin_memmove(
@@ -8076,16 +8095,17 @@ inline void strip_ws_extensions(Connection& conn) {
             static_cast<size_t>(static_cast<i64>(total) - static_cast<i64>(target_end)));
     } else {
         __builtin_memmove(
-            data + static_cast<i64>(target_end) + delta,
-            data + static_cast<i64>(target_end),
-            static_cast<size_t>(static_cast<i64>(total) - static_cast<i64>(target_end)));
-        __builtin_memmove(
-            data + static_cast<i64>(suffix_dest),
-            data + static_cast<i64>(suffix_start),
-            static_cast<size_t>(static_cast<i64>(suffix_len) + static_cast<i64>(query_len)));
+            data + range_int{target_end}.template to<i64>() + delta,
+            data + range_int{target_end}.template to<i64>(),
+            size_t(range_int{total}.template to<i64>() - range_int{target_end}.template to<i64>()));
+        __builtin_memmove(data + range_int{suffix_dest}.template to<i64>(),
+                          data + range_int{suffix_start}.template to<i64>(),
+                          size_t(range_int{suffix_len}.template to<i64>() +
+                                 range_int{query_len}.template to<i64>()));
     }
-    __builtin_memcpy(
-        data + static_cast<i64>(target_start), spec.replace_prefix.ptr, spec.replace_prefix.len);
+    __builtin_memcpy(data + range_int{target_start}.template to<i64>(),
+                     spec.replace_prefix.ptr,
+                     replace_prefix_len);
     conn.recv_buf.set_len(buffer_len);
     conn.req_header_end = header_end;
     conn.req_initial_send_len = initial_send_len;
@@ -15422,13 +15442,26 @@ inline bool build_redirect_response(const Connection& conn,
     char date[32];
     char body_len[10];
     char actual_port[10];
+    u32 reason_len = 0;
+    u32 server_len = 0;
+    u32 content_type_len = 0;
+    u32 target_path_len = 0;
+    u32 body_bytes = 0;
+    if (!range_int(policy.reason.len).to(&reason_len) ||
+        !range_int(policy.server.len).to(&server_len) ||
+        !range_int(policy.content_type.len).to(&content_type_len) ||
+        !range_int(policy.target_path.len).to(&target_path_len) ||
+        !range_int(policy.body.len).to(&body_bytes))
+        return false;
     const u32 date_len = strict_response_date(date, realtime_us());
-    const u32 body_len_digits = strict_response_dec(body_len, policy.body.len);
+    const u32 body_len_digits = strict_response_dec(body_len, body_bytes);
     const u32 actual_port_digits =
         legacy_profile ? strict_response_dec(actual_port, conn.listener_context.port) : 0;
     if (date_len == 0 || (legacy_profile && actual_port_digits == 0)) return false;
 
     const Str location_authority = legacy_profile ? authority.value : policy.static_authority;
+    u32 location_authority_len = 0;
+    if (!range_int(location_authority.len).to(&location_authority_len)) return false;
     const bool append_listener_port = legacy_profile && !authority.has_port;
     const u32 location_query_len = legacy_profile ? query_len : 0;
     static constexpr char kLocationPrefix[] = "\r\nLocation: http://";
@@ -15444,12 +15477,11 @@ inline bool build_redirect_response(const Connection& conn,
     const u32 kFixedLength = legacy_profile ? kLegacyBytes : kFixedBytes;
     const u32 kPortDigits = append_listener_port ? actual_port_digits : 0;
     const u8 kPortColon = append_listener_port ? 1 : 0;
-    const auto required = range_int(kFixedLength) + range_int(policy.reason.len) +
-                          range_int(policy.server.len) + range_int(date_len) +
-                          range_int(policy.content_type.len) + range_int(body_len_digits) +
-                          range_int(location_authority.len) + range_int(kPortColon) +
-                          range_int(kPortDigits) + range_int(policy.target_path.len) +
-                          range_int(location_query_len) + range_int(policy.body.len);
+    const auto required =
+        range_int(kFixedLength) + range_int(reason_len) + range_int(server_len) +
+        range_int(date_len) + range_int(content_type_len) + range_int(body_len_digits) +
+        range_int(location_authority_len) + range_int(kPortColon) + range_int(kPortDigits) +
+        range_int(target_path_len) + range_int(location_query_len) + range_int(body_bytes);
     if (required.value() > out_cap) return false;
 
     u32 pos = 0;
@@ -15463,21 +15495,20 @@ inline bool build_redirect_response(const Connection& conn,
         return put(value, static_cast<u32>(__builtin_strlen(value)));
     };
     if (!put_lit("HTTP/1.1 ") || !put(status, 3) || !put_lit(" ") ||
-        !put(policy.reason.ptr, policy.reason.len) || !put_lit("\r\nServer: ") ||
-        !put(policy.server.ptr, policy.server.len) || !put_lit("\r\nDate: ") ||
-        !put(date, date_len) || !put_lit("\r\nContent-Type: ") ||
-        !put(policy.content_type.ptr, policy.content_type.len) ||
+        !put(policy.reason.ptr, reason_len) || !put_lit("\r\nServer: ") ||
+        !put(policy.server.ptr, server_len) || !put_lit("\r\nDate: ") || !put(date, date_len) ||
+        !put_lit("\r\nContent-Type: ") || !put(policy.content_type.ptr, content_type_len) ||
         !put_lit("\r\nContent-Length: ") || !put(body_len, body_len_digits) ||
         !(legacy_profile ? put(kLocationPrefix, sizeof(kLocationPrefix) - 1)
                          : put(kFixedLocationPrefix, sizeof(kFixedLocationPrefix) - 1)) ||
-        !put(location_authority.ptr, location_authority.len) ||
+        !put(location_authority.ptr, location_authority_len) ||
         (append_listener_port && (!put_lit(":") || !put(actual_port, actual_port_digits))) ||
-        !put(policy.target_path.ptr, policy.target_path.len) ||
-        !put(conn.recv_buf.data() + static_cast<i64>(target_start) + static_cast<i64>(path_len),
+        !put(policy.target_path.ptr, target_path_len) ||
+        !put(conn.recv_buf.data() + (range_int{target_start} + range_int{path_len}).index(),
              location_query_len) ||
         !(legacy_profile ? put(kLegacyTail, sizeof(kLegacyTail) - 1)
                          : put(kFixedTail, sizeof(kFixedTail) - 1)) ||
-        !put(policy.body.ptr, policy.body.len))
+        !put(policy.body.ptr, body_bytes))
         return false;
     *out_len = pos;
     return true;

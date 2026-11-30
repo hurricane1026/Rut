@@ -146,7 +146,7 @@ TEST(routing_properties, regex_captures_are_bounded_and_preserve_participation) 
     CHECK_EQ(rut_helper_regex_capture(&connection, "aaa", 3, program, 2, &value, &length), 0);
     CHECK(value == nullptr);
     CHECK_EQ(rut_helper_regex_capture(&connection, "aaa", 3, program, 3, &value, &length), 1);
-    CHECK_EQ(length, 0u);
+    CHECK_EQ(length, i64{0});
     CHECK(value != nullptr);
     connection.reset();
     CHECK_EQ(pool.count - pool.available(), 0u);
@@ -196,10 +196,10 @@ TEST(routing_properties, capture_ambiguous_nonmatch_and_missing_allocator_are_di
     const char* value = nullptr;
     i64 length = 0;
     CHECK_EQ(rut_helper_regex_capture(
-                 &connection, subject, sizeof(subject), program, 1, &value, &length),
+                 &connection, subject, i64{sizeof(subject)}, program, 1, &value, &length),
              0);
     CHECK(value == nullptr);
-    CHECK_EQ(length, 0u);
+    CHECK_EQ(length, i64{0});
     connection.reset();
     CHECK_EQ(pool.count - pool.available(), 0u);
     // No request allocator is a resource error, never a normal absent capture.

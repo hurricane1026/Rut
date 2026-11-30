@@ -15,7 +15,11 @@
 namespace rut {
 namespace {
 bool same(Str a, Str b) {
-    return http_header_name_eq_ci(a.ptr, a.len, b.ptr, b.len);
+    range_int<0, __int128_t{UINT32_MAX} + 1> a_length, b_length;
+    if ((a.len != 0 && !a.ptr) || (b.len != 0 && !b.ptr) || !a_length.try_set(a.len) ||
+        !b_length.try_set(b.len))
+        return false;
+    return http_header_name_eq_ci(a.ptr, a_length.to<u32>(), b.ptr, b_length.to<u32>());
 }
 bool decoded(json::Document& doc, u32 node, char* out, u32 cap, u32& length) {
     json::Writer writer{out, cap};
@@ -24,7 +28,7 @@ bool decoded(json::Document& doc, u32 node, char* out, u32 cap, u32& length) {
     return true;
 }
 bool header_allowed(Str name) {
-    if (!name.len || name.len > 128 ||
+    if (!name.ptr || name.len <= 0 || name.len > 128 ||
         validate_response_header(name.ptr, name.len, "", 0) != HttpHeaderValidation::Ok)
         return false;
     constexpr Str forbidden[] = {lit_str("Host"),
@@ -94,7 +98,7 @@ bool response_document(HttpsFetch& fetch, HttpCallReply& reply) {
 bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
     endpoint = {};
     endpoint.tls.enabled = true;
-    if (!configuration.ptr || !configuration.len || configuration.len > 2048) return false;
+    if (!configuration.ptr || configuration.len <= 0 || configuration.len > 2048) return false;
     thread_local json::Document doc;
     if (!doc.parse(configuration) || doc.nodes[0].kind != json::Kind::Object) return false;
     u32 seen = 0;
@@ -145,7 +149,8 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
 
 bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 cap, u32& length) {
     length = 0;
-    if (!endpoint.valid() || !input.ptr || !out || !cap || input.len > json::kMaxBytes)
+    if (!endpoint.valid() || !input.ptr || input.len <= 0 || !out || !cap ||
+        input.len > json::kMaxBytes)
         return false;
     thread_local json::Document doc;
     if (!doc.parse(input) || doc.nodes[0].kind != json::Kind::Object) return false;

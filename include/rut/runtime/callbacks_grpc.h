@@ -337,17 +337,31 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
     x.response_mutation_bytes = 0;
     for (u32 i = 0; i < x.response_mutation_count; i++) {
         const auto& source = down.resp_header_mutations[i];
-        const i64 needed_wide =
-            static_cast<i64>(source.name.len) + static_cast<i64>(source.value.len);
-        if (needed_wide > static_cast<i64>(GrpcExchange::kHeaders) -
-                              static_cast<i64>(x.response_mutation_bytes)) {
+        range_int<0, __int128_t{GrpcExchange::kHeaders} + 1> name_len;
+        range_int<0, __int128_t{GrpcExchange::kHeaders} + 1> value_len;
+        if (!name_len.try_set(source.name.len) || !value_len.try_set(source.value.len))
+            return false;
+        const auto kNeeded = name_len + value_len;
+        if (x.response_mutation_bytes > GrpcExchange::kHeaders) {
             x.response_mutation_overflow = true;
             return false;
         }
+        const auto kRemaining =
+            range_int<GrpcExchange::kHeaders, __int128_t{GrpcExchange::kHeaders} + 1>{} -
+            range_int{x.response_mutation_bytes};
+        if (kNeeded.value() > kRemaining.value()) {
+            x.response_mutation_overflow = true;
+            return false;
+        }
+        u32 name_end = 0;
+        u32 value_end = 0;
+        if (!(range_int{x.response_mutation_bytes} + name_len).to(&name_end) ||
+            !(range_int{name_end} + value_len).to(&value_end))
+            return false;
         auto& target = x.response_mutations[i];
         target.name_offset = static_cast<u16>(x.response_mutation_bytes);
-        target.name_len = static_cast<u16>(source.name.len);
-        for (u32 j = 0; j < source.name.len; j++) {
+        target.name_len = name_len.to<u16>();
+        for (u32 j = 0; j < name_len.to<u32>(); j++) {
             char c = source.name.ptr[j];
             if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
             x.response_mutation_storage[static_cast<i64>(x.response_mutation_bytes) +
@@ -356,7 +370,7 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
         x.response_mutation_bytes = static_cast<u32>(static_cast<i64>(x.response_mutation_bytes) +
                                                      static_cast<i64>(source.name.len));
         target.value_offset = static_cast<u16>(x.response_mutation_bytes);
-        target.value_len = static_cast<u16>(source.value.len);
+        target.value_len = value_len.to<u16>();
         if (source.value.len)
             __builtin_memcpy(
                 x.response_mutation_storage + static_cast<i64>(x.response_mutation_bytes),
@@ -431,8 +445,10 @@ using GrpcDecimalDigit = range_int<0, 10>;
         if (!kValue.len) return 2;
         using GrpcStatus = range_int<0, 17>;
         GrpcStatus parsed;
+        range_int<0, UINT32_MAX + 1LL> value_len;
+        if (!value_len.try_set(kValue.len)) return 2;
         const char* cursor = kValue.ptr;
-        const char* const kEnd = cursor + range_int{kValue.len}.index();
+        const char* const kEnd = cursor + value_len.index();
         while (cursor != kEnd) {
             GrpcDecimalDigit digit;
             if (!grpc_decimal_digit(*cursor++, &digit)) return 2;
@@ -505,9 +521,11 @@ inline void grpc_record_rpc_success(Loop* loop, Connection& conn, u64 now_us) {
 }
 [[nodiscard]] inline bool grpc_parse_content_length(Str value, i64* out) {
     if (value.len == 0) return false;
+    range_int<0, UINT32_MAX + 1LL> value_len;
+    if (!value_len.try_set(value.len)) return false;
     i64 parsed = 0;
     const char* cursor = value.ptr;
-    const char* const kEnd = cursor + range_int{value.len}.index();
+    const char* const kEnd = cursor + value_len.index();
     while (cursor != kEnd) {
         GrpcDecimalDigit digit;
         if (!grpc_decimal_digit(*cursor++, &digit)) return false;

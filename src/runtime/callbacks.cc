@@ -326,12 +326,14 @@ void capture_request_metadata(Connection& conn) {
         u32 raw_target_offset = 0;
         u32 raw_target_length = 0;
         u32 offset = 0;
+        u32 path_len = 0;
         if (reinterpret_cast<uintptr_t>(data) >= 4096 && req.path.len != 0 &&
-            byte_span_offset_within(data, kLen, req.path.ptr, req.path.len, &offset) &&
-            (range_int(offset) + range_int(req.path.len)).value() < parser.header_end &&
+            range_int(req.path.len).to(&path_len) &&
+            byte_span_offset_within(data, kLen, req.path.ptr, path_len, &offset) &&
+            (range_int(offset) + range_int(path_len)).value() < parser.header_end &&
             data[offset] == '/' && req.path_canon.ptr != nullptr) {
             raw_target_offset = offset;
-            raw_target_length = req.path.len;
+            raw_target_length = path_len;
         }
         conn.req_header_end = parser.header_end;
         conn.req_http_version = static_cast<u8>(req.version);

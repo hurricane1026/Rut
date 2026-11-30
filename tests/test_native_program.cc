@@ -4432,10 +4432,10 @@ TEST(native_program, string_core_executes_owned_and_borrowed_results_without_sou
             if (item.route != 4 && item.output.len) {
                 memset(request.data(), 'z', request.size());
                 CHECK(connection->jit_response_body.eq(item.output));
-                const u64 expected_storage =
-                    item.route == 4
-                        ? 0
-                        : ((static_cast<u64>(item.output.len ? item.output.len : 1) + 7) & ~u64{7});
+                range_int<1, kI64ExclusiveEnd> storage_len;
+                REQUIRE(storage_len.try_set(item.output.len));
+                const u64 storage_size = storage_len.to_u64();
+                const u64 expected_storage = (storage_size + u64{7}) & ~u64{7};
                 CHECK_EQ(arena.space_used(), expected_storage);
             }
         }

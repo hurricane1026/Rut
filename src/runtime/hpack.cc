@@ -408,6 +408,10 @@ constexpr u32 kStaticCount = sizeof(kStatic) / sizeof(kStatic[0]);  // 61
     return true;
 }
 
+[[nodiscard]] bool valid_str_carrier(Str value) {
+    return value.len >= 0 && (value.len == 0 || value.ptr != nullptr);
+}
+
 // --- Dynamic table operations (bytes kept packed in insertion order) ---
 
 void dyn_clear(DynamicTable& d) {
@@ -454,26 +458,45 @@ void dyn_clear(DynamicTable& d) {
 
 // Add (name,value). Caller MUST ensure the source bytes do not alias d.buf.
 [[nodiscard]] bool dyn_add(DynamicTable& d, Str name, Str value) {
-    constexpr auto kByteCap =
-        range_int<DynamicTable::kByteCap, __int128_t{DynamicTable::kByteCap} + 1>{};
-    const auto payload = range_int(name.len) + range_int(value.len);
-    const auto cost = payload + range_int<32, 33>{};
-    if (cost.value() > d.max_size || payload.value() > DynamicTable::kByteCap) {
-        // §4.4: entry larger than the table empties it. The payload check also
-        // keeps the u32 offsets and u16 entry lengths representable.
+    if (!valid_str_carrier(name) || !valid_str_carrier(value)) return false;
+    // Keep the untrusted i64 lengths wide until the RFC 7541 oversized-entry
+    // decision is complete.  In particular, do not add the lengths before
+    // proving that both the packed-byte budget and the table-size budget can
+    // contain the sum.
+    constexpr i64 kPayloadCap = DynamicTable::kByteCap;
+    const bool payload_oversized =
+        name.len > kPayloadCap || (name.len <= kPayloadCap && value.len > kPayloadCap - name.len);
+    const i64 max_size = range_int{d.max_size}.template to<i64>();
+    bool cost_oversized = max_size < 32;
+    if (!cost_oversized) {
+        const i64 payload_budget = max_size - 32;
+        cost_oversized = name.len > payload_budget ||
+                         (name.len <= payload_budget && value.len > payload_budget - name.len);
+    }
+    if (payload_oversized || cost_oversized) {
+        // §4.4: a valid entry larger than the table empties it.  This branch
+        // deliberately precedes every u16/u32 conversion and source read.
         dyn_clear(d);
         return true;
     }
+
+    constexpr auto kByteCap =
+        range_int<DynamicTable::kByteCap, __int128_t{DynamicTable::kByteCap} + 1>{};
+    range_int<0, __int128_t{DynamicTable::kByteCap} + 1> name_length;
+    range_int<0, __int128_t{DynamicTable::kByteCap} + 1> value_length;
+    if (!name_length.try_set(name.len) || !value_length.try_set(value.len)) return false;
+    const auto payload = name_length + value_length;
+    const auto cost = payload + range_int<32, 33>{};
     while ((range_int(d.table_size) + cost).value() > d.max_size ||
            d.nent >= DynamicTable::kMaxEntries)
         if (!dyn_evict_oldest(d)) return false;
     const auto offset = range_int(d.byte_used);
     const auto end = offset + payload;
     if (end.value() > kByteCap.value()) return false;
-    const auto name_length = range_int(name.len).min(kByteCap);
-    const auto value_length = range_int(value.len).min(kByteCap);
-    __builtin_memcpy(d.buf + offset.index(), name.ptr, name_length.to<u16>());
-    __builtin_memcpy(d.buf + (offset + name_length).index(), value.ptr, value_length.to<u16>());
+    if (name_length.value() != 0)
+        __builtin_memcpy(d.buf + offset.index(), name.ptr, name_length.to<u16>());
+    if (value_length.value() != 0)
+        __builtin_memcpy(d.buf + (offset + name_length).index(), value.ptr, value_length.to<u16>());
     // The eviction loop reserves the entry's full cost, which includes its payload.
     d.byte_used = end.min(kByteCap).to<u32>();
     d.ents[d.nent++] = {offset.to<u32>(), name_length.to<u16>(), value_length.to<u16>()};
@@ -669,6 +692,9 @@ void DynamicTable::init(u32 settings_max) {
 }
 
 [[nodiscard]] i64 encode_header(u8* out, Str name, Str value) {
+    if (!valid_str_carrier(name) || !valid_str_carrier(value) || name.len > UINT32_MAX ||
+        value.len > UINT32_MAX)
+        return -1;
     const u32 kFull = static_find_full(name, value);
     if (kFull > 0) return encode_integer(out, kFull, 7, 0x80);
 
@@ -681,6 +707,9 @@ void DynamicTable::init(u32 settings_max) {
 }
 
 [[nodiscard]] i64 Encoder::encode(u8* out, Str name, Str value) {
+    if (!valid_str_carrier(name) || !valid_str_carrier(value) || name.len > UINT32_MAX ||
+        value.len > UINT32_MAX)
+        return -1;
     // Exact (name,value) match → Indexed Header Field (§6.1, 1 byte for small
     // indices). Check the dynamic table first: in steady state most fields hit
     // it, and it is far smaller than the 61-entry static table, so this skips

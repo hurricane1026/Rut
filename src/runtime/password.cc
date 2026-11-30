@@ -22,7 +22,7 @@ static_assert(kPasswordRecordBytes ==
               static_cast<u32>(static_cast<i64>(kPrefix.len) + 32 + 1 + 64));
 
 bool valid_password(Str password) {
-    return password.ptr && password.len && password.len <= kPasswordMaxBytes;
+    return password.ptr && password.len > 0 && password.len <= kPasswordMaxBytes;
 }
 
 // RFC 8018 PBKDF2, one 32-byte block, using the existing allocation-free HMAC.

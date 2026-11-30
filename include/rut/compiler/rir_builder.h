@@ -565,6 +565,7 @@ struct Builder {
         const TypeKind kKind = ws_message_field_is_string(field)                 ? TypeKind::Str
                                : field == WsMessageFieldId::ConnectionRemoteAddr ? TypeKind::IP
                                : kBool                                           ? TypeKind::Bool
+                               : field == WsMessageFieldId::Length               ? TypeKind::I64
                                                                                  : TypeKind::I32;
         auto* ty = TRY(make_type(kKind));
         auto result = TRY(emit(Opcode::WsMessageField, ty, loc));
@@ -584,7 +585,8 @@ struct Builder {
     }
 
     Result<ValueId> emit_ws_close(ValueId code, ValueId reason, SourceLoc loc = {}) {
-        if (!val_has_type(code, TypeKind::I32) || !val_has_type(reason, TypeKind::Str))
+        if ((!val_has_type(code, TypeKind::I32) && !val_has_type(code, TypeKind::I64)) ||
+            !val_has_type(reason, TypeKind::Str))
             return err(RirError::InvalidState);
         auto* ty = TRY(make_type(TypeKind::I32));
         auto [inst, vid] = TRY(emit(Opcode::WsClose, ty, loc));

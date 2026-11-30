@@ -37,7 +37,7 @@ bool scope_token_byte(unsigned char c) {
 // authorize a permission or be emitted by the issuer. Views are never retained.
 bool scope_list_matches(Str scopes, Str required, bool& found) {
     found = false;
-    if (scopes.ptr == nullptr || scopes.len == 0 || scopes.len > json::kMaxBytes) return false;
+    if (scopes.ptr == nullptr || scopes.len <= 0 || scopes.len > json::kMaxBytes) return false;
     u32 start = 0;
     for (u32 i = 0; i <= scopes.len; ++i) {
         if (i == scopes.len || scopes.ptr[i] == ' ') {
@@ -57,9 +57,9 @@ bool scope_list_matches(Str scopes, Str required, bool& found) {
 
 bool jwt_claims_valid(
     json::Document& document, Str claims, Str issuer, Str audience, i64 unix_seconds) {
-    if (claims.ptr == nullptr || issuer.ptr == nullptr || audience.ptr == nullptr ||
-        issuer.len == 0 || audience.len == 0 || unix_seconds <= 0 || !document.parse(claims) ||
-        document.nodes[0].kind != json::Kind::Object)
+    if (claims.ptr == nullptr || claims.len <= 0 || issuer.ptr == nullptr ||
+        audience.ptr == nullptr || issuer.len <= 0 || audience.len <= 0 || unix_seconds <= 0 ||
+        !document.parse(claims) || document.nodes[0].kind != json::Kind::Object)
         return false;
     // The shared parser rejects all duplicate decoded object keys, including
     // escaped aliases, and enforces byte/node/depth and UTF-8 bounds.
@@ -124,7 +124,7 @@ bool jwt_claims_valid_with_lifetime(json::Document& document,
 }
 
 bool jwt_scope_token_valid(Str token) {
-    if (token.ptr == nullptr || token.len == 0 || token.len > json::kMaxBytes) return false;
+    if (token.ptr == nullptr || token.len <= 0 || token.len > json::kMaxBytes) return false;
     for (u32 i = 0; i < token.len; ++i) {
         const auto kByte = static_cast<unsigned char>(token.ptr[i]);
         if (!scope_token_byte(kByte)) return false;
@@ -138,10 +138,10 @@ bool jwt_scope_list_valid(Str scopes) {
 }
 
 bool jwt_has_scope(json::Document& document, Str claims, Str required) {
-    if (required.ptr == nullptr || required.len == 0 || required.len > json::kMaxBytes)
+    if (required.ptr == nullptr || required.len <= 0 || required.len > json::kMaxBytes)
         return false;
     if (!jwt_scope_token_valid(required)) return false;
-    if (claims.ptr == nullptr || !document.parse(claims) ||
+    if (claims.ptr == nullptr || claims.len <= 0 || !document.parse(claims) ||
         document.nodes[0].kind != json::Kind::Object)
         return false;
     const u32 kScope = member(document, lit_str("scope"));
@@ -164,7 +164,7 @@ bool scope_set_matches(json::Document& document,
     // Preserve required bytes even when the caller borrowed document scratch.
     char required[kMaxRequiredBytes];
     for (u32 i = 0; i < required_scopes.len; ++i) required[i] = required_scopes.ptr[i];
-    if (claims.ptr == nullptr || !document.parse(claims) ||
+    if (claims.ptr == nullptr || claims.len <= 0 || !document.parse(claims) ||
         document.nodes[0].kind != json::Kind::Object)
         return false;
     const u32 kScope = member(document, lit_str("scope"));
@@ -201,7 +201,7 @@ bool jwt_has_any_scope(json::Document& document, Str claims, Str required_scopes
 }
 
 bool jwt_certificate_bound(json::Document& document, Str claims, Str certificate_sha256) {
-    if (!sha256_hex_format_valid(certificate_sha256) || claims.ptr == nullptr ||
+    if (!sha256_hex_format_valid(certificate_sha256) || claims.ptr == nullptr || claims.len <= 0 ||
         !document.parse(claims) || document.nodes[0].kind != json::Kind::Object)
         return false;
     const u32 kConfirmation = member(document, lit_str("cnf"));
@@ -243,8 +243,8 @@ bool jwt_certificate_bound(json::Document& document, Str claims, Str certificate
 }
 
 bool jwt_has_group(json::Document& document, Str claims, Str required) {
-    if (required.ptr == nullptr || required.len == 0 || required.len > json::kMaxBytes ||
-        claims.ptr == nullptr || !document.parse(claims) ||
+    if (required.ptr == nullptr || required.len <= 0 || required.len > json::kMaxBytes ||
+        claims.ptr == nullptr || claims.len <= 0 || !document.parse(claims) ||
         document.nodes[0].kind != json::Kind::Object)
         return false;
     const u32 kGroups = member(document, lit_str("groups"));

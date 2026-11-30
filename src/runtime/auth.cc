@@ -1,6 +1,7 @@
 #include "rut/runtime/auth.h"
 
 #include "rut/common/http_header_validation.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/hash.h"
@@ -15,17 +16,16 @@ Str auth_payload(Str authorization, Str scheme) {
         !http_header_name_eq_ci(authorization.ptr, scheme.len, scheme.ptr, scheme.len) ||
         authorization.ptr[scheme.len] != ' ')
         return {nullptr, 0};
-    u32 begin = static_cast<u32>(static_cast<i64>(scheme.len) + 1);
+    i64 begin = scheme.len + 1;
     while (begin < authorization.len && authorization.ptr[begin] == ' ')
-        begin = static_cast<u32>(static_cast<i64>(begin) + 1);
-    return {authorization.ptr + static_cast<i64>(begin),
-            static_cast<u32>(static_cast<i64>(authorization.len) - static_cast<i64>(begin))};
+        ++begin;
+    return {authorization.ptr + begin, authorization.len - begin};
 }
 
 }  // namespace
 
 static bool bearer_bytes_valid(Str key, u32 maximum) {
-    if (key.ptr == nullptr || key.len == 0 || key.len > maximum) return false;
+    if (key.ptr == nullptr || key.len <= 0 || key.len > maximum) return false;
     bool padding = false;
     u32 data_len = 0;
     for (u32 i = 0; i < key.len; ++i) {
@@ -62,7 +62,7 @@ bool bearer_matches(Str authorization, Str key) {
 }
 
 bool basic_credentials_valid(Str credentials) {
-    if (credentials.ptr == nullptr || credentials.len == 0 ||
+    if (credentials.ptr == nullptr || credentials.len <= 0 ||
         credentials.len > kMaxBasicCredentialBytes)
         return false;
     u32 separator = credentials.len;
@@ -97,14 +97,26 @@ bool basic_matches(Str authorization, Str credentials) {
 }
 
 bool hmac_sha256_matches(Str message, Str key, Str signature, Str prefix) {
+    if (message.len < 0 || message.len > kMaxHmacMessageBytes || (!message.ptr && message.len) ||
+        !key.ptr || key.len <= 0 || key.len > kMaxHmacKeyBytes || !signature.ptr ||
+        prefix.len < 0 || prefix.len > 64 || (!prefix.ptr && prefix.len) ||
+        signature.len != prefix.len + 64)
+        return false;
+    range_int<0, __int128_t{kMaxHmacMessageBytes} + 1> message_size;
+    range_int<1, __int128_t{kMaxHmacKeyBytes} + 1> key_size;
+    range_int<0, 129> signature_size;
+    range_int<0, 65> prefix_size;
+    if (!message_size.try_set(message.len) || !key_size.try_set(key.len) ||
+        !signature_size.try_set(signature.len) || !prefix_size.try_set(prefix.len))
+        return false;
     return rut_crypto_hmac_sha256_matches_v1(reinterpret_cast<const u8*>(message.ptr),
-                                             message.len,
+                                             message_size.to<u32>(),
                                              reinterpret_cast<const u8*>(key.ptr),
-                                             key.len,
+                                             key_size.to<u32>(),
                                              reinterpret_cast<const u8*>(signature.ptr),
-                                             signature.len,
+                                             signature_size.to<u32>(),
                                              reinterpret_cast<const u8*>(prefix.ptr),
-                                             prefix.len) != 0;
+                                             prefix_size.to<u32>()) != 0;
 }
 
 bool sha256_hex_format_valid(Str value) {

@@ -1,5 +1,6 @@
 #include "rut/runtime/traffic_capture.h"
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 #include <errno.h>
@@ -41,7 +42,7 @@ i32 capture_write_entry(i32 fd, const CaptureEntry& entry) {
         if (kBytesWritten == 0) return -1;
         if (static_cast<u64>(kBytesWritten) > remaining) return -1;
         p += kBytesWritten;
-        remaining = static_cast<u32>(static_cast<i64>(remaining) - kBytesWritten);
+        remaining = u32(range_int{remaining}.template to<i64>() - kBytesWritten);
     }
     return 0;
 }
@@ -58,7 +59,7 @@ i32 capture_read_entry(i32 fd, CaptureEntry& entry) {
         if (kBytesRead == 0) return -1;
         if (static_cast<u64>(kBytesRead) > remaining) return -1;
         p += kBytesRead;
-        remaining = static_cast<u32>(static_cast<i64>(remaining) - kBytesRead);
+        remaining = u32(range_int{remaining}.template to<i64>() - kBytesRead);
     }
     return 0;
 }

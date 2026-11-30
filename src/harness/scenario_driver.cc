@@ -378,8 +378,10 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         CacheLocalState* previous_state;
         u32 previous_shard;
         ~CacheStateRestore() {
-            (void)rut_helper_cache_select_local_shard(previous_shard);
-            (void)rut_helper_cache_select_local_state(previous_state);
+            [[maybe_unused]] const u32 restored_shard =
+                rut_helper_cache_select_local_shard(previous_shard);
+            [[maybe_unused]] CacheLocalState* restored_state =
+                rut_helper_cache_select_local_state(previous_state);
         }
     } cache_state_restore{previous_cache_state, previous_cache_shard};
     struct StateFinish {

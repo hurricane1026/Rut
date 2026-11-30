@@ -154,7 +154,8 @@ struct Writer {
         data[len++] = c;
     }
     void text(Str s) {
-        if (static_cast<i64>(s.len) > static_cast<i64>(cap) - static_cast<i64>(len)) {
+        if (s.len < 0 || (s.len != 0 && !s.ptr) || len > cap ||
+            s.len > static_cast<i64>(cap) - static_cast<i64>(len)) {
             ok = false;
             return;
         }
@@ -180,6 +181,7 @@ struct Writer {
 };
 
 inline bool hex4(Str s, u32& p, u32& cp) {
+    if (!s.ptr || s.len < 0 || s.len > UINT32_MAX || p > s.len) return false;
     cp = 0;
     for (u32 i = 0; i < 4; ++i) {
         if (p == s.len) return false;
@@ -201,7 +203,7 @@ inline bool hex4(Str s, u32& p, u32& cp) {
 // Consume one Unicode scalar from a raw UTF-8 string. Reject overlong forms,
 // surrogates, truncated sequences, stray continuations and values above U+10FFFF.
 inline bool scalar(Str s, u32& p, u32& cp) {
-    if (p >= s.len) return false;
+    if (!s.ptr || s.len < 0 || s.len > UINT32_MAX || p >= s.len) return false;
     const u8 c = static_cast<u8>(s.ptr[p++]);
     if (c < 128) {
         cp = c;
@@ -233,7 +235,7 @@ inline bool scalar(Str s, u32& p, u32& cp) {
 }
 
 inline bool decode(Str s, u32& p, Writer& out) {
-    if (p >= s.len || s.ptr[p] != '"') return false;
+    if (!s.ptr || s.len < 0 || s.len > UINT32_MAX || p >= s.len || s.ptr[p] != '"') return false;
     ++p;
     while (p < s.len) {
         if (s.ptr[p] == '"') {
@@ -297,6 +299,7 @@ inline bool decode(Str s, u32& p, Writer& out) {
 }
 
 inline bool quote(Str s, Writer& out) {
+    if (s.len < 0 || (s.len != 0 && !s.ptr) || s.len > out.cap) return false;
     out.put('"');
     u32 p = 0;
     while (p < s.len) {
@@ -458,7 +461,7 @@ struct Document {
         source = s;
         count = 0;
         p = 0;
-        valid = s.ptr != nullptr && s.len <= kMaxBytes;
+        valid = s.ptr != nullptr && s.len > 0 && s.len <= kMaxBytes;
         if (!valid || parse_value(0) == kNone) return false;
         whitespace();
         return valid = valid && p == s.len;
@@ -477,7 +480,7 @@ struct Document {
         return n;
     }
     [[nodiscard]] static bool index(Str s, u32* out) {
-        if (s.len == 0 || (s.len > 1 && s.ptr[0] == '0')) return false;
+        if (!s.ptr || !out || s.len <= 0 || (s.len > 1 && s.ptr[0] == '0')) return false;
         u32 result = 0;
         for (u32 i = 0; i < s.len; ++i) {
             const u8 byte = byte_value(s.ptr[i]);
@@ -492,7 +495,7 @@ struct Document {
     // RFC 6901 string form, not URI-fragment form. Empty pointer selects root.
     u32 pointer(Str path) {
         u32 id = 0, pos = 0;
-        if (path.len > kMaxBytes) return kNone;
+        if (path.len < 0 || (path.len != 0 && !path.ptr) || path.len > kMaxBytes) return kNone;
         while (pos < path.len) {
             if (path.ptr[pos++] != '/') return kNone;
             Writer token{other};
@@ -577,7 +580,7 @@ struct Document {
 };
 
 inline bool integer(Str s, i64& out) {
-    return s.ptr && s.len && s.ptr[0] != '+' && parse_integer<true>(s, &out);
+    return s.ptr && s.len > 0 && s.ptr[0] != '+' && parse_integer<true>(s, &out);
 }
 
 // All updates are immutable. Set/remove require an existing RFC 6901 target;
