@@ -21,6 +21,15 @@
 #error "The RUT io_uring gate syscall trampoline currently requires x86-64"
 #endif
 
+_Static_assert(sizeof(void*) == sizeof(uint64_t), "gate requires 64-bit pointer representation");
+
+// The gate compares opaque kernel-visible address bits; it does not dereference this value.
+static uint64_t gate_pointer_bits(const void* pointer) {
+    uint64_t bits = 0;
+    memcpy(&bits, &pointer, sizeof(bits));
+    return bits;
+}
+
 _Static_assert(__NR_io_uring_setup == 425 && __NR_io_uring_enter == 426 &&
                    __NR_io_uring_register == 427,
                "x86-64 io_uring syscall numbers changed");
@@ -427,9 +436,12 @@ static int setup_params_valid(const struct io_uring_params* params) {
         (params->features & ~known_features) != 0)
         return 0;
 
-    const uint64_t cq_size =
-        params->cq_off.cqes + (uint64_t)params->cq_entries * sizeof(struct io_uring_cqe);
-    const uint64_t sq_size = params->sq_off.array + (uint64_t)params->sq_entries * sizeof(uint32_t);
+    uint64_t cq_bytes, sq_bytes, cq_size, sq_size;
+    if (__builtin_mul_overflow(params->cq_entries, sizeof(struct io_uring_cqe), &cq_bytes) ||
+        __builtin_mul_overflow(params->sq_entries, sizeof(uint32_t), &sq_bytes) ||
+        __builtin_add_overflow(params->cq_off.cqes, cq_bytes, &cq_size) ||
+        __builtin_add_overflow(params->sq_off.array, sq_bytes, &sq_size))
+        return 0;
     if (cq_size > SIZE_MAX || sq_size > SIZE_MAX || params->sq_off.head != 0 ||
         params->sq_off.tail != sizeof(uint32_t) ||
         params->sq_off.ring_mask != 4U * sizeof(uint32_t) ||
@@ -555,7 +567,7 @@ static int pbuf_registration_valid(const struct io_uring_buf_reg* registration) 
         ring_view.buffer_data_length != RUT_GATE_PBUF_DATA_SIZE ||
         ring_view.buffer_ring_mapping == 0 ||
         ring_view.buffer_ring_length != RUT_GATE_PBUF_RING_SIZE ||
-        registration->ring_addr != (uintptr_t)ring_view.buffer_ring_mapping ||
+        registration->ring_addr != gate_pointer_bits(ring_view.buffer_ring_mapping) ||
         registration->ring_entries != RUT_GATE_BUFFER_COUNT ||
         registration->bgid != RUT_GATE_BUFFER_GROUP || registration->flags != 0 ||
         !pbuf_registration_reserved_bytes_zero(registration) ||
@@ -962,7 +974,7 @@ static int inspect_submission(uint32_t to_submit) {
 
 static const unsigned char* buffer_bytes(uint16_t wanted) {
     uint64_t base = ring_view.buffer_ring->bufs[0].addr;
-    if (base != (uintptr_t)ring_view.buffer_data_mapping) return 0;
+    if (base != gate_pointer_bits(ring_view.buffer_data_mapping)) return 0;
     for (uint32_t i = 0; i < ring_view.buffer_entries; i++) {
         const struct io_uring_buf* buffer = &ring_view.buffer_ring->bufs[i];
         if (buffer->bid != i || buffer->len != RUT_GATE_BUFFER_SIZE ||
