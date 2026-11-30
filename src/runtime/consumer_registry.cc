@@ -395,12 +395,12 @@ bool decode_field(Str raw, char* bytes, u32 capacity, u32& length) {
     for (u32 i = 0; i < raw.len; ++i) {
         u32 byte = static_cast<u8>(raw.ptr[i]);
         if (byte == '%') {
-            if (static_cast<i64>(raw.len) - range_int{i}.template to<i64>() < 3) return false;
+            if (raw.len - range_int{i}.template to<i64>() < 3) return false;
             const i32 high = field_hex(raw.ptr[range_int{i}.template to<i64>() + 1]),
                       low = field_hex(raw.ptr[range_int{i}.template to<i64>() + 2]);
             if (high < 0 || low < 0) return false;
             byte = static_cast<u32>(high * 16 + low);
-            i = static_cast<u32>(range_int{i}.template to<i64>() + 2);
+            if (!(range_int{i} + range_int<2, 3>{}).to(&i)) return false;
         } else if (byte == '+')
             byte = ' ';
         // ASCII profile rejects controls, NUL and alternate raw delimiters.
@@ -442,8 +442,7 @@ static bool authenticate_fields(json::Document& document,
         }
         if (separator == input.len) return false;
         input = {input.ptr + range_int{separator}.template to<i64>() + 1,
-                 static_cast<u32>(static_cast<i64>(input.len) -
-                                  range_int{separator}.template to<i64>() - 1)};
+                 input.len - range_int{separator}.template to<i64>() - 1};
     }
     char names[64][64]{};
     u32 lengths[64]{};
@@ -460,12 +459,12 @@ static bool authenticate_fields(json::Document& document,
             ++end;
         }
         if (equals >= end || equals == begin || end == begin ||
-            !decode_field({input.ptr + range_int{begin}.template to<i64>(),
-                           static_cast<u32>(range_int{equals}.template to<i64>() -
-                                            range_int{begin}.template to<i64>())},
-                          names[count],
-                          64,
-                          lengths[count]) ||
+            !decode_field(
+                {input.ptr + range_int{begin}.template to<i64>(),
+                 range_int{equals}.template to<i64>() - range_int{begin}.template to<i64>()},
+                names[count],
+                64,
+                lengths[count]) ||
             !consumer_credential_name_valid({names[count], lengths[count]}))
             return false;
         const Str current{names[count], lengths[count]};
@@ -473,34 +472,40 @@ static bool authenticate_fields(json::Document& document,
             if (current.eq({names[n], lengths[n]})) return false;
         char decoded[4096];
         u32 decoded_length = 0;
-        if (!decode_field({input.ptr + range_int{equals}.template to<i64>() + 1,
-                           static_cast<u32>(range_int{end}.template to<i64>() -
-                                            range_int{equals}.template to<i64>() - 1)},
-                          decoded,
-                          sizeof(decoded),
-                          decoded_length))
+        if (!decode_field(
+                {input.ptr + range_int{equals}.template to<i64>() + 1,
+                 range_int{end}.template to<i64>() - range_int{equals}.template to<i64>() - 1},
+                decoded,
+                sizeof(decoded),
+                decoded_length))
             return false;
         if (current.eq(name)) {
             if (!decoded_length || decoded_length > sizeof(credential)) return false;
             __builtin_memcpy(credential, decoded, decoded_length);
             credential_length = decoded_length;
         } else {
+            u32 part_length = 0;
+            u32 next_length = 0;
+            if (!(range_int{end} - range_int{begin}).to(&part_length)) return false;
             if (remaining_length) {
+                if (remaining_length >= sizeof(remaining) ||
+                    !(range_int{remaining_length} + range_int<1, 2>{}).to(&next_length))
+                    return false;
                 remaining[range_int{remaining_length}.template to<i64>()] = '&';
-                remaining_length =
-                    static_cast<u32>(range_int{remaining_length}.template to<i64>() + 1);
+                remaining_length = next_length;
             }
+            if (!(range_int{remaining_length} + range_int{part_length}).to(&next_length) ||
+                next_length > sizeof(remaining))
+                return false;
             __builtin_memcpy(remaining + range_int{remaining_length}.template to<i64>(),
                              input.ptr + range_int{begin}.template to<i64>(),
-                             static_cast<u32>(range_int{end}.template to<i64>() -
-                                              range_int{begin}.template to<i64>()));
-            remaining_length = static_cast<u32>(
-                range_int{remaining_length}.template to<i64>() +
-                (range_int{end}.template to<i64>() - range_int{begin}.template to<i64>()));
+                             part_length);
+            remaining_length = next_length;
         }
         ++count;
-        if (range_int{end}.template to<i64>() + 1 == static_cast<i64>(input.len)) return false;
-        begin = static_cast<u32>(range_int{end}.template to<i64>() + 1);
+        if (range_int{end}.template to<i64>() + 1 == input.len ||
+            !(range_int{end} + range_int<1, 2>{}).to(&begin))
+            return false;
     }
     if (!credential_length || !authenticate(document,
                                             configuration,
