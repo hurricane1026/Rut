@@ -509,22 +509,26 @@ extern "C" void* rut_helper_http_call_frame(
     __builtin_memcpy(ctx.slots(), static_cast<const void*>(&frame), sizeof(HttpCallFrameHeader*));
     return frame;
 }
-extern "C" u64 rut_helper_net_call(void* connection,
+extern "C" [[nodiscard]] u64 rut_helper_net_call(void* connection,
                                    u32 operation,
                                    u32 handle,
                                    const char* data,
-                                   u32 data_length,
+                                   i64 data_length,
                                    i32 amount,
                                    u32 timeout,
                                    u8* has,
                                    u32* scalar,
                                    const char** out,
-                                   u32* length) {
+                                   i64* length) {
     *has = 0;
     *scalar = 0;
     *out = nullptr;
     *length = 0;
     if (!connection || operation > static_cast<u32>(NetOp::Release)) return 0;
+    if (data_length < 0 || (data_length != 0 && !data)) {
+        net_set_error_for_request(connection, -4);
+        return 0;
+    }
     const auto op = static_cast<NetOp>(operation);
     NetEndpoint endpoint;
     const bool opening = op == NetOp::Tcp || op == NetOp::Udp;
@@ -566,19 +570,21 @@ extern "C" i32 rut_helper_net_error(void* connection) {
     return net_error_for_request(connection);
 }
 
-extern "C" u64 rut_helper_http_call(void* connection,
+extern "C" [[nodiscard]] u64 rut_helper_http_call(void* connection,
                                     const char* policy,
-                                    u32 policy_len,
+                                    i64 policy_len,
                                     const char* request,
-                                    u32 request_len,
+                                    i64 request_len,
                                     u32 timeout,
                                     u8* has,
                                     const char** out,
-                                    u32* length) {
+                                    i64* length) {
     *has = 0;
     *out = nullptr;
     *length = 0;
-    if (!connection) return 0;
+    if (!connection || policy_len < 0 || request_len < 0 || (policy_len != 0 && !policy) ||
+        (request_len != 0 && !request))
+        return 0;
     HttpsEndpoint endpoint;
     HttpCallReply reply;
     if (http_call_policy({policy, policy_len}, endpoint))
@@ -720,7 +726,13 @@ bool apply_request_body_override(ConnectionBase& conn, Str body) {
         return false;
     const u32 total = conn.recv_buf.len();
     const u32 old_header_end = conn.req_header_end;
-    const u32 old_body_len = conn.req_content_length;
+    if (conn.req_content_length < 0 ||
+        conn.req_content_length > range_int{total} - range_int{old_header_end})
+        return false;
+    const u32 old_body_len = range_int(conn.req_content_length)
+                                 .max(range_int(u32{0}))
+                                 .min(range_int(UINT32_MAX))
+                                 .to<u32>();
     if (old_header_end > total || old_body_len > total - old_header_end ||
         conn.req_initial_send_len < old_header_end ||
         conn.req_initial_send_len - old_header_end < old_body_len)
@@ -751,10 +763,11 @@ bool apply_request_body_override(ConnectionBase& conn, Str body) {
 }
 }  // namespace
 
-void rut_helper_req_set_body(void* conn, const char* body, u32 len) {
+void rut_helper_req_set_body(void* conn, const char* body, i64 len) {
     if (conn == nullptr) return;
     auto& connection = *static_cast<ConnectionBase*>(conn);
-    if (len > kMaxForwardBodyOverride || connection.req_body_overridden ||
+    range_int<0, __int128_t{kMaxForwardBodyOverride} + 1> body_size;
+    if (!body_size.try_set(len) || (len && !body) || connection.req_body_overridden ||
         connection.req_body_override_failed) {
         connection.req_body_override_failed = true;
         return;
@@ -768,26 +781,28 @@ void rut_helper_req_set_body(void* conn, const char* body, u32 len) {
         connection.req_body_override_failed = true;
 }
 
-void rut_helper_req_set_owned_body(void* conn, const char* body, u32 len) {
+void rut_helper_req_set_owned_body(void* conn, const char* body, i64 len) {
     if (conn == nullptr) return;
     auto& connection = *static_cast<ConnectionBase*>(conn);
-    if (len > kMaxForwardBodyOverride || connection.req_body_overridden ||
+    range_int<0, __int128_t{kMaxForwardBodyOverride} + 1> body_size;
+    if (!body_size.try_set(len) || (len && !body) || connection.req_body_overridden ||
         connection.req_body_override_failed) {
         connection.req_body_override_failed = true;
         return;
     }
+    const u32 narrowed = body_size.to<u32>();
     auto& arena = connection.json_arena;
     if (arena.backend.pool == nullptr || (!arena.current && !arena.init(arena.backend.pool)) ||
-        arena.space_used() > 262144 - len) {
+        arena.space_used() > 262144 - narrowed) {
         connection.req_body_override_failed = true;
         return;
     }
-    auto* copy = len ? static_cast<char*>(arena.alloc(len)) : nullptr;
+    auto* copy = narrowed ? reinterpret_cast<char*>(arena.alloc(narrowed)) : nullptr;
     if (len && copy == nullptr) {
         connection.req_body_override_failed = true;
         return;
     }
-    if (len) __builtin_memcpy(copy, body, len);
+    if (narrowed) __builtin_memcpy(copy, body, narrowed);
     if (connection.h2 != nullptr) {
         connection.req_body_override = {copy, len};
         connection.req_body_overridden = true;
@@ -799,34 +814,39 @@ void rut_helper_req_set_owned_body(void* conn, const char* body, u32 len) {
 
 // forward(set_path:) — record the path override on the connection. The proxy
 // (on_upstream_connected) rewrites the request line from this before forwarding.
-void rut_helper_req_set_path(void* conn, const char* path, u32 len) {
+void rut_helper_req_set_path(void* conn, const char* path, i64 len) {
     if (conn == nullptr) return;
     auto* c = static_cast<ConnectionBase*>(conn);
     c->req_path_overridden = true;
-    c->req_path_override = forward_target_valid({path, len}) ? Str{path, len} : Str{};
+    range_int<1, 8193> path_size;
+    c->req_path_override = path_size.try_set(len) && path && forward_target_valid({path, len})
+                               ? Str{path, len}
+                               : Str{};
 }
 
-void rut_helper_req_set_owned_path(void* conn, const char* path, u32 len) {
+void rut_helper_req_set_owned_path(void* conn, const char* path, i64 len) {
     if (conn == nullptr) return;
     auto& c = *static_cast<ConnectionBase*>(conn);
     c.req_path_overridden = true;
     c.req_path_override = {};
-    if (!forward_target_valid({path, len})) return;
+    range_int<1, 8193> path_size;
+    if (!path_size.try_set(len) || !path || !forward_target_valid({path, len})) return;
+    const u32 narrowed = path_size.to<u32>();
     auto& arena = c.json_arena;
     if (arena.backend.pool == nullptr || (!arena.current && !arena.init(arena.backend.pool)) ||
-        arena.space_used() > 262144 - len)
+        arena.space_used() > 262144 - narrowed)
         return;
-    auto* copy = static_cast<char*>(arena.alloc(len));
+    auto* copy = reinterpret_cast<char*>(arena.alloc(narrowed));
     if (copy == nullptr) return;
-    __builtin_memcpy(copy, path, len);
+    __builtin_memcpy(copy, path, narrowed);
     c.req_path_override = {copy, len};
 }
 
 void rut_helper_req_set_hash(void* conn,
                              const char* key,
-                             u32 len,
+                             i64 len,
                              const char* seed,
-                             u32 seed_len,
+                             i64 seed_len,
                              u32 ip,
                              u32 type,
                              const u8* req_data,
@@ -841,8 +861,8 @@ void rut_helper_req_set_hash(void* conn,
         len = 4;
     }
     u8 decoded[16];
-    if (consistent_hash_seed({seed, seed_len}, decoded)) {
-        if (!key || len == 0 || len > 4096)
+    if (seed_len >= 0 && (!seed_len || seed) && consistent_hash_seed({seed, seed_len}, decoded)) {
+        if (!key || len <= 0 || len > 4096)
             spec.hash_status = 400;
         else if (consistent_hash_digest(
                      {key, len}, static_cast<u8>(type), {seed, seed_len}, spec.hash_digest))
@@ -913,8 +933,13 @@ static void record_req_header(
         c->req_header_append_mask &= static_cast<u16>(~bit);
 }
 
-void rut_helper_req_set_header(void* conn, const char* name, u32 nlen, const char* val, u32 vlen) {
-    record_req_header(conn, name, nlen, val, vlen, false);
+void rut_helper_req_set_header(void* conn, const char* name, u32 nlen, const char* val, i64 vlen) {
+    u32 value_len = 0;
+    if (!narrow_helper_len(vlen, &value_len)) {
+        if (conn) reinterpret_cast<ConnectionBase*>(conn)->req_header_override_overflow = true;
+        return;
+    }
+    record_req_header(conn, name, nlen, val, value_len, false);
 }
 
 static void record_req_owned_header(
@@ -922,6 +947,10 @@ static void record_req_owned_header(
     if (conn == nullptr) return;
     auto& c = *static_cast<ConnectionBase*>(conn);
     if (c.req_header_override_overflow) return;
+    if (c.req_header_owned_bytes > ConnectionBase::kMaxReqHeaderOwnedBytes) {
+        c.req_header_override_overflow = true;
+        return;
+    }
     const u32 remaining = ConnectionBase::kMaxReqHeaderOwnedBytes - c.req_header_owned_bytes;
     if (c.req_header_override_count >= ConnectionBase::kMaxReqHeaderOverrides || name == nullptr ||
         (val == nullptr && vlen != 0) || nlen > remaining || vlen > remaining - nlen ||
@@ -950,17 +979,32 @@ static void record_req_owned_header(
 }
 
 void rut_helper_req_set_owned_header(
-    void* conn, void* arena, const char* name, u32 nlen, const char* val, u32 vlen) {
-    record_req_owned_header(conn, arena, name, nlen, val, vlen, false);
+    void* conn, void* arena, const char* name, u32 nlen, const char* val, i64 vlen) {
+    u32 value_len = 0;
+    if (!narrow_helper_len(vlen, &value_len) || (value_len != 0 && val == nullptr)) {
+        if (conn) static_cast<ConnectionBase*>(conn)->req_header_override_overflow = true;
+        return;
+    }
+    record_req_owned_header(conn, arena, name, nlen, val, value_len, false);
 }
 
 void rut_helper_req_add_owned_header(
-    void* conn, void* arena, const char* name, u32 nlen, const char* val, u32 vlen) {
-    record_req_owned_header(conn, arena, name, nlen, val, vlen, true);
+    void* conn, void* arena, const char* name, u32 nlen, const char* val, i64 vlen) {
+    u32 value_len = 0;
+    if (!narrow_helper_len(vlen, &value_len) || (value_len != 0 && val == nullptr)) {
+        if (conn) static_cast<ConnectionBase*>(conn)->req_header_override_overflow = true;
+        return;
+    }
+    record_req_owned_header(conn, arena, name, nlen, val, value_len, true);
 }
 
-void rut_helper_req_add_header(void* conn, const char* name, u32 nlen, const char* val, u32 vlen) {
-    record_req_header(conn, name, nlen, val, vlen, true);
+void rut_helper_req_add_header(void* conn, const char* name, u32 nlen, const char* val, i64 vlen) {
+    u32 value_len = 0;
+    if (!narrow_helper_len(vlen, &value_len)) {
+        if (conn) reinterpret_cast<ConnectionBase*>(conn)->req_header_override_overflow = true;
+        return;
+    }
+    record_req_header(conn, name, nlen, val, value_len, true);
 }
 
 void rut_helper_req_remove_header(void* conn, const char* name, u32 nlen) {
@@ -1001,12 +1045,17 @@ static void record_resp_header(void* conn,
     mutation.mode = mode;
 }
 
-void rut_helper_resp_set_header(void* conn, const char* name, u32 nlen, const char* val, u32 vlen) {
-    record_resp_header(conn, name, nlen, val, vlen, Connection::RespHeaderMutationMode::Set);
+void rut_helper_resp_set_header(void* conn, const char* name, u32 nlen, const char* val, i64 vlen) {
+    u32 value_len = 0;
+    if (!narrow_helper_len(vlen, &value_len) || (value_len != 0 && val == nullptr)) {
+        if (conn) static_cast<Connection*>(conn)->resp_header_mutation_pending_overflow = true;
+        return;
+    }
+    record_resp_header(conn, name, nlen, val, value_len, Connection::RespHeaderMutationMode::Set);
 }
 
 void rut_helper_resp_set_optional_header(
-    void* conn, const char* name, u32 nlen, const char* val, u32 vlen, u8 present) {
+    void* conn, const char* name, u32 nlen, const char* val, i64 vlen, u8 present) {
     if (present == 0) {
         rut_helper_resp_remove_header(conn, name, nlen);
     } else if (present == 1) {
@@ -1016,8 +1065,13 @@ void rut_helper_resp_set_optional_header(
     }
 }
 
-void rut_helper_resp_add_header(void* conn, const char* name, u32 nlen, const char* val, u32 vlen) {
-    record_resp_header(conn, name, nlen, val, vlen, Connection::RespHeaderMutationMode::Add);
+void rut_helper_resp_add_header(void* conn, const char* name, u32 nlen, const char* val, i64 vlen) {
+    u32 value_len = 0;
+    if (!narrow_helper_len(vlen, &value_len) || (value_len != 0 && val == nullptr)) {
+        if (conn) static_cast<Connection*>(conn)->resp_header_mutation_pending_overflow = true;
+        return;
+    }
+    record_resp_header(conn, name, nlen, val, value_len, Connection::RespHeaderMutationMode::Add);
 }
 
 void rut_helper_resp_remove_header(void* conn, const char* name, u32 nlen) {
@@ -1036,10 +1090,17 @@ void rut_helper_resp_header(void* conn,
                             u32 nlen,
                             u8 fallback_has,
                             const char* fallback_ptr,
-                            u32 fallback_len,
+                            i64 fallback_len,
                             u8* out_has,
                             const char** out_ptr,
-                            u32* out_len) {
+                            i64* out_len) {
+    u32 fallback_narrow = 0;
+    if (!narrow_helper_len(fallback_len, &fallback_narrow) || (fallback_narrow && !fallback_ptr)) {
+        *out_has = 0;
+        *out_ptr = nullptr;
+        *out_len = 0;
+        return;
+    }
     *out_has = fallback_has;
     *out_ptr = fallback_has ? fallback_ptr : nullptr;
     *out_len = fallback_has ? fallback_len : 0;
@@ -1195,17 +1256,18 @@ void rut_helper_req_query(const u8* req_data,
     }
 }
 
-u8 rut_helper_str_transform(void* conn,
-                            void* arena,
-                            u32 mode,
-                            const char* text,
-                            u32 length,
-                            const char* needle,
-                            u32 needle_length,
-                            const char* replacement,
-                            u32 replacement_length,
-                            const char** output,
-                            u32* output_length) {
+[[nodiscard]] u8 rut_helper_str_transform(void* conn,
+                                          void* arena,
+                                          u32 mode,
+                                          const char* text,
+                                          i64 length,
+                                          const char* needle,
+                                          i64 needle_length,
+                                          const char* replacement,
+                                          i64 replacement_length,
+                                          const char** output,
+                                          i64* output_length) {
+    if (!output || !output_length) return 0;
     *output = nullptr;
     *output_length = 0;
     auto* storage = static_cast<SliceArena*>(arena);
@@ -1752,15 +1814,15 @@ extern "C" u8 rut_helper_hash_available(void* conn, void* arena) {
 extern "C" void rut_helper_hash_publish(void* conn,
                                         void* arena,
                                         const char* text,
-                                        u32 length,
-                                        u32 computed,
+                                        i64 length,
+                                        i64 computed,
                                         u8* has_value,
                                         const char** out_ptr,
-                                        u32* out_len) {
+                                        i64* out_len) {
     *has_value = 0;
     *out_ptr = nullptr;
     *out_len = 0;
-    if (!computed || !text || length == 0 || length > kMaxHashHexBytes) return;
+    if (length <= 0 || computed <= 0 || length > kMaxHashHexBytes || !text) return;
     auto* storage = static_cast<SliceArena*>(arena);
     if (storage == nullptr && conn != nullptr)
         storage = &static_cast<ConnectionBase*>(conn)->json_arena;
@@ -2778,15 +2840,18 @@ void* rut_helper_regex_adopt(void* database) {
     return state;
 }
 
-u8 rut_helper_regex_replace(void* conn,
-                            void* arena,
-                            const char* text,
-                            u32 length,
-                            void* db,
-                            const char* replacement,
-                            u32 replacement_length,
-                            const char** output,
-                            u32* output_length) {
+[[nodiscard]] u8 rut_helper_regex_replace(void* conn,
+                                          void* arena,
+                                          const char* text,
+                                          i64 length,
+                                          void* db,
+                                          const char* replacement,
+                                          i64 replacement_length,
+                                          const char** output,
+                                          i64* output_length) {
+    if (!output || !output_length || !valid_helper_span(text, length) ||
+        !valid_helper_span(replacement, replacement_length))
+        return 0;
     *output = nullptr;
     *output_length = 0;
     auto* storage = static_cast<SliceArena*>(arena);
@@ -3802,31 +3867,43 @@ extern "C" void rut_helper_json(void* conn,
 }
 
 extern "C" void rut_helper_resp_body(
-    void* conn, const char* ptr, u32 len, const u8* request, u32 request_len) {
+    void* conn, const char* ptr, i64 len, const u8* request, i64 request_len) {
     if (conn == nullptr) return;
     auto& c = *static_cast<ConnectionBase*>(conn);
-    const auto& parsed = parse_cached(request, request_len);
-    c.jit_response_head = parsed.ok && parsed.req.method == HttpMethod::HEAD;
+    c.jit_response_body = {};
+    c.jit_response_body_valid = false;
+    c.jit_response_head = false;
+    range_int<0, __int128_t{SlicePool::kSliceSize} + 1> body_size;
+    range_int<0, __int128_t{UINT32_MAX} + 1> request_size;
+    if (!body_size.try_set(len) || !request_size.try_set(request_len) || (len && !ptr) ||
+        (request_len && !request)) {
+        return;
+    }
+    const auto& parsed = parse_cached(request, request_size.to<u32>());
+    if (!parsed.ok || ptr == nullptr) return;
     c.jit_response_body = {ptr, len};
-    c.jit_response_body_valid = ptr != nullptr && len <= SlicePool::kSliceSize;
+    c.jit_response_head = parsed.req.method == HttpMethod::HEAD;
+    c.jit_response_body_valid = true;
 }
 
-extern "C" rut::u8 rut_helper_ip_parse(const char* data, rut::u32 length, rut::u32* output) {
+[[nodiscard]] rut::u8 rut_helper_ip_parse(const char* data, rut::i64 length, rut::u32* output) {
     if (!output) return 0;
     *output = 0;
+    if (!valid_helper_span(data, length)) return 0;
     return rut::parse_ipv4_address({data, length}, *output) ? 1u : 0u;
 }
 
-extern "C" rut::u8 rut_helper_ip_in_cidr(rut::u32 ip_net, const char* cidr, rut::u32 cidr_len) {
+[[nodiscard]] rut::u8 rut_helper_ip_in_cidr(rut::u32 ip_net, const char* cidr, rut::u32 cidr_len) {
     return rut::ipv4_in_cidr(ip_net, {cidr, cidr_len}) ? 1u : 0u;
 }
 
-extern "C" rut::u8 rut_helper_parse_int(const char* data,
-                                        rut::u32 length,
-                                        rut::u32 bits,
-                                        rut::i64* output) {
+[[nodiscard]] rut::u8 rut_helper_parse_int(const char* data,
+                                           rut::i64 length,
+                                           rut::u32 bits,
+                                           rut::i64* output) {
     if (!output) return 0;
     *output = 0;
+    if (!valid_helper_span(data, length)) return 0;
     if (bits == 32) return rut::parse_integer32({data, length}, output);
     if (bits == 64) return rut::parse_integer64({data, length}, output);
     return 0;

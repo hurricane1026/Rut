@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/http_header_validation.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_parser.h"
@@ -11,7 +12,7 @@ inline constexpr u32 kMaxForwardBodyOverride = 65536;
 
 namespace request_body_override_detail {
 inline bool content_length_line(const u8* data, u32 header_end, u32* line_start, u32* line_end) {
-    const i64 kHeaderEnd = static_cast<i64>(header_end);
+    const i64 kHeaderEnd = range_int{header_end}.template to<i64>();
     i64 position = 0;
     while (position + 1 < kHeaderEnd && !(data[position] == '\r' && data[position + 1] == '\n'))
         ++position;
@@ -48,8 +49,8 @@ inline bool content_length_line(const u8* data, u32 header_end, u32* line_start,
 // unsupported or ambiguous shape. `expected_body_len` may be 0xffffffffu.
 inline bool replace_h1_body_in_place(
     u8* data, u32* total, u32 capacity, u32* header_end, u32 expected_body_len, Str body) {
-    if (data == nullptr || total == nullptr || header_end == nullptr ||
-        body.len > kMaxForwardBodyOverride)
+    if (data == nullptr || total == nullptr || header_end == nullptr || body.len < 0 ||
+        (body.len && body.ptr == nullptr) || body.len > kMaxForwardBodyOverride)
         return false;
     const u32 old_total = *total;
     const u32 old_header_end = *header_end;
@@ -63,14 +64,15 @@ inline bool replace_h1_body_in_place(
         request.transfer_encoding != RequestTransferEncoding::None || !request.has_content_length ||
         request.content_length_count != 1)
         return false;
-    const i64 available_body = i64{old_total} - i64{old_header_end};
-    if (request.content_length < 0 || request.content_length > available_body) return false;
-    const u32 old_body_len = range_int{request.content_length}
-                                  .max(range_int(u32{0}))
-                                  .min(range_int(UINT32_MAX))
-                                  .to<u32>();
-    if (expected_body_len != 0xffffffffu && expected_body_len != old_body_len)
-        return false;
+    const auto kAvailableBody = range_int{old_total} - range_int{old_header_end};
+    if (request.content_length < 0 || request.content_length > kAvailableBody) return false;
+    const u32 old_body_len = range_int(request.content_length)
+                                 .max(range_int(u32{0}))
+                                 .min(range_int(UINT32_MAX))
+                                 .to<u32>();
+    if (expected_body_len != 0xffffffffu && expected_body_len != old_body_len) return false;
+    range_int<0, __int128_t{kMaxForwardBodyOverride} + 1> body_len;
+    if (!body_len.try_set(body.len)) return false;
     u32 line_start = 0;
     u32 line_end = 0;
     if (!request_body_override_detail::content_length_line(
@@ -84,46 +86,55 @@ inline bool replace_h1_body_in_place(
         digits[digit_count++] = last_decimal_digit(value);
         value /= 10;
     } while (value);
-    const u32 new_line_len = static_cast<u32>(16 + static_cast<i64>(digit_count) + 2);
-    const i64 header_delta =
-        static_cast<i64>(new_line_len) -
-        static_cast<i64>(static_cast<i64>(line_end) + 2 - static_cast<i64>(line_start));
-    const i64 tail_len = static_cast<i64>(old_total) - static_cast<i64>(old_header_end) -
-                         static_cast<i64>(old_body_len);
-    const i64 new_total =
-        static_cast<i64>(old_header_end) + header_delta + static_cast<i64>(body.len) + tail_len;
+    const u32 new_line_len = u32(16 + range_int{digit_count}.template to<i64>() + 2);
+    const auto kLineSpan = (range_int{line_end} + range_int<2, 3>{}) - range_int{line_start};
+    const auto kHeaderDelta = range_int{new_line_len} - kLineSpan;
+    const auto kTailLen =
+        range_int{old_total} - range_int{old_header_end} - range_int{old_body_len};
+    const auto kNewTotal = range_int{old_header_end} + kHeaderDelta + body_len + kTailLen;
     // Growing the Content-Length line shifts the body and tail up by header_delta
     // before the body is shortened. That intermediate extent can therefore exceed
     // the final total, so bound the larger of the two writes.
-    const i64 intermediate_total =
-        static_cast<i64>(old_total) + (header_delta > 0 ? header_delta : 0);
-    if (tail_len < 0 || new_total < 0 || new_total > static_cast<i64>(capacity) ||
-        intermediate_total > static_cast<i64>(capacity))
+    const auto kIntermediateTotal = range_int{old_total} + kHeaderDelta.max(range_int<0, 1>{});
+    if (kTailLen < 0 || kNewTotal < 0 || kNewTotal > capacity || kIntermediateTotal > capacity)
         return false;
 
-    const u32 after_line = static_cast<u32>(static_cast<i64>(line_end) + 2);
-    if (header_delta != 0) {
-        __builtin_memmove(
-            data + static_cast<i64>(line_start) + static_cast<i64>(new_line_len),
-            data + static_cast<i64>(after_line),
-            static_cast<u32>(static_cast<i64>(old_total) - static_cast<i64>(after_line)));
+    u32 after_line = 0;
+    if (!(range_int{line_end} + range_int<2, 3>{}).to(&after_line)) return false;
+    u32 new_header_end = 0;
+    if (!(range_int{old_header_end} + kHeaderDelta).to(&new_header_end)) return false;
+    u32 tail_destination = 0;
+    if (!(range_int{new_header_end} + body_len).to(&tail_destination)) return false;
+    u32 shifted_len = 0;
+    if (!(range_int{old_total} - range_int{after_line}).to(&shifted_len)) return false;
+    u32 tail_len_u32 = 0;
+    if (!kTailLen.to(&tail_len_u32)) return false;
+    u32 new_total_u32 = 0;
+    if (!kNewTotal.to(&new_total_u32)) return false;
+
+    if (kHeaderDelta != 0) {
+        __builtin_memmove(data + range_int{line_start}.template to<i64>() +
+                              range_int{new_line_len}.template to<i64>(),
+                          data + range_int{after_line}.template to<i64>(),
+                          shifted_len);
     }
-    __builtin_memcpy(data + static_cast<i64>(line_start), "Content-Length: ", 16);
+    __builtin_memcpy(data + range_int{line_start}.template to<i64>(), "Content-Length: ", 16);
     for (u32 i = 0; i < digit_count; ++i)
-        data[static_cast<i64>(line_start) + 16 + static_cast<i64>(i)] =
-            static_cast<u8>(digits[static_cast<i64>(digit_count) - 1 - static_cast<i64>(i)]);
-    data[static_cast<i64>(line_start) + 16 + static_cast<i64>(digit_count)] = '\r';
-    data[static_cast<i64>(line_start) + 17 + static_cast<i64>(digit_count)] = '\n';
-    const u32 new_header_end = static_cast<u32>(static_cast<i64>(old_header_end) + header_delta);
-    const u32 tail_destination =
-        static_cast<u32>(static_cast<i64>(new_header_end) + static_cast<i64>(body.len));
-    if (tail_len != 0)
-        __builtin_memmove(data + static_cast<i64>(tail_destination),
-                          data + static_cast<i64>(new_header_end) + static_cast<i64>(old_body_len),
-                          static_cast<u32>(tail_len));
+        data[range_int{line_start}.template to<i64>() + 16 + range_int{i}.template to<i64>()] =
+            u8(digits[range_int{digit_count}.template to<i64>() - 1 -
+                      range_int{i}.template to<i64>()]);
+    data[range_int{line_start}.template to<i64>() + 16 +
+         range_int{digit_count}.template to<i64>()] = '\r';
+    data[range_int{line_start}.template to<i64>() + 17 +
+         range_int{digit_count}.template to<i64>()] = '\n';
+    if (tail_len_u32 != 0)
+        __builtin_memmove(data + range_int{tail_destination}.template to<i64>(),
+                          data + range_int{new_header_end}.template to<i64>() +
+                              range_int{old_body_len}.template to<i64>(),
+                          tail_len_u32);
     if (body.len != 0)
-        __builtin_memcpy(data + static_cast<i64>(new_header_end), body.ptr, body.len);
-    *total = static_cast<u32>(new_total);
+        __builtin_memcpy(data + range_int{new_header_end}.template to<i64>(), body.ptr, body.len);
+    *total = new_total_u32;
     *header_end = new_header_end;
     return true;
 }

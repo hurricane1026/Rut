@@ -437,6 +437,46 @@ TEST(json_network, dynamic_response_helper_rejects_body_over_one_slice) {
     loop.free_conn(*conn);
 }
 
+TEST(json_network, dynamic_response_helper_clears_invalid_metadata) {
+    SmallLoop loop;
+    loop.setup();
+    auto* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    const char body[] = "body";
+    const u8 request[] = "GET / HTTP/1.1\r\nHost: test\r\n\r\n";
+
+    rut_helper_resp_body(conn, body, -1, request, sizeof(request) - 1);
+    CHECK_FALSE(conn->jit_response_body_valid);
+    CHECK_FALSE(conn->jit_response_head);
+    CHECK_EQ(conn->jit_response_body.ptr, nullptr);
+    CHECK_EQ(conn->jit_response_body.len, 0);
+
+    rut_helper_resp_body(conn, nullptr, 1, request, sizeof(request) - 1);
+    CHECK_FALSE(conn->jit_response_body_valid);
+    CHECK_FALSE(conn->jit_response_head);
+    CHECK_EQ(conn->jit_response_body.ptr, nullptr);
+    CHECK_EQ(conn->jit_response_body.len, 0);
+
+    rut_helper_resp_body(conn, body, sizeof(body) - 1, nullptr, 1);
+    CHECK_FALSE(conn->jit_response_body_valid);
+    CHECK_FALSE(conn->jit_response_head);
+    CHECK_EQ(conn->jit_response_body.ptr, nullptr);
+    CHECK_EQ(conn->jit_response_body.len, 0);
+
+    rut_helper_resp_body(conn, body, sizeof(body) - 1, reinterpret_cast<const u8*>("bad"), 3);
+    CHECK_FALSE(conn->jit_response_body_valid);
+    CHECK_EQ(conn->jit_response_body.ptr, nullptr);
+    CHECK_EQ(conn->jit_response_body.len, 0);
+    rut_helper_resp_body(conn, body, 0, request, sizeof(request) - 1);
+    CHECK(conn->jit_response_body_valid);
+    CHECK_EQ(conn->jit_response_body.ptr, body);
+    CHECK_EQ(conn->jit_response_body.len, 0);
+    rut_helper_resp_body(conn, nullptr, 0, request, sizeof(request) - 1);
+    CHECK_FALSE(conn->jit_response_body_valid);
+    CHECK_EQ(conn->jit_response_body.ptr, nullptr);
+    loop.free_conn(*conn);
+}
+
 TEST(json_network, queued_large_dynamic_body_transfers_slice_ownership) {
     auto loop = std::make_unique<SmallLoop>();
     loop->setup();

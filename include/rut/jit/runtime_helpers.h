@@ -20,11 +20,14 @@ inline constexpr u32 kMaxConstantTimeEqualBytes = 16 * 1024;
 
 extern "C" {
 // Strict IPv4 text -> network-order IP; false initializes output to zero.
-rut::u8 rut_helper_ip_parse(const char* data, rut::u32 length, rut::u32* output);
+[[nodiscard]] rut::u8 rut_helper_ip_parse(const char* data, rut::i64 length, rut::u32* output);
 // Strict IPv4 CIDR membership test (network-order IP against `a.b.c.d/prefix`).
-rut::u8 rut_helper_ip_in_cidr(rut::u32 ip_net, const char* cidr, rut::u32 cidr_len);
+[[nodiscard]] rut::u8 rut_helper_ip_in_cidr(rut::u32 ip_net, const char* cidr, rut::u32 cidr_len);
 // Strict signed decimal parsing. Always initializes output, including on failure.
-rut::u8 rut_helper_parse_int(const char* data, rut::u32 length, rut::u32 bits, rut::i64* output);
+[[nodiscard]] rut::u8 rut_helper_parse_int(const char* data,
+                                           rut::i64 length,
+                                           rut::u32 bits,
+                                           rut::i64* output);
 // Raw byte search; returns an absolute byte offset, or -1 for missing/invalid input.
 [[nodiscard]] rut::i32 rut_helper_bytes_find(const char* data,
                                rut::i64 length,
@@ -33,27 +36,27 @@ rut::u8 rut_helper_parse_int(const char* data, rut::u32 length, rut::u32 bits, r
                                rut::i32 start);
 void* rut_helper_http_call_frame(
     void* conn, void* ctx, rut::u64 size, const rut::u8* request, rut::u32 length);
-rut::u64 rut_helper_net_call(void* connection,
+[[nodiscard]] rut::u64 rut_helper_net_call(void* connection,
                              rut::u32 operation,
                              rut::u32 handle,
                              const char* data,
-                             rut::u32 data_length,
+                             rut::i64 data_length,
                              rut::i32 amount,
                              rut::u32 timeout,
                              rut::u8* has,
                              rut::u32* scalar,
                              const char** out,
-                             rut::u32* length);
+                             rut::i64* length);
 rut::i32 rut_helper_net_error(void* connection);
-rut::u64 rut_helper_http_call(void* conn,
+[[nodiscard]] rut::u64 rut_helper_http_call(void* conn,
                               const char* policy,
-                              rut::u32 policy_len,
+                              rut::i64 policy_len,
                               const char* request,
-                              rut::u32 request_len,
+                              rut::i64 request_len,
                               rut::u32 timeout,
                               rut::u8* has,
                               const char** out,
-                              rut::u32* length);
+                              rut::i64* length);
 
 // ── Request Access ─────────────────────────────────────────────────
 [[nodiscard]] rut::u8 rut_helper_sha256_hex_valid(const char* value, rut::i64 len);
@@ -148,26 +151,26 @@ void* rut_helper_req_header_all(void* conn,
                                 rut::u32 name_len);
 
 // Split bounded byte strings into at most 64 owned fields; null on failure.
-rut::u8 rut_helper_str_transform(void* conn,
-                                 void* arena,
-                                 rut::u32 mode,
-                                 const char* text,
-                                 rut::u32 length,
-                                 const char* needle,
-                                 rut::u32 needle_length,
-                                 const char* replacement,
-                                 rut::u32 replacement_length,
-                                 const char** output,
-                                 rut::u32* output_length);
-rut::u8 rut_helper_regex_replace(void* conn,
-                                 void* arena,
-                                 const char* text,
-                                 rut::u32 length,
-                                 void* db,
-                                 const char* replacement,
-                                 rut::u32 replacement_length,
-                                 const char** output,
-                                 rut::u32* output_length);
+[[nodiscard]] rut::u8 rut_helper_str_transform(void* conn,
+                                               void* arena,
+                                               rut::u32 mode,
+                                               const char* text,
+                                               rut::i64 length,
+                                               const char* needle,
+                                               rut::i64 needle_length,
+                                               const char* replacement,
+                                               rut::i64 replacement_length,
+                                               const char** output,
+                                               rut::i64* output_length);
+[[nodiscard]] rut::u8 rut_helper_regex_replace(void* conn,
+                                               void* arena,
+                                               const char* text,
+                                               rut::i64 length,
+                                               void* db,
+                                               const char* replacement,
+                                               rut::i64 replacement_length,
+                                               const char** output,
+                                               rut::i64* output_length);
 
 [[nodiscard]] void* rut_helper_str_split(void* conn,
                                          void* arena,
@@ -291,11 +294,11 @@ rut::u8 rut_helper_hash_available(void* conn, void* arena);
 void rut_helper_hash_publish(void* conn,
                              void* arena,
                              const char* text,
-                             rut::u32 length,
-                             rut::u32 computed,
+                             rut::i64 length,
+                             rut::i64 computed,
                              rut::u8* has_value,
                              const char** out_ptr,
-                             rut::u32* out_len);
+                             rut::i64* out_len);
 void rut_helper_jwt_issue_hs256(void* conn,
                                 void* arena,
                                 const char* subject,
@@ -542,7 +545,7 @@ rut::u8 rut_helper_ws_json_count_compare_at_path(const char* payload,
                                           rut::i64 b_len);
 
 // Compile/free a regular-expression database for full-match scans.
-void* rut_helper_regex_compile(const char* pattern, rut::u32 pattern_len);
+[[nodiscard]] void* rut_helper_regex_compile(const char* pattern, rut::i64 pattern_len);
 const char* rut_helper_regex_last_compile_error();
 void rut_helper_regex_free(void* db);
 
@@ -611,23 +614,23 @@ void rut_helper_str_trim_suffix(const char* s,
 // connection (a JIT handler calls this before returning forward). `conn` is the
 // opaque Connection*; `path` must point at stable memory (a JIT string
 // constant), since the proxy reads it later when rewriting the request line.
-void rut_helper_req_set_path(void* conn, const char* path, rut::u32 len);
-void rut_helper_req_set_owned_path(void* conn, const char* path, rut::u32 len);
+void rut_helper_req_set_path(void* conn, const char* path, rut::i64 len);
+void rut_helper_req_set_owned_path(void* conn, const char* path, rut::i64 len);
 
 // forward(set_body:) request mutation — replaces a fully buffered,
 // Content-Length framed request body in place. Unsupported framing or size is
 // recorded as a forwarding poison rather than silently keeping the original.
-void rut_helper_req_set_body(void* conn, const char* body, rut::u32 len);
-void rut_helper_req_set_owned_body(void* conn, const char* body, rut::u32 len);
+void rut_helper_req_set_body(void* conn, const char* body, rut::i64 len);
+void rut_helper_req_set_owned_body(void* conn, const char* body, rut::i64 len);
 
 // Foundation-only target-transform effect. Records one bounded 1-based ID;
 // malformed or duplicate effects are retained as a fail-closed sentinel.
 rut::u32 rut_helper_req_set_load_balance(void* conn, rut::u32 encoded);
 void rut_helper_req_set_hash(void* conn,
                              const char* key,
-                             rut::u32 len,
+                             rut::i64 len,
                              const char* seed,
-                             rut::u32 seed_len,
+                             rut::i64 seed_len,
                              rut::u32 ip,
                              rut::u32 type,
                              const rut::u8* req_data,
@@ -638,23 +641,23 @@ void rut_helper_req_set_target_transform(void* conn, rut::u32 transform_id);
 // memory (JIT string constants); the proxy injects/replaces the header line in
 // the outbound request later. Bounded per connection.
 void rut_helper_req_set_header(
-    void* conn, const char* name, rut::u32 nlen, const char* val, rut::u32 vlen);
+    void* conn, const char* name, rut::u32 nlen, const char* val, rut::i64 vlen);
 // Copies name/value into the request arena before recording replace semantics.
 // Invalid input, exhausted storage or overflow poisons forwarding (fail closed).
 void rut_helper_req_set_owned_header(
-    void* conn, void* arena, const char* name, rut::u32 nlen, const char* val, rut::u32 vlen);
+    void* conn, void* arena, const char* name, rut::u32 nlen, const char* val, rut::i64 vlen);
 void rut_helper_req_add_owned_header(
-    void* conn, void* arena, const char* name, rut::u32 nlen, const char* val, rut::u32 vlen);
+    void* conn, void* arena, const char* name, rut::u32 nlen, const char* val, rut::i64 vlen);
 void rut_helper_req_add_header(
-    void* conn, const char* name, rut::u32 nlen, const char* val, rut::u32 vlen);
+    void* conn, const char* name, rut::u32 nlen, const char* val, rut::i64 vlen);
 void rut_helper_req_remove_header(void* conn, const char* name, rut::u32 nlen);
 void rut_helper_resp_set_header(
-    void* conn, const char* name, rut::u32 nlen, const char* val, rut::u32 vlen);
+    void* conn, const char* name, rut::u32 nlen, const char* val, rut::i64 vlen);
 // A nil optional removes the field without reading its payload.
 void rut_helper_resp_set_optional_header(
-    void* conn, const char* name, rut::u32 nlen, const char* val, rut::u32 vlen, rut::u8 present);
+    void* conn, const char* name, rut::u32 nlen, const char* val, rut::i64 vlen, rut::u8 present);
 void rut_helper_resp_add_header(
-    void* conn, const char* name, rut::u32 nlen, const char* val, rut::u32 vlen);
+    void* conn, const char* name, rut::u32 nlen, const char* val, rut::i64 vlen);
 void rut_helper_resp_remove_header(void* conn, const char* name, rut::u32 nlen);
 void rut_helper_resp_commit_headers(void* conn);
 void rut_helper_resp_header(void* conn,
@@ -662,10 +665,10 @@ void rut_helper_resp_header(void* conn,
                             rut::u32 nlen,
                             rut::u8 fallback_has,
                             const char* fallback_ptr,
-                            rut::u32 fallback_len,
+                            rut::i64 fallback_len,
                             rut::u8* out_has,
                             const char** out_ptr,
-                            rut::u32* out_len);
+                            rut::i64* out_len);
 
 // ── Cache state (DESIGN.md §3.3.6) ──
 // Per-shard lossy slot tables; `instance` indexes the process CacheRegistry
@@ -742,7 +745,7 @@ extern "C" void rut_helper_json(void* conn,
                                 rut::i64* out_len,
                                 rut::i64* out_number);
 extern "C" void rut_helper_resp_body(
-    void* conn, const char* ptr, rut::u32 len, const rut::u8* request, rut::u32 request_len);
+    void* conn, const char* ptr, rut::i64 len, const rut::u8* request, rut::i64 request_len);
 
 extern "C" void* rut_helper_collect_new(void* conn,
                                         void* arena,

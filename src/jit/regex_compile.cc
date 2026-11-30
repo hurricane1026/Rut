@@ -1,3 +1,4 @@
+#include "rut/common/range_int.h"
 #include "rut/jit/runtime_helpers.h"
 
 #include <hs.h>
@@ -15,13 +16,18 @@ static void set_regex_compile_error(const char* msg) {
 
 }  // namespace
 
-void* rut_helper_regex_compile(const char* pattern, u32 pattern_len) {
+[[nodiscard]] void* rut_helper_regex_compile(const char* pattern, i64 pattern_len) {
     t_regex_compile_error[0] = '\0';
-    if (!pattern) {
+    range_int<0, __int128_t{UINT32_MAX} - 6> checked_length;
+    if (!checked_length.try_set(pattern_len) || !pattern) {
         set_regex_compile_error("missing regex pattern");
         return nullptr;
     }
-    char* nul_pattern = static_cast<char*>(malloc(static_cast<size_t>(pattern_len) + 7));
+    // `checked_length` proves this conversion and the seven-byte wrapper
+    // addition remain within the fixed external regex input bound.
+    const size_t pattern_size = checked_length.to_u64();
+    const size_t size = pattern_size + 7;
+    char* nul_pattern = reinterpret_cast<char*>(malloc(size));
     if (!nul_pattern) {
         set_regex_compile_error("out of memory while preparing regex pattern");
         return nullptr;
@@ -30,10 +36,10 @@ void* rut_helper_regex_compile(const char* pattern, u32 pattern_len) {
     nul_pattern[1] = '(';
     nul_pattern[2] = '?';
     nul_pattern[3] = ':';
-    memcpy(nul_pattern + 4, pattern, pattern_len);
-    nul_pattern[pattern_len + 4] = ')';
-    nul_pattern[pattern_len + 5] = '$';
-    nul_pattern[pattern_len + 6] = '\0';
+    memcpy(nul_pattern + 4, pattern, pattern_size);
+    nul_pattern[pattern_size + 4] = ')';
+    nul_pattern[pattern_size + 5] = '$';
+    nul_pattern[pattern_size + 6] = '\0';
 
     hs_database_t* db = nullptr;
     hs_compile_error_t* compile_error = nullptr;
@@ -50,6 +56,6 @@ void* rut_helper_regex_compile(const char* pattern, u32 pattern_len) {
     return handle;
 }
 
-const char* rut_helper_regex_last_compile_error() {
+[[nodiscard]] const char* rut_helper_regex_last_compile_error() {
     return t_regex_compile_error[0] ? t_regex_compile_error : nullptr;
 }

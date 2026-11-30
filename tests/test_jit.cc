@@ -52,8 +52,11 @@
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -677,7 +680,7 @@ TEST(jit, helpers_sanity) {
 }
 
 TEST(jit, websocket_message_inputs_reuse_general_expression_codegen) {
-    using MessageBodyFn = u64 (*)(void*, HandlerCtx*, const u8*, u32, void*, u8, u8);
+    using MessageBodyFn = u64 (*)(void*, HandlerCtx*, const u8*, i64, void*, u8, u8);
     auto connection = std::make_unique<ConnectionBase>();
     connection->peer_addr = 0x01020304u;
     connection->peer_port = 43210;
@@ -694,6 +697,13 @@ TEST(jit, websocket_message_inputs_reuse_general_expression_codegen) {
         b.set_insert_point(fn, entry);
         auto input = V(b.emit_ws_message_field(field));
         if (ws_message_field_is_string(field)) input = V(b.emit_str_length(input));
+        if (field == WsMessageFieldId::Length) {
+            auto expected_length = V(b.emit_const_i64(4));
+            auto matches = V(b.emit_cmp(Opcode::CmpEq, input, expected_length));
+            auto yes = V(b.emit_const_i32(4));
+            auto no = V(b.emit_const_i32(100));
+            input = V(b.emit_select(matches, yes, no));
+        }
         if (field == WsMessageFieldId::ConnectionRemoteAddr) {
             CHECK(fn->values[input.id].type->kind == TypeKind::IP);
             tc.mod.cache_instance_count = 1;
@@ -30278,6 +30288,49 @@ TEST(jit, websocket_string_comparisons_fail_closed_for_null_and_negative_lengths
     tc.destroy();
 }
 
+TEST(helpers, ip_and_integer_i64_span_validation) {
+    u32 ip = 0xffffffffu;
+    CHECK_EQ(rut_helper_ip_parse(nullptr, -1, &ip), 0u);
+    CHECK_EQ(ip, 0u);
+    ip = 0xffffffffu;
+    CHECK_EQ(rut_helper_ip_parse(nullptr, 1, &ip), 0u);
+    CHECK_EQ(ip, 0u);
+    i64 value = 123;
+    CHECK_EQ(rut_helper_parse_int(nullptr, -1, 64, &value), 0u);
+    CHECK_EQ(value, 0);
+    value = 123;
+    CHECK_EQ(rut_helper_parse_int(nullptr, 1, 64, &value), 0u);
+    CHECK_EQ(value, 0);
+}
+
+TEST(helpers, header_mutation_rejects_wide_invalid_lengths_before_publication) {
+    Connection conn{};
+    for (i64 length : {i64{-1}, INT64_MIN, INT64_MAX, i64{UINT32_MAX} + 1}) {
+        conn.reset();
+        rut_helper_req_set_owned_header(&conn, nullptr, "X", 1, "v", length);
+        CHECK(conn.req_header_override_overflow);
+        CHECK_EQ(conn.req_header_override_count, 0u);
+        CHECK_EQ(conn.req_header_owned_bytes, 0u);
+        conn.reset();
+        rut_helper_req_add_owned_header(&conn, nullptr, "X", 1, "v", length);
+        CHECK(conn.req_header_override_overflow);
+        CHECK_EQ(conn.req_header_override_count, 0u);
+        CHECK_EQ(conn.req_header_owned_bytes, 0u);
+        conn.reset();
+        rut_helper_resp_set_header(&conn, "X", 1, "v", length);
+        CHECK(conn.resp_header_mutation_pending_overflow);
+        CHECK_EQ(conn.resp_header_mutation_pending_count, 0u);
+        conn.reset();
+        rut_helper_resp_add_header(&conn, "X", 1, "v", length);
+        CHECK(conn.resp_header_mutation_pending_overflow);
+        CHECK_EQ(conn.resp_header_mutation_pending_count, 0u);
+        conn.reset();
+        rut_helper_resp_set_optional_header(&conn, "X", 1, "v", length, 1);
+        CHECK(conn.resp_header_mutation_pending_overflow);
+        CHECK_EQ(conn.resp_header_mutation_pending_count, 0u);
+    }
+}
+
 TEST(jit, json_allocation_failure_is_explicit) {
     u8 has = 1;
     const char* ptr = "old";
@@ -34854,3 +34907,83 @@ TEST(jit, integer_literals_execute_at_both_optimization_levels) {
         rir.destroy();
     }
 }
+
+TEST(helpers, net_and_http_call_reject_invalid_wide_spans_before_publication) {
+    Connection conn{};
+    u8 present = 1;
+    u32 scalar = 1;
+    const char* output = reinterpret_cast<const char*>(1);
+    i64 length = INT64_MAX;
+    CHECK_EQ(rut_helper_net_call(&conn, 0, 0, "x", -1, 0, 1, &present, &scalar, &output, &length),
+             0u);
+    CHECK_EQ(present, 0u);
+    CHECK_EQ(scalar, 0u);
+    CHECK(output == nullptr);
+    CHECK_EQ(length, 0);
+    present = 1;
+    output = reinterpret_cast<const char*>(1);
+    length = INT64_MAX;
+    CHECK_EQ(rut_helper_http_call(&conn, "x", INT64_MIN, "x", 1, 1, &present, &output, &length),
+             0u);
+    CHECK_EQ(present, 0u);
+    CHECK(output == nullptr);
+    CHECK_EQ(length, 0);
+}
+
+#if RUT_ENABLE_WEBSOCKET
+TEST(jit, string_length_i32_boundary_traps_invalid_carriers) {
+    TestContext http;
+    TestContext message;
+    REQUIRE(http.init());
+    REQUIRE(message.init());
+    Builder b;
+    b.init(&http.mod);
+    auto* fn = V(b.create_function(lit("length_peer"), lit("/"), 'G'));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    VOK(b.emit_ret_status(V(b.emit_const_i32(200))));
+    auto cg = codegen(http.mod);
+    REQUIRE(cg.ok);
+    b.init(&message.mod);
+    fn = V(b.create_function(lit("message_count"), lit("/"), 'G'));
+    entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    auto payload = V(b.emit_ws_message_field(WsMessageFieldId::Payload));
+    auto length = V(b.emit_str_length(payload));
+    auto maximum = V(b.emit_const_i32(INT32_MAX));
+    auto exact = V(b.emit_cmp(Opcode::CmpEq, length, maximum));
+    auto matched = V(b.emit_const_i32(201));
+    auto other = V(b.emit_const_i32(202));
+    VOK(b.emit_ret_status(V(b.emit_select(exact, matched, other))));
+    REQUIRE(emit_ws_body(cg.mod, cg.ctx, message.mod, 99));
+    message.destroy();
+    http.destroy();
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    using BodyFn = u64 (*)(void*, void*, const u8*, i64, void*, u8, u8);
+    auto body = reinterpret_cast<BodyFn>(engine.lookup("handler_ws_handler_99_body"));
+    REQUIRE(body);
+    const u8 byte = 0;
+    CHECK_EQ(HandlerResult::unpack(body(nullptr, nullptr, &byte, 7, nullptr, 1, 1)).status_code,
+             202u);
+    CHECK_EQ(
+        HandlerResult::unpack(body(nullptr, nullptr, &byte, INT32_MAX, nullptr, 1, 1)).status_code,
+        201u);
+    for (i64 invalid : {i64{-1}, i64{INT32_MAX} + 1}) {
+        const pid_t child = fork();
+        REQUIRE(child >= 0);
+        if (child == 0) {
+            const rlimit no_core{0, 0};
+            (void)setrlimit(RLIMIT_CORE, &no_core);
+            (void)body(nullptr, nullptr, &byte, invalid, nullptr, 1, 1);
+            _exit(0);
+        }
+        int status = 0;
+        REQUIRE(waitpid(child, &status, 0) == child);
+        REQUIRE(WIFSIGNALED(status));
+        CHECK(WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
+    }
+    engine.shutdown();
+}
+#endif
