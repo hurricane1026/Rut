@@ -9066,9 +9066,9 @@ public:
                                 conn.upstream_recv_idle_stale_bytes = true;
                             const u32 stale = static_cast<u32>(ev.result);
                             if (conn.upstream_recv_buf.len() >= stale)
-                                conn.upstream_recv_buf.set_len(static_cast<u32>(
-                                    range_int{conn.upstream_recv_buf.len()}.template to<i64>() -
-                                    range_int{stale}.template to<i64>()));
+                                conn.upstream_recv_buf.set_len(wrapping_sub(
+                                    range_int{conn.upstream_recv_buf.len()}.template to<u32>(),
+                                    range_int{stale}.template to<u32>()));
                         }
                         if (deadline_surplus) {
                             if (!ev.more) {
