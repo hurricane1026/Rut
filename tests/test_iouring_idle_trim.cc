@@ -1200,13 +1200,15 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // another 8 bytes. The 64-bit completed-request count and its alignment add
     // 8 bytes. The bounded request-body override carries two flags plus one Str
     // view and alignment padding (+24 bytes). The parked connect-retry identity
-    // state adds one bounded 64-byte owner block, bringing the 64-bit layout to
+    // state adds one bounded 64-byte owner block, bringing the pre-widening 64-bit layout to
     // 6384 bytes with or without WebSocket. The live DNS endpoint is connection-owned
     // so asynchronous connect submission retains a stable sockaddr. The upstream write-idle owner
     // fits existing padding after reordering the receive-slice capacity field.
     // Persistent timer/wait scalar locals reserve 16 additional eight-byte slots.
-    // They add 128 bytes; the idle-trim marker still uses existing padding.
-    CHECK_EQ(sizeof(Connection), 6512u);
+    // Six i64-backed checked slice buffers add 48 bytes, two chunk parsers add 24,
+    // the relay owner adds 8, nine deadline ledgers add 36, six logical counters
+    // add 24, and alignment/padding adds 12: 152 bytes in either build.
+    CHECK_EQ(sizeof(Connection), 6664u);
 }
 
 TEST(iouring_idle_trim,
