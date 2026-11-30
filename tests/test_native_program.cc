@@ -57,9 +57,10 @@
 #include <unistd.h>
 
 using namespace rut;
-TEST(native_program, rate_limit_layout_uses_version_43) {
-    CHECK_EQ(native::kVersion, 43u);
-    CHECK_NE(42u, native::kVersion);
+TEST(native_program, combined_main_and_rate_layout_uses_version_45) {
+    CHECK_EQ(native::kVersion, 45u);
+    CHECK_NE(43u, native::kVersion);
+    CHECK_NE(44u, native::kVersion);
 }
 
 // native_program.cc rejects stream.version != native::kVersion before loading.
