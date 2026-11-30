@@ -3,6 +3,7 @@
 #include "background_timer_eventfd.h"
 #include "core/expected.h"
 #include "io_uring_send_target.h"
+#include "rut/common/range_int.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/callbacks.h"
 #include "rut/runtime/connection.h"
@@ -36,6 +37,12 @@
 #endif
 
 namespace rut {
+
+static constexpr u64 provided_buffer_ring_size(u32 count) {
+    constexpr i64 kHeaderSize = sizeof(io_uring_buf_ring);
+    constexpr auto kHeader = range_int<kHeaderSize, kHeaderSize + 1>{};
+    return (kHeader + range_int(count).scaled_by<sizeof(io_uring_buf)>()).to_u64();
+}
 
 static_assert([] {
     IoUringPosition head{UINT32_MAX};
@@ -324,9 +331,9 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     cq_ring_entries = params.cq_entries;
 
     // Map SQ ring
-    const u64 sq_array_bytes = static_cast<u64>(params.sq_entries) * sizeof(u32);
-    if (__builtin_add_overflow(static_cast<u64>(params.sq_off.array), sq_array_bytes, &sq_ring_sz))
-        sq_ring_sz = UINT64_MAX;
+    sq_ring_sz =
+        (range_int(params.sq_off.array) + range_int(params.sq_entries).scaled_by<sizeof(u32)>())
+            .to_u64();
     if (sq_ring_sz > SIZE_MAX) {
         shutdown();
         return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
@@ -372,9 +379,9 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     sq_entries = static_cast<io_uring_sqe*>(sqes_ptr);
 
     // Map CQ ring
-    const u64 cq_entry_bytes = static_cast<u64>(params.cq_entries) * sizeof(io_uring_cqe);
-    if (__builtin_add_overflow(static_cast<u64>(params.cq_off.cqes), cq_entry_bytes, &cq_ring_sz))
-        cq_ring_sz = UINT64_MAX;
+    cq_ring_sz = (range_int(params.cq_off.cqes) +
+                  range_int(params.cq_entries).scaled_by<sizeof(io_uring_cqe)>())
+                     .to_u64();
     if (cq_ring_sz > SIZE_MAX) {
         shutdown();
         return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
@@ -478,11 +485,9 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
     }
 
     // Allocate the buf_ring structure itself
-    u64 ring_sz = 0;
-    const u64 ring_bytes = static_cast<u64>(kProvidedBufCount) * sizeof(io_uring_buf);
-    __builtin_add_overflow(static_cast<u64>(sizeof(io_uring_buf_ring)), ring_bytes, &ring_sz);
+    const u64 kRingSize = provided_buffer_ring_size(kProvidedBufCount);
     void* ring_mem = mmap(nullptr,
-                          ring_sz,
+                          kRingSize,
                           PROT_READ | PROT_WRITE,
                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE,
                           -1,
@@ -548,11 +553,9 @@ void IoUringBackend::setup_extra_buf_ring(
     void* base =
         mmap(nullptr, total_buf_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (base == MAP_FAILED) return;
-    const u64 ring_bytes = static_cast<u64>(count) * sizeof(io_uring_buf);
-    u64 ring_sz = 0;
-    __builtin_add_overflow(static_cast<u64>(sizeof(io_uring_buf_ring)), ring_bytes, &ring_sz);
+    const u64 kRingSize = provided_buffer_ring_size(count);
     void* ring_mem = mmap(nullptr,
-                          ring_sz,
+                          kRingSize,
                           PROT_READ | PROT_WRITE,
                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE,
                           -1,
@@ -569,7 +572,7 @@ void IoUringBackend::setup_extra_buf_ring(
     reg.ring_entries = count;
     reg.bgid = group;
     if (io_uring_register(ring_fd, IORING_REGISTER_PBUF_RING, &reg, 1) < 0) {
-        munmap(ring_mem, ring_sz);
+        munmap(ring_mem, kRingSize);
         munmap(base, total_buf_sz);
         return;
     }
@@ -902,11 +905,10 @@ bool IoUringBackend::add_send_file(i32 fd,
     if (conn_id >= connection_capacity || connection_capacity == 0 || fd < 0 || file_fd < 0 ||
         len == 0 || !send_result_fits(len))
         return false;
-    constexpr u64 kOffTMax = (u64{1} << (sizeof(off_t) * 8 - 1)) - 1;
-    if (static_cast<u64>(file_off) > kOffTMax) return false;
+    off_t pos;
+    if (!range_int(file_off).try_to_signed(&pos)) return false;
     io_uring_sqe* sqe = get_sqe_flushing();
     if (!sqe) return false;  // the completion must stay accountable
-    off_t pos = static_cast<off_t>(file_off);
     const ssize_t n = ::sendfile(fd, file_fd, &pos, len);
     // get_sqe() only reserves the slot; leaving it unsubmitted needs no undo.
     if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) return false;
@@ -1003,6 +1005,7 @@ bool IoUringBackend::add_send_after_direct_write(i32 fd,
         return false;
     io_uring_sqe* sqe = get_sqe();
     if (!sqe) return false;
+    if (vector && written != len && !vector->advance(written)) return false;
     // Same send state as add_send, advanced past the bytes the caller already
     // wrote directly; the Send completion still reports the whole length.
     send_state[conn_id] = {buf,
@@ -1022,7 +1025,6 @@ bool IoUringBackend::add_send_after_direct_write(i32 fd,
         send_state[conn_id].offset = 0;
         send_state[conn_id].remaining = len;
     } else {
-        if (vector) vector->advance(written);
         sqe->opcode = vector ? IORING_OP_SENDMSG : IORING_OP_SEND;
         sqe->msg_flags = MSG_NOSIGNAL | extra_flags;
         sqe->fd = fd;
@@ -2187,13 +2189,11 @@ u32 IoUringBackend::wait(IoEvent* events,
                      conns[conn_id].fd != ss.fd))
                     result = -ECANCELED;
                 if (result == 0 && ss.remaining > 0) {
-                    constexpr u64 kOffTMax = (u64{1} << (sizeof(off_t) * 8 - 1)) - 1;
-                    const u64 pos_wide = static_cast<u64>(static_cast<i64>(ss.file_base) +
-                                                          static_cast<i64>(ss.offset));
-                    if (pos_wide > kOffTMax) {
+                    off_t pos;
+                    const auto file_position = range_int(ss.file_base) + range_int(ss.offset);
+                    if (!file_position.try_to_signed(&pos)) {
                         result = -EOVERFLOW;
                     } else {
-                        off_t pos = static_cast<off_t>(pos_wide);
                         const ssize_t n = ::sendfile(ss.fd, ss.file_fd, &pos, ss.remaining);
                         if (n > 0) {
                             ss.offset = static_cast<u32>(static_cast<i64>(ss.offset) + n);
@@ -2237,7 +2237,8 @@ u32 IoUringBackend::wait(IoEvent* events,
             }
             if (cqe->res > 0 && ss.remaining > 0) {
                 u32 nw = static_cast<u32>(cqe->res);
-                if (!advance_send_bytes(ss.offset, ss.remaining, nw)) {
+                if (!advance_send_bytes(ss.offset, ss.remaining, nw) ||
+                    (ss.vector && !ss.vector->advance(nw))) {
                     // A completion may never claim bytes outside the submitted
                     // range.  Clear the state and emit one terminal failure;
                     // wrapping remaining would otherwise manufacture a complete
@@ -2265,7 +2266,6 @@ u32 IoUringBackend::wait(IoEvent* events,
                         c.recv_buf.data() == ss.src)
                         c.upstream_write_idle_progress_us = monotonic_us();
                 }
-                if (ss.vector) ss.vector->advance(nw);
                 if (ss.remaining > 0) {
                     // Partial — re-submit remaining bytes
                     io_uring_sqe* sqe = get_sqe_flushing();
@@ -2396,10 +2396,8 @@ void IoUringBackend::shutdown() {
         buf_base = nullptr;
     }
     if (buf_ring != nullptr) {
-        u64 ring_sz = 0;
-        const u64 ring_bytes = static_cast<u64>(kProvidedBufCount) * sizeof(io_uring_buf);
-        __builtin_add_overflow(static_cast<u64>(sizeof(io_uring_buf_ring)), ring_bytes, &ring_sz);
-        munmap(buf_ring, ring_sz);
+        const u64 kRingSize = provided_buffer_ring_size(kProvidedBufCount);
+        munmap(buf_ring, kRingSize);
         buf_ring = nullptr;
     }
     if (large_buf_base != nullptr) {
@@ -2407,10 +2405,8 @@ void IoUringBackend::shutdown() {
         large_buf_base = nullptr;
     }
     if (large_buf_ring != nullptr) {
-        const u64 ring_bytes = static_cast<u64>(kLargeProvidedBufCount) * sizeof(io_uring_buf);
-        u64 ring_sz = 0;
-        __builtin_add_overflow(static_cast<u64>(sizeof(io_uring_buf_ring)), ring_bytes, &ring_sz);
-        munmap(large_buf_ring, ring_sz);
+        const u64 kRingSize = provided_buffer_ring_size(kLargeProvidedBufCount);
+        munmap(large_buf_ring, kRingSize);
         large_buf_ring = nullptr;
     }
     if (downstream_recv_terminal_windows != nullptr) {
