@@ -571,7 +571,7 @@ inline u32 format_probe_host(char* out, const struct sockaddr_in& addr) {
 // User-Agent: rut-healthcheck\r\n\r\n` into the connection-owned recv_buf (a
 // probe never receives client bytes, so recv_buf is free for the request).
 inline bool build_probe_request(Connection& conn, const UpstreamTarget& target, u32 backend_idx) {
-    Buffer& buf = conn.recv_buf;
+    auto& buf = conn.recv_buf;
     static constexpr char kGet[] = "GET ";
     static constexpr char kProto[] = " HTTP/1.1\r\nHost: ";
     static constexpr char kTail[] = "\r\nConnection: close\r\nUser-Agent: rut-healthcheck\r\n";
