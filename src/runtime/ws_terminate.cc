@@ -20,16 +20,34 @@ json::Document& ws_json_document() {
     return document;
 }
 
+[[nodiscard]] bool ws_json_input(const u8* payload, u64 len, Str path, Str* input) {
+    using JsonLength =
+        range_int<0,
+                  range_int<json::kMaxBytes, __int128_t{json::kMaxBytes} + 1>{}.template to<i64>() +
+                      1>;
+    JsonLength length;
+    if (!payload || !length.try_set(len) || path.len > json::kMaxBytes || (!path.ptr && path.len))
+        return false;
+    *input = {reinterpret_cast<const char*>(payload), length.to<u32>()};
+    return true;
+}
+
+[[nodiscard]] bool ws_json_suffix_matches(Str actual, Str suffix) {
+    if (suffix.empty()) return true;
+    u32 offset;
+    return (range_int{actual.len} - range_int{suffix.len}).to(&offset) &&
+           memcmp(actual.ptr + range_int{offset}.index(), suffix.ptr, suffix.len) == 0;
+}
+
 bool ws_json_stringify_to_workspace(
     json::Document& document, const u8* payload, u64 len, Str path, u32& output_len) {
     output_len = 0;
-    if (!payload || len > json::kMaxBytes || path.len > json::kMaxBytes ||
-        (!path.ptr && path.len)) {
+    Str input;
+    if (!ws_json_input(payload, len, path, &input)) {
         document.source = {};
         return false;
     }
-    const bool kParsed =
-        document.parse({reinterpret_cast<const char*>(payload), static_cast<u32>(len)});
+    const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
     json::Writer encoded{document.other};
     const bool kSerialized = kId != json::kNone && document.write(kId, encoded) && encoded.ok;
@@ -42,22 +60,20 @@ bool ws_json_stringify_to_workspace(
 
 bool ws_json_has_path(const u8* payload, u64 len, Str path) {
     // One bounded workspace per worker thread. Never narrow an unchecked message length.
-    if (!payload || len > json::kMaxBytes || path.len > json::kMaxBytes || (!path.ptr && path.len))
-        return false;
+    Str input;
+    if (!ws_json_input(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
-    const bool kValid =
-        document.parse({reinterpret_cast<const char*>(payload), static_cast<u32>(len)});
+    const bool kValid = document.parse(input);
     const bool kPresent = kValid && document.pointer(path) != json::kNone;
     document.source = {};  // do not retain a borrowed message view between callbacks
     return kPresent;
 }
 
 bool ws_json_string_at_path(const u8* payload, u64 len, Str path) {
-    if (!payload || len > json::kMaxBytes || path.len > json::kMaxBytes || (!path.ptr && path.len))
-        return false;
+    Str input;
+    if (!ws_json_input(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
-    const bool kParsed =
-        document.parse({reinterpret_cast<const char*>(payload), static_cast<u32>(len)});
+    const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
     const bool kIsString = kId != json::kNone && document.nodes[kId].kind == json::Kind::String;
     document.source = {};
@@ -67,13 +83,12 @@ bool ws_json_string_at_path(const u8* payload, u64 len, Str path) {
 WsJsonStringScanResult ws_json_scan_string_at_path(
     const u8* payload, u64 len, Str path, WsJsonStringScanner scanner, void* context) {
     json::Document& document = ws_json_document();
-    if (!scanner || !payload || len > json::kMaxBytes || path.len > json::kMaxBytes ||
-        (!path.ptr && path.len)) {
+    Str input;
+    if (!scanner || !ws_json_input(payload, len, path, &input)) {
         document.source = {};
         return WsJsonStringScanResult::Error;
     }
-    const bool kParsed =
-        document.parse({reinterpret_cast<const char*>(payload), static_cast<u32>(len)});
+    const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
     json::Writer decoded{document.scratch};
     const bool kDecoded = kId != json::kNone && document.nodes[kId].kind == json::Kind::String &&
@@ -85,13 +100,12 @@ WsJsonStringScanResult ws_json_scan_string_at_path(
 
 bool ws_json_number_text_at_path(const u8* payload, u64 len, Str path) {
     json::Document& document = ws_json_document();
-    if (!payload || len > json::kMaxBytes || path.len > json::kMaxBytes ||
-        (!path.ptr && path.len)) {
+    Str input;
+    if (!ws_json_input(payload, len, path, &input)) {
         document.source = {};
         return false;
     }
-    const bool kParsed =
-        document.parse({reinterpret_cast<const char*>(payload), static_cast<u32>(len)});
+    const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
     const bool kIsNumber = kId != json::kNone && document.nodes[kId].kind == json::Kind::Number;
     document.source = {};
@@ -101,13 +115,12 @@ bool ws_json_number_text_at_path(const u8* payload, u64 len, Str path) {
 bool ws_json_number_text_matches_at_path(
     const u8* payload, u64 len, Str path, Str expected, WsJsonStringMatch operation) {
     json::Document& document = ws_json_document();
-    if (!payload || len > json::kMaxBytes || path.len > json::kMaxBytes ||
-        (!path.ptr && path.len) || (!expected.ptr && expected.len)) {
+    Str input;
+    if (!ws_json_input(payload, len, path, &input) || (!expected.ptr && expected.len)) {
         document.source = {};
         return false;
     }
-    const bool kParsed =
-        document.parse({reinterpret_cast<const char*>(payload), static_cast<u32>(len)});
+    const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
     bool matches = false;
     if (kId != json::kNone && document.nodes[kId].kind == json::Kind::Number) {
@@ -124,11 +137,7 @@ bool ws_json_number_text_matches_at_path(
                     (expected.len == 0 || memcmp(kActual.ptr, expected.ptr, expected.len) == 0);
                 break;
             case WsJsonStringMatch::Suffix:
-                matches = expected.len <= kActual.len &&
-                          (expected.len == 0 || memcmp(kActual.ptr + static_cast<i64>(kActual.len) -
-                                                           static_cast<i64>(expected.len),
-                                                       expected.ptr,
-                                                       expected.len) == 0);
+                matches = ws_json_suffix_matches(kActual, expected);
                 break;
             case WsJsonStringMatch::Contains:
                 matches = expected.len == 0 ||
@@ -171,11 +180,7 @@ bool ws_json_stringify_matches_at_path(
                       (expected.len == 0 || memcmp(kActual.ptr, expected.ptr, expected.len) == 0);
             break;
         case WsJsonStringMatch::Suffix:
-            matches = expected.len <= kActual.len &&
-                      (expected.len == 0 || memcmp(kActual.ptr + static_cast<i64>(kActual.len) -
-                                                       static_cast<i64>(expected.len),
-                                                   expected.ptr,
-                                                   expected.len) == 0);
+            matches = ws_json_suffix_matches(kActual, expected);
             break;
         case WsJsonStringMatch::Contains:
             matches = expected.len == 0 ||
@@ -195,12 +200,10 @@ bool ws_json_string_equals_at_path(const u8* payload, u64 len, Str path, Str exp
 
 bool ws_json_string_matches_at_path(
     const u8* payload, u64 len, Str path, Str expected, WsJsonStringMatch operation) {
-    if (!payload || len > json::kMaxBytes || path.len > json::kMaxBytes ||
-        (!path.ptr && path.len) || (!expected.ptr && expected.len))
-        return false;
+    Str input;
+    if (!ws_json_input(payload, len, path, &input) || (!expected.ptr && expected.len)) return false;
     json::Document& document = ws_json_document();
-    const bool kParsed =
-        document.parse({reinterpret_cast<const char*>(payload), static_cast<u32>(len)});
+    const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
     bool matches = false;
     if (kId != json::kNone && document.nodes[kId].kind == json::Kind::String) {
@@ -218,12 +221,7 @@ bool ws_json_string_matches_at_path(
                                memcmp(document.scratch, expected.ptr, expected.len) == 0);
                     break;
                 case WsJsonStringMatch::Suffix:
-                    matches = expected.len <= decoded.len &&
-                              (expected.len == 0 ||
-                               memcmp(document.scratch + static_cast<i64>(decoded.len) -
-                                          static_cast<i64>(expected.len),
-                                      expected.ptr,
-                                      expected.len) == 0);
+                    matches = ws_json_suffix_matches({document.scratch, decoded.len}, expected);
                     break;
                 case WsJsonStringMatch::Contains:
                     matches = expected.len == 0 ||
@@ -239,11 +237,10 @@ bool ws_json_string_matches_at_path(
 }
 
 bool ws_json_bool_at_path(const u8* payload, u64 len, Str path) {
-    if (!payload || len > json::kMaxBytes || path.len > json::kMaxBytes || (!path.ptr && path.len))
-        return false;
+    Str input;
+    if (!ws_json_input(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
-    const bool kParsed =
-        document.parse({reinterpret_cast<const char*>(payload), static_cast<u32>(len)});
+    const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
     const bool kIsBool = kId != json::kNone && document.nodes[kId].kind == json::Kind::Boolean;
     document.source = {};
@@ -251,11 +248,10 @@ bool ws_json_bool_at_path(const u8* payload, u64 len, Str path) {
 }
 
 bool ws_json_bool_equals_at_path(const u8* payload, u64 len, Str path, bool expected) {
-    if (!payload || len > json::kMaxBytes || path.len > json::kMaxBytes || (!path.ptr && path.len))
-        return false;
+    Str input;
+    if (!ws_json_input(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
-    const bool kParsed =
-        document.parse({reinterpret_cast<const char*>(payload), static_cast<u32>(len)});
+    const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
     const bool kEqual = kId != json::kNone && document.nodes[kId].kind == json::Kind::Boolean &&
                         document.raw(kId).eq(expected ? lit_str("true") : lit_str("false"));
@@ -264,11 +260,10 @@ bool ws_json_bool_equals_at_path(const u8* payload, u64 len, Str path, bool expe
 }
 
 bool ws_json_int_at_path(const u8* payload, u64 len, Str path) {
-    if (!payload || len > json::kMaxBytes || path.len > json::kMaxBytes || (!path.ptr && path.len))
-        return false;
+    Str input;
+    if (!ws_json_input(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
-    const bool kParsed =
-        document.parse({reinterpret_cast<const char*>(payload), static_cast<u32>(len)});
+    const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
     i64 value = 0;
     const bool kIsInt = kId != json::kNone && document.nodes[kId].kind == json::Kind::Number &&
@@ -279,11 +274,10 @@ bool ws_json_int_at_path(const u8* payload, u64 len, Str path) {
 
 bool ws_json_int_compare_at_path(
     const u8* payload, u64 len, Str path, i64 expected, WsJsonIntComparison comparison) {
-    if (!payload || len > json::kMaxBytes || path.len > json::kMaxBytes || (!path.ptr && path.len))
-        return false;
+    Str input;
+    if (!ws_json_input(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
-    const bool kParsed =
-        document.parse({reinterpret_cast<const char*>(payload), static_cast<u32>(len)});
+    const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
     i64 value = 0;
     bool matches = false;
@@ -306,12 +300,10 @@ bool ws_json_int_compare_at_path(
 }
 
 bool ws_json_kind_equals_at_path(const u8* payload, u64 len, Str path, Str expected) {
-    if (!payload || len > json::kMaxBytes || path.len > json::kMaxBytes ||
-        (!path.ptr && path.len) || (!expected.ptr && expected.len))
-        return false;
+    Str input;
+    if (!ws_json_input(payload, len, path, &input) || (!expected.ptr && expected.len)) return false;
     json::Document& document = ws_json_document();
-    const bool kParsed =
-        document.parse({reinterpret_cast<const char*>(payload), static_cast<u32>(len)});
+    const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
     Str kind{};
     if (kId != json::kNone) {
@@ -342,11 +334,10 @@ bool ws_json_kind_equals_at_path(const u8* payload, u64 len, Str path, Str expec
 }
 
 bool ws_json_count_at_path(const u8* payload, u64 len, Str path) {
-    if (!payload || len > json::kMaxBytes || path.len > json::kMaxBytes || (!path.ptr && path.len))
-        return false;
+    Str input;
+    if (!ws_json_input(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
-    const bool kParsed =
-        document.parse({reinterpret_cast<const char*>(payload), static_cast<u32>(len)});
+    const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
     const bool kIsContainer =
         kId != json::kNone && (document.nodes[kId].kind == json::Kind::Array ||
@@ -357,16 +348,15 @@ bool ws_json_count_at_path(const u8* payload, u64 len, Str path) {
 
 bool ws_json_count_compare_at_path(
     const u8* payload, u64 len, Str path, i32 expected, WsJsonIntComparison comparison) {
-    if (!payload || len > json::kMaxBytes || path.len > json::kMaxBytes || (!path.ptr && path.len))
-        return false;
+    Str input;
+    if (!ws_json_input(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
-    const bool kParsed =
-        document.parse({reinterpret_cast<const char*>(payload), static_cast<u32>(len)});
+    const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
     bool matches = false;
     if (kId != json::kNone && (document.nodes[kId].kind == json::Kind::Array ||
                                document.nodes[kId].kind == json::Kind::Object)) {
-        const i32 kCount = static_cast<i32>(document.size(kId));
+        const i64 kCount = range_int{document.size(kId)}.template to<i64>();
         switch (comparison) {
             case WsJsonIntComparison::Lt:
                 matches = kCount < expected;
@@ -408,29 +398,32 @@ namespace {
     u8 key[4] = {0, 0, 0, 0};
     if (masked && RAND_bytes(key, sizeof(key)) != 1) return false;
     u8 hdr[kWsMaxHeaderSize];
+    using PayloadLength = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    PayloadLength payload_count;
+    if (!payload_count.try_set(len)) return false;
     u32 output_len;
-    const auto decoration_len = range_int(prefix.len) + range_int(suffix.len);
-    if (add_overflow(len, decoration_len.value(), &output_len)) return false;
-    const u32 payload_len = static_cast<u32>(len);
+    if (!(payload_count + range_int{prefix.len} + range_int{suffix.len}).to(&output_len))
+        return false;
     const u32 kHeaderLength =
         ws_write_header(hdr, op, /*fin=*/true, masked, key, output_len, compressed);
     if (kHeaderLength == 0) return false;
-    if (static_cast<i64>(*produced) + static_cast<i64>(kHeaderLength) +
-            static_cast<i64>(output_len) >
-        static_cast<i64>(out_cap))
+    const auto cursor = range_int{*produced};
+    const auto payload_start = cursor + range_int{kHeaderLength};
+    PayloadLength end;
+    const i64 payload_end = (payload_start + range_int{output_len}).value();
+    if (payload_end < 0 || payload_end > range_int{out_cap} || !end.try_set(payload_end))
         return false;
-    for (u32 i = 0; i < kHeaderLength; i++)
-        out[static_cast<i64>(*produced) + static_cast<i64>(i)] = hdr[i];
-    u8* dst = out + static_cast<i64>(*produced) + static_cast<i64>(kHeaderLength);
-    for (u32 i = 0; i < prefix.len; i++) dst[i] = static_cast<u8>(prefix.ptr[i]);
-    for (u32 i = 0; i < payload_len; i++)
-        dst[static_cast<i64>(prefix.len) + static_cast<i64>(i)] = payload[i];
-    const auto suffix_offset = range_int(prefix.len) + range_int(payload_len);
+    u8* frame = out + cursor.index();
+    for (u32 i = 0; i < kHeaderLength; i++) frame[i] = hdr[i];
+    u8* dst = out + payload_start.index();
+    for (u32 i = 0; i < prefix.len; i++) dst[i] = byte_value(prefix.ptr[i]);
+    u8* const body = dst + range_int{prefix.len}.index();
+    for (u32 i = 0; i < payload_count.to<u32>(); i++) body[i] = payload[i];
+    const auto suffix_offset = range_int{prefix.len} + payload_count;
     for (u32 i = 0; i < suffix.len; i++)
-        dst[(suffix_offset + range_int(i)).index()] = static_cast<u8>(suffix.ptr[i]);
+        dst[(suffix_offset + range_int{i}).index()] = byte_value(suffix.ptr[i]);
     if (masked) ws_unmask(dst, output_len, key);
-    *produced = static_cast<u32>(static_cast<i64>(*produced) + static_cast<i64>(kHeaderLength) +
-                                 static_cast<i64>(output_len));
+    *produced = end.to<u32>();
     return true;
 }
 
@@ -449,23 +442,21 @@ namespace {
     u32 frame_len;
     if (sub_overflow(*produced, begin, &frame_len)) return false;
     WsFrameHeader header{};
-    if (ws_parse_header(out + range_int(begin).value(), frame_len, st.masked, &header) !=
+    if (ws_parse_header(out + range_int{begin}.index(), frame_len, st.masked, &header) !=
             ParseStatus::Complete ||
-        (header.opcode != WsOpcode::Text && header.opcode != WsOpcode::Binary) ||
-        header.header_len > frame_len ||
-        header.payload_len != (range_int(frame_len) - range_int(header.header_len)).value())
+        (header.opcode != WsOpcode::Text && header.opcode != WsOpcode::Binary))
         return false;
-    u8* const kPayload = out + static_cast<i64>(begin) + static_cast<i64>(header.header_len);
-    if (st.masked) ws_unmask(kPayload, static_cast<u64>(header.payload_len), header.mask_key);
+    u32 payload_length;
+    if (!(range_int{frame_len} - range_int{header.header_len}).to(&payload_length) ||
+        header.payload_len != payload_length)
+        return false;
+    u8* const kPayload = out + (range_int{begin} + range_int{header.header_len}).index();
+    if (st.masked) ws_unmask(kPayload, payload_length, header.mask_key);
     u32 length = 0;
-    const auto kStatus = ws_deflate_payload(*st.encoder,
-                                            kPayload,
-                                            static_cast<u32>(header.payload_len),
-                                            scratch,
-                                            scratch_capacity,
-                                            &length);
+    const auto kStatus = ws_deflate_payload(
+        *st.encoder, kPayload, payload_length, scratch, scratch_capacity, &length);
     if (kStatus == WsDeflateStatus::Error) return false;
-    if (kStatus == WsDeflateStatus::Ok && length < header.payload_len) {
+    if (kStatus == WsDeflateStatus::Ok && length < payload_length) {
         *produced = begin;
         return emit_frame(out,
                           out_cap,
@@ -479,7 +470,7 @@ namespace {
                           {},
                           true);
     }
-    if (st.masked) ws_unmask(kPayload, static_cast<u64>(header.payload_len), header.mask_key);
+    if (st.masked) ws_unmask(kPayload, payload_length, header.mask_key);
     return true;
 }
 #endif
@@ -489,9 +480,11 @@ bool decode_close_payload(const u8* payload, u32 len, u16& code, Str& reason) {
     code = 1005;
     reason = {};
     if (len == 0) return true;
-    code = static_cast<u16>((static_cast<u16>(payload[0]) << 8) | payload[1]);
-    reason = {reinterpret_cast<const char*>(payload + 2),
-              static_cast<u32>(static_cast<i64>(len) - 2)};
+    constexpr auto kCodeLength = range_int<2, 3>{};
+    u32 reason_length;
+    if (!(range_int{len} - kCodeLength).to(&reason_length)) return false;
+    code = (range_int{payload[0]}.scaled_by<256>() + range_int{payload[1]}).to<u16>();
+    reason = {reinterpret_cast<const char*>(payload + kCodeLength.index()), reason_length};
     return ws_valid_close_code(code) && ws_valid_close_reason(reason);
 }
 
@@ -507,13 +500,12 @@ bool emit_json_string_frame(u8* out,
                             bool masked,
                             u64& mask_rng) {
     json::Document& document = ws_json_document();
-    if (!payload || len > json::kMaxBytes || path.len > json::kMaxBytes ||
-        (!path.ptr && path.len)) {
+    Str input;
+    if (!ws_json_input(payload, len, path, &input)) {
         document.source = {};
         return false;
     }
-    const bool kParsed =
-        document.parse({reinterpret_cast<const char*>(payload), static_cast<u32>(len)});
+    const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
     bool emitted = false;
     if (kId != json::kNone && document.nodes[kId].kind == json::Kind::String) {
@@ -521,8 +513,7 @@ bool emit_json_string_frame(u8* out,
         if (document.string(kId, decoded) && decoded.ok &&
             ws_valid_text_payload({document.scratch, decoded.len})) {
             const u64 kOutputSize =
-                static_cast<u64>(static_cast<i64>(prefix.len) + static_cast<i64>(decoded.len) +
-                                 static_cast<i64>(suffix.len));
+                (range_int{prefix.len} + range_int{decoded.len} + range_int{suffix.len}).to_u64();
             if (kOutputSize <= kWsMaxMessageCapacity &&
                 (max_size == 0 || kOutputSize <= max_size)) {
                 emitted = emit_frame(out,
@@ -555,20 +546,18 @@ bool emit_json_number_text_frame(u8* out,
                                  bool masked,
                                  u64& mask_rng) {
     json::Document& document = ws_json_document();
-    if (!payload || len > json::kMaxBytes || path.len > json::kMaxBytes ||
-        (!path.ptr && path.len)) {
+    Str input;
+    if (!ws_json_input(payload, len, path, &input)) {
         document.source = {};
         return false;
     }
-    const bool kParsed =
-        document.parse({reinterpret_cast<const char*>(payload), static_cast<u32>(len)});
+    const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
     bool emitted = false;
     if (kId != json::kNone && document.nodes[kId].kind == json::Kind::Number) {
         const Str kLexeme = document.raw(kId);
         const u64 kOutputSize =
-            static_cast<u64>(static_cast<i64>(prefix.len) + static_cast<i64>(kLexeme.len) +
-                             static_cast<i64>(suffix.len));
+            (range_int{prefix.len} + range_int{kLexeme.len} + range_int{suffix.len}).to_u64();
         if (kOutputSize <= kWsMaxMessageCapacity && (max_size == 0 || kOutputSize <= max_size)) {
             emitted = emit_frame(out,
                                  out_cap,
@@ -602,8 +591,7 @@ bool emit_json_stringify_frame(u8* out,
     u32 serialized_len = 0;
     if (!ws_json_stringify_to_workspace(document, payload, len, path, serialized_len)) return false;
     const u64 kOutputSize =
-        static_cast<u64>(static_cast<i64>(prefix.len) + static_cast<i64>(serialized_len) +
-                         static_cast<i64>(suffix.len));
+        (range_int{prefix.len} + range_int{serialized_len} + range_int{suffix.len}).to_u64();
     if (kOutputSize > kWsMaxMessageCapacity || (max_size != 0 && kOutputSize > max_size))
         return false;
     return emit_frame(out,
@@ -628,7 +616,8 @@ bool ws_valid_text_rewrite(const WsTextRewrite& rewrite, u64 max_size) {
     if (rewrite.source == WsTextSource::Dynamic)
         return !rewrite.prefix.ptr && !rewrite.prefix.len && !rewrite.suffix.ptr &&
                !rewrite.suffix.len && !rewrite.source_path.ptr && !rewrite.source_path.len;
-    const i64 literal_size = i64{rewrite.prefix.len} + i64{rewrite.suffix.len};
+    const u64 literal_size =
+        (range_int{rewrite.prefix.len} + range_int{rewrite.suffix.len}).to_u64();
     const bool kSourceValid =
         rewrite.source <= WsTextSource::MessageBytes &&
         (rewrite.source != WsTextSource::MessageBytes ||
@@ -645,7 +634,7 @@ bool ws_valid_text_rewrite(const WsTextRewrite& rewrite, u64 max_size) {
                   (rewrite.suffix.ptr || rewrite.suffix.len == 0)
             : ws_valid_text_payload(rewrite.prefix) && ws_valid_text_payload(rewrite.suffix);
     return kSourceValid && literal_size <= kWsMaxMessageCapacity &&
-           (max_size == 0 || static_cast<u64>(literal_size) <= max_size) && kPayloadValid;
+           (max_size == 0 || literal_size <= max_size) && kPayloadValid;
 }
 
 bool ws_valid_close_reason(Str reason) {
@@ -653,14 +642,39 @@ bool ws_valid_close_reason(Str reason) {
 }
 
 bool WsClosePayload::assign(u16 status, Str text) {
+    u8 length;
     if ((!ws_valid_close_code(status) && status != 1005) || (status == 1005 && !text.empty()) ||
-        !ws_valid_close_reason(text))
+        !ws_valid_close_reason(text) || !range_int{text.len}.to(&length))
         return false;
     for (u32 i = 0; i < text.len; ++i) reason_storage[i] = text.ptr[i];
-    reason_len = static_cast<u8>(text.len);
+    reason_len = length;
     code = status;
     return true;
 }
+
+namespace {
+[[nodiscard]] bool ws_decoded_limit(u64 configured, u32 capacity, WsBufferedBytes* out) {
+    const u64 limit = configured != 0 && configured < capacity ? configured : capacity;
+    return out->try_set(limit);
+}
+
+[[nodiscard]] bool ws_encode_close_body(u8 (&body)[kWsMaxControlPayload],
+                                        u16 code,
+                                        Str reason,
+                                        u32* size) {
+    using ReasonLength = range_int<0, range_int{kWsMaxCloseReasonBytes}.template to<i64>() + 1>;
+    ReasonLength length;
+    if (!ws_valid_close_code(code) || !length.try_set(reason.len) || !ws_valid_text_payload(reason))
+        return false;
+    constexpr auto kCodeSize = range_int<2, 3>{};
+    body[0] = range_int{code}.divided_by<256>().to<u8>();
+    body[1] = bounded_remainder<256>(code).to<u8>();
+    for (u32 i = 0; i < length.to<u32>(); ++i)
+        body[(kCodeSize + range_int{i}).index()] = byte_value(reason.ptr[i]);
+    *size = (kCodeSize + length).to<u32>();
+    return true;
+}
+}  // namespace
 
 WsInspectStatus ws_inspect(WsInspector& st,
                            const u8* in,
@@ -687,8 +701,10 @@ WsInspectStatus ws_inspect(WsInspector& st,
         return WsInspectStatus::Error;
 
     for (;;) {
-        const u32 avail = static_cast<u32>(static_cast<i64>(in_len) - static_cast<i64>(*consumed));
-        const u8* p = in + static_cast<i64>(*consumed);
+        const auto cursor = range_int{*consumed};
+        u32 avail;
+        if (!(range_int{in_len} - cursor).to(&avail)) return WsInspectStatus::Error;
+        const u8* p = in + cursor.index();
 
         WsFrameHeader h;
         if (st.partial_data_frame) {
@@ -705,8 +721,8 @@ WsInspectStatus ws_inspect(WsInspector& st,
         // buffering) the payload. The in-place re-frame can't size a message spanning reads,
         // and deferring the check past the whole-frame wait below lets a peer wedge the
         // tunnel by sending only a fragmented frame's header (FIN=0) and then stalling.
-        if (st.reject_fragmented && !ws_opcode_is_control(h.opcode) &&
-            (h.opcode == WsOpcode::Continuation || !h.fin)) {
+        const bool control = ws_opcode_is_control(h.opcode);
+        if (st.reject_fragmented && !control && (h.opcode == WsOpcode::Continuation || !h.fin)) {
             return WsInspectStatus::Error;
         }
 
@@ -715,54 +731,54 @@ WsInspectStatus ws_inspect(WsInspector& st,
         // the bytes already accumulated for an in-progress fragmented message (0 for a
         // fresh one); the sum is also the exact msg_buf write bound below.
         const bool kCompressed =
-            !ws_opcode_is_control(h.opcode) &&
+            !control &&
             (st.partial_data_frame || h.opcode == WsOpcode::Continuation ? st.compressed_message
                                                                          : h.compressed);
-        const u32 kDecodedLimit = st.max_message_size && st.max_message_size < msg_cap
-                                      ? static_cast<u32>(st.max_message_size)
-                                      : msg_cap;
-        i64 message_total = 0;
-        if (!ws_opcode_is_control(h.opcode)) {
+        WsBufferedBytes decoded_limit;
+        if (!ws_decoded_limit(st.max_message_size, msg_cap, &decoded_limit))
+            return WsInspectStatus::Error;
+        const u32 kDecodedLimit = decoded_limit.to<u32>();
+        WsBufferedBytes frame_payload;
+        if (!frame_payload.try_set(h.payload_len)) return WsInspectStatus::Error;
+        WsBufferedBytes message_total;
+        if (control) {
+            if (st.partial_data_frame || frame_payload.to_u64() > kWsMaxControlPayload)
+                return WsInspectStatus::Error;
+        } else {
             // The header alone proves an invalid fragment sequence. Reject it
             // before waiting for the advertised payload.
             if ((h.opcode == WsOpcode::Continuation) != st.assembler.in_fragmented)
                 return WsInspectStatus::Error;
             if (kCompressed) {
-                u32 remaining_wire;
-                if (!st.decoder ||
-                    sub_overflow(
-                        ws_deflate_wire_limit(kDecodedLimit), h.payload_len, &remaining_wire) ||
-                    st.assembler.accumulated_len > remaining_wire)
+                const auto wire_limit = ws_deflate_wire_limit(kDecodedLimit);
+                WsDeflateWireBytes remaining_wire;
+                if (!st.decoder || !remaining_wire.try_set((wire_limit - frame_payload).value()) ||
+                    st.assembler.accumulated_len > remaining_wire.to_u64())
                     return WsInspectStatus::Error;
             } else {
-                if (st.message_len > kDecodedLimit) return WsInspectStatus::Error;
-                const auto accumulated = range_int(static_cast<u32>(st.message_len));
-                const auto available = range_int(kDecodedLimit) - accumulated;
-                if (h.payload_len > available.value()) return WsInspectStatus::Error;
-                message_total = (accumulated + range_int(static_cast<u32>(h.payload_len))).value();
+                const auto total = st.message_len + frame_payload;
+                if (total.value() > decoded_limit.value() || !message_total.try_set(total.value()))
+                    return WsInspectStatus::Error;
             }
         }
 
         // Control payloads are small and processed whole; data payloads can span reads.
         const u32 header_len = st.partial_data_frame ? 0 : h.header_len;
         u32 remain;
-        if (sub_overflow(h.payload_len, st.partial_payload_len, &remain))
-            return WsInspectStatus::Error;
+        if (!(frame_payload - st.partial_payload_len).to(&remain)) return WsInspectStatus::Error;
         const auto frame_size = range_int(header_len) + range_int(remain);
         const i64 frame_total = frame_size.value();
-        if (ws_opcode_is_control(h.opcode) && avail < frame_total) break;
-        if (!ws_opcode_is_control(h.opcode) && avail < frame_total && *produced != 0) break;
+        if (avail < frame_total && (control || *produced != 0)) break;
         // A completed fragmented message can be larger than this input chunk. Flush
         // already-produced frames first when the next output might not fit; leave this
         // frame and the assembler state untouched for the next call.
         if (*produced != 0) {
             u32 available_output;
             if (sub_overflow(out_cap, *produced, &available_output)) return WsInspectStatus::Error;
-            if (ws_opcode_is_control(h.opcode)) {
+            if (control) {
                 if (frame_total > available_output) break;
             } else if (h.fin) {
-                const u32 kOriginalSize =
-                    kCompressed ? kDecodedLimit : static_cast<u32>(message_total);
+                const u32 kOriginalSize = kCompressed ? kDecodedLimit : message_total.to<u32>();
                 auto rewritten_size = [kOriginalSize, &st](const WsTextRewrite& rewrite) -> u64 {
                     if (rewrite.source == WsTextSource::Dynamic) {
                         const u64 kCap =
@@ -798,15 +814,15 @@ WsInspectStatus ws_inspect(WsInspector& st,
                 if (needed > available_output) break;
             }
         }
-        const u8* payload = p + static_cast<i64>(header_len);
+        const u8* payload = p + range_int{header_len}.index();
 
-        if (ws_opcode_is_control(h.opcode)) {
+        if (control) {
             // Copy + unmask the control payload (<=125 bytes) so we can validate it and
             // re-serialize it with our own framing — terminate mode owns the outbound
             // side, so it must not leak the client's mask key or relay a malformed body.
             u8 cbuf[kWsMaxControlPayload];
-            for (i64 i = 0; i < h.payload_len; i++) cbuf[i] = payload[i];
-            if (st.masked) ws_unmask(cbuf, static_cast<u64>(h.payload_len), h.mask_key);
+            for (u32 i = 0; i < frame_payload.to<u32>(); i++) cbuf[i] = payload[i];
+            if (st.masked) ws_unmask(cbuf, frame_payload.to_u64(), h.mask_key);
 
             // §7.4/§5.5.1: a Close body, if present, is a 2-byte status code (which must be
             // a valid wire code) followed by a UTF-8 reason. Fail the tunnel otherwise.
@@ -814,7 +830,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
             Str received_reason{};
             if (h.opcode == WsOpcode::Close &&
                 !decode_close_payload(
-                    cbuf, static_cast<u32>(h.payload_len), received_code, received_reason))
+                    cbuf, frame_payload.to<u32>(), received_code, received_reason))
                 return WsInspectStatus::Error;
 
             if (h.opcode == WsOpcode::Close) {
@@ -831,7 +847,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
                             produced,
                             h.opcode,
                             cbuf,
-                            static_cast<u64>(h.payload_len),
+                            frame_payload.to_u64(),
                             st.masked,
                             st.mask_rng)) {
                 return WsInspectStatus::Error;
@@ -844,8 +860,9 @@ WsInspectStatus ws_inspect(WsInspector& st,
         // Data frame (Text/Binary or continuation).
         // Accumulate the (unmasked) payload into the reassembly buffer (bound already
         // checked above), then ask the reassembler whether the message is complete.
-        const u32 available_payload =
-            static_cast<u32>(static_cast<i64>(avail) - static_cast<i64>(header_len));
+        u32 available_payload;
+        if (!(range_int{avail} - range_int{header_len}).to(&available_payload))
+            return WsInspectStatus::Error;
         const u32 chunk = remain < available_payload ? remain : available_payload;
         if (!st.partial_data_frame && h.opcode != WsOpcode::Continuation) {
             st.compressed_message = kCompressed;
@@ -865,43 +882,45 @@ WsInspectStatus ws_inspect(WsInspector& st,
                                  msg_cap,
                                  &decoded,
                                  st.masked ? h.mask_key : nullptr,
-                                 static_cast<u64>(st.partial_payload_len)) != WsDeflateStatus::Ok)
+                                 st.partial_payload_len.to_u64()) != WsDeflateStatus::Ok)
                 return WsInspectStatus::Error;
-            st.message_len = decoded;
+            st.message_len = range_int{decoded};
 #endif
         } else {
-            // message_total includes this entire frame, so it is at least remain.
-            u8* dst = msg_buf + (message_total - static_cast<i64>(remain));
+            // The uncompressed cursor is the previous complete frames plus this
+            // frame's already buffered prefix.
+            u8* dst = msg_buf + (st.message_len + st.partial_payload_len).index();
             for (u32 i = 0; i < chunk; i++) dst[i] = payload[i];
-            if (st.masked)
-                ws_unmask_chunk(dst, chunk, h.mask_key, static_cast<u64>(st.partial_payload_len));
+            if (st.masked) ws_unmask_chunk(dst, chunk, h.mask_key, st.partial_payload_len.to_u64());
         }
         // The wire bound above caps this frame, and chunk is at most the remainder.
-        const u32 received = static_cast<u32>(st.partial_payload_len);
-        st.partial_payload_len = (range_int(received) + range_int(chunk)).value();
+        const auto received = st.partial_payload_len + range_int{chunk};
+        if (received.value() > frame_payload.value() ||
+            !st.partial_payload_len.try_set(received.value()))
+            return WsInspectStatus::Error;
         if (!(range_int(*consumed) + range_int(header_len) + range_int(chunk)).to(consumed))
             return WsInspectStatus::Error;
-        if (st.partial_payload_len < h.payload_len) {
+        if (st.partial_payload_len.value() < frame_payload.value()) {
             st.partial_data_frame = true;
             st.partial_header = h;
             break;
         }
         st.partial_data_frame = false;
-        st.partial_payload_len = 0;
+        st.partial_payload_len = {};
 
         WsOpcode msg_op;
         u64 total;
         const WsMessageStatus kMessageStatus = ws_message_feed(
             st.assembler,
             h,
-            kCompressed ? ws_deflate_wire_limit(kDecodedLimit) : st.max_message_size,
+            kCompressed ? ws_deflate_wire_limit(kDecodedLimit).to_u64() : st.max_message_size,
             &msg_op,
             &total);
         if (kMessageStatus == WsMessageStatus::Error) return WsInspectStatus::Error;
         if (!kCompressed) st.message_len = message_total;
 
         if (kMessageStatus == WsMessageStatus::NeedMore) continue;  // awaiting more fragments
-        if (kCompressed) total = static_cast<u64>(st.message_len);
+        if (kCompressed) total = st.message_len.to_u64();
 
         // §8.1: a complete Text message must be valid UTF-8, or the connection fails.
         if (msg_op == WsOpcode::Text && !utf8_valid(msg_buf, total)) {
@@ -919,23 +938,19 @@ WsInspectStatus ws_inspect(WsInspector& st,
             published = *st.dynamic_output;
         }
         if (st.dynamic_output) *st.dynamic_output = {};
-        const u8 action_value = static_cast<u8>(action);
-        const u8 first_policy = static_cast<u8>(WsFrameAction::ClosePolicy0);
-        const bool policy_close =
-            action_value >= first_policy &&
-            static_cast<i64>(action_value) <
-                static_cast<i64>(first_policy) + static_cast<i64>(kWsMaxClosePolicies);
-        if (policy_close && static_cast<i64>(action_value) - static_cast<i64>(first_policy) >=
-                                static_cast<i64>(st.close_policy_count))
+        const auto action_code = range_int{std::to_underlying(action)};
+        using ClosePolicyIndex = range_int<0, kWsMaxClosePolicies>;
+        using TextPolicyIndex = range_int<0, kWsMaxForwardTexts>;
+        ClosePolicyIndex close_index;
+        TextPolicyIndex text_index;
+        const bool policy_close = close_index.try_set(
+            (action_code - range_int{std::to_underlying(WsFrameAction::ClosePolicy0)}).value());
+        if (policy_close && close_index.value() >= st.close_policy_count)
             return WsInspectStatus::Error;
-        const u8 first_text_policy = static_cast<u8>(WsFrameAction::ForwardTextPolicy0);
-        const bool policy_forward =
-            action_value >= first_text_policy &&
-            static_cast<i64>(action_value) <
-                static_cast<i64>(first_text_policy) + static_cast<i64>(kWsMaxForwardTexts);
-        if (policy_forward &&
-            static_cast<i64>(action_value) - static_cast<i64>(first_text_policy) >=
-                static_cast<i64>(st.forward_text_count))
+        const bool policy_forward = text_index.try_set(
+            (action_code - range_int{std::to_underlying(WsFrameAction::ForwardTextPolicy0)})
+                .value());
+        if (policy_forward && text_index.value() >= st.forward_text_count)
             return WsInspectStatus::Error;
 #if RUT_ENABLE_WEBSOCKET
         const u32 kOutputBegin = *produced;
@@ -966,10 +981,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
             // Input has already been reassembled and validated. Output owns a
             // separate slice, so replacement may grow without overwriting input.
             const WsTextRewrite& rewrite =
-                policy_forward
-                    ? st.forward_texts[static_cast<u8>(static_cast<i64>(action_value) -
-                                                       static_cast<i64>(first_text_policy))]
-                    : st.forward_text;
+                policy_forward ? st.forward_texts[text_index.index()] : st.forward_text;
             const u64 kPayloadSize = rewrite.source == WsTextSource::MessageText ||
                                              rewrite.source == WsTextSource::MessageBytes
                                          ? total
@@ -1052,23 +1064,17 @@ WsInspectStatus ws_inspect(WsInspector& st,
             const WsClosePolicy kSelected =
                 action == WsFrameAction::CloseDynamic
                     ? WsClosePolicy{published.close_code, published.payload}
-                : policy_close ? st.close_policies[static_cast<u8>(static_cast<i64>(action_value) -
-                                                                   static_cast<i64>(first_policy))]
+                : policy_close ? st.close_policies[close_index.index()]
                                : WsClosePolicy{st.close_code, st.close_reason};
-            if (!ws_valid_close_code(kSelected.code) || !ws_valid_close_reason(kSelected.reason))
-                return WsInspectStatus::Error;
             u8 cc[kWsMaxControlPayload];
-            cc[0] = static_cast<u8>(kSelected.code >> 8);
-            cc[1] = static_cast<u8>(kSelected.code);
-            for (u32 i = 0; i < kSelected.reason.len; i++)
-                cc[static_cast<i64>(i) + 2] = static_cast<u8>(kSelected.reason.ptr[i]);
-            const u32 hdr = static_cast<u32>(static_cast<i64>(2) + (st.masked ? 4 : 0));
-            u32 body =
-                static_cast<u32>(static_cast<i64>(2) + static_cast<i64>(kSelected.reason.len));
+            u32 body;
+            if (!ws_encode_close_body(cc, kSelected.code, kSelected.reason, &body))
+                return WsInspectStatus::Error;
+            const u8 header_size = st.masked ? 6 : 2;
             // Preserve the legacy empty-status fallback only for code-only closes.
             // A configured reason must fit whole; never truncate UTF-8 or silently discard it.
-            if (static_cast<i64>(*produced) + static_cast<i64>(hdr) + static_cast<i64>(body) >
-                static_cast<i64>(out_cap)) {
+            if ((range_int{*produced} + range_int{header_size} + range_int{body}).value() >
+                out_cap) {
                 if (kSelected.reason.len != 0) return WsInspectStatus::Error;
                 body = 0;
             }
@@ -1078,7 +1084,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
             if (!st.set_echo_close_reason(kSelected.reason)) return WsInspectStatus::Error;
             st.echo_close_code = kSelected.code;
             st.received_close = false;
-            st.message_len = 0;
+            st.message_len = {};
             return WsInspectStatus::Close;
         } else if (action != WsFrameAction::Drop) {
             return WsInspectStatus::Error;
@@ -1088,7 +1094,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
             return WsInspectStatus::Error;
 #endif
         // Drop: emit nothing. All continuing verdicts reset for the next message.
-        st.message_len = 0;
+        st.message_len = {};
         st.compressed_message = false;
     }
 
@@ -1096,21 +1102,11 @@ WsInspectStatus ws_inspect(WsInspector& st,
 }
 
 u32 ws_emit_close_frame(u8* out, u32 out_cap, bool masked, u64& mask_rng, u16 code, Str reason) {
-    if (!ws_valid_close_code(code) || !ws_valid_close_reason(reason)) return 0;
     u8 body[kWsMaxControlPayload];
-    body[0] = static_cast<u8>(code >> 8);
-    body[1] = static_cast<u8>(code);
-    for (u32 i = 0; i < reason.len; i++)
-        body[static_cast<i64>(i) + 2] = static_cast<u8>(reason.ptr[i]);
+    u32 size;
+    if (!ws_encode_close_body(body, code, reason, &size)) return 0;
     u32 produced = 0;
-    if (!emit_frame(out,
-                    out_cap,
-                    &produced,
-                    WsOpcode::Close,
-                    body,
-                    static_cast<u32>(static_cast<i64>(2) + static_cast<i64>(reason.len)),
-                    masked,
-                    mask_rng))
+    if (!emit_frame(out, out_cap, &produced, WsOpcode::Close, body, size, masked, mask_rng))
         return 0;
     return produced;
 }
@@ -1124,9 +1120,10 @@ WsClosingRead ws_read_closing(
 #endif
     if (st.received_close) return WsClosingRead::Close;
     while (*consumed < in_len) {
-        const u8* p = in + static_cast<i64>(*consumed);
-        const u32 kAvailable =
-            static_cast<u32>(static_cast<i64>(in_len) - static_cast<i64>(*consumed));
+        const auto cursor = range_int{*consumed};
+        const u8* p = in + cursor.index();
+        u32 kAvailable;
+        if (!(range_int{in_len} - cursor).to(&kAvailable)) return WsClosingRead::Error;
         WsFrameHeader header;
         if (st.partial_data_frame) {
             header = st.partial_header;
@@ -1137,33 +1134,36 @@ WsClosingRead ws_read_closing(
             if (kStatus == ParseStatus::Error) return WsClosingRead::Error;
         }
         if (ws_opcode_is_control(header.opcode)) {
-            if (st.partial_data_frame ||
-                header.payload_len > static_cast<i64>(kWsMaxControlPayload))
+            using ControlPayload =
+                range_int<0,
+                          range_int<kWsMaxControlPayload, __int128_t{kWsMaxControlPayload} + 1>{}
+                                  .template to<i64>() +
+                              1>;
+            ControlPayload count;
+            if (st.partial_data_frame || !count.try_set(header.payload_len))
                 return WsClosingRead::Error;
-            const u32 kPayloadLen = static_cast<u32>(header.payload_len);
-            const u32 kTotal = static_cast<u32>(static_cast<i64>(header.header_len) +
-                                                static_cast<i64>(kPayloadLen));
-            if (kAvailable < kTotal) return WsClosingRead::NeedMore;
+            const u32 kPayloadLen = count.to<u32>();
+            const auto header_size = range_int{header.header_len};
+            const auto total = header_size + count;
+            if (kAvailable < total.value()) return WsClosingRead::NeedMore;
+            const auto next = cursor + total;
             u8 body[kWsMaxControlPayload];
-            memcpy(body, p + static_cast<i64>(header.header_len), kPayloadLen);
+            memcpy(body, p + header_size.index(), kPayloadLen);
             if (header.masked) ws_unmask(body, kPayloadLen, header.mask_key);
             if (header.opcode == WsOpcode::Close) {
                 u16 code = 1005;
                 Str reason{};
-                if (!decode_close_payload(
-                        body, static_cast<u32>(header.payload_len), code, reason) ||
-                    !st.set_echo_close_reason(reason))
+                if (!decode_close_payload(body, kPayloadLen, code, reason) ||
+                    !st.set_echo_close_reason(reason) || !next.to(consumed))
                     return WsClosingRead::Error;
                 st.echo_close_code = code;
                 st.received_close = true;
-                *consumed =
-                    static_cast<u32>(static_cast<i64>(*consumed) + static_cast<i64>(kTotal));
                 return WsClosingRead::Close;
             }
-            *consumed = static_cast<u32>(static_cast<i64>(*consumed) + static_cast<i64>(kTotal));
+            if (!next.to(consumed)) return WsClosingRead::Error;
             if (header.opcode == WsOpcode::Ping) {
                 memcpy(ping_payload, body, kPayloadLen);
-                *ping_len = static_cast<u32>(header.payload_len);
+                *ping_len = kPayloadLen;
                 return WsClosingRead::Ping;
             }
             continue;  // unsolicited Pong has no reply
@@ -1171,40 +1171,47 @@ WsClosingRead ws_read_closing(
         const bool kCompressed = st.partial_data_frame || header.opcode == WsOpcode::Continuation
                                      ? st.compressed_message
                                      : header.compressed;
-        const u32 kDecodedLimit = st.max_message_size && st.max_message_size < kWsMaxMessageCapacity
-                                      ? static_cast<u32>(st.max_message_size)
-                                      : kWsMaxMessageCapacity;
-        const u32 kLimit = kCompressed ? ws_deflate_wire_limit(kDecodedLimit) : kDecodedLimit;
-        u32 remaining_wire;
+        WsBufferedBytes decoded_limit;
+        if (!ws_decoded_limit(st.max_message_size, kWsMaxMessageCapacity, &decoded_limit))
+            return WsClosingRead::Error;
+        const u32 kDecodedLimit = decoded_limit.to<u32>();
+        const WsDeflateWireBytes limit =
+            kCompressed ? WsDeflateWireBytes{ws_deflate_wire_limit(kDecodedLimit)}
+                        : WsDeflateWireBytes{decoded_limit};
+        WsBufferedBytes frame_payload;
+        WsDeflateWireBytes remaining_wire;
         if ((header.opcode == WsOpcode::Continuation) != st.assembler.in_fragmented ||
-            sub_overflow(kLimit, header.payload_len, &remaining_wire) ||
-            st.assembler.accumulated_len > remaining_wire)
+            !frame_payload.try_set(header.payload_len) ||
+            !remaining_wire.try_set((limit - frame_payload).value()) ||
+            st.assembler.accumulated_len > remaining_wire.to_u64())
             return WsClosingRead::Error;
         st.compressed_message = kCompressed;
         const u32 kHeaderLen = st.partial_data_frame ? 0 : header.header_len;
         u32 remaining;
-        if (sub_overflow(header.payload_len, st.partial_payload_len, &remaining))
+        if (!(frame_payload - st.partial_payload_len).to(&remaining)) return WsClosingRead::Error;
+        u32 kAvailablePayload;
+        if (!(range_int{kAvailable} - range_int{kHeaderLen}).to(&kAvailablePayload))
             return WsClosingRead::Error;
-        const u32 kAvailablePayload =
-            static_cast<u32>(static_cast<i64>(kAvailable) - static_cast<i64>(kHeaderLen));
         const u32 kTake = remaining < kAvailablePayload ? remaining : kAvailablePayload;
-        const u32 received = static_cast<u32>(st.partial_payload_len);
-        st.partial_payload_len = (range_int(received) + range_int(kTake)).value();
+        const auto received = st.partial_payload_len + range_int{kTake};
+        if (received.value() > frame_payload.value() ||
+            !st.partial_payload_len.try_set(received.value()))
+            return WsClosingRead::Error;
         if (!(range_int(*consumed) + range_int(kHeaderLen) + range_int(kTake)).to(consumed))
             return WsClosingRead::Error;
-        if (st.partial_payload_len != header.payload_len) {
+        if (st.partial_payload_len.value() != frame_payload.value()) {
             st.partial_header = header;
             st.partial_data_frame = true;
             return WsClosingRead::NeedMore;
         }
         st.partial_data_frame = false;
-        st.partial_payload_len = 0;
+        st.partial_payload_len = {};
         WsOpcode opcode;
         u64 total = 0;
-        if (ws_message_feed(st.assembler, header, kLimit, &opcode, &total) ==
+        if (ws_message_feed(st.assembler, header, limit.to_u64(), &opcode, &total) ==
             WsMessageStatus::Error)
             return WsClosingRead::Error;
-        st.message_len = 0;  // ignored application bytes never enter reassembly storage
+        st.message_len = {};  // ignored application bytes never enter reassembly storage
         if (header.fin) st.compressed_message = false;
     }
     return WsClosingRead::NeedMore;

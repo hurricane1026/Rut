@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/ws_frame.h"
 
@@ -20,14 +21,19 @@ namespace rut {
 struct WsDeflateCodec;
 
 inline constexpr u32 kWsMaxCloseReasonBytes =
-    static_cast<u32>(static_cast<i64>(kWsMaxControlPayload) - 2);
+    (range_int<kWsMaxControlPayload, __int128_t{kWsMaxControlPayload} + 1>{} - range_int<2, 3>{})
+        .to<u32>();
 
 // Default remains the ordinary-slice payload budget. Explicit larger limits
 // use existing bulk storage; reserve the worst-case masked frame header.
 inline constexpr u32 kWsTerminateMessageCapacity =
-    static_cast<u32>(static_cast<i64>(SlicePool::kSliceSize) - static_cast<i64>(kWsMaxHeaderSize));
-inline constexpr u32 kWsMaxMessageCapacity = static_cast<u32>(
-    static_cast<i64>(SlicePool::kBulkSliceSize) - static_cast<i64>(kWsMaxHeaderSize));
+    (range_int<SlicePool::kSliceSize, __int128_t{SlicePool::kSliceSize} + 1>{} -
+     range_int<kWsMaxHeaderSize, __int128_t{kWsMaxHeaderSize} + 1>{})
+        .to<u32>();
+inline constexpr u32 kWsMaxMessageCapacity =
+    (range_int<SlicePool::kBulkSliceSize, __int128_t{SlicePool::kBulkSliceSize} + 1>{} -
+     range_int<kWsMaxHeaderSize, __int128_t{kWsMaxHeaderSize} + 1>{})
+        .to<u32>();
 
 constexpr bool ws_valid_message_capacity(u32 size) {
     return size != 0 && size <= kWsMaxMessageCapacity;
@@ -181,6 +187,9 @@ struct WsHandlerOutput {
     bool ready = false;
 };
 
+// The message and frame-prefix buffers use u32 lengths at their I/O boundaries.
+using WsBufferedBytes = range_int<0, __int128_t{UINT32_MAX} + 1>;
+
 // Per-direction inspection state. One instance per tunnel direction; persists across
 // recv chunks because frames and messages span reads.
 //
@@ -231,20 +240,20 @@ struct WsInspector {
     // The tunnel supplies one and leaves this disabled.
     bool reject_fragmented = false;
     WsMessageAssembler assembler;  // fragmentation state across frames
-    i64 message_len = 0;           // bytes accumulated into the message buffer so far
+    WsBufferedBytes message_len;   // bytes accumulated into the message buffer so far
     bool partial_data_frame = false;
     WsFrameHeader partial_header{};
-    i64 partial_payload_len = 0;
+    WsBufferedBytes partial_payload_len;
 
     void reset() {
         echo_close_reason_len = 0;
         echo_close_code = 1000;
         received_close = false;
         assembler.reset();
-        message_len = 0;
+        message_len = {};
         compressed_message = false;
         partial_data_frame = false;
-        partial_payload_len = 0;
+        partial_payload_len = {};
     }
 };
 
