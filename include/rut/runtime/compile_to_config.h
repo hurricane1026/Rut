@@ -682,7 +682,8 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
                                                    up.hc_unhealthy_interval_ms,
                                                    up.hc_concurrency,
                                                    up.hc_unhealthy_statuses,
-                                                   up.hc_headers))
+                                                   up.hc_headers,
+                                                   up.hc_https_sni))
                     return false;
             }
         }
@@ -768,7 +769,8 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
                                                    up.hc_unhealthy_interval_ms,
                                                    up.hc_concurrency,
                                                    up.hc_unhealthy_statuses,
-                                                   up.hc_headers))
+                                                   up.hc_headers,
+                                                   up.hc_https_sni))
                     return false;
             }
         }

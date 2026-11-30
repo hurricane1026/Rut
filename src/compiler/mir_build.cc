@@ -1603,6 +1603,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
         up.hc_enabled = module.upstreams[i].hc_enabled;
         up.hc_headers = module.upstreams[i].hc_headers;
         up.hc_host = module.upstreams[i].hc_host;
+        up.hc_https_sni = module.upstreams[i].hc_https_sni;
         up.hc_path = module.upstreams[i].hc_path;
         up.hc_interval_ms = module.upstreams[i].hc_interval_ms;
         up.hc_unhealthy_interval_ms = module.upstreams[i].hc_unhealthy_interval_ms;

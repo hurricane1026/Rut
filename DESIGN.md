@@ -1703,6 +1703,12 @@ connect failures retain their normal attempt budget. Other protocols and
 explicit connect waits retain existing timing. Native artifact version 29
 records the setting.
 
+For an HTTP/1 TLS active probe, `https_sni` selects a bounded DNS name for
+both SNI and certificate verification. The probe copies the upstream TLS spec
+before overriding its name, retaining the same trust and client credentials;
+ordinary traffic, the dial address and HTTP Host retain their own settings.
+Plaintext, TCP and HTTP/2 probes reject this field.
+
 An active `health_check` may set `require_initial_success: true` (default
 false). Each shard starts every backend pending in a new configuration generation.
 Only a consecutive active probe success streak reaching `success_threshold` latches

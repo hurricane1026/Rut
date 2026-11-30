@@ -675,7 +675,13 @@ bool start_health_probe(Loop* loop, u16 upstream_idx, u32 backend_idx) {
     const UpstreamTarget& target = config->upstreams[upstream_idx];
     if (backend_idx >= target.addr_count || target.weights[backend_idx] == 0 ||
         !target.hc_enabled || target.hc_path_len >= sizeof(target.hc_path) ||
-        target.hc_host_len >= sizeof(target.hc_host) || !target.hc_headers.valid() ||
+        target.hc_host_len >= sizeof(target.hc_host) ||
+        target.hc_https_sni_len >= sizeof(target.hc_https_sni) ||
+        (target.hc_https_sni_len &&
+         (!target.tls.enabled || target.http2 || target.hc_type != ActiveHealthType::Http ||
+          target.hc_https_sni[target.hc_https_sni_len] != 0 ||
+          !valid_probe_tls_name({target.hc_https_sni, target.hc_https_sni_len}))) ||
+        !target.hc_headers.valid() ||
         (target.hc_headers.count && target.hc_type == ActiveHealthType::Tcp) ||
         (target.hc_host_len && (!active_health_host_valid({target.hc_host, target.hc_host_len}) ||
                                 target.hc_type == ActiveHealthType::Tcp)) ||

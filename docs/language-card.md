@@ -861,6 +861,12 @@ HTTP Host authority sent on HTTP and HTTPS probes. It accepts a nonempty, valid
 authority up to 260 bytes, including port 0; omission uses the probed IPv4
 address and port. TCP probes reject this field. It does not change TLS SNI,
 certificate verification, or forwarding requests.
+An HTTP/1 TLS probe may set `https_sni: "probe.example"` in `health_check`.
+This DNS name overrides both SNI and certificate hostname verification for the
+probe only. The upstream CA and optional client certificate remain in use; the
+business TLS identity, dial address and HTTP Host do not change. The name must
+contain valid DNS labels and is rejected for plaintext, TCP and HTTP/2 probes.
+
 Set `require_initial_success: true` in `health_check` to exclude each backend
 until its active probes reach the configured consecutive `success_threshold` on
 that shard and configuration generation. Business connections do not satisfy the

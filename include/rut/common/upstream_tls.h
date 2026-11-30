@@ -11,6 +11,28 @@ struct UpstreamTlsSpec {
     char cert[256]{};
     char key[256]{};
 };
+inline bool valid_probe_tls_name(Str name) {
+    if (!name.ptr || name.len == 0 || name.len > 253) return false;
+    u32 label = 0;
+    char previous = 0;
+    bool has_nonnumeric = false;
+    for (u32 i = 0; i < name.len; ++i) {
+        const char c = name.ptr[i];
+        if ((c < '0' || c > '9') && c != '.') has_nonnumeric = true;
+        if (c == '.') {
+            if (!label || label > 63 || previous == '-') return false;
+            label = 0;
+        } else {
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '-') ||
+                (!label && c == '-'))
+                return false;
+            ++label;
+        }
+        previous = c;
+    }
+    return label && label <= 63 && previous != '-' && has_nonnumeric;
+}
 inline bool valid_upstream_tls(const UpstreamTlsSpec& spec) {
     if (!spec.enabled) return true;
     const auto kLiteral = [](const char* value, u32 capacity, bool required) {

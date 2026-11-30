@@ -22964,6 +22964,13 @@ static FrontendResult<HirModule*> analyze_file_internal(
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   item.upstream.addr_span,
                                   lit_str("HTTP/2 health checks are not supported"));
+        if (item.upstream.hc_https_sni_lit.len &&
+            (!item.upstream.tls.enabled || item.upstream.http2 ||
+             item.upstream.hc_type != ActiveHealthType::Http))
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  item.span,
+                                  lit_str("https_sni requires an HTTP/1 TLS health check"));
+        up.hc_https_sni = item.upstream.hc_https_sni_lit;
         up.tls = item.upstream.tls;
         up.http2 = item.upstream.http2;
         up.hc_enabled = item.upstream.hc_enabled;

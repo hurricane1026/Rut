@@ -4249,6 +4249,7 @@ struct Parser {
                     if (!hc_lbrace) return core::make_unexpected(hc_lbrace.error());
                     bool seen_path = false;
                     bool hc_seen_host = false;
+                    bool seen_https_sni = false;
                     bool seen_headers = false;
                     bool seen_interval = false;
                     bool seen_unhealthy_interval = false;
@@ -4352,6 +4353,19 @@ struct Parser {
                             }
                             auto close = expect(TokenType::RBrace);
                             if (!close) return core::make_unexpected(close.error());
+                        } else if (hc_key.eq({"https_sni", 9})) {
+                            if (seen_https_sni)
+                                return frontend_error(FrontendError::UnexpectedToken,
+                                                      span_from(*hc_field.value()),
+                                                      hc_key);
+                            auto name = expect(TokenType::StringLit);
+                            if (!name) return core::make_unexpected(name.error());
+                            if (!valid_probe_tls_name(name.value()->text))
+                                return frontend_error(FrontendError::UnsupportedSyntax,
+                                                      span_from(*name.value()),
+                                                      hc_key);
+                            item.upstream.hc_https_sni_lit = name.value()->text;
+                            seen_https_sni = true;
                         } else if (hc_key.eq({"host", 4})) {
                             if (hc_seen_host)
                                 return frontend_error(FrontendError::UnexpectedToken,
@@ -4563,8 +4577,8 @@ struct Parser {
                     const bool kTcp = item.upstream.hc_type == ActiveHealthType::Tcp;
                     if ((kTcp && item.upstream.hc_thresholds.http_failures) || !seen_interval ||
                         (!kTcp && !seen_path) ||
-                        (kTcp && (seen_path || seen_status || hc_seen_host || seen_headers ||
-                                  seen_statuses || seen_unhealthy_statuses))) {
+                        (kTcp && (seen_path || seen_status || hc_seen_host || seen_https_sni ||
+                                  seen_headers || seen_statuses || seen_unhealthy_statuses))) {
                         const Str kDetail = !seen_interval ? Str{"interval", 8}
                                             : kTcp         ? Str{"type", 4}
                                                            : Str{"path", 4};

@@ -3895,6 +3895,26 @@ route GET "/" { return forward(api, load_balance: .roundRobin) }
     CHECK(target.hc_require_initial_success);
 }
 
+TEST(native_program, active_health_tls_identity_survives_activation) {
+    Source source;
+    REQUIRE(source.append(R"rut(
+upstream api {
+    host: "127.0.0.1", port: 443
+    tls: { ca: "ca.pem", server_name: "business.example" }
+    health_check: { path: "/health", interval: 2s, https_sni: "probe.example" }
+}
+route GET "/" { return forward(api, load_balance: .roundRobin) }
+)rut"));
+    Program owner;
+    REQUIRE(owner.p);
+    REQUIRE(load(source, *owner.p));
+    REQUIRE_EQ(unlink(source.path), 0);
+    activate_native_program(*owner.p);
+    const auto& target = owner.p->config.upstreams[0];
+    CHECK((Str{target.hc_https_sni, target.hc_https_sni_len}.eq(lit_str("probe.example"))));
+    CHECK_EQ(strcmp(target.tls.server_name, "business.example"), 0);
+}
+
 TEST(native_program, recovery_only_health_survives_activation) {
     Source source;
     REQUIRE(source.append(R"rut(

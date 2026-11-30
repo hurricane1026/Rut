@@ -103,6 +103,8 @@ struct UpstreamTarget {
     bool http2 = false;
     bool hc_enabled = false;
     char hc_host[261]{};
+    char hc_https_sni[254]{};
+    u32 hc_https_sni_len = 0;
     ActiveHealthHeaders hc_headers{};
     u32 hc_host_len = 0;
     char hc_path[64];
@@ -1460,7 +1462,8 @@ public:
                                    u32 unhealthy_interval_ms = 0,
                                    u8 concurrency = 0,
                                    ActiveHealthStatuses unhealthy = {},
-                                   ActiveHealthHeaders headers = {});
+                                   ActiveHealthHeaders headers = {},
+                                   Str https_sni = {});
 
     // Add a static response route. Same failure modes as add_proxy(),
     // minus the upstream-id check that doesn't apply here.
