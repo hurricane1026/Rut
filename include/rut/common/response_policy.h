@@ -2,6 +2,7 @@
 
 #include "rut/common/forward_policy_head_mode.h"
 #include "rut/common/http_header_validation.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 namespace rut {
@@ -80,7 +81,7 @@ struct ForwardResponsePolicySpec {
 };
 
 inline bool response_policy_safe_server(Str value) {
-    if (value.ptr == nullptr || value.len == 0 || value.len > kMaxResponsePolicyServerLen)
+    if (value.ptr == nullptr || value.len <= 0 || value.len > kMaxResponsePolicyServerLen)
         return false;
     for (u32 i = 0; i < value.len; i++) {
         const u8 c = static_cast<u8>(value.ptr[i]);
@@ -90,7 +91,7 @@ inline bool response_policy_safe_server(Str value) {
 }
 
 inline bool response_policy_safe_header_name(Str value) {
-    if (value.ptr == nullptr || value.len == 0 || value.len > kMaxResponsePolicyHeaderNameLen)
+    if (value.ptr == nullptr || value.len <= 0 || value.len > kMaxResponsePolicyHeaderNameLen)
         return false;
     for (u32 i = 0; i < value.len; i++) {
         if (!is_http_tchar(static_cast<u8>(value.ptr[i]))) return false;
@@ -100,10 +101,12 @@ inline bool response_policy_safe_header_name(Str value) {
 
 inline bool response_policy_safe_content_type(Str value) {
     static constexpr char kName[] = "Content-Type";
-    return value.ptr != nullptr && value.len != 0 &&
-           value.len <= kMaxForwardResponseContentTypeLen &&
-           validate_response_header(kName, sizeof(kName) - 1u, value.ptr, value.len) ==
-               HttpHeaderValidation::Ok;
+    if (value.ptr == nullptr || value.len <= 0 || value.len > kMaxForwardResponseContentTypeLen)
+        return false;
+    range_int<1, __int128_t{kMaxForwardResponseContentTypeLen} + 1> length;
+    if (!length.try_set(value.len)) return false;
+    return validate_response_header(kName, sizeof(kName) - 1u, value.ptr, length.to<u32>()) ==
+           HttpHeaderValidation::Ok;
 }
 
 inline bool response_policy_hides_header(const ForwardResponsePolicySpec& policy, Str name) {

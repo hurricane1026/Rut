@@ -73080,6 +73080,11 @@ TEST(response_buffering_runtime,
                     .ok);
     CHECK_FALSE(response_policy_safe_content_type({"a\x01z", 3}));
     CHECK_FALSE(response_policy_safe_content_type({"a\x7fz", 3}));
+    for (const i64 invalid : {-1L, INT64_MIN}) {
+        CHECK_FALSE(response_policy_safe_server({"x", invalid}));
+        CHECK_FALSE(response_policy_safe_header_name({"x", invalid}));
+        CHECK_FALSE(response_policy_safe_content_type({"x", invalid}));
+    }
     std::string control = "Content-Type: a";
     control.push_back(static_cast<char>(0x01));
     control += "z\r\n";
