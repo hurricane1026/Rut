@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/integer_conversion.h"
 #include "rut/common/timer_status.h"
 #include "rut/common/types.h"
@@ -253,11 +254,12 @@ public:
                         c.request_config->upstreams[c.upstream_idx].write_timeout_seconds) *
                     1'000'000;
                 const u64 now = monotonic_us();
-                u64 elapsed = 0;
-                (void)__builtin_sub_overflow(now, c.upstream_write_idle_progress_us, &elapsed);
-                if (now < c.upstream_write_idle_progress_us) elapsed = 0;
+                const u64 progress = c.upstream_write_idle_progress_us;
+                // RUT_INTEGER_RANGE: the ordered full-width timestamps have a u64 difference.
+                const u64 elapsed =
+                    now < progress ? 0 : static_cast<u64>(__int128_t{now} - __int128_t{progress});
                 i64 elapsed_signed = 0;
-                if (!try_u64_to_i64(elapsed, elapsed_signed)) {
+                if (!try_u64_to_i64(elapsed, &elapsed_signed)) {
                     disarm_upstream_write_idle(c);
                     expire_upstream_write_idle(&self(), c);
                     continue;
@@ -1008,10 +1010,9 @@ public:
     u8 health_probe_backend_cursor[RouteConfig::kMaxUpstreams]{};
     static u64 deadline_after(u64 now, u32 interval_ms) {
         u64 delay = 0;
-        if (__builtin_mul_overflow(static_cast<u64>(interval_ms), u64{1'000'000}, &delay))
-            return UINT64_MAX;
+        if (mul_overflow(static_cast<u64>(interval_ms), u64{1'000'000}, &delay)) return UINT64_MAX;
         u64 deadline = 0;
-        if (__builtin_add_overflow(now, delay, &deadline)) return UINT64_MAX;
+        if (add_overflow(now, delay, &deadline)) return UINT64_MAX;
         return deadline;
     }
     const RouteConfig* health_armed_config = nullptr;
@@ -1459,7 +1460,7 @@ public:
                     running_.store(false, std::memory_order_relaxed);
                 } else {
                     u64 deadline = 0;
-                    if (__builtin_add_overflow(start, static_cast<u64>(period), &deadline))
+                    if (add_overflow(start, static_cast<u64>(period), &deadline))
                         deadline = UINT64_MAX;
                     if (monotonic_secs() < deadline) continue;
                     force_close_all();
@@ -1512,16 +1513,16 @@ public:
     void epoch_enter() {
         if (epoch) {
             u64 next = 0;
-            (void)__builtin_add_overflow(
-                epoch->epoch.load(std::memory_order_relaxed), u64{1}, &next);
+            // RUT_INTEGER_RANGE: existing caller discards the overflow status.
+            (void)add_overflow(epoch->epoch.load(std::memory_order_relaxed), u64{1}, &next);
             epoch->epoch.store(next, std::memory_order_release);
         }
     }
     void epoch_leave() {
         if (epoch) {
             u64 next = 0;
-            (void)__builtin_add_overflow(
-                epoch->epoch.load(std::memory_order_relaxed), u64{1}, &next);
+            // RUT_INTEGER_RANGE: existing caller discards the overflow status.
+            (void)add_overflow(epoch->epoch.load(std::memory_order_relaxed), u64{1}, &next);
             epoch->epoch.store(next, std::memory_order_release);
         }
     }
