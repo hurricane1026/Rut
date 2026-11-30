@@ -794,6 +794,7 @@ bool load_native_program(const char* source,
                 out.destroy();
                 return false;
             }
+            out.dns_expires[i] = expires;
             for (u32 j = 0; j < query.result.count; ++j)
                 if (!target.add_addr(ntohl(query.result.addresses[j]), target.dns_port))
                     return fail("cannot materialize upstream DNS targets");

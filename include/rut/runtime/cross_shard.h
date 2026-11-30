@@ -87,6 +87,13 @@ public:
         if (count != 0) consumer_.published.store(consumer_.local, std::memory_order_release);
         return count;
     }
+
+    bool has_stage_capacity() {
+        const i32 after = next(producer_.local);
+        if (after == producer_.cached_peer)
+            producer_.cached_peer = consumer_.published.load(std::memory_order_acquire);
+        return after != producer_.cached_peer;
+    }
 };
 
 class alignas(64) ShardWakeChannel {

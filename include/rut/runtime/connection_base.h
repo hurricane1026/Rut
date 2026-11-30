@@ -288,6 +288,7 @@ struct RelayOwner {
 
 struct ConnectionBase {
     static constexpr u16 kMetricsClientFlag = 1u;
+    static constexpr u16 kLiveDnsPinnedFlag = 2u;
     static constexpr u32 kMaxReqPathLen = 64;
     static constexpr u32 kMaxUpstreamNameLen = 24;
     static constexpr u16 kMaxPipelineDepth = 16;
@@ -361,6 +362,13 @@ struct ConnectionBase {
             flags |= kMetricsClientFlag;
         else
             flags &= static_cast<u16>(~kMetricsClientFlag);
+    }
+    bool live_dns_pinned() const { return (flags & kLiveDnsPinnedFlag) != 0; }
+    void set_live_dns_pinned(bool pinned) {
+        if (pinned)
+            flags |= kLiveDnsPinnedFlag;
+        else
+            flags &= static_cast<u16>(~kLiveDnsPinnedFlag);
     }
     u16 timer_slot;
     // Idle-buffer trim mark (io_uring sweep only; see IoUringEventLoop::
@@ -2002,6 +2010,7 @@ struct ConnectionBase {
 
     // Proxy timing/name for access log.
     u32 upstream_us;
+    sockaddr_in live_dns_address{};
     char upstream_name[kMaxUpstreamNameLen];
     u64 upstream_start_us;
 
@@ -2223,6 +2232,8 @@ struct ConnectionBase {
         forward_load_balance = {};
         backend_active = nullptr;
         upstream_idx = 0;
+        live_dns_address = {};
+        set_live_dns_pinned(false);
         upstream_attempts = 0;
         connect_timeout_episode = 0;
         connect_retry_pending = false;

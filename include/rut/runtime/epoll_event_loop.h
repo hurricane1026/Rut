@@ -395,6 +395,7 @@ public:
             // Run due timers and arm any newly activated config after reload.
             if (is_running()) {
                 this->drain_cache_notifications();
+                this->drain_live_dns();
                 this->fire_due_timers();
             }
             // Reset/arm active-health state the instant a hot reload installs a

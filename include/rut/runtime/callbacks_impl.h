@@ -3789,6 +3789,24 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         }
     }
 
+    if constexpr (requires { loop->live_dns_target(config, 0u); }) {
+        if (route && route->action == RouteAction::Proxy &&
+            loop->live_dns_target(config, route->upstream_id)) {
+            conn.resp_status = 503;
+            format_static_response(conn,
+                                   503,
+                                   false,
+                                   http1_request_is_head(conn),
+                                   ordinary_local_response_version(conn));
+            conn.keep_alive = false;
+            conn.transition_to_sending(&on_response_sent<Loop>);
+            send_terminal_response(loop, conn);
+            return;
+        }
+    }
+
+    conn.set_live_dns_pinned(false);
+
     // @throttle: arm per-connection downstream pacing for this request's response
     // (0 = unthrottled). The token bucket starts empty (tat = 0 ⇒ the first chunk
     // goes immediately, then paced). client_send advances tat by len*1e9/bps at
@@ -5149,8 +5167,12 @@ void handle_jit_outcome(Loop* loop,
                     return;
                 }
                 const auto& target = config->upstreams[upstream_id];
+                bool live_dns_wait = false;
+                if constexpr (requires { loop->live_dns_target(config, upstream_id); })
+                    live_dns_wait = loop->live_dns_target(config, upstream_id);
                 const u64 kStartUs = monotonic_us();
                 const bool kCanConnect =
+                    !live_dns_wait &&
                     ((target.failover_mask == 0 && !target.hc_require_initial_success) ||
                      current_health_generation(loop, config)) &&
                     !target.http2 && !(target.tls.enabled && conn.req_wants_upgrade) &&
@@ -5302,6 +5324,7 @@ void handle_jit_outcome(Loop* loop,
                 loop->close_conn(conn);
                 return;
             }
+            const bool live_dns_resumed = conn.pending_handler_fn != nullptr;
             conn.pending_handler_fn = nullptr;
             // Resolve upstream by id against the config pinned at
             // on_header_received. Reading loop->config_ptr here would
@@ -5312,6 +5335,39 @@ void handle_jit_outcome(Loop* loop,
             const u16 original_outcome_timeout_failure_policy_id =
                 outcome.timeout_failure_policy_id;
             const RouteConfig* config = conn.request_config;
+            conn.set_live_dns_pinned(false);
+            bool live_dns_target = false;
+            if constexpr (requires { loop->live_dns_target(config, outcome.upstream_id); })
+                live_dns_target = loop->live_dns_target(config, outcome.upstream_id);
+            if (live_dns_target) {
+                const bool restricted =
+                    conn.protocol != ConnProtocol::Http11 || conn.tls_active ||
+                    conn.req_wants_upgrade || live_dns_resumed || conn.is_ws_terminate_route ||
+                    conn.req_path_overridden || conn.req_header_override_count ||
+                    outcome.request_policy_id || outcome.policy_bundle_id ||
+                    outcome.response_policy_id || outcome.failure_policy_id ||
+                    outcome.timeout_failure_policy_id || outcome.response_read_timeout_seconds;
+                bool ready = !restricted;
+                if (ready)
+                    if constexpr (requires {
+                                      loop->pin_live_dns(conn, config, outcome.upstream_id);
+                                  })
+                        ready = loop->pin_live_dns(conn, config, outcome.upstream_id);
+                if (!ready) {
+                    conn.resp_status = 503;
+                    format_static_response(conn,
+                                           503,
+                                           false,
+                                           http1_request_is_head(conn),
+                                           ordinary_local_response_version(conn));
+                    conn.keep_alive = false;
+                    conn.transition_to_sending(&on_response_sent<Loop>);
+                    send_terminal_response(loop, conn);
+                    return;
+                }
+                conn.http_cache_ttl = 0;
+                conn.set_live_dns_pinned(true);
+            }
             u16 forward_response_policy_id = outcome.response_policy_id;
             u16 forward_failure_policy_id = outcome.failure_policy_id;
             u16 forward_timeout_failure_policy_id = outcome.timeout_failure_policy_id;
@@ -5763,9 +5819,9 @@ void handle_jit_outcome(Loop* loop,
                 send_terminal_response(loop, conn);
                 return;
             }
-            if (outcome.request_policy_id == 0 && outcome.policy_bundle_id == 0 &&
-                forward_response_policy_id == 0 && forward_failure_policy_id == 0 &&
-                forward_timeout_failure_policy_id == 0 &&
+            if (!live_dns_target && outcome.request_policy_id == 0 &&
+                outcome.policy_bundle_id == 0 && forward_response_policy_id == 0 &&
+                forward_failure_policy_id == 0 && forward_timeout_failure_policy_id == 0 &&
                 !config->upstreams[outcome.upstream_id].http2 &&
                 try_http_cache_response(loop, conn, static_cast<u16>(outcome.upstream_id)))
                 return;
@@ -10948,6 +11004,12 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
         !forward_load_balance_valid(h2->async_load_balance)) {
         h2_proxy_fail(loop, conn, 502);
         return;
+    }
+    if constexpr (requires { loop->live_dns_target(cfg, upstream_id); }) {
+        if (loop->live_dns_target(cfg, upstream_id)) {
+            h2_proxy_fail(loop, conn, 503);
+            return;
+        }
     }
     http_cache_prepare(conn,
                        cfg,

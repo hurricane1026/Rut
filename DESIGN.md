@@ -1822,8 +1822,8 @@ A native CLI gateway may declare one DNS upstream with
 `upstream api { host: "api.example", port: 8080 }`. Before creating listeners
 or shards, the gateway resolves a bounded IPv4 A/CNAME snapshot and assigns equal
 weight to up to eight distinct addresses. The compiler never queries DNS. The
-snapshot remains fixed after TTL expiry; live refresh, AAAA/SRV,
-and DNS names in backend lists are absent. Consistent hashing uses the resolved
+snapshot remains fixed after TTL expiry by default; AAAA/SRV and DNS names in
+backend lists are absent. Consistent hashing uses the resolved
 IPv4 address and port as endpoint identity; answer order and duplicate A records
 do not change the mapping for the same snapshot. The
 name selects dial addresses only: HTTP Host, health-check authority, TLS SNI,
@@ -1833,6 +1833,20 @@ resolver reads IPv4 nameservers from `/etc/resolv.conf`; an administrator can
 instead specify `--upstream-dns-resolver 127.0.0.1:1053` as an IPv4:port.
 DNS queries share one three-second startup deadline. Native artifact version 39
 requires rebuilding older artifacts.
+
+The gateway option `--upstream-dns-stale-ttl SECONDS` (0–3600) enables live
+refresh for DNS upstreams. Startup must return exactly one nonzero IPv4 address, and
+upstream TLS, HTTP/2, failover and active or passive health checks are rejected.
+Only ordinary cleartext HTTP/1 `forward` requests are admitted; upgrades,
+explicit waits and request/response policy profiles return 503. HTTP cache and
+upstream connection reuse are disabled for these targets. A refresh starts after
+the DNS TTL; a failed, empty, zero-address, or multi-address response never extends the last
+good address's expiry plus stale TTL. After that absolute deadline requests
+return 503 until a valid single-address answer arrives. TTL zero with stale TTL
+zero is immediately expired. With no stale grace, a healthy answer can also
+briefly return 503 after its TTL expires while its refresh is pending. Existing in-flight requests keep their original
+connection. The resolver runs on the control thread with one outstanding query,
+a three-second query deadline, and a one-second retry delay.
 
 Native artifact version 30 records the upstream response-header timeout. An
 upstream may set `response_header_timeout: 2s` (1–63 whole seconds). For ordinary

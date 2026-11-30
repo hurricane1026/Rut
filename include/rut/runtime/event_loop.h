@@ -18,6 +18,7 @@
 #include "rut/runtime/io_event.h"
 #include "rut/runtime/jit_dispatch.h"  // jit::HandlerCtx for fire_due_timers
 #include "rut/runtime/listener_context.h"
+#include "rut/runtime/live_dns.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/metrics.h"
 #include "rut/runtime/rate_limit.h"
@@ -64,6 +65,20 @@ class EventLoopCRTP {
     Connection* jit_ready_tail_ = nullptr;
 
 public:
+    LiveDnsDispatch* live_dns_dispatch = nullptr;
+    const RouteConfig* live_dns_config = nullptr;
+    LiveDnsShardSlot live_dns_slots[RouteConfig::kMaxUpstreams]{};
+    bool live_dns_target(const RouteConfig* cfg, u32 id) const {
+        return live_dns_dispatch && cfg == live_dns_config && id < RouteConfig::kMaxUpstreams &&
+               live_dns_slots[id].enabled;
+    }
+    bool pin_live_dns(Connection& c, const RouteConfig* cfg, u32 id) const {
+        if (!live_dns_target(cfg, id) ||
+            !live_dns_slots[id].snapshot(
+                monotonic_us() / 1000, c.live_dns_address, cfg->upstreams[id].addrs[0].sin_port))
+            return false;
+        return true;
+    }
     // This option owns only the serialized plaintext HTTP/1 response pump.
     bool response_body_idle_configured(const Connection& c) const {
         const RouteConfig* cfg = c.request_config;
@@ -320,6 +335,14 @@ public:
         return self().submit_send_impl(c, buf, len);
     }
     bool submit_connect(Connection& c, const void* addr, u32 addr_len) {
+        if (live_dns_target(c.request_config, c.upstream_idx)) {
+            if (!c.live_dns_pinned() || c.is_health_probe || c.protocol != ConnProtocol::Http11 ||
+                c.upstream_backend_idx != 0)
+                return false;
+            c.set_live_dns_pinned(false);
+            addr = &c.live_dns_address;
+            addr_len = sizeof(c.live_dns_address);
+        }
         c.upstream_completed_requests = 0;
         c.reset_passive_health_observations();
         if constexpr (
@@ -636,8 +659,9 @@ public:
     }
 
     bool attach_shard_work(BackgroundTimerDispatch& dispatch,
-                           CacheNotifyDispatch* notify = nullptr) {
-        if (self().shard_id != 0 || (notify && notify->shard_count() > 1)) {
+                           CacheNotifyDispatch* notify = nullptr,
+                           LiveDnsDispatch* live_dns = nullptr) {
+        if (self().shard_id != 0 || (notify && notify->shard_count() > 1) || live_dns) {
             if (!self().backend.enable_background_timer_wakeup()) return false;
             auto& wake = dispatch.targets[self().shard_id].wake;
             wake.context = &self();
@@ -645,8 +669,10 @@ public:
                 static_cast<Derived*>(loop)->backend.wake_background_timers();
             };
             if (notify) notify->attach(self().shard_id, wake);
+            if (live_dns) live_dns->attach(self().shard_id, wake);
         }
         cache_notify_dispatch = notify;
+        live_dns_dispatch = live_dns;
         timer_dispatch = &dispatch;
         return true;
     }
@@ -659,7 +685,8 @@ public:
     bool has_background_work() {
         auto* target = incoming_timer_target();
         return !ready_timers.empty() || (target && target->ring.has_incoming()) ||
-               (cache_notify_dispatch && cache_notify_dispatch->has_incoming(self().shard_id));
+               (cache_notify_dispatch && cache_notify_dispatch->has_incoming(self().shard_id)) ||
+               (live_dns_dispatch && live_dns_dispatch->has_incoming(self().shard_id));
     }
 
     bool prepare_background_wait() {
@@ -728,6 +755,17 @@ public:
 
     void drain_cache_notifications() {
         if (cache_notify_dispatch) cache_notify_dispatch->drain(self().shard_id);
+    }
+
+    void drain_live_dns() {
+        if (!live_dns_dispatch) return;
+        LiveDnsMessage message{};
+        while (live_dns_dispatch->consume(self().shard_id, message)) {
+            if (message.config != live_dns_config || message.upstream >= RouteConfig::kMaxUpstreams)
+                continue;
+            live_dns_slots[message.upstream].address = message.address;
+            live_dns_slots[message.upstream].stale_until = message.stale_until;
+        }
     }
 
     void fire_due_timers() {
