@@ -28,10 +28,11 @@ struct RateLimitKeyComponent {
     u8 name_len = 0;
     char name[kMaxName] = {};
 
-    bool set_name(const char* s, u32 n) {
-        if (n > kMaxName || (n != 0 && s == nullptr)) return false;
-        name_len = static_cast<u8>(n);
-        for (u32 i = 0; i < n; i++) name[i] = s[i];
+    [[nodiscard]] bool set_name(const char* s, i64 n) {
+        range_int<0, __int128_t{kMaxName} + 1> checked;
+        if (!checked.try_set(n) || (n != 0 && s == nullptr)) return false;
+        name_len = checked.to<u8>();
+        if (checked.value() != 0) __builtin_memmove(name, s, checked.to_u64());
         return true;
     }
 };
@@ -45,8 +46,9 @@ struct RateLimitKeySpec {
     RateLimitKeyComponent comps[kMaxRateLimitKeyComponents];
     u8 count = 0;
 
-    bool add(RateLimitKeyKind kind, const char* name, u32 name_len) {
+    [[nodiscard]] bool add(RateLimitKeyKind kind, const char* name, i64 name_len) {
         if (count >= kMaxRateLimitKeyComponents) return false;
+        if (kind == RateLimitKeyKind::Ip && name_len != 0) return false;
         RateLimitKeyComponent component{};
         component.kind = kind;
         if (kind != RateLimitKeyKind::Ip && !component.set_name(name, name_len)) return false;

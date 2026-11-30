@@ -1440,10 +1440,14 @@ public:
     // Append one metering-key component to a route's *most recently added* rule
     // (IP / header / query / cookie / param). With no components a rule meters
     // per client IP; each appended component adds a dimension, so it counts per
-    // unique tuple. `name` is ignored for Ip. Returns false on a bad index, when
-    // the route has no rule yet, the key is full, a name exceeds 32 bytes, or
-    // existing metadata fails validation. Failed mutations leave metadata intact.
-    bool add_route_rate_limit_key(u32 idx, RateLimitKeyKind kind, const char* name, u32 name_len);
+    // unique tuple. `name` is ignored for Ip, but `name_len` must be zero for Ip.
+    // Returns false on a bad index, when the route has no rule yet, the key is
+    // full, a name exceeds 32 bytes, or existing metadata fails validation.
+    // Failed mutations leave metadata intact.
+    [[nodiscard]] bool add_route_rate_limit_key(u32 idx,
+                                                RateLimitKeyKind kind,
+                                                const char* name,
+                                                i64 name_len);
 
     // Recompute all immutable rate-limit namespaces after direct hand-built
     // RouteEntry mutation. Public construction helpers call this automatically;

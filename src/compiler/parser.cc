@@ -5905,7 +5905,8 @@ struct Parser {
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   span_from(*arg.value()),
                                   lit_str("rate-limit key names must be at most 32 bytes"));
-        if (!spec.add(kind, arg.value()->text.ptr, arg.value()->text.len))
+        const i64 name_len = range_int{arg.value()->text.len}.to<i64>();
+        if (!spec.add(kind, arg.value()->text.ptr, name_len))
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   span_from(*src.value()),
                                   kRateLimitKeyCountDetail);

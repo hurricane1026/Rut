@@ -578,10 +578,10 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
     return false;
 }
 
-bool RouteConfig::add_route_rate_limit_key(u32 idx,
-                                           RateLimitKeyKind kind,
-                                           const char* name,
-                                           u32 name_len) {
+[[nodiscard]] bool RouteConfig::add_route_rate_limit_key(u32 idx,
+                                                         RateLimitKeyKind kind,
+                                                         const char* name,
+                                                         i64 name_len) {
     if (idx >= route_count) return false;
     RateLimitRuleSet& rs = routes[idx].rate_limit;
     if (rs.count == 0 || rs.count > kMaxRateLimitRules) return false;

@@ -4317,6 +4317,8 @@ TEST(frontend, rate_limit_key_spec_does_not_truncate_failed_add) {
     RateLimitKeySpec spec{};
     const char* name = "abcdefghijklmnopqrstuvwxyz1234567";
     CHECK(!spec.add(RateLimitKeyKind::Header, name, 33));
+    CHECK(!spec.add(RateLimitKeyKind::Header, name, INT64_MIN));
+    CHECK(!spec.add(RateLimitKeyKind::Ip, name, 1));
     CHECK_EQ(spec.count, 0u);
     REQUIRE(spec.add(RateLimitKeyKind::Header, name, 32));
     CHECK_EQ(spec.count, 1u);
@@ -4324,6 +4326,7 @@ TEST(frontend, rate_limit_key_spec_does_not_truncate_failed_add) {
     CHECK(!spec.add(RateLimitKeyKind::Query, nullptr, 1));
     CHECK_EQ(spec.count, 1u);
     CHECK(!spec.comps[0].set_name(name, 33));
+    CHECK(!spec.comps[0].set_name(name, INT64_MAX));
     CHECK_EQ(spec.comps[0].name_len, 32u);
     CHECK((Str{spec.comps[0].name, spec.comps[0].name_len}.eq({name, 32})));
 }

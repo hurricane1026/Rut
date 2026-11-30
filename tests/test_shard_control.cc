@@ -274,6 +274,48 @@ TEST_F(RealLoopF, rate_limit_negative_route_mutations_are_atomic) {
     CHECK_EQ(cfg.routes[0].rate_limit.count, 1u);
 }
 
+TEST_F(RealLoopF, rate_limit_key_length_boundaries_are_atomic) {
+    REQUIRE(self.ok);
+    RouteConfig cfg{};
+    REQUIRE(cfg.add_static("/keys", kRouteMethodGet, 204));
+    REQUIRE(cfg.add_route_rate_limit_rule(0, 3, 60, RateLimitScope::Shard, 4));
+    const u8 before_count = cfg.routes[0].rate_limit.rules[0].key.count;
+    const char exact_name[] = "abcdefghijklmnopqrstuvwxyz123456";
+    REQUIRE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Header, exact_name, 32));
+    CHECK_EQ(cfg.routes[0].rate_limit.rules[0].key.count, before_count + 1);
+    CHECK_NE(cfg.routes[0].rate_limit_ids[0], 0u);
+    const auto saved = cfg.routes[0].rate_limit;
+    const auto rules_equal = [&]() {
+        if (cfg.routes[0].rate_limit.count != saved.count) return false;
+        for (u32 i = 0; i < saved.count; ++i)
+            if (!rate_limit_rule_identity_equal(cfg.routes[0].rate_limit.rules[i], saved.rules[i]))
+                return false;
+        return true;
+    };
+    const u64 before_rules[kMaxRateLimitRules] = {
+        cfg.routes[0].rate_limit_ids[0],
+        cfg.routes[0].rate_limit_ids[1],
+        cfg.routes[0].rate_limit_ids[2],
+        cfg.routes[0].rate_limit_ids[3],
+    };
+    const i64 invalid_lengths[] = {INT64_MIN, INT64_MAX, 33};
+    for (const i64 invalid : invalid_lengths) {
+        CHECK_FALSE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Header, exact_name, invalid));
+        CHECK(rules_equal());
+        for (u32 i = 0; i < kMaxRateLimitRules; ++i)
+            CHECK_EQ(cfg.routes[0].rate_limit_ids[i], before_rules[i]);
+    }
+    CHECK_FALSE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Ip, exact_name, 1));
+    CHECK(rules_equal());
+    for (u32 i = 0; i < kMaxRateLimitRules; ++i)
+        CHECK_EQ(cfg.routes[0].rate_limit_ids[i], before_rules[i]);
+    RouteConfig same{};
+    REQUIRE(same.add_static("/keys", kRouteMethodGet, 204));
+    REQUIRE(same.add_route_rate_limit_rule(0, 3, 60, RateLimitScope::Shard, 4));
+    REQUIRE(same.add_route_rate_limit_key(0, RateLimitKeyKind::Header, exact_name, 32));
+    CHECK_EQ(same.routes[0].rate_limit_ids[0], cfg.routes[0].rate_limit_ids[0]);
+}
+
 TEST_F(RealLoopF, poll_command_shard_rate_limit_preserves_history) {
     REQUIRE(self.ok);
     RouteConfig initial{};
