@@ -148,9 +148,11 @@ TEST(buffer, move_with_live_view_logs_before_trapping) {
             _exit(2);
         close(diagnostics[1]);
         u8 storage[16];
-        Buffer original(storage, sizeof(storage));
-        View view = original.release();
-        Buffer moved(static_cast<Buffer&&>(original));
+        auto move_with_live_view = [](Buffer source) -> Buffer {
+            View view = source.release();
+            return source;
+        };
+        Buffer moved = move_with_live_view(Buffer(storage, sizeof(storage)));
         _exit(0);
     }
 
