@@ -34,7 +34,7 @@ inline bool route_host_equal(Str lhs, Str rhs) {
     return true;
 }
 inline bool route_host_pattern_valid(Str host) {
-    if (!host.ptr || host.len == 0 || host.len > 253) return false;
+    if (!host.ptr || host.len <= 0 || host.len > 253) return false;
     if (host.ptr[0] == '[') {
         in6_addr address{};
         return route_host_ipv6(host, &address);
@@ -96,7 +96,7 @@ inline u32 route_host_match_score(Str pattern, Str host) {
 // transport metadata. Reject ambiguous authority spellings before policy lookup.
 inline bool route_host_from_authority(Str authority, char output[254], u16* length) {
     *length = 0;
-    if (!authority.ptr || authority.len == 0 || authority.len > 260) return false;
+    if (!authority.ptr || authority.len <= 0 || authority.len > 260) return false;
     auto port_digit = [](u32* port, char byte) {
         range_int<0, 6554> prefix;
         range_int<'0', '9' + 1> digit;

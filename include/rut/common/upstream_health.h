@@ -15,7 +15,7 @@ constexpr bool valid_active_health_timeout(u32 milliseconds) {
 
 // Preserve the configured spelling while reusing the existing authority parser.
 inline bool active_health_host_valid(Str authority) {
-    if (!authority.ptr || authority.len == 0 || authority.len > 260) return false;
+    if (!authority.ptr || authority.len <= 0 || authority.len > 260) return false;
     for (u32 i = 0; i < authority.len; ++i) {
         const auto c = static_cast<unsigned char>(authority.ptr[i]);
         if (c <= 0x20 || c == 0x7f || c == ',' || c == '*') return false;

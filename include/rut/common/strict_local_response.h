@@ -159,7 +159,7 @@ static_assert(offsetof(StrictLocalResponsePolicySpec, server) == 40);
 static_assert(offsetof(StrictLocalResponsePolicySpec, body) == 56);
 
 inline bool strict_local_response_safe_text(Str value, u32 cap) {
-    if (value.ptr == nullptr || value.len == 0 || value.len > cap) return false;
+    if (value.ptr == nullptr || value.len <= 0 || value.len > cap) return false;
     for (u32 i = 0; i < value.len; i++) {
         const u8 c = static_cast<u8>(value.ptr[i]);
         if (c < 0x20 || c == 0x7f) return false;
@@ -168,7 +168,8 @@ inline bool strict_local_response_safe_text(Str value, u32 cap) {
 }
 
 inline bool strict_local_response_body_valid(Str value) {
-    return (value.ptr != nullptr || value.len == 0) && value.len <= kMaxStrictLocalResponseBodyLen;
+    return value.len >= 0 && (value.ptr != nullptr || value.len == 0) &&
+           value.len <= kMaxStrictLocalResponseBodyLen;
 }
 
 inline bool strict_local_response_content_type_valid(Str value) {

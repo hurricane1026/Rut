@@ -2,6 +2,7 @@
 #include "route_config_fixture.h"
 // Mock tests — no real sockets. Ported from libuv/libevent scenarios.
 #include "fault_injection.h"
+#include "rut/common/http_query.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/callbacks_h2.h"
 #include "rut/runtime/compile_to_config.h"
@@ -23479,6 +23480,60 @@ static StrictLocalResponsePolicySpec make_representation200_policy() {
         200, "OK", "successor-static", StrictLocalResponseHeadMode::SuppressBody);
     policy.server = {"nginx/1.29.7", 12};
     return policy;
+}
+
+TEST(header_validation, policy_helpers_reject_negative_string_lengths) {
+    auto strict = make_representation200_policy();
+    auto redirect = make_test_redirect_policy();
+    REQUIRE(strict_local_response_policy_profile(strict) != StrictLocalResponseProfile::Invalid);
+    REQUIRE(redirect_policy_spec_valid(redirect));
+    for (const i64 invalid : {-1L, INT64_MIN}) {
+        CHECK_FALSE(strict_local_response_safe_text({"a", invalid}, 8));
+        CHECK_FALSE(strict_local_response_body_valid({"a", invalid}));
+        CHECK_FALSE(redirect_policy_safe_text({"a", invalid}, 8));
+        CHECK_FALSE(redirect_policy_safe_target_path({"/", invalid}));
+        CHECK_FALSE(redirect_policy_safe_static_authority({"a", invalid}));
+        CHECK_FALSE(redirect_policy_safe_body({"a", invalid}));
+        CHECK_FALSE(forward_target_valid({"/", invalid}));
+        CHECK_FALSE(route_host_pattern_valid({"a", invalid}));
+        CHECK_FALSE(active_health_host_valid({"a", invalid}));
+        CHECK_FALSE(http_query_name_valid({"q", invalid}));
+        char host[254]{};
+        u16 host_len = 123;
+        CHECK_FALSE(route_host_from_authority({"a", invalid}, host, &host_len));
+        CHECK_EQ(host_len, 0u);
+        for (Str* field : {&strict.reason, &strict.server, &strict.body}) {
+            const Str saved = *field;
+            *field = {"a", invalid};
+            CHECK(strict_local_response_policy_profile(strict) ==
+                  StrictLocalResponseProfile::Invalid);
+            *field = saved;
+        }
+        for (Str* field : {&redirect.reason,
+                           &redirect.server,
+                           &redirect.content_type,
+                           &redirect.target_path,
+                           &redirect.body}) {
+            const Str saved = *field;
+            *field = {"/", invalid};
+            CHECK_FALSE(redirect_policy_spec_valid(redirect));
+            *field = saved;
+        }
+    }
+    CHECK(strict_local_response_body_valid({nullptr, 0}));
+    CHECK(strict_local_response_body_valid({"", 0}));
+    CHECK(redirect_policy_safe_body({nullptr, 0}));
+    CHECK(redirect_policy_safe_body({"", 0}));
+    const char binary[] = {'\0', '\n', char(0xff)};
+    CHECK(strict_local_response_body_valid({binary, sizeof(binary)}));
+    CHECK(redirect_policy_safe_body({binary, sizeof(binary)}));
+    char strict_body[kMaxStrictLocalResponseBodyLen + 1]{};
+    CHECK(strict_local_response_body_valid({strict_body, kMaxStrictLocalResponseBodyLen}));
+    CHECK_FALSE(
+        strict_local_response_body_valid({strict_body, kMaxStrictLocalResponseBodyLen + 1}));
+    char redirect_body[kMaxRedirectBodyLen + 1]{};
+    CHECK(redirect_policy_safe_body({redirect_body, kMaxRedirectBodyLen}));
+    CHECK_FALSE(redirect_policy_safe_body({redirect_body, kMaxRedirectBodyLen + 1}));
 }
 
 static StrictLocalResponsePolicySpec make_no_content204_policy(Str content_type = {},

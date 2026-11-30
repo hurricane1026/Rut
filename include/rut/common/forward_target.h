@@ -26,7 +26,7 @@ inline constexpr ForwardTargetHexTable kForwardTargetHexTable{};
 // Origin-form only. This preserves URI spelling; normalization is separate.
 // Validation is shared by recording and dispatch, including direct-RIR callers.
 inline bool forward_target_valid(Str target) {
-    if (target.ptr == nullptr || target.len == 0 || target.len > 8192 || target.ptr[0] != '/')
+    if (target.ptr == nullptr || target.len <= 0 || target.len > 8192 || target.ptr[0] != '/')
         return false;
     const i64 kLength = range_int{target.len}.to<i64>();
     for (i64 i = 0; i < kLength; i++) {

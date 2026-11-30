@@ -80,7 +80,7 @@ struct RedirectPolicySpec {
 };
 
 inline bool redirect_policy_safe_text(Str value, u32 cap) {
-    if (value.ptr == nullptr || value.len == 0 || value.len > cap) return false;
+    if (value.ptr == nullptr || value.len <= 0 || value.len > cap) return false;
     for (u32 i = 0; i < value.len; i++) {
         const u8 c = static_cast<u8>(value.ptr[i]);
         if (c < 0x20 || c == 0x7f) return false;
@@ -89,7 +89,7 @@ inline bool redirect_policy_safe_text(Str value, u32 cap) {
 }
 
 inline bool redirect_policy_safe_target_path(Str value) {
-    if (value.ptr == nullptr || value.len == 0 || value.len > kMaxRedirectTargetPathLen ||
+    if (value.ptr == nullptr || value.len <= 0 || value.len > kMaxRedirectTargetPathLen ||
         value.ptr[0] != '/')
         return false;
     for (u32 i = 0; i < value.len; i++) {
@@ -102,7 +102,7 @@ inline bool redirect_policy_safe_target_path(Str value) {
 }
 
 inline bool redirect_policy_safe_static_authority(Str value) {
-    if (value.ptr == nullptr || value.len == 0 || value.len > kMaxRedirectStaticAuthorityLen)
+    if (value.ptr == nullptr || value.len <= 0 || value.len > kMaxRedirectStaticAuthorityLen)
         return false;
     u32 label_len = 0;
     bool previous_hyphen = false;
@@ -125,7 +125,8 @@ inline bool redirect_policy_safe_static_authority(Str value) {
 }
 
 inline bool redirect_policy_safe_body(Str value) {
-    return (value.ptr != nullptr || value.len == 0) && value.len <= kMaxRedirectBodyLen;
+    return value.len >= 0 && (value.ptr != nullptr || value.len == 0) &&
+           value.len <= kMaxRedirectBodyLen;
 }
 
 inline bool redirect_policy_fixed_status_supported(u16 status_code) {
