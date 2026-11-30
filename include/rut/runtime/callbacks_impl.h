@@ -7065,7 +7065,7 @@ inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn) {
             conn.http1_prebuilt_wait != 0 ||
             conn.http1_prebuilt_disposition != Http1RequestBufferDisposition::None ||
             conn.http1_prebuilt_request_prefix_len != 0 ||
-            conn.pending_ops != static_cast<u32>((conn.recv_armed ? i64{1} : i64{0}) + 1) ||
+            conn.pending_ops != static_cast<u32>((conn.recv_armed ? 1L : 0L) + 1) ||
             loop->keepalive_timeout == 0 || loop->keepalive_timeout >= TimerWheel::kSlots)
             return false;
 

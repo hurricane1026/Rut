@@ -1074,9 +1074,9 @@ struct ConnectionBase {
     template <typename Self, typename Visitor>
     static void visit_response_read_timer_owner_fields(Self& c, Visitor&& visit) {
         visit(c.response_read_timer_timespec.tv_sec,
-              decltype(c.response_read_timer_timespec.tv_sec){0});
+              decltype(c.response_read_timer_timespec.tv_sec){0LL});
         visit(c.response_read_timer_timespec.tv_nsec,
-              decltype(c.response_read_timer_timespec.tv_nsec){0});
+              decltype(c.response_read_timer_timespec.tv_nsec){0LL});
         visit(c.response_read_timer_owner_generation, u32{0});
         visit(c.response_read_timer_deadline_generation, u32{0});
         visit(c.response_read_timer_upstream_episode, u32{0});
