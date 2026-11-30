@@ -92,7 +92,7 @@ inline bool h2_prepare_forward_request(Connection& conn,
         if (out[i] == '\r' && out[range_int{i}.template to<i64>() + 1] == '\n' &&
             out[range_int{i}.template to<i64>() + 2] == '\r' &&
             out[range_int{i}.template to<i64>() + 3] == '\n') {
-            header_end = static_cast<u32>(range_int{i}.template to<i64>() + 4);
+            header_end = wrapping_add(range_int{i}.template to<u32>(), u32{4});
             break;
         }
     }
@@ -590,7 +590,7 @@ inline u32 h2_synth_h1_request(const hpack::Header* hs, u32 n, u8* out, u32 cap)
             return false;
         for (u32 i = 0; i < len; i++) {
             out[range_int{o}.template to<i64>()] = static_cast<u8>(s[i]);
-            o = static_cast<u32>(range_int{o}.template to<i64>() + 1);
+            o = wrapping_add(range_int{o}.template to<u32>(), u32{1});
         }
         return true;
     };
@@ -662,7 +662,7 @@ inline u32 h2_reanchor_route_params(const hpack::Header* headers,
                        p.name_len,
                        reinterpret_cast<const char*>(synth + range_int{kOff}.template to<i64>()),
                        p.value_len};
-        stored = static_cast<u32>(range_int{stored}.template to<i64>() + 1);
+        stored = wrapping_add(range_int{stored}.template to<u32>(), u32{1});
     }
     return stored;
 }
@@ -864,7 +864,7 @@ inline bool h2_inject_content_length(u8* buf, u32* len, u32 body_start, u32 body
     if (range_int{*len}.template to<i64>() + range_int{kIns}.template to<i64>() >
         range_int{cap}.template to<i64>())
         return false;
-    const u32 kAt = static_cast<u32>(range_int{body_start}.template to<i64>() - 2);
+    const u32 kAt = wrapping_sub(range_int{body_start}.template to<u32>(), u32{2});
     for (u32 i = *len; i > kAt; i--)
         buf[range_int{i}.template to<i64>() - 1 + range_int{kIns}.template to<i64>()] =
             buf[range_int{i}.template to<i64>() - 1];
@@ -962,7 +962,7 @@ bool h2_defer_until_data_end(H2Dispatch<Loop>& d,
                 reinterpret_cast<const char*>(h2->pending_synth +
                                               range_int{kOff}.template to<i64>()),
                 p.value_len};
-            stored = static_cast<u32>(range_int{stored}.template to<i64>() + 1);
+            stored = wrapping_add(range_int{stored}.template to<u32>(), u32{1});
         }
     }
     h2->pending_route_param_count = stored;
@@ -1050,8 +1050,8 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
     }
     if (o.response_body_idx != 0 && cfg != nullptr &&
         o.response_body_idx <= cfg->response_body_count) {
-        const auto& b = cfg->response_bodies[static_cast<u32>(
-            range_int{o.response_body_idx}.template to<i64>() - 1)];
+        const auto& b = cfg->response_bodies[wrapping_sub(
+            range_int{o.response_body_idx}.template to<u32>(), u32{1})];
         body = reinterpret_cast<const u8*>(b.data);
         body_len = b.len;
     }
@@ -1078,7 +1078,7 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
             hdrs[nhdrs].name = {kn, kl};
             hdrs[nhdrs].value = {cfg->header_values[key_index].data,
                                  cfg->header_values[key_index].len};
-            nhdrs = static_cast<u32>(range_int{nhdrs}.template to<i64>() + 1);
+            nhdrs = wrapping_add(range_int{nhdrs}.template to<u32>(), u32{1});
         }
     }
     if (d.conn->resp_header_mutation_overflow) {
@@ -1102,10 +1102,10 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
                     i++;
                     continue;
                 }
-                for (u32 move = static_cast<u32>(range_int{i}.template to<i64>() + 1); move < nhdrs;
+                for (u32 move = wrapping_add(range_int{i}.template to<u32>(), u32{1}); move < nhdrs;
                      move++)
-                    hdrs[static_cast<u32>(range_int{move}.template to<i64>() - 1)] = hdrs[move];
-                nhdrs = static_cast<u32>(range_int{nhdrs}.template to<i64>() - 1);
+                    hdrs[wrapping_sub(range_int{move}.template to<u32>(), u32{1})] = hdrs[move];
+                nhdrs = wrapping_sub(range_int{nhdrs}.template to<u32>(), u32{1});
             }
         }
         if (!remove && !h2_is_prohibited_response_header(mutation.name.ptr, mutation.name.len)) {
@@ -1414,8 +1414,8 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
             }
             kOutcome.response_read_timeout_seconds =
                 cfg
-                    ->policy_bundles[static_cast<u32>(
-                        range_int{kOutcome.policy_bundle_id}.template to<i64>() - 1)]
+                    ->policy_bundles[wrapping_sub(
+                        range_int{kOutcome.policy_bundle_id}.template to<u32>(), u32{1})]
                     .response_read_timeout_seconds;
         }
         if (kOutcome.response_read_timeout_seconds != 0) {
@@ -1426,8 +1426,9 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
     if (d.conn->target_transform_recorded &&
         (kOutcome.kind != JitDispatchOutcome::Kind::Forward || cfg == nullptr ||
          !cfg->target_transform_id_is_valid(d.conn->target_transform_id) ||
-         cfg->target_transforms[static_cast<u32>(
-                                    range_int{d.conn->target_transform_id}.template to<i64>() - 1)]
+         cfg
+                 ->target_transforms[wrapping_sub(
+                     range_int{d.conn->target_transform_id}.template to<u32>(), u32{1})]
                  .mode == ForwardTargetTransformMode::CleanPrefix)) {
         h2_emit_status(d, stream_id, 400);
         return;
@@ -2712,8 +2713,8 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
             }
             kOutcome.response_read_timeout_seconds =
                 h2->async_cfg
-                    ->policy_bundles[static_cast<u32>(
-                        range_int{kOutcome.policy_bundle_id}.template to<i64>() - 1)]
+                    ->policy_bundles[wrapping_sub(
+                        range_int{kOutcome.policy_bundle_id}.template to<u32>(), u32{1})]
                     .response_read_timeout_seconds;
         }
         if (kOutcome.response_read_timeout_seconds != 0) {
@@ -2726,8 +2727,8 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
         (kOutcome.kind != JitDispatchOutcome::Kind::Forward || h2->async_cfg == nullptr ||
          !h2->async_cfg->target_transform_id_is_valid(conn.target_transform_id) ||
          h2->async_cfg
-                 ->target_transforms[static_cast<u32>(
-                     range_int{conn.target_transform_id}.template to<i64>() - 1)]
+                 ->target_transforms[wrapping_sub(
+                     range_int{conn.target_transform_id}.template to<u32>(), u32{1})]
                  .mode == ForwardTargetTransformMode::CleanPrefix)) {
         u8 resp[8192];
         H2Dispatch<Loop> d{loop, &conn, resp, sizeof(resp), 0, false};

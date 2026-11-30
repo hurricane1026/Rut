@@ -1772,7 +1772,7 @@ struct ConnectionBase {
         }
         if (method == nullptr ||
             req_raw_target_offset !=
-                static_cast<u32>(range_int{method_length}.template to<i64>() + 1) ||
+                wrapping_add(range_int{method_length}.template to<u32>(), u32{1}) ||
             method_length >= req_header_end || base[method_length] != ' ')
             return invalid;
         for (u32 i = 0; i < method_length; i++) {

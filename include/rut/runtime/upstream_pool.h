@@ -284,7 +284,7 @@ private:
         u32 count = idle_count.load(std::memory_order_relaxed);
         while (count > 0 && !idle_count.compare_exchange_weak(
                                 count,
-                                static_cast<u32>(range_int{count}.template to<i64>() - 1),
+                                wrapping_sub(range_int{count}.template to<u32>(), u32{1}),
                                 std::memory_order_release,
                                 std::memory_order_relaxed)) {
         }

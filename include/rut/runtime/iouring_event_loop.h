@@ -395,11 +395,11 @@ public:
     static constexpr bool kSupportsHealthProbe = true;
     static constexpr bool kSupportsExplicitFirstResponseDeadline = true;
     static constexpr u32 kTlsInputSize =
-        static_cast<u32>(range_int{SlicePool::kSliceSize}.template to<i64>() + 1024);
+        wrapping_add(range_int{SlicePool::kSliceSize}.template to<u32>(), u32{1024});
     // Owned ciphertext output buffer + watermark backpressure for proxy-over-TLS
     // streaming on io_uring. See docs/iouring-tls-output-buffer.md.
     static constexpr u32 kTlsRecordMax =
-        static_cast<u32>(range_int{SlicePool::kSliceSize}.template to<i64>() + 256);
+        wrapping_add(range_int{SlicePool::kSliceSize}.template to<u32>(), u32{256});
     static constexpr u32 kTlsOutBufCap = static_cast<u32>(
         range_int{4}.template to<i64>() * range_int{SlicePool::kSliceSize}.template to<i64>());
     static constexpr u32 kTlsOutHigh = wrapping_sub(range_int{kTlsOutBufCap}.template to<u32>(),
@@ -2693,7 +2693,7 @@ public:
             !c.upstream_episode_quarantined &&
             c.upstream_retiring_episode < kIoUserDataMaxUpstreamEpisode &&
             c.upstream_episode ==
-                static_cast<u32>(range_int{c.upstream_retiring_episode}.template to<i64>() + 1);
+                wrapping_add(range_int{c.upstream_retiring_episode}.template to<u32>(), u32{1});
         const bool exact_quarantined_successor =
             c.upstream_episode_quarantined &&
             c.upstream_retiring_episode == kIoUserDataMaxUpstreamEpisode &&
@@ -3390,7 +3390,7 @@ public:
         // the next one past the watermark; initialize_slots_to also covers any
         // gap so the prefix invariant does not depend on hand-out order.
         if (id >= slots_initialized)
-            initialize_slots_to(static_cast<u32>(range_int{id}.template to<i64>() + 1));
+            initialize_slots_to(wrapping_add(range_int{id}.template to<u32>(), u32{1}));
         // A free slot has drained every target and cancel completion. Failed
         // sends can leave unsent bytes in the backend proactor even after the
         // connection's close ledger drains; those bytes belong to the old fd.
@@ -8545,7 +8545,7 @@ public:
                                            u32* queued) {
         ListNode* head =
             &timer.slots[expiry &
-                         static_cast<u32>(range_int{TimerWheel::kSlots}.template to<i64>() - 1)];
+                         wrapping_sub(range_int{TimerWheel::kSlots}.template to<u32>(), u32{1})];
         ListNode* const last = head->prev;  // rotated nodes land after this one
         if (last == head) return true;
         const i64 node_offset = TimerWheel::timer_node_offset();

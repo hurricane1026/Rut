@@ -416,7 +416,7 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     // the worst case of one window per CQ slot, plus an 8-byte-per-connection
     // side table.  Both are demand-paged so an idle shard pays nothing.
     if (cq_ring_entries == 0 ||
-        (cq_ring_entries & static_cast<u32>(range_int{cq_ring_entries}.template to<i64>() - 1)) !=
+        (cq_ring_entries & wrapping_sub(range_int{cq_ring_entries}.template to<u32>(), u32{1})) !=
             0) {
         last_init_failure_detail = IoUringInitFailureDetail::RingSizeInvariant;
         shutdown();
@@ -524,7 +524,7 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
             (reg.ring_addr % static_cast<u64>(page_size)) == 0 &&
             reg.ring_entries == kProvidedBufCount && reg.ring_entries != 0 &&
             (reg.ring_entries &
-             static_cast<u32>(range_int{reg.ring_entries}.template to<i64>() - 1)) == 0 &&
+             wrapping_sub(range_int{reg.ring_entries}.template to<u32>(), u32{1})) == 0 &&
             reg.ring_entries < 65536u && reg.bgid == kBufGroupId && reg.flags == 0;
         if (rc == -EINVAL && registration_is_valid)
             last_init_failure_detail = IoUringInitFailureDetail::ProvidedBufferRingUnsupported;
@@ -1437,8 +1437,8 @@ u32 IoUringBackend::wait(IoEvent* events,
     const u32 ring_mask =
         downstream_recv_terminal_window_capacity == 0
             ? 0
-            : static_cast<u32>(
-                  range_int{downstream_recv_terminal_window_capacity}.template to<i64>() - 1);
+            : wrapping_sub(range_int{downstream_recv_terminal_window_capacity}.template to<u32>(),
+                           u32{1});
     auto terminal_window_lookup = [&](CompletionUserData user_data, u32& window_tail) -> i32 {
         // Steady state: no live window, so never touch the side table.
         if (downstream_recv_terminal_window_count == 0) return -1;

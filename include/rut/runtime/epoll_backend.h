@@ -162,7 +162,7 @@ struct EpollBackend {
         const u32 slot = static_cast<u32>(range_int{2}.template to<i64>() *
                                           range_int{conn_id}.template to<i64>());
         reset_fd_interest(fd_interest[slot]);
-        reset_fd_interest(fd_interest[static_cast<u32>(range_int{slot}.template to<i64>() + 1)]);
+        reset_fd_interest(fd_interest[wrapping_add(range_int{slot}.template to<u32>(), u32{1})]);
     }
     // An interest change set_fd_interest() did not make: drop records for fd
     // and age both sides' harvested readiness.

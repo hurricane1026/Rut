@@ -46,7 +46,7 @@ bool scope_list_matches(Str scopes, Str required, bool& found) {
                          wrapping_sub(range_int{i}.template to<u32>(),
                                       range_int{start}.template to<u32>())}
                          .eq(required);
-            start = static_cast<u32>(range_int{i}.template to<i64>() + 1);
+            start = wrapping_add(range_int{i}.template to<u32>(), u32{1});
         } else if (!scope_token_byte(static_cast<unsigned char>(scopes.ptr[i]))) {
             return false;
         }
@@ -187,7 +187,7 @@ bool scope_set_matches(json::Document& document,
             (require_all && !found))
             return false;
         any |= found;
-        start = static_cast<u32>(range_int{i}.template to<i64>() + 1);
+        start = wrapping_add(range_int{i}.template to<u32>(), u32{1});
     }
     return require_all || any;
 }

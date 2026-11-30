@@ -66,16 +66,16 @@ bool jwk_modulus(Str input, unsigned char (&output)[512], u32& length) {
         else
             return false;
         accumulator = (accumulator << 6) | value;
-        bits = static_cast<u32>(range_int{bits}.template to<i64>() + 6);
+        bits = wrapping_add(range_int{bits}.template to<u32>(), u32{6});
         if (bits >= 8) {
-            bits = static_cast<u32>(range_int{bits}.template to<i64>() - 8);
+            bits = wrapping_sub(range_int{bits}.template to<u32>(), u32{8});
             if (length == sizeof(output)) return false;
             output[length++] = static_cast<unsigned char>((accumulator >> bits) & 255);
         }
     }
     return length >= 256 && output[0] != 0 &&
            (bits == 0 ||
-            (accumulator & static_cast<u32>(range_int{1u << bits}.template to<i64>() - 1)) == 0);
+            (accumulator & wrapping_sub(range_int{1u << bits}.template to<u32>(), u32{1})) == 0);
 }
 }  // namespace
 

@@ -278,7 +278,7 @@ inline bool decode(Str s, u32& p, Writer& out) {
                         if ((s.len) - range_int{p}.template to<i64>() < 2 || s.ptr[p] != '\\' ||
                             s.ptr[range_int{p}.template to<i64>() + 1] != 'u')
                             return false;
-                        p = static_cast<u32>(range_int{p}.template to<i64>() + 2);
+                        p = wrapping_add(range_int{p}.template to<u32>(), u32{2});
                         u32 lo;
                         if (!hex4(s, p, lo) || lo < 0xdc00 || lo > 0xdfff) return false;
                         cp = static_cast<u32>(0x10000 +
@@ -392,7 +392,7 @@ struct Document {
                             break;
                         }
                         key =
-                            parse_value(static_cast<u32>(range_int{depth}.template to<i64>() + 1));
+                            parse_value(wrapping_add(range_int{depth}.template to<u32>(), u32{1}));
                         whitespace();
                         if (!valid || !take(':')) {
                             valid = false;
@@ -408,7 +408,7 @@ struct Document {
                     }
                     if (!valid) break;
                     const u32 child =
-                        parse_value(static_cast<u32>(range_int{depth}.template to<i64>() + 1));
+                        parse_value(wrapping_add(range_int{depth}.template to<u32>(), u32{1}));
                     if (!valid) break;
                     nodes[child].key = key;
                     if (last == kNone)

@@ -271,7 +271,7 @@ core::Expected<void, Error> EpollBackend::init_state_storage(u32 capacity) {
         const u32 slot =
             static_cast<u32>(range_int{2}.template to<i64>() * range_int{i}.template to<i64>());
         fd_interest[slot] = {};
-        fd_interest[static_cast<u32>(range_int{slot}.template to<i64>() + 1)] = {};
+        fd_interest[wrapping_add(range_int{slot}.template to<u32>(), u32{1})] = {};
     }
     connection_capacity = capacity;
     return {};

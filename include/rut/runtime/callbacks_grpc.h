@@ -410,12 +410,12 @@ inline bool grpc_apply_response_mutations(GrpcExchange& x,
                     i++;
                     continue;
                 }
-                for (u32 move = static_cast<u32>(range_int{i}.template to<i64>() + 1);
+                for (u32 move = wrapping_add(range_int{i}.template to<u32>(), u32{1});
                      move < *count;
                      move++)
-                    headers[static_cast<u32>(range_int{move}.template to<i64>() - 1)] =
+                    headers[wrapping_sub(range_int{move}.template to<u32>(), u32{1})] =
                         headers[move];
-                *count = static_cast<u32>(range_int{*count}.template to<i64>() - 1);
+                *count = wrapping_sub(range_int{*count}.template to<u32>(), u32{1});
             }
         }
         if (!remove && !h2_is_prohibited_response_header(name, mutation.name_len)) {
@@ -620,7 +620,7 @@ void grpc_response_headers(
                      j < range_int{filtered_n}.template to<i64>();
                      ++j)
                     filtered[j - 1] = filtered[j];
-                filtered_n = static_cast<u32>(range_int{filtered_n}.template to<i64>() - 1);
+                filtered_n = wrapping_sub(range_int{filtered_n}.template to<u32>(), u32{1});
             }
             if (x->ws->callback.ws_downstream_deflate.enabled) {
                 if (filtered_n == Http2Conn::kMaxHeadersPerReq)
@@ -2015,7 +2015,7 @@ bool grpc_start_synth(H2Dispatch<Loop>& d,
         hs[n] = {{reinterpret_cast<const char*>(names + range_int{used}.template to<i64>()),
                   header.name.len},
                  header.value};
-        n = static_cast<u32>(range_int{n}.template to<i64>() + 1);
+        n = wrapping_add(range_int{n}.template to<u32>(), u32{1});
         used = static_cast<u32>(range_int{used}.template to<i64>() + (header.name.len));
     }
     return grpc_start(d.loop, *d.conn, sid, cfg, uid, hs, n, req, end);

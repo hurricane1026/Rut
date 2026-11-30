@@ -139,25 +139,25 @@ static bool connect_authority_target_is_valid(const u8* data, u32 start, u32 end
     if (!data || end <= start) return false;
     u32 host_end = start;
     if (data[start] == '[') {
-        host_end = static_cast<u32>(range_int{host_end}.template to<i64>() + 1);
+        host_end = wrapping_add(range_int{host_end}.template to<u32>(), u32{1});
         while (host_end < end && data[host_end] != ']') host_end++;
-        if (host_end == static_cast<u32>(range_int{start}.template to<i64>() + 1) ||
+        if (host_end == wrapping_add(range_int{start}.template to<u32>(), u32{1}) ||
             host_end >= end || data[host_end] != ']')
             return false;
-        u32 ipv_future = static_cast<u32>(range_int{start}.template to<i64>() + 1);
+        u32 ipv_future = wrapping_add(range_int{start}.template to<u32>(), u32{1});
         if (data[ipv_future] == 'v' || data[ipv_future] == 'V') {
-            ipv_future = static_cast<u32>(range_int{ipv_future}.template to<i64>() + 1);
+            ipv_future = wrapping_add(range_int{ipv_future}.template to<u32>(), u32{1});
             const u32 version_start = ipv_future;
             while (ipv_future < host_end) {
                 const u8 c = data[ipv_future];
                 const bool hex =
                     (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
                 if (!hex) break;
-                ipv_future = static_cast<u32>(range_int{ipv_future}.template to<i64>() + 1);
+                ipv_future = wrapping_add(range_int{ipv_future}.template to<u32>(), u32{1});
             }
             if (ipv_future == version_start || ipv_future >= host_end || data[ipv_future] != '.')
                 return false;
-            ipv_future = static_cast<u32>(range_int{ipv_future}.template to<i64>() + 1);
+            ipv_future = wrapping_add(range_int{ipv_future}.template to<u32>(), u32{1});
             const u32 payload_start = ipv_future;
             for (; ipv_future < host_end; ipv_future++) {
                 const u8 c = data[ipv_future];
@@ -170,7 +170,7 @@ static bool connect_authority_target_is_valid(const u8* data, u32 start, u32 end
                 if (!unreserved && !subdelim && c != ':') return false;
             }
             if (ipv_future == payload_start) return false;
-            host_end = static_cast<u32>(range_int{host_end}.template to<i64>() + 1);
+            host_end = wrapping_add(range_int{host_end}.template to<u32>(), u32{1});
         } else {
             const u32 host_len = static_cast<u32>(range_int{host_end}.template to<i64>() -
                                                   range_int{start}.template to<i64>() - 1);
@@ -180,7 +180,7 @@ static bool connect_authority_target_is_valid(const u8* data, u32 start, u32 end
             host[host_len] = '\0';
             in6_addr address{};
             if (inet_pton(AF_INET6, host, &address) != 1) return false;
-            host_end = static_cast<u32>(range_int{host_end}.template to<i64>() + 1);
+            host_end = wrapping_add(range_int{host_end}.template to<u32>(), u32{1});
         }
     } else {
         while (host_end < end && data[host_end] != ':') host_end++;
@@ -203,14 +203,14 @@ static bool connect_authority_target_is_valid(const u8* data, u32 start, u32 end
                 const bool hex_l =
                     (l >= '0' && l <= '9') || (l >= 'a' && l <= 'f') || (l >= 'A' && l <= 'F');
                 if (!hex_h || !hex_l) return false;
-                i = static_cast<u32>(range_int{i}.template to<i64>() + 2);
+                i = wrapping_add(range_int{i}.template to<u32>(), u32{2});
             } else if (!unreserved && !subdelim) {
                 return false;
             }
         }
     }
     if (host_end >= end || data[host_end] != ':') return false;
-    host_end = static_cast<u32>(range_int{host_end}.template to<i64>() + 1);
+    host_end = wrapping_add(range_int{host_end}.template to<u32>(), u32{1});
     if (host_end == end) return false;
     u32 port = 0;
     for (; host_end < end; host_end++) {
@@ -308,7 +308,7 @@ void capture_request_metadata(Connection& conn) {
         if (target_end > target_start) {
             const bool origin = data[target_start] == '/';
             const bool asterisk =
-                target_end == static_cast<u32>(range_int{target_start}.template to<i64>() + 1) &&
+                target_end == wrapping_add(range_int{target_start}.template to<u32>(), u32{1}) &&
                 data[target_start] == '*';
             const bool connect_authority_valid =
                 !connect || connect_authority_target_is_valid(data, target_start, target_end);
@@ -516,7 +516,7 @@ void capture_request_metadata(Connection& conn) {
         data[method_len] != ' ')
         return;
 
-    const u32 kPathStart = static_cast<u32>(range_int{method_len}.template to<i64>() + 1);
+    const u32 kPathStart = wrapping_add(range_int{method_len}.template to<u32>(), u32{1});
     u32 path_len = 0;
     while (
         range_int{kPathStart}.template to<i64>() + range_int{path_len}.template to<i64>() <

@@ -598,8 +598,8 @@ private:
         // table right after).  It exists so a future caller that resets without
         // unmapping stays correct.  Walks only the live windows, never the table.
         if (downstream_recv_terminal_windows != nullptr) {
-            const u32 ring_mask = static_cast<u32>(
-                range_int{downstream_recv_terminal_window_capacity}.template to<i64>() - 1);
+            const u32 ring_mask = wrapping_sub(
+                range_int{downstream_recv_terminal_window_capacity}.template to<u32>(), u32{1});
             for (u32 i = 0; i < downstream_recv_terminal_window_count; i++) {
                 auto& window = downstream_recv_terminal_windows
                     [wrapping_add(
