@@ -4599,7 +4599,8 @@ public:
             r.segment_len = segment_len;
             relay_budget_bytes =
                 static_cast<u32>(range_int{relay_budget_bytes}.template to<i64>() - n);
-            relay_pulled_bytes = wrapping_add(relay_pulled_bytes, static_cast<u64>(n));
+            relay_pulled_bytes =
+                wrapping_add(relay_pulled_bytes, range_int{n}.max(range_int<0, 1>{}).to_u64());
             r.segment_sent = 0;
             r.body_bytes += range_int{r.segment_len}.template to<i64>();
             if (range_int{r.segment_len}.template to<i64>() > c.resp_body_remaining) {
@@ -4654,9 +4655,11 @@ public:
         }
         r.segment_sent = static_cast<u32>(range_int{r.segment_sent}.template to<i64>() + n);
         relay_budget_bytes = static_cast<u32>(range_int{relay_budget_bytes}.template to<i64>() - n);
-        relay_written_bytes = wrapping_add(relay_written_bytes, static_cast<u64>(n));
+        relay_written_bytes =
+            wrapping_add(relay_written_bytes, range_int{n}.max(range_int<0, 1>{}).to_u64());
         if (study_inside_cq)
-            study_cq_splice_bytes = wrapping_add(study_cq_splice_bytes, static_cast<u64>(n));
+            study_cq_splice_bytes =
+                wrapping_add(study_cq_splice_bytes, range_int{n}.max(range_int<0, 1>{}).to_u64());
         c.resp_body_sent += range_int{n}.template to<i64>();
         refresh_relay_progress_timer(c);
         if (r.segment_sent != r.segment_len) {
