@@ -55,8 +55,9 @@ struct CollectedValues {
         for (u32 i = 0; i < string_count; ++i) {
             Str text{};
             __builtin_memcpy(&text, destination + string_offsets[i], sizeof(text));
-            if ((!text.ptr && text.len) || text.len > kArenaBudget ||
-                arena->space_used() > kArenaBudget - text.len)
+            range_int<0, __int128_t{kArenaBudget} + 1> length;
+            if (text.len < 0 || (!text.ptr && text.len != 0) || !length.try_set(text.len) ||
+                arena->space_used() > kArenaBudget - length.to_u64())
                 return false;
             if (text.len) {
                 auto* owned = static_cast<char*>(arena->alloc(text.len));

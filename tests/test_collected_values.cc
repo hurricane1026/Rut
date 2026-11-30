@@ -48,6 +48,33 @@ TEST(collected_values, nested_views_are_owned_before_guarded_input_is_released) 
     CHECK_EQ(munmap(memory, page * 2), 0);
 }
 
+TEST(collected_values, invalid_signed_leaf_fails_before_allocation_or_publication) {
+    SlicePool pool;
+    REQUIRE(pool.init(2));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
+    const u32 offsets[] = {0};
+    auto* values = CollectedValues::create(&arena, sizeof(Str), 2, offsets, 1);
+    REQUIRE(values);
+    const u64 before = arena.space_used();
+    for (const i64 invalid : {-1L, INT64_MIN}) {
+        const Str value{"x", invalid};
+        CHECK_FALSE(values->append(&value, sizeof(value)));
+        CHECK_EQ(values->count, 0u);
+        CHECK_EQ(arena.space_used(), before);
+        CHECK(values->get(0, sizeof(value)) == nullptr);
+    }
+    const Str empty{nullptr, 0};
+    REQUIRE(values->append(&empty, sizeof(empty)));
+    CHECK_EQ(values->count, 1u);
+    const auto* stored = reinterpret_cast<const Str*>(values->get(0, sizeof(empty)));
+    REQUIRE(stored);
+    CHECK_EQ(stored->len, 0);
+    CHECK(stored->ptr != nullptr);
+    arena.destroy();
+    pool.destroy();
+}
+
 TEST(collected_values, exhausted_pool_never_exposes_a_partly_copied_record) {
     SlicePool pool;
     REQUIRE(pool.init(1));
