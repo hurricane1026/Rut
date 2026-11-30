@@ -245,8 +245,8 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
         if (require_canonical &&
             (header.name.len != sizeof(kName) - 1u ||
              __builtin_memcmp(header.name.ptr, kName, sizeof(kName) - 1u) != 0 ||
-             header.raw_value.len != static_cast<u32>(static_cast<i64>(header.value.len) +
-                                                      range_int{1}.template to<i64>()) ||
+             header.raw_value.len !=
+                 static_cast<u32>((header.value.len) + range_int{1}.template to<i64>()) ||
              header.raw_value.ptr[0] != ' ' ||
              __builtin_memcmp(header.raw_value.ptr + 1, header.value.ptr, header.value.len) != 0))
             return false;
@@ -2319,8 +2319,7 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
         static_cast<i64>(body_len) >
             c.response_header_buf.capacity() - range_int{header_len}.template to<i64>() ||
         raw_header_end == 0 || raw_header_end > c.upstream_recv_buf.capacity() ||
-        static_cast<i64>(body_len) >
-            c.upstream_recv_buf.capacity() - static_cast<i64>(raw_header_end))
+        static_cast<i64>(body_len) > c.upstream_recv_buf.capacity() - (raw_header_end))
         return false;
 
     const i64 header = range_int{header_len}.template to<i64>();

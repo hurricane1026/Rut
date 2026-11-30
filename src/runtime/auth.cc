@@ -81,8 +81,7 @@ bool basic_matches(Str authorization, Str credentials) {
     if (kToken.ptr == nullptr || kToken.len != kExpectedLen) return false;
     // Encode the trusted credential instead of decoding attacker-controlled data.
     // Exact comparison also rejects malformed/noncanonical padding and pad bits.
-    u8 encoded[static_cast<i64>(
-        ((range_int{kMaxBasicCredentialBytes}.template to<i64>() + 2) / 3) * 4 + 1)];
+    u8 encoded[(((range_int{kMaxBasicCredentialBytes}.template to<i64>() + 2) / 3) * 4 + 1)];
     u32 written = 0;
     const bool encoded_ok =
         rut_crypto_base64_encode_v1(reinterpret_cast<const u8*>(credentials.ptr),

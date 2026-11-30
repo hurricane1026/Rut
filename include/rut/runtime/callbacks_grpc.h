@@ -127,7 +127,7 @@ inline void grpc_detach(Http2Conn& h, GrpcExchange* x) {
 inline bool grpc_timeout(Str value, u64* micros) {
     if (value.len < 2 || value.len > 9) return false;
     i64 n = 0;
-    for (u32 i = 0; range_int{i}.template to<i64>() + 1 < static_cast<i64>(value.len); i++) {
+    for (u32 i = 0; range_int{i}.template to<i64>() + 1 < (value.len); i++) {
         if (value.ptr[i] < '0' || value.ptr[i] > '9') return false;
         n = n * 10 + range_int{value.ptr[i]}.template to<i64>() - range_int{'0'}.template to<i64>();
     }
@@ -371,9 +371,8 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
             x.response_mutation_storage[range_int{x.response_mutation_bytes}.template to<i64>() +
                                         range_int{j}.template to<i64>()] = static_cast<u8>(c);
         }
-        x.response_mutation_bytes =
-            static_cast<u32>(range_int{x.response_mutation_bytes}.template to<i64>() +
-                             static_cast<i64>(source.name.len));
+        x.response_mutation_bytes = static_cast<u32>(
+            range_int{x.response_mutation_bytes}.template to<i64>() + (source.name.len));
         target.value_offset = static_cast<u16>(x.response_mutation_bytes);
         target.value_len = value_len.to<u16>();
         if (source.value.len)
@@ -381,9 +380,8 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
                                  range_int{x.response_mutation_bytes}.template to<i64>(),
                              source.value.ptr,
                              source.value.len);
-        x.response_mutation_bytes =
-            static_cast<u32>(range_int{x.response_mutation_bytes}.template to<i64>() +
-                             static_cast<i64>(source.value.len));
+        x.response_mutation_bytes = static_cast<u32>(
+            range_int{x.response_mutation_bytes}.template to<i64>() + (source.value.len));
         target.mode = static_cast<u8>(source.mode);
     }
     return true;
@@ -1441,11 +1439,10 @@ template <typename Loop>
             const auto& header = opening_request->headers[i];
             if (http_header_name_eq_ci(header.name.ptr, header.name.len, "host", 4)) continue;
             if (filtered_n >= Http2Conn::kMaxHeadersPerReq ||
-                static_cast<i64>(header.name.len) >
-                    range_int<(sizeof(inspected_names)),
-                              __int128_t{(sizeof(inspected_names))} + 1>{}
-                            .template to<i64>() -
-                        range_int{inspected_name_bytes}.template to<i64>()) {
+                (header.name.len) > range_int<(sizeof(inspected_names)),
+                                              __int128_t{(sizeof(inspected_names))} + 1>{}
+                                            .template to<i64>() -
+                                        range_int{inspected_name_bytes}.template to<i64>()) {
                 filtered_n = 0;
                 break;
             }
@@ -1454,9 +1451,8 @@ template <typename Loop>
                 const char kCh = header.name.ptr[j];
                 name[j] = kCh >= 'A' && kCh <= 'Z' ? static_cast<char>(kCh + 'a' - 'A') : kCh;
             }
-            inspected_name_bytes =
-                static_cast<u32>(range_int{inspected_name_bytes}.template to<i64>() +
-                                 static_cast<i64>(header.name.len));
+            inspected_name_bytes = static_cast<u32>(
+                range_int{inspected_name_bytes}.template to<i64>() + (header.name.len));
             const hpack::Header kNormalized{{name, header.name.len}, header.value};
             if (grpc_request_header_allowed(kNormalized)) filtered[filtered_n++] = kNormalized;
         }
@@ -2020,8 +2016,7 @@ bool grpc_start_synth(H2Dispatch<Loop>& d,
                   header.name.len},
                  header.value};
         n = static_cast<u32>(range_int{n}.template to<i64>() + 1);
-        used = static_cast<u32>(range_int{used}.template to<i64>() +
-                                static_cast<i64>(header.name.len));
+        used = static_cast<u32>(range_int{used}.template to<i64>() + (header.name.len));
     }
     return grpc_start(d.loop, *d.conn, sid, cfg, uid, hs, n, req, end);
 }

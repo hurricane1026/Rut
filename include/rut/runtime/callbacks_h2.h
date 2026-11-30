@@ -654,11 +654,10 @@ inline u32 h2_reanchor_route_params(const hpack::Header* headers,
     for (u32 i = 0; i < kCapped; i++) {
         const RouteParam& p = params[i];
         if (path.ptr == nullptr || p.value < path.ptr ||
-            p.value + range_int{p.value_len}.template to<i64>() >
-                path.ptr + static_cast<i64>(path.len))
+            p.value + range_int{p.value_len}.template to<i64>() > path.ptr + (path.len))
             continue;
-        const u32 kOff = static_cast<u32>(range_int{kPathStart}.template to<i64>() +
-                                          static_cast<i64>(p.value - path.ptr));
+        const u32 kOff =
+            static_cast<u32>(range_int{kPathStart}.template to<i64>() + (p.value - path.ptr));
         out[stored] = {p.name,
                        p.name_len,
                        reinterpret_cast<const char*>(synth + range_int{kOff}.template to<i64>()),
@@ -954,8 +953,7 @@ bool h2_defer_until_data_end(H2Dispatch<Loop>& d,
             // Defensive: a trie-matched value is always within the raw path, so
             // this skip is unreachable in practice (no silent truncation).
             if (path.ptr == nullptr || p.value < path.ptr ||
-                p.value + range_int{p.value_len}.template to<i64>() >
-                    path.ptr + static_cast<i64>(path.len))
+                p.value + range_int{p.value_len}.template to<i64>() > path.ptr + (path.len))
                 continue;
             const u32 kOff = static_cast<u32>(range_int{kPathStart}.template to<i64>() +
                                               static_cast<i64>(p.value - path.ptr));

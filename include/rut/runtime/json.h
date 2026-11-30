@@ -275,8 +275,8 @@ inline bool decode(Str s, u32& p, Writer& out) {
                 case 'u': {
                     if (!hex4(s, p, cp)) return false;
                     if (cp >= 0xd800 && cp <= 0xdbff) {
-                        if (static_cast<i64>(s.len) - range_int{p}.template to<i64>() < 2 ||
-                            s.ptr[p] != '\\' || s.ptr[range_int{p}.template to<i64>() + 1] != 'u')
+                        if ((s.len) - range_int{p}.template to<i64>() < 2 || s.ptr[p] != '\\' ||
+                            s.ptr[range_int{p}.template to<i64>() + 1] != 'u')
                             return false;
                         p = static_cast<u32>(range_int{p}.template to<i64>() + 2);
                         u32 lo;
@@ -428,15 +428,12 @@ struct Document {
             const Str token = c == 'n'   ? lit_str("null")
                               : c == 't' ? lit_str("true")
                                          : lit_str("false");
-            if (static_cast<i64>(source.len) - range_int{p}.template to<i64>() < token.len ||
-                !source
-                     .slice(p,
-                            static_cast<u32>(range_int{p}.template to<i64>() +
-                                             static_cast<i64>(token.len)))
+            if ((source.len) - range_int{p}.template to<i64>() < token.len ||
+                !source.slice(p, static_cast<u32>(range_int{p}.template to<i64>() + (token.len)))
                      .eq(token))
                 valid = false;
             else
-                p = static_cast<u32>(range_int{p}.template to<i64>() + static_cast<i64>(token.len));
+                p = static_cast<u32>(range_int{p}.template to<i64>() + (token.len));
             nodes[id].kind = c == 'n' ? Kind::Null : Kind::Boolean;
         } else {
             nodes[id].kind = Kind::Number;

@@ -5821,11 +5821,9 @@ public:
                      owner.saw_positive);
                 if (owner.saw_positive &&
                     (owner.positive_bytes < 0 ||
-                     owner.expected_copy_end <
-                         static_cast<i64>(owner.bounded_terminal_buffer_begin) ||
+                     owner.expected_copy_end < (owner.bounded_terminal_buffer_begin) ||
                      owner.positive_bytes !=
-                         owner.expected_copy_end -
-                             static_cast<i64>(owner.bounded_terminal_buffer_begin) ||
+                         owner.expected_copy_end - (owner.bounded_terminal_buffer_begin) ||
                      owner.expected_copy_end != c.buffered_response_len()))
                     owner.valid = false;
                 continue;

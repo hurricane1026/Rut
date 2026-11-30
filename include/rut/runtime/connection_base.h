@@ -558,8 +558,8 @@ struct ConnectionBase {
         auto reanchor = [&](Str& value) {
             if (value.ptr == nullptr) return;
             const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
-            if (ptr < old_base || ptr + static_cast<i64>(value.len) >
-                                      old_base + range_int{old_len}.template to<i64>())
+            if (ptr < old_base ||
+                ptr + (value.len) > old_base + range_int{old_len}.template to<i64>())
                 return;
             value.ptr = reinterpret_cast<const char*>(new_base + (ptr - old_base));
         };
@@ -575,8 +575,8 @@ struct ConnectionBase {
             auto& value = resp_header_mutations[i].value;
             if (value.ptr == nullptr) continue;
             const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
-            if (ptr < old_base || ptr + static_cast<i64>(value.len) >
-                                      old_base + range_int{old_len}.template to<i64>())
+            if (ptr < old_base ||
+                ptr + (value.len) > old_base + range_int{old_len}.template to<i64>())
                 continue;
             value.ptr = reinterpret_cast<const char*>(new_base + (ptr - old_base));
         }

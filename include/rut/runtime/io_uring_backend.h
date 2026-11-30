@@ -504,10 +504,9 @@ struct IoUringBackend {
     const u8* provided_buffer_data(u16 buf_id) const {
         if (buf_id < kProvidedBufCount)
             return buf_base + range_int{buf_id}.template to<i64>() * kProvidedBufSize;
-        return large_buf_base +
-               static_cast<i64>(range_int{buf_id}.template to<i64>() -
-                                range_int{kLargeProvidedBufIdBase}.template to<i64>()) *
-                   kLargeProvidedBufSize;
+        return large_buf_base + (range_int{buf_id}.template to<i64>() -
+                                 range_int{kLargeProvidedBufIdBase}.template to<i64>()) *
+                                    kLargeProvidedBufSize;
     }
     // Largest length a bounded one-shot *provided-buffer* upstream recv may
     // request. A bulk-sized target instead uses add_recv_upstream_direct,
