@@ -905,17 +905,13 @@ public:
 
     void epoch_enter() {
         if (epoch) {
-            u64 next = 0;
-            // RUT_INTEGER_RANGE: existing caller discards the overflow status.
-            (void)add_overflow(epoch->epoch.load(std::memory_order_relaxed), u64{1}, &next);
+            const u64 next = wrapping_add(epoch->epoch.load(std::memory_order_relaxed), u64{1});
             epoch->epoch.store(next, std::memory_order_release);
         }
     }
     void epoch_leave() {
         if (epoch) {
-            u64 next = 0;
-            // RUT_INTEGER_RANGE: existing caller discards the overflow status.
-            (void)add_overflow(epoch->epoch.load(std::memory_order_relaxed), u64{1}, &next);
+            const u64 next = wrapping_add(epoch->epoch.load(std::memory_order_relaxed), u64{1});
             epoch->epoch.store(next, std::memory_order_release);
         }
     }
