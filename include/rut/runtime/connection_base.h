@@ -2011,6 +2011,10 @@ struct ConnectionBase {
     // Proxy timing/name for access log.
     u32 upstream_us;
     sockaddr_in live_dns_address{};
+    u32 live_dns_addresses[8]{};
+    u64 live_dns_stale_until = 0;
+    u8 live_dns_count = 0;
+    u8 live_dns_index = 0;
     char upstream_name[kMaxUpstreamNameLen];
     u64 upstream_start_us;
 
@@ -2233,6 +2237,9 @@ struct ConnectionBase {
         backend_active = nullptr;
         upstream_idx = 0;
         live_dns_address = {};
+        live_dns_count = 0;
+        live_dns_index = 0;
+        live_dns_stale_until = 0;
         set_live_dns_pinned(false);
         upstream_attempts = 0;
         connect_timeout_episode = 0;

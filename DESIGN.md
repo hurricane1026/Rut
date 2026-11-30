@@ -1846,7 +1846,11 @@ requests return 503 until a valid answer arrives. Multi-address sets support
 round-robin and consistent hashing; least-requests returns 503 until the set
 contains one address. Addresses are sorted before selection, and round-robin
 continues its per-site cursor modulo the current set size across refreshes.
-Each request makes at most one connection attempt. TTL zero with stale TTL
+A request pins the complete set and its deadline at admission. A failed
+connect may try other pinned addresses up to `connect_attempts`; no new attempt
+starts after that deadline. Round-robin tries remaining addresses in order;
+consistent hashing selects the next eligible address with the same key. Each
+submitted attempt retains its address until its I/O completion or retirement. TTL zero with stale TTL
 zero is immediately expired. With no stale grace, a healthy answer can also
 briefly return 503 after its TTL expires while its refresh is pending. Existing in-flight requests keep their original
 connection. The resolver runs on the control thread with one outstanding query,

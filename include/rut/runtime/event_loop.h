@@ -107,6 +107,10 @@ public:
         }
         if (selected >= snapshot.count) return false;
         c.live_dns_address = addresses[selected];
+        for (u32 i = 0; i < snapshot.count; ++i) c.live_dns_addresses[i] = snapshot.addresses[i];
+        c.live_dns_count = static_cast<u8>(snapshot.count);
+        c.live_dns_index = static_cast<u8>(selected);
+        c.live_dns_stale_until = snapshot.stale_until;
         return true;
     }
     // This option owns only the serialized plaintext HTTP/1 response pump.
