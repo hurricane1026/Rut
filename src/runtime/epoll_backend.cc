@@ -148,8 +148,14 @@ static i32 set_fd_interest(EpollBackend::FdInterest* interest,
     // a wasted syscall — otherwise paid on every keep-alive request and every
     // upstream/TLS read. Changes made elsewhere invalidate the record.
     EpollBackend::FdInterest* last = nullptr;
-    if (interest != nullptr && conn_id < capacity)
-        last = &interest[EpollBackend::fd_interest_slot(conn_id, type)];
+    if (interest != nullptr && conn_id < capacity) {
+        u32 slot = 0;
+        if (!EpollBackend::fd_interest_slot(conn_id, type, &slot)) {
+            errno = EINVAL;
+            return -EINVAL;
+        }
+        last = &interest[slot];
+    }
     if (last != nullptr && last->fd == fd && last->events == events && last->data == ev.data.u64)
         return 0;
     i32 rc = epoll_ctl(epoll_fd, EPOLL_CTL_MOD, fd, &ev);
@@ -268,8 +274,16 @@ core::Expected<void, Error> EpollBackend::init_state_storage(u32 capacity) {
         active_upstream_episode[i] = 0;
         send_state[i] = {nullptr, -1, 0, 0, IoEventType::Send, false, 0, 0};
         upstream_send_state[i] = {nullptr, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
-        const u32 slot =
-            static_cast<u32>(range_int{2}.template to<i64>() * range_int{i}.template to<i64>());
+        u32 slot = 0;
+        if (!fd_interest_slot(i, IoEventType::Recv, &slot)) {
+            fd_interest.destroy();
+            upstream_send_state.destroy();
+            send_state.destroy();
+            active_upstream_episode.destroy();
+            upstream_fd_map.destroy();
+            downstream_fd_map.destroy();
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
+        }
         fd_interest[slot] = {};
         fd_interest[wrapping_add(range_int{slot}.template to<u32>(), u32{1})] = {};
     }
@@ -525,8 +539,10 @@ bool EpollBackend::begin_upstream_episode(u32 conn_id, u32 episode) {
     if (upstream_fd_map[conn_id] != -1) return false;
     if (!upstream_send_state_detached(upstream_send_state[conn_id])) return false;
 
+    u32 slot = 0;
+    if (!fd_interest_slot(conn_id, IoEventType::UpstreamRecv, &slot)) return false;
     active_upstream_episode[conn_id] = episode;
-    reset_fd_interest(fd_interest[fd_interest_slot(conn_id, IoEventType::UpstreamRecv)]);
+    reset_fd_interest(fd_interest[slot]);
     return true;
 }
 
@@ -1024,9 +1040,11 @@ bool EpollBackend::add_connect(
     // before changing the map or entering the kernel.
     if (pending_count >= kPendingCap) return false;
 
+    u32 slot = 0;
+    if (!fd_interest_slot(conn_id, IoEventType::UpstreamConnect, &slot)) return false;
     if (conn_id < connection_capacity) upstream_fd_map[conn_id] = fd;
     // A fresh socket is never registered, whatever number it reuses.
-    reset_fd_interest(fd_interest[fd_interest_slot(conn_id, IoEventType::UpstreamConnect)]);
+    reset_fd_interest(fd_interest[slot]);
     i32 rc = connect(fd, static_cast<const struct sockaddr*>(addr), addr_len);
     if (rc == 0) {
         if (set_fd_interest(fd_interest.data(),
@@ -1167,8 +1185,11 @@ u32 EpollBackend::wait(
                 u32 episode;
                 ready_slot[i] = kNoReadySlot;
                 if (decode_data(ready[i].data.u64, cid, t, episode) && cid < connection_capacity) {
-                    ready_slot[i] = fd_interest_slot(cid, t);
-                    ready_gen[i] = fd_interest[ready_slot[i]].gen;
+                    u32 slot = 0;
+                    if (fd_interest_slot(cid, t, &slot)) {
+                        ready_slot[i] = slot;
+                        ready_gen[i] = fd_interest[slot].gen;
+                    }
                 }
             }
             ready_head = 0;

@@ -63,12 +63,15 @@ struct EpollBackend {
         u32 gen = 0;
     };
     MappedArray<FdInterest> fd_interest;  // 2 * capacity entries
-    static u32 fd_interest_slot(u32 conn_id, IoEventType type) {
-        return static_cast<u32>(range_int{2}.template to<i64>() *
-                                    range_int{conn_id}.template to<i64>() +
-                                ((io_event_is_upstream(type) || type == IoEventType::RelayRead)
-                                     ? range_int{1}.template to<i64>()
-                                     : range_int{0}.template to<i64>()));
+    [[nodiscard]] static bool fd_interest_slot(u32 conn_id, IoEventType type, u32* slot) {
+        range_int<0, kMaxConnectionCapacity> id;
+        if (!id.try_set(conn_id)) return false;
+        using Side = range_int<0, 2>;
+        const auto side = (io_event_is_upstream(type) || type == IoEventType::RelayRead)
+                              ? Side::constant<1>()
+                              : Side::constant<0>();
+        *slot = (id.template scaled_by<2>() + side).template to<u32>();
+        return true;
     }
     static void reset_fd_interest(FdInterest& r) {
         const u32 next = wrapping_add(r.gen, u32{1});
@@ -159,8 +162,8 @@ struct EpollBackend {
     // A connection slot is closed or (re)allocated: forget its registrations.
     void forget_fd_interest(u32 conn_id) {
         if (conn_id >= connection_capacity) return;
-        const u32 slot = static_cast<u32>(range_int{2}.template to<i64>() *
-                                          range_int{conn_id}.template to<i64>());
+        u32 slot = 0;
+        if (!fd_interest_slot(conn_id, IoEventType::Recv, &slot)) return;
         reset_fd_interest(fd_interest[slot]);
         reset_fd_interest(fd_interest[wrapping_add(range_int{slot}.template to<u32>(), u32{1})]);
     }
@@ -168,10 +171,10 @@ struct EpollBackend {
     // and age both sides' harvested readiness.
     void invalidate_fd_interest(u32 conn_id, i32 fd) {
         if (conn_id >= connection_capacity) return;
+        u32 first_slot = 0;
+        if (!fd_interest_slot(conn_id, IoEventType::Recv, &first_slot)) return;
         for (u32 side = 0; side < 2; side++) {
-            FdInterest& r = fd_interest[static_cast<u32>(range_int{2}.template to<i64>() *
-                                                             range_int{conn_id}.template to<i64>() +
-                                                         range_int{side}.template to<i64>())];
+            FdInterest& r = fd_interest[wrapping_add(first_slot, side)];
             if (r.fd == fd)
                 reset_fd_interest(r);
             else

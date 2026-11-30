@@ -33451,7 +33451,8 @@ TEST(epoll_loop, redundant_rearm_is_skipped_and_fd_reuse_reregisters) {
     auto* c = loop->alloc_conn();
     REQUIRE(c != nullptr);
     const u32 cid = c->id;
-    const u32 slot = EpollBackend::fd_interest_slot(cid, IoEventType::Recv);
+    u32 slot = 0;
+    REQUIRE(EpollBackend::fd_interest_slot(cid, IoEventType::Recv, &slot));
 
     i32 a[2];
     REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, a) == 0);
@@ -33493,7 +33494,8 @@ TEST(epoll_loop, redundant_rearm_is_skipped_and_fd_reuse_reregisters) {
 
     // A fresh upstream episode never inherits the previous episode's record.
     REQUIRE(loop->begin_upstream_episode(*c2));
-    const u32 up_slot = EpollBackend::fd_interest_slot(c2->id, IoEventType::UpstreamRecv);
+    u32 up_slot = 0;
+    REQUIRE(EpollBackend::fd_interest_slot(c2->id, IoEventType::UpstreamRecv, &up_slot));
     loop->backend.fd_interest[up_slot] = {b[1], EPOLLIN, 1};
     loop->backend.active_upstream_episode[c2->id] = 0;
     REQUIRE(loop->begin_upstream_episode(*c2));
@@ -91392,7 +91394,8 @@ TEST(epoll_backpressure, stale_and_failed_full_recv_never_mask_transport_errors)
                                          false,
                                          0,
                                          0};
-        const u32 interest_slot = EpollBackend::fd_interest_slot(cid, IoEventType::UpstreamRecv);
+        u32 interest_slot = 0;
+        REQUIRE(EpollBackend::fd_interest_slot(cid, IoEventType::UpstreamRecv, &interest_slot));
         const u32 generation = loop->backend.fd_interest[interest_slot].gen;
         IoEvent event{};
         event.conn_id = cid;
@@ -91650,10 +91653,13 @@ TEST(epoll_splice, relay_read_and_write_tokens_keep_episode_and_independent_fd_s
         CHECK_EQ(decoded.type, type);
         CHECK_EQ(encode_upstream_event_token({cid, type, 0, 0}), kInvalidIoUserData);
     }
-    CHECK_EQ(EpollBackend::fd_interest_slot(cid, IoEventType::RelayRead),
-             EpollBackend::fd_interest_slot(cid, IoEventType::UpstreamRecv));
-    CHECK_EQ(EpollBackend::fd_interest_slot(cid, IoEventType::RelayWrite),
-             EpollBackend::fd_interest_slot(cid, IoEventType::Send));
+    u32 relay_read = 0, upstream_recv = 0, relay_write = 0, send = 0;
+    REQUIRE(EpollBackend::fd_interest_slot(cid, IoEventType::RelayRead, &relay_read));
+    REQUIRE(EpollBackend::fd_interest_slot(cid, IoEventType::UpstreamRecv, &upstream_recv));
+    REQUIRE(EpollBackend::fd_interest_slot(cid, IoEventType::RelayWrite, &relay_write));
+    REQUIRE(EpollBackend::fd_interest_slot(cid, IoEventType::Send, &send));
+    CHECK_EQ(relay_read, upstream_recv);
+    CHECK_EQ(relay_write, send);
 }
 
 #endif
