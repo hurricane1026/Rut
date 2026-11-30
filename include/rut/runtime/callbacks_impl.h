@@ -3763,11 +3763,11 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         RateLimitKeyInput key_in;
         key_in.peer_addr = conn.peer_addr;
         key_in.req_buf = conn.recv_buf.data();
-        key_in.req_header_end = conn.req_header_end;
+        key_in.req_header_end = range_int{conn.req_header_end}.template to<i64>();
         key_in.path = conn.req_path;
-        key_in.path_len = path_len;
+        key_in.path_len = range_int{path_len}.template to<i64>();
         key_in.params = route_params;
-        key_in.param_count = route_param_count;
+        key_in.param_count = range_int{route_param_count}.template to<i64>();
         const RateLimitDecision rate_limit = rate_limit_decision(
             loop, route->rate_limit, route->rate_limit_ids, key_in, monotonic_us());
         if constexpr (requires { loop->metrics; }) {

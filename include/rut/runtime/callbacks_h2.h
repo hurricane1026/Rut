@@ -1948,12 +1948,12 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
         RateLimitKeyInput key_in;
         key_in.peer_addr = d.conn->peer_addr;
         key_in.req_buf = kRlLen ? rl_synth : nullptr;
-        key_in.req_header_end = kRlLen;
+        key_in.req_header_end = range_int{kRlLen}.template to<i64>();
         key_in.path = req.path.ptr;  // :path fallback for query keys on overflow
-        key_in.path_len = req.path.len;
+        key_in.path_len = range_int{req.path.len}.template to<i64>();
         key_in.path_is_trusted = true;  // decoded and validated HTTP/2 :path
         key_in.params = params;
-        key_in.param_count = param_count;
+        key_in.param_count = range_int{param_count}.template to<i64>();
         const RateLimitDecision rate_limit = rate_limit_decision(
             d.loop, route->rate_limit, route->rate_limit_ids, key_in, monotonic_us());
         if constexpr (requires { d.loop->metrics; }) {

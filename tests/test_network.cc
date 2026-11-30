@@ -17185,18 +17185,22 @@ TEST(route, rate_limit_native_mutations_are_transactional_and_count_bounded) {
 static rut::RateLimitKeyInput make_key_input(const char* raw,
                                              const char* path,
                                              const rut::RouteParam* params,
-                                             rut::u32 param_count) {
+                                             rut::i64 param_count) {
     using namespace rut;
     RateLimitKeyInput in;
     in.peer_addr = 0x0100007F;
-    in.req_buf = reinterpret_cast<const u8*>(raw);
-    u32 n = 0;
-    while (raw[n]) n++;
+    in.req_buf = raw == nullptr ? nullptr : reinterpret_cast<const u8*>(raw);
+    i64 n = 0;
+    if (raw != nullptr) {
+        while (raw[n]) n++;
+    }
     // header_end = offset past the final CRLFCRLF (here the whole string ends in it).
     in.req_header_end = n;
     in.path = path;
-    u32 pl = 0;
-    while (path[pl]) pl++;
+    i64 pl = 0;
+    if (path != nullptr) {
+        while (path[pl]) pl++;
+    }
     in.path_len = pl;
     in.params = params;
     in.param_count = param_count;
@@ -17462,6 +17466,113 @@ TEST(rate_limit_key, malformed_request_line_does_not_use_untrusted_path_fallback
     CHECK(query_value(second, "uid", 3).eq(Str{"trusted", 7}));
     CHECK(checked_rate_limit_key(0, &query, 1, second) !=
           checked_rate_limit_key(0, &query, 1, missing));
+}
+
+TEST(rate_limit_key, signed_input_boundaries_are_component_scoped) {
+    using namespace rut;
+    static constexpr char raw[] = "GET /p?uid=ok HTTP/1.1\r\nX-Key: value\r\n\r\n";
+    RateLimitKeyComponent ip{};
+    ip.kind = RateLimitKeyKind::Ip;
+    RateLimitKeyComponent header{};
+    header.kind = RateLimitKeyKind::Header;
+    REQUIRE(header.set_name("X-Key", 5));
+    RateLimitKeyComponent query{};
+    query.kind = RateLimitKeyKind::Query;
+    REQUIRE(query.set_name("uid", 3));
+    RateLimitKeyComponent cookie{};
+    cookie.kind = RateLimitKeyKind::Cookie;
+    REQUIRE(cookie.set_name("sid", 3));
+    RateLimitKeyComponent param{};
+    param.kind = RateLimitKeyKind::Param;
+    REQUIRE(param.set_name("p", 1));
+
+    RateLimitKeyInput malformed = make_key_input(raw, "/p?uid=ok", nullptr, 0);
+    malformed.req_header_end = INT64_MIN;
+    u64 output = 0xfeedfaceull;
+    CHECK(try_rate_limit_key(0, &ip, 1, malformed, &output));
+    output = 0xfeedfaceull;
+    CHECK_FALSE(try_rate_limit_key(0, &header, 1, malformed, &output));
+    CHECK_EQ(output, 0xfeedfaceull);
+    CHECK_FALSE(try_rate_limit_key(0, &query, 1, malformed, &output));
+    CHECK_EQ(output, 0xfeedfaceull);
+    malformed.req_header_end = i64{UINT32_MAX} + 1;
+    CHECK_FALSE(try_rate_limit_key(0, &header, 1, malformed, &output));
+    CHECK_EQ(output, 0xfeedfaceull);
+    malformed.req_header_end = INT64_MIN;
+    CHECK_FALSE(try_rate_limit_key(0, &cookie, 1, malformed, &output));
+    CHECK_EQ(output, 0xfeedfaceull);
+    malformed.req_header_end = INT64_MAX;
+    CHECK_FALSE(try_rate_limit_key(0, &cookie, 1, malformed, &output));
+    CHECK_EQ(output, 0xfeedfaceull);
+    CHECK_FALSE(try_rate_limit_key(0, &query, 1, malformed, &output));
+    CHECK_EQ(output, 0xfeedfaceull);
+
+    RateLimitKeyInput absent = malformed;
+    absent.req_buf = nullptr;
+    absent.req_header_end = 1;
+    output = 0xfeedfaceull;
+    CHECK_FALSE(try_rate_limit_key(0, &header, 1, absent, &output));
+    CHECK_EQ(output, 0xfeedfaceull);
+    CHECK_FALSE(try_rate_limit_key(0, &cookie, 1, absent, &output));
+    CHECK_EQ(output, 0xfeedfaceull);
+    CHECK_FALSE(try_rate_limit_key(0, &query, 1, absent, &output));
+    CHECK_EQ(output, 0xfeedfaceull);
+
+    // A valid request buffer is authoritative; an unusable fallback path must
+    // not invalidate a query extracted from that buffer.
+    RateLimitKeyInput buffered = make_key_input(raw, "/p?uid=ok", nullptr, 0);
+    buffered.path_len = INT64_MIN;
+    CHECK(try_rate_limit_key(0, &query, 1, buffered, &output));
+    CHECK(rl_detail::query_value(buffered, "uid", 3).eq(Str{"ok", 2}));
+
+    RateLimitKeyInput trusted = buffered;
+    trusted.req_buf = nullptr;
+    trusted.req_header_end = 0;
+    trusted.path_is_trusted = true;
+    const u64 trusted_before = output;
+    CHECK_FALSE(try_rate_limit_key(0, &query, 1, trusted, &output));
+    CHECK_EQ(output, trusted_before);
+    trusted.path = nullptr;
+    trusted.path_len = 1;
+    CHECK_FALSE(try_rate_limit_key(0, &query, 1, trusted, &output));
+    CHECK_EQ(output, trusted_before);
+    trusted.path_len = INT64_MAX;
+    CHECK_FALSE(try_rate_limit_key(0, &query, 1, trusted, &output));
+    trusted.path_is_trusted = false;
+    CHECK(try_rate_limit_key(0, &query, 1, trusted, &output));
+
+    static constexpr char malformed_raw[] = "GETX/p?uid=bad\r\n\r\n";
+    RateLimitKeyInput malformed_buffer = make_key_input(malformed_raw, "/p?uid=bad", nullptr, 0);
+    malformed_buffer.path_is_trusted = true;
+    malformed_buffer.path_len = INT64_MIN;
+    const u64 malformed_before = output;
+    CHECK_FALSE(try_rate_limit_key(0, &query, 1, malformed_buffer, &output));
+    CHECK_EQ(output, malformed_before);
+    malformed_buffer.path = "/p?uid=fallback";
+    malformed_buffer.path_len = 15;
+    CHECK(try_rate_limit_key(0, &query, 1, malformed_buffer, &output));
+
+    RateLimitKeyInput valid_bad_fallback = make_key_input(raw, nullptr, nullptr, 0);
+    valid_bad_fallback.path_len = 1;
+    valid_bad_fallback.path_is_trusted = true;
+    CHECK(try_rate_limit_key(0, &query, 1, valid_bad_fallback, &output));
+
+    RouteParam params[kMaxRouteParams]{};
+    RateLimitKeyInput exact_params = make_key_input(raw, "/p", params, kMaxRouteParams);
+    CHECK(try_rate_limit_key(0, &param, 1, exact_params, &output));
+    exact_params.param_count = kMaxRouteParams + 1;
+    const u64 before = output;
+    CHECK_FALSE(try_rate_limit_key(0, &param, 1, exact_params, &output));
+    CHECK_EQ(output, before);
+    exact_params.param_count = -1;
+    CHECK_FALSE(try_rate_limit_key(0, &param, 1, exact_params, &output));
+    CHECK_EQ(output, before);
+    exact_params.param_count = INT64_MAX;
+    CHECK_FALSE(try_rate_limit_key(0, &param, 1, exact_params, &output));
+    CHECK_EQ(output, before);
+    exact_params.param_count = INT64_MIN;
+    CHECK_FALSE(try_rate_limit_key(0, &param, 1, exact_params, &output));
+    CHECK_EQ(output, before);
 }
 
 TEST(rate_limit_key, composition) {
