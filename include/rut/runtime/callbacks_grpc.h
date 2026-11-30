@@ -1407,9 +1407,8 @@ template <typename Loop>
         h2_async_epoch_enter(loop, *up);
         fresh = true;
     }
-    const u32 usid =
-        static_cast<u32>(range_int{up->h2->last_stream_id}.template to<i64>() + 2 -
-                         range_int{up->h2->last_stream_id == 0 ? 1 : 0}.template to<i64>());
+    const u32 usid = wrapping_sub(wrapping_add(up->h2->last_stream_id, u32{2}),
+                                  up->h2->last_stream_id == 0 ? u32{1} : u32{0});
     auto* stream = up->h2->open_stream(usid);
     auto* down_stream = down.h2->find_stream(sid);
     if (!stream || !down_stream) {
