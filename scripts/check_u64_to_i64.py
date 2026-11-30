@@ -12,6 +12,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 MESSAGE = 'u64 to i64 conversion requires a range proof'
+EXPLICIT_I64_MESSAGE = 'explicit non-i64 to i64 conversion requires a range proof'
 OVERFLOW_MESSAGE = 'checked arithmetic requires an explicit return from a nodiscard function'
 OVERFLOW_NODISCARD_MESSAGE = 'checked arithmetic status requires [[nodiscard]]'
 ADDRESS_MESSAGE = 'use bounded offsets for address arithmetic or validate a raw span explicitly'
@@ -28,7 +29,7 @@ TU_EXTENSIONS = {'.cc', '.cpp', '.cxx', '.c++', '.c'}
 SOURCE_EXTENSIONS = TU_EXTENSIONS | {'.h', '.hh', '.hpp', '.hxx', '.inc'}
 CAST_FOLDERS = ('src', 'include', 'tests', 'testing', 'bench', 'helpers')
 ARITHMETIC_MESSAGES = (ARITHMETIC_MESSAGE, NARROWING_MESSAGE)
-MESSAGES = (MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE, INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
+MESSAGES = (MESSAGE, EXPLICIT_I64_MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE, INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
             ADDRESS_MESSAGE, BIT_CAST_MESSAGE, VOID_DISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
             *CAST_MESSAGES, *ARITHMETIC_MESSAGES)
 DIAGNOSTIC = re.compile(
@@ -162,12 +163,20 @@ def main():
                         help='report declarations that are missing [[nodiscard]]')
     parser.add_argument('--nodiscard-base', help='require [[nodiscard]] on declarations changed since this commit')
     parser.add_argument('--cast-base', help='fail on casts changed since this commit instead of all casts')
+    parser.add_argument('--strict-bench-casts', action='store_true',
+                        help='scan all tracked benchmark sources and reject every cast in bench/')
     parser.add_argument('--cast-inventory', type=Path, help='write all static_cast and C-style cast sites')
+    parser.add_argument('--diagnostic-inventory', type=Path,
+                        help='write every diagnostic emitted by the audit')
+    parser.add_argument('--explicit-i64-inventory', type=Path,
+                        help='write unique explicit non-native-to-i64 diagnostics')
     args = parser.parse_args()
     load_plugin = ['-fsyntax-only', '-Xclang', '-load', '-Xclang', str(args.plugin.resolve())]
     check = [*load_plugin, '-Xclang', '-add-plugin', '-Xclang', 'rut-u64-to-i64']
-    subprocess.run([args.clang, *check, '-Xclang', '-verify', '-I', ROOT / 'include',
-                    '-std=c++23', ROOT / 'scripts/clang/u64_to_i64_cases.cc'], check=True)
+    for char_flags in ((), ('-funsigned-char',)):
+        subprocess.run([args.clang, *char_flags, *check, '-Xclang', '-verify',
+                        '-I', ROOT / 'include', '-std=c++23',
+                        ROOT / 'scripts/clang/u64_to_i64_cases.cc'], check=True)
 
     overflow_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-overflow-result']
     subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
@@ -200,6 +209,8 @@ def main():
     changed = changed_source_lines(base) if base else {}
 
     commands = set()
+    benchmark_sources = set()
+    has_integer_parser = False
     entries = json.loads((args.build / 'compile_commands.json').read_text())
     for entry in entries:
         cwd = Path(entry['directory'])
@@ -212,8 +223,32 @@ def main():
         output = flags.index('-o')
         del flags[output:output + 2]
         flags.remove('-c')
+        if path.is_relative_to(ROOT / 'bench'):
+            benchmark_sources.add(path)
         commands.add((cwd, tuple(flag for flag in flags if flag != '-w'),
                       path.is_relative_to(ROOT / 'src')))
+        if path == (ROOT / 'src/runtime/parse_integer.cc').resolve():
+            has_integer_parser = True
+    if has_integer_parser:
+        # The ordinary database selects only one parser kernel. Compile every
+        # ISA branch without executing target code or requiring a target sysroot.
+        profiles = (("--target=x86_64-linux-gnu", "-DRUT_INTEGER_ARCH_SSE2=1", "-msse2"),
+                    ("--target=x86_64-linux-gnu", "-DRUT_INTEGER_ARCH_AVX2=1", "-mavx2"),
+                    ("--target=x86_64-linux-gnu", "-DRUT_INTEGER_ARCH_AVX512=1", "-mavx512f",
+                     "-mavx512bw"),
+                    ("--target=aarch64-linux-gnu", "-DRUT_INTEGER_ARCH_NEON=1"))
+        common = ('-std=c++23', '-ffreestanding', f'-I{ROOT / "include"}')
+        for profile in profiles:
+            commands.add((ROOT, (*common, *profile, str(ROOT / 'src/runtime/parse_integer.cc')), True))
+    if args.strict_bench_casts:
+        tracked = subprocess.check_output(['git', 'ls-files', '-z', '--', 'bench'], cwd=ROOT)
+        for name in tracked.decode().split('\0'):
+            path = ROOT / name
+            if path.suffix not in TU_EXTENSIONS or path in benchmark_sources:
+                continue
+            standard = '-std=c17' if path.suffix == '.c' else '-std=c++23'
+            commands.add((ROOT, (standard, '-Iinclude', '-Itesting', str(path)), False))
+
     production_count = sum(production for _, _, production in commands)
     if not production_count:
         raise SystemExit('no production translation units for u64 to i64 conversion audit')
@@ -255,6 +290,21 @@ def main():
     with ThreadPoolExecutor(max_workers=args.jobs) as workers:
         sites = sorted(set().union(*workers.map(inspect, sorted(commands))))
 
+    if args.diagnostic_inventory:
+        args.diagnostic_inventory.write_text(''.join(
+            f'{path.relative_to(ROOT)}:{line}:{column}: {message}\n'
+            for path, line, column, _, message in sites
+        ))
+    if args.explicit_i64_inventory:
+        explicit_sites = sorted({(path, line, column) for path, line, column, _, message in sites
+                                 if message == EXPLICIT_I64_MESSAGE})
+        args.explicit_i64_inventory.write_text(''.join(
+            f'{path.relative_to(ROOT)}:{line}:{column}: {EXPLICIT_I64_MESSAGE}\n'
+            for path, line, column in explicit_sites
+        ))
+    for message in MESSAGES:
+        print(f'{sum(site[-1] == message for site in sites)} diagnostics: {message}')
+
     if args.inventory:
         rows = [fingerprint(path, line, span) for path, line, _, span, message in sites
                 if message == MESSAGE]
@@ -274,7 +324,8 @@ def main():
     for site in casts:
         path, line, _, span, _ = site
         first, last = (span[0], span[2]) if span else (line, line)
-        if not args.cast_base or any(interval and interval.start <= last and first < interval.stop
+        strict = not args.cast_base or (args.strict_bench_casts and path.is_relative_to(ROOT / 'bench'))
+        if strict or any(interval and interval.start <= last and first < interval.stop
                                      for interval in cast_changed.get(path, ())):
             failures.append(site)
     for message in CAST_MESSAGES:

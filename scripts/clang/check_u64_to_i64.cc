@@ -137,6 +137,18 @@ bool proves_bound(ASTContext& context, const Expr* condition, const VarDecl* cur
 
 class SignedConversionVisitor : public RecursiveASTVisitor<SignedConversionVisitor> {
     ASTContext& context;
+    llvm::DenseSet<unsigned> explicit_reports;
+
+    void report_explicit(const Expr* expr) {
+        const auto loc = context.getSourceManager().getExpansionLoc(expr->getExprLoc());
+        if (!explicit_reports.insert(loc.getRawEncoding()).second) return;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(
+            DiagnosticsEngine::Warning,
+            "explicit non-i64 to i64 conversion requires a range proof");
+        diagnostics.Report(expr->getExprLoc(), id) << expr->getSourceRange();
+    }
+
     const FunctionDecl* cached_function = nullptr;
     std::unique_ptr<CFG> graph;
     llvm::DenseMap<const VarDecl*, bool> eligible;
@@ -148,6 +160,8 @@ public:
 
     bool VisitBuiltinBitCastExpr(BuiltinBitCastExpr* cast) {
         if (context.getSourceManager().isInSystemHeader(cast->getExprLoc()) ||
+            context.getSourceManager().isInSystemHeader(
+                context.getSourceManager().getSpellingLoc(cast->getExprLoc())) ||
             !cast->getSubExpr()->getType()->isIntegralOrEnumerationType() ||
             !cast->getType()->isIntegralOrEnumerationType())
             return true;
@@ -158,18 +172,87 @@ public:
         return true;
     }
 
+    bool VisitCXXUnresolvedConstructExpr(CXXUnresolvedConstructExpr* expr) {
+        const auto target = expr->getType();
+        if (context.getSourceManager().isInSystemHeader(expr->getExprLoc()) ||
+            !target->isSignedIntegerType() || context.getIntWidth(target) != 64 ||
+            expr->getNumArgs() != 1)
+            return true;
+        const Expr* input = expr->getArg(0)->IgnoreParenImpCasts();
+        if (const auto* init = dyn_cast<InitListExpr>(input); init && init->getNumInits() == 1)
+            input = init->getInit(0)->IgnoreParenImpCasts();
+        const auto source = input->getType();
+        if (source->isDependentType() || source->isEnumeralType() ||
+            (source->isIntegerType() &&
+             (!source->isSignedIntegerType() || context.getIntWidth(source) != 64)))
+            report_explicit(expr);
+        return true;
+    }
+
     bool VisitCastExpr(CastExpr* cast) {
-        if (cast->getCastKind() != CK_IntegralCast) return true;
+        if (context.getSourceManager().isInSystemHeader(cast->getExprLoc())) return true;
+        // Preserve the original subtree for the implicit u64 proof logic;
+        // stripping implicit casts changes the type/value shape of template
+        // constants such as sizeof(T) and N - 1.
+        const Expr* original_input = cast->getSubExpr();
         const Expr* input = cast->getSubExpr();
-        // The visitor checks template instantiations after their values are known.
-        if (input->isValueDependent()) return true;
+        if (const auto* init = dyn_cast<InitListExpr>(input->IgnoreParenImpCasts());
+            init && init->getNumInits() == 1)
+            input = init->getInit(0);
+        input = input->IgnoreParenImpCasts();
         const QualType source = input->getType();
         const QualType target = cast->getType();
+        // Every explicit conversion to native i64 must be justified at the
+        // conversion site.  The only exception is a signed wide integer
+        // constant whose value is semantically representable in i64; this is
+        // needed for intrinsic range bounds and does not depend on spelling or
+        // header names.  Dependent template expressions are rejected here too,
+        // rather than disappearing until (or unless) an instantiation occurs.
+        const bool target_i64 = target->isSignedIntegerType() && context.getIntWidth(target) == 64;
+        bool nonnative_source = source->isDependentType();
+        if (source->isIntegralOrEnumerationType()) {
+            nonnative_source = source->isEnumeralType() || context.getIntWidth(source) != 64 ||
+                               !source->isSignedIntegerType();
+        }
+        const bool explicit_cast = isa<ExplicitCastExpr>(cast);
+        const bool old_u64_cast = cast->getCastKind() == CK_IntegralCast &&
+                                  source->isUnsignedIntegerType() &&
+                                  context.getIntWidth(source) == 64 && target_i64;
+        if (!target_i64 || (!explicit_cast && !old_u64_cast) ||
+            (explicit_cast && !nonnative_source))
+            return true;
+        const auto constant = input->getIntegerConstantExpr(context);
+        const bool proven_wide_constant = source->isSignedIntegerType() &&
+                                          context.getIntWidth(source) > 64 && constant &&
+                                          constant->isSignedIntN(64);
+        if (explicit_cast && nonnative_source && !proven_wide_constant) {
+            report_explicit(cast);
+            return true;
+        }
+        if (cast->getCastKind() != CK_IntegralCast) return true;
         if (!source->isUnsignedIntegerType() || !target->isSignedIntegerType() ||
             context.getIntWidth(source) != 64 || context.getIntWidth(target) != 64 ||
             context.getSourceManager().isInSystemHeader(cast->getExprLoc()))
             return true;
-        if (fits_i64(context, input) || prove_local_cast(*cast)) return true;
+        if (original_input->isValueDependent()) return true;
+        // A functional/static cast can contain an implicit integral conversion.
+        // Its explicit parent already receives the stronger diagnostic.
+        const Expr* parent_expr = cast;
+        for (;;) {
+            const auto parents = context.getParents(*parent_expr);
+            if (parents.size() != 1) break;
+            const auto* parent = parents[0].get<Expr>();
+            if (!parent) break;
+            if (const auto* explicit_parent = dyn_cast<ExplicitCastExpr>(parent)) {
+                if (explicit_parent->getType()->isSignedIntegerType() &&
+                    context.getIntWidth(explicit_parent->getType()) == 64)
+                    return true;
+                break;
+            }
+            if (!isa<ParenExpr, InitListExpr, ImplicitCastExpr>(parent)) break;
+            parent_expr = parent;
+        }
+        if (fits_i64(context, original_input) || prove_local_cast(*cast)) return true;
         auto& diagnostics = context.getDiagnostics();
         const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning,
                                                     "u64 to i64 conversion requires a range proof");
