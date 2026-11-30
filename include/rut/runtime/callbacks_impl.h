@@ -7065,8 +7065,8 @@ inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn) {
             conn.http1_prebuilt_wait != 0 ||
             conn.http1_prebuilt_disposition != Http1RequestBufferDisposition::None ||
             conn.http1_prebuilt_request_prefix_len != 0 ||
-            conn.pending_ops != static_cast<u32>((conn.recv_armed ? 1L : 0L) + 1) ||
-            loop->keepalive_timeout == 0 || loop->keepalive_timeout >= TimerWheel::kSlots)
+            conn.pending_ops != (conn.recv_armed ? 2u : 1u) || loop->keepalive_timeout == 0 ||
+            loop->keepalive_timeout >= TimerWheel::kSlots)
             return false;
 
         if (fixed_upload_head &&

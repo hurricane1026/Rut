@@ -2317,10 +2317,9 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
         header_len == 0 || body_len <= 0 || raw_header_end <= 0 ||
         c.response_header_buf.data() == nullptr || c.upstream_recv_buf.data() == nullptr ||
         header_len > c.response_header_buf.capacity() ||
-        static_cast<i64>(body_len) >
-            c.response_header_buf.capacity() - range_int{header_len}.template to<i64>() ||
+        body_len > c.response_header_buf.capacity() - range_int{header_len}.template to<i64>() ||
         raw_header_end == 0 || raw_header_end > c.upstream_recv_buf.capacity() ||
-        static_cast<i64>(body_len) > c.upstream_recv_buf.capacity() - (raw_header_end))
+        body_len > c.upstream_recv_buf.capacity() - (raw_header_end))
         return false;
 
     const i64 header = range_int{header_len}.template to<i64>();
