@@ -1,3 +1,4 @@
+#include "rut/common/http_query.h"
 #include "rut/runtime/parse_integer.h"
 #include "test.h"
 
@@ -225,6 +226,9 @@ TEST(parse_integer, wide_leading_zero_span_preserves_i64_length) {
     i64 output = 99;
     CHECK(parse_integer<true>({region, i64{UINT32_MAX} + 2}, &output));
     CHECK_EQ(output, 1);
+    CHECK(http_query_name_valid({region, i64{UINT32_MAX} + 2}));
+    region[kLength - 1] = '&';
+    CHECK_FALSE(http_query_name_valid({region, i64{UINT32_MAX} + 2}));
     CHECK_EQ(munmap(region, mapped), 0);
     CHECK_EQ(munmap(source, kChunk), 0);
     CHECK_EQ(close(fd), 0);
