@@ -225,6 +225,7 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
     u64 study_cq_splice_bytes = 0;
     u64 study_cq_phase_ns = 0;
     u64 study_flush_phase_ns = 0;
+    static constexpr i64 kResponseSpliceMinimum = 65'536L;
     static constexpr u32 kResponseSpliceChunkSize = 128 * 1024;
     u64 study_large_pipes = 0;
     u64 study_small_pipes = 0;
@@ -4208,7 +4209,7 @@ public:
                !c.request_body_fully_buffered && !c.req_body_streamed &&
                c.request_upload_complete && c.throttle_down_bps == 0 && c.http_cache_ttl == 0 &&
                c.http_cache_mutation_host == 0 && !c.is_ws_terminate_route && !c.h1_tls_upstream &&
-               c.resp_body_remaining >= 64 * 1024 && c.upstream_recv_buf.len() == 0 &&
+               c.resp_body_remaining >= kResponseSpliceMinimum && c.upstream_recv_buf.len() == 0 &&
                c.upstream_recv_armed == false && c.upstream_recv_direct_armed == false &&
                c.upstream_send_armed == false && c.send_armed == false &&
                c.upstream_relay_send_len == 0 && !c.relay_owner.active() &&
@@ -4235,7 +4236,7 @@ public:
             c.request_body_fully_buffered || c.req_body_streamed || c.throttle_down_bps != 0 ||
             c.http_cache_ttl != 0 || c.http_cache_mutation_host != 0 ||
             !c.request_upload_complete || c.is_ws_terminate_route ||
-            c.resp_body_remaining < 64 * 1024 || c.upstream_recv_armed ||
+            c.resp_body_remaining < kResponseSpliceMinimum || c.upstream_recv_armed ||
             c.upstream_recv_direct_armed || c.upstream_send_armed || c.send_armed ||
             c.upstream_relay_send_len != 0 || c.relay_owner.active() ||
             !c.response_read_deadline_owner_is_neutral())
