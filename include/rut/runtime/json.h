@@ -428,12 +428,14 @@ struct Document {
             const Str token = c == 'n'   ? lit_str("null")
                               : c == 't' ? lit_str("true")
                                          : lit_str("false");
+            range_int<0, __int128_t{UINT32_MAX} + 1> token_len;
+            u32 token_end = 0;
             if ((source.len) - range_int{p}.template to<i64>() < token.len ||
-                !source.slice(p, static_cast<u32>(range_int{p}.template to<i64>() + (token.len)))
-                     .eq(token))
+                !token_len.try_set(token.len) || !(range_int{p} + token_len).to(&token_end) ||
+                !source.slice(p, token_end).eq(token))
                 valid = false;
             else
-                p = static_cast<u32>(range_int{p}.template to<i64>() + (token.len));
+                p = token_end;
             nodes[id].kind = c == 'n' ? Kind::Null : Kind::Boolean;
         } else {
             nodes[id].kind = Kind::Number;
