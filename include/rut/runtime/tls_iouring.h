@@ -241,12 +241,11 @@ TlsFill tls_fill_output(Self* loop, Connection& c, const u8* src, u32 len, u32& 
                              st);
         c.tls_out_buf.commit(tls_engine_output_len(c.tls_engine));  // commit every pass
         if (kW > 0) {
-            off = static_cast<u32>(range_int{off}.template to<i64>() +
-                                   range_int{kW}.template to<i64>());
+            const u32 written = range_int{kW}.max(range_int<0, 1>{}).to<u32>();
+            off = wrapping_add(off, written);
             if (!defer_initial_drain || off == len) {
                 if (!tls_ensure_draining<Self>(loop, c)) {
-                    out_consumed = static_cast<u32>(range_int{off}.template to<i64>() -
-                                                    range_int{kW}.template to<i64>());
+                    out_consumed = wrapping_sub(off, written);
                     return TlsFill::Fatal;
                 }
                 defer_initial_drain = false;
