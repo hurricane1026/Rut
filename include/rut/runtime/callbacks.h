@@ -401,7 +401,7 @@ extern template void on_body_send_with_early_response<IoUringEventLoop>(void*,
                                                                         IoEvent);
 
 inline u8 ascii_lower(u8 c) {
-    if (c >= 'A' && c <= 'Z') return static_cast<u8>(static_cast<i64>(c) + ('a' - 'A'));
+    if (c >= 'A' && c <= 'Z') return static_cast<u8>(range_int{c}.template to<i64>() + ('a' - 'A'));
     return c;
 }
 

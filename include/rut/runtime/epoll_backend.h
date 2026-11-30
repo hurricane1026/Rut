@@ -64,7 +64,8 @@ struct EpollBackend {
     };
     MappedArray<FdInterest> fd_interest;  // 2 * capacity entries
     static u32 fd_interest_slot(u32 conn_id, IoEventType type) {
-        return static_cast<u32>(static_cast<i64>(2) * static_cast<i64>(conn_id) +
+        return static_cast<u32>(range_int{2}.template to<i64>() *
+                                    range_int{conn_id}.template to<i64>() +
                                 ((io_event_is_upstream(type) || type == IoEventType::RelayRead)
                                      ? range_int{1}.template to<i64>()
                                      : range_int{0}.template to<i64>()));
@@ -158,9 +159,10 @@ struct EpollBackend {
     // A connection slot is closed or (re)allocated: forget its registrations.
     void forget_fd_interest(u32 conn_id) {
         if (conn_id >= connection_capacity) return;
-        const u32 slot = static_cast<u32>(static_cast<i64>(2) * static_cast<i64>(conn_id));
+        const u32 slot = static_cast<u32>(range_int{2}.template to<i64>() *
+                                          range_int{conn_id}.template to<i64>());
         reset_fd_interest(fd_interest[slot]);
-        reset_fd_interest(fd_interest[static_cast<u32>(static_cast<i64>(slot) + 1)]);
+        reset_fd_interest(fd_interest[static_cast<u32>(range_int{slot}.template to<i64>() + 1)]);
     }
     // An interest change set_fd_interest() did not make: drop records for fd
     // and age both sides' harvested readiness.

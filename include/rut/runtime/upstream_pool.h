@@ -282,11 +282,11 @@ private:
         conns[i] = UpstreamConn{};
         push_free_slot(i);
         u32 count = idle_count.load(std::memory_order_relaxed);
-        while (count > 0 &&
-               !idle_count.compare_exchange_weak(count,
-                                                 static_cast<u32>(static_cast<i64>(count) - 1),
-                                                 std::memory_order_release,
-                                                 std::memory_order_relaxed)) {
+        while (count > 0 && !idle_count.compare_exchange_weak(
+                                count,
+                                static_cast<u32>(range_int{count}.template to<i64>() - 1),
+                                std::memory_order_release,
+                                std::memory_order_relaxed)) {
         }
     }
 };

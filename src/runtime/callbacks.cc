@@ -139,25 +139,25 @@ static bool connect_authority_target_is_valid(const u8* data, u32 start, u32 end
     if (!data || end <= start) return false;
     u32 host_end = start;
     if (data[start] == '[') {
-        host_end = static_cast<u32>(static_cast<i64>(host_end) + 1);
+        host_end = static_cast<u32>(range_int{host_end}.template to<i64>() + 1);
         while (host_end < end && data[host_end] != ']') host_end++;
-        if (host_end == static_cast<u32>(static_cast<i64>(start) + 1) || host_end >= end ||
-            data[host_end] != ']')
+        if (host_end == static_cast<u32>(range_int{start}.template to<i64>() + 1) ||
+            host_end >= end || data[host_end] != ']')
             return false;
-        u32 ipv_future = static_cast<u32>(static_cast<i64>(start) + 1);
+        u32 ipv_future = static_cast<u32>(range_int{start}.template to<i64>() + 1);
         if (data[ipv_future] == 'v' || data[ipv_future] == 'V') {
-            ipv_future = static_cast<u32>(static_cast<i64>(ipv_future) + 1);
+            ipv_future = static_cast<u32>(range_int{ipv_future}.template to<i64>() + 1);
             const u32 version_start = ipv_future;
             while (ipv_future < host_end) {
                 const u8 c = data[ipv_future];
                 const bool hex =
                     (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
                 if (!hex) break;
-                ipv_future = static_cast<u32>(static_cast<i64>(ipv_future) + 1);
+                ipv_future = static_cast<u32>(range_int{ipv_future}.template to<i64>() + 1);
             }
             if (ipv_future == version_start || ipv_future >= host_end || data[ipv_future] != '.')
                 return false;
-            ipv_future = static_cast<u32>(static_cast<i64>(ipv_future) + 1);
+            ipv_future = static_cast<u32>(range_int{ipv_future}.template to<i64>() + 1);
             const u32 payload_start = ipv_future;
             for (; ipv_future < host_end; ipv_future++) {
                 const u8 c = data[ipv_future];
@@ -170,17 +170,17 @@ static bool connect_authority_target_is_valid(const u8* data, u32 start, u32 end
                 if (!unreserved && !subdelim && c != ':') return false;
             }
             if (ipv_future == payload_start) return false;
-            host_end = static_cast<u32>(static_cast<i64>(host_end) + 1);
+            host_end = static_cast<u32>(range_int{host_end}.template to<i64>() + 1);
         } else {
-            const u32 host_len =
-                static_cast<u32>(static_cast<i64>(host_end) - static_cast<i64>(start) - 1);
+            const u32 host_len = static_cast<u32>(range_int{host_end}.template to<i64>() -
+                                                  range_int{start}.template to<i64>() - 1);
             char host[128];
             if (host_len >= sizeof(host)) return false;
             __builtin_memcpy(host, data + range_int{start}.template to<i64>() + 1, host_len);
             host[host_len] = '\0';
             in6_addr address{};
             if (inet_pton(AF_INET6, host, &address) != 1) return false;
-            host_end = static_cast<u32>(static_cast<i64>(host_end) + 1);
+            host_end = static_cast<u32>(range_int{host_end}.template to<i64>() + 1);
         }
     } else {
         while (host_end < end && data[host_end] != ':') host_end++;
@@ -203,21 +203,22 @@ static bool connect_authority_target_is_valid(const u8* data, u32 start, u32 end
                 const bool hex_l =
                     (l >= '0' && l <= '9') || (l >= 'a' && l <= 'f') || (l >= 'A' && l <= 'F');
                 if (!hex_h || !hex_l) return false;
-                i = static_cast<u32>(static_cast<i64>(i) + 2);
+                i = static_cast<u32>(range_int{i}.template to<i64>() + 2);
             } else if (!unreserved && !subdelim) {
                 return false;
             }
         }
     }
     if (host_end >= end || data[host_end] != ':') return false;
-    host_end = static_cast<u32>(static_cast<i64>(host_end) + 1);
+    host_end = static_cast<u32>(range_int{host_end}.template to<i64>() + 1);
     if (host_end == end) return false;
     u32 port = 0;
     for (; host_end < end; host_end++) {
         const u8 c = data[host_end];
         if (c < '0' || c > '9') return false;
-        port = static_cast<u32>(static_cast<i64>(port) * 10 + static_cast<i64>(c) -
-                                range_int{'0'}.template to<i64>());
+        port =
+            static_cast<u32>(range_int{port}.template to<i64>() * 10 +
+                             range_int{c}.template to<i64>() - range_int{'0'}.template to<i64>());
         if (port > 65535u) return false;
     }
     return port != 0;
@@ -307,7 +308,7 @@ void capture_request_metadata(Connection& conn) {
         if (target_end > target_start) {
             const bool origin = data[target_start] == '/';
             const bool asterisk =
-                target_end == static_cast<u32>(static_cast<i64>(target_start) + 1) &&
+                target_end == static_cast<u32>(range_int{target_start}.template to<i64>() + 1) &&
                 data[target_start] == '*';
             const bool connect_authority_valid =
                 !connect || connect_authority_target_is_valid(data, target_start, target_end);
@@ -407,10 +408,10 @@ void capture_request_metadata(Connection& conn) {
             if (canon_off >= copy_len) {
                 canon_off = copy_len;
                 canon_len = 0;
-            } else if (canon_len >
-                       static_cast<u32>(static_cast<i64>(copy_len) - static_cast<i64>(canon_off))) {
-                canon_len =
-                    static_cast<u32>(static_cast<i64>(copy_len) - static_cast<i64>(canon_off));
+            } else if (canon_len > static_cast<u32>(range_int{copy_len}.template to<i64>() -
+                                                    range_int{canon_off}.template to<i64>())) {
+                canon_len = static_cast<u32>(range_int{copy_len}.template to<i64>() -
+                                             range_int{canon_off}.template to<i64>());
             }
             conn.req_path_canon =
                 Str{conn.req_path + range_int{canon_off}.template to<i64>(), canon_len};
@@ -424,7 +425,8 @@ void capture_request_metadata(Connection& conn) {
             conn.req_chunk_parser.reset();
             const u32 kBodyInBuf =
                 kLen > parser.header_end
-                    ? static_cast<u32>(static_cast<i64>(kLen) - static_cast<i64>(parser.header_end))
+                    ? static_cast<u32>(range_int{kLen}.template to<i64>() -
+                                       range_int{parser.header_end}.template to<i64>())
                     : 0;
             chunk_consumed = kBodyInBuf;
             if (kBodyInBuf > 0) {
@@ -434,11 +436,13 @@ void capture_request_metadata(Connection& conn) {
                     u32 consumed = 0, out_start = 0, out_len = 0;
                     const ChunkStatus kChunkStatus = conn.req_chunk_parser.feed(
                         body_start + range_int{pos}.template to<i64>(),
-                        static_cast<u32>(static_cast<i64>(kBodyInBuf) - static_cast<i64>(pos)),
+                        static_cast<u32>(range_int{kBodyInBuf}.template to<i64>() -
+                                         range_int{pos}.template to<i64>()),
                         &consumed,
                         &out_start,
                         &out_len);
-                    pos = static_cast<u32>(static_cast<i64>(pos) + static_cast<i64>(consumed));
+                    pos = static_cast<u32>(range_int{pos}.template to<i64>() +
+                                           range_int{consumed}.template to<i64>());
                     if (kChunkStatus == ChunkStatus::Done || kChunkStatus == ChunkStatus::NeedMore)
                         break;
                     if (kChunkStatus == ChunkStatus::Error) {
@@ -452,7 +456,7 @@ void capture_request_metadata(Connection& conn) {
                 conn.req_initial_send_len = 0;
             } else {
                 conn.req_initial_send_len =
-                    static_cast<u32>(static_cast<i64>(parser.header_end) +
+                    static_cast<u32>(range_int{parser.header_end}.template to<i64>() +
                                      range_int{chunk_consumed}.template to<i64>());
             }
         } else if (req.has_content_length && req.content_length > 0) {
@@ -461,7 +465,8 @@ void capture_request_metadata(Connection& conn) {
             conn.req_body_remaining = req.content_length;
             const u32 kBodyInBuf =
                 kLen > parser.header_end
-                    ? static_cast<u32>(static_cast<i64>(kLen) - static_cast<i64>(parser.header_end))
+                    ? static_cast<u32>(range_int{kLen}.template to<i64>() -
+                                       range_int{parser.header_end}.template to<i64>())
                     : 0;
             if (range_int{kBodyInBuf}.template to<i64>() >= conn.req_body_remaining)
                 conn.req_body_remaining = 0;
@@ -473,14 +478,16 @@ void capture_request_metadata(Connection& conn) {
         } else if (conn.req_body_mode == BodyMode::ContentLength) {
             const u32 kBodyInBuf =
                 kLen > parser.header_end
-                    ? static_cast<u32>(static_cast<i64>(kLen) - static_cast<i64>(parser.header_end))
+                    ? static_cast<u32>(range_int{kLen}.template to<i64>() -
+                                       range_int{parser.header_end}.template to<i64>())
                     : 0;
             const u32 kBodyInInitial = range_int{conn.req_content_length}
                                             .max(range_int{u32{0}})
                                             .min(range_int{kBodyInBuf})
                                             .to<u32>();
-            conn.req_initial_send_len = static_cast<u32>(
-                static_cast<i64>(parser.header_end) + range_int{kBodyInInitial}.template to<i64>());
+            conn.req_initial_send_len =
+                static_cast<u32>(range_int{parser.header_end}.template to<i64>() +
+                                 range_int{kBodyInInitial}.template to<i64>());
         }
         if (conn.req_initial_send_len > 0) {
             conn.downstream_req_size = conn.req_initial_send_len;
@@ -509,7 +516,7 @@ void capture_request_metadata(Connection& conn) {
         data[method_len] != ' ')
         return;
 
-    const u32 kPathStart = static_cast<u32>(static_cast<i64>(method_len) + 1);
+    const u32 kPathStart = static_cast<u32>(range_int{method_len}.template to<i64>() + 1);
     u32 path_len = 0;
     while (
         range_int{kPathStart}.template to<i64>() + range_int{path_len}.template to<i64>() <
@@ -541,8 +548,8 @@ void capture_request_metadata(Connection& conn) {
     u32 copy_len = path_len;
     if (copy_len >= sizeof(conn.req_path)) copy_len = sizeof(conn.req_path) - 1;
     for (u32 i = 0; i < copy_len; i++)
-        conn.req_path[i] =
-            static_cast<char>(data[static_cast<i64>(kPathStart) + static_cast<i64>(i)]);
+        conn.req_path[i] = static_cast<char>(
+            data[range_int{kPathStart}.template to<i64>() + range_int{i}.template to<i64>()]);
     conn.req_path[copy_len] = '\0';
     // The strict parser failed (no path_canon emitted), but we recovered
     // a valid origin-form request-target. Synthesize a canonical view
@@ -556,7 +563,8 @@ u32 pipeline_leftover(const Connection& conn) {
     const u32 kReqEnd = conn.req_initial_send_len;
     const u32 kBufLen = conn.recv_buf.len();
     if (kReqEnd == 0 || kReqEnd >= kBufLen) return 0;
-    return static_cast<u32>(static_cast<i64>(kBufLen) - static_cast<i64>(kReqEnd));
+    return static_cast<u32>(range_int{kBufLen}.template to<i64>() -
+                            range_int{kReqEnd}.template to<i64>());
 }
 
 PipelineTransitionResult pipeline_transition_status(const Connection& conn) {
@@ -640,8 +648,8 @@ PipelineTransitionResult pipeline_recover(Connection& conn, bool count_transitio
         conn.clear_raw_request_target_witness();
         __builtin_memmove(base + range_int{kStashLen}.template to<i64>(), base, kExisting);
         __builtin_memmove(base, src, kStashLen);
-        conn.recv_buf.set_len(
-            static_cast<u32>(static_cast<i64>(kStashLen) + static_cast<i64>(kExisting)));
+        conn.recv_buf.set_len(static_cast<u32>(range_int{kStashLen}.template to<i64>() +
+                                               range_int{kExisting}.template to<i64>()));
     }
     conn.send_buf.reset();
     return PipelineTransitionResult::Advanced;
@@ -1244,7 +1252,8 @@ u32 consume_upstream_sent(Connection& conn) {
         conn.upstream_recv_buf.reset();
         return 0;
     }
-    const u32 kRemaining = static_cast<u32>(static_cast<i64>(kTotal) - static_cast<i64>(kSent));
+    const u32 kRemaining = static_cast<u32>(range_int{kTotal}.template to<i64>() -
+                                            range_int{kSent}.template to<i64>());
     const u8* src = conn.upstream_recv_buf.data() + range_int{kSent}.template to<i64>();
     conn.upstream_recv_buf.reset();
     u8* dst = conn.upstream_recv_buf.write_ptr();

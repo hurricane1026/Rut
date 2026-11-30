@@ -71,8 +71,8 @@ struct YieldHeap {
     // entries that linger briefly between close and their deadline.
     // Derived from the shared epoll_yield::kMaxConns so the heap and
     // EpollEventLoop always agree on capacity.
-    static constexpr u32 kCap =
-        static_cast<u32>(static_cast<i64>(kMaxConns) + static_cast<i64>(256));
+    static constexpr u32 kCap = static_cast<u32>(range_int{kMaxConns}.template to<i64>() +
+                                                 range_int{256}.template to<i64>());
     MappedArray<Entry> entries;
     u32 capacity = 0;
     u32 size = 0;
@@ -84,8 +84,8 @@ struct YieldHeap {
             return capacity == connection_count
                        ? core::Expected<void, Error>{}
                        : core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
-        const u32 entry_capacity =
-            static_cast<u32>(static_cast<i64>(connection_count) + static_cast<i64>(256));
+        const u32 entry_capacity = static_cast<u32>(range_int{connection_count}.template to<i64>() +
+                                                    range_int{256}.template to<i64>());
         auto result = entries.init(entry_capacity);
         if (!result) return core::make_unexpected(result.error());
         capacity = connection_count;
@@ -127,7 +127,7 @@ struct YieldHeap {
 private:
     void sift_up(u32 i) {
         while (i > 0) {
-            u32 parent = static_cast<u32>((static_cast<i64>(i) - 1) / 2);
+            u32 parent = static_cast<u32>((range_int{i}.template to<i64>() - 1) / 2);
             if (entries[parent].deadline_ns <= entries[i].deadline_ns) break;
             Entry tmp = entries[parent];
             entries[parent] = entries[i];
@@ -515,7 +515,8 @@ public:
     }
 
     u32 active_count() const {
-        return static_cast<u32>(static_cast<i64>(connection_capacity) - static_cast<i64>(free_top));
+        return static_cast<u32>(range_int{connection_capacity}.template to<i64>() -
+                                range_int{free_top}.template to<i64>());
     }
 
     // Allocatable Connection slots remaining. Used by start_health_probe to
@@ -858,7 +859,7 @@ public:
                 return;
             }
             const u32 want = writing
-                                 ? static_cast<u32>(static_cast<i64>(r.segment_len) -
+                                 ? static_cast<u32>(range_int{r.segment_len}.template to<i64>() -
                                                     range_int{r.segment_sent}.template to<i64>())
                                  : (c.resp_body_remaining <
                                             range_int{kResponseSpliceChunkSize}.template to<i64>()
@@ -900,7 +901,7 @@ public:
                     this->close_conn(c);
                     return;
                 }
-                r.segment_sent = static_cast<u32>(static_cast<i64>(r.segment_sent) + n);
+                r.segment_sent = static_cast<u32>(range_int{r.segment_sent}.template to<i64>() + n);
                 c.resp_body_sent += range_int{n}.template to<i64>();
                 if (r.segment_sent == r.segment_len) r.segment_len = r.segment_sent = 0;
                 if (r.segment_len == 0 && c.resp_body_remaining == 0) {

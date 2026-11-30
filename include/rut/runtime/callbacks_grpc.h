@@ -82,11 +82,11 @@ inline bool grpc_attach(Http2Conn& h, GrpcExchange* x) {
 inline void grpc_queue_cancel(Http2Conn& h, u32 stream_id) {
     if (h.grpc.websocket_http1) return;  // the dedicated HTTP/1 socket closes on detach
     auto& g = h.grpc;
-    if (static_cast<i64>(g.control_len) + 13 <= static_cast<i64>(sizeof(g.control))) {
+    if (range_int{g.control_len}.template to<i64>() + 13 <= static_cast<i64>(sizeof(g.control))) {
         const u32 written = write_rst_stream(
             g.control + range_int{g.control_len}.template to<i64>(), stream_id, Http2Error::Cancel);
-        g.control_len =
-            static_cast<u32>(static_cast<i64>(g.control_len) + static_cast<i64>(written));
+        g.control_len = static_cast<u32>(range_int{g.control_len}.template to<i64>() +
+                                         range_int{written}.template to<i64>());
         return;
     }
     for (u32 i = 0; i < g.pending_cancel_count; i++)
@@ -96,12 +96,13 @@ inline void grpc_queue_cancel(Http2Conn& h, u32 stream_id) {
 inline void grpc_flush_pending_cancels(Http2Conn& h) {
     auto& g = h.grpc;
     while (g.pending_cancel_count &&
-           static_cast<i64>(sizeof(g.control)) - static_cast<i64>(g.control_len) >= 13) {
+           static_cast<i64>(sizeof(g.control)) - range_int{g.control_len}.template to<i64>() >=
+               13) {
         const u32 stream_id = g.pending_cancels[--g.pending_cancel_count];
         const u32 written = write_rst_stream(
             g.control + range_int{g.control_len}.template to<i64>(), stream_id, Http2Error::Cancel);
-        g.control_len =
-            static_cast<u32>(static_cast<i64>(g.control_len) + static_cast<i64>(written));
+        g.control_len = static_cast<u32>(range_int{g.control_len}.template to<i64>() +
+                                         range_int{written}.template to<i64>());
     }
 }
 inline void grpc_detach(Http2Conn& h, GrpcExchange* x) {
@@ -123,7 +124,7 @@ inline void grpc_detach(Http2Conn& h, GrpcExchange* x) {
 inline bool grpc_timeout(Str value, u64* micros) {
     if (value.len < 2 || value.len > 9) return false;
     i64 n = 0;
-    for (u32 i = 0; static_cast<i64>(i) + 1 < static_cast<i64>(value.len); i++) {
+    for (u32 i = 0; range_int{i}.template to<i64>() + 1 < static_cast<i64>(value.len); i++) {
         if (value.ptr[i] < '0' || value.ptr[i] > '9') return false;
         n = n * 10 + range_int{value.ptr[i]}.template to<i64>() - range_int{'0'}.template to<i64>();
     }
@@ -210,7 +211,7 @@ void grpc_observe(Loop* loop, GrpcExchange& x) {
     entry.resp_size = x.staged_response_bytes > 0xffffffffull
                           ? 0xffffffffu
                           : static_cast<u32>(x.staged_response_bytes);
-    entry.grpc_status_plus_one = static_cast<u8>(static_cast<i64>(kStatus) + 1);
+    entry.grpc_status_plus_one = static_cast<u8>(range_int{kStatus}.template to<i64>() + 1);
     if (loop->access_log && loop->live_access_log)
         loop->live_access_log->fail_protocol(EINVAL);
     else if (loop->live_access_log && !loop->live_access_log->captures_downstream_host())
@@ -317,7 +318,7 @@ bool grpc_grow_recv(Loop* loop, Connection& conn) {
     return reserve_request_receive_headroom(
         loop->pool,
         conn,
-        static_cast<u32>(static_cast<i64>(kDefaultMaxFrameSize) +
+        static_cast<u32>(range_int{kDefaultMaxFrameSize}.template to<i64>() +
                          range_int{kFrameHeaderSize}.template to<i64>()));
 }
 
@@ -365,10 +366,11 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
             char c = source.name.ptr[j];
             if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
             x.response_mutation_storage[range_int{x.response_mutation_bytes}.template to<i64>() +
-                                        static_cast<i64>(j)] = static_cast<u8>(c);
+                                        range_int{j}.template to<i64>()] = static_cast<u8>(c);
         }
-        x.response_mutation_bytes = static_cast<u32>(static_cast<i64>(x.response_mutation_bytes) +
-                                                     static_cast<i64>(source.name.len));
+        x.response_mutation_bytes =
+            static_cast<u32>(range_int{x.response_mutation_bytes}.template to<i64>() +
+                             static_cast<i64>(source.name.len));
         target.value_offset = static_cast<u16>(x.response_mutation_bytes);
         target.value_len = value_len.to<u16>();
         if (source.value.len)
@@ -376,8 +378,9 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
                                  range_int{x.response_mutation_bytes}.template to<i64>(),
                              source.value.ptr,
                              source.value.len);
-        x.response_mutation_bytes = static_cast<u32>(static_cast<i64>(x.response_mutation_bytes) +
-                                                     static_cast<i64>(source.value.len));
+        x.response_mutation_bytes =
+            static_cast<u32>(range_int{x.response_mutation_bytes}.template to<i64>() +
+                             static_cast<i64>(source.value.len));
         target.mode = static_cast<u8>(source.mode);
     }
     return true;
@@ -406,9 +409,12 @@ inline bool grpc_apply_response_mutations(GrpcExchange& x,
                     i++;
                     continue;
                 }
-                for (u32 move = static_cast<u32>(static_cast<i64>(i) + 1); move < *count; move++)
-                    headers[static_cast<u32>(static_cast<i64>(move) - 1)] = headers[move];
-                *count = static_cast<u32>(static_cast<i64>(*count) - 1);
+                for (u32 move = static_cast<u32>(range_int{i}.template to<i64>() + 1);
+                     move < *count;
+                     move++)
+                    headers[static_cast<u32>(range_int{move}.template to<i64>() - 1)] =
+                        headers[move];
+                *count = static_cast<u32>(range_int{*count}.template to<i64>() - 1);
             }
         }
         if (!remove && !h2_is_prohibited_response_header(name, mutation.name_len)) {
@@ -613,7 +619,7 @@ void grpc_response_headers(
                      j < range_int{filtered_n}.template to<i64>();
                      ++j)
                     filtered[j - 1] = filtered[j];
-                filtered_n = static_cast<u32>(static_cast<i64>(filtered_n) - 1);
+                filtered_n = static_cast<u32>(range_int{filtered_n}.template to<i64>() - 1);
             }
             if (x->ws->callback.ws_downstream_deflate.enabled) {
                 if (filtered_n == Http2Conn::kMaxHeadersPerReq)
@@ -919,12 +925,13 @@ void grpc_on_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
         }
         conn.h2->grpc.tls_verified = true;
     }
-    conn.send_progress = static_cast<u32>(static_cast<i64>(conn.send_progress) + ev.result);
+    conn.send_progress =
+        static_cast<u32>(range_int{conn.send_progress}.template to<i64>() + ev.result);
     if (conn.send_progress < conn.send_buf.len()) {
         if (!loop->submit_send(
                 conn,
                 conn.send_buf.data() + range_int{conn.send_progress}.template to<i64>(),
-                static_cast<u32>(static_cast<i64>(conn.send_buf.len()) -
+                static_cast<u32>(range_int{conn.send_buf.len()}.template to<i64>() -
                                  range_int{conn.send_progress}.template to<i64>())))
             loop->close_conn(conn);
         return;
@@ -956,28 +963,28 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
     g.busy = true;
     grpc_flush_pending_cancels(h);
     if (h.conn_recv_credit &&
-        static_cast<i64>(sizeof(g.control)) - static_cast<i64>(g.control_len) >= 26) {
+        static_cast<i64>(sizeof(g.control)) - range_int{g.control_len}.template to<i64>() >= 26) {
         u32 written = 0;
-        const auto result = h.process(
-            nullptr,
-            0,
-            g.control + range_int{g.control_len}.template to<i64>(),
-            static_cast<u32>(static_cast<i64>(sizeof(g.control)) - static_cast<i64>(g.control_len)),
-            &written);
+        const auto result = h.process(nullptr,
+                                      0,
+                                      g.control + range_int{g.control_len}.template to<i64>(),
+                                      static_cast<u32>(static_cast<i64>(sizeof(g.control)) -
+                                                       range_int{g.control_len}.template to<i64>()),
+                                      &written);
         if (result.close) {
             g.busy = false;
             loop->close_conn(conn);
             return;
         }
-        g.control_len =
-            static_cast<u32>(static_cast<i64>(g.control_len) + static_cast<i64>(written));
+        g.control_len = static_cast<u32>(range_int{g.control_len}.template to<i64>() +
+                                         range_int{written}.template to<i64>());
     }
     u8* out = conn.send_buf.write_ptr();
     u32 n = 0;
     if (!g.preface_sent) {
         __builtin_memcpy(out, kClientPreface, kClientPrefaceLen);
         n = static_cast<u32>(
-            static_cast<i64>(kClientPrefaceLen) +
+            range_int{kClientPrefaceLen}.template to<i64>() +
             static_cast<i64>(write_settings_frame(
                 out + range_int{kClientPrefaceLen}.template to<i64>(), h.our_settings)));
         g.preface_sent = true;
@@ -1133,21 +1140,22 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
             downstreams[downstream_count++] = {
                 x->downstream, x->downstream->h2, x->downstream->handler_gen};
     }
-    const auto result = h.process(
-        conn.recv_buf.data(),
-        conn.recv_buf.len(),
-        g.control + range_int{g.control_len}.template to<i64>(),
-        static_cast<u32>(static_cast<i64>(sizeof(g.control)) - static_cast<i64>(g.control_len)),
-        &written);
-    g.control_len = static_cast<u32>(static_cast<i64>(g.control_len) + static_cast<i64>(written));
+    const auto result = h.process(conn.recv_buf.data(),
+                                  conn.recv_buf.len(),
+                                  g.control + range_int{g.control_len}.template to<i64>(),
+                                  static_cast<u32>(static_cast<i64>(sizeof(g.control)) -
+                                                   range_int{g.control_len}.template to<i64>()),
+                                  &written);
+    g.control_len = static_cast<u32>(range_int{g.control_len}.template to<i64>() +
+                                     range_int{written}.template to<i64>());
     grpc_flush_pending_cancels(h);
     if (result.consumed > conn.recv_buf.len()) {
         g.busy = false;
         loop->close_conn(conn);
         return;
     }
-    const u32 remaining =
-        static_cast<u32>(static_cast<i64>(conn.recv_buf.len()) - static_cast<i64>(result.consumed));
+    const u32 remaining = static_cast<u32>(range_int{conn.recv_buf.len()}.template to<i64>() -
+                                           range_int{result.consumed}.template to<i64>());
     if (remaining)
         __builtin_memmove(conn.recv_slice,
                           conn.recv_slice + range_int{result.consumed}.template to<i64>(),
@@ -1394,7 +1402,7 @@ template <typename Loop>
         fresh = true;
     }
     const u32 usid =
-        static_cast<u32>(static_cast<i64>(up->h2->last_stream_id) + 2 -
+        static_cast<u32>(range_int{up->h2->last_stream_id}.template to<i64>() + 2 -
                          range_int{up->h2->last_stream_id == 0 ? 1 : 0}.template to<i64>());
     auto* stream = up->h2->open_stream(usid);
     auto* down_stream = down.h2->find_stream(sid);
@@ -1434,8 +1442,9 @@ template <typename Loop>
                 const char kCh = header.name.ptr[j];
                 name[j] = kCh >= 'A' && kCh <= 'Z' ? static_cast<char>(kCh + 'a' - 'A') : kCh;
             }
-            inspected_name_bytes = static_cast<u32>(static_cast<i64>(inspected_name_bytes) +
-                                                    static_cast<i64>(header.name.len));
+            inspected_name_bytes =
+                static_cast<u32>(range_int{inspected_name_bytes}.template to<i64>() +
+                                 static_cast<i64>(header.name.len));
             const hpack::Header kNormalized{{name, header.name.len}, header.value};
             if (grpc_request_header_allowed(kNormalized)) filtered[filtered_n++] = kNormalized;
         }
@@ -1620,7 +1629,7 @@ u32 grpc_pump_downstream(Loop* loop, Connection& down, u8* out, u32 cap) {
                 if (range_int{amount}.template to<i64>() >
                     range_int{room}.template to<i64>() -
                         range_int{kFrameHeaderSize}.template to<i64>())
-                    amount = static_cast<u32>(static_cast<i64>(room) -
+                    amount = static_cast<u32>(range_int{room}.template to<i64>() -
                                               range_int{kFrameHeaderSize}.template to<i64>());
                 if (amount > h.peer_settings.max_frame_size)
                     amount = h.peer_settings.max_frame_size;
@@ -1656,7 +1665,8 @@ u32 grpc_pump_downstream(Loop* loop, Connection& down, u8* out, u32 cap) {
                 __builtin_memcpy(kFrameOut, x->response_trailers, n);
                 done = true;
             }
-            total = static_cast<u32>(static_cast<i64>(total) + static_cast<i64>(n));
+            total = static_cast<u32>(range_int{total}.template to<i64>() +
+                                     range_int{n}.template to<i64>());
             Connection* up = x->upstream;
             if (done) {
                 x->response_end_sent = true;
@@ -1981,7 +1991,7 @@ bool grpc_start_synth(H2Dispatch<Loop>& d,
             continue;
         if (n >= Http2Conn::kMaxHeadersPerReq ||
             static_cast<i64>(header.name.len) >
-                static_cast<i64>(sizeof(names)) - static_cast<i64>(used))
+                static_cast<i64>(sizeof(names)) - range_int{used}.template to<i64>())
             return false;
         for (u32 j = 0; j < header.name.len; j++) {
             char c = header.name.ptr[j];
@@ -1991,8 +2001,9 @@ bool grpc_start_synth(H2Dispatch<Loop>& d,
         hs[n] = {{reinterpret_cast<const char*>(names + range_int{used}.template to<i64>()),
                   header.name.len},
                  header.value};
-        n = static_cast<u32>(static_cast<i64>(n) + 1);
-        used = static_cast<u32>(static_cast<i64>(used) + static_cast<i64>(header.name.len));
+        n = static_cast<u32>(range_int{n}.template to<i64>() + 1);
+        used = static_cast<u32>(range_int{used}.template to<i64>() +
+                                static_cast<i64>(header.name.len));
     }
     return grpc_start(d.loop, *d.conn, sid, cfg, uid, hs, n, req, end);
 }

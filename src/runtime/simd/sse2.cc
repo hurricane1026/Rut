@@ -56,7 +56,7 @@ u32 scan_header_value(const u8* buf, u32 pos_in, u32 end) {
                 u32 cr_pos = static_cast<u32>(__builtin_ctz(static_cast<u32>(cr_mask)));
                 int real_bad = (bad_mask & ((1 << cr_pos) - 1)) & ~cr_mask;
                 if (real_bad) return static_cast<u32>(-1);
-                return static_cast<u32>(pos + static_cast<i64>(cr_pos));
+                return static_cast<u32>(pos + range_int{cr_pos}.template to<i64>());
             }
             if (bad_mask & ~cr_mask) return static_cast<u32>(-1);
         }
@@ -99,15 +99,15 @@ u32 scan_uri(const u8* buf, u32 pos_in, u32 end, u32* canon_end_out) {
                                 ? static_cast<u32>(
                                       pos + range_int{__builtin_ctz(static_cast<u32>(qf_before_sp))}
                                                 .template to<i64>())
-                                : static_cast<u32>(pos + static_cast<i64>(sp_pos));
+                                : static_cast<u32>(pos + range_int{sp_pos}.template to<i64>());
             }
             *canon_end_out = canon_end;
-            return static_cast<u32>(pos + static_cast<i64>(sp_pos));
+            return static_cast<u32>(pos + range_int{sp_pos}.template to<i64>());
         }
         if (bad_mask) return static_cast<u32>(-1);
         if (qf_mask && canon_end == end) {
-            canon_end =
-                static_cast<u32>(pos + static_cast<i64>(__builtin_ctz(static_cast<u32>(qf_mask))));
+            canon_end = static_cast<u32>(
+                pos + range_int{__builtin_ctz(static_cast<u32>(qf_mask))}.template to<i64>());
         }
         pos += 16;
     }
@@ -137,7 +137,7 @@ u32 scan_header_name(const u8* buf, u32 pos_in, u32 end) {
             for (i64 j = pos; j < pos + range_int{colon_pos}.template to<i64>(); j++) {
                 if (!kTokenTable[buf[j]]) return static_cast<u32>(-1);
             }
-            return static_cast<u32>(pos + static_cast<i64>(colon_pos));
+            return static_cast<u32>(pos + range_int{colon_pos}.template to<i64>());
         }
         for (i64 j = pos; j < pos + 16; j++) {
             if (!kTokenTable[buf[j]]) return static_cast<u32>(-1);

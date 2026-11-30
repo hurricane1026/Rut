@@ -494,7 +494,7 @@ struct IoUringBackend {
     bool provided_buffer_id_valid(u16 buf_id) const {
         if (buf_id < kProvidedBufCount) return true;
         return large_buf_ring != nullptr && buf_id >= kLargeProvidedBufIdBase &&
-               static_cast<u32>(static_cast<i64>(buf_id) -
+               static_cast<u32>(range_int{buf_id}.template to<i64>() -
                                 range_int{kLargeProvidedBufIdBase}.template to<i64>()) <
                    kLargeProvidedBufCount;
     }
@@ -505,7 +505,7 @@ struct IoUringBackend {
         if (buf_id < kProvidedBufCount)
             return buf_base + range_int{buf_id}.template to<i64>() * kProvidedBufSize;
         return large_buf_base +
-               static_cast<i64>(static_cast<i64>(buf_id) -
+               static_cast<i64>(range_int{buf_id}.template to<i64>() -
                                 range_int{kLargeProvidedBufIdBase}.template to<i64>()) *
                    kLargeProvidedBufSize;
     }
@@ -548,7 +548,8 @@ private:
             fatal_error.store(EPROTO, std::memory_order_release);
             return false;
         }
-        pending = static_cast<u32>(static_cast<i64>(pending) - static_cast<i64>(flushed));
+        pending = static_cast<u32>(range_int{pending}.template to<i64>() -
+                                   range_int{flushed}.template to<i64>());
         return true;
     }
 
@@ -598,12 +599,13 @@ private:
         // table right after).  It exists so a future caller that resets without
         // unmapping stays correct.  Walks only the live windows, never the table.
         if (downstream_recv_terminal_windows != nullptr) {
-            const u32 ring_mask =
-                static_cast<u32>(static_cast<i64>(downstream_recv_terminal_window_capacity) - 1);
+            const u32 ring_mask = static_cast<u32>(
+                range_int{downstream_recv_terminal_window_capacity}.template to<i64>() - 1);
             for (u32 i = 0; i < downstream_recv_terminal_window_count; i++) {
                 auto& window = downstream_recv_terminal_windows
-                    [static_cast<u32>(static_cast<i64>(downstream_recv_terminal_window_start) +
-                                      range_int{i}.template to<i64>()) &
+                    [static_cast<u32>(
+                         range_int{downstream_recv_terminal_window_start}.template to<i64>() +
+                         range_int{i}.template to<i64>()) &
                      ring_mask];
                 const u32 conn_id = terminal_window_conn_id(window.user_data);
                 if (downstream_recv_terminal_slots != nullptr &&

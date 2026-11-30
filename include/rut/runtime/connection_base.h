@@ -558,8 +558,8 @@ struct ConnectionBase {
         auto reanchor = [&](Str& value) {
             if (value.ptr == nullptr) return;
             const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
-            if (ptr < old_base ||
-                ptr + static_cast<i64>(value.len) > old_base + static_cast<i64>(old_len))
+            if (ptr < old_base || ptr + static_cast<i64>(value.len) >
+                                      old_base + range_int{old_len}.template to<i64>())
                 return;
             value.ptr = reinterpret_cast<const char*>(new_base + (ptr - old_base));
         };
@@ -575,8 +575,8 @@ struct ConnectionBase {
             auto& value = resp_header_mutations[i].value;
             if (value.ptr == nullptr) continue;
             const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
-            if (ptr < old_base ||
-                ptr + static_cast<i64>(value.len) > old_base + static_cast<i64>(old_len))
+            if (ptr < old_base || ptr + static_cast<i64>(value.len) >
+                                      old_base + range_int{old_len}.template to<i64>())
                 continue;
             value.ptr = reinterpret_cast<const char*>(new_base + (ptr - old_base));
         }
@@ -1768,7 +1768,8 @@ struct ConnectionBase {
                 return invalid;
         }
         if (method == nullptr ||
-            req_raw_target_offset != static_cast<u32>(static_cast<i64>(method_length) + 1) ||
+            req_raw_target_offset !=
+                static_cast<u32>(range_int{method_length}.template to<i64>() + 1) ||
             method_length >= req_header_end || base[method_length] != ' ')
             return invalid;
         for (u32 i = 0; i < method_length; i++) {
@@ -2128,9 +2129,10 @@ struct ConnectionBase {
             response_body_tail.head == nullptr || response_body_tail.head->next == nullptr)
             return first;
         const auto* next = response_body_tail.head->next;
-        const u32 second =
-            static_cast<u32>(static_cast<i64>(next->len) - static_cast<i64>(next->offset));
-        return static_cast<u32>(static_cast<i64>(first) + static_cast<i64>(second));
+        const u32 second = static_cast<u32>(range_int{next->len}.template to<i64>() -
+                                            range_int{next->offset}.template to<i64>());
+        return static_cast<u32>(range_int{first}.template to<i64>() +
+                                range_int{second}.template to<i64>());
     }
     bool buffered_response_send_range_is_valid(u32 len) const {
         const u32 first = buffered_response_front_size();
@@ -2145,7 +2147,7 @@ struct ConnectionBase {
                response_send_vector.first_size == first && response_send_vector.total_size == len;
     }
     u32 buffered_response_len() const {
-        return static_cast<u32>(static_cast<i64>(upstream_recv_buf.len()) +
+        return static_cast<u32>(range_int{upstream_recv_buf.len()}.template to<i64>() +
                                 range_int{response_body_tail.size}.template to<i64>());
     }
     const u8* buffered_response_data() const {

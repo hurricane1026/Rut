@@ -34,14 +34,15 @@ bool decode(Str in, char* out, u32 capacity, u32& length) {
         else
             return false;
         accumulator = (accumulator << 6) | value;
-        bits = static_cast<u32>(static_cast<i64>(bits) + 6);
+        bits = static_cast<u32>(range_int{bits}.template to<i64>() + 6);
         if (bits >= 8) {
-            bits = static_cast<u32>(static_cast<i64>(bits) - 8);
+            bits = static_cast<u32>(range_int{bits}.template to<i64>() - 8);
             if (length == capacity) return false;
             out[length++] = static_cast<char>((accumulator >> bits) & 255);
         }
     }
-    return bits == 0 || (accumulator & static_cast<u32>(static_cast<i64>(1 << bits) - 1)) == 0;
+    return bits == 0 ||
+           (accumulator & static_cast<u32>(range_int{1 << bits}.template to<i64>() - 1)) == 0;
 }
 struct Publication {
     json::Document& document;
@@ -149,7 +150,8 @@ bool decode_with_key(RsaSha256Verifier* verifier,
     }
     char signature[512];
     if (!decode({token.ptr + range_int{second}.template to<i64>() + 1,
-                 static_cast<u32>(static_cast<i64>(token_len) - static_cast<i64>(second) - 1)},
+                 static_cast<u32>(range_int{token_len}.template to<i64>() -
+                                  range_int{second}.template to<i64>() - 1)},
                 signature,
                 sizeof(signature),
                 length) ||
@@ -161,7 +163,8 @@ bool decode_with_key(RsaSha256Verifier* verifier,
         return false;
     const u32 limit = capacity < json::kMaxBytes ? capacity : json::kMaxBytes;
     if (!decode({token.ptr + range_int{first}.template to<i64>() + 1,
-                 static_cast<u32>(static_cast<i64>(second) - static_cast<i64>(first) - 1)},
+                 static_cast<u32>(range_int{second}.template to<i64>() -
+                                  range_int{first}.template to<i64>() - 1)},
                 payload_out,
                 limit,
                 length) ||

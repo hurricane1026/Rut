@@ -14,7 +14,7 @@ namespace rut {
 
 // Callers validate these identifiers before indexing the corresponding table.
 inline u16 response_read_deadline_prevalidated_index(u16 value) {
-    return static_cast<u16>(static_cast<i64>(value) - static_cast<i64>(1));
+    return static_cast<u16>(range_int{value}.template to<i64>() - range_int{1}.template to<i64>());
 }
 
 // Reuse is admitted only for the bodyless plaintext GET buffering profile.
@@ -152,7 +152,8 @@ struct CompleteContentLengthResponseClassification {
     while (cursor < value.len) {
         const u8 byte = static_cast<u8>(value.ptr[cursor]);
         if (byte < '0' || byte > '9') break;
-        const u64 digit = static_cast<u64>(static_cast<i64>(byte) - static_cast<i64>('0'));
+        const u64 digit = static_cast<u64>(range_int{byte}.template to<i64>() -
+                                           range_int{'0'}.template to<i64>());
         u64 scaled = 0;
         if (mul_overflow(parsed, u64{10}, &scaled) || add_overflow(scaled, digit, &parsed))
             return false;
@@ -244,8 +245,8 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
         if (require_canonical &&
             (header.name.len != sizeof(kName) - 1u ||
              __builtin_memcmp(header.name.ptr, kName, sizeof(kName) - 1u) != 0 ||
-             header.raw_value.len !=
-                 static_cast<u32>(static_cast<i64>(header.value.len) + static_cast<i64>(1)) ||
+             header.raw_value.len != static_cast<u32>(static_cast<i64>(header.value.len) +
+                                                      range_int{1}.template to<i64>()) ||
              header.raw_value.ptr[0] != ' ' ||
              __builtin_memcmp(header.raw_value.ptr + 1, header.value.ptr, header.value.len) != 0))
             return false;
@@ -1038,8 +1039,8 @@ inline bool response_read_deadline_fixed_upload_materialization_is_stable(
     bool allow_retired_episode = false) {
     const RouteConfig* cfg = c.request_config;
     if (cfg == nullptr || !cfg->policy_bundle_id_is_valid(bundle_id) ||
-        cfg->policy_bundles[static_cast<u16>(static_cast<i64>(bundle_id) - 1)].response_buffering !=
-            buffering ||
+        cfg->policy_bundles[static_cast<u16>(range_int{bundle_id}.template to<i64>() - 1)]
+                .response_buffering != buffering ||
         !response_read_deadline_fixed_upload_profile_method_admitted(
             profile, c.req_method, buffering) ||
         proof.handler_generation == 0 || proof.handler_generation != c.handler_gen ||
@@ -1051,11 +1052,11 @@ inline bool response_read_deadline_fixed_upload_materialization_is_stable(
         proof.raw_header_end == 0 || proof.raw_content_length == 0 ||
         proof.raw_total_length <= proof.raw_header_end ||
         proof.raw_content_length !=
-            static_cast<u64>(static_cast<i64>(proof.raw_total_length) -
+            static_cast<u64>(range_int{proof.raw_total_length}.template to<i64>() -
                              range_int{proof.raw_header_end}.template to<i64>()) ||
         proof.rewritten_header_end == 0 ||
         proof.rewritten_total_length <= proof.rewritten_header_end ||
-        static_cast<u64>(static_cast<i64>(proof.rewritten_total_length) -
+        static_cast<u64>(range_int{proof.rewritten_total_length}.template to<i64>() -
                          range_int{proof.rewritten_header_end}.template to<i64>()) !=
             proof.raw_content_length ||
         proof.expected_upload_length != proof.rewritten_total_length ||
@@ -1144,7 +1145,8 @@ inline bool fixed_upload_head_success_proof_is_stable(
         !response_read_deadline_fixed_upload_materialization_is_stable(
             c, proof, profile, true, bundle_id, route_method, buffering, allow_retired_episode))
         return false;
-    const auto& bundle = config->policy_bundles[static_cast<u16>(static_cast<i64>(bundle_id) - 1)];
+    const auto& bundle =
+        config->policy_bundles[static_cast<u16>(range_int{bundle_id}.template to<i64>() - 1)];
     if (bundle.response_buffering != buffering ||
         bundle.response_policy_id != c.response_policy_id ||
         bundle.failure_policy_id != c.failure_policy_id ||
@@ -1154,11 +1156,10 @@ inline bool fixed_upload_head_success_proof_is_stable(
         !config->failure_policy_id_is_valid(bundle.failure_policy_id) ||
         !config->timeout_failure_policy_id_is_valid(bundle.timeout_failure_policy_id))
         return false;
-    const auto& response =
-        config
-            ->response_policies[static_cast<u16>(static_cast<i64>(bundle.response_policy_id) - 1)];
-    const auto& failure =
-        config->failure_policies[static_cast<u16>(static_cast<i64>(bundle.failure_policy_id) - 1)];
+    const auto& response = config->response_policies[static_cast<u16>(
+        range_int{bundle.response_policy_id}.template to<i64>() - 1)];
+    const auto& failure = config->failure_policies[static_cast<u16>(
+        range_int{bundle.failure_policy_id}.template to<i64>() - 1)];
     const auto& timeout = config->failure_policies[static_cast<u16>(
         range_int{bundle.timeout_failure_policy_id}.template to<i64>() - 1)];
     if (!admitted_response_policy_valid(response) ||

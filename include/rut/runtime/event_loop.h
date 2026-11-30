@@ -697,7 +697,7 @@ public:
         if (whole_ms >= static_cast<u64>(INT32_MAX))
             return limit < static_cast<u32>(INT32_MAX) ? limit : static_cast<u32>(INT32_MAX);
         const i64 ms = static_cast<i64>(whole_ms) + (remaining % 1'000'000 != 0 ? 1 : 0);
-        return ms < static_cast<i64>(limit) ? static_cast<u32>(ms) : limit;
+        return ms < range_int{limit}.template to<i64>() ? static_cast<u32>(ms) : limit;
     }
 
     bool attach_shard_work(BackgroundTimerDispatch& dispatch,
@@ -1157,9 +1157,10 @@ public:
                         if (budget == 0) {
                             health_probe_backend_cursor[u] = static_cast<u8>(b);
                             health_probe_sweep_cursor =
-                                issued_here ? static_cast<u32>((static_cast<i64>(u) + 1) %
-                                                               range_int{n}.template to<i64>())
-                                            : u;
+                                issued_here
+                                    ? static_cast<u32>((range_int{u}.template to<i64>() + 1) %
+                                                       range_int{n}.template to<i64>())
+                                    : u;
                             return;
                         }
                         if (start_health_probe(&self(), static_cast<u16>(u), b)) {
@@ -1173,7 +1174,8 @@ public:
                                                 range_int{count}.template to<i64>());
                         }
                     }
-                    next_cursor = static_cast<u32>((static_cast<i64>(u) + 1) % static_cast<i64>(n));
+                    next_cursor = static_cast<u32>((range_int{u}.template to<i64>() + 1) %
+                                                   range_int{n}.template to<i64>());
                     cursor_advanced = true;
                     continue;
                 }
@@ -1203,7 +1205,8 @@ public:
                 if (all_issued)
                     health_probe_deadline_ns[u] = deadline_after(now, up.hc_interval_ms);
                 if (all_issued) {
-                    next_cursor = static_cast<u32>((static_cast<i64>(u) + 1) % static_cast<i64>(n));
+                    next_cursor = static_cast<u32>((range_int{u}.template to<i64>() + 1) %
+                                                   range_int{n}.template to<i64>());
                     cursor_advanced = true;
                 } else if (budget == 0) {
                     health_probe_sweep_cursor = u;
@@ -1690,7 +1693,8 @@ public:
     // Includes pending_free slots: they're closed but still waiting for
     // CQEs, so drain must keep running until they're reclaimed too.
     u32 active_count() const {
-        return static_cast<u32>(static_cast<i64>(connection_capacity) - static_cast<i64>(free_top));
+        return static_cast<u32>(range_int{connection_capacity}.template to<i64>() -
+                                range_int{free_top}.template to<i64>());
     }
 
     // Allocatable Connection slots remaining (free_stack depth). Used by
@@ -1943,8 +1947,8 @@ public:
                                               c.upstream_fd >= 0);
                     }
                 }();
-                c.pending_ops =
-                    static_cast<u32>(static_cast<i64>(c.pending_ops) + static_cast<i64>(cancelled));
+                c.pending_ops = static_cast<u32>(range_int{c.pending_ops}.template to<i64>() +
+                                                 range_int{cancelled}.template to<i64>());
             }
         }
         if (c.fd >= 0) {
