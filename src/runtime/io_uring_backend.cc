@@ -3,6 +3,7 @@
 #include "background_timer_eventfd.h"
 #include "core/expected.h"
 #include "io_uring_send_target.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/callbacks.h"
@@ -119,7 +120,7 @@ static i32 io_uring_enter_until(i32 fd, u32 to_submit, u32 flags, u64 deadline_n
     const u64 now = monotonic_ns();
     if (deadline_ns <= now) return io_uring_enter(fd, to_submit, 0, flags);
     u64 ns = 0;
-    (void)__builtin_sub_overflow(deadline_ns, now, &ns);
+    if (sub_overflow(deadline_ns, now, &ns)) return io_uring_enter(fd, to_submit, 0, flags);
     IoTimespec timeout{};
     const u64 seconds = ns / 1'000'000'000;
     if (seconds > static_cast<u64>(INT64_MAX))

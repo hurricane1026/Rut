@@ -691,7 +691,7 @@ public:
         const u64 now = monotonic_ns();
         if (deadline <= now) return 0;
         u64 remaining = 0;
-        (void)__builtin_sub_overflow(deadline, now, &remaining);
+        if (sub_overflow(deadline, now, &remaining)) return 0;
         const u64 whole_ms = remaining / 1'000'000;
         // epoll takes a signed millisecond timeout. Saturate before rounding.
         if (whole_ms >= static_cast<u64>(INT32_MAX))
