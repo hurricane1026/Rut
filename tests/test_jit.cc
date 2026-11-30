@@ -288,6 +288,75 @@ TEST(helpers, ip_in_cidr_validates_strict_ipv4_cidr_and_masks) {
     CHECK_EQ(rut_helper_ip_in_cidr(ip_10, "x", i64{UINT32_MAX} + 1), 0u);
 }
 
+TEST(helpers, time_now_unix_reads_wall_clock_and_virtual_override_fails_closed) {
+    i64 sec = 0;
+    CHECK_EQ(rut_helper_time_now_unix(&sec), 1u);
+    CHECK(sec > 1700000000LL);
+    CHECK_EQ(rut_helper_time_now_unix(nullptr), 0u);
+
+    const i64 kFake = 1760000123LL;
+    const i64* prev = rut_helper_time_set_virtual_unix_sec(&kFake);
+    CHECK_EQ(rut_helper_time_now_unix(&sec), 1u);
+    CHECK_EQ(sec, kFake);
+
+    const i64 kBad = 0;
+    rut_helper_time_set_virtual_unix_sec(&kBad);
+    CHECK_EQ(rut_helper_time_now_unix(&sec), 0u);
+    CHECK_EQ(sec, 0);
+    rut_helper_time_set_virtual_unix_sec(prev);
+}
+
+TEST(jit, time_now_unix_executes_with_guard_let_and_fallback) {
+    const char* source = R"rut(
+route GET "/unix" {
+    guard let ts = time.nowUnix() else { return 503 }
+    if ts >= 1760000000 { return 200 } else { return 403 }
+})rut";
+    for (u8 opt : {0u, 2u}) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = static_cast<OptLevel>(opt);
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+
+        const std::string request = "GET /unix HTTP/1.1\r\nHost: local\r\n\r\n";
+        auto run_with_clock = [&](const i64* fake_ptr) -> u16 {
+            const i64* prev = rut_helper_time_set_virtual_unix_sec(fake_ptr);
+            const auto result =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(request.data()),
+                                              request.size(),
+                                              nullptr));
+            rut_helper_time_set_virtual_unix_sec(prev);
+            return result.status_code;
+        };
+
+        const i64 kOk = 1760000500LL;
+        const i64 kOld = 1700000000LL;
+        const i64 kInvalid = -1;
+        CHECK_EQ(run_with_clock(&kOk), 200);
+        CHECK_EQ(run_with_clock(&kOld), 403);
+        CHECK_EQ(run_with_clock(&kInvalid), 503);
+
+        engine.shutdown();
+        rir.destroy();
+    }
+}
+
 TEST(jit, ip_in_cidr_executes_with_parsed_and_literal_cidrs) {
     const char* source = R"rut(
 route GET "/allow" {

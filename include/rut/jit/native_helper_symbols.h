@@ -162,6 +162,7 @@
     X(rut_helper_notify_cache_set_to_shard)           \
     X(rut_helper_cache_set_bound)                     \
     X(rut_helper_time_now_micros)                     \
+    X(rut_helper_time_now_unix)                       \
     X(rut_helper_time_unlatch)
 
 namespace rut {

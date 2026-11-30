@@ -2380,6 +2380,11 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!out) return frontend_error(FrontendError::OutOfMemory, span);
         return out.value();
     }
+    if (value.kind == MirValueKind::TimeNowUnix) {
+        auto out = b.emit_time_now_unix({span.line, span.col});
+        if (!out) return frontend_error(FrontendError::OutOfMemory, span);
+        return out.value();
+    }
     if (value.kind == MirValueKind::ReqRemoteAddr) {
         auto v = b.emit_req_remote_addr({span.line, span.col});
         if (!v) return frontend_error(FrontendError::OutOfMemory, span);

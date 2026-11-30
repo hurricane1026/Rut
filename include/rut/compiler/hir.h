@@ -255,6 +255,8 @@ enum class HirExprKind : u8 {
     WidenI64,
     // `time.nowMicros()` — monotonic microseconds, type I64, nullary.
     TimeNowMicros,
+    // `time.nowUnix()` — wall-clock Unix seconds, type Optional<I64>, nullary.
+    TimeNowUnix,
     BearerMatches,
     BasicMatches,
     HmacSha256Matches,

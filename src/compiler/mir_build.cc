@@ -1119,6 +1119,11 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.type = MirTypeKind::I64;
         return v;
     }
+    if (expr.kind == HirExprKind::TimeNowUnix) {
+        v.kind = MirValueKind::TimeNowUnix;
+        v.type = MirTypeKind::I64;
+        return v;
+    }
     if (expr.kind == HirExprKind::ReqRemoteAddr) {
         v.kind = MirValueKind::ReqRemoteAddr;
         v.type = MirTypeKind::IP;

@@ -2346,7 +2346,9 @@ crypto:  aesGcmEncrypt/Decrypt randomBytes(n) uuid()
 encode:  base64 base64url hex urlEncode urlDecode htmlDecode unicodeNormalize
 time:    time.nowMicros() -> i64 (monotonic µs; latched per invocation — all
          uses in one request or message callback see the same value)
-         — now()/time(s)/Duration arithmetic still ⏳
+         time.nowUnix() -> i64? (wall-clock Unix seconds via CLOCK_REALTIME;
+         nil on clock failure or non-positive epoch; rejected in wait routes)
+         — time(s)/Duration arithmetic still ⏳
 math:    max(a, b) min(a, b) (integer builtins; imported lib/math.rut also
          provides generic math.min/max/clamp)
 misc:    env(k) json(v) log.info/warn/error(msg, key: val, ...)

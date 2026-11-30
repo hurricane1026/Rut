@@ -306,6 +306,7 @@ enum class Opcode : u8 {
     // ── Domain operations ──
     Uuid,            // %r = uuid -> Optional(str), request-owned CSPRNG result
     TimeNowMicros,   // %r = time.now_micros        → i64 (monotonic µs; fresh clock read)
+    TimeNowUnix,     // %r = time.now_unix          → Optional(i64) (wall-clock Unix seconds)
     IpInCidr,        // %r = ip.in_cidr %ip, cidr   → bool
     HashHmacSha256,  // %r = hash.hmac_sha256 %k,%d → Bytes
     BytesHex,        // %r = bytes.hex %b            → str

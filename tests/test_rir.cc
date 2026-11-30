@@ -3334,6 +3334,33 @@ TEST(RirVerifier, IpInCidrRequiresIpAndCidrCarrier) {
     tc.destroy();
 }
 
+TEST(RirVerifier, TimeNowUnixRequiresOptionalI64CarrierAndZeroOperands) {
+    TestContext tc;
+    REQUIRE(tc.init());
+    Builder b;
+    b.init(&tc.mod);
+    auto* fn = V(b.create_function(lit("time_unix"), lit("/"), 'P'));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    const auto ts = V(b.emit_time_now_unix());
+    const auto number = V(b.emit_const_i32(1));
+    VOK(b.emit_ret_status(204));
+    REQUIRE(verify_function(fn).ok);
+    auto& inst = fn->entry()->insts[0];
+    const auto saved = inst;
+    for (i64 mode = 0; mode < 3; ++mode) {
+        inst = saved;
+        if (mode == 0) inst.operand_count = 1;
+        if (mode == 1) inst.result = number;
+        if (mode == 2) inst.result = kNoValue;
+        CHECK_FALSE(verify_function(fn).ok);
+    }
+    inst = saved;
+    CHECK(verify_function(fn).ok);
+    (void)ts;
+    tc.destroy();
+}
+
 TEST(RirVerifier, StringSplitRejectsForgedOperandAndResultCarriers) {
     TestContext tc;
     REQUIRE(tc.init());
