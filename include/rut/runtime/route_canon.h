@@ -25,6 +25,7 @@
 // Output: a Str view into the input buffer. Never allocates, never
 // touches bytes outside the input range.
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 namespace rut {
@@ -56,9 +57,9 @@ inline Str finalize_path_canonical(const char* ptr, u32 len) {
     u32 lo = 0;
     while (lo < len && ptr[lo] == '/') lo++;
     u32 hi = len;
-    while (hi > lo && ptr[static_cast<i64>(hi) - 1] == '/') --hi;
-    return Str{ptr + static_cast<i64>(lo),
-               static_cast<u32>(static_cast<i64>(hi) - static_cast<i64>(lo))};
+    while (hi > lo && ptr[range_int{hi}.template to<i64>() - 1] == '/') --hi;
+    return Str{ptr + range_int{lo}.template to<i64>(),
+               u32(range_int{hi}.template to<i64>() - range_int{lo}.template to<i64>())};
 }
 
 // Canonicalize a raw URI: scan for first '?'/'#' to find the canon-end

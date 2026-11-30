@@ -1,21 +1,25 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 #include <arpa/inet.h>
 
 namespace rut {
 inline char route_host_lower(char byte) {
-    return byte >= 'A' && byte <= 'Z' ? static_cast<char>(static_cast<i64>(byte) + 'a' - 'A')
-                                      : byte;
+    range_int<'A', 'Z' + 1> upper;
+    if (!upper.try_set(u8(byte))) return byte;
+    return char((upper + range_int<'a' - 'A', 'a' - 'A' + 1>{}).to<u8>());
 }
 inline bool route_host_ipv6(Str host, in6_addr* address) {
-    if (!host.ptr || host.len < 4 || host.len > 47 || host.ptr[0] != '[' ||
-        host.ptr[static_cast<i64>(host.len) - 1] != ']')
+    range_int<4, 48> length;
+    if (!host.ptr || !length.try_set(host.len) || host.ptr[0] != '[' ||
+        host.ptr[(length - range_int<1, 2>{}).index()] != ']')
         return false;
     char text[46];
-    __builtin_memcpy(text, host.ptr + 1, static_cast<i64>(host.len) - 2);
-    text[static_cast<i64>(host.len) - 2] = '\0';
+    const auto kTextLength = length - range_int<2, 3>{};
+    __builtin_memcpy(text, host.ptr + 1, kTextLength.to<u32>());
+    text[kTextLength.index()] = '\0';
     return inet_pton(AF_INET6, text, address) == 1;
 }
 inline bool route_host_equal(Str lhs, Str rhs) {
@@ -39,14 +43,21 @@ inline bool route_host_pattern_valid(Str host) {
     u32 end = host.len;
     if (host.len > 2 && host.ptr[0] == '*' && host.ptr[1] == '.')
         begin = 2;
-    else if (host.len > 2 && host.ptr[static_cast<i64>(end) - 1] == '*' &&
-             host.ptr[static_cast<i64>(end) - 2] == '.')
-        end = static_cast<u32>(static_cast<i64>(end) - 2);
+    else if (host.len > 2) {
+        range_int<3, 254> host_length;
+        if (!host_length.try_set(host.len)) return false;
+        const auto kSuffixOffset = host_length - range_int<2, 3>{};
+        if (Str{host.ptr + kSuffixOffset.index(), 2}.eq(lit_str(".*")) && !kSuffixOffset.to(&end))
+            return false;
+    }
     u32 label = 0;
     for (u32 i = begin; i < end; i++) {
         const char kByte = route_host_lower(host.ptr[i]);
         if (kByte == '.') {
-            if (label == 0 || host.ptr[static_cast<i64>(i) - 1] == '-') return false;
+            range_int<1, 254> position;
+            if (label == 0 || !position.try_set(i) ||
+                host.ptr[(position - range_int<1, 2>{}).index()] == '-')
+                return false;
             label = 0;
         } else {
             ++label;
@@ -56,22 +67,26 @@ inline bool route_host_pattern_valid(Str host) {
                 return false;
         }
     }
-    return label != 0 && host.ptr[static_cast<i64>(end) - 1] != '-';
+    range_int<1, 254> end_position;
+    return label != 0 && end_position.try_set(end) &&
+           host.ptr[(end_position - range_int<1, 2>{}).index()] != '-';
 }
 // Exact names outrank wildcards; longer wildcard fixed parts outrank shorter ones.
 inline u32 route_host_match_score(Str pattern, Str host) {
-    if (pattern.len == 0 || host.len == 0) return 0;
+    range_int<1, __int128_t{UINT32_MAX} + 1> pattern_length;
+    if (!pattern_length.try_set(pattern.len) || host.len == 0) return 0;
+    const auto kFixedLength = pattern_length - range_int<1, 2>{};
     if (pattern.ptr[0] == '*') {
-        Str suffix{pattern.ptr + 1, static_cast<u32>(static_cast<i64>(pattern.len) - 1)};
+        Str suffix{pattern.ptr + 1, kFixedLength.to<u32>()};
+        range_int<1, __int128_t{UINT32_MAX} + 1> offset;
         if (host.len > suffix.len &&
-            route_host_equal(
-                {host.ptr + static_cast<i64>(host.len) - static_cast<i64>(suffix.len), suffix.len},
-                suffix))
+            offset.try_set((range_int{host.len} - kFixedLength).to<i64>()) &&
+            route_host_equal({host.ptr + offset.index(), suffix.len}, suffix))
             return suffix.len;
         return 0;
     }
-    if (pattern.ptr[static_cast<i64>(pattern.len) - 1] == '*') {
-        Str prefix{pattern.ptr, static_cast<u32>(static_cast<i64>(pattern.len) - 1)};
+    if (pattern.ptr[kFixedLength.index()] == '*') {
+        Str prefix{pattern.ptr, kFixedLength.to<u32>()};
         return host.len > prefix.len && route_host_equal({host.ptr, prefix.len}, prefix)
                    ? prefix.len
                    : 0;
@@ -83,25 +98,29 @@ inline u32 route_host_match_score(Str pattern, Str host) {
 inline bool route_host_from_authority(Str authority, char output[254], u16* length) {
     *length = 0;
     if (!authority.ptr || authority.len == 0 || authority.len > 260) return false;
+    auto port_digit = [](u32* port, char byte) {
+        range_int<0, 6554> prefix;
+        range_int<'0', '9' + 1> digit;
+        if (!prefix.try_set(*port) || !digit.try_set(u8(byte))) return false;
+        const auto kNext = prefix.scaled_by<10>() + (digit - range_int<'0', '0' + 1>{});
+        *port = kNext.to<u32>();
+        return true;
+    };
     if (authority.ptr[0] == '[') {
         u32 close = 0;
         while (close < authority.len && authority.ptr[close] != ']') close++;
         in6_addr address{};
-        if (close == authority.len ||
-            !route_host_ipv6({authority.ptr, static_cast<u32>(static_cast<i64>(close) + 1)},
-                             &address))
-            return false;
-        if (static_cast<i64>(close) + 1 < authority.len) {
-            if (authority.ptr[static_cast<i64>(close) + 1] != ':' ||
-                static_cast<i64>(close) + 2 == authority.len)
+        range_int<0, 261> close_position;
+        if (close == authority.len || !close_position.try_set(close)) return false;
+        const auto kAfterClose = close_position + range_int<1, 2>{};
+        if (!route_host_ipv6({authority.ptr, kAfterClose.to<u32>()}, &address)) return false;
+        if (kAfterClose < authority.len) {
+            const auto kPortStart = close_position + range_int<2, 3>{};
+            if (authority.ptr[kAfterClose.index()] != ':' || kPortStart == authority.len)
                 return false;
             u32 port = 0;
-            for (u32 i = static_cast<i64>(close) + 2; i < authority.len; i++) {
-                const char kByte = authority.ptr[i];
-                if (kByte < '0' || kByte > '9' || port > 6553) return false;
-                port =
-                    static_cast<u32>(static_cast<i64>(port) * 10 + (static_cast<i64>(kByte) - '0'));
-            }
+            for (u32 i = kPortStart.to<u32>(); i < authority.len; i++)
+                if (!port_digit(&port, authority.ptr[i])) return false;
             if (port > 65535) return false;
         }
         output[0] = '[';
@@ -118,17 +137,21 @@ inline bool route_host_from_authority(Str authority, char output[254], u16* leng
         if (authority.ptr[i] != ':') continue;
         end = i;
         u32 port = 0;
-        if (static_cast<i64>(i) + 1 == authority.len) return false;
-        for (u32 j = static_cast<i64>(i) + 1; j < authority.len; j++) {
-            const char kByte = authority.ptr[j];
-            if (kByte < '0' || kByte > '9' || port > 6553) return false;
-            port = static_cast<u32>(static_cast<i64>(port) * 10 + (static_cast<i64>(kByte) - '0'));
-        }
+        range_int<0, 261> position;
+        if (!position.try_set(i)) return false;
+        const auto kPortStart = position + range_int<1, 2>{};
+        if (kPortStart == authority.len) return false;
+        for (u32 j = kPortStart.to<u32>(); j < authority.len; j++)
+            if (!port_digit(&port, authority.ptr[j])) return false;
         if (port > 65535) return false;
         break;
     }
-    if (end && authority.ptr[static_cast<i64>(end) - 1] == '.')
-        end = static_cast<u32>(static_cast<i64>(end) - 1);
+    if (end) {
+        range_int<1, 261> end_position;
+        if (!end_position.try_set(end)) return false;
+        const auto kLast = end_position - range_int<1, 2>{};
+        if (authority.ptr[kLast.index()] == '.') end = kLast.to<u32>();
+    }
     if (end == 0 || end > 253) return false;
     for (u32 i = 0; i < end; i++) output[i] = route_host_lower(authority.ptr[i]);
     output[end] = '\0';
@@ -142,12 +165,15 @@ inline bool route_host_from_authority(Str authority, char output[254], u16* leng
                 kByte == '&' || kByte == '\'' || kByte == '(' || kByte == ')' || kByte == '+' ||
                 kByte == ',' || kByte == ';' || kByte == '=')
                 continue;
-            if (kByte == '%' && static_cast<i64>(i) + 2 < end) {
+            const auto kPosition = range_int{i};
+            const auto kSecond = kPosition + range_int<2, 3>{};
+            if (kByte == '%' && kSecond < end) {
                 const auto hex = [](char byte) {
                     return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
                 };
-                if (hex(output[static_cast<i64>(i) + 1]) && hex(output[static_cast<i64>(i) + 2])) {
-                    i = static_cast<u32>(static_cast<i64>(i) + 2);
+                if (hex(output[(kPosition + range_int<1, 2>{}).index()]) &&
+                    hex(output[kSecond.index()])) {
+                    if (!kSecond.to(&i)) return false;
                     continue;
                 }
             }

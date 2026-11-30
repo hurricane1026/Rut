@@ -2,6 +2,7 @@
 
 #include "rut/common/exact_path_view.h"
 #include "rut/common/http_header_validation.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 #include <stddef.h>
@@ -24,7 +25,8 @@ static constexpr u32 kMaxExactStrictLocalResponsePathLen = kMaxExactPathViewLen;
 // byte is named and validated so forged padding can never hide activation.
 // Runtime ownership and selection are deliberately later increments.
 struct ExactStrictLocalResponseBinding {
-    char path[static_cast<i64>(kMaxExactStrictLocalResponsePathLen) + 1]{};
+    static constexpr i64 kMaxPathLength = kMaxExactStrictLocalResponsePathLen;
+    char path[kMaxPathLength + 1]{};
     u8 path_len = 0;
     u8 method = 0;
     ExactPathView path_view = ExactPathView::Raw;
@@ -276,7 +278,7 @@ inline bool strict_local_response_policy_table_valid_impl(
         method_policy_ids == nullptr)
         return false;
 
-    u32 total_bytes = 0;
+    range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> total_bytes;
     for (u32 i = 0; i < policy_count; i++) {
         const auto& policy = policies[i];
         if (internal_propagation
@@ -285,11 +287,9 @@ inline bool strict_local_response_policy_table_valid_impl(
             return false;
         const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
         for (const Str field : fields) {
-            if (static_cast<i64>(field.len) > static_cast<i64>(kMaxStrictLocalResponsePolicyBytes) -
-                                                  static_cast<i64>(total_bytes))
-                return false;
-            total_bytes =
-                static_cast<u32>(static_cast<i64>(total_bytes) + static_cast<i64>(field.len));
+            const auto kFieldEnd = total_bytes + range_int{field.len};
+            if (kFieldEnd > kMaxStrictLocalResponsePolicyBytes) return false;
+            if (!total_bytes.try_set(kFieldEnd.value())) return false;
         }
     }
 
@@ -298,8 +298,11 @@ inline bool strict_local_response_policy_table_valid_impl(
     for (u32 slot = 0; slot < method_slot_count; slot++) {
         const u16 id = method_policy_ids[slot];
         if (id == 0) continue;
-        if (id > policy_count || referenced[static_cast<i64>(id) - 1]) return false;
-        referenced[static_cast<i64>(id) - 1] = true;
+        range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> policy_id;
+        if (!policy_id.try_set(id) || id > policy_count) return false;
+        const auto kIndex = policy_id - range_int<1, 2>{};
+        if (kIndex.at(referenced)) return false;
+        kIndex.at(referenced) = true;
         reference_count++;
     }
     if (reference_count != policy_count) return false;
@@ -350,7 +353,7 @@ inline bool strict_local_response_source_table_valid_impl(
         exact_binding_count > exact_binding_capacity)
         return false;
 
-    u32 total_bytes = 0;
+    range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> total_bytes;
     for (u32 i = 0; i < policy_count; i++) {
         const auto& policy = policies[i];
         if (internal_propagation
@@ -359,40 +362,42 @@ inline bool strict_local_response_source_table_valid_impl(
             return false;
         const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
         for (const Str field : fields) {
-            if (static_cast<i64>(field.len) > static_cast<i64>(kMaxStrictLocalResponsePolicyBytes) -
-                                                  static_cast<i64>(total_bytes))
-                return false;
-            total_bytes =
-                static_cast<u32>(static_cast<i64>(total_bytes) + static_cast<i64>(field.len));
+            const auto kFieldEnd = total_bytes + range_int{field.len};
+            if (kFieldEnd > kMaxStrictLocalResponsePolicyBytes) return false;
+            if (!total_bytes.try_set(kFieldEnd.value())) return false;
         }
     }
 
     bool referenced[kMaxStrictLocalResponsePolicies]{};
     u32 reference_count = 0;
-    auto add_reference = [&](u16 id) {
-        if (id == 0 || id > policy_count || referenced[static_cast<i64>(id) - 1]) return false;
-        referenced[static_cast<i64>(id) - 1] = true;
+    auto add_reference = [&](u16 id, range_int<0, kMaxStrictLocalResponsePolicies>* out) {
+        range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> policy_id;
+        if (!policy_id.try_set(id) || id > policy_count) return false;
+        const auto kIndex = policy_id - range_int<1, 2>{};
+        if (kIndex.at(referenced)) return false;
+        kIndex.at(referenced) = true;
         reference_count++;
+        *out = kIndex;
         return true;
     };
     if (pre_route_policy_ids[kStrictLocalResponseAnyMethodSlot] != 0) return false;
     for (u32 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++) {
         const u16 id = pre_route_policy_ids[slot];
         if (id == 0) continue;
-        if (!add_reference(id)) return false;
+        range_int<0, kMaxStrictLocalResponsePolicies> index;
+        if (!add_reference(id, &index)) return false;
         if (slot == kStrictLocalResponseHeadMethodSlot &&
-            policies[static_cast<i64>(id) - 1].head_mode !=
-                StrictLocalResponseHeadMode::SuppressBody)
+            policies[index.index()].head_mode != StrictLocalResponseHeadMode::SuppressBody)
             return false;
     }
     for (u32 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
         const u16 id = unmatched_policy_ids[slot];
         if (id == 0) continue;
-        if (!add_reference(id)) return false;
+        range_int<0, kMaxStrictLocalResponsePolicies> index;
+        if (!add_reference(id, &index)) return false;
         if ((slot == kStrictLocalResponseAnyMethodSlot ||
              slot == kStrictLocalResponseHeadMethodSlot) &&
-            policies[static_cast<i64>(id) - 1].head_mode !=
-                StrictLocalResponseHeadMode::SuppressBody)
+            policies[index.index()].head_mode != StrictLocalResponseHeadMode::SuppressBody)
             return false;
     }
     for (u32 i = 0; i < exact_binding_capacity; i++) {
@@ -401,13 +406,13 @@ inline bool strict_local_response_source_table_valid_impl(
             if (!exact_strict_local_response_binding_is_neutral(binding)) return false;
             continue;
         }
+        range_int<0, kMaxStrictLocalResponsePolicies> index;
         if (!exact_strict_local_response_binding_shape_valid(binding) ||
-            !add_reference(binding.policy_id))
+            !add_reference(binding.policy_id, &index))
             return false;
         if ((binding.method == kStrictLocalResponseAnyMethodSlot ||
              binding.method == kStrictLocalResponseHeadMethodSlot) &&
-            policies[static_cast<i64>(binding.policy_id) - 1].head_mode !=
-                StrictLocalResponseHeadMode::SuppressBody)
+            policies[index.index()].head_mode != StrictLocalResponseHeadMode::SuppressBody)
             return false;
         for (u32 prior = 0; prior < i; prior++) {
             const auto& earlier = exact_bindings[prior];

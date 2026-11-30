@@ -4,6 +4,7 @@
 
 #include "rut/runtime/route_select.h"
 
+#include "rut/common/range_int.h"
 #include "rut/runtime/route_canon.h"
 
 namespace rut {
@@ -53,7 +54,7 @@ bool path_has_param_segment(Str path) {
 
 bool has_boundary_sensitive_overlap(const Str* paths, u32 n) {
     for (u32 i = 0; i < n; i++) {
-        for (u32 j = static_cast<u32>(static_cast<i64>(i) + 1); j < n; j++) {
+        for (u32 j = u32(range_int{i}.template to<i64>() + 1); j < n; j++) {
             const Str a = finalize_path_canonical(paths[i].ptr, paths[i].len);
             const Str b = finalize_path_canonical(paths[j].ptr, paths[j].len);
             Str shorter;
