@@ -135,8 +135,13 @@ bool issue(Str key,
     if (!claims.ok || claims.len == 0) return false;
 
     static constexpr char kHeader[] = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
-    constexpr u32 kMaxEncodedPayloadBytes = static_cast<u32>(
-        ((range_int{kMaxJwtHs256PayloadBytes}.template to<i64>() + 2) / 3) * 4 + 1);
+    constexpr u32 kMaxEncodedPayloadBytes =
+        ((range_int<kMaxJwtHs256PayloadBytes, __int128_t{kMaxJwtHs256PayloadBytes} + 1>{} +
+          range_int<2, 3>{})
+             .divided_by<3>()
+             .scaled_by<4>() +
+         range_int<1, 2>{})
+            .to<u32>();
     char encoded_payload[kMaxEncodedPayloadBytes];
     u32 encoded_payload_length = 0;
     if (!base64url_encode(reinterpret_cast<const u8*>(payload),
