@@ -318,8 +318,14 @@ inline u32 h2_pump_outbound(Http2Conn& h2, u8* out, u32 cap, H2PumpStatus& statu
                                         range_int{h2.outbound_body_offset}.template to<u32>());
     u32 n = kRemaining;
     if (n > h2.peer_settings.max_frame_size) n = h2.peer_settings.max_frame_size;
-    if (range_int{n}.template to<i64>() > h2.conn_send_window)
-        n = static_cast<u32>(h2.conn_send_window);
+    if (range_int{n}.template to<i64>() > h2.conn_send_window) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> bounded_window;
+        if (!bounded_window.try_set(h2.conn_send_window)) {
+            status = H2PumpStatus::Invalid;
+            return 0;
+        }
+        n = bounded_window.to<u32>();
+    }
     if (range_int{n}.template to<i64>() > stream->send_window)
         n = range_int{stream->send_window}.max(range_int<0, 1>{}).to<u32>();
     if (range_int{n}.template to<i64>() >
