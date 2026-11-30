@@ -127,6 +127,26 @@ public:
         }
     }
 
+    // Accept a count no larger than this limit, including zero.
+    [[nodiscard]] constexpr bool try_count(i64 count, range_int* out) const
+        requires(Begin == 0)
+    {
+        if (static_cast<u64>(count) > to_u64()) return false;
+        out->value_ = count;
+        return true;
+    }
+
+    // Select the prefix that fits and skip empty copies with the same guard
+    // that rejects negative requests.
+    [[nodiscard]] constexpr bool try_nonempty_prefix(i64 requested, range_int* out) const
+        requires(Begin == 0)
+    {
+        const i64 kPrefix = requested < value_ ? requested : value_;
+        if (kPrefix <= 0) return false;
+        out->value_ = kPrefix;
+        return true;
+    }
+
     constexpr i64 value() const { return value_; }
 
     template <i64 OtherBegin, __int128_t OtherEnd>
