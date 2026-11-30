@@ -51,13 +51,15 @@ struct TimerWheel {
 
     [[nodiscard]] friend constexpr Tick operator++(Tick& t, int) {
         const Tick old = t;
-        t = Tick{wrapping_add(static_cast<u32>(old), u32{1})};
+        Tick next = old;
+        t = ++next;
         return old;
     }
 
     [[nodiscard]] friend constexpr Tick operator--(Tick& t, int) {
         const Tick old = t;
-        t = Tick{wrapping_sub(static_cast<u32>(old), u32{1})};
+        Tick next = old;
+        t = --next;
         return old;
     }
 
