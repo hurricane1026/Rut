@@ -61,7 +61,7 @@ bool h2_apply_forward_request_overrides(Connection& conn, const RouteConfig* con
     return rewrite_request_line_path(conn) && apply_request_header_overrides(conn);
 }
 
-u8 map_log_method(HttpMethod method) {
+[[nodiscard]] u8 map_log_method(HttpMethod method) {
     switch (method) {
         case HttpMethod::GET:
             return static_cast<u8>(LogHttpMethod::Get);

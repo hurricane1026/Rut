@@ -9,6 +9,7 @@
 namespace rut {
 
 enum class HttpMethod : u8;
+[[nodiscard]] u8 map_log_method(HttpMethod method);
 
 struct EpollEventLoop;
 struct IoUringEventLoop;

@@ -962,7 +962,6 @@ void on_probe_response(void* lp, Connection& conn, IoEvent ev) {
     free_probe_conn(loop, conn);
 }
 
-u8 map_log_method(HttpMethod method);
 u8 parse_log_method_fallback(const u8* data, u32 len, u32* method_len);
 void capture_request_metadata(Connection& conn);
 

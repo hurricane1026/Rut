@@ -400,8 +400,10 @@ public:
     // streaming on io_uring. See docs/iouring-tls-output-buffer.md.
     static constexpr u32 kTlsRecordMax =
         wrapping_add(range_int{SlicePool::kSliceSize}.template to<u32>(), u32{256});
-    static constexpr u32 kTlsOutBufCap = static_cast<u32>(
-        range_int{4}.template to<i64>() * range_int{SlicePool::kSliceSize}.template to<i64>());
+    static constexpr u32 kTlsOutBufCap =
+        range_int<SlicePool::kSliceSize, __int128_t{SlicePool::kSliceSize} + 1>{}
+            .template scaled_by<4>()
+            .template to<u32>();
     static constexpr u32 kTlsOutHigh = wrapping_sub(range_int{kTlsOutBufCap}.template to<u32>(),
                                                     range_int{kTlsRecordMax}.template to<u32>());
     static constexpr u32 kTlsOutLow = kTlsOutBufCap / 4;  // resume below this
@@ -583,8 +585,10 @@ public:
             conns.destroy();
             return core::make_unexpected(b.error());
         }
-        auto ready_words = body_pump_ready_words.init(
-            static_cast<u32>((range_int{capacity}.template to<i64>() + 63) / 64));
+        const u32 word_count = (range_int{capacity} + range_int<63, 64>{})
+                                   .template divided_by<64>()
+                                   .template to<u32>();
+        auto ready_words = body_pump_ready_words.init(word_count);
         if (!ready_words) {
             backend.destroy_send_state_storage();
             pending_free.destroy();
@@ -592,8 +596,7 @@ public:
             conns.destroy();
             return core::make_unexpected(ready_words.error());
         }
-        auto rearm_words = recv_rearm_words.init(
-            static_cast<u32>((range_int{capacity}.template to<i64>() + 63) / 64));
+        auto rearm_words = recv_rearm_words.init(word_count);
         if (!rearm_words) {
             body_pump_ready_words.destroy();
             backend.destroy_send_state_storage();
@@ -1135,9 +1138,14 @@ private:
             data[range_int{len}.template to<i64>() - 2] != '\r' ||
             data[range_int{len}.template to<i64>() - 1] != '\n')
             return false;
-        const u16 status = static_cast<u16>((range_int{data[9]}.template to<i64>() - '0') * 100 +
-                                            (range_int{data[10]}.template to<i64>() - '0') * 10 +
-                                            range_int{data[11]}.template to<i64>() - '0');
+        range_int<0, 10> hundreds, tens, ones;
+        if (!hundreds.try_set(range_int{data[9]}.template to<i64>() - '0') ||
+            !tens.try_set(range_int{data[10]}.template to<i64>() - '0') ||
+            !ones.try_set(range_int{data[11]}.template to<i64>() - '0'))
+            return false;
+        const u16 status =
+            (hundreds.template scaled_by<100>() + tens.template scaled_by<10>() + ones)
+                .template to<u16>();
         return status == c.resp_status;
     }
 
@@ -6058,7 +6066,7 @@ public:
             !response_read_deadline_identity_is_stable(c) ||
             c.response_read_deadline_profile !=
                 ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero ||
-            c.req_method != static_cast<u8>(LogHttpMethod::Get) || declared_body <= 0 ||
+            c.req_method != map_log_method(HttpMethod::GET) || declared_body <= 0 ||
             raw_header_end == 0 || raw_header_end > c.buffered_response_len() ||
             raw_header_end > c.upstream_recv_buf.len())
             return false;
