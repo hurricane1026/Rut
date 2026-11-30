@@ -1,3 +1,4 @@
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/common/shard_limits.h"
 #include "rut/platform/socket.h"
@@ -61,9 +62,9 @@ u16 live_dns_port = 53;
 u32 live_dns_cursor = 0;
 u32 live_dns_active = RouteConfig::kMaxUpstreams;
 
-u64 live_dns_deadline(u64 ttl) {
-    u64 deadline;
-    return __builtin_add_overflow(ttl, live_dns_stale_ms, &deadline) ? ~u64{0} : deadline;
+[[nodiscard]] u64 live_dns_deadline(u64 ttl) {
+    if (ttl > wrapping_sub(UINT64_MAX, live_dns_stale_ms)) return UINT64_MAX;
+    return wrapping_add(ttl, live_dns_stale_ms);
 }
 void live_dns_tick() {
     if (!live_dns_config) return;

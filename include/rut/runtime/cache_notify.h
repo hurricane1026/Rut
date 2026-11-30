@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/shard_limits.h"
 #include "rut/runtime/cross_shard.h"
 #include "rut/runtime/mapped_array.h"
@@ -61,9 +62,11 @@ public:
 
     bool send(u32 source, i64 target_shard, const CacheNotifyMessage& message) {
         if (source >= shard_count_ || target_shard < 0 ||
-            target_shard >= static_cast<i64>(shard_count_))
+            target_shard >= range_int{shard_count_}.to<i64>())
             return false;
-        const u32 destination = static_cast<u32>(target_shard);
+        range_int<0, __int128_t{UINT32_MAX} + 1> bounded_destination;
+        if (!bounded_destination.try_set(target_shard)) return false;
+        const u32 destination = bounded_destination.to<u32>();
         if (destination == source) return apply_(message) == CacheNotifyApplyResult::Applied;
         auto& endpoint = endpoints_[destination];
         auto& queue = ring(source, destination);
