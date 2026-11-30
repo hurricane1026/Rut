@@ -326,3 +326,31 @@ TEST(http_cache, storage_owns_bytes_and_rejects_stale_operations) {
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
+
+TEST(http_cache, buffered_length_checks_exact_limit_before_publication) {
+    constexpr u32 cap = HttpCacheStorage::kMaxResponse - 256;
+    char wire[128]{};
+    const int header_len =
+        std::snprintf(wire, sizeof(wire), "HTTP/1.1 200 OK\r\nContent-Length: %05u\r\n\r\n", 0u);
+    REQUIRE(header_len > 0);
+    const u32 body_len = cap - static_cast<u32>(header_len);
+    REQUIRE(std::snprintf(
+                wire, sizeof(wire), "HTTP/1.1 200 OK\r\nContent-Length: %05u\r\n\r\n", body_len) ==
+            header_len);
+    u32 total = 99;
+    CHECK(
+        HttpCachePolicy::response_can_buffer(reinterpret_cast<const u8*>(wire), header_len, total));
+    CHECK_EQ(total, cap);
+    REQUIRE(std::snprintf(wire,
+                          sizeof(wire),
+                          "HTTP/1.1 200 OK\r\nContent-Length: %05u\r\n\r\n",
+                          body_len + 1) == header_len);
+    total = 99;
+    CHECK(!HttpCachePolicy::response_can_buffer(
+        reinterpret_cast<const u8*>(wire), header_len, total));
+    CHECK_EQ(total, 99u);
+    constexpr char negative[] = "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n";
+    CHECK(!HttpCachePolicy::response_can_buffer(
+        reinterpret_cast<const u8*>(negative), sizeof(negative) - 1, total));
+    CHECK_EQ(total, 99u);
+}
