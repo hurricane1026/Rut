@@ -4501,8 +4501,8 @@ inline bool collect_effective_response_headers(const Connection& conn,
     if (conn.resp_header_mutation_overflow) return false;
     if (static_set_index != 0 && cfg != nullptr &&
         static_set_index <= cfg->response_header_set_count) {
-        const auto& ref = cfg->response_header_sets[static_cast<u16>(
-            range_int{static_set_index}.template to<i64>() - 1)];
+        const auto& ref = cfg->response_header_sets[wrapping_sub(
+            range_int{static_set_index}.template to<u16>(), u16{1})];
         if (ref.count > capacity) return false;
         for (u16 i = 0; i < ref.count; i++) {
             const u32 index = wrapping_add(range_int{ref.offset}.template to<u32>(),

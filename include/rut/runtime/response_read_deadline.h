@@ -1039,7 +1039,7 @@ inline bool response_read_deadline_fixed_upload_materialization_is_stable(
     bool allow_retired_episode = false) {
     const RouteConfig* cfg = c.request_config;
     if (cfg == nullptr || !cfg->policy_bundle_id_is_valid(bundle_id) ||
-        cfg->policy_bundles[static_cast<u16>(range_int{bundle_id}.template to<i64>() - 1)]
+        cfg->policy_bundles[wrapping_sub(range_int{bundle_id}.template to<u16>(), u16{1})]
                 .response_buffering != buffering ||
         !response_read_deadline_fixed_upload_profile_method_admitted(
             profile, c.req_method, buffering) ||
@@ -1146,7 +1146,7 @@ inline bool fixed_upload_head_success_proof_is_stable(
             c, proof, profile, true, bundle_id, route_method, buffering, allow_retired_episode))
         return false;
     const auto& bundle =
-        config->policy_bundles[static_cast<u16>(range_int{bundle_id}.template to<i64>() - 1)];
+        config->policy_bundles[wrapping_sub(range_int{bundle_id}.template to<u16>(), u16{1})];
     if (bundle.response_buffering != buffering ||
         bundle.response_policy_id != c.response_policy_id ||
         bundle.failure_policy_id != c.failure_policy_id ||
@@ -1156,10 +1156,10 @@ inline bool fixed_upload_head_success_proof_is_stable(
         !config->failure_policy_id_is_valid(bundle.failure_policy_id) ||
         !config->timeout_failure_policy_id_is_valid(bundle.timeout_failure_policy_id))
         return false;
-    const auto& response = config->response_policies[static_cast<u16>(
-        range_int{bundle.response_policy_id}.template to<i64>() - 1)];
-    const auto& failure = config->failure_policies[static_cast<u16>(
-        range_int{bundle.failure_policy_id}.template to<i64>() - 1)];
+    const auto& response = config->response_policies[wrapping_sub(
+        range_int{bundle.response_policy_id}.template to<u16>(), u16{1})];
+    const auto& failure = config->failure_policies[wrapping_sub(
+        range_int{bundle.failure_policy_id}.template to<u16>(), u16{1})];
     const auto& timeout = config->failure_policies[static_cast<u16>(
         range_int{bundle.timeout_failure_policy_id}.template to<i64>() - 1)];
     if (!admitted_response_policy_valid(response) ||

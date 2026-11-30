@@ -214,7 +214,7 @@ void grpc_observe(Loop* loop, GrpcExchange& x) {
     entry.resp_size = x.staged_response_bytes > 0xffffffffull
                           ? 0xffffffffu
                           : static_cast<u32>(x.staged_response_bytes);
-    entry.grpc_status_plus_one = static_cast<u8>(range_int{kStatus}.template to<i64>() + 1);
+    entry.grpc_status_plus_one = wrapping_add(range_int{kStatus}.template to<u8>(), u8{1});
     if (loop->access_log && loop->live_access_log)
         loop->live_access_log->fail_protocol(EINVAL);
     else if (loop->live_access_log && !loop->live_access_log->captures_downstream_host())

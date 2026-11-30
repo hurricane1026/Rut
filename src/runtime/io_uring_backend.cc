@@ -611,7 +611,7 @@ void IoUringBackend::return_buffer(u16 buf_id) {
         buf->len = kLargeProvidedBufSize;
         buf->bid = buf_id;
         __atomic_store_n(&large_buf_ring->tail,
-                         static_cast<u16>(range_int{tail}.template to<i64>() + 1),
+                         wrapping_add(range_int{tail}.template to<u16>(), u16{1}),
                          __ATOMIC_RELEASE);
         return;
     }
@@ -627,7 +627,7 @@ void IoUringBackend::return_buffer(u16 buf_id) {
     buf->bid = buf_id;
 
     __atomic_store_n(&buf_ring->tail,
-                     static_cast<u16>(range_int{tail}.template to<i64>() + 1),
+                     wrapping_add(range_int{tail}.template to<u16>(), u16{1}),
                      __ATOMIC_RELEASE);
 }
 
