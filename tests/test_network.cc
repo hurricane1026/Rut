@@ -42106,6 +42106,8 @@ TEST(iouring_relay, sync_pipe_moves_exact_content_length_body) {
     REQUIRE(loop->test_start_response_splice(*conn));
     CHECK_EQ(loop->deferred_relay_read_count, 1u);
     CHECK_EQ(conn->pending_ops, 0u);
+    constexpr i64 kSeedBodyBytes = i64{UINT32_MAX} + 17;
+    conn->relay_owner.body_bytes = kSeedBodyBytes;
     // A smaller existing pipe must still make exact progress when the read
     // chunk limit is larger than its capacity (also covers resize fallback).
     REQUIRE_EQ(fcntl(conn->relay_owner.pipe_write, F_SETPIPE_SZ, 64 * 1024), 64 * 1024);
@@ -42149,9 +42151,16 @@ TEST(iouring_relay, sync_pipe_moves_exact_content_length_body) {
     // Pending ordinary work that has not reached the observation limit must
     // not prevent a runnable body from using its remaining turn budget.
     loop->ordinary_cq_wait_limit_ns = ~static_cast<u64>(0);
+    // Limit this turn to one read and write so the wide ledger remains live.
+    loop->relay_budget_calls = 2;
     loop->flush_deferred_relay_reads();
-    CHECK_EQ(loop->deferred_relay_read_count, 0u);
-    CHECK_EQ(loop->relay_pulled_bytes, sizeof(expected));
+    REQUIRE_GT(loop->relay_pulled_bytes, 0u);
+    REQUIRE_LE(loop->relay_pulled_bytes, sizeof(expected));
+    range_int<0, __int128_t{sizeof(expected)} + 1> observed_bytes;
+    REQUIRE(observed_bytes.try_set(loop->relay_pulled_bytes));
+    CHECK_EQ(conn->relay_owner.body_bytes, kSeedBodyBytes + observed_bytes.to<i64>());
+    loop->relay_budget_calls = 8;
+    loop->relay_budget_bytes = 512 * 1024;
     loop->ordinary_cq_wait_limit_ns = saved_wait_limit;
     loop->backend.cq_entries = saved_entries;
     loop->backend.cq_ring_mask = saved_mask;
@@ -42167,6 +42176,7 @@ TEST(iouring_relay, sync_pipe_moves_exact_content_length_body) {
     CHECK_EQ(loop->relay_admissions, 1u);
     CHECK_EQ(loop->relay_pulled_bytes, sizeof(expected));
     CHECK_EQ(loop->relay_written_bytes, sizeof(expected));
+    CHECK_EQ(conn->relay_owner.body_bytes, 0);
     close(upstream[1]);
     close(downstream[1]);
     if (conn->fd >= 0 || conn->upstream_fd >= 0) loop->close_conn(*conn);
@@ -42306,9 +42316,55 @@ TEST(iouring_relay, initial_poll_admission_failure_leaves_connection_open_for_co
     CHECK_GE(conn->upstream_fd, 0);
     CHECK(conn->upstream_recv_armed);
     CHECK_EQ(conn->on_upstream_recv, &on_response_body_recvd<IoUringEventLoop>);
-    loop->close_conn(*conn);
+    conn->relay_owner.phase = RelayPhase::Reading;
+    conn->relay_owner.body_bytes = 1;
+    loop->handle_response_splice_poll_failure(*conn);
+    CHECK_EQ(conn->fd, -1);
+    CHECK_EQ(conn->upstream_fd, -1);
+    CHECK_FALSE(conn->relay_owner.initial_declined);
     close(upstream[1]);
     close(downstream[1]);
+}
+
+TEST(iouring_relay, checked_body_byte_add_rejects_max_and_negative_before_publication) {
+    for (const i64 seed : {INT64_MAX, i64{-1}}) {
+        ScopedIoUringLoopForRetirement guard;
+        if (!guard.init()) SKIP("io_uring unavailable");
+        auto* loop = guard.loop;
+        i32 upstream[2] = {-1, -1};
+        i32 downstream[2] = {-1, -1};
+        REQUIRE_EQ(rut::test::stream_socketpair(upstream), 0);
+        REQUIRE_EQ(rut::test::stream_socketpair(downstream), 0);
+        Connection* conn = loop->alloc_conn();
+        REQUIRE(conn != nullptr);
+        conn->fd = downstream[0];
+        downstream[0] = -1;
+        conn->upstream_fd = upstream[0];
+        upstream[0] = -1;
+        REQUIRE_EQ(
+            fcntl(conn->upstream_fd, F_SETFL, fcntl(conn->upstream_fd, F_GETFL) | O_NONBLOCK), 0);
+        REQUIRE_EQ(fcntl(conn->fd, F_SETFL, fcntl(conn->fd, F_GETFL) | O_NONBLOCK), 0);
+        conn->protocol = ConnProtocol::Http11;
+        conn->state = ConnState::Proxying;
+        conn->req_method = static_cast<u8>(LogHttpMethod::Get);
+        conn->req_body_mode = BodyMode::None;
+        conn->request_upload_complete = true;
+        conn->resp_body_mode = BodyMode::ContentLength;
+        conn->resp_body_remaining = 128 * 1024;
+        conn->resp_status = 200;
+        REQUIRE(loop->test_start_response_splice(*conn));
+        conn->relay_owner.body_bytes = seed;
+        REQUIRE_EQ(send(upstream[1], "x", 1, MSG_NOSIGNAL), 1);
+        loop->relay_budget_calls = 8;
+        loop->relay_budget_bytes = 4096;
+        loop->dispatch({conn->id, 1, 0, 0, IoEventType::RelayRead, 0, 0, conn->upstream_episode});
+        CHECK_EQ(conn->fd, -1);
+        CHECK_EQ(loop->relay_pulled_bytes, 0u);
+        u8 byte = 0;
+        CHECK_EQ(recv(downstream[1], &byte, 1, MSG_DONTWAIT), 0);
+        close(upstream[1]);
+        close(downstream[1]);
+    }
 }
 
 TEST(iouring_relay, body_callback_admits_relay_after_prefix_send) {
@@ -91104,6 +91160,8 @@ TEST(epoll_splice, current_response_only_and_stale_readiness_cannot_advance_pipe
     c->request_upload_complete = true;
     c->resp_body_mode = BodyMode::ContentLength;
     c->resp_body_remaining = 4 * kChunk;
+    constexpr i64 kSeedBodyBytes = i64{UINT32_MAX} + 17;
+    c->relay_owner.body_bytes = kSeedBodyBytes;
     CHECK(g.loop->response_splice_eligible(*c));
     g.loop->backend.active_upstream_episode[c->id] = 2;
     CHECK_FALSE(g.loop->response_splice_eligible(*c));
@@ -91137,6 +91195,7 @@ TEST(epoll_splice, current_response_only_and_stale_readiness_cannot_advance_pipe
     REQUIRE(c->relay_owner.active());
     CHECK_EQ(c->resp_body_remaining, 3u * kChunk);
     CHECK_EQ(c->resp_body_sent, kChunk);
+    CHECK_EQ(c->relay_owner.body_bytes, kSeedBodyBytes + kChunk);
     CHECK_EQ(c->upstream_recv_buf.len(), 0u);
     u8 received[sizeof(payload)];
     REQUIRE_EQ(recv(downstream[1], received, sizeof(received), 0),
@@ -91154,6 +91213,7 @@ TEST(epoll_splice, current_response_only_and_stale_readiness_cannot_advance_pipe
     CHECK_EQ(c->upstream_recv_buf.len(), 0u);
     g.loop->dispatch(ready[0]);
     CHECK_EQ(c->resp_body_remaining, 2u * kChunk);
+    CHECK_EQ(c->relay_owner.body_bytes, kSeedBodyBytes + 2 * kChunk);
     REQUIRE_EQ(recv(downstream[1], received, sizeof(received), 0),
                static_cast<ssize_t>(sizeof(received)));
     CHECK_EQ(memcmp(payload, received, sizeof(payload)), 0);
@@ -91255,6 +91315,44 @@ TEST(epoll_splice, downstream_backpressure_retains_pipe_and_does_not_read_ahead)
     g.close_conn(*c);
     CHECK_EQ(fcntl(pipe_read, F_GETFD), -1);
     CHECK_EQ(fcntl(pipe_write, F_GETFD), -1);
+}
+
+TEST(epoll_splice, checked_body_byte_add_rejects_max_and_negative_before_publication) {
+    constexpr u32 kChunk = EpollEventLoop::kResponseSpliceChunkSize;
+    for (const i64 seed : {INT64_MAX, i64{-1}}) {
+        RealEpollEpisodeGuard g;
+        REQUIRE(g.create());
+        REQUIRE(g.init());
+        Connection* c = g.alloc_conn();
+        REQUIRE(c != nullptr);
+        i32 downstream[2], upstream[2];
+        REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, downstream),
+                   0);
+        g.peer_fds[0] = downstream[1];
+        c->fd = downstream[0];
+        REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, upstream), 0);
+        g.peer_fds[1] = upstream[1];
+        c->upstream_fd = upstream[0];
+        c->upstream_episode = 1;
+        REQUIRE(g.loop->backend.begin_upstream_episode(c->id, 1));
+        REQUIRE(g.loop->backend.add_recv(c->fd, c->id));
+        REQUIRE(g.loop->backend.add_recv_upstream(c->upstream_fd, c->id, 1));
+        c->state = ConnState::Proxying;
+        c->req_method = static_cast<u8>(LogHttpMethod::Get);
+        c->request_upload_complete = true;
+        c->resp_body_mode = BodyMode::ContentLength;
+        c->resp_body_remaining = kChunk;
+        const u32 cid = c->id;
+        REQUIRE(g.loop->start_response_splice(*c));
+        c->relay_owner.body_bytes = seed;
+        REQUIRE_EQ(send(upstream[1], "x", 1, MSG_NOSIGNAL), 1);
+        g.loop->dispatch({c->id, 1, 0, 0, IoEventType::RelayRead, 0, 0, 1});
+        CHECK_EQ(c->fd, -1);
+        CHECK_EQ(g.loop->backend.send_state[cid].remaining, 0u);
+        u8 byte = 0;
+        CHECK_EQ(recv(downstream[1], &byte, 1, MSG_DONTWAIT), 0);
+        g.release_conn(*c, cid);
+    }
 }
 
 TEST(epoll_splice, relay_read_and_write_tokens_keep_episode_and_independent_fd_slots) {

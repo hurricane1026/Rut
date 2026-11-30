@@ -887,6 +887,11 @@ public:
                 this->close_conn(c);
                 return;
             }
+            if (!writing &&
+                (r.body_bytes < 0 || range_int{n}.template to<i64>() > INT64_MAX - r.body_bytes)) {
+                this->close_conn(c);
+                return;
+            }
             if (writing) {
                 if (range_int{n}.template to<i64>() > INT64_MAX - c.resp_body_sent) {
                     this->close_conn(c);
@@ -910,8 +915,7 @@ public:
             } else {
                 r.segment_len = static_cast<u32>(n);
                 r.segment_sent = 0;
-                r.body_bytes = static_cast<u32>(static_cast<i64>(r.body_bytes) +
-                                                static_cast<i64>(r.segment_len));
+                r.body_bytes += range_int{r.segment_len}.template to<i64>();
                 if (range_int{r.segment_len}.template to<i64>() > c.resp_body_remaining) {
                     this->close_conn(c);
                     return;

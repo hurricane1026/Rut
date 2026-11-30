@@ -4240,7 +4240,9 @@ public:
     // Slot/episode authentication protects close and reuse; queue overflow uses
     // the existing kernel poll path. EAGAIN still registers a real read poll.
     void handle_response_splice_poll_failure(Connection& c) {
-        if (c.relay_owner.body_bytes == 0) {
+        if (c.relay_owner.body_bytes < 0) {
+            close_conn(c);
+        } else if (c.relay_owner.body_bytes == 0) {
             close_response_splice_pipe(c);
             c.relay_owner.initial_declined = true;
         } else {
@@ -4568,14 +4570,17 @@ public:
                 }
                 return;
             }
-            r.segment_len = static_cast<u32>(n);
-            relay_budget_bytes = static_cast<u32>(static_cast<i64>(relay_budget_bytes) - n);
-            relay_pulled_bytes = wrapping_add(relay_pulled_bytes, static_cast<u64>(n));
-            r.segment_sent = 0;
-            if (!try_add_to(&r.body_bytes, r.segment_len)) {
+            const u32 segment_len = static_cast<u32>(n);
+            if (r.body_bytes < 0 ||
+                range_int{segment_len}.template to<i64>() > INT64_MAX - r.body_bytes) {
                 close_conn(c);
                 return;
             }
+            r.segment_len = segment_len;
+            relay_budget_bytes = static_cast<u32>(static_cast<i64>(relay_budget_bytes) - n);
+            relay_pulled_bytes = wrapping_add(relay_pulled_bytes, static_cast<u64>(n));
+            r.segment_sent = 0;
+            r.body_bytes += range_int{r.segment_len}.template to<i64>();
             if (range_int{r.segment_len}.template to<i64>() > c.resp_body_remaining) {
                 close_conn(c);
                 return;
