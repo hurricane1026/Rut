@@ -95,15 +95,14 @@ void live_dns_tick() {
                                            now,
                                            expires);
     if (result == 0 && now - live_dns_started < 3000) return;
-    if (result == 1 && !live_dns_query.result.overflow && live_dns_query.result.count == 1 &&
-        live_dns_query.result.addresses[0] != 0) {
-        const u64 stale_until = live_dns_deadline(expires);
-        live_dns_control.slots[i].publish(live_dns_query.result.addresses[0], stale_until);
-        live_dns_pending_message = {live_dns_config,
-                                    i,
-                                    live_dns_query.result.addresses[0],
-                                    stale_until,
-                                    expires > now ? expires : now + 1000};
+    LiveDnsSnapshot snapshot{};
+    if (result == 1 && !live_dns_query.result.overflow &&
+        snapshot.set(live_dns_query.result.addresses,
+                     live_dns_query.result.count,
+                     live_dns_deadline(expires))) {
+        live_dns_control.slots[i].snapshot = snapshot;
+        live_dns_pending_message = {
+            live_dns_config, i, snapshot, expires > now ? expires : now + 1000};
         const bool delivered =
             !live_dns_dispatch || live_dns_dispatch->publish(live_dns_pending_message);
         live_dns_pending = !delivered;
@@ -610,10 +609,7 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
         if (live_dns_config)
             for (u32 j = 0; j < route_config->upstream_count; ++j) {
                 shards[i].loop->live_dns_slots[j].enabled = live_dns_control.slots[j].enabled;
-                shards[i].loop->live_dns_slots[j].address =
-                    live_dns_control.slots[j].address.load(std::memory_order_relaxed);
-                shards[i].loop->live_dns_slots[j].stale_until =
-                    live_dns_control.slots[j].stale_until.load(std::memory_order_relaxed);
+                shards[i].loop->live_dns_slots[j].snapshot = live_dns_control.slots[j].snapshot;
                 shards[i].upstream->disabled_upstreams[j] = live_dns_control.slots[j].enabled;
             }
     }
@@ -1669,12 +1665,12 @@ int main(int argc, char** argv) {
             for (u32 i = 0; i < program.config.upstream_count; ++i) {
                 const auto& target = program.config.upstreams[i];
                 if (!target.dns_host[0]) continue;
-                if (target.addr_count != 1 || target.addrs[0].sin_addr.s_addr == 0 ||
-                    target.tls.enabled || target.http2 || target.failover_mask ||
-                    target.hc_enabled || target.passive_health.enabled ||
+                if (target.addr_count == 0 || target.addr_count > UpstreamTarget::kMaxBackends ||
+                    target.addrs[0].sin_addr.s_addr == 0 || target.tls.enabled || target.http2 ||
+                    target.failover_mask || target.hc_enabled || target.passive_health.enabled ||
                     target.hc_require_initial_success || target.minimum_healthy_weight_percent) {
                     write_str(
-                        "live upstream DNS requires one IPv4 address and no TLS, H2, failover or "
+                        "live upstream DNS requires 1–8 IPv4 addresses and no TLS, H2, failover or "
                         "health checks\n");
                     program.destroy();
                     destroy_tls_server_context(tls_server);
@@ -1682,8 +1678,16 @@ int main(int argc, char** argv) {
                 }
                 auto& slot = live_dns_control.slots[i];
                 slot.enabled = true;
-                slot.publish(target.addrs[0].sin_addr.s_addr,
-                             live_dns_deadline(program.dns_expires[i]));
+                u32 addresses[UpstreamTarget::kMaxBackends]{};
+                for (u32 j = 0; j < target.addr_count; ++j)
+                    addresses[j] = target.addrs[j].sin_addr.s_addr;
+                if (!slot.snapshot.set(
+                        addresses, target.addr_count, live_dns_deadline(program.dns_expires[i]))) {
+                    write_str("invalid live upstream DNS addresses\n");
+                    program.destroy();
+                    destroy_tls_server_context(tls_server);
+                    return 1;
+                }
                 live_dns_next[i] = program.dns_expires[i];
             }
             live_dns_config = &program.config;

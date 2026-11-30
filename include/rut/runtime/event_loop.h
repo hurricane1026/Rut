@@ -10,6 +10,7 @@
 #include "rut/runtime/callbacks.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/connection_capacity.h"
+#include "rut/runtime/consistent_hash.h"
 #include "rut/runtime/drain.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/h1_tls_upstream.h"
@@ -72,11 +73,40 @@ public:
         return live_dns_dispatch && cfg == live_dns_config && id < RouteConfig::kMaxUpstreams &&
                live_dns_slots[id].enabled;
     }
-    bool pin_live_dns(Connection& c, const RouteConfig* cfg, u32 id) const {
-        if (!live_dns_target(cfg, id) ||
-            !live_dns_slots[id].snapshot(
-                monotonic_us() / 1000, c.live_dns_address, cfg->upstreams[id].addrs[0].sin_port))
+    u16 live_dns_cursor[kMaxForwardSites]{};
+    bool pin_live_dns(Connection& c, const RouteConfig* cfg, u32 id) {
+        if (!live_dns_target(cfg, id)) return false;
+        const auto& snapshot = live_dns_slots[id].snapshot;
+        if (!snapshot.count || monotonic_us() / 1000 >= snapshot.stale_until) return false;
+        const auto& spec = c.forward_load_balance;
+        if (!forward_load_balance_valid(spec)) return false;
+        if (spec.policy == LoadBalancePolicy::ConsistentHash && spec.hash_status != 1) return false;
+        if (snapshot.count > 1 && spec.policy != LoadBalancePolicy::RoundRobin &&
+            spec.policy != LoadBalancePolicy::ConsistentHash)
             return false;
+        sockaddr_in addresses[UpstreamTarget::kMaxBackends]{};
+        u16 weights[UpstreamTarget::kMaxBackends]{};
+        for (u32 i = 0; i < snapshot.count; ++i) {
+            addresses[i].sin_family = AF_INET;
+            addresses[i].sin_port = cfg->upstreams[id].addrs[0].sin_port;
+            addresses[i].sin_addr.s_addr = snapshot.addresses[i];
+            weights[i] = 1;
+        }
+        u32 selected = 0;
+        if (spec.policy == LoadBalancePolicy::ConsistentHash)
+            selected = select_consistent_hash(spec,
+                                              addresses,
+                                              weights,
+                                              snapshot.count,
+                                              static_cast<u8>((1 << snapshot.count) - 1));
+        else if (snapshot.count > 1) {
+            auto& cursor = live_dns_cursor[static_cast<i32>(spec.site) - 1];
+            selected = cursor % snapshot.count;
+            cursor = static_cast<u16>((static_cast<i32>(selected) + 1) %
+                                      static_cast<i32>(snapshot.count));
+        }
+        if (selected >= snapshot.count) return false;
+        c.live_dns_address = addresses[selected];
         return true;
     }
     // This option owns only the serialized plaintext HTTP/1 response pump.
@@ -763,8 +793,7 @@ public:
         while (live_dns_dispatch->consume(self().shard_id, message)) {
             if (message.config != live_dns_config || message.upstream >= RouteConfig::kMaxUpstreams)
                 continue;
-            live_dns_slots[message.upstream].address = message.address;
-            live_dns_slots[message.upstream].stale_until = message.stale_until;
+            live_dns_slots[message.upstream].snapshot = message.snapshot;
         }
     }
 

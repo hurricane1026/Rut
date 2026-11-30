@@ -185,6 +185,8 @@ inline void record_passive_connect_result(Loop* loop,
                                           const RouteConfig* config,
                                           Connection& conn,
                                           i32 result) {
+    if constexpr (requires { loop->live_dns_target(config, conn.upstream_idx); })
+        if (loop->live_dns_target(config, conn.upstream_idx)) return;
     if (!admit_passive_health_result(loop, config, conn.upstream_idx)) return;
     const auto* policy = passive_health_policy(config, conn.upstream_idx);
     if (policy && policy->enabled) {
@@ -6012,15 +6014,17 @@ void handle_jit_outcome(Loop* loop,
                     return;
                 }
             }
-            const u32 kBackend = (target.hc_require_initial_success || target.failover_mask != 0) &&
-                                         !current_health_generation(loop, config)
-                                     ? target.addr_count
-                                     : select_forward_backend(config,
-                                                              conn.shard_id,
-                                                              conn.forward_load_balance,
-                                                              static_cast<u16>(outcome.upstream_id),
-                                                              target.addr_count,
-                                                              monotonic_us());
+            const u32 kBackend =
+                live_dns_target ? 0
+                : (target.hc_require_initial_success || target.failover_mask != 0) &&
+                        !current_health_generation(loop, config)
+                    ? target.addr_count
+                    : select_forward_backend(config,
+                                             conn.shard_id,
+                                             conn.forward_load_balance,
+                                             static_cast<u16>(outcome.upstream_id),
+                                             target.addr_count,
+                                             monotonic_us());
             if (kBackend >= target.addr_count) {
                 release_upstream_slot(loop, conn);
                 conn.pending_handler_fn = nullptr;
@@ -6278,7 +6282,7 @@ void handle_jit_outcome(Loop* loop,
             conn.upstream_attempts = 1;  // initial attempt; on_upstream_connected retries
             conn.upstream_start_us = monotonic_us();
             conn.upstream_backend_idx = static_cast<u8>(kBackend);
-            hold_backend_active(conn);
+            if (!live_dns_target) hold_backend_active(conn);
 
             conn.request_policy_id = outcome.request_policy_id;
             if (conn.request_policy_id != 0 && !request_policy_prepared) {
@@ -6335,7 +6339,8 @@ void handle_jit_outcome(Loop* loop,
                                                         static_cast<u16>(outcome.upstream_id),
                                                         static_cast<u8>(kBackend));
                           }) {
-                if ((conn.response_read_deadline_state == ResponseReadDeadlineState::None ||
+                if (!live_dns_target &&
+                    (conn.response_read_deadline_state == ResponseReadDeadlineState::None ||
                      (conn.response_read_deadline_state == ResponseReadDeadlineState::Validated &&
                       bounded_get_upstream_reuse_is_admitted(conn))) &&
                     !conn.failure_policy_suppress_body &&
@@ -6518,6 +6523,8 @@ bool try_connect_next_backend_impl(Loop* loop,
                                    ForwardLoadBalance load_balance,
                                    Connection::Callback on_connected) {
     if (!config || conn.upstream_idx >= config->upstream_count) return false;
+    if constexpr (requires { loop->live_dns_target(config, conn.upstream_idx); })
+        if (loop->live_dns_target(config, conn.upstream_idx)) return false;
     const UpstreamTarget& target = config->upstreams[conn.upstream_idx];
     if ((target.minimum_healthy_weight_percent != 0 || target.hc_require_initial_success ||
          target.failover_mask != 0) &&
@@ -6690,6 +6697,12 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
         !request_resendable_from_recv_buf(c) || loop->is_draining()) {
         loop->close_conn(c);
         return;
+    }
+    if constexpr (requires { loop->live_dns_target(c.request_config, c.upstream_idx); }) {
+        if (loop->live_dns_target(c.request_config, c.upstream_idx)) {
+            loop->close_conn(c);
+            return;
+        }
     }
     const auto& target = c.request_config->upstreams[c.upstream_idx];
     if (target.http2 || c.upstream_attempts >= target.connect_attempts ||

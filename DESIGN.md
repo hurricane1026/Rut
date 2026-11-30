@@ -1835,14 +1835,18 @@ DNS queries share one three-second startup deadline. Native artifact version 39
 requires rebuilding older artifacts.
 
 The gateway option `--upstream-dns-stale-ttl SECONDS` (0–3600) enables live
-refresh for DNS upstreams. Startup must return exactly one nonzero IPv4 address, and
+refresh for DNS upstreams. Startup must return one to eight distinct nonzero IPv4 addresses, and
 upstream TLS, HTTP/2, failover and active or passive health checks are rejected.
 Only ordinary cleartext HTTP/1 `forward` requests are admitted; upgrades,
 explicit waits and request/response policy profiles return 503. HTTP cache and
 upstream connection reuse are disabled for these targets. A refresh starts after
-the DNS TTL; a failed, empty, zero-address, or multi-address response never extends the last
-good address's expiry plus stale TTL. After that absolute deadline requests
-return 503 until a valid single-address answer arrives. TTL zero with stale TTL
+the DNS TTL; a failed, empty, zero-address, or over-eight-address response never
+extends the last good set's expiry plus stale TTL. After that absolute deadline
+requests return 503 until a valid answer arrives. Multi-address sets support
+round-robin and consistent hashing; least-requests returns 503 until the set
+contains one address. Addresses are sorted before selection, and round-robin
+continues its per-site cursor modulo the current set size across refreshes.
+Each request makes at most one connection attempt. TTL zero with stale TTL
 zero is immediately expired. With no stale grace, a healthy answer can also
 briefly return 503 after its TTL expires while its refresh is pending. Existing in-flight requests keep their original
 connection. The resolver runs on the control thread with one outstanding query,

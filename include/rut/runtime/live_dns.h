@@ -6,61 +6,47 @@
 #include <atomic>
 
 namespace rut {
-// One writer (the control thread); each field is atomic so readers can retry
-// without racing the writer. An even generation denotes a complete publication.
-struct LiveDnsSlot {
-    std::atomic<u64> generation{0};
-    std::atomic<u32> address{0};
-    std::atomic<u64> stale_until{0};
-    bool enabled = false;  // fixed before shard threads start
+// Immutable value copied from the control thread to each shard.
+struct LiveDnsSnapshot {
+    u32 addresses[UpstreamTarget::kMaxBackends]{};
+    u32 count = 0;
+    u64 stale_until = 0;
 
-    void publish(u32 ip, u64 deadline) {
-        generation.fetch_add(1, std::memory_order_seq_cst);
-        address.store(ip, std::memory_order_seq_cst);
-        stale_until.store(deadline, std::memory_order_seq_cst);
-        generation.fetch_add(1, std::memory_order_seq_cst);
-    }
-    bool snapshot(u64 now, sockaddr_in& out, u16 port) const {
-        for (u32 attempt = 0; attempt < 3; ++attempt) {
-            const u64 before = generation.load(std::memory_order_seq_cst);
-            if (before & 1) continue;
-            const u32 ip = address.load(std::memory_order_seq_cst);
-            const u64 deadline = stale_until.load(std::memory_order_seq_cst);
-            if (before != generation.load(std::memory_order_seq_cst)) continue;
-            if (!ip || now >= deadline) return false;
-            out = {};
-            out.sin_family = AF_INET;
-            out.sin_port = port;
-            out.sin_addr.s_addr = ip;
-            return true;
+    bool set(const u32* ips, u32 size, u64 deadline) {
+        if (!ips || size == 0 || size > UpstreamTarget::kMaxBackends) return false;
+        LiveDnsSnapshot next{};
+        next.count = size;
+        next.stale_until = deadline;
+        for (i32 i = 0; i < static_cast<i32>(size); ++i) {
+            if (!ips[i]) return false;
+            i32 j = i;
+            while (j && ntohl(next.addresses[j - 1]) > ntohl(ips[i])) {
+                next.addresses[j] = next.addresses[j - 1];
+                --j;
+            }
+            next.addresses[j] = ips[i];
         }
-        return false;
+        for (i32 i = 1; i < static_cast<i32>(size); ++i)
+            if (next.addresses[i - 1] == next.addresses[i]) return false;
+        *this = next;
+        return true;
     }
+};
+struct LiveDnsSlot {
+    LiveDnsSnapshot snapshot{};
+    bool enabled = false;
 };
 struct LiveDnsControl {
     LiveDnsSlot slots[RouteConfig::kMaxUpstreams];
 };
-
 struct LiveDnsShardSlot {
-    u32 address = 0;
-    u64 stale_until = 0;
+    LiveDnsSnapshot snapshot{};
     bool enabled = false;
-
-    bool snapshot(u64 now, sockaddr_in& out, u16 port) const {
-        if (!address || now >= stale_until) return false;
-        out = {};
-        out.sin_family = AF_INET;
-        out.sin_port = port;
-        out.sin_addr.s_addr = address;
-        return true;
-    }
 };
-
 struct LiveDnsMessage {
     const RouteConfig* config = nullptr;
     u32 upstream = 0;
-    u32 address = 0;
-    u64 stale_until = 0;
+    LiveDnsSnapshot snapshot{};
     u64 next_refresh = 0;
 };
 
