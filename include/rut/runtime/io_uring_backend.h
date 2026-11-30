@@ -494,8 +494,8 @@ struct IoUringBackend {
     bool provided_buffer_id_valid(u16 buf_id) const {
         if (buf_id < kProvidedBufCount) return true;
         return large_buf_ring != nullptr && buf_id >= kLargeProvidedBufIdBase &&
-               static_cast<u32>(range_int{buf_id}.template to<i64>() -
-                                range_int{kLargeProvidedBufIdBase}.template to<i64>()) <
+               wrapping_sub(range_int{buf_id}.template to<u32>(),
+                            range_int{kLargeProvidedBufIdBase}.template to<u32>()) <
                    kLargeProvidedBufCount;
     }
     u32 provided_buffer_size(u16 buf_id) const {
@@ -602,9 +602,9 @@ private:
                 range_int{downstream_recv_terminal_window_capacity}.template to<i64>() - 1);
             for (u32 i = 0; i < downstream_recv_terminal_window_count; i++) {
                 auto& window = downstream_recv_terminal_windows
-                    [static_cast<u32>(
-                         range_int{downstream_recv_terminal_window_start}.template to<i64>() +
-                         range_int{i}.template to<i64>()) &
+                    [wrapping_add(
+                         range_int{downstream_recv_terminal_window_start}.template to<u32>(),
+                         range_int{i}.template to<u32>()) &
                      ring_mask];
                 const u32 conn_id = terminal_window_conn_id(window.user_data);
                 if (downstream_recv_terminal_slots != nullptr &&

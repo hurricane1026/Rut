@@ -43,8 +43,8 @@ bool scope_list_matches(Str scopes, Str required, bool& found) {
         if (i == scopes.len || scopes.ptr[i] == ' ') {
             if (i == start) return false;
             found |= Str{scopes.ptr + range_int{start}.template to<i64>(),
-                         static_cast<u32>(range_int{i}.template to<i64>() -
-                                          range_int{start}.template to<i64>())}
+                         wrapping_sub(range_int{i}.template to<u32>(),
+                                      range_int{start}.template to<u32>())}
                          .eq(required);
             start = static_cast<u32>(range_int{i}.template to<i64>() + 1);
         } else if (!scope_token_byte(static_cast<unsigned char>(scopes.ptr[i]))) {
@@ -181,8 +181,8 @@ bool scope_set_matches(json::Document& document,
         bool found = false;
         if (!scope_list_matches(kGranted,
                                 {required + range_int{start}.template to<i64>(),
-                                 static_cast<u32>(range_int{i}.template to<i64>() -
-                                                  range_int{start}.template to<i64>())},
+                                 wrapping_sub(range_int{i}.template to<u32>(),
+                                              range_int{start}.template to<u32>())},
                                 found) ||
             (require_all && !found))
             return false;

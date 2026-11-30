@@ -733,15 +733,15 @@ bool EpollBackend::add_send_upstream(
 
     u32 sent = (nw > 0) ? static_cast<u32>(nw) : 0;
     if (conn_id < connection_capacity) {
-        upstream_send_state[conn_id] = {buf,
-                                        fd,
-                                        sent,
-                                        static_cast<u32>(range_int{len}.template to<i64>() -
-                                                         range_int{sent}.template to<i64>()),
-                                        IoEventType::UpstreamSend,
-                                        false,
-                                        0,
-                                        upstream_episode};
+        upstream_send_state[conn_id] = {
+            buf,
+            fd,
+            sent,
+            wrapping_sub(range_int{len}.template to<u32>(), range_int{sent}.template to<u32>()),
+            IoEventType::UpstreamSend,
+            false,
+            0,
+            upstream_episode};
     }
 
     struct epoll_event ev;
@@ -859,16 +859,16 @@ bool EpollBackend::add_send(i32 fd, u32 conn_id, const u8* buf, u32 len, bool mo
 
     u32 sent = (nw > 0) ? static_cast<u32>(nw) : 0;
     if (conn_id < connection_capacity) {
-        send_state[conn_id] = {buf,
-                               fd,
-                               sent,
-                               static_cast<u32>(range_int{len}.template to<i64>() -
-                                                range_int{sent}.template to<i64>()),
-                               IoEventType::Send,
-                               false,
-                               0,
-                               0,
-                               extra_flags};
+        send_state[conn_id] = {
+            buf,
+            fd,
+            sent,
+            wrapping_sub(range_int{len}.template to<u32>(), range_int{sent}.template to<u32>()),
+            IoEventType::Send,
+            false,
+            0,
+            0,
+            extra_flags};
     }
 
     invalidate_fd_interest(conn_id, fd);
@@ -942,15 +942,15 @@ bool EpollBackend::add_send_tls(Connection& c, const u8* buf, u32 len) {
 
         i32 ssl_err = tls_hooks->ssl_get_error(ssl, nw);
         if (ssl_err == SSL_ERROR_WANT_READ || ssl_err == SSL_ERROR_WANT_WRITE) {
-            send_state[c.id] = {buf,
-                                c.fd,
-                                sent,
-                                static_cast<u32>(range_int{len}.template to<i64>() -
-                                                 range_int{sent}.template to<i64>()),
-                                IoEventType::Send,
-                                true,
-                                tls_interest_for_error(ssl_err),
-                                0};
+            send_state[c.id] = {
+                buf,
+                c.fd,
+                sent,
+                wrapping_sub(range_int{len}.template to<u32>(), range_int{sent}.template to<u32>()),
+                IoEventType::Send,
+                true,
+                tls_interest_for_error(ssl_err),
+                0};
             i32 rc = set_fd_interest(fd_interest.data(),
                                      connection_capacity,
                                      epoll_fd,

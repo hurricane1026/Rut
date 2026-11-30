@@ -2132,10 +2132,10 @@ struct ConnectionBase {
             response_body_tail.head == nullptr || response_body_tail.head->next == nullptr)
             return first;
         const auto* next = response_body_tail.head->next;
-        const u32 second = static_cast<u32>(range_int{next->len}.template to<i64>() -
-                                            range_int{next->offset}.template to<i64>());
-        return static_cast<u32>(range_int{first}.template to<i64>() +
-                                range_int{second}.template to<i64>());
+        const u32 second = wrapping_sub(range_int{next->len}.template to<u32>(),
+                                        range_int{next->offset}.template to<u32>());
+        return wrapping_add(range_int{first}.template to<u32>(),
+                            range_int{second}.template to<u32>());
     }
     bool buffered_response_send_range_is_valid(u32 len) const {
         const u32 first = buffered_response_front_size();
@@ -2150,8 +2150,8 @@ struct ConnectionBase {
                response_send_vector.first_size == first && response_send_vector.total_size == len;
     }
     u32 buffered_response_len() const {
-        return static_cast<u32>(range_int{upstream_recv_buf.len()}.template to<i64>() +
-                                range_int{response_body_tail.size}.template to<i64>());
+        return wrapping_add(range_int{upstream_recv_buf.len()}.template to<u32>(),
+                            range_int{response_body_tail.size}.template to<u32>());
     }
     const u8* buffered_response_data() const {
         return upstream_recv_buf.len() ? upstream_recv_buf.data() : response_body_tail.data();

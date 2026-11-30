@@ -408,10 +408,10 @@ void capture_request_metadata(Connection& conn) {
             if (canon_off >= copy_len) {
                 canon_off = copy_len;
                 canon_len = 0;
-            } else if (canon_len > static_cast<u32>(range_int{copy_len}.template to<i64>() -
-                                                    range_int{canon_off}.template to<i64>())) {
-                canon_len = static_cast<u32>(range_int{copy_len}.template to<i64>() -
-                                             range_int{canon_off}.template to<i64>());
+            } else if (canon_len > wrapping_sub(range_int{copy_len}.template to<u32>(),
+                                                range_int{canon_off}.template to<u32>())) {
+                canon_len = wrapping_sub(range_int{copy_len}.template to<u32>(),
+                                         range_int{canon_off}.template to<u32>());
             }
             conn.req_path_canon =
                 Str{conn.req_path + range_int{canon_off}.template to<i64>(), canon_len};
@@ -425,8 +425,8 @@ void capture_request_metadata(Connection& conn) {
             conn.req_chunk_parser.reset();
             const u32 kBodyInBuf =
                 kLen > parser.header_end
-                    ? static_cast<u32>(range_int{kLen}.template to<i64>() -
-                                       range_int{parser.header_end}.template to<i64>())
+                    ? wrapping_sub(range_int{kLen}.template to<u32>(),
+                                   range_int{parser.header_end}.template to<u32>())
                     : 0;
             chunk_consumed = kBodyInBuf;
             if (kBodyInBuf > 0) {
@@ -436,13 +436,13 @@ void capture_request_metadata(Connection& conn) {
                     u32 consumed = 0, out_start = 0, out_len = 0;
                     const ChunkStatus kChunkStatus = conn.req_chunk_parser.feed(
                         body_start + range_int{pos}.template to<i64>(),
-                        static_cast<u32>(range_int{kBodyInBuf}.template to<i64>() -
-                                         range_int{pos}.template to<i64>()),
+                        wrapping_sub(range_int{kBodyInBuf}.template to<u32>(),
+                                     range_int{pos}.template to<u32>()),
                         &consumed,
                         &out_start,
                         &out_len);
-                    pos = static_cast<u32>(range_int{pos}.template to<i64>() +
-                                           range_int{consumed}.template to<i64>());
+                    pos = wrapping_add(range_int{pos}.template to<u32>(),
+                                       range_int{consumed}.template to<u32>());
                     if (kChunkStatus == ChunkStatus::Done || kChunkStatus == ChunkStatus::NeedMore)
                         break;
                     if (kChunkStatus == ChunkStatus::Error) {
@@ -456,8 +456,8 @@ void capture_request_metadata(Connection& conn) {
                 conn.req_initial_send_len = 0;
             } else {
                 conn.req_initial_send_len =
-                    static_cast<u32>(range_int{parser.header_end}.template to<i64>() +
-                                     range_int{chunk_consumed}.template to<i64>());
+                    wrapping_add(range_int{parser.header_end}.template to<u32>(),
+                                 range_int{chunk_consumed}.template to<u32>());
             }
         } else if (req.has_content_length && req.content_length > 0) {
             conn.req_body_mode = BodyMode::ContentLength;
@@ -465,8 +465,8 @@ void capture_request_metadata(Connection& conn) {
             conn.req_body_remaining = req.content_length;
             const u32 kBodyInBuf =
                 kLen > parser.header_end
-                    ? static_cast<u32>(range_int{kLen}.template to<i64>() -
-                                       range_int{parser.header_end}.template to<i64>())
+                    ? wrapping_sub(range_int{kLen}.template to<u32>(),
+                                   range_int{parser.header_end}.template to<u32>())
                     : 0;
             if (range_int{kBodyInBuf}.template to<i64>() >= conn.req_body_remaining)
                 conn.req_body_remaining = 0;
@@ -478,16 +478,16 @@ void capture_request_metadata(Connection& conn) {
         } else if (conn.req_body_mode == BodyMode::ContentLength) {
             const u32 kBodyInBuf =
                 kLen > parser.header_end
-                    ? static_cast<u32>(range_int{kLen}.template to<i64>() -
-                                       range_int{parser.header_end}.template to<i64>())
+                    ? wrapping_sub(range_int{kLen}.template to<u32>(),
+                                   range_int{parser.header_end}.template to<u32>())
                     : 0;
             const u32 kBodyInInitial = range_int{conn.req_content_length}
                                             .max(range_int{u32{0}})
                                             .min(range_int{kBodyInBuf})
                                             .to<u32>();
             conn.req_initial_send_len =
-                static_cast<u32>(range_int{parser.header_end}.template to<i64>() +
-                                 range_int{kBodyInInitial}.template to<i64>());
+                wrapping_add(range_int{parser.header_end}.template to<u32>(),
+                             range_int{kBodyInInitial}.template to<u32>());
         }
         if (conn.req_initial_send_len > 0) {
             conn.downstream_req_size = conn.req_initial_send_len;
@@ -563,8 +563,8 @@ u32 pipeline_leftover(const Connection& conn) {
     const u32 kReqEnd = conn.req_initial_send_len;
     const u32 kBufLen = conn.recv_buf.len();
     if (kReqEnd == 0 || kReqEnd >= kBufLen) return 0;
-    return static_cast<u32>(range_int{kBufLen}.template to<i64>() -
-                            range_int{kReqEnd}.template to<i64>());
+    return wrapping_sub(range_int{kBufLen}.template to<u32>(),
+                        range_int{kReqEnd}.template to<u32>());
 }
 
 PipelineTransitionResult pipeline_transition_status(const Connection& conn) {
@@ -648,8 +648,8 @@ PipelineTransitionResult pipeline_recover(Connection& conn, bool count_transitio
         conn.clear_raw_request_target_witness();
         __builtin_memmove(base + range_int{kStashLen}.template to<i64>(), base, kExisting);
         __builtin_memmove(base, src, kStashLen);
-        conn.recv_buf.set_len(static_cast<u32>(range_int{kStashLen}.template to<i64>() +
-                                               range_int{kExisting}.template to<i64>()));
+        conn.recv_buf.set_len(wrapping_add(range_int{kStashLen}.template to<u32>(),
+                                           range_int{kExisting}.template to<u32>()));
     }
     conn.send_buf.reset();
     return PipelineTransitionResult::Advanced;
@@ -1252,8 +1252,8 @@ u32 consume_upstream_sent(Connection& conn) {
         conn.upstream_recv_buf.reset();
         return 0;
     }
-    const u32 kRemaining = static_cast<u32>(range_int{kTotal}.template to<i64>() -
-                                            range_int{kSent}.template to<i64>());
+    const u32 kRemaining =
+        wrapping_sub(range_int{kTotal}.template to<u32>(), range_int{kSent}.template to<u32>());
     const u8* src = conn.upstream_recv_buf.data() + range_int{kSent}.template to<i64>();
     conn.upstream_recv_buf.reset();
     u8* dst = conn.upstream_recv_buf.write_ptr();

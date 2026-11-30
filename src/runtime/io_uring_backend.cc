@@ -951,18 +951,18 @@ bool IoUringBackend::add_send_file(i32 fd,
         sqe->rw_flags = static_cast<decltype(sqe->rw_flags)>(IORING_NOP_INJECT_RESULT);
         sqe->len = len;
     } else {
-        send_state[conn_id] = {nullptr,
-                               fd,
-                               written,
-                               static_cast<u32>(range_int{len}.template to<i64>() -
-                                                range_int{written}.template to<i64>()),
-                               IoEventType::Send,
-                               0,
-                               generation,
-                               0,
-                               file_fd,
-                               file_off,
-                               shutdown_when_done && written != len};
+        send_state[conn_id] = {
+            nullptr,
+            fd,
+            written,
+            wrapping_sub(range_int{len}.template to<u32>(), range_int{written}.template to<u32>()),
+            IoEventType::Send,
+            0,
+            generation,
+            0,
+            file_fd,
+            file_off,
+            shutdown_when_done && written != len};
         sqe->opcode = IORING_OP_POLL_ADD;
         sqe->fd = fd;
         sqe->poll32_events = POLLOUT;
@@ -1028,7 +1028,7 @@ bool IoUringBackend::add_send_after_direct_write(i32 fd,
         buf,
         fd,
         written,
-        static_cast<u32>(range_int{len}.template to<i64>() - range_int{written}.template to<i64>()),
+        wrapping_sub(range_int{len}.template to<u32>(), range_int{written}.template to<u32>()),
         IoEventType::Send,
         0,
         generation,
@@ -1048,8 +1048,8 @@ bool IoUringBackend::add_send_after_direct_write(i32 fd,
         sqe->addr = vector ? reinterpret_cast<u64>(&vector->message)
                            : reinterpret_cast<u64>(buf + range_int{written}.template to<i64>());
         sqe->len = vector ? 1u
-                          : static_cast<u32>(range_int{len}.template to<i64>() -
-                                             range_int{written}.template to<i64>());
+                          : wrapping_sub(range_int{len}.template to<u32>(),
+                                         range_int{written}.template to<u32>());
     }
     sqe->user_data = encode_user_data(conn_id, IoEventType::Send, generation);
     sqe_advance_tail(sq_tail);
@@ -1808,9 +1808,8 @@ u32 IoUringBackend::wait(IoEvent* events,
                     // allocation leaves both buffers and the witness unchanged.
                     prefix_copy =
                         conn.response_body_tail.size == 0 ? (nbytes < avail ? nbytes : avail) : 0;
-                    const u32 overflow =
-                        static_cast<u32>(range_int{nbytes}.template to<i64>() -
-                                         range_int{prefix_copy}.template to<i64>());
+                    const u32 overflow = wrapping_sub(range_int{nbytes}.template to<u32>(),
+                                                      range_int{prefix_copy}.template to<u32>());
                     deadline_copy_eligible =
                         overflow == 0 || conn.response_body_tail.append(
                                              *response_pool,

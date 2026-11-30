@@ -515,8 +515,8 @@ public:
     }
 
     u32 active_count() const {
-        return static_cast<u32>(range_int{connection_capacity}.template to<i64>() -
-                                range_int{free_top}.template to<i64>());
+        return wrapping_sub(range_int{connection_capacity}.template to<u32>(),
+                            range_int{free_top}.template to<u32>());
     }
 
     // Allocatable Connection slots remaining. Used by start_health_probe to
@@ -859,8 +859,8 @@ public:
                 return;
             }
             const u32 want = writing
-                                 ? static_cast<u32>(range_int{r.segment_len}.template to<i64>() -
-                                                    range_int{r.segment_sent}.template to<i64>())
+                                 ? wrapping_sub(range_int{r.segment_len}.template to<u32>(),
+                                                range_int{r.segment_sent}.template to<u32>())
                                  : (c.resp_body_remaining <
                                             range_int{kResponseSpliceChunkSize}.template to<i64>()
                                         ? range_int(c.resp_body_remaining)

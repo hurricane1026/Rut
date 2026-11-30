@@ -402,8 +402,8 @@ public:
         static_cast<u32>(range_int{SlicePool::kSliceSize}.template to<i64>() + 256);
     static constexpr u32 kTlsOutBufCap = static_cast<u32>(
         range_int{4}.template to<i64>() * range_int{SlicePool::kSliceSize}.template to<i64>());
-    static constexpr u32 kTlsOutHigh = static_cast<u32>(
-        range_int{kTlsOutBufCap}.template to<i64>() - range_int{kTlsRecordMax}.template to<i64>());
+    static constexpr u32 kTlsOutHigh = wrapping_sub(range_int{kTlsOutBufCap}.template to<u32>(),
+                                                    range_int{kTlsRecordMax}.template to<u32>());
     static constexpr u32 kTlsOutLow = kTlsOutBufCap / 4;  // resume below this
     static constexpr u32 kTlsDrainChunk = kTlsRecordMax;  // keep one TLS record within a raw send
     static constexpr u32 kDefaultKeepaliveTimeout = 60;
@@ -992,8 +992,8 @@ public:
     }
 
     u32 active_count() const {
-        return static_cast<u32>(range_int{connection_capacity}.template to<i64>() -
-                                range_int{free_top}.template to<i64>());
+        return wrapping_sub(range_int{connection_capacity}.template to<u32>(),
+                            range_int{free_top}.template to<u32>());
     }
     u32 free_conn_slots() const { return free_top; }
 
@@ -1216,8 +1216,8 @@ private:
             c.http1_prebuilt_header_end > c.http1_prebuilt_total_len ||
             (!header_only_representation
                  ? c.http1_prebuilt_body_len !=
-                       static_cast<u32>(range_int{c.http1_prebuilt_total_len}.template to<i64>() -
-                                        range_int{c.http1_prebuilt_header_end}.template to<i64>())
+                       wrapping_sub(range_int{c.http1_prebuilt_total_len}.template to<u32>(),
+                                    range_int{c.http1_prebuilt_header_end}.template to<u32>())
                  : c.http1_prebuilt_body_len == 0 ||
                        c.http1_prebuilt_total_len != c.http1_prebuilt_header_end) ||
             c.http1_prebuilt_status != c.resp_status)
@@ -1600,8 +1600,8 @@ private:
         auto exact_send_source = [&](const u8* expected, u32 total) {
             return !retiring_send ||
                    (expected != nullptr && send.src == expected && send.offset <= total &&
-                    send.remaining == static_cast<u32>(range_int{total}.template to<i64>() -
-                                                       range_int{send.offset}.template to<i64>()) &&
+                    send.remaining == wrapping_sub(range_int{total}.template to<u32>(),
+                                                   range_int{send.offset}.template to<u32>()) &&
                     send.fd == c.upstream_fd && send.type == IoEventType::UpstreamSend &&
                     send.upstream_episode == c.upstream_episode);
         };
@@ -1708,8 +1708,8 @@ private:
                 if (prefix == 0 || prefix != c.req_initial_send_len || prefix > c.recv_buf.len() ||
                     c.retry_req_send_len != 0 || c.pipeline_stash_len != 0)
                     return false;
-                const u32 late = static_cast<u32>(range_int{c.recv_buf.len()}.template to<i64>() -
-                                                  range_int{prefix}.template to<i64>());
+                const u32 late = wrapping_sub(range_int{c.recv_buf.len()}.template to<u32>(),
+                                              range_int{prefix}.template to<u32>());
                 if (late != 0)
                     __builtin_memmove(c.recv_slice,
                                       c.recv_buf.data() + range_int{prefix}.template to<i64>(),
@@ -3596,8 +3596,8 @@ public:
         const u32 pinned = backend.cq_unharvested();
         if (!force && pinned >= kProvidedBufCount / 2) return;
         u32 budget = pinned < kProvidedBufCount
-                         ? static_cast<u32>(range_int{kProvidedBufCount}.template to<i64>() -
-                                            range_int{pinned}.template to<i64>())
+                         ? wrapping_sub(range_int{kProvidedBufCount}.template to<u32>(),
+                                        range_int{pinned}.template to<u32>())
                          : 0;
         if (budget == 0 && force) budget = 1;  // the backstop always makes progress
         const u32 words =
@@ -3709,9 +3709,8 @@ public:
         return send.src == c.tls_out_inflight_src && send.fd == c.tls_out_inflight_fd &&
                send.type == IoEventType::Send && send.generation == c.tls_out_inflight_generation &&
                send.offset <= c.tls_out_inflight_len &&
-               send.remaining <=
-                   static_cast<u32>(range_int{c.tls_out_inflight_len}.template to<i64>() -
-                                    range_int{send.offset}.template to<i64>());
+               send.remaining <= wrapping_sub(range_int{c.tls_out_inflight_len}.template to<u32>(),
+                                              range_int{send.offset}.template to<u32>());
     }
 
     bool tls_ciphertext_send_is_current(const Connection& c) const {
@@ -4621,8 +4620,8 @@ public:
             return;
         }
         --relay_budget_calls;
-        const u32 remaining = static_cast<u32>(range_int{r.segment_len}.template to<i64>() -
-                                               range_int{r.segment_sent}.template to<i64>());
+        const u32 remaining = wrapping_sub(range_int{r.segment_len}.template to<u32>(),
+                                           range_int{r.segment_sent}.template to<u32>());
         const u32 write_want = remaining < relay_budget_bytes ? remaining : relay_budget_bytes;
         if (study_inside_cq) ++study_cq_splice_calls;
         const bool sampled = (++study_splice_calls[1] & 63u) == 0;
@@ -4643,8 +4642,8 @@ public:
             return;
         }
         if (n <= 0 ||
-            static_cast<u32>(n) > static_cast<u32>(range_int{r.segment_len}.template to<i64>() -
-                                                   range_int{r.segment_sent}.template to<i64>())) {
+            static_cast<u32>(n) > wrapping_sub(range_int{r.segment_len}.template to<u32>(),
+                                               range_int{r.segment_sent}.template to<u32>())) {
             close_conn(c);
             return;
         }
@@ -7772,8 +7771,8 @@ public:
             c.on_send != &on_response_sent<IoUringEventLoop>)
             return false;
         const auto& send = backend.send_state[c.id];
-        const u32 remaining = static_cast<u32>(range_int{c.local_body_send_len}.template to<i64>() -
-                                               range_int{c.send_progress}.template to<i64>());
+        const u32 remaining = wrapping_sub(range_int{c.local_body_send_len}.template to<u32>(),
+                                           range_int{c.send_progress}.template to<u32>());
         // A memory send reads the config-owned body bytes; a file send
         // (add_send_file) reads the config-owned sealed memfd, whose POLLOUT
         // continuation calls sendfile again from wait(). Either way the config
@@ -7788,8 +7787,8 @@ public:
                                   range_int{c.send_progress}.template to<i64>();
         return send.type == IoEventType::Send && send.fd == c.fd && send.generation == 0 &&
                (memory_send || file_send) && send.offset <= remaining &&
-               send.remaining == static_cast<u32>(range_int{remaining}.template to<i64>() -
-                                                  range_int{send.offset}.template to<i64>());
+               send.remaining == wrapping_sub(range_int{remaining}.template to<u32>(),
+                                              range_int{send.offset}.template to<u32>());
     }
 
     // Leave SQ headroom for ordinary traffic and close-path cancellation.
@@ -8508,8 +8507,8 @@ public:
             // Whole ranges the kernel reports done; a partly advised range is redone.
             const u32 advised =
                 r > 0 ? static_cast<u32>(static_cast<u64>(r) / SlicePool::kSliceSize) : 0;
-            const u32 end = static_cast<u32>(range_int{base}.template to<i64>() +
-                                             range_int{chunk}.template to<i64>());
+            const u32 end = wrapping_add(range_int{base}.template to<u32>(),
+                                         range_int{chunk}.template to<u32>());
             for (u32 i = base; i < end; i++) {
                 while (idle_trim_first[range_int{conn}.template to<i64>() + 1] <= i) ++conn;
                 bool ok = range_int{i}.template to<i64>() - range_int{base}.template to<i64>() <

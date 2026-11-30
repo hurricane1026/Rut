@@ -314,8 +314,8 @@ inline u32 h2_pump_outbound(Http2Conn& h2, u8* out, u32 cap, H2PumpStatus& statu
     if (h2.conn_send_window <= 0 || stream->send_window <= 0) return 0;
     if (range_int{cap}.template to<i64>() < range_int{kFrameHeaderSize}.template to<i64>() + 1)
         return 0;
-    const u32 kRemaining = static_cast<u32>(range_int{h2.outbound_body_len}.template to<i64>() -
-                                            range_int{h2.outbound_body_offset}.template to<i64>());
+    const u32 kRemaining = wrapping_sub(range_int{h2.outbound_body_len}.template to<u32>(),
+                                        range_int{h2.outbound_body_offset}.template to<u32>());
     u32 n = kRemaining;
     if (n > h2.peer_settings.max_frame_size) n = h2.peer_settings.max_frame_size;
     if (range_int{n}.template to<i64>() > h2.conn_send_window)
@@ -324,8 +324,8 @@ inline u32 h2_pump_outbound(Http2Conn& h2, u8* out, u32 cap, H2PumpStatus& statu
         n = static_cast<u32>(stream->send_window);
     if (range_int{n}.template to<i64>() >
         range_int{cap}.template to<i64>() - range_int{kFrameHeaderSize}.template to<i64>())
-        n = static_cast<u32>(range_int{cap}.template to<i64>() -
-                             range_int{kFrameHeaderSize}.template to<i64>());
+        n = wrapping_sub(range_int{cap}.template to<u32>(),
+                         range_int{kFrameHeaderSize}.template to<u32>());
     if (n == 0) return 0;
     Http2FrameHeader frame{};
     frame.length = n;
@@ -336,15 +336,15 @@ inline u32 h2_pump_outbound(Http2Conn& h2, u8* out, u32 cap, H2PumpStatus& statu
     __builtin_memcpy(out + range_int{kFrameHeaderSize}.template to<i64>(),
                      h2.outbound_body + range_int{h2.outbound_body_offset}.template to<i64>(),
                      n);
-    h2.outbound_body_offset = static_cast<u32>(
-        range_int{h2.outbound_body_offset}.template to<i64>() + range_int{n}.template to<i64>());
+    h2.outbound_body_offset = wrapping_add(range_int{h2.outbound_body_offset}.template to<u32>(),
+                                           range_int{n}.template to<u32>());
     h2.conn_send_window -= range_int{n}.template to<i64>();
     stream->send_window = static_cast<i32>(range_int{stream->send_window}.template to<i64>() -
                                            range_int{n}.template to<i64>());
     h2.outbound_final_staged = n == kRemaining;
     status = H2PumpStatus::Produced;
-    return static_cast<u32>(range_int{kFrameHeaderSize}.template to<i64>() +
-                            range_int{n}.template to<i64>());
+    return wrapping_add(range_int{kFrameHeaderSize}.template to<u32>(),
+                        range_int{n}.template to<u32>());
 }
 
 // Connection-specific (hop-by-hop) header names that MUST NOT appear in an HTTP/2
@@ -417,8 +417,8 @@ bool h2_stage_owned_response(H2Dispatch<Loop>& d,
     auto& enc = d.owned_hpack_after;
     const u32 n =
         http2_write_response_headers(d.resp + range_int{d.resp_len}.template to<i64>(),
-                                     static_cast<u32>(range_int{d.resp_cap}.template to<i64>() -
-                                                      range_int{d.resp_len}.template to<i64>()),
+                                     wrapping_sub(range_int{d.resp_cap}.template to<u32>(),
+                                                  range_int{d.resp_len}.template to<u32>()),
                                      enc,
                                      stream_id,
                                      status,
@@ -431,8 +431,8 @@ bool h2_stage_owned_response(H2Dispatch<Loop>& d,
         if (d.resp_len != 0) d.overflow = true;
         return false;
     }
-    d.resp_len = static_cast<u32>(range_int{d.resp_len}.template to<i64>() +
-                                  range_int{n}.template to<i64>());
+    d.resp_len =
+        wrapping_add(range_int{d.resp_len}.template to<u32>(), range_int{n}.template to<u32>());
     if (queued) {
         d.queued_resp_end = d.resp_len;
         h2.queued_stream = stream_id;
@@ -487,8 +487,8 @@ void h2_emit_response(H2Dispatch<Loop>& d,
         return;
     }
     const u32 kN = http2_write_response(d.resp + range_int{d.resp_len}.template to<i64>(),
-                                        static_cast<u32>(range_int{d.resp_cap}.template to<i64>() -
-                                                         range_int{d.resp_len}.template to<i64>()),
+                                        wrapping_sub(range_int{d.resp_cap}.template to<u32>(),
+                                                     range_int{d.resp_len}.template to<u32>()),
                                         enc,
                                         stream_id,
                                         status,
@@ -501,8 +501,8 @@ void h2_emit_response(H2Dispatch<Loop>& d,
             d.owned_hpack_after = enc;
         else
             d.conn->h2->hpack_enc = enc;
-        d.resp_len = static_cast<u32>(range_int{d.resp_len}.template to<i64>() +
-                                      range_int{kN}.template to<i64>());
+        d.resp_len = wrapping_add(range_int{d.resp_len}.template to<u32>(),
+                                  range_int{kN}.template to<u32>());
         h2_close_stream(d.conn->h2, stream_id);
         return;
     }
@@ -517,8 +517,8 @@ void h2_emit_response(H2Dispatch<Loop>& d,
     enc = d.owned_hpack_pending ? d.owned_hpack_after : d.conn->h2->hpack_enc;
     const u32 kFallback =
         http2_write_response(d.resp + range_int{d.resp_len}.template to<i64>(),
-                             static_cast<u32>(range_int{d.resp_cap}.template to<i64>() -
-                                              range_int{d.resp_len}.template to<i64>()),
+                             wrapping_sub(range_int{d.resp_cap}.template to<u32>(),
+                                          range_int{d.resp_len}.template to<u32>()),
                              enc,
                              stream_id,
                              500,
@@ -533,8 +533,8 @@ void h2_emit_response(H2Dispatch<Loop>& d,
             d.owned_hpack_after = enc;
         else
             d.conn->h2->hpack_enc = enc;
-        d.resp_len = static_cast<u32>(range_int{d.resp_len}.template to<i64>() +
-                                      range_int{kFallback}.template to<i64>());
+        d.resp_len = wrapping_add(range_int{d.resp_len}.template to<u32>(),
+                                  range_int{kFallback}.template to<u32>());
         h2_close_stream(d.conn->h2, stream_id);
     }
 }
@@ -873,8 +873,7 @@ inline bool h2_inject_content_length(u8* buf, u32* len, u32 body_start, u32 body
     for (u32 i = 0; i < nd; i++) buf[o++] = static_cast<u8>(digits[i]);
     buf[o++] = '\r';
     buf[o++] = '\n';
-    *len =
-        static_cast<u32>(range_int{*len}.template to<i64>() + range_int{kIns}.template to<i64>());
+    *len = wrapping_add(range_int{*len}.template to<u32>(), range_int{kIns}.template to<u32>());
     return true;
 }
 
@@ -1057,8 +1056,8 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
         body_len = b.len;
     }
     constexpr u32 kMaxEffectiveHeaders =
-        static_cast<u32>(range_int{RouteConfig::kMaxHeadersPerSet}.template to<i64>() +
-                         range_int{Connection::kMaxRespHeaderMutations}.template to<i64>());
+        wrapping_add(range_int{RouteConfig::kMaxHeadersPerSet}.template to<u32>(),
+                     range_int{Connection::kMaxRespHeaderMutations}.template to<u32>());
     hpack::Header hdrs[kMaxEffectiveHeaders];
     u32 nhdrs = 0;
     if (o.response_headers_idx != 0 && cfg != nullptr &&
@@ -1066,8 +1065,8 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
         const auto& ref = cfg->response_header_sets[static_cast<u32>(
             range_int{o.response_headers_idx}.template to<i64>() - 1)];
         for (u16 i = 0; i < ref.count; i++) {
-            const u32 key_index = static_cast<u32>(range_int{ref.offset}.template to<i64>() +
-                                                   range_int{i}.template to<i64>());
+            const u32 key_index = wrapping_add(range_int{ref.offset}.template to<u32>(),
+                                               range_int{i}.template to<u32>());
             const char* kn = cfg->header_keys[key_index].data;
             const u32 kl = cfg->header_keys[key_index].len;
             // Connection-specific fields are prohibited in HTTP/2 (RFC 7540
@@ -1131,8 +1130,8 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
         }
         const u32 n = http2_write_head_response_headers(
             d.resp + range_int{d.resp_len}.template to<i64>(),
-            static_cast<u32>(range_int{d.resp_cap}.template to<i64>() -
-                             range_int{d.resp_len}.template to<i64>()),
+            wrapping_sub(range_int{d.resp_cap}.template to<u32>(),
+                         range_int{d.resp_len}.template to<u32>()),
             staged,
             stream_id,
             o.status_code,
@@ -1150,8 +1149,8 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
             d.owned_hpack_after = staged;
         else
             d.conn->h2->hpack_enc = staged;
-        d.resp_len = static_cast<u32>(range_int{d.resp_len}.template to<i64>() +
-                                      range_int{n}.template to<i64>());
+        d.resp_len =
+            wrapping_add(range_int{d.resp_len}.template to<u32>(), range_int{n}.template to<u32>());
         h2_close_stream(d.conn->h2, stream_id);
     } else if (body_len != 0 && !bodyless_status) {
         if (!h2_stage_owned_response(d,
@@ -2208,8 +2207,8 @@ void h2_on_data_cb(
         for (u32 i = 0; i < len; i++)
             c.pending_synth[range_int{c.pending_synth_len}.template to<i64>() +
                             range_int{i}.template to<i64>()] = data[i];
-        c.pending_synth_len = static_cast<u32>(range_int{c.pending_synth_len}.template to<i64>() +
-                                               range_int{len}.template to<i64>());
+        c.pending_synth_len = wrapping_add(range_int{c.pending_synth_len}.template to<u32>(),
+                                           range_int{len}.template to<u32>());
     }
     if (end_stream) h2_finish_body(*d, stream_id);
 }
@@ -2342,16 +2341,16 @@ void on_h2_sent(void* lp, Connection& conn, IoEvent ev) {
         loop->close_conn(conn);
         return;
     }
-    conn.send_progress = static_cast<u32>(range_int{conn.send_progress}.template to<i64>() +
-                                          range_int{kResult}.template to<i64>());
+    conn.send_progress = wrapping_add(range_int{conn.send_progress}.template to<u32>(),
+                                      range_int{kResult}.template to<u32>());
     if (conn.send_progress < kSendLen) {
         if (kResult == 0u) {
             if (conn.h2) h2_clear_outbound(*conn.h2);
             loop->close_conn(conn);
             return;
         }
-        const u32 kRemaining = static_cast<u32>(range_int{kSendLen}.template to<i64>() -
-                                                range_int{conn.send_progress}.template to<i64>());
+        const u32 kRemaining = wrapping_sub(range_int{kSendLen}.template to<u32>(),
+                                            range_int{conn.send_progress}.template to<u32>());
         conn.transition_to_sending(&on_h2_sent<Loop>);
         if (!loop->submit_send(
                 conn,
@@ -2493,8 +2492,8 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
             range_int<(sizeof(ctrl)), __int128_t{(sizeof(ctrl))} + 1>{}.template to<i64>() -
             range_int{ctrl_len}.template to<i64>()),
         &engine_written);
-    ctrl_len = static_cast<u32>(range_int{ctrl_len}.template to<i64>() +
-                                range_int{engine_written}.template to<i64>());
+    ctrl_len = wrapping_add(range_int{ctrl_len}.template to<u32>(),
+                            range_int{engine_written}.template to<u32>());
 
     if (d.close_after_process) {
         h2_clear_outbound(*conn.h2);
@@ -2511,8 +2510,8 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
         loop->close_conn(conn);
         return;
     }
-    const u32 kRemaining = static_cast<u32>(range_int{kLen}.template to<i64>() -
-                                            range_int{r.consumed}.template to<i64>());
+    const u32 kRemaining =
+        wrapping_sub(range_int{kLen}.template to<u32>(), range_int{r.consumed}.template to<u32>());
     if (kRemaining > 0 && r.consumed > 0)
         memmove(conn.recv_slice,
                 conn.recv_slice + range_int{r.consumed}.template to<i64>(),
@@ -2534,14 +2533,14 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     const bool kClose = r.close || d.overflow;
 
     if (!kClose && conn.h2->grpc.active) {
-        const u32 used = static_cast<u32>(range_int{ctrl_len}.template to<i64>() +
-                                          range_int{d.resp_len}.template to<i64>());
+        const u32 used = wrapping_add(range_int{ctrl_len}.template to<u32>(),
+                                      range_int{d.resp_len}.template to<u32>());
         const u32 wire_room =
             used < conn.send_buf.capacity()
                 ? static_cast<u32>(conn.send_buf.capacity() - range_int{used}.template to<i64>())
                 : 0;
-        const u32 storage_room = static_cast<u32>(range_int{kRespStorageCap}.template to<i64>() -
-                                                  range_int{d.resp_len}.template to<i64>());
+        const u32 storage_room = wrapping_sub(range_int{kRespStorageCap}.template to<u32>(),
+                                              range_int{d.resp_len}.template to<u32>());
         const u32 room = storage_room < wire_room ? storage_room : wire_room;
         d.resp_len = static_cast<u32>(
             range_int{d.resp_len}.template to<i64>() +
@@ -2562,18 +2561,17 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
         }
     }
     if (!kClose && conn.h2->outbound_stream != 0) {
-        const u32 kUsed = static_cast<u32>(range_int{ctrl_len}.template to<i64>() +
-                                           range_int{d.resp_len}.template to<i64>());
+        const u32 kUsed = wrapping_add(range_int{ctrl_len}.template to<u32>(),
+                                       range_int{d.resp_len}.template to<u32>());
         const u32 kWireRoom =
             kUsed <= conn.send_buf.capacity()
                 ? static_cast<u32>(conn.send_buf.capacity() - range_int{kUsed}.template to<i64>())
                 : 0;
         H2PumpStatus pump_status = H2PumpStatus::Blocked;
-        const u32 kStorageRoom =
-            d.resp_len <= kRespStorageCap
-                ? static_cast<u32>(range_int{kRespStorageCap}.template to<i64>() -
-                                   range_int{d.resp_len}.template to<i64>())
-                : 0;
+        const u32 kStorageRoom = d.resp_len <= kRespStorageCap
+                                     ? wrapping_sub(range_int{kRespStorageCap}.template to<u32>(),
+                                                    range_int{d.resp_len}.template to<u32>())
+                                     : 0;
         const u32 kN = h2_pump_outbound(*conn.h2,
                                         d.resp + range_int{d.resp_len}.template to<i64>(),
                                         kStorageRoom < kWireRoom ? kStorageRoom : kWireRoom,
@@ -2583,8 +2581,8 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
             loop->close_conn(conn);
             return;
         }
-        d.resp_len = static_cast<u32>(range_int{d.resp_len}.template to<i64>() +
-                                      range_int{kN}.template to<i64>());
+        d.resp_len = wrapping_add(range_int{d.resp_len}.template to<u32>(),
+                                  range_int{kN}.template to<u32>());
     }
 
     // A handler suspended on wait() during this batch. Flush whatever queued
@@ -3018,8 +3016,8 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
             loop->close_conn(conn);
             return;
         }
-        d.resp_len = static_cast<u32>(range_int{d.resp_len}.template to<i64>() +
-                                      range_int{kN}.template to<i64>());
+        d.resp_len = wrapping_add(range_int{d.resp_len}.template to<u32>(),
+                                  range_int{kN}.template to<u32>());
     }
     h2_commit_owned_hpack(d);
 

@@ -86,8 +86,8 @@ inline void grpc_queue_cancel(Http2Conn& h, u32 stream_id) {
         range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{}.template to<i64>()) {
         const u32 written = write_rst_stream(
             g.control + range_int{g.control_len}.template to<i64>(), stream_id, Http2Error::Cancel);
-        g.control_len = static_cast<u32>(range_int{g.control_len}.template to<i64>() +
-                                         range_int{written}.template to<i64>());
+        g.control_len = wrapping_add(range_int{g.control_len}.template to<u32>(),
+                                     range_int{written}.template to<u32>());
         return;
     }
     for (u32 i = 0; i < g.pending_cancel_count; i++)
@@ -104,8 +104,8 @@ inline void grpc_flush_pending_cancels(Http2Conn& h) {
         const u32 stream_id = g.pending_cancels[--g.pending_cancel_count];
         const u32 written = write_rst_stream(
             g.control + range_int{g.control_len}.template to<i64>(), stream_id, Http2Error::Cancel);
-        g.control_len = static_cast<u32>(range_int{g.control_len}.template to<i64>() +
-                                         range_int{written}.template to<i64>());
+        g.control_len = wrapping_add(range_int{g.control_len}.template to<u32>(),
+                                     range_int{written}.template to<u32>());
     }
 }
 inline void grpc_detach(Http2Conn& h, GrpcExchange* x) {
@@ -321,8 +321,8 @@ bool grpc_grow_recv(Loop* loop, Connection& conn) {
     return reserve_request_receive_headroom(
         loop->pool,
         conn,
-        static_cast<u32>(range_int{kDefaultMaxFrameSize}.template to<i64>() +
-                         range_int{kFrameHeaderSize}.template to<i64>()));
+        wrapping_add(range_int{kDefaultMaxFrameSize}.template to<u32>(),
+                     range_int{kFrameHeaderSize}.template to<u32>()));
 }
 
 // Client session callbacks only stage owned bytes. They never close a session
@@ -932,8 +932,8 @@ void grpc_on_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
         if (!loop->submit_send(
                 conn,
                 conn.send_buf.data() + range_int{conn.send_progress}.template to<i64>(),
-                static_cast<u32>(range_int{conn.send_buf.len()}.template to<i64>() -
-                                 range_int{conn.send_progress}.template to<i64>())))
+                wrapping_sub(range_int{conn.send_buf.len()}.template to<u32>(),
+                             range_int{conn.send_progress}.template to<u32>())))
             loop->close_conn(conn);
         return;
     }
@@ -981,8 +981,8 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
             loop->close_conn(conn);
             return;
         }
-        g.control_len = static_cast<u32>(range_int{g.control_len}.template to<i64>() +
-                                         range_int{written}.template to<i64>());
+        g.control_len = wrapping_add(range_int{g.control_len}.template to<u32>(),
+                                     range_int{written}.template to<u32>());
     }
     u8* out = conn.send_buf.write_ptr();
     u32 n = 0;
@@ -1154,16 +1154,16 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
                              .template to<i64>() -
                          range_int{g.control_len}.template to<i64>()),
         &written);
-    g.control_len = static_cast<u32>(range_int{g.control_len}.template to<i64>() +
-                                     range_int{written}.template to<i64>());
+    g.control_len = wrapping_add(range_int{g.control_len}.template to<u32>(),
+                                 range_int{written}.template to<u32>());
     grpc_flush_pending_cancels(h);
     if (result.consumed > conn.recv_buf.len()) {
         g.busy = false;
         loop->close_conn(conn);
         return;
     }
-    const u32 remaining = static_cast<u32>(range_int{conn.recv_buf.len()}.template to<i64>() -
-                                           range_int{result.consumed}.template to<i64>());
+    const u32 remaining = wrapping_sub(range_int{conn.recv_buf.len()}.template to<u32>(),
+                                       range_int{result.consumed}.template to<u32>());
     if (remaining)
         __builtin_memmove(conn.recv_slice,
                           conn.recv_slice + range_int{result.consumed}.template to<i64>(),
@@ -1640,8 +1640,8 @@ u32 grpc_pump_downstream(Loop* loop, Connection& down, u8* out, u32 cap) {
                 if (range_int{amount}.template to<i64>() >
                     range_int{room}.template to<i64>() -
                         range_int{kFrameHeaderSize}.template to<i64>())
-                    amount = static_cast<u32>(range_int{room}.template to<i64>() -
-                                              range_int{kFrameHeaderSize}.template to<i64>());
+                    amount = wrapping_sub(range_int{room}.template to<u32>(),
+                                          range_int{kFrameHeaderSize}.template to<u32>());
                 if (amount > h.peer_settings.max_frame_size)
                     amount = h.peer_settings.max_frame_size;
                 if (amount > static_cast<u32>(stream->send_window)) amount = stream->send_window;
@@ -1678,8 +1678,8 @@ u32 grpc_pump_downstream(Loop* loop, Connection& down, u8* out, u32 cap) {
                 __builtin_memcpy(kFrameOut, x->response_trailers, n);
                 done = true;
             }
-            total = static_cast<u32>(range_int{total}.template to<i64>() +
-                                     range_int{n}.template to<i64>());
+            total =
+                wrapping_add(range_int{total}.template to<u32>(), range_int{n}.template to<u32>());
             Connection* up = x->upstream;
             if (done) {
                 x->response_end_sent = true;
