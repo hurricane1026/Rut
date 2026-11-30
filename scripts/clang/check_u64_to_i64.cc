@@ -26,6 +26,19 @@ bool fits_i64(ASTContext& context, const Expr* expr, bool allow_first_out_of_ran
     expr = expr->IgnoreParens();
     while (expr->getType()->isUnsignedIntegerType()) {
         if (context.getIntWidth(expr->getType()) < 64) return true;
+        if (const auto* op = dyn_cast<BinaryOperator>(expr); op && op->getOpcode() == BO_Rem) {
+            // A constant unsigned divisor at most 2^63 bounds every remainder to i64.
+            const auto divisor = op->getRHS()->getIntegerConstantExpr(context);
+            return divisor && !divisor->isZero() && !divisor->isNegative() &&
+                   (divisor->getActiveBits() < 64 ||
+                    (divisor->getActiveBits() == 64 && divisor->isPowerOf2()));
+        }
+        if (const auto* op = dyn_cast<BinaryOperator>(expr);
+            op && op->getOpcode() == BO_Div && context.getIntWidth(expr->getType()) == 64) {
+            const auto divisor = op->getRHS()->getIntegerConstantExpr(context);
+            // UINT64_MAX / 2 == INT64_MAX.
+            return divisor && !divisor->isNegative() && divisor->getActiveBits() >= 2;
+        }
         const auto* cast = dyn_cast<ImplicitCastExpr>(expr);
         if (!cast) break;
         expr = cast->getSubExpr()->IgnoreParens();
@@ -51,7 +64,8 @@ class LocalReads : public RecursiveASTVisitor<LocalReads> {
     const VarDecl* cursor;
 
 public:
-    LocalReads(ASTContext& context, const VarDecl* cursor) : context(context), cursor(cursor) {}
+    LocalReads(ASTContext& context, const VarDecl* cursor) : context(context), cursor(cursor)
+         {}
 
     bool VisitLambdaExpr(LambdaExpr* lambda) {
         for (const LambdaCapture& capture : lambda->captures())
@@ -129,6 +143,8 @@ public:
     bool VisitCastExpr(CastExpr* cast) {
         if (cast->getCastKind() != CK_IntegralCast) return true;
         const Expr* input = cast->getSubExpr();
+        // The visitor checks template instantiations after their values are known.
+        if (input->isValueDependent()) return true;
         const QualType source = input->getType();
         const QualType target = cast->getType();
         if (!source->isUnsignedIntegerType() || !target->isSignedIntegerType() ||
@@ -244,8 +260,7 @@ class SignedConversionAction : public PluginASTAction {
         return true;
     }
 };
-}  // namespace
-
+};
 static FrontendPluginRegistry::Add<SignedConversionAction> registration(
     "rut-u64-to-i64",
     "Require range proofs for conversions from unsigned to signed 64-bit integers");
