@@ -1052,13 +1052,14 @@ inline bool response_read_deadline_fixed_upload_materialization_is_stable(
         proof.raw_header_end == 0 || proof.raw_content_length == 0 ||
         proof.raw_total_length <= proof.raw_header_end ||
         proof.raw_content_length !=
-            static_cast<u64>(range_int{proof.raw_total_length}.template to<i64>() -
-                             range_int{proof.raw_header_end}.template to<i64>()) ||
+            (range_int{proof.raw_total_length} - range_int{proof.raw_header_end})
+                .max(range_int<0, 1>{})
+                .to_u64() ||
         proof.rewritten_header_end == 0 ||
         proof.rewritten_total_length <= proof.rewritten_header_end ||
-        static_cast<u64>(range_int{proof.rewritten_total_length}.template to<i64>() -
-                         range_int{proof.rewritten_header_end}.template to<i64>()) !=
-            proof.raw_content_length ||
+        (range_int{proof.rewritten_total_length} - range_int{proof.rewritten_header_end})
+                .max(range_int<0, 1>{})
+                .to_u64() != proof.raw_content_length ||
         proof.expected_upload_length != proof.rewritten_total_length ||
         !valid_upstream_episode(proof.upload_episode) ||
         (proof.upload_episode != c.upstream_episode &&
