@@ -34,15 +34,20 @@ bool decode(Str in, char* out, u32 capacity, u32& length) {
         else
             return false;
         accumulator = (accumulator << 6) | value;
-        bits = static_cast<u32>(range_int{bits}.template to<i64>() + 6);
+        if (!(range_int{bits} + range_int<6, 7>{}).to(&bits)) return false;
         if (bits >= 8) {
-            bits = static_cast<u32>(range_int{bits}.template to<i64>() - 8);
+            if (!(range_int{bits} - range_int<8, 9>{}).to(&bits)) return false;
             if (length == capacity) return false;
             out[length++] = static_cast<char>((accumulator >> bits) & 255);
         }
     }
-    return bits == 0 ||
-           (accumulator & static_cast<u32>(range_int{1 << bits}.template to<i64>() - 1)) == 0;
+    if (bits == 0) return true;
+    range_int<0, 8> tail_bits;
+    if (!tail_bits.try_set(bits)) return false;
+    range_int<1, 129> mask_limit;
+    if (!mask_limit.try_set(1 << tail_bits.to<u32>())) return false;
+    const u32 mask = (mask_limit - range_int<1, 2>{}).to<u32>();
+    return (accumulator & mask) == 0;
 }
 struct Publication {
     json::Document& document;
@@ -149,12 +154,12 @@ bool decode_with_key(RsaSha256Verifier* verifier,
         candidate_id = {reinterpret_cast<const char*>(canonical_id), canonical_len};
     }
     char signature[512];
-    if (!decode({token.ptr + range_int{second}.template to<i64>() + 1,
-                 static_cast<u32>(range_int{token_len}.template to<i64>() -
-                                  range_int{second}.template to<i64>() - 1)},
-                signature,
-                sizeof(signature),
-                length) ||
+    if (!decode(
+            {token.ptr + range_int{second}.template to<i64>() + 1,
+             range_int{token_len}.template to<i64>() - range_int{second}.template to<i64>() - 1},
+            signature,
+            sizeof(signature),
+            length) ||
         !rut_crypto_rsa_verify_sha256_v1(reinterpret_cast<rut_crypto_rsa_verifier_v1*>(verifier),
                                          reinterpret_cast<const uint8_t*>(token.ptr),
                                          second,
@@ -163,8 +168,7 @@ bool decode_with_key(RsaSha256Verifier* verifier,
         return false;
     const u32 limit = capacity < json::kMaxBytes ? capacity : json::kMaxBytes;
     if (!decode({token.ptr + range_int{first}.template to<i64>() + 1,
-                 static_cast<u32>(range_int{second}.template to<i64>() -
-                                  range_int{first}.template to<i64>() - 1)},
+                 range_int{second}.template to<i64>() - range_int{first}.template to<i64>() - 1},
                 payload_out,
                 limit,
                 length) ||
