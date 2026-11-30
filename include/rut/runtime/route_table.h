@@ -1033,14 +1033,10 @@ private:
             method_key == kRouteMethodInvalid || method_key == kRouteMethodAny ||
             route_method_slot_from_key(method_key) == kRouteMethodSlotInvalid)
             return invalid;
-        const uintptr_t raw_address = reinterpret_cast<uintptr_t>(raw_target.ptr);
-        const uintptr_t normalized_address = reinterpret_cast<uintptr_t>(slash_normalized_path.ptr);
-        uintptr_t raw_end = 0;
-        uintptr_t normalized_end = 0;
-        if (add_overflow(raw_address, static_cast<uintptr_t>(raw_target.len), &raw_end) ||
-            add_overflow(normalized_address,
-                         static_cast<uintptr_t>(slash_normalized_path.len),
-                         &normalized_end))
+        uintptr_t raw_end, normalized_end;
+        if (!raw_byte_span_address_end(raw_target.ptr, raw_target.len, &raw_end) ||
+            !raw_byte_span_address_end(
+                slash_normalized_path.ptr, slash_normalized_path.len, &normalized_end))
             return invalid;
         if (raw_target.ptr[0] != '/' || slash_normalized_path.ptr[0] != '/') return invalid;
         bool previous_slash = false;
@@ -1706,19 +1702,11 @@ public:
 
     // Register foundation-only redirect metadata. Strings are copied into
     // RouteConfig-owned storage; no compiler/RIR pointer escapes here.
-    bool redirect_policy_string_is_owned(Str value) const {
+    [[nodiscard]] bool redirect_policy_string_is_owned(Str value) const {
         if (value.len == 0) return true;
-        if (value.ptr == nullptr || redirect_policy_bytes_used > kRedirectPolicyBytesPoolBytes ||
-            value.len > redirect_policy_bytes_used)
-            return false;
-        const uintptr_t begin = reinterpret_cast<uintptr_t>(redirect_policy_bytes);
-        uintptr_t end = 0;
-        if (add_overflow(begin, static_cast<uintptr_t>(redirect_policy_bytes_used), &end))
-            return false;
-        const uintptr_t ptr = reinterpret_cast<uintptr_t>(value.ptr);
-        uintptr_t remaining = 0;
-        if (sub_overflow(end, ptr, &remaining)) return false;
-        return ptr >= begin && ptr <= end && value.len <= remaining;
+        return redirect_policy_bytes_used <= kRedirectPolicyBytesPoolBytes &&
+               byte_span_within(
+                   redirect_policy_bytes, redirect_policy_bytes_used, value.ptr, value.len);
     }
 
     bool redirect_policy_strings_are_owned(const RedirectPolicySpec& policy) const {
