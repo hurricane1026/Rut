@@ -1173,7 +1173,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             if (inst.operand_count > 0) print_value_ref(buf, inst.operands[0]);
             break;
         case Opcode::YieldTimer: {
-            const u64 packed = static_cast<u64>(inst.imm.i64_val);
+            const i64 packed = inst.imm.i64_val;
             buf.put(' ');
             buf.put_u32(static_cast<u32>(packed & 0xffffffffu));
             buf.put_cstr(", state ");
