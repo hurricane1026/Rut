@@ -1048,9 +1048,14 @@ public:
     }
 
     static constexpr u32 upstream_op_count(u8 mask) {
-        return static_cast<u32>(((mask & kUpstreamOpConnect) != 0 ? 1L : 0L) +
-                                ((mask & kUpstreamOpRecv) != 0 ? 1L : 0L) +
-                                ((mask & kUpstreamOpSend) != 0 ? 1L : 0L));
+        using BitCount = range_int<0, 2>;
+        const auto connect =
+            (mask & kUpstreamOpConnect) != 0 ? BitCount::constant<1>() : BitCount::constant<0>();
+        const auto recv =
+            (mask & kUpstreamOpRecv) != 0 ? BitCount::constant<1>() : BitCount::constant<0>();
+        const auto send =
+            (mask & kUpstreamOpSend) != 0 ? BitCount::constant<1>() : BitCount::constant<0>();
+        return (connect + recv + send).template to<u32>();
     }
 
     // Park only the post-response request-boundary tail. Every request-1 side
@@ -1794,9 +1799,11 @@ private:
         }
 
         // Exact equality excludes every unrepresented target or cancel CQE.
-        const u32 expected_pending =
-            static_cast<u32>((c.recv_armed ? 1L : 0L) +
-                             range_int{upstream_op_count(selected_targets)}.template to<i64>());
+        range_int<0, 4> selected_count;
+        range_int<0, 2> downstream_count;
+        if (!selected_count.try_set(upstream_op_count(selected_targets))) return false;
+        if (!downstream_count.try_set(c.recv_armed ? 1u : 0u)) return false;
+        const u32 expected_pending = (selected_count + downstream_count).template to<u32>();
         if (c.pending_ops != expected_pending) return false;
 
         // Replace a fully-drained older tombstone directly with the exact
@@ -2688,8 +2695,10 @@ public:
         const u8 cancel = c.upstream_retirement_cancel_owned;
         const u8 retry = c.upstream_retirement_cancel_retry;
         const bool has_owner = target != 0 || cancel != 0 || retry != 0;
-        const u32 counted_owners =
-            static_cast<u32>((target != 0 ? 1L : 0L) + (cancel != 0 ? 1L : 0L));
+        using BitCount = range_int<0, 2>;
+        const auto target_count = target != 0 ? BitCount::constant<1>() : BitCount::constant<0>();
+        const auto cancel_count = cancel != 0 ? BitCount::constant<1>() : BitCount::constant<0>();
+        const u32 counted_owners = (target_count + cancel_count).template to<u32>();
         const bool exact_normal_successor =
             !c.upstream_episode_quarantined &&
             c.upstream_retiring_episode < kIoUserDataMaxUpstreamEpisode &&
