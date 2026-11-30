@@ -929,14 +929,20 @@ bool EpollBackend::add_send_tls(Connection& c, const u8* buf, u32 len) {
     const EpollTlsHooks* tls_hooks = get_tls_hooks();
     u32 sent = 0;
     while (sent < len) {
+        u32 remaining = 0;
+        i32 write_len = 0;
+        if (!(range_int{len} - range_int{sent}).to(&remaining) ||
+            !range_int{remaining}.to(&write_len))
+            return queue_pending_completion(
+                pending_completions, pending_count, c.id, IoEventType::Send, -EOVERFLOW);
         errno = 0;
-        i32 nw = tls_hooks->ssl_write(ssl,
-                                      buf + range_int{sent}.template to<i64>(),
-                                      static_cast<i32>(range_int{len}.template to<i64>() -
-                                                       range_int{sent}.template to<i64>()));
+        i32 nw = tls_hooks->ssl_write(ssl, buf + range_int{sent}.template to<i64>(), write_len);
         if (nw > 0) {
-            sent = static_cast<u32>(range_int{sent}.template to<i64>() +
-                                    range_int{nw}.template to<i64>());
+            range_int<1, __int128_t{INT32_MAX} + 1> completed;
+            if (!completed.try_set(nw) ||
+                !advance_send_bytes(&sent, &remaining, completed.to<u32>()))
+                return queue_pending_completion(
+                    pending_completions, pending_count, c.id, IoEventType::Send, -EOVERFLOW);
             continue;
         }
 
@@ -1602,11 +1608,15 @@ u32 EpollBackend::wait(
                         }
                     } else
                         while (ss.remaining > 0) {
+                            i32 write_len = 0;
+                            if (!range_int{ss.remaining}.to(&write_len)) {
+                                result = -EOVERFLOW;
+                                ss.remaining = 0;
+                                break;
+                            }
                             errno = 0;
                             const i32 kWritten = get_tls_hooks()->ssl_write(
-                                ssl,
-                                ss.src + range_int{ss.offset}.template to<i64>(),
-                                static_cast<i32>(ss.remaining));
+                                ssl, ss.src + range_int{ss.offset}.template to<i64>(), write_len);
                             if (kWritten > 0) {
                                 range_int<1, __int128_t{UINT32_MAX} + 1> completed;
                                 if (!completed.try_set(kWritten) ||
