@@ -415,22 +415,24 @@ bool h2_stage_owned_response(H2Dispatch<Loop>& d,
     }
     if (!d.owned_hpack_pending) d.owned_hpack_after = h2.hpack_enc;
     auto& enc = d.owned_hpack_after;
-    const u32 n = http2_write_response_headers(
-        d.resp + static_cast<i64>(d.resp_len),
-        static_cast<u32>(static_cast<i64>(d.resp_cap) - static_cast<i64>(d.resp_len)),
-        enc,
-        stream_id,
-        status,
-        hdrs,
-        nhdrs,
-        body_len,
-        false);
+    const u32 n =
+        http2_write_response_headers(d.resp + range_int{d.resp_len}.template to<i64>(),
+                                     static_cast<u32>(range_int{d.resp_cap}.template to<i64>() -
+                                                      range_int{d.resp_len}.template to<i64>()),
+                                     enc,
+                                     stream_id,
+                                     status,
+                                     hdrs,
+                                     nhdrs,
+                                     body_len,
+                                     false);
     if (n == 0) {
         if (body_slice != nullptr) body_pool->free(body_slice);
         if (d.resp_len != 0) d.overflow = true;
         return false;
     }
-    d.resp_len = static_cast<u32>(static_cast<i64>(d.resp_len) + range_int{n}.template to<i64>());
+    d.resp_len = static_cast<u32>(range_int{d.resp_len}.template to<i64>() +
+                                  range_int{n}.template to<i64>());
     if (queued) {
         d.queued_resp_end = d.resp_len;
         h2.queued_stream = stream_id;
@@ -484,23 +486,23 @@ void h2_emit_response(H2Dispatch<Loop>& d,
         d.overflow = true;
         return;
     }
-    const u32 kN = http2_write_response(
-        d.resp + static_cast<i64>(d.resp_len),
-        static_cast<u32>(static_cast<i64>(d.resp_cap) - static_cast<i64>(d.resp_len)),
-        enc,
-        stream_id,
-        status,
-        hdrs,
-        nhdrs,
-        body,
-        body_len);
+    const u32 kN = http2_write_response(d.resp + range_int{d.resp_len}.template to<i64>(),
+                                        static_cast<u32>(range_int{d.resp_cap}.template to<i64>() -
+                                                         range_int{d.resp_len}.template to<i64>()),
+                                        enc,
+                                        stream_id,
+                                        status,
+                                        hdrs,
+                                        nhdrs,
+                                        body,
+                                        body_len);
     if (kN != 0) {
         if (d.owned_hpack_pending)
             d.owned_hpack_after = enc;
         else
             d.conn->h2->hpack_enc = enc;
-        d.resp_len =
-            static_cast<u32>(static_cast<i64>(d.resp_len) + range_int{kN}.template to<i64>());
+        d.resp_len = static_cast<u32>(range_int{d.resp_len}.template to<i64>() +
+                                      range_int{kN}.template to<i64>());
         h2_close_stream(d.conn->h2, stream_id);
         return;
     }
@@ -513,16 +515,17 @@ void h2_emit_response(H2Dispatch<Loop>& d,
     }
     // First frame, fallback allowed: a tiny synthetic 500 always fits.
     enc = d.owned_hpack_pending ? d.owned_hpack_after : d.conn->h2->hpack_enc;
-    const u32 kFallback = http2_write_response(
-        d.resp + static_cast<i64>(d.resp_len),
-        static_cast<u32>(static_cast<i64>(d.resp_cap) - static_cast<i64>(d.resp_len)),
-        enc,
-        stream_id,
-        500,
-        nullptr,
-        0,
-        nullptr,
-        0);
+    const u32 kFallback =
+        http2_write_response(d.resp + range_int{d.resp_len}.template to<i64>(),
+                             static_cast<u32>(range_int{d.resp_cap}.template to<i64>() -
+                                              range_int{d.resp_len}.template to<i64>()),
+                             enc,
+                             stream_id,
+                             500,
+                             nullptr,
+                             0,
+                             nullptr,
+                             0);
     if (kFallback == 0)
         d.overflow = true;
     else {
@@ -530,7 +533,7 @@ void h2_emit_response(H2Dispatch<Loop>& d,
             d.owned_hpack_after = enc;
         else
             d.conn->h2->hpack_enc = enc;
-        d.resp_len = static_cast<u32>(static_cast<i64>(d.resp_len) +
+        d.resp_len = static_cast<u32>(range_int{d.resp_len}.template to<i64>() +
                                       range_int{kFallback}.template to<i64>());
         h2_close_stream(d.conn->h2, stream_id);
     }
@@ -1129,8 +1132,9 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
             return;
         }
         const u32 n = http2_write_head_response_headers(
-            d.resp + static_cast<i64>(d.resp_len),
-            static_cast<u32>(static_cast<i64>(d.resp_cap) - static_cast<i64>(d.resp_len)),
+            d.resp + range_int{d.resp_len}.template to<i64>(),
+            static_cast<u32>(range_int{d.resp_cap}.template to<i64>() -
+                             range_int{d.resp_len}.template to<i64>()),
             staged,
             stream_id,
             o.status_code,
@@ -1148,8 +1152,8 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
             d.owned_hpack_after = staged;
         else
             d.conn->h2->hpack_enc = staged;
-        d.resp_len =
-            static_cast<u32>(static_cast<i64>(d.resp_len) + range_int{n}.template to<i64>());
+        d.resp_len = static_cast<u32>(range_int{d.resp_len}.template to<i64>() +
+                                      range_int{n}.template to<i64>());
         h2_close_stream(d.conn->h2, stream_id);
     } else if (body_len != 0 && !bodyless_status) {
         if (!h2_stage_owned_response(d,
@@ -3004,18 +3008,18 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
         }
         const u32 kN = h2_pump_outbound(
             *h2,
-            resp + static_cast<i64>(d.resp_len),
+            resp + range_int{d.resp_len}.template to<i64>(),
             static_cast<u32>(
                 range_int<(sizeof(resp)), __int128_t{(sizeof(resp))} + 1>{}.template to<i64>() -
-                static_cast<i64>(d.resp_len)),
+                range_int{d.resp_len}.template to<i64>()),
             pump_status);
         if (pump_status == H2PumpStatus::Invalid) {
             h2_clear_outbound(*h2);
             loop->close_conn(conn);
             return;
         }
-        d.resp_len =
-            static_cast<u32>(static_cast<i64>(d.resp_len) + range_int{kN}.template to<i64>());
+        d.resp_len = static_cast<u32>(range_int{d.resp_len}.template to<i64>() +
+                                      range_int{kN}.template to<i64>());
     }
     h2_commit_owned_hpack(d);
 
