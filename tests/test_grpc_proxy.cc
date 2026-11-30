@@ -3995,6 +3995,13 @@ TEST(grpc_proxy, response_content_length_is_validated_across_grpc_end_states) {
     run(exact_headers, 3, false, abc, 3, false, nullptr, 0, 0, false);
     run(exact_headers, 3, false, abc, 3, true, nullptr, 0, 2, false);
 
+    const hpack::Header wide_headers[] = {
+        {{":status", 7}, {"200", 3}},
+        {{"content-type", 12}, {"application/grpc", 16}},
+        {{"content-length", 14}, {"4294967296", 10}},
+    };
+    run(wide_headers, 3, false, nullptr, 0, false, nullptr, 0, 0, false);
+
     const hpack::Header short_headers[] = {
         {{":status", 7}, {"200", 3}},
         {{"content-type", 12}, {"application/grpc", 16}},
@@ -4027,7 +4034,7 @@ TEST(grpc_proxy, response_content_length_is_validated_across_grpc_end_states) {
     const hpack::Header overflow_headers[] = {
         {{":status", 7}, {"200", 3}},
         {{"content-type", 12}, {"application/grpc", 16}},
-        {{"content-length", 14}, {"4294967296", 10}},
+        {{"content-length", 14}, {"9223372036854775808", 19}},
     };
     run(overflow_headers, 3, false, nullptr, 0, false, nullptr, 0, 13, true);
 
@@ -4915,12 +4922,16 @@ TEST(grpc_proxy, upstream_tls_rejections_iouring) {
 }
 
 TEST(grpc_proxy, content_length_preserves_output_on_invalid_input) {
-    u32 length = 0;
+    i64 length = 0;
     REQUIRE(grpc_parse_content_length(lit_str("0004294967295"), &length));
-    CHECK_EQ(length, UINT32_MAX);
-    CHECK_FALSE(grpc_parse_content_length(lit_str("4294967296"), &length));
+    CHECK_EQ(length, i64{UINT32_MAX});
+    REQUIRE(grpc_parse_content_length(lit_str("4294967296"), &length));
+    CHECK_EQ(length, i64{UINT32_MAX} + 1);
+    REQUIRE(grpc_parse_content_length(lit_str("9223372036854775807"), &length));
+    CHECK_EQ(length, INT64_MAX);
+    CHECK_FALSE(grpc_parse_content_length(lit_str("9223372036854775808"), &length));
     CHECK_FALSE(grpc_parse_content_length(lit_str("12x"), &length));
-    CHECK_EQ(length, UINT32_MAX);
+    CHECK_EQ(length, INT64_MAX);
 }
 
 TEST(grpc_proxy, observed_status_metadata) {

@@ -30100,6 +30100,116 @@ TEST(streaming, request_body_recvd_cl_forwards) {
     CHECK_EQ(c->req_body_remaining, 0u);
 }
 
+TEST(streaming, request_body_recvd_cl_forwards_wide_logical_counters) {
+    SmallLoop loop;
+    loop.setup();
+    loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
+    auto* c = loop.find_fd(42);
+    REQUIRE(c != nullptr);
+    loop.inject_and_dispatch(make_ev(c->id, IoEventType::Recv, 100));
+    // The setup receive belongs to the previous request prefix, already consumed.
+    c->recv_buf.reset();
+    c->upstream_fd = 100;
+    c->req_body_mode = BodyMode::ContentLength;
+    c->req_body_remaining = i64{UINT32_MAX} + 2;
+    c->downstream_req_size = i64{UINT32_MAX} + 10;
+    c->req_size = i64{UINT32_MAX} + 20;
+    c->on_recv = &on_request_body_recvd<SmallLoop>;
+    loop.backend.clear_ops();
+    loop.inject_and_dispatch(make_ev(c->id, IoEventType::Recv, 50));
+    REQUIRE(loop.backend.op_count > 0);
+    CHECK_EQ(loop.backend.ops[0].type, MockOp::Send);
+    CHECK_EQ(loop.backend.ops[0].send_len, 50u);
+    CHECK_EQ(c->req_body_remaining, i64{UINT32_MAX} - 48);
+    CHECK_EQ(c->downstream_req_size, i64{UINT32_MAX} + 60);
+    CHECK_EQ(c->req_size, i64{UINT32_MAX} + 70);
+}
+
+struct CloseCaptureLoop : SmallLoop {
+    i64 remaining_before_close = 0;
+    i64 downstream_before_close = 0;
+    i64 request_before_close = 0;
+    void close_conn(Connection& conn) {
+        remaining_before_close = conn.req_body_remaining;
+        downstream_before_close = conn.downstream_req_size;
+        request_before_close = conn.req_size;
+        SmallLoop::close_conn(conn);
+    }
+};
+
+TEST(streaming, negative_content_length_counters_close_before_io) {
+    CloseCaptureLoop loop;
+    loop.setup();
+    loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
+    auto* c = loop.find_fd(42);
+    REQUIRE(c != nullptr);
+    loop.inject_and_dispatch(make_ev(c->id, IoEventType::Recv, 100));
+    c->upstream_fd = 100;
+    c->req_body_mode = BodyMode::ContentLength;
+    c->req_body_remaining = -1;
+    c->downstream_req_size = 7;
+    c->req_size = 9;
+    c->on_recv = &on_request_body_recvd<CloseCaptureLoop>;
+    loop.backend.clear_ops();
+    const u32 cid = c->id;
+    loop.inject_and_dispatch(make_ev(cid, IoEventType::Recv, 1));
+    for (u32 i = 0; i < loop.backend.op_count; ++i) {
+        CHECK_NE(loop.backend.ops[i].type, MockOp::Send);
+        CHECK_NE(loop.backend.ops[i].type, MockOp::Recv);
+        CHECK_NE(loop.backend.ops[i].type, MockOp::Connect);
+    }
+    CHECK_EQ(loop.downstream_before_close, 7);
+    CHECK_EQ(loop.request_before_close, 9);
+    CHECK_EQ(loop.conns[cid].fd, -1);
+}
+
+TEST(streaming, jit_request_body_counter_overflow_closes_without_dispatch) {
+    CloseCaptureLoop loop;
+    loop.setup();
+    loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
+    auto* c = loop.find_fd(42);
+    REQUIRE(c != nullptr);
+    c->req_body_mode = BodyMode::ContentLength;
+    c->req_body_remaining = 5;
+    c->downstream_req_size = INT64_MAX;
+    c->req_size = 17;
+    loop.backend.clear_ops();
+    on_jit_request_body_recvd<CloseCaptureLoop>(&loop, *c, make_ev(c->id, IoEventType::Recv, 1));
+    for (u32 i = 0; i < loop.backend.op_count; ++i) {
+        CHECK_NE(loop.backend.ops[i].type, MockOp::Send);
+        CHECK_NE(loop.backend.ops[i].type, MockOp::Recv);
+        CHECK_NE(loop.backend.ops[i].type, MockOp::Connect);
+    }
+    CHECK_EQ(loop.remaining_before_close, 5);
+    CHECK_EQ(loop.downstream_before_close, INT64_MAX);
+    CHECK_EQ(loop.request_before_close, 17);
+    CHECK_EQ(c->fd, -1);
+}
+
+TEST(streaming, request_policy_body_counter_overflow_closes_without_dispatch) {
+    CloseCaptureLoop loop;
+    loop.setup();
+    loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
+    auto* c = loop.find_fd(42);
+    REQUIRE(c != nullptr);
+    c->request_policy_body_pending = true;
+    c->req_body_mode = BodyMode::ContentLength;
+    c->req_body_remaining = 5;
+    c->downstream_req_size = 19;
+    c->req_size = INT64_MAX;
+    loop.backend.clear_ops();
+    on_request_policy_body_recvd<CloseCaptureLoop>(&loop, *c, make_ev(c->id, IoEventType::Recv, 1));
+    for (u32 i = 0; i < loop.backend.op_count; ++i) {
+        CHECK_NE(loop.backend.ops[i].type, MockOp::Send);
+        CHECK_NE(loop.backend.ops[i].type, MockOp::Recv);
+        CHECK_NE(loop.backend.ops[i].type, MockOp::Connect);
+    }
+    CHECK_EQ(loop.remaining_before_close, 5);
+    CHECK_EQ(loop.downstream_before_close, 19);
+    CHECK_EQ(loop.request_before_close, INT64_MAX);
+    CHECK_EQ(c->fd, -1);
+}
+
 // === Coverage: response body streaming edge cases ===
 
 TEST(streaming, response_body_recvd_cl_partial) {
@@ -37328,19 +37438,48 @@ TEST(access_log, request_complete_writes_entry) {
     loop.setup();
     AccessLogRing ring;
     ring.init();
+    CaptureRing capture;
+    capture.init();
     loop.access_log = &ring;
+    loop.capture_ring = &capture;
     ShardMetrics metrics{};
     loop.metrics = &metrics;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* c = loop.find_fd(42);
     REQUIRE(c != nullptr);
+    u8 capture_buf[CaptureEntry::kMaxHeaderLen]{};
+    c->capture_buf = capture_buf;
+    c->capture_header_len = 1;
     REQUIRE(dispatch_complete_http1_test_request(loop, *c));
     // Complete the response send
+    c->downstream_req_size = i64{UINT32_MAX} + 7;
+    c->req_content_length = i64{UINT32_MAX} + 9;
     loop.inject_and_dispatch(
         make_ev(c->id, IoEventType::Send, static_cast<i32>(c->send_buf.len())));
     // Verify metrics were updated
     CHECK_GT(metrics.requests_total, 0u);
+    AccessLogEntry entry{};
+    REQUIRE(ring.pop(entry));
+    CHECK_EQ(entry.req_size, UINT32_MAX);
+    CaptureEntry cap{};
+    REQUIRE(capture.pop(cap));
+    CHECK_EQ(cap.req_content_length, UINT32_MAX);
+    CHECK_EQ(cap.resp_status, 200u);
+
+    c->req_start_us = monotonic_us();
+    c->downstream_req_size = -1;
+    c->req_content_length = -1;
+    c->capture_header_len = 1;
+    on_request_complete<SmallLoop>(&loop, *c, 201, 0);
+    AccessLogEntry negative_entry{};
+    REQUIRE(ring.pop(negative_entry));
+    CHECK_EQ(negative_entry.req_size, 0u);
+    CaptureEntry negative_cap{};
+    REQUIRE(capture.pop(negative_cap));
+    CHECK_EQ(negative_cap.req_content_length, 0u);
+    CHECK_EQ(negative_cap.resp_status, 201u);
+    CHECK_EQ(negative_cap.raw_header_len, 1u);
 }
 
 // === Task5: Early upstream response during body streaming ===

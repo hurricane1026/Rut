@@ -1787,8 +1787,7 @@ inline bool response_read_deadline_fixed_upload_route_stable(const Connection& c
     const u32 buffered_body = static_cast<u32>(static_cast<i64>(conn.recv_buf.len()) -
                                                static_cast<i64>(proof.raw_header_end));
     if (buffered_body > proof.raw_content_length ||
-        conn.req_body_remaining != static_cast<u32>(static_cast<i64>(proof.raw_content_length) -
-                                                    static_cast<i64>(buffered_body)))
+        conn.req_body_remaining != i64{proof.raw_content_length} - i64{buffered_body})
         return false;
     return !require_complete ||
            (conn.recv_buf.len() == proof.raw_total_length && conn.req_body_remaining == 0);
@@ -3053,6 +3052,20 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
         resp_size < 0
             ? 0u
             : range_int{resp_size}.max(range_int(u32{0})).min(range_int(UINT32_MAX)).to<u32>();
+    const u32 req_size_u32 =
+        conn.downstream_req_size < 0
+            ? 0u
+            : range_int{conn.downstream_req_size}
+                  .max(range_int(u32{0}))
+                  .min(range_int(UINT32_MAX))
+                  .to<u32>();
+    const u32 req_content_length_u32 =
+        conn.req_content_length < 0
+            ? 0u
+            : range_int{conn.req_content_length}
+                  .max(range_int(u32{0}))
+                  .min(range_int(UINT32_MAX))
+                  .to<u32>();
     const bool legacy_access_log_enabled = loop->access_log != nullptr;
     const bool live_access_log_enabled = loop->live_access_log != nullptr;
     if (legacy_access_log_enabled && live_access_log_enabled) {
@@ -3065,7 +3078,7 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
         entry.method = conn.req_method;
         entry.shard_id = conn.shard_id;
         entry.resp_size = resp_size_u32;
-        entry.req_size = conn.downstream_req_size;
+        entry.req_size = req_size_u32;
         entry.addr = conn.peer_addr;
         entry.upstream_us = conn.upstream_us;
         // Every access-enabled production entry uses an explicit state. A snapshot must belong
@@ -3135,7 +3148,7 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
         auto* cap = cap_entry;
         __builtin_memset(cap, 0, sizeof(*cap));
         cap->timestamp_us = realtime_us();
-        cap->req_content_length = conn.req_content_length;
+        cap->req_content_length = req_content_length_u32;
         cap->resp_content_length = resp_size_u32;
         cap->resp_status = status;
         cap->raw_header_len = conn.capture_header_len;
@@ -4079,18 +4092,25 @@ void on_jit_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
 
-    u32 consume = static_cast<u32>(ev.result);
-    if (consume > conn.req_body_remaining) consume = conn.req_body_remaining;
-    conn.req_body_remaining =
-        static_cast<u32>(static_cast<i64>(conn.req_body_remaining) - static_cast<i64>(consume));
-    u32 downstream_size = conn.downstream_req_size;
-    u32 request_size = conn.req_size;
-    if (!try_add_to(&downstream_size, consume) || !try_add_to(&request_size, consume)) {
+    if (conn.req_body_remaining < 0) {
         loop->close_conn(conn);
         return;
     }
-    conn.downstream_req_size = downstream_size;
-    conn.req_size = request_size;
+    u32 consume = static_cast<u32>(ev.result);
+    if (i64{consume} > conn.req_body_remaining)
+        consume = range_int(conn.req_body_remaining)
+                      .max(range_int(u32{0}))
+                      .min(range_int(UINT32_MAX))
+                      .to<u32>();
+    if (conn.downstream_req_size < 0 || conn.req_size < 0 ||
+        i64{consume} > INT64_MAX - conn.downstream_req_size ||
+        i64{consume} > INT64_MAX - conn.req_size) {
+        loop->close_conn(conn);
+        return;
+    }
+    conn.req_body_remaining -= i64{consume};
+    conn.downstream_req_size += i64{consume};
+    conn.req_size += i64{consume};
     conn.req_initial_send_len = static_cast<u32>(
         static_cast<i64>(conn.req_header_end) +
         (static_cast<i64>(conn.req_content_length) - static_cast<i64>(conn.req_body_remaining)));
@@ -4151,6 +4171,10 @@ void on_request_policy_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
 
+    if (conn.req_body_remaining < 0) {
+        loop->close_conn(conn);
+        return;
+    }
     u32 consume = static_cast<u32>(ev.result);
     if (fixed_upload) {
         const auto& proof = conn.response_read_deadline_upload;
@@ -4175,18 +4199,20 @@ void on_request_policy_body_recvd(void* lp, Connection& conn, IoEvent ev) {
             return;
         }
     } else if (consume > conn.req_body_remaining) {
-        consume = conn.req_body_remaining;
+        consume = range_int(conn.req_body_remaining)
+                      .max(range_int(u32{0}))
+                      .min(range_int(UINT32_MAX))
+                      .to<u32>();
     }
-    conn.req_body_remaining =
-        static_cast<u32>(static_cast<i64>(conn.req_body_remaining) - static_cast<i64>(consume));
-    u32 downstream_size = conn.downstream_req_size;
-    u32 request_size = conn.req_size;
-    if (!try_add_to(&downstream_size, consume) || !try_add_to(&request_size, consume)) {
+    if (conn.downstream_req_size < 0 || conn.req_size < 0 ||
+        i64{consume} > INT64_MAX - conn.downstream_req_size ||
+        i64{consume} > INT64_MAX - conn.req_size) {
         loop->close_conn(conn);
         return;
     }
-    conn.downstream_req_size = downstream_size;
-    conn.req_size = request_size;
+    conn.req_body_remaining -= i64{consume};
+    conn.downstream_req_size += i64{consume};
+    conn.req_size += i64{consume};
     conn.req_initial_send_len = static_cast<u32>(
         static_cast<i64>(conn.req_header_end) +
         (static_cast<i64>(conn.req_content_length) - static_cast<i64>(conn.req_body_remaining)));
@@ -7373,8 +7399,7 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
     // successor was lost in the overflowing CQE.
     if (initial_request_send_owner<Loop>(conn) && conn.req_body_mode == BodyMode::ContentLength &&
         conn.req_content_length != 0 && conn.req_header_end <= conn.recv_buf.len() &&
-        conn.req_content_length <= static_cast<u32>(static_cast<i64>(conn.recv_buf.len()) -
-                                                    static_cast<i64>(conn.req_header_end))) {
+        conn.req_content_length <= i64{conn.recv_buf.len()} - i64{conn.req_header_end}) {
         // The initial upstream send still owns completion. Keep the buffered
         // current-request bytes available for that send and discard any lossy
         // successor after its completion; do not publish upload completion yet.
@@ -12391,10 +12416,16 @@ void on_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     const u32 kDataLen = conn.recv_buf.len();
     u32 send_len = kDataLen;
     if (conn.req_body_mode == BodyMode::ContentLength) {
-        u32 consume = kDataLen;
-        if (consume > conn.req_body_remaining) consume = conn.req_body_remaining;
-        conn.req_body_remaining =
-            static_cast<u32>(static_cast<i64>(conn.req_body_remaining) - static_cast<i64>(consume));
+        if (conn.req_body_remaining < 0) {
+            loop->close_conn(conn);
+            return;
+        }
+        const u32 consume = conn.req_body_remaining < range_int{kDataLen}.template to<i64>()
+                                ? range_int(conn.req_body_remaining)
+                                      .max(range_int(u32{0}))
+                                      .min(range_int(UINT32_MAX))
+                                      .to<u32>()
+                                : kDataLen;
         send_len = consume;
     } else if (conn.req_body_mode == BodyMode::Chunked) {
         const u8* body_data = conn.recv_buf.data();
@@ -12418,9 +12449,15 @@ void on_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         send_len = pos;
     }
 
-    conn.downstream_req_size =
-        static_cast<u32>(static_cast<i64>(conn.downstream_req_size) + static_cast<i64>(send_len));
-    conn.req_size = static_cast<u32>(static_cast<i64>(conn.req_size) + static_cast<i64>(send_len));
+    if (conn.downstream_req_size < 0 || conn.req_size < 0 ||
+        i64{send_len} > INT64_MAX - conn.downstream_req_size ||
+        i64{send_len} > INT64_MAX - conn.req_size) {
+        loop->close_conn(conn);
+        return;
+    }
+    if (conn.req_body_mode == BodyMode::ContentLength) conn.req_body_remaining -= i64{send_len};
+    conn.downstream_req_size += i64{send_len};
+    conn.req_size += i64{send_len};
     conn.req_initial_send_len = send_len;
     conn.set_slots(nullptr,
                    nullptr,
@@ -15850,8 +15887,8 @@ inline bool build_strict_response_headers(
         resp.status_code == 205 ||
         (strict_no_body_metadata ? resp.status_code != 304 || resp.content_length == 0
                                  : resp.status_code == 304) ||
-        resp.headers_truncated || resp.content_length_count != 1 || !resp.has_content_length ||
-        resp.chunked || resp.reason.len == 0)
+        resp.headers_truncated || resp.content_length < 0 || resp.content_length_count != 1 ||
+        !resp.has_content_length || resp.chunked || resp.reason.len == 0)
         return false;
     for (u32 i = 0; i < resp.reason.len; i++) {
         const u8 c = static_cast<u8>(resp.reason.ptr[i]);
@@ -15883,7 +15920,7 @@ inline bool build_strict_response_headers(
         return conn.response_header_buf.write(reinterpret_cast<const u8*>(p), n) == n;
     };
     auto put_lit = [&](const char* p) { return put(p, static_cast<u32>(__builtin_strlen(p))); };
-    char num[10];
+    char num[kFormatIntegerBufferSize];
     char line[32];
     line[0] = static_cast<char>('0' + resp.status_code / 100);
     line[1] = static_cast<char>('0' + (resp.status_code / 10) % 10);
@@ -15902,8 +15939,11 @@ inline bool build_strict_response_headers(
          (!put_lit("\r\nContent-Type: ") || !put(content_type.ptr, content_type.len))) ||
         !put_lit("\r\nContent-Length: "))
         return false;
-    const u32 num_len = strict_response_dec(num, resp.content_length);
-    if (!put(num, num_len) || !put_lit("\r\nConnection: ")) return false;
+    const Str content_length = format_integer(resp.content_length, num);
+    range_int<1, __int128_t{kFormatIntegerBufferSize} + 1> content_length_size;
+    if (!content_length_size.try_set(content_length.len) ||
+        !put(content_length.ptr, content_length_size.to<u32>()) || !put_lit("\r\nConnection: "))
+        return false;
     const bool policy_keep_alive =
         policy.connection == ResponsePolicyConnection::KeepAlive ||
         (policy.connection == ResponsePolicyConnection::Request && conn.req_client_keep_alive);

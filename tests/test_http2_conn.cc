@@ -1251,9 +1251,14 @@ TEST(h2_request, invalid_or_duplicate_content_length_fails) {
                            {{":path", 5}, {"/u", 2}},
                            {{"content-length", 14}, {"x", 1}}};
     CHECK_FALSE(h2_headers_to_request(bad, 3, &req));
-    hpack::Header over[] = {{{":method", 7}, {"POST", 4}},
+    hpack::Header wide[] = {{{":method", 7}, {"POST", 4}},
                             {{":path", 5}, {"/u", 2}},
                             {{"content-length", 14}, {"4294967296", 10}}};
+    REQUIRE(h2_headers_to_request(wide, 3, &req));
+    CHECK_EQ(req.content_length, i64{UINT32_MAX} + 1);
+    hpack::Header over[] = {{{":method", 7}, {"POST", 4}},
+                            {{":path", 5}, {"/u", 2}},
+                            {{"content-length", 14}, {"9223372036854775808", 19}}};
     CHECK_FALSE(h2_headers_to_request(over, 3, &req));
     hpack::Header dup[] = {
         {{":method", 7}, {"POST", 4}},
@@ -2064,6 +2069,20 @@ TEST(http2_conn, write_head_headers_with_representation_length_is_transactional)
     CHECK_EQ(failed_enc.pending_size_update, -1);
     CHECK_EQ(failed_enc.pending_min_size, -1);
 
+    u8 negative_out[8];
+    for (u32 i = 0; i < sizeof(negative_out); i++) negative_out[i] = 0xa5;
+    hpack::Encoder negative_enc;
+    negative_enc.init(4096);
+    const u32 negative_entries = negative_enc.dyn.nent;
+    CHECK_EQ(http2_write_head_response_headers(
+                 negative_out, sizeof(negative_out), negative_enc, 1, 200, hdrs, 1,
+                 /*representation_length=*/-1),
+             0u);
+    CHECK_EQ(negative_enc.dyn.nent, negative_entries);
+    CHECK_EQ(negative_enc.pending_size_update, -1);
+    CHECK_EQ(negative_enc.pending_min_size, -1);
+    for (u32 i = 0; i < sizeof(negative_out); i++) CHECK_EQ(negative_out[i], 0xa5);
+
     hpack::Encoder enc;
     enc.init(4096);
     const u32 n = http2_write_head_response_headers(
@@ -2104,6 +2123,33 @@ TEST(http2_conn, write_head_headers_with_representation_length_is_transactional)
     CHECK(has_custom);
     CHECK(has_length);
     CHECK_GT(enc.dyn.nent, 0u);  // successful serialization committed HPACK state
+
+    hpack::Encoder wide_enc;
+    wide_enc.init(4096);
+    const u32 wide_n = http2_write_head_response_headers(
+        out, sizeof(out), wide_enc, 1, 200, hdrs, 1, i64{INT64_MAX});
+    REQUIRE(wide_n != 0);
+    Http2FrameHeader wide_h;
+    REQUIRE(parse_frame_header(out, wide_n, &wide_h) == ParseStatus::Complete);
+    hpack::DynamicTable wide_dyn;
+    wide_dyn.init(4096);
+    hpack::Header wide_decoded[16];
+    u8 wide_scratch[256];
+    u32 wide_count = 0;
+    REQUIRE(hpack::decode_header_block(wide_dyn,
+                                       out + kFrameHeaderSize,
+                                       wide_h.length,
+                                       wide_scratch,
+                                       sizeof(wide_scratch),
+                                       wide_decoded,
+                                       16,
+                                       &wide_count));
+    bool has_wide_length = false;
+    for (u32 i = 0; i < wide_count; i++)
+        if (wide_decoded[i].name.eq(Str{"content-length", 14}) &&
+            wide_decoded[i].value.eq(Str{"9223372036854775807", 19}))
+            has_wide_length = true;
+    CHECK(has_wide_length);
 }
 
 // http2_write_response must refuse (return 0) rather than overflow its fixed 8 KiB
@@ -2809,6 +2855,27 @@ TEST(h2_serving, timer_resume_parks_grpc_local_result_and_preserves_mutation_ali
         CHECK(status);
         CHECK_EQ(resumed_header, actual == 3);
     }
+}
+
+TEST(h2_serving, pending_body_logical_count_is_wide_and_overflow_atomic) {
+    Http2Conn h2;
+    h2.init();
+    Connection conn;
+    conn.reset();
+    conn.h2 = &h2;
+    FakeH2Loop loop;
+    u8 response[256]{};
+    H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
+    h2.pending_stream = 1;
+    h2.pending_body_len = i64{UINT32_MAX} + 1;
+    const u8 body[] = {'x'};
+    h2_on_data_cb<FakeH2Loop>(&d, h2, 1, body, 1, false);
+    CHECK_EQ(h2.pending_body_len, i64{UINT32_MAX} + 2);
+    h2.pending_body_len = INT64_MAX;
+    h2.pending_overflow = false;
+    h2_on_data_cb<FakeH2Loop>(&d, h2, 1, body, 1, false);
+    CHECK_EQ(h2.pending_body_len, i64{INT64_MAX});
+    CHECK(h2.pending_overflow);
 }
 
 TEST(h2_serving, grpc_local_jit_validates_content_length_after_single_invoke) {

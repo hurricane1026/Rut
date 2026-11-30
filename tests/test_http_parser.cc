@@ -644,8 +644,8 @@ static const char* const kInvalidRequestStrs[] = {
     "POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n",
     // Content-Length not a number
     "POST / HTTP/1.1\r\nContent-Length: abc\r\n\r\n",
-    // Content-Length overflow u32
-    "POST / HTTP/1.1\r\nContent-Length: 99999999999\r\n\r\n",
+    // Content-Length overflow i64
+    "POST / HTTP/1.1\r\nContent-Length: 99999999999999999999\r\n\r\n",
     // Missing URI (double space)
     "GET  HTTP/1.1\r\n\r\n",
     // Truncated version string
@@ -1158,6 +1158,7 @@ TEST(ContentLength, AbsentHasNeutralFieldIdentity) {
     CHECK_FALSE(request_content_length_identity_is_valid(false, 0, 1));
     CHECK_FALSE(request_content_length_identity_is_valid(true, 0, 0));
     CHECK_FALSE(request_content_length_identity_is_valid(true, kMaxHeaders + 1, 0));
+    CHECK_FALSE(request_content_length_identity_is_valid(true, 1, -1));
     CHECK(request_content_length_identity_is_valid(true, 1, 0));
     CHECK(request_content_length_identity_is_valid(true, 2, 5));
 }
@@ -1183,24 +1184,38 @@ TEST(ContentLength, Overflow) {
 TEST(ContentLength, MaxU32PlusOne) {
     HttpParser parser;
     ParsedRequest req;
-    // 4294967296 = UINT32_MAX + 1 — must overflow
+    // 4294967296 = UINT32_MAX + 1 — valid in the logical length domain.
     auto s = parse_one("POST / HTTP/1.1\r\nContent-Length: 4294967296\r\n\r\n", &req, &parser);
-    CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Error));
+    CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
+    CHECK_EQ(req.content_length, i64{UINT32_MAX} + 1);
 }
 
 TEST(ContentLength, MaxU32PlusFive) {
     HttpParser parser;
     ParsedRequest req;
-    // 4294967300 — overflows u32
+    // 4294967300 — valid in the logical length domain.
     auto s = parse_one("POST / HTTP/1.1\r\nContent-Length: 4294967300\r\n\r\n", &req, &parser);
-    CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Error));
+    CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
+    CHECK_EQ(req.content_length, i64{UINT32_MAX} + 5);
 }
 
 TEST(ContentLength, ElevenDigits) {
     HttpParser parser;
     ParsedRequest req;
-    // 42949672950 — 11 digits, overflows
+    // 42949672950 — valid in the logical length domain.
     auto s = parse_one("POST / HTTP/1.1\r\nContent-Length: 42949672950\r\n\r\n", &req, &parser);
+    CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
+    CHECK_EQ(req.content_length, i64{42949672950});
+}
+
+TEST(ContentLength, Int64MaxAndOverflow) {
+    HttpParser parser;
+    ParsedRequest req;
+    auto s =
+        parse_one("POST / HTTP/1.1\r\nContent-Length: 9223372036854775807\r\n\r\n", &req, &parser);
+    CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
+    CHECK_EQ(req.content_length, i64{INT64_MAX});
+    s = parse_one("POST / HTTP/1.1\r\nContent-Length: 9223372036854775808\r\n\r\n", &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Error));
 }
 
@@ -3711,6 +3726,19 @@ TEST(response_parser, basic_200) {
         "\r\n"
         "hello";
     CHECK_EQ(raw[parser.header_end], 'h');
+}
+
+TEST(response_parser, wide_content_length) {
+    HttpResponseParser parser;
+    ParsedResponse resp;
+    auto s = parse_response(
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Length: 4294967296\r\n"
+        "\r\n",
+        &resp,
+        &parser);
+    CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
+    CHECK_EQ(resp.content_length, i64{UINT32_MAX} + 1);
 }
 
 TEST(response_parser, preserves_version_reason_raw_ows_and_cl_count) {
