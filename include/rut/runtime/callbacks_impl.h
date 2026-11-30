@@ -16114,9 +16114,8 @@ inline bool try_prebuilt_fixed_upload_head_configured_failure(
             ev.copy_witness != IoEventCopyWitness::Full ||
             ev.copy_deadline_generation != generation ||
             ev.copy_deadline_profile != static_cast<u8>(profile) ||
-            ev.copy_deadline_method != method || ev.copy_end < ev.copy_begin ||
-            static_cast<i64>(ev.copy_end) - static_cast<i64>(ev.copy_begin) !=
-                static_cast<i64>(static_cast<u32>(ev.result)) ||
+            ev.copy_deadline_method != method || ev.copy_begin < 0 || ev.copy_end < ev.copy_begin ||
+            ev.copy_end - ev.copy_begin != ev.result ||
             ev.copy_end != conn.upstream_recv_buf.len() ||
             (!terminal_event &&
              ev.copy_begin != (progress_batch ? conn.response_read_deadline_progress_bytes : 0u)) ||

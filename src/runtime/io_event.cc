@@ -88,9 +88,10 @@ consteval bool positive_copy_span_contract() {
                 for (const i32 kResult : kResults) {
                     event.result = kResult;
                     for (const u32 kCursor : kOffsets) {
-                        const bool kMatches = kWitness == IoEventCopyWitness::Full && kResult > 0 &&
-                                              kBegin == kCursor &&
-                                              static_cast<i64>(kCursor) + kResult == kEnd;
+                        const bool kMatches =
+                            kWitness == IoEventCopyWitness::Full && kResult > 0 &&
+                            kBegin == kCursor &&
+                            range_int{kCursor}.template to<i64>() + kResult == kEnd;
                         if (matches_positive_copy_span(event, kCursor) != kMatches) return false;
                     }
                 }

@@ -59862,6 +59862,69 @@ TEST(response_read_deadline, stale_owner_never_wins_and_client_close_reclaims_on
     }
 }
 
+TEST(response_read_deadline, matches_positive_copy_span_wide_boundary_matrix) {
+    IoEvent ev{};
+    ev.copy_witness = IoEventCopyWitness::Full;
+    ev.result = 7;
+    ev.copy_begin = i64{UINT32_MAX} + 10;
+    ev.copy_end = ev.copy_begin + ev.result;
+    CHECK(matches_positive_copy_span(ev, ev.copy_begin));
+    ev.copy_begin = INT64_MAX - 7;
+    ev.copy_end = INT64_MAX;
+    CHECK(matches_positive_copy_span(ev, ev.copy_begin));
+    ev.copy_begin = -1;
+    CHECK_FALSE(matches_positive_copy_span(ev, -1));
+    ev.copy_begin = 10;
+    ev.copy_end = 9;
+    CHECK_FALSE(matches_positive_copy_span(ev, 10));
+    ev.copy_begin = 10;
+    ev.copy_end = 18;
+    CHECK_FALSE(matches_positive_copy_span(ev, 10));
+    ev.copy_begin = INT64_MIN;
+    ev.copy_end = INT64_MIN + 7;
+    CHECK_FALSE(matches_positive_copy_span(ev, INT64_MIN));
+    ev.copy_begin = INT64_MAX - 6;
+    ev.copy_end = INT64_MAX;
+    ev.result = 6;
+    CHECK(matches_positive_copy_span(ev, INT64_MAX - 6));
+    ev.result = 8;
+    CHECK_FALSE(matches_positive_copy_span(ev, INT64_MAX - 6));
+}
+
+TEST(response_read_deadline, positive_copy_accumulator_boundary_matrix) {
+    i64 next = -7;
+    CHECK(IoUringEventLoop::try_add_response_read_positive_bytes(INT64_MAX - 1, 1, &next));
+    CHECK_EQ(next, INT64_MAX);
+    next = 77;
+    CHECK_FALSE(IoUringEventLoop::try_add_response_read_positive_bytes(INT64_MAX, 1, &next));
+    CHECK_EQ(next, 77);
+    CHECK_FALSE(IoUringEventLoop::try_add_response_read_positive_bytes(-1, 1, &next));
+    CHECK_EQ(next, 77);
+    CHECK_FALSE(IoUringEventLoop::try_add_response_read_positive_bytes(0, 0, &next));
+    CHECK_EQ(next, 77);
+    CHECK_FALSE(IoUringEventLoop::try_add_response_read_positive_bytes(0, -1, &next));
+    CHECK_EQ(next, 77);
+    CHECK_FALSE(IoUringEventLoop::try_add_response_read_positive_bytes(0, 1, nullptr));
+}
+
+TEST(response_read_deadline, copy_end_validator_is_atomic_at_signed_extrema) {
+    i64 end = 77;
+    CHECK(IoUringEventLoop::try_add_response_read_copy_end(10, 7, 17, &end));
+    CHECK_EQ(end, 17);
+    CHECK(IoUringEventLoop::try_add_response_read_copy_end(10, 7, 17, nullptr));
+    CHECK_FALSE(IoUringEventLoop::try_add_response_read_copy_end(10, 7, 18, nullptr));
+    end = 77;
+    CHECK_FALSE(IoUringEventLoop::try_add_response_read_copy_end(10, 7, 18, &end));
+    CHECK_EQ(end, 77);
+    CHECK_FALSE(IoUringEventLoop::try_add_response_read_copy_end(-1, 7, 6, &end));
+    CHECK_EQ(end, 77);
+    CHECK_FALSE(
+        IoUringEventLoop::try_add_response_read_copy_end(INT64_MIN, 1, INT64_MIN + 1, &end));
+    CHECK_EQ(end, 77);
+    CHECK_FALSE(IoUringEventLoop::try_add_response_read_copy_end(INT64_MAX, 1, INT64_MAX, &end));
+    CHECK_EQ(end, 77);
+}
+
 TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_clear) {
     // Non-io_uring producers can never manufacture deadline-copy evidence,
     // even when the caller deliberately poisons a reused destination slot.
@@ -70400,6 +70463,33 @@ TEST(response_buffering_runtime,
         REQUIRE(owner.valid);
         REQUIRE(owner.saw_positive);
         REQUIRE_EQ(owner.positive_bytes, sizeof(kAdditional));
+        const auto valid_owner = owner;
+        const u32 origin_received = conn.response_read_deadline_post_commit_origin_received;
+        const u32 progress_generation = conn.response_read_deadline_progress_generation;
+        const u32 progress_episode = conn.response_read_deadline_progress_episode;
+        const u32 progress_bytes = conn.response_read_deadline_progress_bytes;
+        const u64 timer_last_progress_ns = conn.response_read_timer_last_progress_ns;
+        enum class OwnerForgery : u8 { NegativePositive, WidePositive, Reversed, WrongCount };
+        for (const OwnerForgery owner_forgery : {OwnerForgery::NegativePositive,
+                                                 OwnerForgery::WidePositive,
+                                                 OwnerForgery::Reversed,
+                                                 OwnerForgery::WrongCount}) {
+            owner = valid_owner;
+            if (owner_forgery == OwnerForgery::NegativePositive) owner.positive_bytes = -1;
+            if (owner_forgery == OwnerForgery::WidePositive) owner.positive_bytes = INT64_MAX;
+            if (owner_forgery == OwnerForgery::Reversed)
+                owner.first_copy_begin = owner.expected_copy_end + 1;
+            if (owner_forgery == OwnerForgery::WrongCount) ++owner.expected_copy_end;
+            CHECK_FALSE(loop->commit_response_read_deadline_streaming_progress(conn, owner));
+            CHECK_EQ(conn.response_read_deadline_post_commit_origin_received, origin_received);
+            CHECK_EQ(conn.response_read_deadline_progress_generation, progress_generation);
+            CHECK_EQ(conn.response_read_deadline_progress_episode, progress_episode);
+            CHECK_EQ(conn.response_read_deadline_progress_bytes, progress_bytes);
+            CHECK_EQ(conn.response_read_timer_last_progress_ns, timer_last_progress_ns);
+            CHECK_FALSE(conn.send_armed);
+            CHECK_EQ(loop->backend.send_state[conn.id].remaining, 0u);
+        }
+        owner = valid_owner;
         loop->response_read_batch_event_index = 0;
         loop->dispatch(timer);
         loop->response_read_batch_event_index = 1;

@@ -473,6 +473,27 @@ public:
         InactivityExpiry,
     };
 
+    static_assert(kMaxEventsPerWait <= INT64_MAX / INT32_MAX);
+    [[nodiscard]] static bool try_add_response_read_positive_bytes(i64 current,
+                                                                   i32 positive,
+                                                                   i64* next) {
+        if (next == nullptr || current < 0 || positive <= 0 || positive > INT64_MAX - current)
+            return false;
+        *next = current + positive;
+        return true;
+    }
+
+    [[nodiscard]] static bool try_add_response_read_copy_end(i64 begin,
+                                                             i64 positive,
+                                                             i64 expected,
+                                                             i64* end) {
+        if (begin < 0 || positive < 0 || positive > INT64_MAX - begin) return false;
+        const i64 value = begin + positive;
+        if (value != expected) return false;
+        if (end != nullptr) *end = value;
+        return true;
+    }
+
     struct ResponseReadBatchOwner {
         u32 conn_id = 0;
         u32 deadline_generation = 0;
@@ -481,9 +502,9 @@ public:
         u8 method = 0xffu;
         u32 last_relevant = 0;
         u32 last_positive = 0;
-        u32 first_copy_begin = 0;
-        u32 expected_copy_end = 0;
-        u32 positive_bytes = 0;
+        i64 first_copy_begin = 0;
+        i64 expected_copy_end = 0;
+        i64 positive_bytes = 0;
         bool valid = false;
         bool saw_relevant = false;
         bool saw_positive = false;
@@ -1970,10 +1991,9 @@ public:
             ev.copy_witness != IoEventCopyWitness::Full ||
             ev.copy_deadline_generation != deadline_generation ||
             ev.copy_deadline_profile != static_cast<u8>(profile) ||
-            ev.copy_deadline_method != method || ev.copy_end < ev.copy_begin ||
-            static_cast<i64>(ev.copy_end) - static_cast<i64>(ev.copy_begin) !=
-                static_cast<i64>(ev.result) ||
-            ev.copy_end != c.buffered_response_len() || c.upstream_episode != upstream_episode)
+            ev.copy_deadline_method != method || ev.copy_begin < 0 || ev.copy_end < ev.copy_begin ||
+            ev.copy_end - ev.copy_begin != ev.result || ev.copy_end != c.buffered_response_len() ||
+            c.upstream_episode != upstream_episode)
             return false;
         const u16 owner_index = response_read_batch_event_owner[response_read_batch_event_index];
         if (owner_index == 0 || owner_index > response_read_batch_owner_count) return false;
@@ -5063,9 +5083,8 @@ public:
         if (streaming_precise && response_read_deadline_uses_precise_timer(c)) {
             return ev.type == IoEventType::UpstreamRecv && ev.result > 0 && ev.aux == 0 &&
                    ev.upstream_episode == c.upstream_episode &&
-                   ev.copy_witness == IoEventCopyWitness::Full && ev.copy_end >= ev.copy_begin &&
-                   static_cast<i64>(ev.copy_end) - static_cast<i64>(ev.copy_begin) ==
-                       static_cast<i64>(ev.result) &&
+                   ev.copy_witness == IoEventCopyWitness::Full && ev.copy_begin >= 0 &&
+                   ev.copy_end >= ev.copy_begin && ev.copy_end - ev.copy_begin == ev.result &&
                    ev.copy_end == c.buffered_response_len() &&
                    ev.copy_deadline_generation == c.response_read_deadline_generation &&
                    ev.copy_deadline_profile == static_cast<u8>(c.response_read_deadline_profile) &&
@@ -5075,9 +5094,8 @@ public:
             return true;
         if (ev.type != IoEventType::UpstreamRecv || ev.result <= 0 || ev.aux != 0 ||
             ev.upstream_episode != c.upstream_episode ||
-            ev.copy_witness != IoEventCopyWitness::Full || ev.copy_end < ev.copy_begin ||
-            static_cast<i64>(ev.copy_end) - static_cast<i64>(ev.copy_begin) !=
-                static_cast<i64>(ev.result) ||
+            ev.copy_witness != IoEventCopyWitness::Full || ev.copy_begin < 0 ||
+            ev.copy_end < ev.copy_begin || ev.copy_end - ev.copy_begin != ev.result ||
             ev.copy_end != c.buffered_response_len() ||
             ev.copy_deadline_generation != c.response_read_deadline_generation ||
             ev.copy_deadline_profile != static_cast<u8>(c.response_read_deadline_profile) ||
@@ -5435,14 +5453,15 @@ public:
                                        ? c.response_read_deadline_post_commit_raw_header_end
                                        : 0;
                 const i64 delta = static_cast<i64>(received) - static_cast<i64>(completed);
+                const bool valid_begin =
+                    delta >= 0 && delta <= static_cast<i64>(UINT32_MAX) - static_cast<i64>(header);
                 owner.bounded_terminal_buffer_begin =
-                    delta >= 0 && static_cast<i64>(header) <= static_cast<i64>(UINT32_MAX) - delta
-                        ? static_cast<u32>(static_cast<i64>(header) + delta)
-                        : UINT32_MAX;
+                    valid_begin ? static_cast<u32>(static_cast<i64>(header) + delta) : 0;
                 owner.expected_copy_end = owner.bounded_terminal_buffer_begin;
                 owner.post_commit_at_start = true;
                 owner.valid =
-                    c.fd >= 0 && c.response_read_deadline_post_commit_terminal_pending &&
+                    valid_begin && c.fd >= 0 &&
+                    c.response_read_deadline_post_commit_terminal_pending &&
                     c.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded &&
                     c.response_read_deadline_generation == owner.deadline_generation &&
                     c.upstream_episode == owner.upstream_episode;
@@ -5469,13 +5488,13 @@ public:
                                ? c.response_read_deadline_post_commit_raw_header_end
                                : 0;
         const i64 delta = static_cast<i64>(received) - static_cast<i64>(completed);
+        const bool valid_begin =
+            delta >= 0 && delta <= static_cast<i64>(UINT32_MAX) - static_cast<i64>(header);
         owner.bounded_terminal_buffer_begin =
-            delta >= 0 && static_cast<i64>(header) <= static_cast<i64>(UINT32_MAX) - delta
-                ? static_cast<u32>(static_cast<i64>(header) + delta)
-                : UINT32_MAX;
+            valid_begin ? static_cast<u32>(static_cast<i64>(header) + delta) : 0;
         owner.expected_copy_end = owner.bounded_terminal_buffer_begin;
         owner.valid =
-            c.fd >= 0 && c.response_read_deadline_post_commit_terminal_pending &&
+            valid_begin && c.fd >= 0 && c.response_read_deadline_post_commit_terminal_pending &&
             c.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded &&
             c.response_read_deadline_post_commit_phase !=
                 ResponseReadDeadlinePostCommitPhase::None &&
@@ -5658,18 +5677,19 @@ public:
                         !matches_positive_copy_span(ev, owner.expected_copy_end)) {
                         owner.bounded_terminal_custody_invalid = true;
                     } else {
-                        if (!owner.saw_positive) owner.first_copy_begin = ev.copy_begin;
-                        owner.expected_copy_end = ev.copy_end;
-                        const u64 positive = static_cast<u64>(ev.result);
-                        u64 total_positive = 0;
-                        if (add_overflow(static_cast<u64>(owner.positive_bytes),
-                                         positive,
-                                         &total_positive) ||
-                            total_positive > UINT32_MAX)
+                        const i64 first_copy_begin =
+                            owner.saw_positive ? owner.first_copy_begin : ev.copy_begin;
+                        const i64 expected_copy_end = ev.copy_end;
+                        i64 next_positive = 0;
+                        if (!try_add_response_read_positive_bytes(
+                                owner.positive_bytes, ev.result, &next_positive))
                             owner.bounded_terminal_custody_invalid = true;
-                        else
-                            owner.positive_bytes = static_cast<u32>(total_positive);
-                        owner.saw_positive = true;
+                        else {
+                            owner.first_copy_begin = first_copy_begin;
+                            owner.expected_copy_end = expected_copy_end;
+                            owner.positive_bytes = next_positive;
+                            owner.saw_positive = true;
+                        }
                     }
                     continue;
                 }
@@ -5707,7 +5727,7 @@ public:
             if (ev.result > 0) {
                 owner.last_positive = i;
                 if (owner.saw_terminal && !owner.terminal_fault) owner.valid = false;
-                const u32 kExpectedBegin =
+                const i64 kExpectedBegin =
                     owner.saw_positive ? owner.expected_copy_end : ev.copy_begin;
                 if (!matches_positive_copy_span(ev, kExpectedBegin) ||
                     ev.copy_deadline_generation != owner.deadline_generation ||
@@ -5715,16 +5735,19 @@ public:
                     ev.copy_deadline_method != owner.method) {
                     owner.valid = false;
                 } else {
-                    if (!owner.saw_positive) owner.first_copy_begin = ev.copy_begin;
-                    owner.expected_copy_end = ev.copy_end;
-                    const u32 positive = static_cast<u32>(ev.result);
-                    if (static_cast<i64>(owner.positive_bytes) + static_cast<i64>(positive) >
-                        static_cast<i64>(UINT32_MAX))
+                    const i64 first_copy_begin =
+                        owner.saw_positive ? owner.first_copy_begin : ev.copy_begin;
+                    const i64 expected_copy_end = ev.copy_end;
+                    i64 next_positive = 0;
+                    if (!try_add_response_read_positive_bytes(
+                            owner.positive_bytes, ev.result, &next_positive))
                         owner.valid = false;
-                    else
-                        owner.positive_bytes = static_cast<u32>(
-                            static_cast<i64>(owner.positive_bytes) + static_cast<i64>(positive));
-                    owner.saw_positive = true;
+                    else {
+                        owner.first_copy_begin = first_copy_begin;
+                        owner.expected_copy_end = expected_copy_end;
+                        owner.positive_bytes = next_positive;
+                        owner.saw_positive = true;
+                    }
                 }
                 if (!ev.more) {
                     if (owner.saw_terminal) owner.valid = false;
@@ -5766,12 +5789,14 @@ public:
                     valid_upstream_episode(owner.upstream_episode) && exact_copy_end &&
                     (owner.bounded_terminal_recv_seen || owner.bounded_terminal_cancel_seen ||
                      owner.saw_positive);
-                if (owner.saw_positive && (static_cast<i64>(owner.bounded_terminal_buffer_begin) +
-                                                   static_cast<i64>(owner.positive_bytes) >
-                                               UINT32_MAX ||
-                                           static_cast<i64>(owner.bounded_terminal_buffer_begin) +
-                                                   static_cast<i64>(owner.positive_bytes) !=
-                                               c.buffered_response_len()))
+                if (owner.saw_positive &&
+                    (owner.positive_bytes < 0 ||
+                     owner.expected_copy_end <
+                         static_cast<i64>(owner.bounded_terminal_buffer_begin) ||
+                     owner.positive_bytes !=
+                         owner.expected_copy_end -
+                             static_cast<i64>(owner.bounded_terminal_buffer_begin) ||
+                     owner.expected_copy_end != c.buffered_response_len()))
                     owner.valid = false;
                 continue;
             }
@@ -5790,7 +5815,7 @@ public:
             const Connection& c = conns[owner.conn_id];
             if (owner.bounded_terminal_custody) continue;
             if (!owner.saw_relevant && !owner.saw_precise_timer) owner.valid = false;
-            const u32 pre_batch_bytes =
+            const i64 pre_batch_bytes =
                 owner.saw_positive ? owner.first_copy_begin : c.buffered_response_len();
             const bool no_prior_progress = c.response_read_deadline_progress_generation == 0 &&
                                            c.response_read_deadline_progress_episode == 0 &&
@@ -5810,8 +5835,9 @@ public:
                                 ResponseReadDeadlinePostCommitPhase::Buffering
                         ? c.response_read_deadline_post_commit_raw_header_end
                         : 0;
-                if (unsent < 0 || static_cast<i64>(header_prefix) + unsent > UINT32_MAX ||
-                    static_cast<i64>(pre_batch_bytes) != static_cast<i64>(header_prefix) + unsent ||
+                if (unsent < 0 || pre_batch_bytes < static_cast<i64>(header_prefix) ||
+                    unsent > static_cast<i64>(UINT32_MAX) - header_prefix ||
+                    pre_batch_bytes - static_cast<i64>(header_prefix) != unsent ||
                     c.response_read_deadline_progress_generation != owner.deadline_generation ||
                     c.response_read_deadline_progress_episode != owner.upstream_episode ||
                     c.response_read_deadline_progress_bytes !=
@@ -5821,14 +5847,15 @@ public:
                        (pre_batch_bytes != 0 && !exact_prior_progress)) {
                 owner.valid = false;
             }
-            if (owner.saw_positive &&
-                (static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes) >
-                     UINT32_MAX ||
-                 static_cast<i64>(owner.first_copy_begin) +
-                         static_cast<i64>(owner.positive_bytes) !=
-                     owner.expected_copy_end ||
-                 owner.expected_copy_end != c.buffered_response_len()))
-                owner.valid = false;
+            if (owner.saw_positive) {
+                i64 copy_end = 0;
+                if (!try_add_response_read_copy_end(owner.first_copy_begin,
+                                                    owner.positive_bytes,
+                                                    owner.expected_copy_end,
+                                                    &copy_end) ||
+                    copy_end > UINT32_MAX || owner.expected_copy_end != c.buffered_response_len())
+                    owner.valid = false;
+            }
         }
 
         for (u32 oi = 0; oi < response_read_batch_owner_count; ++oi) {
@@ -5901,11 +5928,11 @@ public:
             return false;
 
         const u32 total = c.buffered_response_len();
+        i64 copy_end = 0;
         if (total == 0 || owner.expected_copy_end != total ||
-            static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes) >
-                UINT32_MAX ||
-            static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes) !=
-                static_cast<i64>(total))
+            !try_add_response_read_copy_end(
+                owner.first_copy_begin, owner.positive_bytes, total, &copy_end) ||
+            copy_end > UINT32_MAX)
             return false;
         const bool no_prior_progress = c.response_read_deadline_progress_generation == 0 &&
                                        c.response_read_deadline_progress_episode == 0 &&
@@ -5963,11 +5990,10 @@ public:
             (owner.terminal_fault && !bounded_clean_eof &&
              owner.positive_bytes !=
                  static_cast<u32>(static_cast<i64>(declared) - static_cast<i64>(received))) ||
-            (owner.saw_positive &&
-             (static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes) >
-                  UINT32_MAX ||
-              static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes) !=
-                  owner.expected_copy_end)) ||
+            (owner.saw_positive && (!try_add_response_read_copy_end(owner.first_copy_begin,
+                                                                    owner.positive_bytes,
+                                                                    owner.expected_copy_end,
+                                                                    nullptr))) ||
             (!owner.saw_positive && (owner.positive_bytes != 0 || owner.first_copy_begin != 0 ||
                                      owner.expected_copy_end != 0)) ||
             !ResponseBodyChain::matches_buffered_length(
@@ -5979,12 +6005,16 @@ public:
         // prepare validated the pre-batch copy range. A valid Send CQE in this
         // batch may already have consumed header/body bytes; the retained range
         // above is checked against the current completed count, not offset zero.
-        c.response_read_deadline_post_commit_origin_received =
-            static_cast<u32>(static_cast<i64>(received) + static_cast<i64>(owner.positive_bytes));
+        if (received < 0 || owner.positive_bytes < 0 ||
+            owner.positive_bytes > INT64_MAX - i64{received})
+            return false;
+        const i64 next_received = i64{received} + owner.positive_bytes;
+        if (next_received > i64{UINT32_MAX}) return false;
+        const u32 next_received_u32 = range_int{next_received}.to<u32>();
+        c.response_read_deadline_post_commit_origin_received = next_received_u32;
         c.response_read_deadline_progress_generation = owner.deadline_generation;
         c.response_read_deadline_progress_episode = owner.upstream_episode;
-        c.response_read_deadline_progress_bytes =
-            static_cast<u32>(static_cast<i64>(received) + static_cast<i64>(owner.positive_bytes));
+        c.response_read_deadline_progress_bytes = next_received_u32;
         c.response_read_timer_last_progress_ns = monotonic_ns();
         return true;
     }
@@ -6184,9 +6214,8 @@ public:
 
         const u32 header = c.response_read_deadline_post_commit_raw_header_end;
         const u32 received = c.response_read_deadline_post_commit_origin_received;
-        if (header == 0 || static_cast<i64>(header) + static_cast<i64>(received) > UINT32_MAX ||
-            static_cast<i64>(header) + static_cast<i64>(received) !=
-                static_cast<i64>(c.buffered_response_len()))
+        if (header == 0 || header > c.buffered_response_len() || received > UINT32_MAX - header ||
+            static_cast<i64>(c.buffered_response_len()) - static_cast<i64>(header) != received)
             return false;
         CompleteContentLengthResponseClassification raw_classification{};
         if (!complete_content_length_raw_origin_matches_pinned(
@@ -6205,15 +6234,12 @@ public:
         // needs to prove only one contiguous current suffix ending at the exact
         // parsed header plus selected body extent.
         if (!owner.post_commit_at_start)
-            return owner.saw_positive && owner.first_copy_begin <= header &&
-                   static_cast<i64>(owner.first_copy_begin) +
-                           static_cast<i64>(owner.positive_bytes) <=
-                       UINT32_MAX &&
-                   static_cast<i64>(owner.first_copy_begin) +
-                           static_cast<i64>(owner.positive_bytes) ==
-                       static_cast<i64>(header) + static_cast<i64>(received) &&
-                   static_cast<i64>(owner.expected_copy_end) ==
-                       static_cast<i64>(header) + static_cast<i64>(received);
+            return owner.saw_positive && owner.first_copy_begin >= 0 &&
+                   owner.first_copy_begin <= static_cast<i64>(header) &&
+                   owner.expected_copy_end >= owner.first_copy_begin &&
+                   owner.positive_bytes == owner.expected_copy_end - owner.first_copy_begin &&
+                   owner.expected_copy_end >= static_cast<i64>(header) &&
+                   owner.expected_copy_end - static_cast<i64>(header) == received;
 
         if (c.response_read_deadline_progress_generation != owner.deadline_generation ||
             c.response_read_deadline_progress_episode != owner.upstream_episode ||
@@ -6222,12 +6248,11 @@ public:
         if (!owner.saw_positive)
             return owner.positive_bytes == 0 && owner.first_copy_begin == 0 &&
                    owner.expected_copy_end == 0;
-        return owner.positive_bytes <= received &&
-               static_cast<i64>(owner.first_copy_begin) ==
-                   static_cast<i64>(header) + static_cast<i64>(received) -
-                       static_cast<i64>(owner.positive_bytes) &&
-               static_cast<i64>(owner.expected_copy_end) ==
-                   static_cast<i64>(header) + static_cast<i64>(received);
+        return owner.positive_bytes >= 0 && owner.positive_bytes <= received &&
+               owner.first_copy_begin >= 0 && owner.expected_copy_end >= owner.first_copy_begin &&
+               owner.positive_bytes == owner.expected_copy_end - owner.first_copy_begin &&
+               owner.expected_copy_end >= static_cast<i64>(header) &&
+               owner.expected_copy_end - static_cast<i64>(header) == received;
     }
 
     [[nodiscard]] bool complete_content_length_expiry_owner_is_valid(
@@ -6256,9 +6281,8 @@ public:
 
         const u32 header = c.response_read_deadline_post_commit_raw_header_end;
         const u32 received = c.response_read_deadline_post_commit_origin_received;
-        if (header == 0 || static_cast<i64>(header) + static_cast<i64>(received) > UINT32_MAX ||
-            static_cast<i64>(header) + static_cast<i64>(received) !=
-                static_cast<i64>(c.buffered_response_len()))
+        if (header == 0 || header > c.buffered_response_len() || received > UINT32_MAX - header ||
+            static_cast<i64>(c.buffered_response_len()) - static_cast<i64>(header) != received)
             return false;
         CompleteContentLengthResponseClassification raw_classification{};
         if (!complete_content_length_raw_origin_matches_pinned(
@@ -6275,29 +6299,34 @@ public:
             c.response_read_deadline_progress_episode != owner.upstream_episode ||
             c.response_read_deadline_progress_bytes != received)
             return false;
-        if (owner.saw_positive &&
-            (static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes) >
-                 UINT32_MAX ||
-             static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes) !=
-                 owner.expected_copy_end ||
-             static_cast<i64>(owner.expected_copy_end) !=
-                 static_cast<i64>(c.buffered_response_len())))
+        i64 copy_end = 0;
+        if (owner.saw_positive && (!try_add_response_read_copy_end(owner.first_copy_begin,
+                                                                   owner.positive_bytes,
+                                                                   owner.expected_copy_end,
+                                                                   &copy_end) ||
+                                   copy_end > UINT32_MAX ||
+                                   static_cast<i64>(owner.expected_copy_end) !=
+                                       static_cast<i64>(c.buffered_response_len())))
             return false;
+        if (received > UINT32_MAX - header) return false;
         const i64 header_received = static_cast<i64>(header) + static_cast<i64>(received);
-        const i64 first_copy_end =
-            static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes);
+        i64 first_copy_end = 0;
+        if (!try_add_response_read_copy_end(owner.first_copy_begin,
+                                            owner.positive_bytes,
+                                            owner.expected_copy_end,
+                                            &first_copy_end))
+            return false;
         if (owner.post_commit_at_start &&
             (!owner.saw_positive && (owner.positive_bytes != 0 || owner.first_copy_begin != 0 ||
                                      owner.expected_copy_end != 0) ||
-             owner.saw_positive && (owner.positive_bytes > received ||
-                                    static_cast<i64>(owner.first_copy_begin) !=
-                                        header_received - static_cast<i64>(owner.positive_bytes) ||
-                                    static_cast<i64>(owner.expected_copy_end) != header_received)))
+             owner.saw_positive &&
+                 (owner.positive_bytes < 0 || owner.positive_bytes > received ||
+                  owner.first_copy_begin < 0 || owner.expected_copy_end < owner.first_copy_begin ||
+                  owner.positive_bytes != owner.expected_copy_end - owner.first_copy_begin ||
+                  owner.expected_copy_end != header_received)))
             return false;
         if (!owner.post_commit_at_start &&
             (!owner.saw_positive || owner.first_copy_begin > header ||
-             static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes) >
-                 static_cast<i64>(UINT32_MAX) ||
              first_copy_end != header_received))
             return false;
         if (c.response_read_timer_last_progress_ns == 0 ||
@@ -6755,15 +6784,21 @@ public:
         u32 received = c.response_read_deadline_post_commit_origin_received;
         if (header == 0 || header > c.buffered_response_len() || received > declared) return false;
         if (owner.saw_positive) {
-            const i64 copy_end =
-                static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes);
+            i64 copy_end = 0;
+            if (!try_add_response_read_copy_end(owner.first_copy_begin,
+                                                owner.positive_bytes,
+                                                owner.expected_copy_end,
+                                                &copy_end))
+                return false;
+            if (received > UINT32_MAX - header) return false;
             const i64 header_received = static_cast<i64>(header) + static_cast<i64>(received);
             if (owner.terminal_error || owner.expected_copy_end != c.buffered_response_len() ||
                 copy_end > static_cast<i64>(UINT32_MAX) ||
                 copy_end != static_cast<i64>(owner.expected_copy_end))
                 return false;
             if (owner.post_commit_at_start) {
-                if (static_cast<i64>(owner.positive_bytes) >
+                if (owner.positive_bytes < 0 ||
+                    static_cast<i64>(owner.positive_bytes) >
                         static_cast<i64>(declared) - static_cast<i64>(received) ||
                     header_received > static_cast<i64>(UINT32_MAX) ||
                     static_cast<i64>(owner.first_copy_begin) != header_received)
@@ -7137,13 +7172,19 @@ public:
                             ResponseReadDeadlineState::RefreshPending)) {
                 const u32 received = c.response_read_deadline_post_commit_origin_received;
                 const u32 declared = c.response_read_deadline_post_commit_declared_body;
-                if (static_cast<i64>(owner.positive_bytes) >
-                    static_cast<i64>(declared) - static_cast<i64>(received)) {
+                if (owner.positive_bytes < 0 ||
+                    static_cast<i64>(owner.positive_bytes) >
+                        static_cast<i64>(declared) - static_cast<i64>(received)) {
                     close_conn(c);
                     continue;
                 }
-                c.response_read_deadline_post_commit_origin_received = static_cast<u32>(
-                    static_cast<i64>(received) + static_cast<i64>(owner.positive_bytes));
+                const i64 next_received = static_cast<i64>(received) + owner.positive_bytes;
+                if (next_received < 0 || next_received > UINT32_MAX) {
+                    close_conn(c);
+                    continue;
+                }
+                c.response_read_deadline_post_commit_origin_received =
+                    static_cast<u32>(next_received);
                 c.response_read_deadline_progress_generation = owner.deadline_generation;
                 c.response_read_deadline_progress_episode = owner.upstream_episode;
                 c.response_read_deadline_progress_bytes =
@@ -7199,13 +7240,19 @@ public:
                             ResponseReadDeadlineState::RefreshPending)) {
                 const u32 received = c.response_read_deadline_post_commit_origin_received;
                 const u32 declared = c.response_read_deadline_post_commit_declared_body;
-                if (static_cast<i64>(owner.positive_bytes) >
-                    static_cast<i64>(declared) - static_cast<i64>(received)) {
+                if (owner.positive_bytes < 0 ||
+                    static_cast<i64>(owner.positive_bytes) >
+                        static_cast<i64>(declared) - static_cast<i64>(received)) {
                     close_conn(c);
                     continue;
                 }
-                c.response_read_deadline_post_commit_origin_received = static_cast<u32>(
-                    static_cast<i64>(received) + static_cast<i64>(owner.positive_bytes));
+                const i64 next_received = static_cast<i64>(received) + owner.positive_bytes;
+                if (next_received < 0 || next_received > UINT32_MAX) {
+                    close_conn(c);
+                    continue;
+                }
+                c.response_read_deadline_post_commit_origin_received =
+                    static_cast<u32>(next_received);
                 c.response_read_deadline_progress_generation = owner.deadline_generation;
                 c.response_read_deadline_progress_episode = owner.upstream_episode;
                 c.response_read_deadline_progress_bytes =
