@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 namespace rut {
@@ -108,14 +109,14 @@ struct Buffer {
         if (released_) __builtin_trap();
         if (!ptr_) return 0;
         if (len_ > cap_) __builtin_trap();
-        u32 avail = 0;
-        (void)__builtin_sub_overflow(cap_, len_, &avail);
-        u32 to_write = n < avail ? n : avail;
-        if (to_write > 0) {
-            __builtin_memmove(ptr_ + static_cast<i64>(len_), src, to_write);
-            (void)__builtin_add_overflow(len_, to_write, &len_);
+        const auto kUsed = range_int(len_);
+        const auto kEnd = (kUsed + range_int(n)).min(range_int(cap_));
+        const u32 kWritten = (kEnd - kUsed).max(range_int<0, 1>{}).to<u32>();
+        if (kWritten > 0) {
+            __builtin_memmove(ptr_ + kUsed.index(), src, kWritten);
+            len_ = kEnd.to<u32>();
         }
-        return to_write;
+        return kWritten;
     }
 
     // Read: const — Buffer owner can also read
@@ -149,24 +150,23 @@ struct Buffer {
     // Returns pointer past current data; write_avail() bytes available.
     u8* write_ptr() noexcept {
         if (released_) __builtin_trap();
-        return ptr_ ? ptr_ + static_cast<i64>(len_) : nullptr;
+        return ptr_ ? ptr_ + range_int(len_).index() : nullptr;
     }
 
     u32 write_avail() const noexcept {
         if (released_) __builtin_trap();
-        if (!ptr_ || len_ > cap_) return 0;
-        u32 available = 0;
-        (void)__builtin_sub_overflow(cap_, len_, &available);
-        return available;
+        if (!ptr_) return 0;
+        return (range_int(cap_) - range_int(len_)).max(range_int<0, 1>{}).to<u32>();
     }
 
     // Commit n bytes written directly via write_ptr().
     // Call after recv() returns — advances len_ without copying.
     void commit(u32 n) noexcept {
         if (released_) __builtin_trap();
-        u32 end = 0;
-        if (!ptr_ || __builtin_add_overflow(len_, n, &end) || end > cap_) __builtin_trap();
-        len_ = end;
+        const auto kEnd = range_int(len_) + range_int(n);
+        const auto kCapacity = range_int(cap_);
+        if (!ptr_ || kEnd.value() > kCapacity.value()) __builtin_trap();
+        len_ = kEnd.min(kCapacity).to<u32>();
     }
 
     // Set the absolute length after an in-place edit (e.g. rewriting the
@@ -186,10 +186,9 @@ struct Buffer {
             len_ = 0;
             return;
         }
-        u32 remaining = 0;
-        (void)__builtin_sub_overflow(len_, n, &remaining);
-        __builtin_memmove(ptr_, ptr_ + static_cast<i64>(n), remaining);
-        len_ = remaining;
+        const u32 kRemaining = (range_int(len_) - range_int(n)).max(range_int<0, 1>{}).to<u32>();
+        __builtin_memmove(ptr_, ptr_ + range_int(n).index(), kRemaining);
+        len_ = kRemaining;
     }
 
     // Read-only data pointer for kernel send() / zero-copy forwarding.
