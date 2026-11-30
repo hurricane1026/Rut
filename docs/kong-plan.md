@@ -56,7 +56,8 @@
 |---|---|---|---|---|
 | **S0.1** | ✅ 已完成 | 建立 [kong-mapping.md](kong-mapping.md)（K001–K140 台账，衔接 [scenario-audit-index.md](scenario-audit-index.md)）；纠偏 [DESIGN.md §3.10](../DESIGN.md#L5372-L5422)、[chains.md](chains.md) 与 [core-capabilities.md](core-capabilities.md) | 无 | 140 项全部落位；文档与 `main`（`#1376`）真实 codegen/runtime 零矛盾 |
 | **S1.1** | ✅ 已在 `main` 落地 | 动态请求头/路径/体改写（`ReqSetOwnedHeader`/`ReqAddOwnedHeader`/`ReqSetPath`/`ReqSetBody`）、多值头与 query 读取（`ReqHeaderAll`/`ReqQueryAll`） | — | 已合入 `main` |
-| **S1.2** | 🔜 下一批 | **剩余同步原语与循环**：`IpInCidr` codegen、handler 局部 `var` + 运行时有界范围循环、墙钟 `time.nowUnix()`、`randomBytes(n)`、可配置的 JSON/AST 容量上限（解除 `8192B` 等原型硬上限） | S0.1 | 无热路径堆分配；verifier 证明循环有界；纯 `.rut` 交付 CIDR 规则与动态长度规则校验 |
+| **S1.2a** | 🟡 PR 已提交（[#1380](https://github.com/hurricane1026/Rut/pull/1380)） | **IPv4 CIDR 匹配**：`ipInCidr(ip, cidr) -> bool` 端到端接入（`parse_ipv4_cidr`、`rut_helper_ip_in_cidr`、`codegen.cc`、语言卡与测试） | S0.1 | `test_rir` / `test_frontend` / `test_jit` + `clang-format` 通过（已验证） |
+| **S1.2b** | 🔜 下一批 | **剩余同步原语与循环**：handler 局部 `var` + 运行时有界范围循环、墙钟 `time.nowUnix()`、`randomBytes(n)`、可配置的 JSON/AST 容量上限（解除 `8192B` 等原型硬上限） | S0.1 | 无热路径堆分配；verifier 证明循环有界；纯 `.rut` 交付动态长度规则校验 |
 | **S2.1** | 🟡 已有 `wait(upstream)` 骨架 | **统一异步 HTTP Callout**：将 `YieldHttpGet`/`YieldHttpPost`/`YieldForward` 接入 codegen，支持 `submit`/`wait`/`wait any` 消费有界 `(status, headers, body)`；解除 `wait` 路由对状态/`uuid()`/`hash`/`chain after` 的互斥 | S1.2 | `epoll` + `io_uring` 双后端覆盖超时、拒绝、reset、客户端断连取消与缓冲生命周期 |
 | **S2.2** | 🟡 已有 [net-clients.md](net-clients.md) | **非阻塞旁路 `fire` + 动态地址 `tcp`/`udp`**：`fire` 带独立队列上限/超时/丢弃计数；放开连接托管的运行时地址 `tcp`/`udp` | S2.1 | 慢/黑洞对端不阻塞主请求、无 fd 泄漏；纯 `.rut` 交付 Traffic Mirror 与异步日志发送 |
 | **S2.3** | 🟡 已有 `chain after` 头改写 | **统一 Stream-owned `Response` + 实际体限长 + `gzip`**：`forward(..., buffered: true)` 产出可读写 `Response`；按实际接收字节限流（chunked/H2 DATA）；有界 `gzip` 压缩/解压 | S2.1 | 覆盖 H1.0/HEAD/204/304/H2 流控取消；纯 `.rut` 交付 Response/Exit Transformer、OAS 校验、脱敏 |

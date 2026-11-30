@@ -77,7 +77,7 @@
 
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
-| K043 | CORS、IP 白/黑名单 | 部分支持 | 统一 CORS 模块已支持；IP 仅单 IP 比较 | 缺 `IpInCidr` codegen（`P3`）与 `Set<CIDR>` LPM（`P4`） | S1.2 / S3.1 |
+| K043 | CORS、IP 白/黑名单 | 部分支持 | 统一 CORS 模块已支持；`ipInCidr(ip, cidr)` PR 已提交（[#1380](https://github.com/hurricane1026/Rut/pull/1380)） | 缺 `Set<CIDR>` LPM 高基数表（`P4`） | S1.2a (#1380) / S3.1 |
 | K044 | URI、User-Agent、Referer 规则拦截 | 部分支持 | `re"..."`、`StrPredicate`、`StrHasPrefix`、`StrTransform` | 缺动态规则列表与循环遍历（`P3`） | S1.2 |
 | K045 | Consumer 访问限制与 ACL | 部分支持 | 静态 Consumer/Group 与 `jwtHasGroup` | 同 K034，需动态注册表（`P4`） | S3.1 |
 | K046 | CSRF | 缺失 | 无 | `P3`（`randomBytes`+`hmac`+`constantTimeEqual`）+ `P4` + `.rut` | S1.2 / S3.1 |
