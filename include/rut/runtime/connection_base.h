@@ -1860,9 +1860,9 @@ struct ConnectionBase {
     // reused-socket retry predicate refuses it. Reset at the per-request boundary.
     bool req_body_streamed;
     BodyMode resp_body_mode;
-    u32 resp_body_remaining;          // bytes left for Content-Length mode
+    i64 resp_body_remaining;          // bytes left for Content-Length mode
     ChunkedParser resp_chunk_parser;  // for chunked mode end detection
-    u32 resp_body_sent;               // total response body bytes sent (for access log)
+    i64 resp_body_sent;               // total response body bytes sent (for access log)
     u32 upstream_send_len;            // bytes from upstream_recv_buf in current client send
 
     // io_uring multishot recv tracking: true while the multishot SQE is

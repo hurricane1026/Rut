@@ -244,28 +244,31 @@ struct ResponseBodyChain {
 
     // Allow one extra byte so a completion can report a body overrun. Once
     // already over the limit, there is no valid receive to arm.
-    static constexpr u32 direct_receive_room(u32 received) {
-        return received <= kMaxBody
-                   ? static_cast<u32>(static_cast<i64>(kMaxBody) - static_cast<i64>(received) + 1)
-                   : 0u;
+    [[nodiscard]] static constexpr u32 direct_receive_room(i64 received) {
+        if (received < 0 || received > kMaxBody) return 0;
+        range_int<0, __int128_t{kMaxBody} + 2> room;
+        if (!room.try_set(kMaxBody - received + 1)) return 0;
+        return room.template to<u32>();
     }
 
     // Origin byte counts include bytes already sent. The live chain size alone
     // cannot tell whether another completion fits the declared response.
-    static constexpr bool direct_receive_fits_body(u32 received, u32 declared, i32 result) {
-        const u32 kLimit = declared < kMaxBody ? declared : kMaxBody;
-        return result > 0 && received <= kLimit &&
-               static_cast<u32>(result) <=
-                   static_cast<u32>(static_cast<i64>(kLimit) - static_cast<i64>(received));
+    [[nodiscard]] static constexpr bool direct_receive_fits_body(i64 received, i64 declared, i32 result) {
+        if (received < 0 || declared < 0 || result <= 0) return false;
+        const i64 kLimit = declared < kMaxBody ? declared : kMaxBody;
+        const i64 positive_result = result;
+        return received <= kLimit && positive_result <= kLimit - received;
     }
 
     // The retained header and this batch's newly copied bytes are both in the
     // observed buffer. Only previously accounted origin bytes can have been sent.
-    static constexpr bool matches_buffered_length(
-        u32 buffered, u32 header, u32 received, u32 completed, u32 newly_copied) {
-        return completed <= received && static_cast<i64>(buffered) + static_cast<i64>(completed) ==
-                                            static_cast<i64>(header) + static_cast<i64>(received) +
-                                                static_cast<i64>(newly_copied);
+    [[nodiscard]] static constexpr bool matches_buffered_length(
+        i64 buffered, i64 header, i64 received, i64 completed, i64 newly_copied) {
+        if (buffered < 0 || header < 0 || received < 0 || completed < 0 || newly_copied < 0 ||
+            completed > received || buffered > INT64_MAX - completed ||
+            header > INT64_MAX - received || header + received > INT64_MAX - newly_copied)
+            return false;
+        return buffered + completed == header + received + newly_copied;
     }
 
     // Record bytes a direct recv wrote straight into write_ptr()'s

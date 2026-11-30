@@ -314,11 +314,17 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
         u32 consumed = n, start = 0, produced = n;
         if (!x->ws_accepted) {
             if (c.resp_body_mode == BodyMode::ContentLength) {
-                if (n > c.resp_body_remaining) n = c.resp_body_remaining;
+                if (c.resp_body_remaining < 0) {
+                    x->failure = 13;
+                    break;
+                }
+                if (range_int{n}.template to<i64>() > c.resp_body_remaining)
+                    n = range_int(c.resp_body_remaining)
+                            .max(range_int(u32{0}))
+                            .min(range_int(UINT32_MAX))
+                            .to<u32>();
                 consumed = produced = n;
-                c.resp_body_remaining = (range_int(c.resp_body_remaining) - range_int(n))
-                                            .max(range_int<0, 1>{})
-                                            .to<u32>();
+                c.resp_body_remaining -= range_int{n}.template to<i64>();
             } else if (c.resp_body_mode == BodyMode::Chunked) {
                 const auto kResult =
                     c.resp_chunk_parser.feed(c.recv_buf.data(), n, &consumed, &start, &produced);

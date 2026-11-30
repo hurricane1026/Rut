@@ -16019,6 +16019,31 @@ TEST(tls_iouring, proxy_stream_complete_restores_keepalive_after_throttle) {
     CHECK(!conn->timer_node.empty());  // keepalive timer restored (back on the wheel)
 }
 
+struct ParkedTlsCounterLoop : SmallLoop {
+    static constexpr u32 kTlsOutHigh = UINT32_MAX;
+    i64 sent_at_close = 0;
+    void close_conn(Connection& conn) {
+        sent_at_close = conn.resp_body_sent;
+        SmallLoop::close_conn(conn);
+    }
+};
+
+TEST(tls_iouring, parked_tail_accounting_rejects_signed_overflow) {
+    ParkedTlsCounterLoop loop;
+    loop.setup();
+    loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
+    auto* conn = loop.find_fd(42);
+    REQUIRE(conn != nullptr);
+    conn->resp_body_sent = i64{INT64_MAX};
+    conn->tls_send_len = 1;
+    conn->tls_send_off = 1;
+    static const u8 parked = 0;
+    conn->tls_send_src = &parked;
+    proxy_tls_parked_drained<ParkedTlsCounterLoop>(&loop, *conn, 1);
+    CHECK_EQ(loop.conns[conn->id].fd, -1);
+    CHECK_EQ(loop.sent_at_close, i64{INT64_MAX});
+}
+
 // Round-5 #3: when the final body chunk parked a TLS proxy tail (body parser
 // complete, but resp_fully_buffered not set until the tail drains), a racing
 // upstream EOF must be ignored — the drain owns the remaining body bytes. A tail
@@ -30087,14 +30112,31 @@ TEST(streaming, response_body_recvd_cl_partial) {
     c->upstream_fd = 100;
     loop.alloc_upstream_buf(*c);
     c->resp_body_mode = BodyMode::ContentLength;
-    c->resp_body_remaining = 500;
-    c->resp_body_sent = 0;
+    c->resp_body_remaining = i64{UINT32_MAX} + 500;
+    c->resp_body_sent = i64{UINT32_MAX} + 7;
     c->on_upstream_recv = &on_response_body_recvd<SmallLoop>;
     c->state = ConnState::Proxying;
     loop.backend.clear_ops();
     loop.inject_and_dispatch(make_ev(c->id, IoEventType::UpstreamRecv, 200));
     CHECK_EQ(c->on_send, &on_response_body_sent<SmallLoop>);
-    CHECK_EQ(c->resp_body_remaining, 300u);
+    CHECK_EQ(c->resp_body_remaining, i64{UINT32_MAX} + 300);
+    CHECK_EQ(c->resp_body_sent, i64{UINT32_MAX} + 7 + 200);
+
+    SmallLoop negative_loop;
+    negative_loop.setup();
+    negative_loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 43));
+    auto* negative = negative_loop.find_fd(43);
+    REQUIRE(negative != nullptr);
+    REQUIRE(negative_loop.alloc_upstream_buf(*negative));
+    negative->upstream_fd = 100;
+    negative->resp_body_mode = BodyMode::ContentLength;
+    negative->resp_body_remaining = -1;
+    negative->resp_body_sent = 19;
+    negative->on_upstream_recv = &on_response_body_recvd<SmallLoop>;
+    negative_loop.backend.clear_ops();
+    negative_loop.inject_and_dispatch(make_ev(negative->id, IoEventType::UpstreamRecv, 1));
+    CHECK_EQ(negative_loop.conns[negative->id].fd, -1);
+    CHECK_EQ(negative_loop.backend.count_ops(MockOp::Send), 0u);
 }
 
 TEST(streaming, response_body_recvd_until_close_eof) {
@@ -30148,6 +30190,8 @@ TEST(streaming, response_body_sent_cl_done) {
     loop.inject_and_dispatch(make_ev(c->id, IoEventType::Send, 200));
     CHECK_EQ(c->on_recv, &on_header_received<SmallLoop>);
     CHECK_EQ(c->state, ConnState::ReadingHeader);
+    CHECK_EQ(c->resp_body_sent, 200);
+    CHECK_EQ(c->resp_body_remaining, 0);
 }
 
 TEST(streaming, response_body_sent_error_closes) {
@@ -30192,6 +30236,8 @@ TEST(streaming, response_body_sent_more_to_stream) {
     loop.backend.clear_ops();
     loop.inject_and_dispatch(make_ev(c->id, IoEventType::Send, 100));
     CHECK_EQ(c->on_upstream_recv, &on_response_body_recvd<SmallLoop>);
+    CHECK_EQ(c->resp_body_sent, 100);
+    CHECK_EQ(c->resp_body_remaining, 300);
 }
 
 TEST(streaming, response_header_sent_error_closes) {

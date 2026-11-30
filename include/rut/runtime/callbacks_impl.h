@@ -2013,7 +2013,7 @@ bool prepare_response_read_deadline_preflight(Loop* loop,
 }
 
 template <typename Loop>
-void on_request_complete(Loop* loop, Connection& conn, u16 status, u32 resp_size);
+void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size);
 
 template <typename Loop>
 void on_response_sent(void* lp, Connection& conn, IoEvent ev);
@@ -2404,8 +2404,11 @@ inline bool proxy_body_complete(const Connection& conn) {
 // tls_active before touching conn again.
 template <typename Loop>
 void proxy_tls_parked_drained(Loop* loop, Connection& conn, u32 newly) {
-    conn.resp_body_sent =
-        static_cast<u32>(static_cast<i64>(conn.resp_body_sent) + static_cast<i64>(newly));
+    if (range_int{newly}.template to<i64>() > INT64_MAX - conn.resp_body_sent) {
+        loop->close_conn(conn);
+        return;
+    }
+    conn.resp_body_sent += range_int{newly}.template to<i64>();
     throttle_advance(conn, newly);
     if (conn.tls_send_off < conn.tls_send_len) return;  // remainder still partial
     conn.upstream_send_len = conn.tls_send_len;
@@ -3027,7 +3030,7 @@ void handle_early_upstream_recv(Loop* loop, Connection& conn, IoEvent ev, bool s
 }
 
 template <typename Loop>
-void on_request_complete(Loop* loop, Connection& conn, u16 status, u32 resp_size) {
+void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size) {
 #if RUT_ENABLE_WEBSOCKET
     // The handshake owner is needed through the response decision. Every ordinary
     // response completion (including a non-101 response) retires it here before
@@ -3046,6 +3049,10 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, u32 resp_size
         loop->metrics->on_request_complete(kDurationUs);
     }
 
+    const u32 resp_size_u32 =
+        resp_size < 0
+            ? 0u
+            : range_int{resp_size}.max(range_int(u32{0})).min(range_int(UINT32_MAX)).to<u32>();
     const bool legacy_access_log_enabled = loop->access_log != nullptr;
     const bool live_access_log_enabled = loop->live_access_log != nullptr;
     if (legacy_access_log_enabled && live_access_log_enabled) {
@@ -3057,7 +3064,7 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, u32 resp_size
         entry.status = status;
         entry.method = conn.req_method;
         entry.shard_id = conn.shard_id;
-        entry.resp_size = resp_size;
+        entry.resp_size = resp_size_u32;
         entry.req_size = conn.downstream_req_size;
         entry.addr = conn.peer_addr;
         entry.upstream_us = conn.upstream_us;
@@ -3129,7 +3136,7 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, u32 resp_size
         __builtin_memset(cap, 0, sizeof(*cap));
         cap->timestamp_us = realtime_us();
         cap->req_content_length = conn.req_content_length;
-        cap->resp_content_length = resp_size;
+        cap->resp_content_length = resp_size_u32;
         cap->resp_status = status;
         cap->raw_header_len = conn.capture_header_len;
         cap->peer_port = conn.peer_port;
@@ -11454,14 +11461,12 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
         loop->close_conn(conn);
         return;
     }
-    conn.response_read_deadline_post_commit_downstream_submitted = static_cast<u32>(
-        static_cast<i64>(conn.response_read_deadline_post_commit_downstream_submitted) +
-        static_cast<i64>(available));
+    conn.response_read_deadline_post_commit_downstream_submitted = u32(
+        range_int{conn.response_read_deadline_post_commit_downstream_submitted}.template to<i64>() +
+        range_int{available}.template to<i64>());
     conn.response_read_deadline_post_commit_inflight_body = available;
-    conn.resp_body_remaining =
-        static_cast<u32>(static_cast<i64>(conn.resp_body_remaining) - static_cast<i64>(available));
-    conn.resp_body_sent =
-        static_cast<u32>(static_cast<i64>(conn.resp_body_sent) + static_cast<i64>(available));
+    conn.resp_body_remaining -= range_int{available}.template to<i64>();
+    conn.resp_body_sent += range_int{available}.template to<i64>();
     conn.upstream_send_len = available;
     conn.response_read_deadline_post_commit_phase = ResponseReadDeadlinePostCommitPhase::BodySend;
     conn.transition_to_sending(&on_response_body_sent<Loop>);
@@ -11495,8 +11500,11 @@ bool start_upstream_body_relay(Loop* loop, Connection& conn, u32 send_len) {
         conn.upstream_relay_slice = sending;
         conn.upstream_recv_buf.bind(next, loop->relay_buffer_capacity(next));
         conn.upstream_relay_send_len = send_len;
-        conn.resp_body_sent =
-            static_cast<u32>(static_cast<i64>(conn.resp_body_sent) + static_cast<i64>(send_len));
+        if (range_int{send_len}.template to<i64>() > INT64_MAX - conn.resp_body_sent) {
+            close_conn_if_live(loop, conn);
+            return true;
+        }
+        conn.resp_body_sent += range_int{send_len}.template to<i64>();
         conn.state = ConnState::Sending;
         conn.set_slots(
             nullptr, &on_response_body_sent<Loop>, &on_response_body_recvd<Loop>, nullptr);
@@ -11610,6 +11618,10 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     if (conn.upstream_relay_send_len != 0) return;
 
     const u32 kDataLen = conn.upstream_recv_buf.len();
+    if (conn.resp_body_mode == BodyMode::ContentLength && conn.resp_body_remaining < 0) {
+        loop->close_conn(conn);
+        return;
+    }
     if (conn.response_policy_id != 0 && conn.resp_body_mode == BodyMode::ContentLength &&
         kDataLen > conn.resp_body_remaining) {
         // The strict profile cannot safely recover from bytes beyond its exact
@@ -11621,10 +11633,13 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     u32 send_len = kDataLen;
 
     if (conn.resp_body_mode == BodyMode::ContentLength) {
-        u32 consume = kDataLen;
-        if (consume > conn.resp_body_remaining) consume = conn.resp_body_remaining;
-        conn.resp_body_remaining = static_cast<u32>(static_cast<i64>(conn.resp_body_remaining) -
-                                                    static_cast<i64>(consume));
+        const u32 consume = conn.resp_body_remaining < range_int{kDataLen}.template to<i64>()
+                                ? range_int(conn.resp_body_remaining)
+                                      .max(range_int(u32{0}))
+                                      .min(range_int(UINT32_MAX))
+                                      .to<u32>()
+                                : kDataLen;
+        conn.resp_body_remaining -= range_int{consume}.template to<i64>();
         send_len = consume;
     } else if (conn.resp_body_mode == BodyMode::Chunked) {
         const u8* body_data = conn.upstream_recv_buf.data();
@@ -11673,8 +11688,11 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                 // the unencrypted tail and pause the upstream read; the drain (and,
                 // for NeedRead, the next client recv) re-encrypt it via
                 // proxy_tls_parked_drained rather than truncating the download.
-                conn.resp_body_sent =
-                    static_cast<u32>(static_cast<i64>(conn.resp_body_sent) + static_cast<i64>(enc));
+                if (range_int{enc}.template to<i64>() > INT64_MAX - conn.resp_body_sent) {
+                    loop->close_conn(conn);
+                    return;
+                }
+                conn.resp_body_sent += range_int{enc}.template to<i64>();
                 throttle_advance(conn, enc);
                 conn.upstream_send_len = enc;
                 consume_upstream_sent(conn);  // shift past encrypted; tail now at front
@@ -11694,9 +11712,11 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                 }
                 return;
             }
-            conn.resp_body_sent =
-                static_cast<u32>(static_cast<i64>(conn.resp_body_sent) +
-                                 static_cast<i64>(enc));  // enc == send_len on Done
+            if (range_int{enc}.template to<i64>() > INT64_MAX - conn.resp_body_sent) {
+                loop->close_conn(conn);
+                return;
+            }
+            conn.resp_body_sent += range_int{enc}.template to<i64>();  // enc == send_len on Done
             throttle_advance(conn, enc);
             const bool kBodyDone = proxy_body_complete(conn);
             conn.upstream_send_len = enc;
@@ -11767,8 +11787,11 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
 
-    conn.resp_body_sent =
-        static_cast<u32>(static_cast<i64>(conn.resp_body_sent) + static_cast<i64>(send_len));
+    if (range_int{send_len}.template to<i64>() > INT64_MAX - conn.resp_body_sent) {
+        loop->close_conn(conn);
+        return;
+    }
+    conn.resp_body_sent += range_int{send_len}.template to<i64>();
     conn.upstream_send_len = send_len;
     conn.transition_to_sending(&on_response_body_sent<Loop>);
     client_send(loop, conn, conn.upstream_recv_buf.data(), send_len);
@@ -17343,10 +17366,17 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     }
 
     if (conn.resp_body_mode == BodyMode::ContentLength && kInitialBodyLen > 0) {
-        u32 consume = kInitialBodyLen;
-        if (consume > conn.resp_body_remaining) consume = conn.resp_body_remaining;
-        conn.resp_body_remaining = static_cast<u32>(static_cast<i64>(conn.resp_body_remaining) -
-                                                    static_cast<i64>(consume));
+        if (conn.resp_body_remaining < 0) {
+            loop->close_conn(conn);
+            return;
+        }
+        const u32 consume = conn.resp_body_remaining < range_int{kInitialBodyLen}.template to<i64>()
+                                ? range_int(conn.resp_body_remaining)
+                                      .max(range_int(u32{0}))
+                                      .min(range_int(UINT32_MAX))
+                                      .to<u32>()
+                                : kInitialBodyLen;
+        conn.resp_body_remaining -= range_int{consume}.template to<i64>();
     }
 
     bool chunked_done = false;
