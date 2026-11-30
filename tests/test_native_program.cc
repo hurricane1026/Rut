@@ -3306,12 +3306,15 @@ route GET "/" {
     Str signed_token = fixture.sign(test::Rs256Fixture::header, member_claims, token);
     REQUIRE(signed_token.len);
     auto run = [&](u32 route = 0) {
+        range_int<1, __int128_t{sizeof(token)} + 1> token_length;
+        if (!token_length.try_set(signed_token.len)) return u16{0};
+        const i32 token_precision = token_length.to<i32>();
         char request[8192];
         const int count =
             snprintf(request,
                      sizeof(request),
                      "GET / HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer %.*s\r\n\r\n",
-                     signed_token.len,
+                     token_precision,
                      signed_token.ptr);
         jit::HandlerCtx context{};
         connection->json_arena.reset();
@@ -3477,12 +3480,15 @@ route GET "/" {
     Str signed_token = fixture.sign(test::Es256Fixture::header, member_claims, token);
     REQUIRE(signed_token.len);
     auto run = [&](u32 route = 0) {
+        range_int<1, __int128_t{sizeof(token)} + 1> token_length;
+        if (!token_length.try_set(signed_token.len)) return u16{0};
+        const i32 token_precision = token_length.to<i32>();
         char request[8192];
         const int count =
             snprintf(request,
                      sizeof(request),
                      "GET / HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer %.*s\r\n\r\n",
-                     signed_token.len,
+                     token_precision,
                      signed_token.ptr);
         jit::HandlerCtx context{};
         connection->json_arena.reset();
