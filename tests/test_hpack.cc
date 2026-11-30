@@ -128,7 +128,7 @@ TEST(hpack_huffman, all_bytes_stream_roundtrips) {
 }
 
 TEST(hpack_huffman, bounded_header_block_length_uses_full_bit_count) {
-    constexpr i64 kMaxInput = static_cast<i64>(~u32{0});
+    constexpr i64 kMaxInput = i64{~u32{0}};
     constexpr i64 kMaxBits = kMaxInput * 30;
     static_assert(kMaxBits < 0x7fffffffffffffffLL);
     static_assert(hpack::huffman_encoded_bytes_from_bits(kMaxBits) > kMaxInput);
@@ -646,6 +646,135 @@ TEST(hpack_encoder, sequence_stays_in_sync_with_decoder) {
         }
     }
     CHECK(last_size < first_size);  // dynamic indexing compressed the repeats
+}
+
+TEST(hpack_encoder, oversized_entry_clears_table_and_keeps_peer_in_sync) {
+    hpack::Encoder enc;
+    enc.init(4096);
+    hpack::DynamicTable dec;
+    dec.init(4096);
+    u8 block[20000];
+    u8 scratch[12000];
+    hpack::Header out[8];
+    u32 n = 0;
+
+    // Seed both sides so that clearing can be checked through the old dynamic
+    // index as well as through the table counters.
+    i64 warm = enc.encode(block, cstr("seed"), cstr("entry"));
+    REQUIRE(warm > 0);
+    REQUIRE(hpack::decode_header_block(dec, block, warm, scratch, sizeof(scratch), out, 8, &n));
+    CHECK_EQ(enc.dyn.nent, 1u);
+    CHECK_EQ(dec.nent, 1u);
+
+    static char huge_name[5000];
+    static char huge_value[5000];
+    for (u32 i = 0; i < sizeof(huge_name); ++i) huge_name[i] = 'n';
+    for (u32 i = 0; i < sizeof(huge_value); ++i) huge_value[i] = 'v';
+    const Str huge_name_view{huge_name, sizeof(huge_name)};
+    const Str huge_value_view{huge_value, sizeof(huge_value)};
+
+    const i64 encoded = enc.encode(block, huge_name_view, huge_value_view);
+    REQUIRE(encoded > 0);
+    CHECK_EQ(enc.dyn.nent, 0u);
+    CHECK_EQ(enc.dyn.byte_used, 0u);
+    CHECK_EQ(enc.dyn.table_size, 0u);
+    CHECK_EQ(enc.dyn.max_size, 4096u);
+    REQUIRE(hpack::decode_header_block(dec, block, encoded, scratch, sizeof(scratch), out, 8, &n));
+    CHECK_EQ(n, 1u);
+    CHECK(out[0].name.eq(huge_name_view));
+    CHECK(out[0].value.eq(huge_value_view));
+    CHECK_EQ(dec.nent, 0u);
+    CHECK_EQ(dec.byte_used, 0u);
+    CHECK_EQ(dec.table_size, 0u);
+    CHECK_EQ(dec.max_size, 4096u);
+
+    // The seeded entry must not remain addressable after the clear.  A new
+    // entry can still be indexed immediately, proving both sides recovered.
+    const u8 old_index[] = {0xbe};  // static-count + first dynamic entry
+    CHECK_FALSE(hpack::decode_header_block(
+        dec, old_index, sizeof(old_index), scratch, sizeof(scratch), out, 8, &n));
+    const i64 after = enc.encode(block, cstr("after"), cstr("clear"));
+    REQUIRE(after > 0);
+    REQUIRE(hpack::decode_header_block(dec, block, after, scratch, sizeof(scratch), out, 8, &n));
+    CHECK_EQ(dec.nent, 1u);
+    const i64 indexed = enc.encode(block, cstr("after"), cstr("clear"));
+    CHECK_EQ(indexed, 1);
+    REQUIRE(hpack::decode_header_block(dec, block, indexed, scratch, sizeof(scratch), out, 8, &n));
+    CHECK(hdr_is(out[0], "after", "clear"));
+}
+
+TEST(hpack_encoder, oversized_entry_exact_table_boundary) {
+    hpack::Encoder enc;
+    enc.init(4096);
+    hpack::DynamicTable dec;
+    dec.init(4096);
+    u8 block[12000];
+    u8 scratch[5000];
+    hpack::Header out[4];
+    u32 n = 0;
+    static char name[4001];
+    static char value[64];
+    for (u32 i = 0; i < 4001; ++i) name[i] = 'n';
+    for (u32 i = 0; i < sizeof(value); ++i) value[i] = 'v';
+
+    // 4000 + 64 + 32 == the negotiated table size: it fits exactly.
+    const Str exact_name{name, 4000};
+    const Str exact_value{value, sizeof(value)};
+    const i64 exact = enc.encode(block, exact_name, exact_value);
+    REQUIRE(exact > 0);
+    REQUIRE(hpack::decode_header_block(dec, block, exact, scratch, sizeof(scratch), out, 4, &n));
+    CHECK_EQ(enc.dyn.nent, 1u);
+    CHECK_EQ(enc.dyn.table_size, 4096u);
+    CHECK_EQ(dec.nent, 1u);
+    CHECK_EQ(dec.table_size, 4096u);
+
+    // Adding one payload byte makes a valid entry larger than the table.  It
+    // must clear and succeed, rather than fail the whole header block.
+    const Str one_over{name, 4001};
+    const i64 oversized = enc.encode(block, one_over, exact_value);
+    REQUIRE(oversized > 0);
+    REQUIRE(
+        hpack::decode_header_block(dec, block, oversized, scratch, sizeof(scratch), out, 4, &n));
+    CHECK_EQ(enc.dyn.nent, 0u);
+    CHECK_EQ(dec.nent, 0u);
+    CHECK_EQ(enc.dyn.max_size, 4096u);
+    CHECK_EQ(dec.max_size, 4096u);
+}
+
+TEST(hpack_encoder, oversized_value_clears_table_and_roundtrips) {
+    hpack::Encoder enc;
+    enc.init(4096);
+    hpack::DynamicTable dec;
+    dec.init(4096);
+    u8 block[12000];
+    u8 scratch[6000];
+    hpack::Header out[4];
+    u32 n = 0;
+
+    i64 warm = enc.encode(block, cstr("seed"), cstr("entry"));
+    REQUIRE(warm > 0);
+    REQUIRE(hpack::decode_header_block(dec, block, warm, scratch, sizeof(scratch), out, 4, &n));
+    CHECK_EQ(enc.dyn.nent, 1u);
+    CHECK_EQ(dec.nent, 1u);
+
+    static char huge_value[5000];
+    for (u32 i = 0; i < sizeof(huge_value); ++i) huge_value[i] = 'v';
+    const Str small_name = cstr("small-name");
+    const Str oversized_value{huge_value, sizeof(huge_value)};
+    const i64 encoded = enc.encode(block, small_name, oversized_value);
+    REQUIRE(encoded > 0);
+    CHECK_EQ(enc.dyn.nent, 0u);
+    CHECK_EQ(enc.dyn.byte_used, 0u);
+    CHECK_EQ(enc.dyn.table_size, 0u);
+    CHECK_EQ(enc.dyn.max_size, 4096u);
+    REQUIRE(hpack::decode_header_block(dec, block, encoded, scratch, sizeof(scratch), out, 4, &n));
+    CHECK_EQ(n, 1u);
+    CHECK(out[0].name.eq(small_name));
+    CHECK(out[0].value.eq(oversized_value));
+    CHECK_EQ(dec.nent, 0u);
+    CHECK_EQ(dec.byte_used, 0u);
+    CHECK_EQ(dec.table_size, 0u);
+    CHECK_EQ(dec.max_size, 4096u);
 }
 
 int main(int argc, char** argv) {
