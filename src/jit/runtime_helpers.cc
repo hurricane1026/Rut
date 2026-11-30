@@ -485,9 +485,11 @@ extern "C" void* rut_helper_http_call_frame(
     if (!arena.backend.pool || (!arena.current && !arena.init(arena.backend.pool)) ||
         __int128_t{arena.space_used()} > kRemaining.value())
         return nullptr;
-    auto* frame = static_cast<HttpCallFrameHeader*>(arena.alloc(size));
+    void* frame_storage = arena.alloc(size);
+    if (!frame_storage) return nullptr;
+    auto* frame = ::new (frame_storage) HttpCallFrameHeader;
     auto* snapshot = static_cast<u8*>(arena.alloc(length));
-    if (!frame || !snapshot) return nullptr;
+    if (!snapshot) return nullptr;
     __builtin_memset(frame, 0, size);
     __builtin_memcpy(snapshot, request, length);
     frame->request = snapshot;
