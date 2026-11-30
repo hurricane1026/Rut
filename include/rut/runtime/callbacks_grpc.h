@@ -926,8 +926,8 @@ void grpc_on_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
         }
         conn.h2->grpc.tls_verified = true;
     }
-    conn.send_progress =
-        static_cast<u32>(range_int{conn.send_progress}.template to<i64>() + ev.result);
+    const u32 sent = range_int{ev.result}.max(range_int<0, 1>{}).to<u32>();
+    conn.send_progress = wrapping_add(conn.send_progress, sent);
     if (conn.send_progress < conn.send_buf.len()) {
         if (!loop->submit_send(
                 conn,

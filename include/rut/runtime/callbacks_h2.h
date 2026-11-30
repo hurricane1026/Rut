@@ -321,7 +321,7 @@ inline u32 h2_pump_outbound(Http2Conn& h2, u8* out, u32 cap, H2PumpStatus& statu
     if (range_int{n}.template to<i64>() > h2.conn_send_window)
         n = static_cast<u32>(h2.conn_send_window);
     if (range_int{n}.template to<i64>() > stream->send_window)
-        n = static_cast<u32>(stream->send_window);
+        n = range_int{stream->send_window}.max(range_int<0, 1>{}).to<u32>();
     if (range_int{n}.template to<i64>() >
         range_int{cap}.template to<i64>() - range_int{kFrameHeaderSize}.template to<i64>())
         n = wrapping_sub(range_int{cap}.template to<u32>(),
@@ -339,8 +339,9 @@ inline u32 h2_pump_outbound(Http2Conn& h2, u8* out, u32 cap, H2PumpStatus& statu
     h2.outbound_body_offset = wrapping_add(range_int{h2.outbound_body_offset}.template to<u32>(),
                                            range_int{n}.template to<u32>());
     h2.conn_send_window -= range_int{n}.template to<i64>();
-    stream->send_window = static_cast<i32>(range_int{stream->send_window}.template to<i64>() -
-                                           range_int{n}.template to<i64>());
+    stream->send_window = (range_int{stream->send_window}.max(range_int<0, 1>{}) - range_int{n})
+                              .max(range_int<0, 1>{})
+                              .to<i32>();
     h2.outbound_final_staged = n == kRemaining;
     status = H2PumpStatus::Produced;
     return wrapping_add(range_int{kFrameHeaderSize}.template to<u32>(),
