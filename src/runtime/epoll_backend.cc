@@ -3,6 +3,8 @@
 #include "background_timer_eventfd.h"
 #include "core/expected.h"
 #include "epoll_tls_hooks.h"
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/send_progress.h"
@@ -162,7 +164,8 @@ static i32 set_fd_interest(EpollBackend::FdInterest* interest,
     }
     if (last != nullptr) {
         u32 next = 0;
-        (void)__builtin_add_overflow(last->gen, u32{1}, &next);
+        // RUT_INTEGER_RANGE: existing caller discards the overflow status.
+        (void)add_overflow(last->gen, u32{1}, &next);
         *last = {fd, events, ev.data.u64, next};
     }
     return 0;
@@ -374,8 +377,9 @@ void EpollBackend::arm_yield_timerfd(u64 deadline_ns) {
     struct itimerspec ts;
     __builtin_memset(&ts, 0, sizeof(ts));
     if (deadline_ns > 0) {
-        ts.it_value.tv_sec = static_cast<time_t>(deadline_ns / 1'000'000'000ull);
-        ts.it_value.tv_nsec = static_cast<long>(deadline_ns % 1'000'000'000ull);
+        if (!bounded_quotient<1'000'000'000>(deadline_ns).try_to_signed(&ts.it_value.tv_sec))
+            return;
+        ts.it_value.tv_nsec = bounded_remainder<1'000'000'000>(deadline_ns).value();
     }
     // TFD_TIMER_ABSTIME — deadline_ns is absolute CLOCK_MONOTONIC. A zero
     // value disarms the timer. it_interval stays zero → one-shot.
