@@ -2520,9 +2520,7 @@ bool throttle_pause_before_pump(Loop* loop, Connection& conn, u32 pending_remain
     if (conn.throttle_down_bps == 0) return false;
     const u64 kNowNs = monotonic_ns();
     if (conn.throttle_tat_ns <= kNowNs) return false;  // not ahead → budget available
-    u64 kDelayNs = 0;
-    // RUT_INTEGER_RANGE: existing caller discards the overflow status.
-    (void)sub_overflow(conn.throttle_tat_ns, kNowNs, &kDelayNs);
+    const u64 kDelayNs = wrapping_sub(conn.throttle_tat_ns, kNowNs);
     conn.throttle_paused = true;
     conn.throttle_pending_len = pending_remaining;  // stash for resume
     if constexpr (requires { loop->pause_upstream_recv(conn); }) {
@@ -2564,9 +2562,7 @@ void throttle_resume(Loop* loop, Connection& conn) {
         const u64 kNowNs = monotonic_ns();
         if (conn.throttle_tat_ns > kNowNs) {
             // Budget not recovered yet — re-park for the remaining deficit.
-            u64 kDelayNs = 0;
-            // RUT_INTEGER_RANGE: existing caller discards the overflow status.
-            (void)sub_overflow(conn.throttle_tat_ns, kNowNs, &kDelayNs);
+            const u64 kDelayNs = wrapping_sub(conn.throttle_tat_ns, kNowNs);
             bool armed = false;
             if constexpr (requires { loop->arm_throttle_timer(conn, kDelayNs); }) {
                 armed = loop->arm_throttle_timer(conn, kDelayNs);
