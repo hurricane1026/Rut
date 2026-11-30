@@ -697,8 +697,10 @@ public:
         range_int<0, INT32_MAX> bounded_ms;
         if (!bounded_ms.try_set(whole_ms))
             return limit < static_cast<u32>(INT32_MAX) ? limit : static_cast<u32>(INT32_MAX);
-        const i64 ms = bounded_ms.to<i64>() + (remaining % 1'000'000 != 0 ? 1 : 0);
-        return ms < range_int{limit}.template to<i64>() ? static_cast<u32>(ms) : limit;
+        range_int<0, 2> round_up;
+        if (!round_up.try_set(remaining % 1'000'000 != 0 ? 1u : 0u)) return limit;
+        const u32 ms = (bounded_ms + round_up).template to<u32>();
+        return ms < limit ? ms : limit;
     }
 
     bool attach_shard_work(BackgroundTimerDispatch& dispatch,
@@ -1119,12 +1121,18 @@ public:
                 if (avail < budget) budget = avail;
             }
             const u32 start = (n == 0) ? 0 : (health_probe_sweep_cursor % n);
+            const auto wrapped_sum = [](u32 left, u32 right, u32 modulus, u32* result) {
+                if (modulus == 0) return false;
+                const i64 value =
+                    (range_int{left}.template to<i64>() + range_int{right}.template to<i64>()) %
+                    range_int{modulus}.template to<i64>();
+                return range_int{value}.to(result);
+            };
             u32 next_cursor = start;
             bool cursor_advanced = false;
             for (u32 scanned = 0; scanned < n; scanned++) {
-                const u32 u = static_cast<u32>(
-                    (range_int{start}.template to<i64>() + range_int{scanned}.template to<i64>()) %
-                    range_int{n}.template to<i64>());
+                u32 u = 0;
+                if (!wrapped_sum(start, scanned, n, &u)) return;
                 const UpstreamTarget& up = cfg->upstreams[u];
                 if (!up.hc_enabled) continue;
                 if (up.hc_unhealthy_interval_ms != 0 || up.hc_concurrency != 0) {
@@ -1138,10 +1146,8 @@ public:
                     const u32 first = health_probe_backend_cursor[u] % count;
                     bool issued_here = false;
                     for (u32 scanned_backend = 0; scanned_backend < count; ++scanned_backend) {
-                        const u32 b =
-                            static_cast<u32>((range_int{first}.template to<i64>() +
-                                              range_int{scanned_backend}.template to<i64>()) %
-                                             range_int{count}.template to<i64>());
+                        u32 b = 0;
+                        if (!wrapped_sum(first, scanned_backend, count, &b)) return;
                         if (up.weights[b] == 0 || probe_in_flight(static_cast<u16>(u), b)) continue;
                         const bool kDown = probe_backend_latched_down(static_cast<u16>(u), b);
                         if (up.hc_interval_ms == 0 && !kDown) {
@@ -1157,11 +1163,9 @@ public:
                         if (up.hc_concurrency != 0 && in_flight >= up.hc_concurrency) break;
                         if (budget == 0) {
                             health_probe_backend_cursor[u] = static_cast<u8>(b);
-                            health_probe_sweep_cursor =
-                                issued_here
-                                    ? static_cast<u32>((range_int{u}.template to<i64>() + 1) %
-                                                       range_int{n}.template to<i64>())
-                                    : u;
+                            health_probe_sweep_cursor = u;
+                            if (issued_here && !wrapped_sum(u, 1, n, &health_probe_sweep_cursor))
+                                return;
                             return;
                         }
                         if (start_health_probe(&self(), static_cast<u16>(u), b)) {
@@ -1170,13 +1174,13 @@ public:
                             issued_here = true;
                             health_probe_last_issue_ns[u][b] = monotonic_ns();
                             health_probe_issued[u][b] = true;
-                            health_probe_backend_cursor[u] =
-                                static_cast<u8>((range_int{b}.template to<i64>() + 1) %
-                                                range_int{count}.template to<i64>());
+                            u32 next_backend = 0;
+                            if (!wrapped_sum(b, 1, count, &next_backend) ||
+                                !range_int{next_backend}.to(&health_probe_backend_cursor[u]))
+                                return;
                         }
                     }
-                    next_cursor = static_cast<u32>((range_int{u}.template to<i64>() + 1) %
-                                                   range_int{n}.template to<i64>());
+                    if (!wrapped_sum(u, 1, n, &next_cursor)) return;
                     cursor_advanced = true;
                     continue;
                 }
@@ -1206,8 +1210,7 @@ public:
                 if (all_issued)
                     health_probe_deadline_ns[u] = deadline_after(now, up.hc_interval_ms);
                 if (all_issued) {
-                    next_cursor = static_cast<u32>((range_int{u}.template to<i64>() + 1) %
-                                                   range_int{n}.template to<i64>());
+                    if (!wrapped_sum(u, 1, n, &next_cursor)) return;
                     cursor_advanced = true;
                 } else if (budget == 0) {
                     health_probe_sweep_cursor = u;
