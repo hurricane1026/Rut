@@ -6733,7 +6733,6 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
         }
         h1_tls_detach(loop, c);
     } else if constexpr (requires { loop->begin_upstream_retirement(c, kUpstreamOpConnect); }) {
-    if constexpr (requires { loop->begin_upstream_retirement(c, kUpstreamOpConnect); }) {
         if (!loop->begin_upstream_retirement(c, kUpstreamOpConnect)) {
             loop->close_conn(c);
             return;
