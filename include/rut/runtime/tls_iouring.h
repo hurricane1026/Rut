@@ -234,11 +234,11 @@ TlsFill tls_fill_output(Self* loop, Connection& c, const u8* src, u32 len, u32& 
     while (off < len) {
         tls_engine_set_output(c.tls_engine, c.tls_out_buf.write_ptr(), c.tls_out_buf.write_avail());
         TlsOp st = TlsOp::Ok;
-        const i32 kW = tls_engine_write(
-            c.tls_engine,
-            src + range_int{off}.template to<i64>(),
-            static_cast<u32>(range_int{len}.template to<i64>() - range_int{off}.template to<i64>()),
-            st);
+        const i32 kW =
+            tls_engine_write(c.tls_engine,
+                             src + range_int{off}.template to<i64>(),
+                             (range_int{len} - range_int{off}).max(range_int<0, 1>{}).to<u32>(),
+                             st);
         c.tls_out_buf.commit(tls_engine_output_len(c.tls_engine));  // commit every pass
         if (kW > 0) {
             off = static_cast<u32>(range_int{off}.template to<i64>() +
@@ -382,8 +382,9 @@ void tls_on_out_drain(void* lp, Connection& c, IoEvent ev) {
             tls_fill_output<Self>(loop,
                                   c,
                                   c.tls_send_src + range_int{c.tls_send_off}.template to<i64>(),
-                                  static_cast<u32>(range_int{c.tls_send_len}.template to<i64>() -
-                                                   range_int{c.tls_send_off}.template to<i64>()),
+                                  (range_int{c.tls_send_len} - range_int{c.tls_send_off})
+                                      .max(range_int<0, 1>{})
+                                      .to<u32>(),
                                   consumed);
         c.tls_send_off = static_cast<u32>(range_int{c.tls_send_off}.template to<i64>() +
                                           range_int{consumed}.template to<i64>());
@@ -702,8 +703,9 @@ void tls_process(Self* loop, Connection& c) {
                     loop,
                     c,
                     c.tls_send_src + range_int{c.tls_send_off}.template to<i64>(),
-                    static_cast<u32>(range_int{c.tls_send_len}.template to<i64>() -
-                                     range_int{c.tls_send_off}.template to<i64>()),
+                    (range_int{c.tls_send_len} - range_int{c.tls_send_off})
+                        .max(range_int<0, 1>{})
+                        .to<u32>(),
                     consumed);
                 c.tls_send_off = static_cast<u32>(range_int{c.tls_send_off}.template to<i64>() +
                                                   range_int{consumed}.template to<i64>());
@@ -1024,8 +1026,9 @@ void tls_resume_pending_send_recv(void* lp, Connection& c, IoEvent /*ev*/) {
         kSt = tls_fill_output<Self>(loop,
                                     c,
                                     c.tls_send_src + range_int{c.tls_send_off}.template to<i64>(),
-                                    static_cast<u32>(range_int{c.tls_send_len}.template to<i64>() -
-                                                     range_int{c.tls_send_off}.template to<i64>()),
+                                    (range_int{c.tls_send_len} - range_int{c.tls_send_off})
+                                        .max(range_int<0, 1>{})
+                                        .to<u32>(),
                                     consumed);
         c.tls_send_off = static_cast<u32>(range_int{c.tls_send_off}.template to<i64>() +
                                           range_int{consumed}.template to<i64>());
