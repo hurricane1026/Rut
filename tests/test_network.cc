@@ -42576,7 +42576,7 @@ TEST(iouring_relay, checked_body_byte_add_rejects_max_and_negative_before_public
         REQUIRE_EQ(fcntl(conn->fd, F_SETFL, fcntl(conn->fd, F_GETFL) | O_NONBLOCK), 0);
         conn->protocol = ConnProtocol::Http11;
         conn->state = ConnState::Proxying;
-        conn->req_method = static_cast<u8>(LogHttpMethod::Get);
+        conn->req_method = map_log_method(HttpMethod::GET);
         conn->req_body_mode = BodyMode::None;
         conn->request_upload_complete = true;
         conn->resp_body_mode = BodyMode::ContentLength;
@@ -91622,7 +91622,7 @@ TEST(epoll_splice, checked_body_byte_add_rejects_max_and_negative_before_publica
         REQUIRE(g.loop->backend.add_recv(c->fd, c->id));
         REQUIRE(g.loop->backend.add_recv_upstream(c->upstream_fd, c->id, 1));
         c->state = ConnState::Proxying;
-        c->req_method = static_cast<u8>(LogHttpMethod::Get);
+        c->req_method = map_log_method(HttpMethod::GET);
         c->request_upload_complete = true;
         c->resp_body_mode = BodyMode::ContentLength;
         c->resp_body_remaining = kChunk;

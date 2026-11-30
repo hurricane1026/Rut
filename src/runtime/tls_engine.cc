@@ -28,16 +28,22 @@ int bridge_bio_write(BIO* bio, const char* data, int len) {
         BIO_set_retry_write(bio);
         return -1;
     }
-    const u32 kSpace =
-        static_cast<u32>(range_int{eng->out_cap}.to<i64>() - range_int{eng->out_len}.to<i64>());
-    if (kSpace == 0) {
+    u32 space = 0;
+    if (!(range_int{eng->out_cap} - range_int{eng->out_len}).to(&space) || space == 0) {
         BIO_set_retry_write(bio);
         return -1;
     }
-    const u32 kN = static_cast<u32>(len) < kSpace ? static_cast<u32>(len) : kSpace;
+    range_int<1, __int128_t{INT32_MAX} + 1> requested;
+    if (!requested.try_set(len)) return -1;
+    const u32 kRequested = requested.to<u32>();
+    const u32 kN = kRequested < space ? kRequested : space;
+    range_int<0, __int128_t{INT32_MAX} + 1> copied;
+    if (!copied.try_set(kN)) return -1;
+    u32 end = 0;
+    if (!(range_int{eng->out_len} + range_int{kN}).to(&end)) return -1;
     __builtin_memcpy(eng->out + range_int{eng->out_len}.to<i64>(), data, kN);
-    eng->out_len = static_cast<u32>(range_int{eng->out_len}.to<i64>() + range_int{kN}.to<i64>());
-    return static_cast<int>(kN);
+    eng->out_len = end;
+    return copied.to<int>();
 }
 
 int bridge_bio_read(BIO* bio, char* data, int len) {
@@ -48,16 +54,22 @@ int bridge_bio_read(BIO* bio, char* data, int len) {
         BIO_set_retry_read(bio);
         return -1;
     }
-    const u32 kAvail =
-        static_cast<u32>(range_int{eng->in_len}.to<i64>() - range_int{eng->in_off}.to<i64>());
-    if (kAvail == 0) {
+    u32 avail = 0;
+    if (!(range_int{eng->in_len} - range_int{eng->in_off}).to(&avail) || avail == 0) {
         BIO_set_retry_read(bio);
         return -1;
     }
-    const u32 kN = static_cast<u32>(len) < kAvail ? static_cast<u32>(len) : kAvail;
+    range_int<1, __int128_t{INT32_MAX} + 1> requested;
+    if (!requested.try_set(len)) return -1;
+    const u32 kRequested = requested.to<u32>();
+    const u32 kN = kRequested < avail ? kRequested : avail;
+    range_int<0, __int128_t{INT32_MAX} + 1> copied;
+    if (!copied.try_set(kN)) return -1;
+    u32 end = 0;
+    if (!(range_int{eng->in_off} + range_int{kN}).to(&end)) return -1;
     __builtin_memcpy(data, eng->in + range_int{eng->in_off}.to<i64>(), kN);
-    eng->in_off = static_cast<u32>(range_int{eng->in_off}.to<i64>() + range_int{kN}.to<i64>());
-    return static_cast<int>(kN);
+    eng->in_off = end;
+    return copied.to<int>();
 }
 
 long bridge_bio_ctrl(BIO*, int cmd, long, void*) {
