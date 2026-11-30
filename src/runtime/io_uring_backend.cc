@@ -103,10 +103,16 @@ static constexpr u32 kBackgroundTimerWakeId = 0xFFFFFC;
 
 // --- Syscall wrappers (no liburing) ---
 
+[[nodiscard]] static bool consume_submissions(u32* pending, i32 submitted) {
+    range_int<0, __int128_t{INT32_MAX} + 1> completed;
+    return completed.try_set(submitted) && (range_int{*pending} - completed).to(pending);
+}
+
 static i32 io_uring_setup(u32 entries, struct io_uring_params* p) {
-    i32 ret =
-        static_cast<i32>(syscall(__NR_io_uring_setup, range_int{entries}.template to<long>(), p));
-    return ret >= 0 ? ret : -errno;
+    const long result = syscall(__NR_io_uring_setup, range_int{entries}.template to<long>(), p);
+    if (result < 0) return -errno;
+    i32 fd = 0;
+    return range_int{result}.to(&fd) ? fd : -EOVERFLOW;
 }
 
 static i32 io_uring_enter(i32 fd, u32 to_submit, u32 min_complete, u32 flags) {
@@ -222,8 +228,10 @@ io_uring_sqe* IoUringBackend::get_sqe_flushing() {
         for (;;) {
             const i32 flushed = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
             if (flushed >= 0) {
-                pending = static_cast<u32>(range_int{pending}.template to<i64>() -
-                                           range_int{flushed}.template to<i64>());
+                if (!consume_submissions(&pending, flushed)) {
+                    record_enter_error(-EPROTO);
+                    return nullptr;
+                }
                 break;
             }
             if (flushed == -EINTR) continue;
@@ -558,6 +566,7 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
 
 void IoUringBackend::setup_extra_buf_ring(
     u32 count, u32 size, u16 group, u32 id_base, io_uring_buf_ring*& ring_out, u8*& base_out) {
+    if (range_int{id_base}.template to<i64>() + range_int{count}.template to<i64>() > 65536) return;
     // Buffer memory is faulted in on first use: idle shards keep it unresident.
     const u64 total_buf_sz = static_cast<u64>(count) * size;
     void* base =
@@ -581,20 +590,22 @@ void IoUringBackend::setup_extra_buf_ring(
     reg.ring_addr = reinterpret_cast<u64>(ring);
     reg.ring_entries = count;
     reg.bgid = group;
-    if (io_uring_register(ring_fd, IORING_REGISTER_PBUF_RING, &reg, 1) < 0) {
-        munmap(ring_mem, kRingSize);
-        munmap(base, total_buf_sz);
-        return;
-    }
-
     auto* data = static_cast<u8*>(base);
     for (u32 i = 0; i < count; i++) {
         io_uring_buf* buf = &ring->bufs[i];
         buf->addr = reinterpret_cast<u64>(data + range_int{i}.template to<i64>() *
                                                      range_int{size}.template to<i64>());
         buf->len = size;
-        buf->bid = static_cast<u16>(range_int{id_base}.template to<i64>() +
-                                    range_int{i}.template to<i64>());
+        if (!(range_int{id_base} + range_int{i}).to(&buf->bid)) {
+            munmap(ring_mem, kRingSize);
+            munmap(base, total_buf_sz);
+            return;
+        }
+    }
+    if (io_uring_register(ring_fd, IORING_REGISTER_PBUF_RING, &reg, 1) < 0) {
+        munmap(ring_mem, kRingSize);
+        munmap(base, total_buf_sz);
+        return;
     }
     __atomic_store_n(&ring->tail, static_cast<u16>(count), __ATOMIC_RELEASE);
     base_out = data;
@@ -617,7 +628,9 @@ void IoUringBackend::return_buffer(u16 buf_id) {
     }
     // Add buffer back to the provided ring
     u16 tail = __atomic_load_n(&buf_ring->tail, __ATOMIC_RELAXED);
-    u16 mask = static_cast<u16>(range_int{kProvidedBufCount}.template to<i64>() - 1);  // power of 2
+    constexpr u16 mask =
+        (range_int<kProvidedBufCount, __int128_t{kProvidedBufCount} + 1>{} - range_int<1, 2>{})
+            .template to<u16>();  // power of 2
 
     io_uring_buf* buf = &buf_ring->bufs[tail & mask];
     buf->addr =
@@ -1221,10 +1234,9 @@ void IoUringBackend::cancel_accept() {
     // the next wait(), by which time the fd may already be closed/reused.
     if (pending > 0) {
         i32 ret = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
-        if (ret > 0)
-            pending = static_cast<u32>(range_int{pending}.template to<i64>() -
-                                       range_int{ret}.template to<i64>());
-        else if (ret < 0)
+        if (ret > 0) {
+            if (!consume_submissions(&pending, ret)) record_enter_error(-EPROTO);
+        } else if (ret < 0)
             record_enter_error(ret);
     }
 }
@@ -1359,8 +1371,7 @@ u32 IoUringBackend::cancel(i32 /*fd*/,
     for (;;) {
         i32 ret = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
         if (ret >= 0) {
-            pending = static_cast<u32>(range_int{pending}.template to<i64>() -
-                                       range_int{ret}.template to<i64>());
+            if (!consume_submissions(&pending, ret)) record_enter_error(-EPROTO);
             break;
         }
         if (ret == -EINTR) continue;
@@ -1401,8 +1412,10 @@ u32 IoUringBackend::wait(IoEvent* events,
                             ? io_uring_enter_until(ring_fd, pending, flags, deadline_ns)
                             : io_uring_enter(ring_fd, pending, wait_for_event ? 1u : 0u, flags);
         if (ret >= 0) {
-            pending = static_cast<u32>(range_int{pending}.template to<i64>() -
-                                       range_int{ret}.template to<i64>());
+            if (!consume_submissions(&pending, ret)) {
+                record_enter_error(-EPROTO);
+                return 0;
+            }
             break;
         }
         if (ret == -ETIME && timed_wait) break;
@@ -1486,9 +1499,8 @@ u32 IoUringBackend::wait(IoEvent* events,
             else if (downstream_recv_terminal_out_of_range_windows != 0)
                 downstream_recv_terminal_out_of_range_windows--;
             window = {};
-            downstream_recv_terminal_window_start = static_cast<u32>(
-                (range_int{downstream_recv_terminal_window_start}.template to<i64>() + 1) &
-                ring_mask);
+            downstream_recv_terminal_window_start =
+                wrapping_add(downstream_recv_terminal_window_start, u32{1}) & ring_mask;
             downstream_recv_terminal_window_count--;
             expired = true;
         }
@@ -1521,10 +1533,9 @@ u32 IoUringBackend::wait(IoEvent* events,
         } else {
             downstream_recv_terminal_out_of_range_windows++;
         }
-        const u32 window_index = static_cast<u32>(
-            (range_int{downstream_recv_terminal_window_start}.template to<i64>() +
-             range_int{downstream_recv_terminal_window_count++}.template to<i64>()) &
-            ring_mask);
+        const u32 window_index = wrapping_add(downstream_recv_terminal_window_start,
+                                              downstream_recv_terminal_window_count++) &
+                                 ring_mask;
         downstream_recv_terminal_windows[window_index] = {user_data, tail_exclusive};
         return true;
     };
