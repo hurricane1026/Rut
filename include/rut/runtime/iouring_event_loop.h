@@ -3618,14 +3618,17 @@ public:
                                         range_int{pinned}.template to<u32>())
                          : 0;
         if (budget == 0 && force) budget = 1;  // the backstop always makes progress
-        const u32 words =
-            static_cast<u32>((range_int{slots_initialized}.template to<i64>() + 63) >> 6);
+        const u32 words = (range_int{slots_initialized} + range_int<63, 64>{})
+                              .template divided_by<64>()
+                              .template to<u32>();
         if (words == 0) return;
         const u32 start = recv_rearm_cursor < words ? recv_rearm_cursor : 0;
         for (u32 n = 0; n < words && recv_rearm_count != 0 && budget != 0; ++n) {
-            const u32 w = static_cast<u32>(
+            u32 w = 0;
+            const i64 word_index =
                 (range_int{start}.template to<i64>() + range_int{n}.template to<i64>()) %
-                range_int{words}.template to<i64>());
+                range_int{words}.template to<i64>();
+            if (!range_int{word_index}.to(&w)) return;
             u64 bits = recv_rearm_words[w];
             u64 retained = 0;
             while (bits != 0) {
@@ -3633,8 +3636,11 @@ public:
                     recv_rearm_cursor = w;  // resume inside this word
                     return;
                 }
-                const u32 cid =
-                    static_cast<u32>(range_int{w}.template to<i64>() * 64 + __builtin_ctzll(bits));
+                range_int<0, 64> lane;
+                u32 cid = 0;
+                if (!lane.try_set(__builtin_ctzll(bits)) ||
+                    !(range_int{w}.template scaled_by<64>() + lane).to(&cid))
+                    return;
                 const u64 bit = u64{1} << (cid & 63u);
                 bits &= ~bit;
                 if (cid >= slots_initialized) {
@@ -3661,8 +3667,9 @@ public:
                 clear_deferred_recv(cid);
             }
             recv_rearm_words[w] |= retained;
-            recv_rearm_cursor = static_cast<u32>((range_int{w}.template to<i64>() + 1) %
-                                                 range_int{words}.template to<i64>());
+            const i64 next_word =
+                (range_int{w}.template to<i64>() + 1) % range_int{words}.template to<i64>();
+            if (!range_int{next_word}.to(&recv_rearm_cursor)) return;
         }
     }
 
@@ -5401,8 +5408,10 @@ public:
     u16 find_response_read_batch_owner(u32 cid) const {
         if (!response_read_batch_owner_index_active) {
             for (u32 i = 0; i < response_read_batch_owner_count; ++i)
-                if (response_read_batch_owners[i].conn_id == cid)
-                    return static_cast<u16>(range_int{i}.template to<i64>() + 1);
+                if (response_read_batch_owners[i].conn_id == cid) {
+                    u16 index = 0;
+                    return (range_int{i} + range_int<1, 2>{}).to(&index) ? index : 0;
+                }
             return 0;
         }
         // RUT_INTEGER_RANGE: multiplicative hash takes the low 32 bits.
@@ -5413,8 +5422,7 @@ public:
             if (index == 0) return 0;
             if (response_read_batch_owners[range_int{index}.template to<i64>() - 1].conn_id == cid)
                 return index;
-            slot = static_cast<u32>((range_int{slot}.template to<i64>() + 1) &
-                                    kResponseReadOwnerIndexMask);
+            slot = wrapping_add(slot, u32{1}) & kResponseReadOwnerIndexMask;
         }
         return 0;
     }
@@ -5428,8 +5436,7 @@ public:
             const u32 hash = static_cast<u32>(__int128_t{cid} * 2654435761);
             u32 slot = hash & kResponseReadOwnerIndexMask;
             while (response_read_batch_owner_index[slot] != 0)
-                slot = static_cast<u32>((range_int{slot}.template to<i64>() + 1) &
-                                        kResponseReadOwnerIndexMask);
+                slot = wrapping_add(slot, u32{1}) & kResponseReadOwnerIndexMask;
             response_read_batch_owner_index[slot] = index;
         }
         return index;
