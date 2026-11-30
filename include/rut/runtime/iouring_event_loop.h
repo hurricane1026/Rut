@@ -608,8 +608,9 @@ public:
         // alloc_conn_impl constructs and resets a slot on first hand-out. Seed
         // the stack so pops ascend.
         for (u32 i = 0; i < capacity; i++) {
-            free_stack[i] = static_cast<u32>(range_int{capacity}.template to<i64>() - 1 -
-                                             range_int{i}.template to<i64>());
+            free_stack[i] =
+                wrapping_sub(wrapping_sub(range_int{capacity}.template to<u32>(), u32{1}),
+                             range_int{i}.template to<u32>());
             pending_free[i] = 0;
         }
         free_top = capacity;
@@ -7802,9 +7803,10 @@ public:
                        range_int{backend.sq_ring_entries}.template to<i64>() -
                                range_int{used}.template to<i64>() >
                            kReserve
-                   ? static_cast<u32>(range_int{backend.sq_ring_entries}.template to<i64>() -
-                                      range_int{used}.template to<i64>() -
-                                      range_int{kReserve}.template to<i64>())
+                   ? wrapping_sub(
+                         wrapping_sub(range_int{backend.sq_ring_entries}.template to<u32>(),
+                                      range_int{used}.template to<u32>()),
+                         range_int{kReserve}.template to<u32>())
                    : 0;
     }
 

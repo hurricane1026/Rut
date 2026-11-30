@@ -152,11 +152,11 @@ bool issue(Str key,
     constexpr u32 kHeaderB64Length = sizeof(kHeader) - 1;
     constexpr u32 kEncodedMacLength = 43;
     const u32 kSigningInputLength =
-        static_cast<u32>(range_int{kHeaderB64Length}.template to<i64>() + 1 +
-                         range_int{encoded_payload_length}.template to<i64>());
+        wrapping_add(wrapping_add(range_int{kHeaderB64Length}.template to<u32>(), u32{1}),
+                     range_int{encoded_payload_length}.template to<u32>());
     const u32 kFinalTokenLength =
-        static_cast<u32>(range_int{kSigningInputLength}.template to<i64>() + 1 +
-                         range_int{kEncodedMacLength}.template to<i64>());
+        wrapping_add(wrapping_add(range_int{kSigningInputLength}.template to<u32>(), u32{1}),
+                     range_int{kEncodedMacLength}.template to<u32>());
     if (kFinalTokenLength > kTokenCapacity) return false;
 
     static constexpr char kSeparator[] = ".";

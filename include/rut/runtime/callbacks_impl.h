@@ -565,8 +565,8 @@ inline u32 format_probe_host(char* out, const struct sockaddr_in& addr) {
         port = static_cast<u16>(port / 10);
     }
     for (u32 i = 0; i < t; i++)
-        out[w++] = tmp[static_cast<u32>(range_int{t}.template to<i64>() - 1 -
-                                        range_int{i}.template to<i64>())];
+        out[w++] = tmp[wrapping_sub(wrapping_sub(range_int{t}.template to<u32>(), u32{1}),
+                                    range_int{i}.template to<u32>())];
     return w;
 }
 
@@ -4695,8 +4695,9 @@ inline bool build_h1_forward_response_headers(Connection& conn,
                     10) &&
                 connection_value_nominates(
                     data + range_int{colon}.template to<i64>() + 1,
-                    static_cast<u32>(range_int{line_end}.template to<i64>() -
-                                     range_int{colon}.template to<i64>() - 1),
+                    wrapping_sub(wrapping_sub(range_int{line_end}.template to<u32>(),
+                                              range_int{colon}.template to<u32>()),
+                                 u32{1}),
                     name,
                     name_len))
                 return true;
@@ -4840,13 +4841,15 @@ inline bool build_h1_forward_response_headers(Connection& conn,
                 wrapping_sub(range_int{name_end}.template to<u32>(),
                              range_int{line_start}.template to<u32>()))) {
             const u8* value = data + range_int{colon}.template to<i64>() + 1;
-            const u32 value_len = static_cast<u32>(range_int{line_end}.template to<i64>() -
-                                                   range_int{colon}.template to<i64>() - 1);
+            const u32 value_len = wrapping_sub(wrapping_sub(range_int{line_end}.template to<u32>(),
+                                                            range_int{colon}.template to<u32>()),
+                                               u32{1});
             if (is_connection && connection_nominates_mutation(value, value_len)) {
                 if (!write_filtered_connection(value, value_len)) return false;
             } else if (!write(data + range_int{line_start}.template to<i64>(),
-                              static_cast<u32>(range_int{line_end}.template to<i64>() + 2 -
-                                               range_int{line_start}.template to<i64>()))) {
+                              wrapping_sub(
+                                  wrapping_add(range_int{line_end}.template to<u32>(), u32{2}),
+                                  range_int{line_start}.template to<u32>()))) {
                 return false;
             }
         }
@@ -10060,9 +10063,9 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
         conn.req_header_end = kNewHeader;
         if (conn.req_initial_send_len >= kOldHeader)
             conn.req_initial_send_len =
-                static_cast<u32>(range_int{conn.req_initial_send_len}.template to<i64>() -
-                                 range_int{kOldHeader}.template to<i64>() +
-                                 range_int{kNewHeader}.template to<i64>());
+                wrapping_add(wrapping_sub(range_int{conn.req_initial_send_len}.template to<u32>(),
+                                          range_int{kOldHeader}.template to<u32>()),
+                             range_int{kNewHeader}.template to<u32>());
     }
 #endif
     // Pick the request source. A retried fresh connect (after a reused socket died

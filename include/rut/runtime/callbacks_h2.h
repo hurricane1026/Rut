@@ -860,8 +860,9 @@ inline bool h2_inject_content_length(u8* buf, u32* len, u32 body_start, u32 body
     }
     static const char kKey[] = "content-length: ";
     const u32 kKeyLen = 16;  // strlen("content-length: ")
-    const u32 kIns = static_cast<u32>(range_int{kKeyLen}.template to<i64>() +
-                                      range_int{nd}.template to<i64>() + 2);
+    const u32 kIns = wrapping_add(
+        wrapping_add(range_int{kKeyLen}.template to<u32>(), range_int{nd}.template to<u32>()),
+        u32{2});
     if (range_int{*len}.template to<i64>() + range_int{kIns}.template to<i64>() >
         range_int{cap}.template to<i64>())
         return false;

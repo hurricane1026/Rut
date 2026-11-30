@@ -172,8 +172,9 @@ static bool connect_authority_target_is_valid(const u8* data, u32 start, u32 end
             if (ipv_future == payload_start) return false;
             host_end = wrapping_add(range_int{host_end}.template to<u32>(), u32{1});
         } else {
-            const u32 host_len = static_cast<u32>(range_int{host_end}.template to<i64>() -
-                                                  range_int{start}.template to<i64>() - 1);
+            const u32 host_len = wrapping_sub(wrapping_sub(range_int{host_end}.template to<u32>(),
+                                                           range_int{start}.template to<u32>()),
+                                              u32{1});
             char host[128];
             if (host_len >= sizeof(host)) return false;
             __builtin_memcpy(host, data + range_int{start}.template to<i64>() + 1, host_len);
