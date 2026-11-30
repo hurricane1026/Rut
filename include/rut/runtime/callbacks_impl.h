@@ -1,6 +1,8 @@
 #pragma once
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/forward_target.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/access_log_live_producer.h"
@@ -12,6 +14,7 @@
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/connection_capacity.h"
 #include "rut/runtime/consistent_hash.h"
+#include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_cache_connection.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/io_event.h"
@@ -106,9 +109,8 @@ inline void record_backend_result(u16 upstream_id, u32 backend_idx, bool success
     if (h->fails < 0xffff) h->fails++;
     if (h->fails >= kBackendFailThreshold) {
         u64 eject_until = 0;
-        h->eject_until_us = __builtin_add_overflow(now_us, kBackendEjectCooldownUs, &eject_until)
-                                ? ~u64{0}
-                                : eject_until;
+        h->eject_until_us =
+            add_overflow(now_us, kBackendEjectCooldownUs, &eject_until) ? ~u64{0} : eject_until;
     }
 }
 
@@ -483,8 +485,8 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
         if ((strict || any_healthy) && backend_ejected(uid, i, now)) continue;
         // Compare exact active/weight ratios without division or narrowing.
         if (spec.policy == LoadBalancePolicy::LeastRequests && best != count) {
-            const u64 lhs = static_cast<u64>(state.active[uid][i]) * weights[best];
-            const u64 rhs = static_cast<u64>(state.active[uid][best]) * weights[i];
+            const i64 lhs = i64{state.active[uid][i]} * weights[best];
+            const i64 rhs = i64{state.active[uid][best]} * weights[i];
             if (lhs > rhs) continue;
             if (lhs < rhs) eligible = 0;
         }
@@ -2375,7 +2377,7 @@ inline void throttle_advance(Connection& conn, u32 len) {
     const i64 delta_ns = static_cast<i64>(len) * static_cast<i64>(1'000'000'000) /
                          static_cast<i64>(conn.throttle_down_bps);
     u64 next_tat = 0;
-    if (__builtin_add_overflow(kBase, static_cast<u64>(delta_ns), &next_tat)) next_tat = UINT64_MAX;
+    if (add_overflow(kBase, static_cast<u64>(delta_ns), &next_tat)) next_tat = UINT64_MAX;
     conn.throttle_tat_ns = next_tat;
 }
 
@@ -2517,7 +2519,8 @@ bool throttle_pause_before_pump(Loop* loop, Connection& conn, u32 pending_remain
     const u64 kNowNs = monotonic_ns();
     if (conn.throttle_tat_ns <= kNowNs) return false;  // not ahead → budget available
     u64 kDelayNs = 0;
-    (void)__builtin_sub_overflow(conn.throttle_tat_ns, kNowNs, &kDelayNs);
+    // RUT_INTEGER_RANGE: existing caller discards the overflow status.
+    (void)sub_overflow(conn.throttle_tat_ns, kNowNs, &kDelayNs);
     conn.throttle_paused = true;
     conn.throttle_pending_len = pending_remaining;  // stash for resume
     if constexpr (requires { loop->pause_upstream_recv(conn); }) {
@@ -2560,7 +2563,8 @@ void throttle_resume(Loop* loop, Connection& conn) {
         if (conn.throttle_tat_ns > kNowNs) {
             // Budget not recovered yet — re-park for the remaining deficit.
             u64 kDelayNs = 0;
-            (void)__builtin_sub_overflow(conn.throttle_tat_ns, kNowNs, &kDelayNs);
+            // RUT_INTEGER_RANGE: existing caller discards the overflow status.
+            (void)sub_overflow(conn.throttle_tat_ns, kNowNs, &kDelayNs);
             bool armed = false;
             if constexpr (requires { loop->arm_throttle_timer(conn, kDelayNs); }) {
                 armed = loop->arm_throttle_timer(conn, kDelayNs);
@@ -2624,10 +2628,12 @@ inline bool http_cache_cors_mutations_admitted(const Connection& conn) {
         // Reject even a zero-length view pointing into a buffer we will rewrite.
         u64 distance = 0;
         if (begin >= base) {
-            (void)__builtin_sub_overflow(begin, base, &distance);
+            // RUT_INTEGER_RANGE: existing caller discards the overflow status.
+            (void)sub_overflow(begin, base, &distance);
             return distance < buffer.capacity();
         }
-        (void)__builtin_sub_overflow(base, begin, &distance);
+        // RUT_INTEGER_RANGE: existing caller discards the overflow status.
+        (void)sub_overflow(base, begin, &distance);
         return value.len > distance;
     };
     for (u32 i = 0; i < conn.resp_header_mutation_count; ++i) {
@@ -3023,7 +3029,7 @@ void handle_early_upstream_recv(Loop* loop, Connection& conn, IoEvent ev, bool s
 inline u32 request_completion_duration_us(u64 now_us, u64 start_us, bool owns_completion) {
     if (!owns_completion) return 0;
     u64 duration_us = 0;
-    if (__builtin_sub_overflow(now_us, start_us, &duration_us)) return 0;
+    if (sub_overflow(now_us, start_us, &duration_us)) return 0;
     return duration_us > UINT32_MAX ? UINT32_MAX : static_cast<u32>(duration_us);
 }
 
@@ -4077,9 +4083,11 @@ void on_jit_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     if (consume > conn.req_body_remaining) consume = conn.req_body_remaining;
     conn.req_body_remaining =
         static_cast<u32>(static_cast<i64>(conn.req_body_remaining) - static_cast<i64>(consume));
-    (void)__builtin_add_overflow(
+    // RUT_INTEGER_RANGE: existing caller discards the overflow status.
+    (void)add_overflow(
         conn.downstream_req_size, static_cast<u64>(consume), &conn.downstream_req_size);
-    (void)__builtin_add_overflow(conn.req_size, static_cast<u64>(consume), &conn.req_size);
+    // RUT_INTEGER_RANGE: existing caller discards the overflow status.
+    (void)add_overflow(conn.req_size, static_cast<u64>(consume), &conn.req_size);
     conn.req_initial_send_len = static_cast<u32>(
         static_cast<i64>(conn.req_header_end) +
         (static_cast<i64>(conn.req_content_length) - static_cast<i64>(conn.req_body_remaining)));
@@ -4168,9 +4176,11 @@ void on_request_policy_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     }
     conn.req_body_remaining =
         static_cast<u32>(static_cast<i64>(conn.req_body_remaining) - static_cast<i64>(consume));
-    (void)__builtin_add_overflow(
+    // RUT_INTEGER_RANGE: existing caller discards the overflow status.
+    (void)add_overflow(
         conn.downstream_req_size, static_cast<u64>(consume), &conn.downstream_req_size);
-    (void)__builtin_add_overflow(conn.req_size, static_cast<u64>(consume), &conn.req_size);
+    // RUT_INTEGER_RANGE: existing caller discards the overflow status.
+    (void)add_overflow(conn.req_size, static_cast<u64>(consume), &conn.req_size);
     conn.req_initial_send_len = static_cast<u32>(
         static_cast<i64>(conn.req_header_end) +
         (static_cast<i64>(conn.req_content_length) - static_cast<i64>(conn.req_body_remaining)));
@@ -6710,6 +6720,12 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
         loop->close_conn(c);
         return;
     }
+    const u64 now_us = monotonic_us();
+    // RUT_INTEGER_RANGE: the monotonic clock and retry deadline use the full u64 range.
+    if (add_overflow(now_us, u64{3'000'000}, &c.connect_retry_deadline_us)) {
+        loop->close_conn(c);
+        return;
+    }
     const bool tls = target.tls.enabled;
     if (tls) {
         if (!c.h1_tls_upstream) {
@@ -6718,6 +6734,7 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
         }
         h1_tls_detach(loop, c);
     } else if constexpr (requires { loop->begin_upstream_retirement(c, kUpstreamOpConnect); }) {
+    if constexpr (requires { loop->begin_upstream_retirement(c, kUpstreamOpConnect); }) {
         if (!loop->begin_upstream_retirement(c, kUpstreamOpConnect)) {
             loop->close_conn(c);
             return;
@@ -6745,9 +6762,6 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
     c.connect_retry_attempts = c.upstream_attempts;
     c.connect_retry_backend_idx = c.upstream_backend_idx;
     c.connect_retry_attempted_backends = c.upstream_attempted_backends;
-    const u64 now_us = monotonic_us();
-    if (__builtin_add_overflow(now_us, u64{3'000'000}, &c.connect_retry_deadline_us))
-        c.connect_retry_deadline_us = ~u64{0};
     c.set_slots(&on_connect_retry_downstream<Loop>, nullptr, nullptr, nullptr);
     loop->timer.refresh(&c, 1);
 }
@@ -7675,13 +7689,13 @@ inline bool apply_request_header_overrides(Connection& conn) {
     // memory, so they never alias recv_buf and this never trips for compiled .rut.)
     const uintptr_t kBufLo = reinterpret_cast<uintptr_t>(buf);
     uintptr_t kBufHi = 0;
-    if (__builtin_add_overflow(kBufLo, static_cast<uintptr_t>(conn.recv_buf.capacity()), &kBufHi))
+    if (add_overflow(kBufLo, static_cast<uintptr_t>(conn.recv_buf.capacity()), &kBufHi))
         return false;
     auto aliases_recv_buf = [&](const Str& s) {
         if (s.ptr == nullptr) return false;
         const uintptr_t p = reinterpret_cast<uintptr_t>(s.ptr);
         uintptr_t end = 0;
-        if (__builtin_add_overflow(p, static_cast<uintptr_t>(s.len), &end)) return true;
+        if (add_overflow(p, static_cast<uintptr_t>(s.len), &end)) return true;
         return p < kBufHi && end > kBufLo;
     };
 
@@ -7824,8 +7838,8 @@ inline void strip_ws_extensions(Connection& conn) {
 // validation and size check happens before the first recv_buf mutation.
 // Explicit general prefix modes share the ordinary request-line rewriter.
 // The legacy clean-prefix profile below retains its existing admission contract.
-inline bool materialize_general_target_transform(Connection& conn,
-                                                 const ForwardTargetTransformSpec& spec) {
+[[nodiscard]] inline bool materialize_general_target_transform(
+    Connection& conn, const ForwardTargetTransformSpec& spec) {
     if (!forward_target_transform_spec_valid(spec) || conn.req_path_overridden ||
         conn.req_body_overridden || conn.req_malformed || conn.req_header_override_overflow ||
         conn.resp_header_mutation_pending_count != conn.resp_header_mutation_count ||
@@ -7840,10 +7854,11 @@ inline bool materialize_general_target_transform(Connection& conn,
         conn.req_initial_send_len > conn.recv_buf.len() || !forward_target_valid(request.path))
         return false;
     auto& arena = conn.json_arena;
-    auto allocate = [&](u32 bytes) -> char* {
+    auto allocate = [&] [[nodiscard]] (u32 bytes) -> char* {
+        u32 remaining;
+        if (sub_overflow(u32{262144}, bytes, &remaining)) return nullptr;
         if (arena.backend.pool == nullptr || (!arena.current && !arena.init(arena.backend.pool)) ||
-            static_cast<i64>(arena.space_used()) >
-                static_cast<i64>(262144) - static_cast<i64>(bytes))
+            arena.space_used() > remaining)
             return nullptr;
         return static_cast<char*>(arena.alloc(bytes));
     };
@@ -7950,13 +7965,12 @@ inline bool materialize_request_target_transform(Connection& conn, const RouteCo
 
     const uintptr_t base = reinterpret_cast<uintptr_t>(data);
     uintptr_t limit = 0;
-    if (__builtin_add_overflow(base, static_cast<uintptr_t>(total), &limit)) return false;
+    if (add_overflow(base, static_cast<uintptr_t>(total), &limit)) return false;
     const uintptr_t path_addr = reinterpret_cast<uintptr_t>(req.path.ptr);
     uintptr_t path_remaining = 0;
     uintptr_t path_offset = 0;
-    if (path_addr < base || path_addr > limit ||
-        __builtin_sub_overflow(limit, path_addr, &path_remaining) ||
-        req.path.len > path_remaining || __builtin_sub_overflow(path_addr, base, &path_offset))
+    if (path_addr < base || path_addr > limit || sub_overflow(limit, path_addr, &path_remaining) ||
+        req.path.len > path_remaining || sub_overflow(path_addr, base, &path_offset))
         return false;
     const u32 target_start = static_cast<u32>(path_offset);
     const u32 target_len = req.path.len;
@@ -8003,20 +8017,26 @@ inline bool materialize_request_target_transform(Connection& conn, const RouteCo
         static_cast<u32>(static_cast<i64>(path_len) - static_cast<i64>(spec.strip_prefix.len));
     const u32 query_len =
         static_cast<u32>(static_cast<i64>(target_len) - static_cast<i64>(path_len));
-    const i64 new_target_len_wide = static_cast<i64>(spec.replace_prefix.len) +
-                                    static_cast<i64>(suffix_len) + static_cast<i64>(query_len);
-    if (new_target_len_wide < 0) return false;
-    const u64 new_target_len = static_cast<u64>(new_target_len_wide);
-    const i64 delta = static_cast<i64>(new_target_len) - static_cast<i64>(target_len);
-    const i64 final_total = static_cast<i64>(total) + delta;
-    if (new_target_len > 0xffffffffu || final_total < 0 ||
-        static_cast<u64>(final_total) > conn.recv_buf.capacity())
+    const auto new_target_len =
+        range_int(spec.replace_prefix.len) + range_int(suffix_len) + range_int(query_len);
+    const auto length_delta = new_target_len - range_int(target_len);
+    const i64 delta = length_delta.value();
+    const auto final_total = range_int(total) + length_delta;
+    if (new_target_len.value() > UINT32_MAX || final_total.value() < 0 ||
+        final_total.value() > conn.recv_buf.capacity())
         return false;
 
     const u32 target_end =
         static_cast<u32>(static_cast<i64>(target_start) + static_cast<i64>(target_len));
-    const u32 new_target_end =
-        static_cast<u32>(static_cast<i64>(target_start) + static_cast<i64>(new_target_len));
+    u32 new_target_end;
+    u32 header_end;
+    u32 initial_send_len;
+    u32 buffer_len;
+    if (!(range_int(target_start) + new_target_len).to(&new_target_end) ||
+        !(range_int(conn.req_header_end) + length_delta).to(&header_end) ||
+        !(range_int(conn.req_initial_send_len) + length_delta).to(&initial_send_len) ||
+        !final_total.to(&buffer_len))
+        return false;
     const u32 suffix_start =
         static_cast<u32>(static_cast<i64>(target_start) + static_cast<i64>(spec.strip_prefix.len));
     const u32 suffix_dest = static_cast<u32>(static_cast<i64>(target_start) +
@@ -8043,10 +8063,9 @@ inline bool materialize_request_target_transform(Connection& conn, const RouteCo
     }
     __builtin_memcpy(
         data + static_cast<i64>(target_start), spec.replace_prefix.ptr, spec.replace_prefix.len);
-    conn.recv_buf.set_len(static_cast<u32>(final_total));
-    conn.req_header_end = static_cast<u32>(static_cast<i64>(conn.req_header_end) + delta);
-    conn.req_initial_send_len =
-        static_cast<u32>(static_cast<i64>(conn.req_initial_send_len) + delta);
+    conn.recv_buf.set_len(buffer_len);
+    conn.req_header_end = header_end;
+    conn.req_initial_send_len = initial_send_len;
     if (conn.response_mutations_snapshotted) conn.retry_req_snapshot_replayable = false;
     conn.target_transform_recorded = false;
     conn.target_transform_id = 0;
@@ -9100,7 +9119,7 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     auto append = [&](const u8* p, u32 n) {
         if (measuring) {
             u32 next = 0;
-            if (__builtin_add_overflow(measured_len, n, &next)) return false;
+            if (add_overflow(measured_len, n, &next)) return false;
             measured_len = next;
             return true;
         }
@@ -9460,8 +9479,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
             const Header& parsed_header = req.headers[measured_index++];
             const uintptr_t data_addr = reinterpret_cast<uintptr_t>(data);
             uintptr_t data_end = 0;
-            if (__builtin_add_overflow(data_addr, static_cast<uintptr_t>(len), &data_end))
-                return false;
+            if (add_overflow(data_addr, static_cast<uintptr_t>(len), &data_end)) return false;
             const uintptr_t name_addr = reinterpret_cast<uintptr_t>(parsed_header.name.ptr);
             const uintptr_t raw_addr = reinterpret_cast<uintptr_t>(parsed_header.raw_value.ptr);
             if (colon == measured_hs || colon == measured_le ||
@@ -9469,10 +9487,9 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
                 name_addr != reinterpret_cast<uintptr_t>(measured_hs) || raw_addr < data_addr ||
                 raw_addr > data_end || ([&] {
                     uintptr_t raw_end = 0;
-                    return __builtin_add_overflow(
-                               raw_addr,
-                               static_cast<uintptr_t>(parsed_header.raw_value.len),
-                               &raw_end) ||
+                    return add_overflow(raw_addr,
+                                        static_cast<uintptr_t>(parsed_header.raw_value.len),
+                                        &raw_end) ||
                            raw_end > data_end;
                 }()) ||
                 parsed_header.raw_value.ptr != reinterpret_cast<const char*>(colon + 1) ||
@@ -9523,7 +9540,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
         char digits[10];
         u32 n = 0;
         do {
-            digits[n++] = static_cast<char>('0' + static_cast<i64>(value % 10));
+            digits[n++] = last_decimal_digit(value);
             value /= 10;
         } while (value != 0);
         for (i64 i = static_cast<i64>(n); i > 0; i--) {
@@ -9551,7 +9568,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
         char digits[3];
         i64 dn = 0;
         do {
-            digits[dn++] = static_cast<char>('0' + static_cast<i64>(v % 10));
+            digits[dn++] = last_decimal_digit(v);
             v /= 10;
         } while (v != 0);
         while (dn > 0) authority[authority_len++] = digits[--dn];
@@ -9563,7 +9580,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
         i64 dn = 0;
         u32 v = port;
         do {
-            digits[dn++] = static_cast<char>('0' + static_cast<i64>(v % 10));
+            digits[dn++] = last_decimal_digit(v);
             v /= 10;
         } while (v != 0);
         while (dn > 0) authority[authority_len++] = digits[--dn];
@@ -9607,18 +9624,16 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
                 const Header& parsed_header = req.headers[parsed_header_index];
                 const uintptr_t data_addr = reinterpret_cast<uintptr_t>(data);
                 uintptr_t data_end = 0;
-                if (__builtin_add_overflow(data_addr, static_cast<uintptr_t>(len), &data_end))
-                    return false;
+                if (add_overflow(data_addr, static_cast<uintptr_t>(len), &data_end)) return false;
                 const uintptr_t name_addr = reinterpret_cast<uintptr_t>(parsed_header.name.ptr);
                 const uintptr_t raw_addr = reinterpret_cast<uintptr_t>(parsed_header.raw_value.ptr);
                 if (parsed_header.name.len != name_len ||
                     name_addr != reinterpret_cast<uintptr_t>(hs) || raw_addr < data_addr ||
                     raw_addr > data_end || ([&] {
                         uintptr_t raw_end = 0;
-                        return __builtin_add_overflow(
-                                   raw_addr,
-                                   static_cast<uintptr_t>(parsed_header.raw_value.len),
-                                   &raw_end) ||
+                        return add_overflow(raw_addr,
+                                            static_cast<uintptr_t>(parsed_header.raw_value.len),
+                                            &raw_end) ||
                                raw_end > data_end;
                     }()) ||
                     parsed_header.raw_value.ptr != reinterpret_cast<const char*>(colon + 1) ||
@@ -10909,7 +10924,7 @@ void h2_on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
     // until the full request is written, then read the response.
     Http2Conn* h2 = conn.h2;
     u32 next_sent = 0;
-    if (__builtin_add_overflow(h2->async_synth_sent, static_cast<u32>(ev.result), &next_sent) ||
+    if (add_overflow(h2->async_synth_sent, static_cast<u32>(ev.result), &next_sent) ||
         next_sent > h2->async_synth_len) {
         h2_proxy_fail(loop, conn, 502);
         return;
@@ -15140,7 +15155,7 @@ inline u32 strict_response_dec(char* out, u32 value) {
     char tmp[10];
     u32 n = 0;
     do {
-        tmp[n++] = static_cast<char>('0' + static_cast<i64>(value % 10));
+        tmp[n++] = last_decimal_digit(value);
         value /= 10;
     } while (value != 0);
     for (u32 i = 0; i < n; i++) out[i] = tmp[static_cast<i64>(n) - static_cast<i64>(i) - 1];
@@ -15151,22 +15166,22 @@ inline u32 strict_response_date(char* out, u64 now_us) {
     // HTTP dates have second precision. Each shard runs on one thread, so
     // reuse that thread's formatted second without sharing mutable state.
     struct DateCache {
-        u64 second = 0;
+        time_t second = 0;
         char bytes[29]{};
         bool valid = false;
     };
     static thread_local DateCache cache{};
-    const u64 kSecond = now_us / 1000000ULL;
-    if (cache.valid && cache.second == kSecond) {
+    time_t second;
+    if (!bounded_quotient<1'000'000>(now_us).try_to_signed(&second)) return 0;
+    if (cache.valid && cache.second == second) {
         __builtin_memcpy(out, cache.bytes, sizeof(cache.bytes));
         return sizeof(cache.bytes);
     }
     static constexpr const char* kWeek[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
     static constexpr const char* kMonth[] = {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    time_t t = static_cast<time_t>(kSecond);
     struct tm tm;
-    if (gmtime_r(&t, &tm) == nullptr) return 0;
+    if (gmtime_r(&second, &tm) == nullptr) return 0;
     char* p = out;
     auto two = [&](int v) {
         *p++ = static_cast<char>('0' + v / 10);
@@ -15197,7 +15212,7 @@ inline u32 strict_response_date(char* out, u64 now_us) {
     const u32 kLen = static_cast<u32>(p - out);
     if (kLen == sizeof(cache.bytes)) {
         __builtin_memcpy(cache.bytes, out, sizeof(cache.bytes));
-        cache.second = kSecond;
+        cache.second = second;
         cache.valid = true;
     }
     return kLen;
@@ -15270,13 +15285,13 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
     return actual_port != 0 && (!authority.has_port || authority.port == actual_port);
 }
 
-inline bool redirect_origin_request_valid(const Connection& conn,
-                                          bool require_listener_port_match,
-                                          ParsedRequest* out_req,
-                                          u32* out_target_start,
-                                          u32* out_path_len,
-                                          u32* out_query_len,
-                                          RedirectAuthorityView* out_authority) {
+[[nodiscard]] inline bool redirect_origin_request_valid(const Connection& conn,
+                                                        bool require_listener_port_match,
+                                                        ParsedRequest* out_req,
+                                                        u32* out_target_start,
+                                                        u32* out_path_len,
+                                                        u32* out_query_len,
+                                                        RedirectAuthorityView* out_authority) {
     if (out_req == nullptr || out_target_start == nullptr || out_path_len == nullptr ||
         out_query_len == nullptr || out_authority == nullptr || conn.recv_slice == nullptr ||
         conn.recv_buf.data() != conn.recv_slice || conn.recv_buf.len() == 0 ||
@@ -15293,10 +15308,9 @@ inline bool redirect_origin_request_valid(const Connection& conn,
     const uintptr_t base = reinterpret_cast<uintptr_t>(conn.recv_buf.data());
     const uintptr_t path_addr = reinterpret_cast<uintptr_t>(out_req->path.ptr);
     uintptr_t path_offset = 0;
-    if (path_addr < base || __builtin_sub_overflow(path_addr, base, &path_offset) ||
-        path_offset > conn.recv_buf.len() ||
-        static_cast<i64>(out_req->path.len) >
-            static_cast<i64>(conn.recv_buf.len()) - static_cast<i64>(path_offset))
+    u32 remaining;
+    if (sub_overflow(path_addr, base, &path_offset) ||
+        sub_overflow(conn.recv_buf.len(), path_offset, &remaining) || out_req->path.len > remaining)
         return false;
     const u32 target_start = static_cast<u32>(path_offset);
     const u32 target_len = out_req->path.len;
@@ -15376,45 +15390,35 @@ inline bool build_redirect_response(const Connection& conn,
     char date[32];
     char body_len[10];
     char actual_port[10];
-    const i64 date_len_wide = strict_response_date(date, realtime_us());
-    const i64 body_len_digits_wide = strict_response_dec(body_len, policy.body.len);
-    const u32 date_len = static_cast<u32>(date_len_wide);
-    const u32 body_len_digits = static_cast<u32>(body_len_digits_wide);
+    const u32 date_len = strict_response_date(date, realtime_us());
+    const u32 body_len_digits = strict_response_dec(body_len, policy.body.len);
     const u32 actual_port_digits =
         legacy_profile ? strict_response_dec(actual_port, conn.listener_context.port) : 0;
     if (date_len == 0 || (legacy_profile && actual_port_digits == 0)) return false;
 
     const Str location_authority = legacy_profile ? authority.value : policy.static_authority;
     const bool append_listener_port = legacy_profile && !authority.has_port;
-    const i64 authority_len_wide =
-        static_cast<i64>(location_authority.len) +
-        (append_listener_port ? 1 + static_cast<i64>(actual_port_digits) : 0);
-    if (authority_len_wide < 0 || authority_len_wide > UINT32_MAX) return false;
-    const i64 authority_len = authority_len_wide;
-    const i64 location_query_len = legacy_profile ? static_cast<i64>(query_len) : 0;
-    u64 required = 0;
-    auto add = [&](u64 n) {
-        u64 next = 0;
-        if (__builtin_add_overflow(required, n, &next) || next > UINT32_MAX) return false;
-        required = next;
-        return true;
-    };
-    auto add_i64 = [&](i64 n) { return n >= 0 && add(static_cast<u64>(n)); };
+    const u32 location_query_len = legacy_profile ? query_len : 0;
     static constexpr char kLocationPrefix[] = "\r\nLocation: http://";
     static constexpr char kLegacyTail[] = "\r\nConnection: close\r\n\r\n";
     static constexpr char kFixedLocationPrefix[] = "\r\nConnection: close\r\nLocation: http://";
     static constexpr char kFixedTail[] = "\r\n\r\n";
-    if (!add_i64(9 + 3 + 1 + static_cast<i64>(policy.reason.len)) ||
-        !add_i64(10 + static_cast<i64>(policy.server.len)) || !add_i64(8 + date_len_wide) ||
-        !add_i64(16 + static_cast<i64>(policy.content_type.len)) ||
-        !add_i64(18 + body_len_digits_wide) ||
-        !add_i64(static_cast<i64>(legacy_profile ? sizeof(kLocationPrefix)
-                                                 : sizeof(kFixedLocationPrefix)) -
-                 1 + authority_len) ||
-        !add_i64(static_cast<i64>(policy.target_path.len) + location_query_len) ||
-        !add_i64(static_cast<i64>(legacy_profile ? sizeof(kLegacyTail) : sizeof(kFixedTail)) - 1) ||
-        !add_i64(policy.body.len) || required > out_cap)
-        return false;
+    constexpr i64 kCommonBytes =
+        sizeof("HTTP/1.1 000 \r\nServer: \r\nDate: \r\nContent-Type: \r\nContent-Length: ") - 1;
+    constexpr u32 kLegacyBytes =
+        kCommonBytes + static_cast<i64>(sizeof(kLocationPrefix) + sizeof(kLegacyTail)) - 2;
+    constexpr u32 kFixedBytes =
+        kCommonBytes + static_cast<i64>(sizeof(kFixedLocationPrefix) + sizeof(kFixedTail)) - 2;
+    const u32 kFixedLength = legacy_profile ? kLegacyBytes : kFixedBytes;
+    const u32 kPortDigits = append_listener_port ? actual_port_digits : 0;
+    const u8 kPortColon = append_listener_port ? 1 : 0;
+    const auto required = range_int(kFixedLength) + range_int(policy.reason.len) +
+                          range_int(policy.server.len) + range_int(date_len) +
+                          range_int(policy.content_type.len) + range_int(body_len_digits) +
+                          range_int(location_authority.len) + range_int(kPortColon) +
+                          range_int(kPortDigits) + range_int(policy.target_path.len) +
+                          range_int(location_query_len) + range_int(policy.body.len);
+    if (required.value() > out_cap) return false;
 
     u32 pos = 0;
     auto put = [&](const void* data, u32 len) {
@@ -16468,7 +16472,8 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     if (conn.upstream_start_us != 0) {
         const u64 first_response_us = monotonic_us();
         u64 elapsed_us = 0;
-        (void)__builtin_sub_overflow(first_response_us, conn.upstream_start_us, &elapsed_us);
+        // RUT_INTEGER_RANGE: existing caller discards the overflow status.
+        (void)sub_overflow(first_response_us, conn.upstream_start_us, &elapsed_us);
         conn.upstream_us = static_cast<u32>(elapsed_us);
         conn.upstream_start_us = 0;
         if constexpr (requires { loop->study_note_first_response(conn, first_response_us); }) {
