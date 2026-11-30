@@ -71,8 +71,9 @@ struct YieldHeap {
     // entries that linger briefly between close and their deadline.
     // Derived from the shared epoll_yield::kMaxConns so the heap and
     // EpollEventLoop always agree on capacity.
-    static constexpr u32 kCap = static_cast<u32>(range_int{kMaxConns}.template to<i64>() +
-                                                 range_int{256}.template to<i64>());
+    static constexpr u32 kCap =
+        (range_int<kMaxConns, __int128_t{kMaxConns} + 1>{} + range_int<256, 257>{})
+            .template to<u32>();
     MappedArray<Entry> entries;
     u32 capacity = 0;
     u32 size = 0;
@@ -84,8 +85,9 @@ struct YieldHeap {
             return capacity == connection_count
                        ? core::Expected<void, Error>{}
                        : core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
-        const u32 entry_capacity = static_cast<u32>(range_int{connection_count}.template to<i64>() +
-                                                    range_int{256}.template to<i64>());
+        u32 entry_capacity = 0;
+        if (!(range_int{connection_count} + range_int<256, 257>{}).to(&entry_capacity))
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
         auto result = entries.init(entry_capacity);
         if (!result) return core::make_unexpected(result.error());
         capacity = connection_count;
@@ -127,7 +129,10 @@ struct YieldHeap {
 private:
     void sift_up(u32 i) {
         while (i > 0) {
-            u32 parent = static_cast<u32>((range_int{i}.template to<i64>() - 1) / 2);
+            const u32 parent = (range_int{i} - range_int<1, 2>{})
+                                   .max(range_int<0, 1>{})
+                                   .template divided_by<2>()
+                                   .template to<u32>();
             if (entries[parent].deadline_ns <= entries[i].deadline_ns) break;
             Entry tmp = entries[parent];
             entries[parent] = entries[i];
@@ -887,7 +892,8 @@ public:
                 if (!arm_epoll_splice(c, writing)) this->close_conn(c);
                 return;
             }
-            if (n <= 0 || static_cast<u32>(n) > want) {
+            range_int<1, __int128_t{UINT32_MAX} + 1> completed;
+            if (!completed.try_set(n) || completed.to<u32>() > want) {
                 this->close_conn(c);
                 return;
             }
@@ -901,7 +907,13 @@ public:
                     this->close_conn(c);
                     return;
                 }
-                r.segment_sent = static_cast<u32>(range_int{r.segment_sent}.template to<i64>() + n);
+                u32 sent_after = 0;
+                if (!(range_int{r.segment_sent} + completed).to(&sent_after) ||
+                    sent_after > r.segment_len) {
+                    this->close_conn(c);
+                    return;
+                }
+                r.segment_sent = sent_after;
                 c.resp_body_sent += range_int{n}.template to<i64>();
                 if (r.segment_sent == r.segment_len) r.segment_len = r.segment_sent = 0;
                 if (r.segment_len == 0 && c.resp_body_remaining == 0) {
@@ -917,7 +929,7 @@ public:
                     return;
                 }
             } else {
-                r.segment_len = static_cast<u32>(n);
+                r.segment_len = completed.to<u32>();
                 r.segment_sent = 0;
                 r.body_bytes += range_int{r.segment_len}.template to<i64>();
                 if (range_int{r.segment_len}.template to<i64>() > c.resp_body_remaining) {
