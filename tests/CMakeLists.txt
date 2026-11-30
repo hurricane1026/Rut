@@ -1782,6 +1782,16 @@ add_dependencies(test_shard_control test_tls_fixtures)
 add_test(NAME test_shard_control COMMAND test_shard_control)
 set_tests_properties(test_shard_control PROPERTIES LABELS "unit")
 
+add_executable(test_live_dns_dispatch test_live_dns_dispatch.cc)
+target_link_libraries(test_live_dns_dispatch rut_runtime Threads::Threads)
+target_include_directories(test_live_dns_dispatch PRIVATE
+    ${PROJECT_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/testing
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+add_test(NAME test_live_dns_dispatch COMMAND test_live_dns_dispatch)
+set_tests_properties(test_live_dns_dispatch PROPERTIES LABELS "unit")
+
 if(RUT_ENABLE_JIT)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(_RUT_PINNED_NGINX_IMAGE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/pinned-nginx-image.txt")

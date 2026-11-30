@@ -3799,7 +3799,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         }
     }
 
-    conn.live_dns_pinned = false;
+    conn.set_live_dns_pinned(false);
 
     // @throttle: arm per-connection downstream pacing for this request's response
     // (0 = unthrottled). The token bucket starts empty (tat = 0 ⇒ the first chunk
@@ -5329,20 +5329,25 @@ void handle_jit_outcome(Loop* loop,
             const u16 original_outcome_timeout_failure_policy_id =
                 outcome.timeout_failure_policy_id;
             const RouteConfig* config = conn.request_config;
-            conn.live_dns_pinned = false;
+            conn.set_live_dns_pinned(false);
             bool live_dns_target = false;
             if constexpr (requires { loop->live_dns_target(config, outcome.upstream_id); })
                 live_dns_target = loop->live_dns_target(config, outcome.upstream_id);
             if (live_dns_target) {
-                bool ready = false;
-                if constexpr (requires { loop->pin_live_dns(conn, config, outcome.upstream_id); })
-                    ready = loop->pin_live_dns(conn, config, outcome.upstream_id);
-                if (!ready || conn.protocol != ConnProtocol::Http11 || conn.tls_active ||
+                const bool restricted =
+                    conn.protocol != ConnProtocol::Http11 || conn.tls_active ||
                     conn.req_wants_upgrade || live_dns_resumed || conn.is_ws_terminate_route ||
                     conn.req_path_overridden || conn.req_header_override_count ||
                     outcome.request_policy_id || outcome.policy_bundle_id ||
                     outcome.response_policy_id || outcome.failure_policy_id ||
-                    outcome.timeout_failure_policy_id || outcome.response_read_timeout_seconds) {
+                    outcome.timeout_failure_policy_id || outcome.response_read_timeout_seconds;
+                bool ready = !restricted;
+                if (ready)
+                    if constexpr (requires {
+                                      loop->pin_live_dns(conn, config, outcome.upstream_id);
+                                  })
+                        ready = loop->pin_live_dns(conn, config, outcome.upstream_id);
+                if (!ready) {
                     conn.resp_status = 503;
                     format_static_response(conn,
                                            503,
@@ -5355,7 +5360,7 @@ void handle_jit_outcome(Loop* loop,
                     return;
                 }
                 conn.http_cache_ttl = 0;
-                conn.live_dns_pinned = true;
+                conn.set_live_dns_pinned(true);
             }
             u16 forward_response_policy_id = outcome.response_policy_id;
             u16 forward_failure_policy_id = outcome.failure_policy_id;

@@ -44,8 +44,11 @@ using namespace rut;
 
 namespace {
 LiveDnsControl live_dns_control;
+LiveDnsDispatch* live_dns_dispatch = nullptr;
 DnsResolver live_dns_resolver;
 DnsQuery live_dns_query;
+bool live_dns_pending = false;
+LiveDnsMessage live_dns_pending_message{};
 const RouteConfig* live_dns_config = nullptr;
 u64 live_dns_next[RouteConfig::kMaxUpstreams]{};
 u64 live_dns_started = 0;
@@ -61,6 +64,14 @@ u64 live_dns_deadline(u64 ttl) {
 }
 void live_dns_tick() {
     if (!live_dns_config) return;
+    if (live_dns_pending) {
+        if (!live_dns_dispatch || live_dns_dispatch->publish(live_dns_pending_message)) {
+            live_dns_next[live_dns_pending_message.upstream] =
+                live_dns_pending_message.next_refresh;
+            live_dns_pending = false;
+        } else
+            return;
+    }
     const u64 now = monotonic_us() / 1000;
     if (live_dns_active == RouteConfig::kMaxUpstreams) {
         for (u32 n = 0; n < live_dns_config->upstream_count; ++n) {
@@ -86,9 +97,17 @@ void live_dns_tick() {
     if (result == 0 && now - live_dns_started < 3000) return;
     if (result == 1 && !live_dns_query.result.overflow && live_dns_query.result.count == 1 &&
         live_dns_query.result.addresses[0] != 0) {
-        live_dns_control.slots[i].publish(live_dns_query.result.addresses[0],
-                                          live_dns_deadline(expires));
-        live_dns_next[i] = expires > now ? expires : now + 1000;
+        const u64 stale_until = live_dns_deadline(expires);
+        live_dns_control.slots[i].publish(live_dns_query.result.addresses[0], stale_until);
+        live_dns_pending_message = {live_dns_config,
+                                    i,
+                                    live_dns_query.result.addresses[0],
+                                    stale_until,
+                                    expires > now ? expires : now + 1000};
+        const bool delivered =
+            !live_dns_dispatch || live_dns_dispatch->publish(live_dns_pending_message);
+        live_dns_pending = !delivered;
+        live_dns_next[i] = delivered ? live_dns_pending_message.next_refresh : now + 1000;
     } else {
         live_dns_next[i] = now + 1000;
     }
@@ -477,6 +496,12 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
     Shard<EventLoopType> shards[kMaxShards];
     BackgroundTimerDispatch timer_dispatch{};
     timer_dispatch.shard_count = shard_count;
+    LiveDnsDispatch live_dns_dispatch_storage{};
+    if (live_dns_config && !live_dns_dispatch_storage.init(shard_count)) {
+        write_str("Failed to initialize live DNS shard queues\n");
+        return {RunShardsOutcomeKind::Failure};
+    }
+    live_dns_dispatch = live_dns_config ? &live_dns_dispatch_storage : nullptr;
     CacheNotifyDispatch* notify = nullptr;
 #ifdef RUT_ENABLE_JIT
     CacheNotifyDispatch notify_dispatch;
@@ -580,15 +605,23 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
         // from this pointer. A null config keeps the legacy route-less
         // behavior (every request falls through to the default action).
         shards[i].route_config = route_config;
-        shards[i].loop->live_dns = live_dns_config ? &live_dns_control : nullptr;
+        shards[i].loop->live_dns_dispatch = live_dns_config ? &live_dns_dispatch_storage : nullptr;
         shards[i].loop->live_dns_config = live_dns_config;
         if (live_dns_config)
-            for (u32 j = 0; j < route_config->upstream_count; ++j)
+            for (u32 j = 0; j < route_config->upstream_count; ++j) {
+                shards[i].loop->live_dns_slots[j].enabled = live_dns_control.slots[j].enabled;
+                shards[i].loop->live_dns_slots[j].address =
+                    live_dns_control.slots[j].address.load(std::memory_order_relaxed);
+                shards[i].loop->live_dns_slots[j].stale_until =
+                    live_dns_control.slots[j].stale_until.load(std::memory_order_relaxed);
                 shards[i].upstream->disabled_upstreams[j] = live_dns_control.slots[j].enabled;
+            }
     }
 
     for (u32 i = 0; i < shard_count; ++i) {
-        if (shards[i].loop->attach_shard_work(timer_dispatch, notify)) continue;
+        if (shards[i].loop->attach_shard_work(
+                timer_dispatch, notify, live_dns_config ? &live_dns_dispatch_storage : nullptr))
+            continue;
         write_str("Failed to initialize cross-shard wakeup for shard ");
         write_u32(i);
         write_str("\n");
