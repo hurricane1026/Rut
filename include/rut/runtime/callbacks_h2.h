@@ -2543,10 +2543,16 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     if (!kClose && conn.h2->grpc.active) {
         const u32 used = wrapping_add(range_int{ctrl_len}.template to<u32>(),
                                       range_int{d.resp_len}.template to<u32>());
-        const u32 wire_room =
-            used < conn.send_buf.capacity()
-                ? static_cast<u32>(conn.send_buf.capacity() - range_int{used}.template to<i64>())
-                : 0;
+        u32 wire_room = 0;
+        if (used < conn.send_buf.capacity()) {
+            range_int<0, __int128_t{UINT32_MAX} + 1> bounded_room;
+            if (!bounded_room.try_set(conn.send_buf.capacity() -
+                                      range_int{used}.template to<i64>())) {
+                loop->close_conn(conn);
+                return;
+            }
+            wire_room = bounded_room.to<u32>();
+        }
         const u32 storage_room = wrapping_sub(range_int{kRespStorageCap}.template to<u32>(),
                                               range_int{d.resp_len}.template to<u32>());
         const u32 room = storage_room < wire_room ? storage_room : wire_room;
@@ -2571,10 +2577,16 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     if (!kClose && conn.h2->outbound_stream != 0) {
         const u32 kUsed = wrapping_add(range_int{ctrl_len}.template to<u32>(),
                                        range_int{d.resp_len}.template to<u32>());
-        const u32 kWireRoom =
-            kUsed <= conn.send_buf.capacity()
-                ? static_cast<u32>(conn.send_buf.capacity() - range_int{kUsed}.template to<i64>())
-                : 0;
+        u32 kWireRoom = 0;
+        if (kUsed <= conn.send_buf.capacity()) {
+            range_int<0, __int128_t{UINT32_MAX} + 1> bounded_room;
+            if (!bounded_room.try_set(conn.send_buf.capacity() -
+                                      range_int{kUsed}.template to<i64>())) {
+                loop->close_conn(conn);
+                return;
+            }
+            kWireRoom = bounded_room.to<u32>();
+        }
         H2PumpStatus pump_status = H2PumpStatus::Blocked;
         const u32 kStorageRoom = d.resp_len <= kRespStorageCap
                                      ? wrapping_sub(range_int{kRespStorageCap}.template to<u32>(),
