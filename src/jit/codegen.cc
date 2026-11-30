@@ -5623,6 +5623,21 @@ bool emit_ws_handler(LLVMModuleRef mod,
                               "text.len");
             LLVMBuildCondBr(builder, length_matches, compare, no);
             LLVMPositionBuilderAtEnd(builder, compare);
+            // A short literal mismatch above needs no payload access. Once a
+            // view is needed, reject a non-empty null span before forming a
+            // suffix pointer or applying logical negation to a helper result.
+            const auto empty_payload = LLVMBuildICmp(
+                builder, LLVMIntEQ, len, LLVMConstInt(i64_ty, 0, 0), "text.input.empty");
+            const auto nonnull_payload = LLVMBuildICmp(
+                builder, LLVMIntNE, payload, LLVMConstNull(ptr_ty), "text.input.nonnull");
+            const auto valid_payload =
+                LLVMBuildOr(builder, empty_payload, nonnull_payload, "text.input.valid");
+            auto* valid_text = LLVMAppendBasicBlockInContext(ctx, fn, "text.input.ok");
+            auto* invalid_text = LLVMAppendBasicBlockInContext(ctx, fn, "text.input.invalid");
+            LLVMBuildCondBr(builder, valid_payload, valid_text, invalid_text);
+            LLVMPositionBuilderAtEnd(builder, invalid_text);
+            LLVMBuildRet(builder, LLVMConstInt(i8_ty, std::to_underlying(WsFrameAction::Close), 0));
+            LLVMPositionBuilderAtEnd(builder, valid_text);
             LLVMValueRef literal = LLVMBuildGlobalStringPtr(builder, "", "text.empty");
             if (guards[i].pattern_len != 0) {
                 LLVMValueRef bytes =

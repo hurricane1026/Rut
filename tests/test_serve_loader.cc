@@ -7657,7 +7657,9 @@ TEST(serve_loader, websocket_terminate_text_prefix_suffix) {
                 }
                 // Short messages must fail before dereferencing payload, including suffix offsets.
                 CHECK(handler(nullptr, WsOpcode::Text, nullptr, 2, true) ==
-                      ((empty != negate) ? WsFrameAction::Forward : WsFrameAction::Drop));
+                      (empty ? WsFrameAction::Close
+                             : (negate ? WsFrameAction::Forward : WsFrameAction::Drop)));
+                CHECK(handler(nullptr, WsOpcode::Text, nullptr, 3, true) == WsFrameAction::Close);
                 program.destroy();
             }
         }
@@ -7694,9 +7696,10 @@ TEST(serve_loader, websocket_terminate_text_contains) {
                 }
             }
             CHECK(handler(nullptr, WsOpcode::Text, nullptr, 2, true) ==
-                  ((empty != negate) ? WsFrameAction::Forward : WsFrameAction::Drop));
+                  (empty ? WsFrameAction::Close
+                         : (negate ? WsFrameAction::Forward : WsFrameAction::Drop)));
             CHECK(handler(nullptr, WsOpcode::Text, nullptr, 0x100000003ULL, true) ==
-                  ((empty != negate) ? WsFrameAction::Forward : WsFrameAction::Drop));
+                  WsFrameAction::Close);
             program.destroy();
         }
     }
