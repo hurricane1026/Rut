@@ -371,8 +371,7 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
             x.response_mutation_storage[range_int{x.response_mutation_bytes}.template to<i64>() +
                                         range_int{j}.template to<i64>()] = static_cast<u8>(c);
         }
-        x.response_mutation_bytes = static_cast<u32>(
-            range_int{x.response_mutation_bytes}.template to<i64>() + (source.name.len));
+        x.response_mutation_bytes = name_end;
         target.value_offset = static_cast<u16>(x.response_mutation_bytes);
         target.value_len = value_len.to<u16>();
         if (source.value.len)
@@ -380,8 +379,7 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
                                  range_int{x.response_mutation_bytes}.template to<i64>(),
                              source.value.ptr,
                              source.value.len);
-        x.response_mutation_bytes = static_cast<u32>(
-            range_int{x.response_mutation_bytes}.template to<i64>() + (source.value.len));
+        x.response_mutation_bytes = value_end;
         target.mode = static_cast<u8>(source.mode);
     }
     return true;
