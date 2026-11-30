@@ -152,8 +152,8 @@ struct CompleteContentLengthResponseClassification {
     while (cursor < value.len) {
         const u8 byte = static_cast<u8>(value.ptr[cursor]);
         if (byte < '0' || byte > '9') break;
-        const u64 digit = static_cast<u64>(range_int{byte}.template to<i64>() -
-                                           range_int{'0'}.template to<i64>());
+        const u64 digit =
+            (range_int{byte} - range_int<'0', '0' + 1>{}).max(range_int<0, 1>{}).to_u64();
         u64 scaled = 0;
         if (mul_overflow(parsed, u64{10}, &scaled) || add_overflow(scaled, digit, &parsed))
             return false;
