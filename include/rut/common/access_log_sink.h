@@ -34,21 +34,20 @@ struct AccessLogSinkSpec {
     AccessLogFormatProfile format = AccessLogFormatProfile::None;
     AccessLogPublicationProfile publication = AccessLogPublicationProfile::None;
     u16 path_len = 0;
-    char path[static_cast<u32>(static_cast<i64>(kAccessLogSinkPathMax) + 1)]{};
+    static constexpr i64 kMaxPathLength = kAccessLogSinkPathMax;
+    char path[kMaxPathLength + 1]{};
 };
 static_assert(sizeof(AccessLogSinkSpec::path) == 256u);
 
 inline bool access_log_sink_path_valid(Str path) {
-    range_int<2, i64{kAccessLogSinkPathMax} + 1> length;
-    if (path.ptr == nullptr || !decltype(length)::try_from_i64(path.len, &length) ||
-        path.ptr[0] != '/')
-        return false;
+    range_int<2, __int128_t{kAccessLogSinkPathMax} + 1> length;
+    if (path.ptr == nullptr || !length.try_set(path.len) || path.ptr[0] != '/') return false;
     const range_int<1, kAccessLogSinkPathMax> kLast = length - range_int<1, 2>{};
     if (path.ptr[kLast.index()] == '/') return false;
     if (path.eq({"/dev/stderr", 11u})) return false;
 
     constexpr auto kOne = range_int<1, 2>{};
-    range_int<1, i64{UINT32_MAX} + 2> segment_start;
+    range_int<1, __int128_t{UINT32_MAX} + 2> segment_start;
     for (u32 i = 1u; i <= path.len; i++) {
         if (i != path.len) {
             const char c = path.ptr[i];
@@ -86,7 +85,7 @@ inline bool access_log_sink_spec_valid(const AccessLogSinkSpec& spec) {
         return false;
     if (!access_log_sink_path_valid({spec.path, spec.path_len})) return false;
     const auto kTail = range_int(spec.path_len) + range_int<1, 2>{};
-    for (i64 i = kTail.value(); i < static_cast<i64>(sizeof(spec.path)); i++)
+    for (u32 i = kTail.to<u32>(); i < sizeof(spec.path); i++)
         if (spec.path[i] != '\0') return false;
     return true;
 }
