@@ -119,12 +119,11 @@ public:
         if constexpr (End <= 0) {
             return false;
         } else {
-            constexpr u64 kMax = static_cast<u64>(End - 1);
-            if (value > kMax) return false;
+            constexpr i64 kMax = End - 1;
             if constexpr (Begin > 0) {
-                if (value < static_cast<u64>(Begin)) return false;
+                if (value < u64{Begin}) return false;
             }
-            return try_u64_to_i64(value, &out->value_);
+            return try_u64_to_i64<kMax>(value, &out->value_);
         }
     }
 
