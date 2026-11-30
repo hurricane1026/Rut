@@ -1662,7 +1662,9 @@ u32 grpc_pump_downstream(Loop* loop, Connection& down, u8* out, u32 cap) {
                                               .to<i32>();
                     // RUT_INTEGER_RANGE: the i64 window is positive and amount is capped to it.
                     h.conn_send_window =
-                        static_cast<i64>(__int128_t{h.conn_send_window} - __int128_t{amount});
+                        (range_int(h.conn_send_window).max(range_int<0, 1>{}) - range_int(amount))
+                            .max(range_int<0, 1>{})
+                            .to<i64>();
                 }
             } else if (x->websocket && x->response_headers_sent && !output_len &&
                        !x->download_len && x->response_end && !x->response_end_sent &&

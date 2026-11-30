@@ -124,10 +124,11 @@ static i32 io_uring_enter(i32 fd, u32 to_submit, u32 min_complete, u32 flags) {
     if (sub_overflow(deadline_ns, now, &ns)) return io_uring_enter(fd, to_submit, 0, flags);
     IoTimespec timeout{};
     const u64 seconds = ns / 1'000'000'000;
-    if (seconds > static_cast<u64>(INT64_MAX))
-        timeout.tv_sec = static_cast<decltype(timeout.tv_sec)>(INT64_MAX);
+    range_int<0, __int128_t{INT64_MAX} + 1> bounded_seconds;
+    if (!bounded_seconds.try_set(seconds))
+        timeout.tv_sec = INT64_MAX;
     else
-        timeout.tv_sec = static_cast<decltype(timeout.tv_sec)>(seconds);
+        timeout.tv_sec = bounded_seconds.to<i64>();
     const i32 nanoseconds = static_cast<i32>(ns % 1'000'000'000);
     timeout.tv_nsec = nanoseconds;
     io_uring_getevents_arg args{};

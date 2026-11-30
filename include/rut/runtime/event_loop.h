@@ -694,9 +694,10 @@ public:
         if (sub_overflow(deadline, now, &remaining)) return 0;
         const u64 whole_ms = remaining / 1'000'000;
         // epoll takes a signed millisecond timeout. Saturate before rounding.
-        if (whole_ms >= static_cast<u64>(INT32_MAX))
+        range_int<0, INT32_MAX> bounded_ms;
+        if (!bounded_ms.try_set(whole_ms))
             return limit < static_cast<u32>(INT32_MAX) ? limit : static_cast<u32>(INT32_MAX);
-        const i64 ms = static_cast<i64>(whole_ms) + (remaining % 1'000'000 != 0 ? 1 : 0);
+        const i64 ms = bounded_ms.to<i64>() + (remaining % 1'000'000 != 0 ? 1 : 0);
         return ms < range_int{limit}.template to<i64>() ? static_cast<u32>(ms) : limit;
     }
 
