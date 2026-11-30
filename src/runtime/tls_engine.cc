@@ -1,5 +1,6 @@
 #include "rut/runtime/tls_engine.h"
 
+#include "rut/common/range_int.h"
 #include "rut/runtime/tls.h"
 #include "tls_internal.h"
 
@@ -28,14 +29,14 @@ int bridge_bio_write(BIO* bio, const char* data, int len) {
         return -1;
     }
     const u32 kSpace =
-        static_cast<u32>(static_cast<i64>(eng->out_cap) - static_cast<i64>(eng->out_len));
+        static_cast<u32>(range_int{eng->out_cap}.to<i64>() - range_int{eng->out_len}.to<i64>());
     if (kSpace == 0) {
         BIO_set_retry_write(bio);
         return -1;
     }
     const u32 kN = static_cast<u32>(len) < kSpace ? static_cast<u32>(len) : kSpace;
-    __builtin_memcpy(eng->out + static_cast<i64>(eng->out_len), data, kN);
-    eng->out_len = static_cast<u32>(static_cast<i64>(eng->out_len) + static_cast<i64>(kN));
+    __builtin_memcpy(eng->out + range_int{eng->out_len}.to<i64>(), data, kN);
+    eng->out_len = static_cast<u32>(range_int{eng->out_len}.to<i64>() + range_int{kN}.to<i64>());
     return static_cast<int>(kN);
 }
 
@@ -48,14 +49,14 @@ int bridge_bio_read(BIO* bio, char* data, int len) {
         return -1;
     }
     const u32 kAvail =
-        static_cast<u32>(static_cast<i64>(eng->in_len) - static_cast<i64>(eng->in_off));
+        static_cast<u32>(range_int{eng->in_len}.to<i64>() - range_int{eng->in_off}.to<i64>());
     if (kAvail == 0) {
         BIO_set_retry_read(bio);
         return -1;
     }
     const u32 kN = static_cast<u32>(len) < kAvail ? static_cast<u32>(len) : kAvail;
-    __builtin_memcpy(data, eng->in + static_cast<i64>(eng->in_off), kN);
-    eng->in_off = static_cast<u32>(static_cast<i64>(eng->in_off) + static_cast<i64>(kN));
+    __builtin_memcpy(data, eng->in + range_int{eng->in_off}.to<i64>(), kN);
+    eng->in_off = static_cast<u32>(range_int{eng->in_off}.to<i64>() + range_int{kN}.to<i64>());
     return static_cast<int>(kN);
 }
 

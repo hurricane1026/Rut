@@ -223,8 +223,9 @@ inline bool tls_partial_initial_connect_request_owner(const Connection& conn) {
             return false;
         const i64 body_received = conn.req_content_length - conn.req_body_remaining;
         // The sum of the header and body can exceed u32. Compare the full i64 result.
-        if (body_received > INT64_MAX - i64{conn.req_header_end}) return false;
-        return i64{conn.req_initial_send_len} == i64{conn.req_header_end} + body_received;
+        if (body_received > INT64_MAX - range_int{conn.req_header_end}.to<i64>()) return false;
+        return range_int{conn.req_initial_send_len}.to<i64>() ==
+               range_int{conn.req_header_end}.to<i64>() + body_received;
     }
     // Chunked partial-send ownership needs a fresh parse of the exact captured
     // body prefix. Until that proof is available, leave it on the conservative 413 path.
