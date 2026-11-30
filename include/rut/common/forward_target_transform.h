@@ -26,22 +26,27 @@ inline bool forward_target_transform_clean_prefix(Str value) {
     if (value.ptr == nullptr || value.len == 0 || value.len > kMaxForwardTargetTransformPrefixLen ||
         value.ptr[0] != '/')
         return false;
-    if (value.len > 1 && value.ptr[static_cast<i64>(value.len) - 1] != '/') return false;
+    range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> length;
+    if (!length.try_set(value.len)) return false;
+    constexpr auto kOne = range_int<1, 2>{};
+    if (value.len > 1 && value.ptr[(length - kOne).index()] != '/') return false;
     for (u32 i = 0; i < value.len; i++) {
         const u8 c = static_cast<u8>(value.ptr[i]);
         if (c < 0x21 || c == 0x7f || c == '%' || c == '?' || c == '#') return false;
-        if (i > 0 && value.ptr[i] == '/' && value.ptr[static_cast<i64>(i) - 1] == '/') return false;
+        if (i > 0 && value.ptr[i] == '/') {
+            range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> position;
+            if (!position.try_set(i) || value.ptr[(position - kOne).index()] == '/') return false;
+        }
     }
     u32 segment_start = 1;
     for (u32 i = 1; i <= value.len; i++) {
         if (i != value.len && value.ptr[i] != '/') continue;
-        const u32 segment_len =
-            static_cast<u32>(static_cast<i64>(i) - static_cast<i64>(segment_start));
+        const auto segment_len = range_int{i} - range_int{segment_start};
         if (segment_len == 1 && value.ptr[segment_start] == '.') return false;
         if (segment_len == 2 && value.ptr[segment_start] == '.' &&
-            value.ptr[static_cast<i64>(segment_start) + 1] == '.')
+            value.ptr[(range_int{segment_start} + kOne).index()] == '.')
             return false;
-        segment_start = static_cast<u32>(static_cast<i64>(i) + 1);
+        if (!(range_int{i} + kOne).to(&segment_start)) return false;
     }
     return true;
 }
@@ -61,7 +66,9 @@ inline bool forward_target_transform_replacement_prefix(Str value) {
         !forward_target_transform_clean_prefix({value.ptr, query_delimiter}))
         return false;
 
-    for (u32 i = static_cast<i64>(query_delimiter) + 1; i < value.len; i++) {
+    u32 query_begin = 0;
+    if (!(range_int{query_delimiter} + range_int<1, 2>{}).to(&query_begin)) return false;
+    for (u32 i = query_begin; i < value.len; i++) {
         const u8 c = static_cast<u8>(value.ptr[i]);
         const bool alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
         const bool digit = c >= '0' && c <= '9';
@@ -116,19 +123,13 @@ inline bool forward_target_transform_spec_equal(const ForwardTargetTransformSpec
 inline bool forward_target_transform_table_valid(const ForwardTargetTransformSpec* specs,
                                                  u32 count) {
     if (count > kMaxForwardTargetTransforms || (count != 0 && specs == nullptr)) return false;
-    u32 total = 0;
+    range_int<0, __int128_t{kForwardTargetTransformBytes} + 1> total;
     for (u32 i = 0; i < count; i++) {
         if (!forward_target_transform_spec_valid(specs[i])) return false;
-        if (static_cast<i64>(specs[i].strip_prefix.len) >
-            static_cast<i64>(kForwardTargetTransformBytes) - static_cast<i64>(total))
-            return false;
-        total =
-            static_cast<u32>(static_cast<i64>(total) + static_cast<i64>(specs[i].strip_prefix.len));
-        if (static_cast<i64>(specs[i].replace_prefix.len) >
-            static_cast<i64>(kForwardTargetTransformBytes) - static_cast<i64>(total))
-            return false;
-        total = static_cast<u32>(static_cast<i64>(total) +
-                                 static_cast<i64>(specs[i].replace_prefix.len));
+        const auto kAfterStrip = total + range_int{specs[i].strip_prefix.len};
+        if (!total.try_set(kAfterStrip.to<i64>())) return false;
+        const auto kAfterReplacement = total + range_int{specs[i].replace_prefix.len};
+        if (!total.try_set(kAfterReplacement.to<i64>())) return false;
         for (u32 j = 0; j < i; j++) {
             if (forward_target_transform_spec_equal(specs[i], specs[j])) return false;
         }

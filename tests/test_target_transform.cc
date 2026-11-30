@@ -77,6 +77,27 @@ void make_full_query_transform(char (&strip)[129], char (&replace)[129], u32 n) 
 
 }  // namespace
 
+TEST(target_transform, forward_target_hex_validation_exhaustive) {
+    char target[] = {'/', '%', 0, 0};
+    const auto kIsHex = [](u8 value) {
+        return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f') ||
+               (value >= 'A' && value <= 'F');
+    };
+    for (u32 high = 0; high < 256; high++) {
+        range_int<0, 256> high_value;
+        REQUIRE(high_value.try_set(high));
+        const u8 kHigh = high_value.to<u8>();
+        for (u32 low = 0; low < 256; low++) {
+            range_int<0, 256> low_value;
+            REQUIRE(low_value.try_set(low));
+            const u8 kLow = low_value.to<u8>();
+            __builtin_memcpy(target + 2, &kHigh, 1);
+            __builtin_memcpy(target + 3, &kLow, 1);
+            CHECK_EQ(forward_target_valid({target, 4}), kIsHex(kHigh) && kIsHex(kLow));
+        }
+    }
+}
+
 TEST(target_transform, populate_copies_owned_metadata_and_ids) {
     char strip[] = "/api/";
     char replace[] = "/v1/";
