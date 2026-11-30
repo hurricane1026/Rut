@@ -656,18 +656,24 @@ inline u32 h2_reanchor_route_params(const hpack::Header* headers,
             path = headers[i].value;
     }
     const u32 kCapped = param_count > kMaxRouteParams ? kMaxRouteParams : param_count;
-    const u32 kPathStart = static_cast<u32>(static_cast<i64>(method.len) + 1);
+    range_int<0, __int128_t{UINT32_MAX} + 1> method_length;
+    u32 path_start = 0;
+    if (!method_length.try_set(method.len) || !(method_length + range_int<1, 2>{}).to(&path_start))
+        return 0;
     u32 stored = 0;
     for (u32 i = 0; i < kCapped; i++) {
         const RouteParam& p = params[i];
         if (path.ptr == nullptr || p.value < path.ptr ||
             p.value + range_int{p.value_len}.template to<i64>() > path.ptr + (path.len))
             continue;
-        const u32 kOff =
-            static_cast<u32>(range_int{kPathStart}.template to<i64>() + (p.value - path.ptr));
+        range_int<0, __int128_t{UINT32_MAX} + 1> value_offset;
+        u32 offset = 0;
+        if (!value_offset.try_set(p.value - path.ptr) ||
+            !(range_int{path_start} + value_offset).to(&offset))
+            continue;
         out[stored] = {p.name,
                        p.name_len,
-                       reinterpret_cast<const char*>(synth + range_int{kOff}.template to<i64>()),
+                       reinterpret_cast<const char*>(synth + range_int{offset}.template to<i64>()),
                        p.value_len};
         stored = wrapping_add(range_int{stored}.template to<u32>(), u32{1});
     }
@@ -954,7 +960,11 @@ bool h2_defer_until_data_end(H2Dispatch<Loop>& d,
                 path = headers[i].value;
         }
         const u32 kCapped = param_count > kMaxRouteParams ? kMaxRouteParams : param_count;
-        const u32 kPathStart = static_cast<u32>(static_cast<i64>(method.len) + 1);
+        range_int<0, __int128_t{UINT32_MAX} + 1> method_length;
+        u32 path_start = 0;
+        if (!method_length.try_set(method.len) ||
+            !(method_length + range_int<1, 2>{}).to(&path_start))
+            return false;
         for (u32 i = 0; i < kCapped; i++) {
             const RouteParam& p = params[i];
             // Defensive: a trie-matched value is always within the raw path, so
@@ -962,13 +972,16 @@ bool h2_defer_until_data_end(H2Dispatch<Loop>& d,
             if (path.ptr == nullptr || p.value < path.ptr ||
                 p.value + range_int{p.value_len}.template to<i64>() > path.ptr + (path.len))
                 continue;
-            const u32 kOff = static_cast<u32>(range_int{kPathStart}.template to<i64>() +
-                                              static_cast<i64>(p.value - path.ptr));
+            range_int<0, __int128_t{UINT32_MAX} + 1> value_offset;
+            u32 offset = 0;
+            if (!value_offset.try_set(p.value - path.ptr) ||
+                !(range_int{path_start} + value_offset).to(&offset))
+                continue;
             h2->pending_route_params[stored] = {
                 p.name,
                 p.name_len,
                 reinterpret_cast<const char*>(h2->pending_synth +
-                                              range_int{kOff}.template to<i64>()),
+                                              range_int{offset}.template to<i64>()),
                 p.value_len};
             stored = wrapping_add(range_int{stored}.template to<u32>(), u32{1});
         }
@@ -2556,11 +2569,14 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
         const u32 storage_room = wrapping_sub(range_int{kRespStorageCap}.template to<u32>(),
                                               range_int{d.resp_len}.template to<u32>());
         const u32 room = storage_room < wire_room ? storage_room : wire_room;
-        d.resp_len = static_cast<u32>(
-            range_int{d.resp_len}.template to<i64>() +
-            range_int{grpc_pump_downstream(
-                          loop, conn, d.resp + range_int{d.resp_len}.template to<i64>(), room)}
-                .template to<i64>());
+        const u32 produced = grpc_pump_downstream(
+            loop, conn, d.resp + range_int{d.resp_len}.template to<i64>(), room);
+        u32 end = 0;
+        if (produced > room || !(range_int{d.resp_len} + range_int{produced}).to(&end)) {
+            loop->close_conn(conn);
+            return;
+        }
+        d.resp_len = end;
     }
     conn.h2->grpc.busy = false;
     if constexpr (requires {
