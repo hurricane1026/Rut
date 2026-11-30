@@ -20,6 +20,24 @@ TEST(rate_limit_enforce, missing_global_rejects_before_consuming_shard_budget) {
     CHECK(rate_limit_exceeded_with_limiters(shard, nullptr, rules, kTestRateLimitIds, input, 1000));
 }
 
+TEST(rate_limit_enforce, wide_signed_configuration_is_validated_without_u32_truncation) {
+    static_assert(rate_limit_emit_interval_us(INT64_MAX, 1) == 1);
+    static_assert(rate_limit_emit_interval_us(INT64_MAX, INT64_MAX) == 1'000'000);
+    CHECK(rate_limit_params_representable(INT64_MAX, INT64_MAX, 1));
+    CHECK(!rate_limit_params_representable(1, INT64_MAX, 1));
+    CHECK(!rate_limit_params_representable(5, 1, INT64_MAX));
+    CHECK(!rate_limit_params_representable(-1, 1, 1));
+    CHECK(!rate_limit_params_representable(1, -1, 1));
+    CHECK(!rate_limit_params_representable(1, 1, -1));
+
+    RateLimitRuleSet rules{};
+    REQUIRE_EQ(rules.add_rule(INT64_MAX, INT64_MAX, 1), 0);
+    CHECK_EQ(rules.rules[0].max, INT64_MAX);
+    CHECK_EQ(rules.rules[0].window_sec, INT64_MAX);
+    CHECK_EQ(rules.rules[0].emit_interval_us, 1'000'000ull);
+    CHECK_EQ(rules.add_rule(-1, 1, 1), -1);
+}
+
 TEST(rate_limit_enforce, missing_global_member_fails_closed) {
     struct Loop {
         RateLimiter rate_limiter{};

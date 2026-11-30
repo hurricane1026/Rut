@@ -29,7 +29,8 @@ constexpr u64 kMagic = 0x5255544e41544956ull;
 // Version 44 records the active probe TLS identity.
 // Version 45 records one-shot timers and supports persistent scalar locals across waits.
 // Version 46 permits timer callbacks without an automatic schedule.
-constexpr u32 kVersion = 46;
+// Version 47 combines timer support with signed 64-bit rate-limit policy fields and IDs.
+constexpr u32 kVersion = 47;
 struct StreamHeader {
     u64 magic;
     u32 version;

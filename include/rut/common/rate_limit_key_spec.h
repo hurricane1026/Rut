@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
@@ -73,31 +74,44 @@ enum class RateLimitScope : u8 {
 // per @rateLimit) — a request must pass them all (e.g. an anonymous per-IP cap
 // and a higher per-API-key cap coexist).
 struct RateLimitRule {
-    u32 max = 0;         // tokens per window (steady rate = max / window_sec)
-    u32 window_sec = 0;  // refill window
-    u32 burst = 0;       // bucket capacity; add_rule's 0 input is stored canonically as max
+    i64 max = 0;         // tokens per window (steady rate = max / window_sec)
+    i64 window_sec = 0;  // refill window
+    i64 burst = 0;       // bucket capacity; add_rule's 0 input is stored canonically as max
     RateLimitScope scope = RateLimitScope::Shard;
     u64 emit_interval_us = 0;  // µs between tokens (0 = rule disabled)
     u64 tau_us = 0;            // burst tolerance, in µs
     RateLimitKeySpec key{};
 };
 
+[[nodiscard]] constexpr bool rate_limit_u128_to_u64(__int128_t value, u64* out) {
+    if (out == nullptr || value < 0 || value > UINT64_MAX) return false;
+    u64 converted = 0;
+    if (add_overflow(value, __int128_t{0}, &converted)) return false;
+    *out = converted;
+    return true;
+}
+
 // Rate-limit GCRA arithmetic is precomputed during configuration. Keep the
 // interval exact (ceil rather than floor) so a configured window is never
 // shortened, and reject a burst whose tolerance cannot be represented in u64.
-[[nodiscard]] constexpr u64 rate_limit_emit_interval_us(u32 max, u32 window_sec) {
-    range_int<1, i64{UINT32_MAX} + 1> divisor;
-    if (!decltype(divisor)::try_from_i64(max, &divisor) || window_sec == 0) return 0;
-    const auto numerator = range_int(window_sec).scaled_by<1000000>();
-    const auto rounded = numerator + (divisor - range_int<1, 2>{});
-    return rounded.to_u64() / divisor.to_u64();
+[[nodiscard]] constexpr u64 rate_limit_emit_interval_us(i64 max, i64 window_sec) {
+    if (max <= 0 || window_sec <= 0) return 0;
+    __int128_t numerator = window_sec;
+    numerator *= 1000000;
+    numerator += max - 1;
+    const __int128_t quotient = numerator / max;
+    u64 result = 0;
+    return rate_limit_u128_to_u64(quotient, &result) ? result : 0;
 }
 
-inline bool rate_limit_params_representable(u32 max, u32 window_sec, u32 burst) {
+[[nodiscard]] inline bool rate_limit_params_representable(i64 max, i64 window_sec, i64 burst) {
+    if (max < 0 || window_sec < 0 || burst < 0) return false;
     if (max == 0 || window_sec == 0) return true;  // disabled rule
     if (burst == 0) burst = max;
     const u64 emit = rate_limit_emit_interval_us(max, window_sec);
-    return static_cast<u64>(static_cast<i64>(burst) - 1) <= UINT64_MAX / emit;
+    if (emit == 0) return false;
+    const __int128_t intervals = burst - 1;
+    return intervals <= UINT64_MAX / emit;
 }
 
 static constexpr u32 kMaxRateLimitRules = 4;
@@ -111,26 +125,29 @@ struct RateLimitRuleSet {
     // Append a rule; returns its index, or -1 if full. `burst == 0` defaults the
     // bucket capacity to `max`. Precomputes the GCRA params so the hot path is
     // division-free: emit = ceil(window/max) (µs per token), tau = (burst-1)·emit.
-    i32 add_rule(u32 max,
-                 u32 window_sec,
-                 u32 burst = 0,
-                 RateLimitScope scope = RateLimitScope::Shard) {
+    [[nodiscard]] i32 add_rule(i64 max,
+                               i64 window_sec,
+                               i64 burst = 0,
+                               RateLimitScope scope = RateLimitScope::Shard) {
         if (count >= kMaxRateLimitRules) return -1;
         if (!rate_limit_params_representable(max, window_sec, burst)) return -1;
+        const i64 capacity = burst == 0 ? max : burst;
+        const u64 emit = rate_limit_emit_interval_us(max, window_sec);
+        u64 tolerance = 0;
+        if (emit != 0) {
+            const __int128_t intervals = capacity - 1;
+            if (intervals < 0 || intervals > UINT64_MAX / emit) return -1;
+            const __int128_t tolerance_wide = intervals * emit;
+            if (!rate_limit_u128_to_u64(tolerance_wide, &tolerance)) return -1;
+        }
         RateLimitRule& r = rules[count];
         r.max = max;
         r.window_sec = window_sec;
-        r.burst = (burst == 0) ? max : burst;
+        r.burst = capacity;
         r.scope = scope;
         r.key = RateLimitKeySpec{};
-        if (max > 0 && window_sec > 0) {
-            const u64 emit = rate_limit_emit_interval_us(max, window_sec);
-            r.emit_interval_us = emit;
-            r.tau_us = (r.burst > 0 ? static_cast<u64>(static_cast<i64>(r.burst) - 1) : 0) * emit;
-        } else {
-            r.emit_interval_us = 0;  // disabled
-            r.tau_us = 0;
-        }
+        r.emit_interval_us = emit;
+        r.tau_us = tolerance;
         return static_cast<i32>(count++);
     }
 };

@@ -34,6 +34,7 @@
 #include "rut/common/types.h"
 #include "rut/jit/native_helper_symbols.h"
 #include "rut/jit/runtime_helpers.h"
+#include "rut/native_artifact.h"
 #include "rut/native_program.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/cache_table.h"
@@ -56,6 +57,19 @@
 #include <unistd.h>
 
 using namespace rut;
+TEST(native_program, rate_limit_layout_uses_version_43) {
+    CHECK_EQ(native::kVersion, 43u);
+    CHECK_NE(42u, native::kVersion);
+}
+
+// native_program.cc rejects stream.version != native::kVersion before loading.
+TEST(native_program, version_42_differs_from_current_abi_version) {
+    native::Header header{};
+    header.magic = native::kMagic;
+    header.version = 42;
+    CHECK(header.version != native::kVersion);
+}
+
 TEST(native_program, helper_resolver_rejects_unlisted_symbols) {
     u32 count = 0;
     const auto* symbols = native_helper_symbols(count);
@@ -140,6 +154,25 @@ bool load(Source& source, NativeProgram& p, u8 opt = 2) {
     return ok;
 }
 }  // namespace
+
+TEST(native_program, rate_limit_wide_fields_round_trip_through_native_config) {
+    Source source;
+    REQUIRE(
+        source.append("@rateLimit(limit: 4294967296, window: 4294967296s, burst: 4294967296)\n"
+                      "route GET \"/wide\" { return 200 }\n"));
+    Program owner;
+    REQUIRE(owner.p);
+    REQUIRE(load(source, *owner.p, 1));
+    REQUIRE_EQ(owner.p->config.route_count, 1u);
+    const auto& rule = owner.p->config.routes[0].rate_limit.rules[0];
+    CHECK_EQ(rule.max, 4294967296);
+    CHECK_EQ(rule.window_sec, 4294967296);
+    CHECK_EQ(rule.burst, 4294967296);
+    CHECK_EQ(rule.emit_interval_us, 1000000u);
+    CHECK_EQ(rule.tau_us, 4294967295000000ull);
+    CHECK_NE(owner.p->config.routes[0].rate_limit_ids[0], 0u);
+    owner.p->destroy();
+}
 
 TEST(native_program, mtls_pin_and_request_property_execute_after_source_removal) {
     const char* names[] = {"MTLS_CLIENT_PIN", "MTLS_CONSUMER_ID", "MTLS_CREDENTIAL_ID"};

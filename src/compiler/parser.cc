@@ -5798,6 +5798,39 @@ struct Parser {
         return true;
     }
 
+    [[nodiscard]] static bool dur_lit_to_rate_limit_seconds_i64(Str t, i64* out) {
+        if (out == nullptr) return false;
+        u64 digits = 0;
+        u32 i = 0;
+        for (; i < t.len; i++) {
+            range_int<0, 10> parsed_digit;
+            if (!parsed_digit.try_set(t.ptr[i] - '0')) break;
+            const u64 digit = parsed_digit.to_u64();
+            if (digits > (UINT64_MAX - digit) / 10) return false;
+            digits = digits * 10 + digit;
+        }
+        if (i == 0 || digits == 0) return false;
+        const Str unit{t.ptr + i, t.len - i};
+        u64 seconds = 0;
+        if (unit.eq({"ms", 2})) {
+            seconds = digits / 1000 + (digits % 1000 != 0 ? 1 : 0);
+        } else if (unit.eq({"s", 1})) {
+            seconds = digits;
+        } else if (unit.eq({"m", 1})) {
+            if (digits > UINT64_MAX / 60) return false;
+            seconds = digits * 60;
+        } else if (unit.eq({"h", 1})) {
+            if (digits > UINT64_MAX / 3600) return false;
+            seconds = digits * 3600;
+        } else {
+            return false;
+        }
+        range_int<0, __int128_t{INT64_MAX} + 1> checked;
+        if (!checked.try_set(seconds)) return false;
+        *out = checked.to<i64>();
+        return true;
+    }
+
     // Convert a duration literal to the exact whole-second representation used
     // by response_read_timeout. This intentionally does not share the rounded
     // decorator conversion above and never clamps or saturates.
@@ -5931,9 +5964,9 @@ struct Parser {
                 return frontend_error(FrontendError::UnexpectedToken, deco.span, deco.name);
             auto lim = expect(TokenType::IntLit);
             if (!lim) return core::make_unexpected(lim.error());
-            auto parsed_maxv = parse_integer_literal<UINT32_MAX>(*lim.value());
+            auto parsed_maxv = parse_integer_literal<INT64_MAX>(*lim.value());
             if (!parsed_maxv) return core::make_unexpected(parsed_maxv.error());
-            const u32 kMaxv = parsed_maxv.value().to<u32>();
+            const i64 kMaxv = parsed_maxv.value().template to<i64>();
             if (!expect(TokenType::Comma))
                 return frontend_error(FrontendError::UnexpectedToken, deco.span, deco.name);
             auto win_kw = expect(TokenType::Ident);
@@ -5943,16 +5976,16 @@ struct Parser {
                 return frontend_error(FrontendError::UnexpectedToken, deco.span, deco.name);
             auto dur = expect(TokenType::DurLit);
             if (!dur) return core::make_unexpected(dur.error());
-            u32 kWin = 0;
+            i64 kWin = 0;
             if (kMaxv == 0)
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       span_from(*lim.value()),
                                       lit_str("rate-limit limit must be greater than zero"));
-            if (!dur_lit_to_rate_limit_seconds(dur.value()->text, &kWin))
-                return frontend_error(
-                    FrontendError::UnsupportedSyntax,
-                    span_from(*dur.value()),
-                    lit_str("rate-limit window must round up to between 1 and 4294967295 seconds"));
+            if (!dur_lit_to_rate_limit_seconds_i64(dur.value()->text, &kWin))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      span_from(*dur.value()),
+                                      lit_str("rate-limit window must round up to between 1 and "
+                                              "9223372036854775807 seconds"));
             // Optional trailing named args, in any order:
             //   by: <key>     — single source or [list]; `ip` or
             //                    header/query/cookie/param("name"). Default per-IP.
@@ -5996,9 +6029,9 @@ struct Parser {
                     auto bv = expect(TokenType::IntLit);
                     if (!bv) return core::make_unexpected(bv.error());
                     burst_span = span_from(*bv.value());
-                    auto parsed_b = parse_integer_literal<UINT32_MAX>(*bv.value());
+                    auto parsed_b = parse_integer_literal<INT64_MAX>(*bv.value());
                     if (!parsed_b) return core::make_unexpected(parsed_b.error());
-                    const u32 kB = parsed_b.value().to<u32>();
+                    const i64 kB = parsed_b.value().template to<i64>();
                     deco.rate_limit_burst = kB;
                 } else {
                     return frontend_error(FrontendError::UnsupportedSyntax,
@@ -6008,7 +6041,7 @@ struct Parser {
             }
             if (!expect(TokenType::RParen))
                 return frontend_error(FrontendError::UnexpectedToken, deco.span, deco.name);
-            const u32 burst = deco.rate_limit_burst == 0 ? kMaxv : deco.rate_limit_burst;
+            const i64 burst = deco.rate_limit_burst == 0 ? kMaxv : deco.rate_limit_burst;
             if (!rate_limit_params_representable(kMaxv, kWin, burst))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,

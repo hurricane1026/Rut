@@ -260,6 +260,20 @@ TEST_F(RealLoopF, poll_command_rate_limit_adopts_semantic_ids) {
                               1000));
 }
 
+TEST_F(RealLoopF, rate_limit_negative_route_mutations_are_atomic) {
+    REQUIRE(self.ok);
+    RouteConfig cfg{};
+    REQUIRE(cfg.add_static("/limited", kRouteMethodGet, 204));
+    REQUIRE(cfg.set_route_rate_limit(0, 3, 60, 4));
+    const RateLimitRule saved = cfg.routes[0].rate_limit.rules[0];
+    const u64 saved_id = cfg.routes[0].rate_limit_ids[0];
+    CHECK_FALSE(cfg.set_route_rate_limit(0, -1, 60, 4));
+    CHECK(rate_limit_rule_identity_equal(saved, cfg.routes[0].rate_limit.rules[0]));
+    CHECK_EQ(saved_id, cfg.routes[0].rate_limit_ids[0]);
+    CHECK_FALSE(cfg.add_route_rate_limit_rule(0, 3, -1));
+    CHECK_EQ(cfg.routes[0].rate_limit.count, 1u);
+}
+
 TEST_F(RealLoopF, poll_command_shard_rate_limit_preserves_history) {
     REQUIRE(self.ok);
     RouteConfig initial{};

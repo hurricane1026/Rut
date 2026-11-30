@@ -4135,7 +4135,7 @@ TEST(frontend, rate_limit_invalid_limit_and_window_have_actionable_diagnostics) 
     };
     const char* details[] = {
         "rate-limit limit must be greater than zero",
-        "rate-limit window must round up to between 1 and 4294967295 seconds",
+        "rate-limit window must round up to between 1 and 9223372036854775807 seconds",
     };
     for (u32 i = 0; i < 2; i++) {
         auto lexed = lex(lit(sources[i]));
@@ -4176,7 +4176,7 @@ TEST(frontend, rate_limit_window_rounding_and_range_boundaries) {
     CHECK_EQ(hir.value().routes[0].rate_limit.rules[0].window_sec, 1u);
 
     const char* invalid =
-        "@rateLimit(limit: 1, window: 4294967296s)\nroute GET \"/x\" { return 200 }\n";
+        "@rateLimit(limit: 1, window: 9223372036854775807h)\nroute GET \"/x\" { return 200 }\n";
     lexed = lex(lit(invalid));
     REQUIRE(lexed);
     ast = parse_file_heap(lexed.value());
@@ -4184,9 +4184,55 @@ TEST(frontend, rate_limit_window_rounding_and_range_boundaries) {
     CHECK_EQ(ast.error().code, FrontendError::UnsupportedSyntax);
     CHECK_EQ(ast.error().span.line, 1u);
     CHECK_EQ(ast.error().span.col, 30u);
-    CHECK_EQ(ast.error().span.end - ast.error().span.start, 11u);
+    CHECK_EQ(ast.error().span.end - ast.error().span.start, 20u);
     CHECK(ast.error().detail.eq(
-        lit("rate-limit window must round up to between 1 and 4294967295 seconds")));
+        lit("rate-limit window must round up to between 1 and 9223372036854775807 seconds")));
+}
+
+TEST(frontend, rate_limit_wide_values_reach_hir_without_u32_truncation) {
+    const char* source =
+        "@rateLimit(limit: 4294967296, window: 4294967296s, burst: 4294967296)\n"
+        "route GET \"/wide\" { return 200 }\n";
+    auto lexed = lex(lit(source));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    CHECK_EQ(ast.value().items[0].route.decorators[0].rate_limit_max, 4294967296);
+    CHECK_EQ(ast.value().items[0].route.decorators[0].rate_limit_window_sec, 4294967296);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    const auto& rule = hir.value().routes[0].rate_limit.rules[0];
+    CHECK_EQ(rule.max, 4294967296);
+    CHECK_EQ(rule.window_sec, 4294967296);
+    CHECK_EQ(rule.burst, 4294967296);
+    CHECK_EQ(rule.emit_interval_us, 1000000u);
+}
+
+TEST(frontend, rate_limit_wide_values_survive_mir_and_rir_lowering) {
+    const char* source =
+        "@rateLimit(limit: 4294967296, window: 4294967296s, burst: 4294967296)\n"
+        "route GET \"/wide-mir\" { return 200 }\n";
+    auto lexed = lex(lit(source));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    CHECK_EQ(mir.value().functions[0].rate_limit.rules[0].max, 4294967296);
+    CHECK_EQ(mir.value().functions[0].rate_limit.rules[0].window_sec, 4294967296);
+    CHECK_EQ(mir.value().functions[0].rate_limit.rules[0].burst, 4294967296);
+    CHECK_EQ(mir.value().functions[0].rate_limit.rules[0].emit_interval_us, 1000000u);
+    CHECK_EQ(mir.value().functions[0].rate_limit.rules[0].tau_us, 4294967295000000ull);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK_EQ(rir.module.functions[0].rate_limit.rules[0].max, 4294967296);
+    CHECK_EQ(rir.module.functions[0].rate_limit.rules[0].window_sec, 4294967296);
+    CHECK_EQ(rir.module.functions[0].rate_limit.rules[0].burst, 4294967296);
+    CHECK_EQ(rir.module.functions[0].rate_limit.rules[0].emit_interval_us, 1000000u);
+    CHECK_EQ(rir.module.functions[0].rate_limit.rules[0].tau_us, 4294967295000000ull);
+    rir.destroy();
 }
 
 TEST(frontend, rate_limit_preserves_four_rules_per_route) {

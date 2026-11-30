@@ -245,11 +245,31 @@ inline u64 rate_limit_id_mix_u32(u64 hash, u32 value) {
     return rate_limit_id_mix(hash, &value, sizeof(value));
 }
 
+[[nodiscard]] inline u64 rate_limit_id_mix_u64_le(u64 hash, u64 value) {
+    for (u32 i = 0; i < 8; i++) {
+        range_int<0, 256> byte;
+        if (!byte.try_set(value & 0xffu)) return 0;
+        const u8 encoded = byte.to<u8>();
+        hash = rate_limit_id_mix(hash, &encoded, 1);
+        value >>= 8;
+    }
+    return hash;
+}
+
+[[nodiscard]] inline bool rate_limit_nonnegative_u64(i64 value, u64* out) {
+    if (out == nullptr || value < 0) return false;
+    range_int<0> checked;
+    if (!checked.try_set(value)) return false;
+    *out = checked.to_u64();
+    return true;
+}
+
 inline u8 rate_limit_header_name_lower(u8 c) {
     return (c >= 'A' && c <= 'Z') ? u8(range_int{c}.template to<i64>() + ('a' - 'A')) : c;
 }
 
-inline bool rate_limit_rule_identity_equal(const RateLimitRule& lhs, const RateLimitRule& rhs) {
+[[nodiscard]] inline bool rate_limit_rule_identity_equal(const RateLimitRule& lhs,
+                                                         const RateLimitRule& rhs) {
     if (lhs.max != rhs.max || lhs.window_sec != rhs.window_sec || lhs.burst != rhs.burst ||
         lhs.scope != rhs.scope || lhs.emit_interval_us != rhs.emit_interval_us ||
         lhs.tau_us != rhs.tau_us || lhs.key.count != rhs.key.count)
@@ -271,7 +291,7 @@ inline bool rate_limit_rule_identity_equal(const RateLimitRule& lhs, const RateL
     return true;
 }
 
-inline u64 rate_limit_route_id(const RouteEntry& route) {
+[[nodiscard]] inline u64 rate_limit_route_id(const RouteEntry& route) {
     u64 hash = 14695981039346656037ull;
     const u8 version = 1;
     hash = rate_limit_id_mix(hash, &version, sizeof(version));
@@ -286,12 +306,35 @@ inline u64 rate_limit_route_id(const RouteEntry& route) {
 }
 
 inline u64 rate_limit_rule_id(u64 route_id, const RateLimitRule& rule, u32 duplicate_rank) {
+    if (rule.max < 0 || rule.window_sec < 0 || rule.burst < 0) return 0;
     u64 hash = route_id;
-    const u8 domain = 2;
+    const bool legacy = rule.max >= 0 && rule.max <= UINT32_MAX && rule.window_sec >= 0 &&
+                        rule.window_sec <= UINT32_MAX && rule.burst >= 0 &&
+                        rule.burst <= UINT32_MAX;
+    const u8 domain = legacy ? 2 : 3;
     hash = rate_limit_id_mix(hash, &domain, sizeof(domain));
-    hash = rate_limit_id_mix_u32(hash, rule.max);
-    hash = rate_limit_id_mix_u32(hash, rule.window_sec);
-    hash = rate_limit_id_mix_u32(hash, rule.burst);
+    if (legacy) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> max;
+        range_int<0, __int128_t{UINT32_MAX} + 1> window_sec;
+        range_int<0, __int128_t{UINT32_MAX} + 1> burst;
+        if (!max.try_set(rule.max) || !window_sec.try_set(rule.window_sec) ||
+            !burst.try_set(rule.burst))
+            return 0;
+        hash = rate_limit_id_mix_u32(hash, max.to<u32>());
+        hash = rate_limit_id_mix_u32(hash, window_sec.to<u32>());
+        hash = rate_limit_id_mix_u32(hash, burst.to<u32>());
+    } else {
+        u64 max_u64 = 0;
+        u64 window_u64 = 0;
+        u64 burst_u64 = 0;
+        if (!rate_limit_nonnegative_u64(rule.max, &max_u64) ||
+            !rate_limit_nonnegative_u64(rule.window_sec, &window_u64) ||
+            !rate_limit_nonnegative_u64(rule.burst, &burst_u64))
+            return 0;
+        hash = rate_limit_id_mix_u64_le(hash, max_u64);
+        hash = rate_limit_id_mix_u64_le(hash, window_u64);
+        hash = rate_limit_id_mix_u64_le(hash, burst_u64);
+    }
     const u8 scope = static_cast<u8>(rule.scope);
     hash = rate_limit_id_mix(hash, &scope, sizeof(scope));
     hash = rate_limit_id_mix(hash, &rule.emit_interval_us, sizeof(rule.emit_interval_us));
@@ -322,6 +365,7 @@ inline bool rate_limit_route_shape_valid(const RouteEntry& route) {
         const auto& rule = route.rate_limit.rules[i];
         if (rule.scope != RateLimitScope::Shard && rule.scope != RateLimitScope::Global)
             return false;
+        if (rule.max < 0 || rule.window_sec < 0 || rule.burst < 0) return false;
         if (rule.max == 0 || rule.window_sec == 0) {
             if (rule.emit_interval_us != 0 || rule.tau_us != 0) return false;
         } else {
@@ -329,9 +373,12 @@ inline bool rate_limit_route_shape_valid(const RouteEntry& route) {
             if (!rate_limit_params_representable(rule.max, rule.window_sec, rule.burst))
                 return false;
             const u64 emit = rate_limit_emit_interval_us(rule.max, rule.window_sec);
-            const u32 burst = rule.burst;
-            if (rule.emit_interval_us != emit ||
-                rule.tau_us != u64(range_int{burst}.template to<i64>() - 1) * emit)
+            const i64 burst = rule.burst;
+            const i64 tolerance_intervals = burst - 1;
+            const __int128_t tolerance_wide = __int128_t{tolerance_intervals} * emit;
+            u64 expected_tolerance = 0;
+            if (!rate_limit_u128_to_u64(tolerance_wide, &expected_tolerance) ||
+                rule.emit_interval_us != emit || rule.tau_us != expected_tolerance)
                 return false;
         }
         if (rule.key.count > kMaxRateLimitKeyComponents) return false;
@@ -1378,17 +1425,17 @@ public:
     // replacing any existing rules. 0/0 leaves the route unlimited. Returns false
     // on a bad index or unrepresentable policy. For stacked rules use
     // add_route_rate_limit_rule; refine the key with add_route_rate_limit_key.
-    bool set_route_rate_limit(u32 idx, u32 max, u32 window_sec, u32 burst = 0);
+    [[nodiscard]] bool set_route_rate_limit(u32 idx, i64 max, i64 window_sec, i64 burst = 0);
 
     // Append an additional rate-limit rule to a route (stacking): a request must
     // pass every rule. `scope` selects per-shard (default) or process-shared global; `burst`
     // is the bucket capacity (0 → defaults to `max`). Returns false on a bad index
     // or when the rule set is full. Failed mutations leave existing metadata intact.
-    bool add_route_rate_limit_rule(u32 idx,
-                                   u32 max,
-                                   u32 window_sec,
-                                   RateLimitScope scope = RateLimitScope::Shard,
-                                   u32 burst = 0);
+    [[nodiscard]] bool add_route_rate_limit_rule(u32 idx,
+                                                 i64 max,
+                                                 i64 window_sec,
+                                                 RateLimitScope scope = RateLimitScope::Shard,
+                                                 i64 burst = 0);
 
     // Append one metering-key component to a route's *most recently added* rule
     // (IP / header / query / cookie / param). With no components a rule meters

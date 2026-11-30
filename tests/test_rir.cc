@@ -1,3 +1,4 @@
+#include "rut/common/rate_limit_key_spec.h"
 #include "rut/common/ws_message.h"
 #include "rut/compiler/ast.h"
 #include "rut/compiler/call_liveness.h"
@@ -11,6 +12,15 @@
 
 using namespace rut;
 using namespace rut::rir;
+
+TEST(RirRateLimit, WideRuleFieldsRemainSigned64ThroughRuleSet) {
+    RateLimitRuleSet rules{};
+    REQUIRE_EQ(rules.add_rule(4294967296, 4294967296, 4294967296), 0);
+    CHECK_EQ(rules.rules[0].max, 4294967296);
+    CHECK_EQ(rules.rules[0].window_sec, 4294967296);
+    CHECK_EQ(rules.rules[0].burst, 4294967296);
+    CHECK_EQ(rules.rules[0].emit_interval_us, 1000000u);
+}
 
 // ── Helpers ─────────────────────────────────────────────────────────
 

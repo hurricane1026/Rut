@@ -546,8 +546,9 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
 #endif
 }
 
-bool RouteConfig::set_route_rate_limit(u32 idx, u32 max, u32 window_sec, u32 burst) {
+[[nodiscard]] bool RouteConfig::set_route_rate_limit(u32 idx, i64 max, i64 window_sec, i64 burst) {
     if (idx >= route_count) return false;
+    if (max < 0 || window_sec < 0 || burst < 0) return false;
     RateLimitRuleSet replacement{};
     if (max > 0 && window_sec > 0 && replacement.add_rule(max, window_sec, burst) < 0) return false;
 
@@ -563,8 +564,8 @@ bool RouteConfig::set_route_rate_limit(u32 idx, u32 max, u32 window_sec, u32 bur
     return false;
 }
 
-bool RouteConfig::add_route_rate_limit_rule(
-    u32 idx, u32 max, u32 window_sec, RateLimitScope scope, u32 burst) {
+[[nodiscard]] bool RouteConfig::add_route_rate_limit_rule(
+    u32 idx, i64 max, i64 window_sec, RateLimitScope scope, i64 burst) {
     if (idx >= route_count) return false;
     RouteEntry& route = routes[idx];
     const RateLimitRuleSet previous_rules = route.rate_limit;
