@@ -9,7 +9,8 @@
 namespace rut {
 
 template <typename Size>
-using BufferLength = range_int<0, __is_same(Size, i64) ? kI64ExclusiveEnd : i64{UINT32_MAX} + 1>;
+using BufferLength =
+    range_int<0, __is_same(Size, i64) ? kI64ExclusiveEnd : __int128_t{UINT32_MAX} + 1>;
 
 template <typename Size>
 struct BasicBuffer;
@@ -49,7 +50,7 @@ struct BasicView {
     // Read: copy data out of the view.
     [[nodiscard]] Size read(u8* dst, i64 max) const noexcept {
         BufferLength<Size> count;
-        if (!ptr_ || !len_.try_nonempty_prefix(max, &count)) return 0;
+        if (!ptr_ || !len_.try_positive_min(max, &count)) return 0;
         __builtin_memmove(dst, ptr_, count.to_u64());
         return count.template to<Size>();
     }
@@ -120,16 +121,19 @@ public:
     // Write up to n bytes into this buffer, returning the number copied.
     [[nodiscard]] Size write(const u8* src, i64 n) noexcept {
         Length written;
-        copy_prefix(src, n, &written);
+        append_up_to_capacity(src, n, &written);
         return written.template to<Size>();
     }
 
-    // Append the prefix that fits. Call write() when the caller needs its length.
-    void append_prefix(const u8* src, i64 n) noexcept { copy_prefix(src, n, nullptr); }
+    // Append up to n bytes that fit. Call write() when the caller needs its length.
+    void append_up_to_capacity(const u8* src, i64 n) noexcept {
+        append_up_to_capacity(src, n, nullptr);
+    }
 
     [[nodiscard]] Size read(u8* dst, i64 max) const noexcept {
         BufferLength<Size> count;
-        if (!ptr_ || !len_.try_nonempty_prefix(max, &count)) return 0;
+        const Length current{len_};
+        if (!ptr_ || !current.try_positive_min(max, &count)) return 0;
         __builtin_memmove(dst, ptr_, count.to_u64());
         return count.template to<Size>();
     }
@@ -141,7 +145,7 @@ public:
         if (released_) RUT_TRAP("Buffer::release called twice");
         if (!ptr_) return BasicView<Size>();  // invalid buffer → empty BasicView<Size>, no lock
         released_ = true;
-        return BasicView<Size>(ptr_, len_, this);
+        return BasicView<Size>(ptr_, Length{len_}, this);
     }
 
     void reset() noexcept {
@@ -157,7 +161,7 @@ public:
     // Returns pointer past current data; write_avail() bytes available.
     [[nodiscard]] u8* write_ptr() noexcept {
         if (released_) RUT_TRAP("Buffer::write_ptr: buffer has a live view");
-        return ptr_ ? ptr_ + len_.index() : nullptr;
+        return ptr_ ? ptr_ + Length{len_}.index() : nullptr;
     }
 
     [[nodiscard]] Size write_avail() const noexcept {
@@ -171,7 +175,8 @@ public:
         if (!ptr_) commit_failed("buffer has no storage", n);
         const auto kAvailable = available();
         Length written;
-        if (!kAvailable.try_count(n, &written)) commit_failed("write exceeds capacity", n);
+        if (n < 0 || n > kAvailable || !written.try_set(n))
+            commit_failed("write exceeds capacity", n);
         advance(kAvailable, written);
     }
 
@@ -179,18 +184,21 @@ public:
     void set_len(i64 n) noexcept {
         if (released_) RUT_TRAP("Buffer::set_len: buffer has a live view");
         if (!ptr_) RUT_TRAP("Buffer::set_len: buffer has no storage");
-        if (!cap_.try_count(n, &len_))
+        Length next;
+        if (n < 0 || n > Length{cap_} || !next.try_set(n))
             RUT_TRAP("Buffer::set_len: invalid length (%" PRId64 ", capacity=%" PRId64 ")",
                      n,
-                     cap_.value());
+                     Length{cap_}.value());
+        len_ = next;
     }
 
     // Drop the first n already-consumed bytes, shifting the remainder to the front.
     void consume(i64 n) noexcept {
         if (released_) RUT_TRAP("Buffer::consume: buffer has a live view");
         Length consumed;
-        if (!len_.try_nonempty_prefix(n, &consumed)) return;
-        const auto kRemaining = (len_ - consumed).max(range_int<0, 1>{});
+        const Length current{len_};
+        if (!current.try_positive_min(n, &consumed)) return;
+        const auto kRemaining = (current - consumed).max(range_int<0, 1>{});
         if (kRemaining.value())
             __builtin_memmove(ptr_, ptr_ + consumed.index(), kRemaining.to_u64());
         len_ = kRemaining;
@@ -206,40 +214,44 @@ public:
     // Forceful reinit — only for connection reset (all Views must be dead).
     // Caller guarantees no live Views reference this BasicBuffer.
     void bind(u8* ptr, i64 cap) noexcept {
-        if (!Length::try_from_i64(cap, &cap_))
+        Length checked_cap;
+        if (!checked_cap.try_set(cap))
             RUT_TRAP("Buffer::bind: invalid capacity (%" PRId64 ")", cap);
         ptr_ = ptr;
+        cap_ = checked_cap;
         len_ = {};
         released_ = false;
     }
 
-    [[nodiscard]] Size len() const noexcept { return len_.template to<Size>(); }
-    [[nodiscard]] i64 capacity() const noexcept { return cap_.value(); }
+    [[nodiscard]] Size len() const noexcept { return Length{len_}.template to<Size>(); }
+    [[nodiscard]] i64 capacity() const noexcept { return Length{cap_}.value(); }
 
     [[nodiscard]] u32 capacity_u32() const noexcept
         requires(__is_same(Size, u32))
     {
-        return cap_.template to<u32>();
+        return Length{cap_}.template to<u32>();
     }
     bool valid() const noexcept { return ptr_ != nullptr; }
     bool is_released() const noexcept { return released_; }
 
 private:
-    [[nodiscard]] Length available() const noexcept { return (cap_ - len_).max(range_int<0, 1>{}); }
+    [[nodiscard]] Length available() const noexcept {
+        return (Length{cap_} - Length{len_}).max(range_int<0, 1>{});
+    }
 
     void advance(Length available, Length written) noexcept {
         // Subtract the unwritten tail from capacity so no sum of two unbounded
         // i64 quantities is ever formed. The caller bounds written by available.
-        len_ = (cap_ - (available - written).max(range_int<0, 1>{})).max(range_int<0, 1>{});
+        len_ = (Length{cap_} - (available - written).max(range_int<0, 1>{})).max(range_int<0, 1>{});
     }
 
-    void copy_prefix(const u8* src, i64 n, Length* copied) noexcept {
-        if (released_) RUT_TRAP("Buffer::copy_prefix: buffer has a live view");
+    void append_up_to_capacity(const u8* src, i64 n, Length* copied) noexcept {
+        if (released_) RUT_TRAP("Buffer::append_up_to_capacity: buffer has a live view");
         if (!ptr_) return;
         const auto kAvailable = available();
         Length written;
-        if (!kAvailable.try_nonempty_prefix(n, &written)) return;
-        __builtin_memmove(ptr_ + len_.index(), src, written.to_u64());
+        if (!kAvailable.try_positive_min(n, &written)) return;
+        __builtin_memmove(ptr_ + Length{len_}.index(), src, written.to_u64());
         advance(kAvailable, written);
         if (copied) *copied = written;
     }
@@ -248,15 +260,15 @@ private:
                                                               i64 n) const noexcept {
         RUT_TRAP("Buffer::commit: %s (length=%" PRId64 ", capacity=%" PRId64 ", bytes=%" PRId64 ")",
                  reason,
-                 len_.value(),
-                 cap_.value(),
+                 Length{len_}.value(),
+                 Length{cap_}.value(),
                  n);
     }
 
     friend struct BasicView<Size>;
     u8* ptr_ = nullptr;
-    Length cap_;
-    Length len_;
+    Length cap_{};
+    Length len_{};
     bool released_ = false;
 };
 
