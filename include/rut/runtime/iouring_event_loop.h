@@ -4543,8 +4543,10 @@ public:
             relay_budget_bytes = static_cast<u32>(static_cast<i64>(relay_budget_bytes) - n);
             relay_pulled_bytes = wrapping_add(relay_pulled_bytes, static_cast<u64>(n));
             r.segment_sent = 0;
-            // RUT_INTEGER_RANGE: existing caller discards the overflow status.
-            (void)add_overflow(r.body_bytes, static_cast<u64>(r.segment_len), &r.body_bytes);
+            if (!try_add_to(&r.body_bytes, r.segment_len)) {
+                close_conn(c);
+                return;
+            }
             c.resp_body_remaining = static_cast<u32>(static_cast<i64>(c.resp_body_remaining) -
                                                      static_cast<i64>(r.segment_len));
             refresh_relay_progress_timer(c);
@@ -4592,8 +4594,10 @@ public:
         relay_written_bytes = wrapping_add(relay_written_bytes, static_cast<u64>(n));
         if (study_inside_cq)
             study_cq_splice_bytes = wrapping_add(study_cq_splice_bytes, static_cast<u64>(n));
-        // RUT_INTEGER_RANGE: existing caller discards the overflow status.
-        (void)add_overflow(c.resp_body_sent, static_cast<u64>(n), &c.resp_body_sent);
+        if (!try_add_to(&c.resp_body_sent, n)) {
+            close_conn(c);
+            return;
+        }
         refresh_relay_progress_timer(c);
         if (r.segment_sent != r.segment_len) {
             // A partial synchronous splice is still runnable.  Spend the
