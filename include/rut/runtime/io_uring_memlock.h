@@ -171,9 +171,9 @@ constexpr u64 io_uring_startup_min_locked_bytes(u32 shard_count,
                                                 u64 optional_per_shard) {
     using namespace iouring_memlock_detail;
     const u64 required = saturating_mul(required_per_shard, shard_count);
-    const u64 earlier_optional = saturating_mul(
-        optional_per_shard,
-        shard_count == 0 ? 0 : static_cast<u64>(range_int{shard_count}.template to<i64>() - 1));
+    const u32 earlier_shards =
+        (range_int{shard_count} - range_int<1, 2>{}).max(range_int<0, 1>{}).template to<u32>();
+    const u64 earlier_optional = saturating_mul(optional_per_shard, earlier_shards);
     return saturating_add(required, earlier_optional);
 }
 

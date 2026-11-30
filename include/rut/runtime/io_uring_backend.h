@@ -543,12 +543,12 @@ private:
             record_enter_error(flushed);
             return false;
         }
-        if (static_cast<u32>(flushed) > pending) {
+        range_int<0, __int128_t{INT32_MAX} + 1> completed;
+        if (!completed.try_set(flushed) || completed.to<u32>() > pending ||
+            !(range_int{pending} - completed).to(&pending)) {
             fatal_error.store(EPROTO, std::memory_order_release);
             return false;
         }
-        pending = static_cast<u32>(range_int{pending}.template to<i64>() -
-                                   range_int{flushed}.template to<i64>());
         return true;
     }
 
