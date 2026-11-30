@@ -1608,12 +1608,14 @@ u32 EpollBackend::wait(
                                 ss.src + range_int{ss.offset}.template to<i64>(),
                                 static_cast<i32>(ss.remaining));
                             if (kWritten > 0) {
-                                ss.offset =
-                                    static_cast<u32>(range_int{ss.offset}.template to<i64>() +
-                                                     range_int{kWritten}.template to<i64>());
-                                ss.remaining =
-                                    static_cast<u32>(range_int{ss.remaining}.template to<i64>() -
-                                                     range_int{kWritten}.template to<i64>());
+                                range_int<1, __int128_t{UINT32_MAX} + 1> completed;
+                                if (!completed.try_set(kWritten) ||
+                                    !advance_send_bytes(
+                                        &ss.offset, &ss.remaining, completed.to<u32>())) {
+                                    result = -EOVERFLOW;
+                                    ss.remaining = 0;
+                                    break;
+                                }
                                 continue;
                             }
                             const i32 kSslError = get_tls_hooks()->ssl_get_error(ssl, kWritten);
@@ -1647,9 +1649,13 @@ u32 EpollBackend::wait(
                                   MSG_NOSIGNAL | ss.msg_flags);
                     } while (nw < 0 && errno == EINTR);
                     if (nw > 0) {
-                        ss.offset = static_cast<u32>(range_int{ss.offset}.template to<i64>() + nw);
-                        ss.remaining =
-                            static_cast<u32>(range_int{ss.remaining}.template to<i64>() - nw);
+                        range_int<1, __int128_t{UINT32_MAX} + 1> completed;
+                        if (!completed.try_set(nw) ||
+                            !advance_send_bytes(&ss.offset, &ss.remaining, completed.to<u32>())) {
+                            result = -EOVERFLOW;
+                            ss.remaining = 0;
+                            break;
+                        }
                         made_progress = true;
                         if (ss.type == IoEventType::UpstreamSend && conns && conn_id < max_conns) {
                             Connection& c = conns[conn_id];

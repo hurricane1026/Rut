@@ -2221,10 +2221,10 @@ u32 IoUringBackend::wait(IoEvent* events,
                     } else {
                         const ssize_t n = ::sendfile(ss.fd, ss.file_fd, &pos, ss.remaining);
                         if (n > 0) {
-                            ss.offset =
-                                static_cast<u32>(range_int{ss.offset}.template to<i64>() + n);
-                            ss.remaining =
-                                static_cast<u32>(range_int{ss.remaining}.template to<i64>() - n);
+                            range_int<1, __int128_t{UINT32_MAX} + 1> completed;
+                            if (!completed.try_set(n) ||
+                                !advance_send_bytes(&ss.offset, &ss.remaining, completed.to<u32>()))
+                                result = -EOVERFLOW;
                         } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
                             result = -errno;
                         }
