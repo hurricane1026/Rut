@@ -17,16 +17,16 @@ struct LiveDnsSnapshot {
         LiveDnsSnapshot next{};
         next.count = size;
         next.stale_until = deadline;
-        for (u32 i = 0; i < size; ++i) {
+        for (i32 i = 0; i < static_cast<i32>(size); ++i) {
             if (!ips[i]) return false;
-            u32 j = i;
+            i32 j = i;
             while (j && ntohl(next.addresses[j - 1]) > ntohl(ips[i])) {
                 next.addresses[j] = next.addresses[j - 1];
                 --j;
             }
             next.addresses[j] = ips[i];
         }
-        for (u32 i = 1; i < size; ++i)
+        for (i32 i = 1; i < static_cast<i32>(size); ++i)
             if (next.addresses[i - 1] == next.addresses[i]) return false;
         *this = next;
         return true;

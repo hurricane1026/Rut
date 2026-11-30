@@ -98,11 +98,12 @@ public:
                                               addresses,
                                               weights,
                                               snapshot.count,
-                                              static_cast<u8>((1u << snapshot.count) - 1));
+                                              static_cast<u8>((1 << snapshot.count) - 1));
         else if (snapshot.count > 1) {
-            auto& cursor = live_dns_cursor[spec.site - 1];
+            auto& cursor = live_dns_cursor[static_cast<i32>(spec.site) - 1];
             selected = cursor % snapshot.count;
-            cursor = static_cast<u16>((selected + 1) % snapshot.count);
+            cursor = static_cast<u16>((static_cast<i32>(selected) + 1) %
+                                      static_cast<i32>(snapshot.count));
         }
         if (selected >= snapshot.count) return false;
         c.live_dns_address = addresses[selected];
