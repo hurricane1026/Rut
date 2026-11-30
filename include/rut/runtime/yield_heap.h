@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 namespace rut::yield_heap {
@@ -12,8 +13,8 @@ struct Entry {
 
 constexpr void sift_down(Entry* entries, u32 size, u32 i) {
     while (true) {
-        const u32 kLeft = static_cast<u32>(static_cast<i64>(i) * 2 + 1);
-        const u32 kRight = static_cast<u32>(static_cast<i64>(i) * 2 + 2);
+        const u32 kLeft = u32(range_int{i}.template to<i64>() * 2 + 1);
+        const u32 kRight = u32(range_int{i}.template to<i64>() * 2 + 2);
         u32 smallest = i;
         if (kLeft < size && entries[kLeft].deadline_ns < entries[smallest].deadline_ns)
             smallest = kLeft;
@@ -35,11 +36,12 @@ constexpr u32 remove_by_conn(Entry* entries, u32& size, u32 conn_id) {
     for (u32 i = 0; i < size; ++i) {
         if (entries[i].conn_id != conn_id) entries[kept++] = entries[i];
     }
-    const u32 kRemoved = static_cast<u32>(static_cast<i64>(size) - static_cast<i64>(kept));
+    const u32 kRemoved =
+        u32(range_int{size}.template to<i64>() - range_int{kept}.template to<i64>());
     size = kept;
     if (kRemoved > 0) {
-        for (u32 i = size / 2; i > 0; i = static_cast<u32>(static_cast<i64>(i) - 1))
-            sift_down(entries, size, static_cast<u32>(static_cast<i64>(i) - 1));
+        for (u32 i = size / 2; i > 0; i = u32(range_int{i}.template to<i64>() - 1))
+            sift_down(entries, size, u32(range_int{i}.template to<i64>() - 1));
     }
     return kRemoved;
 }

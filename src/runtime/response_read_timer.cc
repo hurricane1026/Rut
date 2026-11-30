@@ -12,7 +12,8 @@ namespace {
 
 [[nodiscard]] consteval bool timer_rearm_contract() {
     constexpr i64 kMs = 1'000'000;
-    constexpr i64 kMaxDelay = range_int<UINT32_MAX, i64{UINT32_MAX} + 1>{}.scaled_by<kMs>().value();
+    constexpr i64 kMaxDelay =
+        range_int<UINT32_MAX, __int128_t{UINT32_MAX} + 1>{}.scaled_by<kMs>().value();
     // Hold the deadline at UINT64_MAX and move now across rounding, expiry,
     // and saturation boundaries. Check the interval represented by the
     // result independently of the division used in production.
@@ -91,7 +92,8 @@ static_assert(timer_ownership_conserved(),
 // second completion in either order and a replay after both have arrived.
 [[nodiscard]] consteval bool timer_batch_observation_contract() {
     constexpr u32 kGeneration = 7;
-    constexpr u32 kIncoming[] = {0, kGeneration, i64{kGeneration} + (1 << 16)};
+    constexpr u32 kIncoming[] = {
+        0, kGeneration, range_int{kGeneration}.template to<i64>() + (1 << 16)};
     for (unsigned prior = 0; prior < 4; ++prior) {
         for (unsigned kind = 1; kind <= 2; ++kind) {
             for (const u32 kId : kIncoming) {

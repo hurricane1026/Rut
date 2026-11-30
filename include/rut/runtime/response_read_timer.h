@@ -21,7 +21,7 @@ namespace rut {
     // The guard establishes now_ns < deadline, so both differences fit u64.
     const u64 kRounded = wrapping_sub(wrapping_sub(deadline, now_ns), u64{1});
     const auto kMillis = bounded_quotient<1'000'000>(kRounded) + range_int<1, 2>{};
-    return kMillis.min(range_int<UINT32_MAX, i64{UINT32_MAX} + 1>{}).to<u32>();
+    return kMillis.min(range_int<UINT32_MAX, __int128_t{UINT32_MAX} + 1>{}).to<u32>();
 }
 
 // Batch evidence records which completions arrived, including rejected ones.
