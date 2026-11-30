@@ -1,11 +1,13 @@
 #pragma once
 
 #include "rut/common/buffer.h"
+#include "rut/common/byte_span.h"
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/failure_policy.h"
 #include "rut/common/forward_target_transform.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/load_balance.h"
+#include "rut/common/range_int.h"
 #include "rut/common/request_policy.h"
 #include "rut/common/route_host.h"
 #include "rut/common/types.h"
@@ -549,7 +551,7 @@ struct ConnectionBase {
     // from upstream_recv_buf. Keeping the header block independent lets a full
     // upstream body buffer stream normally even when mutations grow the headers.
     u8* response_header_slice;
-    Buffer response_header_buf;
+    SliceBuffer response_header_buf;
 
     void reanchor_request_overrides(const u8* old_base, u32 old_len, const u8* new_base) {
         auto reanchor = [&](Str& value) {
@@ -603,13 +605,15 @@ struct ConnectionBase {
     // Copy request-backed mutation values out of a synthesized request before
     // HTTP/2 reuses its request scratch for the encoded response. Literal values
     // already live in JIT-owned storage and do not need copying.
-    bool stabilize_response_mutations(const u8* source, u32 source_len) {
-        auto survives_folding = [&](u32 index) {
+    [[nodiscard]] bool stabilize_response_mutations(const u8* source, u32 source_len) {
+        const u8 count = resp_header_mutation_count;
+        if (count > kMaxRespHeaderMutations) return false;
+
+        auto survives_folding = [&](u8 index) {
             const auto& current = resp_header_mutations[index];
             if (current.mode == RespHeaderMutationMode::Remove) return false;
-            for (u32 later_index = static_cast<u32>(static_cast<i64>(index) + 1);
-                 later_index < resp_header_mutation_count;
-                 later_index++) {
+            const auto next = range_int(index) + range_int<1, 2>{};
+            for (u32 later_index = next.to<u32>(); later_index < count; later_index++) {
                 const auto& later = resp_header_mutations[later_index];
                 if (later.mode != RespHeaderMutationMode::Add &&
                     http_header_name_eq_ci(
@@ -618,33 +622,27 @@ struct ConnectionBase {
             }
             return true;
         };
-        u32 needed = 0;
-        for (u32 i = 0; i < resp_header_mutation_count; i++) {
+
+        const auto* source_chars = reinterpret_cast<const char*>(source);
+        u32 remaining = response_header_buf.capacity_u32();
+        for (u8 i = 0; i < count; i++) {
             if (!survives_folding(i)) continue;
             const auto& value = resp_header_mutations[i].value;
-            if (value.ptr == nullptr) continue;
-            const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
-            if (ptr >= source &&
-                ptr + static_cast<i64>(value.len) <= source + static_cast<i64>(source_len)) {
-                u32 next_needed = 0;
-                if (add_overflow(needed, value.len, &next_needed)) return false;
-                needed = next_needed;
-            }
+            if (!byte_span_within(source_chars, source_len, value.ptr, value.len)) continue;
+            // Both operands fit in u32. Their i64 difference fits in u32 only
+            // when this value fits in the remaining space.
+            if (!(range_int(remaining) - range_int(value.len)).to(&remaining)) return false;
         }
-        if (needed > response_header_buf.capacity()) return false;
+
         response_header_buf.reset();
-        for (u32 i = 0; i < resp_header_mutation_count; i++) {
+        for (u8 i = 0; i < count; i++) {
             if (!survives_folding(i)) continue;
             auto& value = resp_header_mutations[i].value;
-            if (value.ptr == nullptr) continue;
+            if (!byte_span_within(source_chars, source_len, value.ptr, value.len)) continue;
+            const auto offset = range_int(response_header_buf.len());
             const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
-            if (ptr < source ||
-                ptr + static_cast<i64>(value.len) > source + static_cast<i64>(source_len))
-                continue;
-            const u32 offset = response_header_buf.len();
             if (response_header_buf.write(ptr, value.len) != value.len) return false;
-            value.ptr = reinterpret_cast<const char*>(response_header_buf.data() +
-                                                      static_cast<i64>(offset));
+            value.ptr = reinterpret_cast<const char*>(response_header_buf.data() + offset.index());
         }
         return true;
     }
@@ -1501,9 +1499,9 @@ struct ConnectionBase {
     // `tls` above); io_uring leaves `tls` null and uses `tls_engine`.
     TlsEngine tls_engine;
     u8* tls_in_slice;  // ciphertext arriving from the network (recv lands here)
-    Buffer tls_in_buf;
+    SliceBuffer tls_in_buf;
     u8* tls_out_slice;  // ciphertext to send: handshake flights + encrypted app data
-    Buffer tls_out_buf;
+    SliceBuffer tls_out_buf;
     // A tls_out_buf send is in flight; the buffer cannot be reused until its CQE.
     bool tls_out_inflight;
     // Bytes the in-flight raw send covers. Read-ahead may append more ciphertext
@@ -1703,7 +1701,7 @@ struct ConnectionBase {
             req_header_end > req_initial_send_len || !recv_buf.valid() || recv_buf.is_released())
             return invalid;
 
-        const u32 capacity = recv_buf.capacity();
+        const u32 capacity = recv_buf.capacity_u32();
         const u32 count = recv_buf.len();
         if (recv_slice == nullptr || recv_slice_capacity == 0 || capacity != recv_slice_capacity ||
             count > capacity || req_header_end > count || req_initial_send_len > count ||
@@ -1719,7 +1717,7 @@ struct ConnectionBase {
         const uintptr_t address = reinterpret_cast<uintptr_t>(base);
         uintptr_t address_end = 0;
         if (base != recv_slice || address < 4096 ||
-            add_overflow(address, static_cast<uintptr_t>(capacity), &address_end))
+            !raw_byte_span_address_end(base, capacity, &address_end))
             return invalid;
 
         const char* method = nullptr;
@@ -2057,8 +2055,8 @@ struct ConnectionBase {
     // Last actual origin write, used only by the opt-in upload idle timeout.
     u64 upstream_write_idle_progress_us = 0;
     u8* send_slice;
-    Buffer recv_buf;
-    Buffer send_buf;
+    SliceBuffer recv_buf;
+    SliceBuffer send_buf;
     // JSON results own slices until the request completes. Never point a
     // pending response at a thread-local helper workspace.
     SliceArena json_arena{};
@@ -2084,7 +2082,7 @@ struct ConnectionBase {
     // 3. Client Recv during response streaming polluting upstream body data
     // Lazy-allocated: only proxy connections pay the cost.
     u8* upstream_recv_slice;
-    Buffer upstream_recv_buf;
+    SliceBuffer upstream_recv_buf;
     ResponseBodyChain response_body_tail{};
     ChainDirectRecvOwner chain_direct_recv_owner{};
     RelayOwner relay_owner{};

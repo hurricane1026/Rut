@@ -12,18 +12,19 @@ bool ws_prepare_handshake_before_forward(Loop*, Connection&);
 template <typename Loop>
 void h1ws_h2_drive(Loop*, Connection&);
 
-inline u32 h1ws_h2_response(Connection& c,
-                            const hpack::Header* headers,
-                            u32 count,
-                            bool accepted,
-                            u8* output,
-                            u32 capacity) {
+[[nodiscard]] inline u32 h1ws_h2_response(Connection& c,
+                                          const hpack::Header* headers,
+                                          u32 count,
+                                          bool accepted,
+                                          u8* output,
+                                          u32 capacity) {
     u32 used = 0;
     auto put = [&](Str value) {
-        u32 available = 0;
-        if (sub_overflow(capacity, used, &available) || value.len > available) return false;
-        __builtin_memcpy(output + static_cast<i64>(used), value.ptr, value.len);
-        used = (range_int(used) + range_int(value.len)).min(range_int(capacity)).to<u32>();
+        const auto offset = range_int(used);
+        const auto end = offset + range_int(value.len);
+        if (end.value() > capacity) return false;
+        __builtin_memcpy(output + offset.index(), value.ptr, value.len);
+        used = end.min(range_int(capacity)).to<u32>();
         return true;
     };
     Str status{};
@@ -146,20 +147,20 @@ void h1ws_h2_drive(Loop* loop, Connection& c) {
                 loop->close_conn(c);
                 return;
             }
-            c.send_buf.write(x->response_headers, x->response_headers_len);
+            c.send_buf.append_prefix(x->response_headers, x->response_headers_len);
             x->response_headers_sent = true;
         }
     } else {
         u32 length = 0;
         const u8* output = grpc_output(*x, false, &length);
         if (length) {
-            const u32 kAmount = length < c.send_buf.capacity() ? length : c.send_buf.capacity();
+            const u32 kAmount = length < c.send_buf.capacity() ? length : c.send_buf.capacity_u32();
             if (!grpc_count_bytes(&x->staged_response_bytes, kAmount)) {
                 g.busy = false;
                 loop->close_conn(c);
                 return;
             }
-            c.send_buf.write(output, kAmount);
+            c.send_buf.append_prefix(output, kAmount);
             grpc_consume_output(*x, false, kAmount);
         } else if (!x->download_len && x->response_end && !x->response_end_sent) {
             if (!x->ws_accepted) {

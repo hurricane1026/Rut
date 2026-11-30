@@ -102,11 +102,11 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
             loop->close_conn(c);
             return;
         }
-        c.send_buf.write(x->request_headers, n);
+        c.send_buf.append_prefix(x->request_headers, n);
         x->request_headers_sent = true;
     } else if (x->ws_accepted && output_len) {
-        n = output_len < c.send_buf.capacity() ? output_len : c.send_buf.capacity();
-        c.send_buf.write(output, n);
+        n = output_len < c.send_buf.capacity() ? output_len : c.send_buf.capacity_u32();
+        c.send_buf.append_prefix(output, n);
         grpc_consume_output(*x, true, n);
     } else if (x->ws_accepted && !x->upload_len && x->request_end && !x->request_end_sent) {
         if (c.tls_active) {
@@ -142,13 +142,13 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
     if (down) grpc_kick_downstream(loop, *down);
 }
 
-inline bool h2ws_h1_response_headers(Connection& c,
-                                     GrpcExchange& x,
-                                     const ParsedResponse& response,
-                                     hpack::Header* headers,
-                                     u32* count,
-                                     char* names,
-                                     u32 capacity) {
+[[nodiscard]] inline bool h2ws_h1_response_headers(Connection& c,
+                                                   GrpcExchange& x,
+                                                   const ParsedResponse& response,
+                                                   hpack::Header* headers,
+                                                   u32* count,
+                                                   char* names,
+                                                   u32 capacity) {
     if (response.headers_truncated || response.content_length_count > 1 ||
         (response.chunked && response.has_content_length))
         return false;
