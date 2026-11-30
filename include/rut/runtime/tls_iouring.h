@@ -386,8 +386,7 @@ void tls_on_out_drain(void* lp, Connection& c, IoEvent ev) {
                                       .max(range_int<0, 1>{})
                                       .to<u32>(),
                                   consumed);
-        c.tls_send_off = static_cast<u32>(range_int{c.tls_send_off}.template to<i64>() +
-                                          range_int{consumed}.template to<i64>());
+        c.tls_send_off = wrapping_add(c.tls_send_off, consumed);
         if (kSt == TlsFill::Fatal) {
             loop->close_conn(c);
             return;
@@ -707,8 +706,7 @@ void tls_process(Self* loop, Connection& c) {
                         .max(range_int<0, 1>{})
                         .to<u32>(),
                     consumed);
-                c.tls_send_off = static_cast<u32>(range_int{c.tls_send_off}.template to<i64>() +
-                                                  range_int{consumed}.template to<i64>());
+                c.tls_send_off = wrapping_add(c.tls_send_off, consumed);
                 if (kFs == TlsFill::Fatal) {
                     loop->close_conn(c);
                     return;
@@ -1030,8 +1028,7 @@ void tls_resume_pending_send_recv(void* lp, Connection& c, IoEvent /*ev*/) {
                                         .max(range_int<0, 1>{})
                                         .to<u32>(),
                                     consumed);
-        c.tls_send_off = static_cast<u32>(range_int{c.tls_send_off}.template to<i64>() +
-                                          range_int{consumed}.template to<i64>());
+        c.tls_send_off = wrapping_add(c.tls_send_off, consumed);
     } else if (c.tls_send_off != c.tls_send_len) {
         loop->close_conn(c);
         return;
