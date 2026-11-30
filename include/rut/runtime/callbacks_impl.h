@@ -1877,12 +1877,12 @@ bool prepare_response_read_deadline_preflight_for_mode(Loop* loop,
             loop->close_conn(conn);
             return false;
         }
-        const auto& response = config->response_policies[static_cast<u32>(
-            range_int{bundle.response_policy_id}.template to<i64>() - 1)];
-        const auto& failure = config->failure_policies[static_cast<u32>(
-            range_int{bundle.failure_policy_id}.template to<i64>() - 1)];
-        const auto& timeout = config->failure_policies[static_cast<u32>(
-            range_int{bundle.timeout_failure_policy_id}.template to<i64>() - 1)];
+        const auto& response = config->response_policies[wrapping_sub(
+            range_int{bundle.response_policy_id}.template to<u32>(), u32{1})];
+        const auto& failure = config->failure_policies[wrapping_sub(
+            range_int{bundle.failure_policy_id}.template to<u32>(), u32{1})];
+        const auto& timeout = config->failure_policies[wrapping_sub(
+            range_int{bundle.timeout_failure_policy_id}.template to<u32>(), u32{1})];
         const ResponseReadDeadlineProfile profile = classify_response_read_deadline_profile(
             conn, response, failure, timeout, bundle.response_buffering, conn.request_policy_id);
         const bool fixed_upload = response_read_deadline_profile_is_fixed_upload(profile);
@@ -2264,8 +2264,8 @@ inline bool deferred_canonical_selection_route_is_valid(const Connection& conn,
         !complete_content_length_route_method_is_admitted(route->method) ||
         !config->policy_bundle_id_is_valid(route->preflight_forward_policy_bundle_id))
         return false;
-    const auto& bundle = config->policy_bundles[static_cast<u32>(
-        range_int{route->preflight_forward_policy_bundle_id}.template to<i64>() - 1)];
+    const auto& bundle = config->policy_bundles[wrapping_sub(
+        range_int{route->preflight_forward_policy_bundle_id}.template to<u32>(), u32{1})];
     return response_read_timeout_seconds_valid(bundle.response_read_timeout_seconds) &&
            forward_response_buffering_uses_content_length_machinery(bundle.response_buffering);
 }
@@ -2286,8 +2286,8 @@ inline bool deferred_request_framing_selection_route_is_valid(const Connection& 
         (route->method != kRouteMethodHead && route->method != kRouteMethodGet) ||
         !config->policy_bundle_id_is_valid(route->preflight_forward_policy_bundle_id))
         return false;
-    const auto& bundle = config->policy_bundles[static_cast<u32>(
-        range_int{route->preflight_forward_policy_bundle_id}.template to<i64>() - 1)];
+    const auto& bundle = config->policy_bundles[wrapping_sub(
+        range_int{route->preflight_forward_policy_bundle_id}.template to<u32>(), u32{1})];
     if (!response_read_timeout_seconds_valid(bundle.response_read_timeout_seconds) ||
         !config->response_policy_id_is_valid(bundle.response_policy_id) ||
         !config->failure_policy_id_is_valid(bundle.failure_policy_id) ||
@@ -2296,22 +2296,22 @@ inline bool deferred_request_framing_selection_route_is_valid(const Connection& 
     if (route->method == kRouteMethodHead &&
         (bundle.response_buffering != ForwardResponseBufferingMode::None ||
          !admitted_fixed_upload_head_timeout_policies_valid(
-             config->response_policies[static_cast<u32>(
-                 range_int{bundle.response_policy_id}.template to<i64>() - 1)],
+             config->response_policies[wrapping_sub(
+                 range_int{bundle.response_policy_id}.template to<u32>(), u32{1})],
              config->failure_policies[wrapping_sub(
                  range_int{bundle.failure_policy_id}.template to<u32>(), u32{1})],
-             config->failure_policies[static_cast<u32>(
-                 range_int{bundle.timeout_failure_policy_id}.template to<i64>() - 1)])))
+             config->failure_policies[wrapping_sub(
+                 range_int{bundle.timeout_failure_policy_id}.template to<u32>(), u32{1})])))
         return false;
     if (route->method == kRouteMethodGet &&
         (!forward_response_buffering_uses_content_length_machinery(bundle.response_buffering) ||
          !admitted_complete_content_length_buffering_policies_valid(
-             config->response_policies[static_cast<u32>(
-                 range_int{bundle.response_policy_id}.template to<i64>() - 1)],
+             config->response_policies[wrapping_sub(
+                 range_int{bundle.response_policy_id}.template to<u32>(), u32{1})],
              config->failure_policies[wrapping_sub(
                  range_int{bundle.failure_policy_id}.template to<u32>(), u32{1})],
-             config->failure_policies[static_cast<u32>(
-                 range_int{bundle.timeout_failure_policy_id}.template to<i64>() - 1)])))
+             config->failure_policies[wrapping_sub(
+                 range_int{bundle.timeout_failure_policy_id}.template to<u32>(), u32{1})])))
         return false;
     return true;
 }
@@ -5799,12 +5799,13 @@ void handle_jit_outcome(Loop* loop,
                     forward_response_policy_id != 0 && forward_failure_policy_id != 0 &&
                     forward_timeout_failure_policy_id != 0 &&
                     admitted_fixed_upload_head_timeout_policies_valid(
-                        config->response_policies[static_cast<u32>(
-                            range_int{forward_response_policy_id}.template to<i64>() - 1)],
-                        config->failure_policies[static_cast<u32>(
-                            range_int{forward_failure_policy_id}.template to<i64>() - 1)],
-                        config->failure_policies[static_cast<u32>(
-                            range_int{forward_timeout_failure_policy_id}.template to<i64>() - 1)]);
+                        config->response_policies[wrapping_sub(
+                            range_int{forward_response_policy_id}.template to<u32>(), u32{1})],
+                        config->failure_policies[wrapping_sub(
+                            range_int{forward_failure_policy_id}.template to<u32>(), u32{1})],
+                        config->failure_policies[wrapping_sub(
+                            range_int{forward_timeout_failure_policy_id}.template to<u32>(),
+                            u32{1})]);
                 fixed_upload_head_admitted =
                     fixed_upload_head_policies_admitted &&
                     (fixed_upload_head_initial_phase || staged_fixed_head_continuation);
@@ -5835,11 +5836,12 @@ void handle_jit_outcome(Loop* loop,
                      !config->timeout_failure_policy_id_is_valid(
                          target_timeout_failure_policy_id)) ||
                     (target_failure_policy_id != 0 &&
-                     !failure_policy_runtime_supported(config->failure_policies[static_cast<u32>(
-                         range_int{target_failure_policy_id}.template to<i64>() - 1)])) ||
+                     !failure_policy_runtime_supported(config->failure_policies[wrapping_sub(
+                         range_int{target_failure_policy_id}.template to<u32>(), u32{1})])) ||
                     (target_timeout_failure_policy_id != 0 &&
-                     !failure_policy_runtime_supported(config->failure_policies[static_cast<u32>(
-                         range_int{target_timeout_failure_policy_id}.template to<i64>() - 1)])) ||
+                     !failure_policy_runtime_supported(config->failure_policies[wrapping_sub(
+                         range_int{target_timeout_failure_policy_id}.template to<u32>(),
+                         u32{1})])) ||
                     !forward_policy_head_modes_compatible(*config,
                                                           target_response_policy_id,
                                                           target_failure_policy_id,
@@ -5865,8 +5867,8 @@ void handle_jit_outcome(Loop* loop,
                     return;
                 }
                 if (target_response_policy_id != 0 &&
-                    !response_policy_runtime_supported(config->response_policies[static_cast<u32>(
-                        range_int{target_response_policy_id}.template to<i64>() - 1)])) {
+                    !response_policy_runtime_supported(config->response_policies[wrapping_sub(
+                        range_int{target_response_policy_id}.template to<u32>(), u32{1})])) {
                     reject_response_policy(loop, conn);
                     return;
                 }
@@ -5888,8 +5890,8 @@ void handle_jit_outcome(Loop* loop,
                 if (target_response_policy_id != 0) {
                     response_policy_request_connection =
                         config
-                            ->response_policies[static_cast<u32>(
-                                range_int{target_response_policy_id}.template to<i64>() - 1)]
+                            ->response_policies[wrapping_sub(
+                                range_int{target_response_policy_id}.template to<u32>(), u32{1})]
                             .connection == ResponsePolicyConnection::Request;
                 }
                 if (!general_target &&
@@ -5973,8 +5975,8 @@ void handle_jit_outcome(Loop* loop,
                         .head_mode == ResponsePolicyHeadMode::SuppressBody &&
                 response_policy_suppress_head_admitted(
                     conn,
-                    config->response_policies[static_cast<u32>(
-                        range_int{forward_response_policy_id}.template to<i64>() - 1)],
+                    config->response_policies[wrapping_sub(
+                        range_int{forward_response_policy_id}.template to<u32>(), u32{1})],
                     forward_failure_policy_id != 0,
                     outcome.request_policy_id);
             if (fixed_upload_head_admitted) {
@@ -5996,16 +5998,16 @@ void handle_jit_outcome(Loop* loop,
             // upstream resource can be touched. Only the paired SuppressBody
             // contract below is executable in this increment.
             if (forward_failure_policy_id != 0 &&
-                !failure_policy_runtime_supported(config->failure_policies[static_cast<u32>(
-                    range_int{forward_failure_policy_id}.template to<i64>() - 1)]) &&
+                !failure_policy_runtime_supported(config->failure_policies[wrapping_sub(
+                    range_int{forward_failure_policy_id}.template to<u32>(), u32{1})]) &&
                 !suppress_failure_head) {
                 reject_response_policy(loop, conn);
                 return;
             }
             if (forward_timeout_failure_policy_id != 0 &&
                 (!config->timeout_failure_policy_id_is_valid(forward_timeout_failure_policy_id) ||
-                 (!failure_policy_runtime_supported(config->failure_policies[static_cast<u32>(
-                      range_int{forward_timeout_failure_policy_id}.template to<i64>() - 1)]) &&
+                 (!failure_policy_runtime_supported(config->failure_policies[wrapping_sub(
+                      range_int{forward_timeout_failure_policy_id}.template to<u32>(), u32{1})]) &&
                   !suppress_failure_head))) {
                 reject_response_policy(loop, conn);
                 return;
@@ -6284,8 +6286,8 @@ void handle_jit_outcome(Loop* loop,
                 config->response_policy_id_is_valid(forward_response_policy_id)) {
                 response_policy_request_connection =
                     config
-                        ->response_policies[static_cast<u32>(
-                            range_int{forward_response_policy_id}.template to<i64>() - 1)]
+                        ->response_policies[wrapping_sub(
+                            range_int{forward_response_policy_id}.template to<u32>(), u32{1})]
                         .connection == ResponsePolicyConnection::Request;
             }
             if ((forward_response_policy_id != 0 || has_failure_policy) &&
@@ -6314,8 +6316,8 @@ void handle_jit_outcome(Loop* loop,
                 return;
             }
             if (forward_response_policy_id != 0 &&
-                !response_policy_runtime_supported(config->response_policies[static_cast<u32>(
-                    range_int{forward_response_policy_id}.template to<i64>() - 1)]) &&
+                !response_policy_runtime_supported(config->response_policies[wrapping_sub(
+                    range_int{forward_response_policy_id}.template to<u32>(), u32{1})]) &&
                 !suppress_body_head) {
                 reject_response_policy(loop, conn);
                 return;
@@ -6924,12 +6926,12 @@ inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn) {
             !config->timeout_failure_policy_id_is_valid(conn.timeout_failure_policy_id))
             return false;
 
-        const auto& response = config->response_policies[static_cast<u32>(
-            range_int{conn.response_policy_id}.template to<i64>() - 1)];
+        const auto& response = config->response_policies[wrapping_sub(
+            range_int{conn.response_policy_id}.template to<u32>(), u32{1})];
         const auto& failure = config->failure_policies[wrapping_sub(
             range_int{conn.failure_policy_id}.template to<u32>(), u32{1})];
-        const auto& timeout = config->failure_policies[static_cast<u32>(
-            range_int{conn.timeout_failure_policy_id}.template to<i64>() - 1)];
+        const auto& timeout = config->failure_policies[wrapping_sub(
+            range_int{conn.timeout_failure_policy_id}.template to<u32>(), u32{1})];
         const ResponseReadDeadlineProfile profile =
             explicit_deadline_expiry ? conn.response_read_deadline_profile
                                      : ResponseReadDeadlineProfile::HeaderOnlyHead;

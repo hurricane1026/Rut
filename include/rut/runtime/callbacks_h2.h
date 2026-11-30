@@ -1063,8 +1063,8 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
     u32 nhdrs = 0;
     if (o.response_headers_idx != 0 && cfg != nullptr &&
         o.response_headers_idx <= cfg->response_header_set_count) {
-        const auto& ref = cfg->response_header_sets[static_cast<u32>(
-            range_int{o.response_headers_idx}.template to<i64>() - 1)];
+        const auto& ref = cfg->response_header_sets[wrapping_sub(
+            range_int{o.response_headers_idx}.template to<u32>(), u32{1})];
         for (u16 i = 0; i < ref.count; i++) {
             const u32 key_index = wrapping_add(range_int{ref.offset}.template to<u32>(),
                                                range_int{i}.template to<u32>());
