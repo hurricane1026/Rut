@@ -62,10 +62,11 @@ const FunctionDecl* enclosing_function(ASTContext& context, const Stmt& stmt) {
 class LocalReads : public RecursiveASTVisitor<LocalReads> {
     ASTContext& context;
     const VarDecl* cursor;
+    bool allow_writes;
 
 public:
-    LocalReads(ASTContext& context, const VarDecl* cursor)
-        : context(context), cursor(cursor) {}
+    LocalReads(ASTContext& context, const VarDecl* cursor, bool allow_writes = true)
+        : context(context), cursor(cursor), allow_writes(allow_writes) {}
 
     bool VisitLambdaExpr(LambdaExpr* lambda) {
         for (const LambdaCapture& capture : lambda->captures())
@@ -98,6 +99,7 @@ public:
 
 private:
     bool standalone_write(const Expr& expr) {
+        if (!allow_writes) return false;
         const auto parents = context.getParents(expr);
         if (parents.size() != 1) return false;
         if (parents[0].get<CompoundStmt>()) return true;
@@ -380,10 +382,334 @@ class OverflowResultAction : public PluginASTAction {
 
 // Widen enough to represent the exact product of any two native 128-bit
 // integers. Use signed comparisons even for original unsigned operands.
+class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVisitor> {
+    using Int = llvm::APInt;
+    struct Range {
+        Int min, max;
+    };
+    static constexpr unsigned Width = 257;
+    ASTContext& context;
+
+    Range type_range(QualType type) const {
+        const auto width = context.getIntWidth(type);
+        if (type->isUnsignedIntegerOrEnumerationType())
+            return {Int(Width, 0), Int::getMaxValue(width).zext(Width)};
+        return {Int::getSignedMinValue(width).sext(Width),
+                Int::getSignedMaxValue(width).sext(Width)};
+    }
+
+    static bool fits(const Range& value, const Range& type) {
+        return value.min.sge(type.min) && value.max.sle(type.max);
+    }
+
+    static bool arithmetic(BinaryOperatorKind kind) {
+        return kind == BO_Add || kind == BO_Sub || kind == BO_Mul;
+    }
+
+    static Range calculate(BinaryOperatorKind kind, const Range& a, const Range& b) {
+        if (kind == BO_Add || kind == BO_AddAssign) return {a.min + b.min, a.max + b.max};
+        if (kind == BO_Sub || kind == BO_SubAssign) return {a.min - b.max, a.max - b.min};
+        return product(a, b);
+    }
+
+    Range expr_range(const Expr* expr, QualType type, unsigned depth = 0) const {
+        const auto limits = type_range(type);
+        if (depth == 12) return limits;
+        expr = expr->IgnoreParens();
+        if (auto value = expr->getIntegerConstantExpr(context)) {
+            const Int exact = value->extend(Width);
+            if (fits({exact, exact}, limits)) return {exact, exact};
+        }
+        if (const auto* list = dyn_cast<InitListExpr>(expr); list && list->getNumInits() == 1)
+            return expr_range(list->getInit(0), type, depth + 1);
+        if (const auto* cast = dyn_cast<CastExpr>(expr)) {
+            const auto* input = cast->getSubExpr();
+            if (input->getType()->isIntegerType()) {
+                const auto narrower = expr_range(input, input->getType(), depth + 1);
+                if (fits(narrower, type_range(expr->getType())) && fits(narrower, limits))
+                    return narrower;
+            }
+        } else if (expr->getType()->isIntegerType()) {
+            if (const auto* op = dyn_cast<BinaryOperator>(expr);
+                op && (arithmetic(op->getOpcode()) || op->getOpcode() == BO_And) &&
+                op->getLHS()->getType()->isIntegerType() &&
+                op->getRHS()->getType()->isIntegerType()) {
+                const auto* lhs = op->getLHS();
+                const auto* rhs = op->getRHS();
+                const auto a = expr_range(lhs, lhs->getType(), depth + 1);
+                const auto b = expr_range(rhs, rhs->getType(), depth + 1);
+                Range result = type_range(expr->getType());
+                if (arithmetic(op->getOpcode())) {
+                    result = calculate(op->getOpcode(), a, b);
+                } else {
+                    // A nonnegative operand has no sign bit set. The AND can
+                    // only clear further bits and cannot grow past that operand.
+                    if (!a.min.isNegative()) result = {Int(Width, 0), a.max};
+                    if (!b.min.isNegative() && b.max.slt(result.max))
+                        result = {Int(Width, 0), b.max};
+                }
+                if (fits(result, type_range(expr->getType())) && fits(result, limits))
+                    return result;
+            }
+            const auto narrower = type_range(expr->getType());
+            if (fits(narrower, limits)) return narrower;
+        }
+        return limits;
+    }
+
+    static Range product(const Range& a, const Range& b) {
+        const Int products[] = {a.min * b.min, a.min * b.max, a.max * b.min, a.max * b.max};
+        Range result{products[0], products[0]};
+        for (const auto& candidate : products) {
+            if (candidate.slt(result.min)) result.min = candidate;
+            if (candidate.sgt(result.max)) result.max = candidate;
+        }
+        return result;
+    }
+
+    void report(SourceLocation loc, bool narrowing = false) const {
+        if (context.getSourceManager().isInSystemHeader(loc)) return;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = narrowing
+                            ? diagnostics.getCustomDiagID(
+                                  DiagnosticsEngine::Warning,
+                                  "integer arithmetic result may not fit the destination")
+                            : diagnostics.getCustomDiagID(DiagnosticsEngine::Warning,
+                                                          "integer arithmetic needs a range proof");
+        diagnostics.Report(loc, id);
+    }
+
+    bool uses_range_value(const Expr* index, unsigned depth = 0) const {
+        if (depth == 12) return false;
+        index = index->IgnoreParens();
+        if (const auto* cast = dyn_cast<CastExpr>(index)) {
+            if (cast->getCastKind() == CK_IntegralCast ||
+                cast->getCastKind() == CK_LValueToRValue || cast->getCastKind() == CK_NoOp)
+                return uses_range_value(cast->getSubExpr(), depth + 1);
+        }
+        if (const auto* list = dyn_cast<InitListExpr>(index); list && list->getNumInits() == 1)
+            return uses_range_value(list->getInit(0), depth + 1);
+        if (const auto* op = dyn_cast<BinaryOperator>(index)) {
+            if (op->getOpcode() == BO_Comma) return uses_range_value(op->getRHS(), depth + 1);
+            return uses_range_value(op->getLHS(), depth + 1) ||
+                   uses_range_value(op->getRHS(), depth + 1);
+        }
+        if (const auto* op = dyn_cast<UnaryOperator>(index))
+            return uses_range_value(op->getSubExpr(), depth + 1);
+        if (const auto* choice = dyn_cast<ConditionalOperator>(index))
+            return uses_range_value(choice->getTrueExpr(), depth + 1) ||
+                   uses_range_value(choice->getFalseExpr(), depth + 1);
+        if (const auto* source = variable(index);
+            source && source->hasInit() && uses_range_value(source->getInit(), depth + 1)) {
+            if (source->getType().isConstQualified()) return true;
+            if (!source->hasLocalStorage() || !source->getType()->isIntegerType() ||
+                source->getType().isVolatileQualified())
+                return false;
+            const auto* function = enclosing_function(context, *index);
+            return function && function->hasBody() &&
+                   LocalReads(context, source, false).TraverseStmt(function->getBody());
+        }
+
+        const auto* call = dyn_cast<CXXMemberCallExpr>(index);
+        const auto* method = call ? call->getMethodDecl() : nullptr;
+        if (!method || !method->getIdentifier() || method->getName() != "value") return false;
+        const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(method->getParent());
+        return spec &&
+               spec->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::range_int";
+    }
+
+    void check_index(const Expr& index) const {
+        if (index.isTypeDependent() || index.isValueDependent() ||
+            context.getSourceManager().isInSystemHeader(index.getExprLoc()) ||
+            !uses_range_value(&index))
+            return;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(
+            DiagnosticsEngine::Warning, "use range_int::index() or at() for array indexing");
+        diagnostics.Report(index.getExprLoc(), id) << index.getSourceRange();
+    }
+
+    bool bounded_loop_step(const UnaryOperator& step) const {
+        if (!step.isIncrementDecrementOp()) return false;
+        const auto* counter = variable(step.getSubExpr());
+        if (!counter || !counter->getType()->isIntegerType() ||
+            counter->getType().isVolatileQualified())
+            return false;
+        const auto parents = context.getParents(step);
+        if (parents.size() != 1) return false;
+        const auto* loop = parents[0].get<ForStmt>();
+        if (!loop || loop->getInc() != &step || !loop->getCond()) return false;
+        const auto* init = dyn_cast_or_null<DeclStmt>(loop->getInit());
+        if (!init || !init->isSingleDecl() || init->getSingleDecl() != counter ||
+            !counter->getInit() || !counter->getInit()->getIntegerConstantExpr(context))
+            return false;
+        const auto* comparison = dyn_cast<BinaryOperator>(loop->getCond()->IgnoreParenImpCasts());
+        if (!comparison) return false;
+        const Expr* cursor = comparison->getLHS();
+        const Expr* bound = comparison->getRHS();
+        auto code = comparison->getOpcode();
+        if (variable(cursor) != counter) {
+            std::swap(cursor, bound);
+            if (code != BO_LT && code != BO_GT) return false;
+            code = BinaryOperator::reverseComparisonOp(code);
+        }
+        if (variable(cursor) != counter || code != (step.isIncrementOp() ? BO_LT : BO_GT) ||
+            !cursor->getType()->isIntegerType() || !bound->getType()->isIntegerType())
+            return false;
+        const auto limits = type_range(counter->getType());
+        if (!fits(limits, type_range(cursor->getType()))) return false;
+        const auto threshold = expr_range(bound, bound->getType());
+        const bool guarded =
+            step.isIncrementOp() ? threshold.max.sle(limits.max) : threshold.min.sge(limits.min);
+        if (!guarded) return false;
+        // RecursiveASTVisitor takes mutable nodes, but LocalReads only inspects them.
+        auto reads = LocalReads(context, counter, false);
+        return reads.TraverseStmt(const_cast<Expr*>(loop->getCond())) &&
+               reads.TraverseStmt(const_cast<Stmt*>(loop->getBody()));
+    }
+
+public:
+    explicit IntegerArithmeticVisitor(ASTContext& context) : context(context) {}
+
+    bool shouldVisitTemplateInstantiations() const { return true; }
+
+    bool VisitArraySubscriptExpr(const ArraySubscriptExpr* expr) {
+        check_index(*expr->getIdx());
+        return true;
+    }
+
+    bool VisitCXXOperatorCallExpr(const CXXOperatorCallExpr* expr) {
+        if (expr->getOperator() == OO_Subscript)
+            for (unsigned i = 1; i < expr->getNumArgs(); ++i) check_index(*expr->getArg(i));
+        return true;
+    }
+
+    bool VisitCXXMemberCallExpr(const CXXMemberCallExpr* expr) {
+        const auto* callee = expr->getMethodDecl();
+        if (callee && callee->getOverloadedOperator() == OO_Subscript)
+            for (const auto* argument : expr->arguments()) check_index(*argument);
+        return true;
+    }
+
+    bool VisitBinaryOperator(const BinaryOperator* op) {
+        if (!op->getType()->isIntegerType() || op->isTypeDependent() || op->isValueDependent() ||
+            context.getSourceManager().isInSystemHeader(op->getOperatorLoc()))
+            return true;
+        const auto kind = op->getOpcode();
+        if (kind != BO_Add && kind != BO_Sub && kind != BO_Mul && kind != BO_AddAssign &&
+            kind != BO_SubAssign && kind != BO_MulAssign && kind != BO_Div && kind != BO_Rem &&
+            kind != BO_DivAssign && kind != BO_RemAssign && kind != BO_Shl && kind != BO_Shr &&
+            kind != BO_ShlAssign && kind != BO_ShrAssign)
+            return true;
+        const auto* compound = dyn_cast<CompoundAssignOperator>(op);
+        const auto arithmetic_type =
+            compound ? compound->getComputationResultType() : op->getType();
+        const auto lhs_type =
+            compound ? compound->getComputationLHSType() : op->getLHS()->getType();
+        const auto rhs_type = op->getRHS()->getType();
+        if (!arithmetic_type->isIntegerType() || !lhs_type->isIntegerType() ||
+            !rhs_type->isIntegerType())
+            return true;
+        const auto a = expr_range(op->getLHS(), lhs_type);
+        const auto b = expr_range(op->getRHS(), rhs_type);
+        const auto limits = type_range(arithmetic_type);
+        if (kind == BO_Div || kind == BO_Rem || kind == BO_DivAssign || kind == BO_RemAssign) {
+            const Int negative_one(Width, -1, true);
+            if ((b.min.isNonPositive() && !b.max.isNegative()) ||
+                (arithmetic_type->isSignedIntegerType() && a.min == limits.min &&
+                 b.min.sle(negative_one) && b.max.sge(negative_one)) ||
+                (compound && !fits(limits, type_range(op->getType()))))
+                report(op->getOperatorLoc());
+            return true;
+        }
+        if (kind == BO_Shl || kind == BO_Shr || kind == BO_ShlAssign || kind == BO_ShrAssign) {
+            const auto width = context.getIntWidth(arithmetic_type);
+            if (b.min.isNegative() || b.max.sge(Int(Width, width))) {
+                report(op->getOperatorLoc());
+            } else if (kind == BO_Shl || kind == BO_ShlAssign) {
+                const auto min_factor = Int::getOneBitSet(Width, b.min.getZExtValue());
+                const auto max_factor = Int::getOneBitSet(Width, b.max.getZExtValue());
+                const auto result = product(a, {min_factor, max_factor});
+                if (!fits(result, limits) || !fits(result, type_range(op->getType())))
+                    report(op->getOperatorLoc());
+            }
+            return true;
+        }
+        const Range result = calculate(kind, a, b);
+        if (!fits(result, limits) || !fits(result, type_range(op->getType())))
+            report(op->getOperatorLoc());
+        return true;
+    }
+
+    bool VisitExplicitCastExpr(const ExplicitCastExpr* cast) {
+        if (cast->isTypeDependent() || cast->isValueDependent() ||
+            context.getSourceManager().isInSystemHeader(cast->getExprLoc()))
+            return true;
+        const auto* operand = cast->getSubExprAsWritten();
+        if (operand->getType()->isIntegerType() && cast->getType()->isIntegerType() &&
+            !fits(type_range(operand->getType()), type_range(cast->getType())) &&
+            uses_range_value(operand)) {
+            auto& diagnostics = context.getDiagnostics();
+            const auto id = diagnostics.getCustomDiagID(
+                DiagnosticsEngine::Warning, "narrow a range_int with a range-checked conversion");
+            diagnostics.Report(cast->getExprLoc(), id) << cast->getSourceRange();
+        }
+        return true;
+    }
+
+    bool VisitCastExpr(const CastExpr* cast) {
+        if (cast->getCastKind() != CK_IntegralCast || cast->isTypeDependent() ||
+            cast->isValueDependent() ||
+            context.getSourceManager().isInSystemHeader(cast->getExprLoc()))
+            return true;
+        const auto* op = dyn_cast<BinaryOperator>(cast->getSubExpr()->IgnoreParens());
+        if (!op || !arithmetic(op->getOpcode()) || !op->getType()->isIntegerType() ||
+            !cast->getType()->isIntegerType())
+            return true;
+        if (!fits(expr_range(op, op->getType()), type_range(cast->getType())))
+            report(cast->getExprLoc(), true);
+        return true;
+    }
+
+    bool VisitUnaryOperator(const UnaryOperator* op) {
+        if (!op->getType()->isIntegerType() || op->isTypeDependent() || op->isValueDependent() ||
+            context.getSourceManager().isInSystemHeader(op->getOperatorLoc()) ||
+            (!op->isIncrementDecrementOp() && op->getOpcode() != UO_Minus))
+            return true;
+        const auto value = expr_range(op->getSubExpr(), op->getType());
+        const Int one(Width, 1);
+        const auto result = op->getOpcode() == UO_Minus ? Range{-value.max, -value.min}
+                            : op->isIncrementOp()       ? Range{value.min + one, value.max + one}
+                                                        : Range{value.min - one, value.max - one};
+        if (!fits(result, type_range(op->getType())) && !bounded_loop_step(*op))
+            report(op->getOperatorLoc());
+        return true;
+    }
 };
+
+class IntegerArithmeticConsumer : public ASTConsumer {
+    void HandleTranslationUnit(ASTContext& context) override {
+        IntegerArithmeticVisitor(context).TraverseDecl(context.getTranslationUnitDecl());
+    }
+};
+
+class IntegerArithmeticAction : public PluginASTAction {
+    std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
+        return std::make_unique<IntegerArithmeticConsumer>();
+    }
+
+    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>&) override {
+        return true;
+    }
+};
+}  // namespace
+
 static FrontendPluginRegistry::Add<SignedConversionAction> registration(
     "rut-u64-to-i64",
     "Require range proofs for conversions from unsigned to signed 64-bit integers");
 
 static FrontendPluginRegistry::Add<OverflowResultAction> overflow_registration(
     "rut-overflow-result", "Require explicit error returns for checked arithmetic");
+
+static FrontendPluginRegistry::Add<IntegerArithmeticAction> arithmetic_registration(
+    "rut-integer-arithmetic", "Find native integer operations without a type-range proof");
