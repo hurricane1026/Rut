@@ -245,9 +245,7 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
         if (require_canonical &&
             (header.name.len != sizeof(kName) - 1u ||
              __builtin_memcmp(header.name.ptr, kName, sizeof(kName) - 1u) != 0 ||
-             header.raw_value.len !=
-                 static_cast<u32>((header.value.len) + range_int{1}.template to<i64>()) ||
-             header.raw_value.ptr[0] != ' ' ||
+             header.raw_value.len != header.value.len + 1L || header.raw_value.ptr[0] != ' ' ||
              __builtin_memcmp(header.raw_value.ptr + 1, header.value.ptr, header.value.len) != 0))
             return false;
         out->value = header.value;
