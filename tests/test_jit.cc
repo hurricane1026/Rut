@@ -216,6 +216,75 @@ TEST(helpers, ip_parse_publishes_zero_on_failure_without_storage) {
     CHECK_EQ(rut_helper_ip_parse("1.2.3.4", 7, nullptr), 0u);
 }
 
+TEST(helpers, ip_in_cidr_validates_strict_ipv4_cidr_and_masks) {
+    u32 ip_10 = 0;
+    u32 ip_192 = 0;
+    REQUIRE(rut_helper_ip_parse("10.1.2.3", 8, &ip_10) == 1u);
+    REQUIRE(rut_helper_ip_parse("192.168.1.5", 11, &ip_192) == 1u);
+
+    CHECK_EQ(rut_helper_ip_in_cidr(ip_10, "10.0.0.0/8", 10), 1u);
+    CHECK_EQ(rut_helper_ip_in_cidr(ip_10, "10.1.2.3/32", 11), 1u);
+    CHECK_EQ(rut_helper_ip_in_cidr(ip_10, "0.0.0.0/0", 9), 1u);
+    CHECK_EQ(rut_helper_ip_in_cidr(ip_192, "10.0.0.0/8", 10), 0u);
+    CHECK_EQ(rut_helper_ip_in_cidr(ip_192, "192.168.1.0/24", 14), 1u);
+    CHECK_EQ(rut_helper_ip_in_cidr(ip_192, "192.168.2.0/24", 14), 0u);
+
+    // Reject malformed CIDRs (leading zero prefix, >32, missing slash, nullptr).
+    CHECK_EQ(rut_helper_ip_in_cidr(ip_10, "10.0.0.0/08", 11), 0u);
+    CHECK_EQ(rut_helper_ip_in_cidr(ip_10, "10.0.0.0/33", 11), 0u);
+    CHECK_EQ(rut_helper_ip_in_cidr(ip_10, "10.0.0.0", 8), 0u);
+    CHECK_EQ(rut_helper_ip_in_cidr(ip_10, "10.0.0.0/", 9), 0u);
+    CHECK_EQ(rut_helper_ip_in_cidr(ip_10, nullptr, 10), 0u);
+}
+
+TEST(jit, ip_in_cidr_executes_with_parsed_and_literal_cidrs) {
+    const char* source = R"rut(
+route GET "/allow" {
+    guard let ip = IP.parse(req.header("X-IP").or("")) else { return 400 }
+    let cidr = req.header("X-CIDR").or("")
+    if ipInCidr(ip, cidr) { return 200 } else { return 403 }
+})rut";
+    for (u8 opt : {0u, 2u}) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = static_cast<OptLevel>(opt);
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+
+        auto run_case = [&](const char* ip, const char* cidr) -> u16 {
+            const std::string request =
+                std::string("GET /allow HTTP/1.1\r\nHost: local\r\nX-IP: ") + ip +
+                "\r\nX-CIDR: " + cidr + "\r\n\r\n";
+            const auto result =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(request.data()),
+                                              static_cast<u32>(request.size()),
+                                              nullptr));
+            return result.status_code;
+        };
+        CHECK_EQ(run_case("10.20.30.40", "10.0.0.0/8"), 200);
+        CHECK_EQ(run_case("192.168.1.5", "10.0.0.0/8"), 403);
+        CHECK_EQ(run_case("10.20.30.40", "bad-cidr"), 403);
+        CHECK_EQ(run_case("bad-ip", "10.0.0.0/8"), 400);
+        engine.shutdown();
+        rir.destroy();
+    }
+}
+
 TEST(jit, ip_parse_executes_optional_helpers_and_fallback_without_an_arena) {
     for (u8 opt : {0u, 2u}) {
         auto tokens = lex(lit(test::ip_parse::kSource));

@@ -1149,14 +1149,14 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         expr.kind == HirExprKind::JwtClaimsValidWithLifetime ||
         expr.kind == HirExprKind::HmacSha256Matches || expr.kind == HirExprKind::BearerMatches ||
         expr.kind == HirExprKind::BasicMatches || expr.kind == HirExprKind::ConstantTimeEqual ||
-        expr.kind == HirExprKind::Eq || expr.kind == HirExprKind::Lt ||
-        expr.kind == HirExprKind::Gt || expr.kind == HirExprKind::BitAnd ||
-        expr.kind == HirExprKind::BitOr || expr.kind == HirExprKind::BitXor ||
-        expr.kind == HirExprKind::BitShl || expr.kind == HirExprKind::BitShr ||
-        expr.kind == HirExprKind::Add || expr.kind == HirExprKind::Sub ||
-        expr.kind == HirExprKind::Mul || expr.kind == HirExprKind::Div ||
-        expr.kind == HirExprKind::Mod || expr.kind == HirExprKind::MaxInt ||
-        expr.kind == HirExprKind::MinInt) {
+        expr.kind == HirExprKind::IpInCidr || expr.kind == HirExprKind::Eq ||
+        expr.kind == HirExprKind::Lt || expr.kind == HirExprKind::Gt ||
+        expr.kind == HirExprKind::BitAnd || expr.kind == HirExprKind::BitOr ||
+        expr.kind == HirExprKind::BitXor || expr.kind == HirExprKind::BitShl ||
+        expr.kind == HirExprKind::BitShr || expr.kind == HirExprKind::Add ||
+        expr.kind == HirExprKind::Sub || expr.kind == HirExprKind::Mul ||
+        expr.kind == HirExprKind::Div || expr.kind == HirExprKind::Mod ||
+        expr.kind == HirExprKind::MaxInt || expr.kind == HirExprKind::MinInt) {
         auto lhs = mir_value(*expr.lhs, module, fn, ctx);
         if (!lhs) return core::make_unexpected(lhs.error());
         auto rhs = mir_value(*expr.rhs, module, fn, ctx);
@@ -1194,6 +1194,9 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
                 break;
             case HirExprKind::ConstantTimeEqual:
                 v.kind = MirValueKind::ConstantTimeEqual;
+                break;
+            case HirExprKind::IpInCidr:
+                v.kind = MirValueKind::IpInCidr;
                 break;
             case HirExprKind::Eq:
                 v.kind = MirValueKind::Eq;

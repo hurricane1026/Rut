@@ -3237,8 +3237,9 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         value.kind == MirValueKind::JwtClaimsValidWithLifetime ||
         value.kind == MirValueKind::HmacSha256Matches ||
         value.kind == MirValueKind::BearerMatches || value.kind == MirValueKind::BasicMatches ||
-        value.kind == MirValueKind::ConstantTimeEqual || value.kind == MirValueKind::Eq ||
-        value.kind == MirValueKind::Lt || value.kind == MirValueKind::Gt) {
+        value.kind == MirValueKind::ConstantTimeEqual || value.kind == MirValueKind::IpInCidr ||
+        value.kind == MirValueKind::Eq || value.kind == MirValueKind::Lt ||
+        value.kind == MirValueKind::Gt) {
         const MirValue& lhs_expr = *value.lhs;
         const auto lhs_shape = resolved_shape(mir, lhs_expr);
         auto lhs = materialize_value(*value.lhs,
@@ -3398,12 +3399,14 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             return result.value();
         }
         if (value.kind == MirValueKind::BearerMatches || value.kind == MirValueKind::BasicMatches ||
-            value.kind == MirValueKind::ConstantTimeEqual) {
+            value.kind == MirValueKind::ConstantTimeEqual || value.kind == MirValueKind::IpInCidr) {
             auto result =
                 value.kind == MirValueKind::BearerMatches
                     ? b.emit_bearer_matches(lhs.value(), rhs.value(), {span.line, span.col})
                 : value.kind == MirValueKind::BasicMatches
                     ? b.emit_basic_matches(lhs.value(), rhs.value(), {span.line, span.col})
+                : value.kind == MirValueKind::IpInCidr
+                    ? b.emit_ip_in_cidr(lhs.value(), rhs.value(), {span.line, span.col})
                     : b.emit_str_constant_time_equal(
                           lhs.value(), rhs.value(), {span.line, span.col});
             if (!result) return frontend_error(FrontendError::OutOfMemory, span);

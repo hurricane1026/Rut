@@ -32,4 +32,42 @@ inline bool parse_ipv4_address(Str text, u32& output) {
     output = result;
     return true;
 }
+
+// Strict IPv4 CIDR parsing (`a.b.c.d/prefix`), returning network-order IP and
+// prefix length 0..32 without leading zeros on the prefix.
+inline bool parse_ipv4_cidr(Str text, u32& out_ip_net, u8& out_prefix_len) {
+    if (!text.ptr || text.len < 9 || text.len > 18) return false;
+    u32 slash = 0xffffffffu;
+    for (u32 i = 0; i < text.len; ++i) {
+        if (text.ptr[i] == '/') {
+            if (slash != 0xffffffffu) return false;
+            slash = i;
+        }
+    }
+    if (slash == 0xffffffffu || slash == 0 || slash + 1 >= text.len) return false;
+    if (!parse_ipv4_address({text.ptr, slash}, out_ip_net)) return false;
+    const u32 prefix_len = text.len - slash - 1;
+    if (prefix_len > 2) return false;
+    const char* p = text.ptr + slash + 1;
+    if (prefix_len == 2 && p[0] == '0') return false;
+    u32 prefix = 0;
+    for (u32 i = 0; i < prefix_len; ++i) {
+        if (p[i] < '0' || p[i] > '9') return false;
+        prefix = prefix * 10u + static_cast<u32>(p[i] - '0');
+    }
+    if (prefix > 32) return false;
+    out_prefix_len = static_cast<u8>(prefix);
+    return true;
+}
+
+inline bool ipv4_in_cidr(u32 ip_net, Str cidr) {
+    u32 net_ip_net = 0;
+    u8 prefix = 0;
+    if (!parse_ipv4_cidr(cidr, net_ip_net, prefix)) return false;
+    if (prefix == 0) return true;
+    const u32 ip_host = __builtin_bswap32(ip_net);
+    const u32 net_host = __builtin_bswap32(net_ip_net);
+    const u32 mask = 0xffffffffu << (32u - static_cast<u32>(prefix));
+    return (ip_host & mask) == (net_host & mask);
+}
 }  // namespace rut

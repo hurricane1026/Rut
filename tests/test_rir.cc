@@ -3216,6 +3216,37 @@ TEST(RirVerifier, IpParseRequiresAStringAndOptionalIpCarrier) {
     tc.destroy();
 }
 
+TEST(RirVerifier, IpInCidrRequiresIpAndCidrCarrier) {
+    TestContext tc;
+    REQUIRE(tc.init());
+    Builder b;
+    b.init(&tc.mod);
+    auto* fn = V(b.create_function(lit("ip_in_cidr"), lit("/"), 'P'));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    const auto ip = V(b.emit_req_remote_addr());
+    const auto cidr = V(b.emit_const_str(lit("10.0.0.0/8")));
+    const auto number = V(b.emit_const_i32(1));
+    CHECK_FALSE(b.emit_ip_in_cidr(number, cidr));
+    CHECK_FALSE(b.emit_ip_in_cidr(ip, number));
+    V(b.emit_ip_in_cidr(ip, cidr));
+    VOK(b.emit_ret_status(204));
+    REQUIRE(verify_function(fn).ok);
+    auto& inst = fn->entry()->insts[3];
+    const auto saved = inst;
+    for (u32 mode = 0; mode < 4; ++mode) {
+        inst = saved;
+        if (mode == 0) inst.operand_count = 0;
+        if (mode == 1) inst.operands[0] = number;
+        if (mode == 2) inst.operands[1] = number;
+        if (mode == 3) inst.result = number;
+        CHECK_FALSE(verify_function(fn).ok);
+    }
+    inst = saved;
+    CHECK(verify_function(fn).ok);
+    tc.destroy();
+}
+
 TEST(RirVerifier, StringSplitRejectsForgedOperandAndResultCarriers) {
     TestContext tc;
     REQUIRE(tc.init());

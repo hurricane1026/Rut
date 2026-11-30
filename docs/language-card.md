@@ -390,6 +390,22 @@ User bindings/types/import namespaces named `IP` shadow the builtin namespace.
 Parsing a header does not establish trust in that header; forwarding policies
 must separately decide which peers may supply client addresses.
 
+## IPv4 CIDR matching
+
+`ipInCidr(ip, cidr) -> bool` accepts an unwrapped `IP` and an unwrapped `str`.
+The CIDR string must be a strict dotted-decimal IPv4 address (`0–255` octets, no
+leading zeros) followed by `/` and a decimal prefix length `0–32` (no leading
+zero on two-digit prefixes, no whitespace). Malformed CIDR strings return
+`false`. Both arguments are non-optional; user bindings named `ipInCidr` shadow
+the builtin.
+
+```swift
+route GET "/internal" {
+    guard ipInCidr(req.remoteAddr, "10.0.0.0/8") else { return 403 }
+    return 200
+}
+```
+
 ## GeoIP country lookup library
 
 Build the standalone lookup tool with

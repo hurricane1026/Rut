@@ -3587,6 +3587,10 @@ extern "C" rut::u8 rut_helper_ip_parse(const char* data, rut::u32 length, rut::u
     return rut::parse_ipv4_address({data, length}, *output) ? 1u : 0u;
 }
 
+extern "C" rut::u8 rut_helper_ip_in_cidr(rut::u32 ip_net, const char* cidr, rut::u32 cidr_len) {
+    return rut::ipv4_in_cidr(ip_net, {cidr, cidr_len}) ? 1u : 0u;
+}
+
 extern "C" rut::u8 rut_helper_parse_int(const char* data,
                                         rut::u32 length,
                                         rut::u32 bits,
