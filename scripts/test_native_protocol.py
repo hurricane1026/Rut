@@ -185,6 +185,12 @@ def main():
         offset = data.find(b"\x7fELF" if sys.platform.startswith("linux") else b"\xcf\xfa\xed\xfe")
         assert offset > 0, "compiler stream must contain a framed native image"
         header, image = data[:offset], data[offset:]
+        assert struct.unpack_from("<I", header, 8)[0] == 45, "unexpected native ABI version"
+        old_versions = []
+        for version in (43, 44):
+            previous = bytearray(header)
+            struct.pack_into("<I", previous, 8, version)
+            old_versions.append(bytes(previous))
         fingerprint = re.search(rb"[0-9a-f]{64}\x00", header)
         assert fingerprint, "compiler stream must identify its build"
         start = fingerprint.start()
@@ -363,6 +369,8 @@ def main():
                 server, source, header, image, signal_name, "header", root, grandchild=True)
         cases = (
             ("mismatched build", wrong, b"", 30, "build mismatch"),
+            ("native ABI version 43", old_versions[0], b"", 30, "build mismatch"),
+            ("native ABI version 44", old_versions[1], b"", 30, "build mismatch"),
             ("truncated image", header, image[:16], 0, "truncated compiler artifact"),
             ("trailing bytes", header, image + b"x", 0, "invalid compiler artifact framing"),
         )
