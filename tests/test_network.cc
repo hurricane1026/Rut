@@ -68032,12 +68032,27 @@ TEST(response_buffering_runtime, complete_content_length_status_allowlist_is_exa
 
 TEST(response_buffering_runtime, bounded_release_target_counts_raw_header_and_completion_tail) {
     CHECK_EQ(bounded_response_release_target(100u, 3995u, 5000u, false), 0u);
+    CHECK_EQ(bounded_response_release_target(100, 4095, 5000, false), 3996);
+    CHECK_EQ(bounded_response_release_target(100, 4096, 5000, false), 3996);
+    CHECK_EQ(bounded_response_release_target(100, 4097, 5000, false), 3996);
     CHECK_EQ(bounded_response_release_target(100u, 3996u, 5000u, false), 3996u);
     CHECK_EQ(bounded_response_release_target(100u, 8092u, 9000u, false), 8092u);
     CHECK_EQ(bounded_response_release_target(5000u, 3191u, 4000u, false), 0u);
     CHECK_EQ(bounded_response_release_target(5000u, 3192u, 4000u, false), 3192u);
+    CHECK_EQ(bounded_response_release_target(UINT32_MAX - 1u, 1u, 1u, false), 0u);
+    CHECK_EQ(bounded_response_release_target(UINT32_MAX, 1u, 1u, false), 1u);
+    CHECK_EQ(bounded_response_release_target(UINT32_MAX, UINT32_MAX, UINT32_MAX, false),
+             4294963201u);
     CHECK_EQ(bounded_response_release_target(100u, 17u, 5000u, true), 17u);
     CHECK_EQ(bounded_response_release_target(100u, 5001u, 5000u, true), 0u);
+    CHECK_EQ(bounded_response_release_target(0, 4'294'971'392LL, 4'294'971'392LL, false),
+             4'294'971'392LL);
+    CHECK_EQ(bounded_response_release_target(INT64_MAX, INT64_MAX, INT64_MAX, false),
+             INT64_MAX - 4094);
+    CHECK_EQ(bounded_response_release_target(1, INT64_MAX, INT64_MAX, false), INT64_MAX);
+    CHECK_EQ(bounded_response_release_target(-1, 1, 1, false), 0);
+    CHECK_EQ(bounded_response_release_target(1, -1, 1, false), 0);
+    CHECK_EQ(bounded_response_release_target(1, 1, -1, false), 0);
 }
 
 #ifdef __linux__
