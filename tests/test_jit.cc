@@ -34975,8 +34975,8 @@ TEST(jit, string_length_i32_boundary_traps_invalid_carriers) {
         REQUIRE(child >= 0);
         if (child == 0) {
             const rlimit no_core{0, 0};
-            (void)setrlimit(RLIMIT_CORE, &no_core);
-            (void)body(nullptr, nullptr, &byte, invalid, nullptr, 1, 1);
+            if (setrlimit(RLIMIT_CORE, &no_core) != 0) _exit(125);
+            body(nullptr, nullptr, &byte, invalid, nullptr, 1, 1);
             _exit(0);
         }
         int status = 0;
