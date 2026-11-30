@@ -14,7 +14,7 @@ namespace rut {
 
 // Callers validate these identifiers before indexing the corresponding table.
 inline u16 response_read_deadline_prevalidated_index(u16 value) {
-    return static_cast<u16>(range_int{value}.template to<i64>() - range_int{1}.template to<i64>());
+    return wrapping_sub(value, u16{1});
 }
 
 // Reuse is admitted only for the bodyless plaintext GET buffering profile.
