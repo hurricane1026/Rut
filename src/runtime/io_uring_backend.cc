@@ -116,7 +116,7 @@ static i32 io_uring_enter(i32 fd, u32 to_submit, u32 min_complete, u32 flags) {
 
 // Extended enter arguments are supported on kernels with the ring features
 // required by this backend. This deadline adds no SQE or CQE.
-static i32 io_uring_enter_until(i32 fd, u32 to_submit, u32 flags, u64 deadline_ns) {
+[[nodiscard]] static i32 io_uring_enter_until(i32 fd, u32 to_submit, u32 flags, u64 deadline_ns) {
     const u64 now = monotonic_ns();
     if (deadline_ns <= now) return io_uring_enter(fd, to_submit, 0, flags);
     u64 ns = 0;

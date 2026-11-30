@@ -685,7 +685,7 @@ public:
                    : deadline;
     }
 
-    u32 background_timer_wait_ms(u32 limit) const {
+    [[nodiscard]] u32 background_timer_wait_ms(u32 limit) const {
         const u64 deadline = next_background_deadline();
         if (deadline == 0) return limit;
         const u64 now = monotonic_ns();
