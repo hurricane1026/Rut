@@ -107,6 +107,31 @@ TEST(str, eq_empty) {
     CHECK(a.eq(b));
 }
 
+TEST(str, signed_length_boundaries_fail_closed) {
+    Str valid{"x", 1};
+    const Str null_nonempty{nullptr, 1};
+    const Str negative{"x", -1};
+    const Str minimum{"x", INT64_MIN};
+    const Str maximum{"x", INT64_MAX};
+    const Str empty_null{nullptr, 0};
+    const Str empty_literal{"", 0};
+    CHECK_FALSE(null_nonempty.eq(valid));
+    CHECK_FALSE(negative.eq(valid));
+    CHECK_FALSE(minimum.eq(valid));
+    CHECK_FALSE(maximum.eq(valid));
+    CHECK(empty_null.eq(empty_literal));
+    CHECK(valid.slice(INT64_MIN, 1).ptr == nullptr);
+    CHECK(valid.slice(0, INT64_MAX).ptr == nullptr);
+    CHECK(valid.slice(1, 0).ptr == nullptr);
+}
+
+TEST(str, literal_and_layout_are_wide) {
+    constexpr Str literal = lit_str("wide");
+    static_assert(literal.len == 4);
+    static_assert(sizeof(Str) == 16 && __builtin_offsetof(Str, len) == 8);
+    CHECK(literal.eq({"wide", 4}));
+}
+
 TEST(str, eq_prefix_mismatch) {
     Str a = {"abc", 3};
     Str b = {"abd", 3};
