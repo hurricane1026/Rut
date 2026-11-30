@@ -32,13 +32,13 @@ static inline u64 load_u64(const u8* p) {
 }
 
 static constexpr u32 u32_lit(char a, char b, char c, char d) {
-    return u32{byte_value(a)} | (u32{byte_value(b)} << 8) | (u32{byte_value(c)} << 16) |
-           (u32{byte_value(d)} << 24);
+    return range_int{byte_value(a)}.to<u32>() | (range_int{byte_value(b)}.to<u32>() << 8) |
+           (range_int{byte_value(c)}.to<u32>() << 16) | (range_int{byte_value(d)}.to<u32>() << 24);
 }
 
 static constexpr u64 u64_lit(const char* s) {
     u64 v = 0;
-    for (int i = 0; i < 8; i++) v |= u64{byte_value(s[i])} << (i * 8);
+    for (int i = 0; i < 8; i++) v |= range_int{byte_value(s[i])}.to_u64() << (i * 8);
     return v;
 }
 
@@ -47,23 +47,24 @@ static constexpr u64 u64_lit(const char* s) {
 // ============================================================================
 
 static inline bool str_ci_eq(const u8* a, const char* b, u32 len) {
+    const i64 input_length = range_int{len}.to<i64>();
     constexpr u64 kMask8 = 0x2020202020202020ULL;
     constexpr u32 kMask4 = 0x20202020U;
     i64 i = 0;
-    for (; i + 8 <= static_cast<i64>(len); i += 8) {
+    for (; i + 8 <= input_length; i += 8) {
         u64 va = load_u64(a + i);
         u64 vb;
         __builtin_memcpy(&vb, b + i, 8);
         if ((va | kMask8) != (vb | kMask8)) return false;
     }
-    if (i + 4 <= static_cast<i64>(len)) {
+    if (i + 4 <= input_length) {
         u32 va = load_u32(a + i);
         u32 vb;
         __builtin_memcpy(&vb, b + i, 4);
         if ((va | kMask4) != (vb | kMask4)) return false;
         i += 4;
     }
-    for (; i < static_cast<i64>(len); i++) {
+    for (; i < input_length; i++) {
         if ((a[i] | 0x20) != (byte_value(b[i]) | 0x20)) return false;
     }
     return true;
@@ -75,7 +76,7 @@ static inline bool str_ci_eq(const u8* a, const char* b, u32 len) {
 
 // Parse a decimal unsigned integer from `p[0..len)`.
 // Returns the parsed value, or error on empty input, non-digit, or overflow.
-static inline core::Expected<u32, Error> parse_uint(const u8* p, u32 len) {
+[[nodiscard]] static inline core::Expected<u32, Error> parse_uint(const u8* p, u32 len) {
     if (UNLIKELY(len == 0))
         return core::make_unexpected(Error::make(EINVAL, Error::Source::HttpParser));
     u32 val = 0;
@@ -185,16 +186,16 @@ static inline u32 fast_scan_header_name(const u8* buf, u32 pos, u32 end) {
 
 // Connection: comma-separated token parsing (handles "close, upgrade" etc.)
 static inline void match_connection(const u8* val, u32 vlen, ParsedRequest* req) {
+    const i64 value_length = range_int{vlen}.to<i64>();
     i64 i = 0;
-    while (i < static_cast<i64>(vlen)) {
+    while (i < value_length) {
         // Skip leading OWS and commas
-        while (i < static_cast<i64>(vlen) && (val[i] == ' ' || val[i] == '\t' || val[i] == ','))
-            i++;
-        if (i >= static_cast<i64>(vlen)) break;
+        while (i < value_length && (val[i] == ' ' || val[i] == '\t' || val[i] == ',')) i++;
+        if (i >= value_length) break;
 
         // Find end of token
         i64 tok_start = i;
-        while (i < static_cast<i64>(vlen) && val[i] != ',' && val[i] != ' ' && val[i] != '\t') i++;
+        while (i < value_length && val[i] != ',' && val[i] != ' ' && val[i] != '\t') i++;
         const i64 tok_len = i - tok_start;
 
         if (tok_len == 5 && str_ci_eq(val + tok_start, "close", 5)) {
@@ -232,17 +233,17 @@ static inline bool is_transfer_coding_token_char(u8 c) {
 // separately below; HTTP/1 dispatch admits only the classified final-chunked
 // subset and rejects unsupported or ambiguous framing before routing.
 static inline RequestTransferEncoding classify_transfer_encoding(const u8* val, u32 vlen) {
+    const i64 value_length = range_int{vlen}.to<i64>();
     if (vlen == 0) return RequestTransferEncoding::Unsupported;
     bool saw_token = false;
     bool saw_chunked = false;
     i64 i = 0;
     for (;;) {
-        while (i < static_cast<i64>(vlen) && (val[i] == ' ' || val[i] == '\t')) i++;
-        if (i == static_cast<i64>(vlen) || val[i] == ',')
-            return RequestTransferEncoding::Unsupported;
+        while (i < value_length && (val[i] == ' ' || val[i] == '\t')) i++;
+        if (i == value_length || val[i] == ',') return RequestTransferEncoding::Unsupported;
 
         const i64 start = i;
-        while (i < static_cast<i64>(vlen) && is_transfer_coding_token_char(val[i])) i++;
+        while (i < value_length && is_transfer_coding_token_char(val[i])) i++;
         if (i == start) return RequestTransferEncoding::Unsupported;
         saw_token = true;
         const bool is_chunked = i - start == 7 && str_ci_eq(val + start, "chunked", 7);
@@ -251,8 +252,8 @@ static inline RequestTransferEncoding classify_transfer_encoding(const u8* val, 
             saw_chunked = true;
         }
 
-        while (i < static_cast<i64>(vlen) && (val[i] == ' ' || val[i] == '\t')) i++;
-        if (i == static_cast<i64>(vlen))
+        while (i < value_length && (val[i] == ' ' || val[i] == '\t')) i++;
+        if (i == value_length)
             return saw_token && saw_chunked ? RequestTransferEncoding::FinalChunked
                                             : RequestTransferEncoding::Unsupported;
         if (val[i] != ',') return RequestTransferEncoding::Unsupported;
@@ -267,6 +268,7 @@ static inline RequestTransferEncoding classify_transfer_encoding(const u8* val, 
 // Returns quickly for non-semantic headers via first-byte + length dispatch.
 static inline ParseStatus apply_semantic_header(
     const u8* name, u32 name_len, const u8* val, u32 vlen, ParsedRequest* req) {
+    const i64 value_length = range_int{vlen}.to<i64>();
     // Dispatch on (first_byte | 0x20) and length for fast rejection
     u8 first = name[0] | 0x20;
 
@@ -298,14 +300,12 @@ static inline ParseStatus apply_semantic_header(
             }
             // Parse as comma-separated token list, match full "chunked" token
             i64 ti = 0;
-            while (ti < static_cast<i64>(vlen)) {
-                while (ti < static_cast<i64>(vlen) &&
-                       (val[ti] == ' ' || val[ti] == '\t' || val[ti] == ','))
+            while (ti < value_length) {
+                while (ti < value_length && (val[ti] == ' ' || val[ti] == '\t' || val[ti] == ','))
                     ti++;
-                if (ti >= static_cast<i64>(vlen)) break;
+                if (ti >= value_length) break;
                 i64 tok_start = ti;
-                while (ti < static_cast<i64>(vlen) && val[ti] != ',' && val[ti] != ' ' &&
-                       val[ti] != '\t')
+                while (ti < value_length && val[ti] != ',' && val[ti] != ' ' && val[ti] != '\t')
                     ti++;
                 const i64 tok_len = ti - tok_start;
                 if (tok_len == 7 && str_ci_eq(val + tok_start, "chunked", 7)) {
@@ -322,27 +322,23 @@ static inline ParseStatus apply_semantic_header(
             // interpretation for passthrough routes; terminate-mode WebSocket eligibility
             // separately requires an exact comma-list item below.
             i64 i = 0;
-            while (i < static_cast<i64>(vlen)) {
-                while (i < static_cast<i64>(vlen) &&
-                       (val[i] == ' ' || val[i] == '\t' || val[i] == ','))
-                    i++;
-                if (i >= static_cast<i64>(vlen)) break;
-                while (i < static_cast<i64>(vlen) && val[i] != ',' && val[i] != ' ' &&
-                       val[i] != '\t')
-                    i++;
+            while (i < value_length) {
+                while (i < value_length && (val[i] == ' ' || val[i] == '\t' || val[i] == ',')) i++;
+                if (i >= value_length) break;
+                while (i < value_length && val[i] != ',' && val[i] != ' ' && val[i] != '\t') i++;
                 req->has_upgrade_header = true;
             }
             i = 0;
-            while (i <= static_cast<i64>(vlen)) {
+            while (i <= value_length) {
                 const i64 kItemStart = i;
-                while (i < static_cast<i64>(vlen) && val[i] != ',') i++;
+                while (i < value_length && val[i] != ',') i++;
                 i64 end = i;
                 i64 start = kItemStart;
                 while (start < end && (val[start] == ' ' || val[start] == '\t')) start++;
                 while (end > start && (val[end - 1] == ' ' || val[end - 1] == '\t')) end--;
                 if (end - start == 9 && str_ci_eq(val + start, "websocket", 9))
                     req->upgrade_is_websocket = true;
-                if (i == static_cast<i64>(vlen)) break;
+                if (i == value_length) break;
                 i++;
             }
             return ParseStatus::Complete;
@@ -361,6 +357,7 @@ static inline ParseStatus apply_semantic_header(
 // falls back to find_header_end() to disambiguate.
 
 ParseStatus HttpParser::parse(const u8* buf, u32 len, ParsedRequest* req) {
+    const i64 input_length = range_int{len}.to<i64>();
     header_end = 0;  // Clear on entry so stale values are never exposed on Incomplete/Error.
     req->reset();
 
@@ -407,8 +404,8 @@ ParseStatus HttpParser::parse(const u8* buf, u32 len, ParsedRequest* req) {
         if (UNLIKELY(uri_end == uri_start ||
                      !(range_int(uri_end) - range_int(uri_start)).to(&uri_length)))
             return ParseStatus::Error;
-        req->path = {reinterpret_cast<const char*>(buf + i64{uri_start}), uri_length};
-        for (i64 i = uri_start; i < static_cast<i64>(uri_end); i++)
+        req->path = {reinterpret_cast<const char*>(buf + range_int{uri_start}.index()), uri_length};
+        for (i64 i = uri_start; i < range_int{uri_end}.to<i64>(); i++)
             req->target_has_fragment |= buf[i] == '#';
         if (buf[uri_start] == '/') {
             u32 canonical_length;
@@ -416,17 +413,19 @@ ParseStatus HttpParser::parse(const u8* buf, u32 len, ParsedRequest* req) {
                          !(range_int(canon_end) - range_int(uri_start)).to(&canonical_length)))
                 return ParseStatus::Error;
             req->path_canon = finalize_path_canonical(
-                reinterpret_cast<const char*>(buf + i64{uri_start}), canonical_length);
+                reinterpret_cast<const char*>(buf + range_int{uri_start}.index()),
+                canonical_length);
         }
         pos = (range_int(uri_end) + range_int<1, 2>{}).min(range_int(len)).to<u32>();
     }
 
     // Version + CRLF
-    if (UNLIKELY(static_cast<i64>(pos) + 10 > static_cast<i64>(len))) goto maybe_incomplete;
+    if (UNLIKELY((range_int{pos} + range_int<10, 11>{}).to<i64>() > input_length))
+        goto maybe_incomplete;
     {
-        u64 ver = load_u64(buf + static_cast<i64>(pos));
+        u64 ver = load_u64(buf + range_int{pos}.index());
         u16 crlf_val;
-        __builtin_memcpy(&crlf_val, buf + static_cast<i64>(pos) + 8, 2);
+        __builtin_memcpy(&crlf_val, buf + (range_int{pos} + range_int<8, 9>{}).index(), 2);
         if (UNLIKELY(crlf_val != kCRLF)) return ParseStatus::Error;
         if (LIKELY(ver == kHttp11)) {
             req->version = HttpVersion::Http11;
@@ -443,13 +442,13 @@ ParseStatus HttpParser::parse(const u8* buf, u32 len, ParsedRequest* req) {
     // --- Headers (single-pass) ---
     for (;;) {
         // Need at least 2 bytes to check for end-of-headers or start of a header
-        if (UNLIKELY(static_cast<i64>(pos) + 2 > static_cast<i64>(len))) {
+        if (UNLIKELY((range_int{pos} + range_int<2, 3>{}).to<i64>() > input_length)) {
             return ParseStatus::Incomplete;
         }
 
         // End of headers?
         if (buf[pos] == '\r') {
-            if (LIKELY(buf[static_cast<i64>(pos) + 1] == '\n')) {
+            if (LIKELY(buf[(range_int{pos} + range_int<1, 2>{}).index()] == '\n')) {
                 pos = (range_int(pos) + range_int<2, 3>{}).min(range_int(len)).to<u32>();
                 break;
             }
@@ -480,16 +479,18 @@ ParseStatus HttpParser::parse(const u8* buf, u32 len, ParsedRequest* req) {
             u32 value_start = pos;
             u32 cr_pos = simd::scan_header_value(buf, pos, len);
             if (cr_pos == UINT32_MAX) return ParseStatus::Error;
-            if (UNLIKELY(cr_pos >= len || static_cast<i64>(cr_pos) + 1 >= static_cast<i64>(len)))
-                goto maybe_incomplete;
-            if (UNLIKELY(buf[static_cast<i64>(cr_pos) + 1] != '\n')) return ParseStatus::Error;
+            const auto after_cr = range_int{cr_pos} + range_int<1, 2>{};
+            if (UNLIKELY(after_cr.to<i64>() >= input_length)) goto maybe_incomplete;
+            if (UNLIKELY(buf[after_cr.index()] != '\n')) return ParseStatus::Error;
             pos = cr_pos;
 
             // Trim trailing OWS
             u32 value_end = pos;
-            if (UNLIKELY(value_end > value_start && buf[static_cast<i64>(value_end) - 1] <= ' ')) {
-                while (value_end > value_start && (buf[static_cast<i64>(value_end) - 1] == ' ' ||
-                                                   buf[static_cast<i64>(value_end) - 1] == '\t')) {
+            if (UNLIKELY(value_end > value_start &&
+                         buf[range_int{value_end}.to<i64>() - 1] <= ' ')) {
+                while (value_end > value_start &&
+                       (buf[range_int{value_end}.to<i64>() - 1] == ' ' ||
+                        buf[range_int{value_end}.to<i64>() - 1] == '\t')) {
                     --value_end;
                 }
             }
@@ -503,18 +504,18 @@ ParseStatus HttpParser::parse(const u8* buf, u32 len, ParsedRequest* req) {
             // Store header
             if (UNLIKELY(hdr_count >= kMaxHeaders)) return ParseStatus::Error;
             headers[hdr_count].name = {
-                reinterpret_cast<const char*>(buf + static_cast<i64>(name_start)), name_len};
+                reinterpret_cast<const char*>(buf + range_int{name_start}.index()), name_len};
             headers[hdr_count].value = {
-                reinterpret_cast<const char*>(buf + static_cast<i64>(value_start)), value_len};
+                reinterpret_cast<const char*>(buf + range_int{value_start}.index()), value_len};
             headers[hdr_count].raw_value = {
-                reinterpret_cast<const char*>(buf + static_cast<i64>(raw_value_start)),
+                reinterpret_cast<const char*>(buf + range_int{raw_value_start}.index()),
                 raw_value_len};
             hdr_count++;
 
             // Semantic header detection
-            ParseStatus sem = apply_semantic_header(buf + static_cast<i64>(name_start),
+            ParseStatus sem = apply_semantic_header(buf + range_int{name_start}.index(),
                                                     name_len,
-                                                    buf + static_cast<i64>(value_start),
+                                                    buf + range_int{value_start}.index(),
                                                     value_len,
                                                     req);
             if (UNLIKELY(sem == ParseStatus::Error)) return ParseStatus::Error;
@@ -552,16 +553,16 @@ maybe_incomplete:
 
 // Connection header parsing for responses (sets both keep_alive and connection_close).
 static inline void match_connection_response(const u8* val, u32 vlen, ParsedResponse* resp) {
+    const i64 value_length = range_int{vlen}.to<i64>();
     i64 i = 0;
-    while (i < static_cast<i64>(vlen)) {
+    while (i < value_length) {
         // Skip leading OWS and commas
-        while (i < static_cast<i64>(vlen) && (val[i] == ' ' || val[i] == '\t' || val[i] == ','))
-            i++;
-        if (i >= static_cast<i64>(vlen)) break;
+        while (i < value_length && (val[i] == ' ' || val[i] == '\t' || val[i] == ',')) i++;
+        if (i >= value_length) break;
 
         // Find end of token
         i64 tok_start = i;
-        while (i < static_cast<i64>(vlen) && val[i] != ',' && val[i] != ' ' && val[i] != '\t') i++;
+        while (i < value_length && val[i] != ',' && val[i] != ' ' && val[i] != '\t') i++;
         const i64 tok_len = i - tok_start;
 
         if (tok_len == 5 && str_ci_eq(val + tok_start, "close", 5)) {
@@ -577,6 +578,7 @@ static inline void match_connection_response(const u8* val, u32 vlen, ParsedResp
 // Check and apply semantic headers for responses.
 static inline ParseStatus apply_semantic_header_response(
     const u8* name, u32 name_len, const u8* val, u32 vlen, ParsedResponse* resp) {
+    const i64 value_length = range_int{vlen}.to<i64>();
     u8 first = name[0] | 0x20;
 
     if (first == 'c') {
@@ -598,14 +600,12 @@ static inline ParseStatus apply_semantic_header_response(
     } else if (first == 't') {
         if (name_len == 17 && str_ci_eq(name + 1, "ransfer-encoding", 16)) {
             i64 ti = 0;
-            while (ti < static_cast<i64>(vlen)) {
-                while (ti < static_cast<i64>(vlen) &&
-                       (val[ti] == ' ' || val[ti] == '\t' || val[ti] == ','))
+            while (ti < value_length) {
+                while (ti < value_length && (val[ti] == ' ' || val[ti] == '\t' || val[ti] == ','))
                     ti++;
-                if (ti >= static_cast<i64>(vlen)) break;
+                if (ti >= value_length) break;
                 i64 tok_start = ti;
-                while (ti < static_cast<i64>(vlen) && val[ti] != ',' && val[ti] != ' ' &&
-                       val[ti] != '\t')
+                while (ti < value_length && val[ti] != ',' && val[ti] != ' ' && val[ti] != '\t')
                     ti++;
                 const i64 tok_len = ti - tok_start;
                 if (tok_len == 7 && str_ci_eq(val + tok_start, "chunked", 7)) {
@@ -624,6 +624,7 @@ static inline ParseStatus apply_semantic_header_response(
 // ============================================================================
 
 ParseStatus HttpResponseParser::parse(const u8* buf, u32 len, ParsedResponse* resp) {
+    const i64 input_length = range_int{len}.to<i64>();
     header_end = 0;
 
     // Minimum: "HTTP/1.x NNN\r\n\r\n" = 17 bytes for an empty-header response.
@@ -640,16 +641,16 @@ ParseStatus HttpResponseParser::parse(const u8* buf, u32 len, ParsedResponse* re
     // --- Status line: HTTP/1.x SP NNN SP reason CRLF ---
 
     // Check "HTTP/1." prefix (7 bytes) via u64 load
-    if (UNLIKELY(static_cast<i64>(pos) + 10 > static_cast<i64>(len)))
+    if (UNLIKELY((range_int{pos} + range_int<10, 11>{}).to<i64>() > input_length))
         return ParseStatus::Incomplete;
     {
-        u64 ver_prefix = load_u64(buf + static_cast<i64>(pos));
+        u64 ver_prefix = load_u64(buf + range_int{pos}.index());
         // Mask off the version digit (byte 7) to check "HTTP/1."
         constexpr u64 kHttpSlash1Dot = u64_lit("HTTP/1.0") & 0x00FFFFFFFFFFFFFFULL;
         if (UNLIKELY((ver_prefix & 0x00FFFFFFFFFFFFFFULL) != kHttpSlash1Dot))
             return ParseStatus::Error;
 
-        u8 ver_digit = buf[static_cast<i64>(pos) + 7];
+        u8 ver_digit = buf[(range_int{pos} + range_int<7, 8>{}).index()];
         if (LIKELY(ver_digit == '1')) {
             resp->version = HttpVersion::Http11;
             resp->keep_alive = true;  // HTTP/1.1 default
@@ -667,13 +668,17 @@ ParseStatus HttpResponseParser::parse(const u8* buf, u32 len, ParsedResponse* re
     ++pos;
 
     // Parse 3-digit status code
-    if (UNLIKELY(static_cast<i64>(pos) + 3 > static_cast<i64>(len))) return ParseStatus::Incomplete;
+    if (UNLIKELY((range_int{pos} + range_int<3, 4>{}).to<i64>() > input_length))
+        return ParseStatus::Incomplete;
     {
         using Digit = range_int<0, 10>;
         Digit hundreds, tens, units;
-        if (UNLIKELY(!Digit::try_from_i64(i64{buf[pos]} - '0', &hundreds) ||
-                     !Digit::try_from_i64(i64{buf[i64{pos} + 1]} - '0', &tens) ||
-                     !Digit::try_from_i64(i64{buf[i64{pos} + 2]} - '0', &units)))
+        if (UNLIKELY(
+                !hundreds.try_set(range_int{buf[pos]}.to<i64>() - '0') ||
+                !tens.try_set(
+                    range_int{buf[(range_int{pos} + range_int<1, 2>{}).index()]}.to<i64>() - '0') ||
+                !units.try_set(
+                    range_int{buf[(range_int{pos} + range_int<2, 3>{}).index()]}.to<i64>() - '0')))
             return ParseStatus::Error;
         const auto code = hundreds.scaled_by<100>() + tens.scaled_by<10>() + units;
         if (UNLIKELY(code.value() < 100 || code.value() > 599)) return ParseStatus::Error;
@@ -689,25 +694,27 @@ ParseStatus HttpResponseParser::parse(const u8* buf, u32 len, ParsedResponse* re
         if (buf[pos] == ' ') ++reason_start;
         u32 scan = pos;
         while (scan < len && buf[scan] != '\r') scan++;
-        if (UNLIKELY(static_cast<i64>(scan) + 1 >= static_cast<i64>(len)))
+        if (UNLIKELY((range_int{scan} + range_int<1, 2>{}).to<i64>() >= input_length))
             return ParseStatus::Incomplete;
-        if (UNLIKELY(buf[static_cast<i64>(scan) + 1] != '\n')) return ParseStatus::Error;
+        if (UNLIKELY(buf[(range_int{scan} + range_int<1, 2>{}).index()] != '\n'))
+            return ParseStatus::Error;
         u32 reason_length;
         if (UNLIKELY(!(range_int(scan) - range_int(reason_start)).to(&reason_length)))
             return ParseStatus::Error;
-        resp->reason = {reinterpret_cast<const char*>(buf + i64{reason_start}), reason_length};
+        resp->reason = {reinterpret_cast<const char*>(buf + range_int{reason_start}.index()),
+                        reason_length};
         pos = (range_int(scan) + range_int<2, 3>{}).min(range_int(len)).to<u32>();  // past \r\n
     }
 
     // --- Headers (single-pass, same as request parser) ---
     for (;;) {
-        if (UNLIKELY(static_cast<i64>(pos) + 2 > static_cast<i64>(len))) {
+        if (UNLIKELY((range_int{pos} + range_int<2, 3>{}).to<i64>() > input_length)) {
             return ParseStatus::Incomplete;
         }
 
         // End of headers?
         if (buf[pos] == '\r') {
-            if (LIKELY(buf[static_cast<i64>(pos) + 1] == '\n')) {
+            if (LIKELY(buf[(range_int{pos} + range_int<1, 2>{}).index()] == '\n')) {
                 pos = (range_int(pos) + range_int<2, 3>{}).min(range_int(len)).to<u32>();
                 break;
             }
@@ -738,16 +745,18 @@ ParseStatus HttpResponseParser::parse(const u8* buf, u32 len, ParsedResponse* re
             u32 value_start = pos;
             u32 cr_pos = simd::scan_header_value(buf, pos, len);
             if (cr_pos == UINT32_MAX) return ParseStatus::Error;
-            if (UNLIKELY(cr_pos >= len || static_cast<i64>(cr_pos) + 1 >= static_cast<i64>(len)))
-                goto maybe_incomplete;
-            if (UNLIKELY(buf[static_cast<i64>(cr_pos) + 1] != '\n')) return ParseStatus::Error;
+            const auto after_cr = range_int{cr_pos} + range_int<1, 2>{};
+            if (UNLIKELY(after_cr.to<i64>() >= input_length)) goto maybe_incomplete;
+            if (UNLIKELY(buf[after_cr.index()] != '\n')) return ParseStatus::Error;
             pos = cr_pos;
 
             // Trim trailing OWS
             u32 value_end = pos;
-            if (UNLIKELY(value_end > value_start && buf[static_cast<i64>(value_end) - 1] <= ' ')) {
-                while (value_end > value_start && (buf[static_cast<i64>(value_end) - 1] == ' ' ||
-                                                   buf[static_cast<i64>(value_end) - 1] == '\t')) {
+            if (UNLIKELY(value_end > value_start &&
+                         buf[range_int{value_end}.to<i64>() - 1] <= ' ')) {
+                while (value_end > value_start &&
+                       (buf[range_int{value_end}.to<i64>() - 1] == ' ' ||
+                        buf[range_int{value_end}.to<i64>() - 1] == '\t')) {
                     --value_end;
                 }
             }
@@ -762,11 +771,11 @@ ParseStatus HttpResponseParser::parse(const u8* buf, u32 len, ParsedResponse* re
             // semantic headers, so exceeding kMaxHeaders is not an error).
             if (LIKELY(hdr_count < kMaxHeaders)) {
                 headers[hdr_count].name = {
-                    reinterpret_cast<const char*>(buf + static_cast<i64>(name_start)), name_len};
+                    reinterpret_cast<const char*>(buf + range_int{name_start}.index()), name_len};
                 headers[hdr_count].value = {
-                    reinterpret_cast<const char*>(buf + static_cast<i64>(value_start)), value_len};
+                    reinterpret_cast<const char*>(buf + range_int{value_start}.index()), value_len};
                 headers[hdr_count].raw_value = {
-                    reinterpret_cast<const char*>(buf + static_cast<i64>(raw_value_start)),
+                    reinterpret_cast<const char*>(buf + range_int{raw_value_start}.index()),
                     raw_value_len};
                 hdr_count++;
             } else {
@@ -776,14 +785,16 @@ ParseStatus HttpResponseParser::parse(const u8* buf, u32 len, ParsedResponse* re
             }
 
             // Semantic header detection (always runs, even if header not stored)
-            ParseStatus sem = apply_semantic_header_response(buf + static_cast<i64>(name_start),
+            ParseStatus sem = apply_semantic_header_response(buf + range_int{name_start}.index(),
                                                              name_len,
-                                                             buf + static_cast<i64>(value_start),
+                                                             buf + range_int{value_start}.index(),
                                                              value_len,
                                                              resp);
             if (UNLIKELY(sem == ParseStatus::Error)) return ParseStatus::Error;
             if (name_len == 14 &&
-                str_ci_eq(buf + static_cast<i64>(name_start) + 1, "ontent-length", 13)) {
+                str_ci_eq(buf + (range_int{name_start} + range_int<1, 2>{}).index(),
+                          "ontent-length",
+                          13)) {
                 if (resp->content_length_count != 255) resp->content_length_count++;
             }
         }
