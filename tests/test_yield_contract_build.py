@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -27,11 +28,19 @@ def check_downstream_send(compiler, root, overlay):
 
 def mutate(include, overlay, header, before, after):
     source = (include / header).read_text()
-    if source.count(before) != 1:
-        raise RuntimeError(f"Update the mutation for {header}")
+    # Match code tokens across formatting changes while still requiring exactly
+    # one mutation site. The negative controls must continue to kill each fault.
+    chars = list(re.finditer(r"\S", source))
+    compact = "".join(match[0] for match in chars)
+    needle = "".join(before.split())
+    if compact.count(needle) != 1:
+        raise RuntimeError(f"Update the mutation for {header}: {before!r}")
+    begin = compact.index(needle)
+    start = chars[begin].start()
+    end = chars[begin + len(needle) - 1].end()
     path = overlay / header
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(source.replace(before, after))
+    path.write_text(source[:start] + after + source[end:])
     return path
 
 
@@ -72,7 +81,7 @@ def main():
         check(compiler, root, overlay, source=source)
         for before, after in [
             ("(node == chain.tail && tail_pinned)", "false"),
-            ("chain.size = static_cast<u32>(static_cast<i64>(chain.size) - static_cast<i64>(kUsed));",
+            ('chain.size = u32(range_int{chain.size}.template to<i64>() - range_int{kUsed}.template to<i64>());',
              "chain.size = 0;"),
             ("chain.head = node->next;", "chain.head = nullptr;"),
         ]:
@@ -81,25 +90,25 @@ def main():
                   source=probe)
             probe.unlink()
         for before, after in [
-            ("completed <= received &&", ""),
-            ("static_cast<i64>(buffered) + static_cast<i64>(completed)",
-             "static_cast<i64>(buffered + completed)"),
-            ("static_cast<i64>(header) + static_cast<i64>(received)",
-             "static_cast<i64>(header + received)"),
-            ("+\n                                                static_cast<i64>(newly_copied)", ""),
+            ("completed > received ||", ""),
+            ("buffered > INT64_MAX - completed ||", "buffered >= INT64_MAX - completed ||"),
+            ("header > INT64_MAX - received ||", "header >= INT64_MAX - received ||"),
+            ("header + received > INT64_MAX - newly_copied", "header + received >= INT64_MAX - newly_copied"),
+            ("buffered + completed == header + received + newly_copied",
+             "buffered + completed != header + received + newly_copied"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/response_body_chain.h", before, after)
             check(compiler, root, overlay, "Buffered response violates retained byte accounting", source=source)
             probe.unlink()
         for before, after in [
-            ("tail->len = static_cast<u32>(static_cast<i64>(tail->len) + static_cast<i64>(n));",
+            ('tail->len = u32(range_int{tail->len}.template to<i64>() + range_int{n}.template to<i64>());',
              "tail->len = n;"),
-            ("size = static_cast<u32>(static_cast<i64>(size) + static_cast<i64>(n));",
+            ('size = u32(range_int{size}.template to<i64>() + range_int{n}.template to<i64>());',
              "size = tail->len - tail->offset;"),
             ("if (tail->dirty_end < tail->len) tail->dirty_end = tail->len;",
              "tail->dirty_end = tail->len;"),
-            ("tail->len = static_cast<u32>(static_cast<i64>(tail->len) + static_cast<i64>(n));",
-             "tail->offset = 0; tail->len = static_cast<u32>(static_cast<i64>(tail->len) + static_cast<i64>(n));"),
+            ('tail->len = u32(range_int{tail->len}.template to<i64>() + range_int{n}.template to<i64>());',
+             'tail->offset = 0; tail->len = u32(range_int{tail->len}.template to<i64>() + range_int{n}.template to<i64>());'),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/response_body_chain.h",
                            before, after)
@@ -119,24 +128,23 @@ def main():
                   source=source)
             probe.unlink()
         for before, after in [
-            ("return result > 0 && received <= kLimit", "return result >= 0 && received <= kLimit"),
-            ("received <= kLimit &&\n               ", ""),
-            ("declared < kMaxBody ? declared : kMaxBody", "declared"),
-            ("declared < kMaxBody ? declared : kMaxBody", "kMaxBody"),
-            ("static_cast<u32>(result) <=\n                   static_cast<u32>(static_cast<i64>(kLimit) - static_cast<i64>(received))",
-             "static_cast<u32>(result) <\n                   static_cast<u32>(static_cast<i64>(kLimit) - static_cast<i64>(received))"),
+            ("received < 0 || declared < 0 || result <= 0", "received <= 0 || declared < 0 || result <= 0"),
+            ("result <= 0", "result < 0"),
+            ("received <= kLimit", "received <= kLimit && declared <= kLimit"),
+            ("declared < kMaxBodyI64 ? declared : kMaxBodyI64", "declared"),
+            ("declared < kMaxBodyI64 ? declared : kMaxBodyI64", "kMaxBodyI64"),
+            ("kPositiveResult <= kLimit - received", "kPositiveResult < kLimit - received"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/response_body_chain.h", before, after)
             check(compiler, root, overlay, "Direct receive violates logical body bounds", source=source)
             probe.unlink()
         for before, after in [
-            ("received <= kMaxBody\n                   ? static_cast<u32>(static_cast<i64>(kMaxBody) - static_cast<i64>(received) + 1)",
-             "static_cast<u32>(static_cast<i64>(kMaxBody) - static_cast<i64>(received) + 1)"),
-            ("received <= kMaxBody", "received < kMaxBody"),
-            ("static_cast<i64>(kMaxBody) - static_cast<i64>(received) + 1",
-             "static_cast<i64>(kMaxBody) - static_cast<i64>(received)"),
-            ("static_cast<i64>(kMaxBody) - static_cast<i64>(received) + 1",
-             "static_cast<i64>(kMaxBody) - static_cast<i64>(received) + 2"),
+            ("if (received < 0 || received > kMaxBodyI64) return 0;",
+             "if (received <= 0 || received > kMaxBodyI64) return 0;"),
+            ("received > kMaxBodyI64", "received >= kMaxBodyI64"),
+            ("kMaxBodyI64 - received + 1", "kMaxBodyI64 - received"),
+            ("kMaxBodyI64 - received + 1", "kMaxBodyI64 - received + 2"),
+            ("if (!kRoom.try_set", "if (kRoom.try_set"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/response_body_chain.h", before, after)
             check(compiler, root, overlay, "Direct receive reservation violates body limit", source=source)
@@ -179,8 +187,7 @@ def main():
             ("event.copy_begin == expected_begin &&", ""),
             ("event.result > 0 &&", "event.result >= 0 &&"),
             ("event.copy_witness == IoEventCopyWitness::Full &&", ""),
-            ("static_cast<i64>(event.copy_end) - static_cast<i64>(event.copy_begin) ==",
-             "static_cast<i64>(event.copy_end) - static_cast<i64>(event.copy_begin) >="),
+            ("event.copy_end - event.copy_begin ==", "event.copy_end - event.copy_begin !="),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/io_event.h", before, after)
             check(compiler, root, overlay, "Response copy violates positive span contract", source=source)
@@ -203,10 +210,9 @@ def main():
         source = "src/runtime/buffered_send_vector.cc"
         check(compiler, root, overlay, source=source)
         for before, after in [
-            ("source + range_int(offset).value()", "source + kStep"),
+            ("source + range_int{offset}.index()", "source + kStep"),
             ("++message.msg_iov;", "/* leave the previous span selected */"),
-            ("\n            n = (range_int(n) - range_int(kStep)).max(range_int<0, 1>{}).to<u32>();",
-             "\n            n = 0;"),
+            ("n = unsent;", "n = 0;"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/buffered_send_vector.h",
                            before, after)
@@ -278,7 +284,7 @@ def main():
              "bounded_quotient<1'000'000>(kRounded + 1'000'000)"),
             ("bounded_quotient<1'000'000>(kRounded) + range_int<1, 2>{}",
              "bounded_quotient<1'000'000>(kRounded + 1)"),
-            ("kMillis.min(range_int<UINT32_MAX, i64{UINT32_MAX} + 1>{}).to<u32>()",
+            ('kMillis.min(range_int<UINT32_MAX, __int128_t{UINT32_MAX} + 1>{}).to<u32>()',
              "static_cast<u32>(kMillis.value())"),
             ("now_ns >= deadline", "now_ns > deadline"),
             ("last_progress_ns == 0 || ", ""),

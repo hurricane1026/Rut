@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/runtime/slice_pool.h"
 
 namespace rut {
@@ -37,27 +38,31 @@ struct ResponseBodyChain {
         u32 offset;
         // Physical high-water mark survives private reuse within one response.
         u32 dirty_end;
-        u8 bytes[static_cast<i64>(SlicePool::kSliceSize) - static_cast<i64>(sizeof(Node*)) -
-                 static_cast<i64>(3) * static_cast<i64>(sizeof(u32))];
+        u8 bytes[range_int<SlicePool::kSliceSize, __int128_t{SlicePool::kSliceSize} + 1>{}
+                     .template to<i64>() -
+                 range_int<(sizeof(Node*)), __int128_t{(sizeof(Node*))} + 1>{}.template to<i64>() -
+                 3 * range_int<(sizeof(u32)), __int128_t{(sizeof(u32))} + 1>{}.template to<i64>()];
     };
     static_assert(sizeof(Node) == SlicePool::kSliceSize);
     static constexpr u32 kPayload = sizeof(Node::bytes);
     static_assert(kPayload == SlicePool::kResponseBodyPayload);
     static constexpr u32 kHeader =
-        static_cast<u32>(static_cast<i64>(SlicePool::kSliceSize) - static_cast<i64>(kPayload));
+        u32{range_int<SlicePool::kSliceSize, __int128_t{SlicePool::kSliceSize} + 1>{}
+                .template to<i64>() -
+            range_int{kPayload}.template to<i64>()};
     static constexpr u32 header_size() { return kHeader; }
 
     // Payload of a node, which may extend past Node::bytes for a bulk node.
     static u8* payload(Node* node) {
-        return reinterpret_cast<u8*>(node) + static_cast<i64>(header_size());
+        return reinterpret_cast<u8*>(node) + range_int{header_size()}.template to<i64>();
     }
     static const u8* payload(const Node* node) {
-        return reinterpret_cast<const u8*>(node) + static_cast<i64>(header_size());
+        return reinterpret_cast<const u8*>(node) + range_int{header_size()}.template to<i64>();
     }
     static u32 payload_capacity(const SlicePool& pool, const Node* node) {
-        return static_cast<u32>(
-            static_cast<i64>(pool.capacity_of(reinterpret_cast<const u8*>(node))) -
-            static_cast<i64>(header_size()));
+        return u32(
+            range_int{pool.capacity_of(reinterpret_cast<const u8*>(node))}.template to<i64>() -
+            range_int{header_size()}.template to<i64>());
     }
 
     Node* head = nullptr;
@@ -73,10 +78,11 @@ struct ResponseBodyChain {
     u32 tail_dirty_end = 0;
 
     const u8* data() const {
-        return head ? payload(head) + static_cast<i64>(head->offset) : nullptr;
+        return head ? payload(head) + range_int{head->offset}.template to<i64>() : nullptr;
     }
     constexpr u32 front_size() const {
-        return head ? static_cast<u32>(static_cast<i64>(head->len) - static_cast<i64>(head->offset))
+        return head ? u32(range_int{head->len}.template to<i64>() -
+                          range_int{head->offset}.template to<i64>())
                     : 0;
     }
 
@@ -86,21 +92,23 @@ struct ResponseBodyChain {
     // and a ~48 KiB bulk node for a 64 KiB TLS body measured slower than
     // slices at high concurrency.
     static constexpr u32 kBulkAfterPlaintext = kPayload;
-    static constexpr u32 kBulkAfterTls =
-        static_cast<u32>(static_cast<i64>(4) * static_cast<i64>(kPayload));
+    static constexpr u32 kBulkAfterTls = u32{4 * range_int{kPayload}.template to<i64>()};
 
     // Reserve before publishing: allocation failure leaves the existing bytes
     // and length unchanged, as required by the receive copy witness.
     bool append(SlicePool& pool, const u8* src, u32 len, u32 bulk_after = kBulkAfterPlaintext) {
-        if (static_cast<i64>(len) > static_cast<i64>(kMaxBody) - static_cast<i64>(size) ||
+        if (range_int{len}.template to<i64>() >
+                range_int{kMaxBody}.template to<i64>() - range_int{size}.template to<i64>() ||
             (owner && owner != &pool))
             return false;
         if (len == 0) return true;
-        const u32 spare = tail ? static_cast<u32>(static_cast<i64>(payload_capacity(pool, tail)) -
-                                                  static_cast<i64>(tail->len))
+        const u32 spare = tail ? u32(range_int{payload_capacity(pool, tail)}.template to<i64>() -
+                                     range_int{tail->len}.template to<i64>())
                                : 0;
         u32 missing =
-            len > spare ? static_cast<u32>(static_cast<i64>(len) - static_cast<i64>(spare)) : 0;
+            len > spare
+                ? u32(range_int{len}.template to<i64>() - range_int{spare}.template to<i64>())
+                : 0;
         Node* first = nullptr;
         Node* last = nullptr;
         while (missing != 0) {
@@ -116,8 +124,8 @@ struct ResponseBodyChain {
             if (!node) {
                 while (first) {
                     Node* next = first->next;
-                    const u32 extent = static_cast<u32>(static_cast<i64>(header_size()) +
-                                                        static_cast<i64>(first->dirty_end));
+                    const u32 extent = u32(range_int{header_size()}.template to<i64>() +
+                                           range_int{first->dirty_end}.template to<i64>());
                     pool.free_response_body_written(reinterpret_cast<u8*>(first), extent);
                     first = next;
                 }
@@ -126,8 +134,8 @@ struct ResponseBodyChain {
             node->next = nullptr;
             node->len = node->offset = 0;
             node->dirty_end = previous_dirty > header_size()
-                                  ? static_cast<u32>(static_cast<i64>(previous_dirty) -
-                                                     static_cast<i64>(header_size()))
+                                  ? u32(range_int{previous_dirty}.template to<i64>() -
+                                        range_int{header_size()}.template to<i64>())
                                   : 0;
             if (last)
                 last->next = node;
@@ -135,9 +143,10 @@ struct ResponseBodyChain {
                 first = node;
             last = node;
             const u32 cap = payload_capacity(pool, node);
-            missing = missing > cap
-                          ? static_cast<u32>(static_cast<i64>(missing) - static_cast<i64>(cap))
-                          : 0;
+            missing =
+                missing > cap
+                    ? u32(range_int{missing}.template to<i64>() - range_int{cap}.template to<i64>())
+                    : 0;
         }
         Node* write = tail ? tail : first;
         if (tail)
@@ -149,16 +158,17 @@ struct ResponseBodyChain {
             tail_dirty_end = 0;
         }
         owner = &pool;
-        size = static_cast<u32>(static_cast<i64>(size) + static_cast<i64>(len));
+        size = u32(range_int{size}.template to<i64>() + range_int{len}.template to<i64>());
         while (len != 0) {
-            const u32 room = static_cast<u32>(static_cast<i64>(payload_capacity(pool, write)) -
-                                              static_cast<i64>(write->len));
+            const u32 room = u32(range_int{payload_capacity(pool, write)}.template to<i64>() -
+                                 range_int{write->len}.template to<i64>());
             const u32 n = len < room ? len : room;
-            __builtin_memcpy(payload(write) + static_cast<i64>(write->len), src, n);
-            write->len = static_cast<u32>(static_cast<i64>(write->len) + static_cast<i64>(n));
+            __builtin_memcpy(payload(write) + range_int{write->len}.template to<i64>(), src, n);
+            write->len =
+                u32(range_int{write->len}.template to<i64>() + range_int{n}.template to<i64>());
             if (write->dirty_end < write->len) write->dirty_end = write->len;
-            src += static_cast<i64>(n);
-            len = static_cast<u32>(static_cast<i64>(len) - static_cast<i64>(n));
+            src += range_int{n}.template to<i64>();
+            len = u32(range_int{len}.template to<i64>() - range_int{n}.template to<i64>());
             write = write->next;
         }
         return true;
@@ -215,8 +225,8 @@ struct ResponseBodyChain {
             recycled = nullptr;
         else
             node->dirty_end = previous_dirty > header_size()
-                                  ? static_cast<u32>(static_cast<i64>(previous_dirty) -
-                                                     static_cast<i64>(header_size()))
+                                  ? u32(range_int{previous_dirty}.template to<i64>() -
+                                        range_int{header_size()}.template to<i64>())
                                   : 0;
         node->next = nullptr;
         node->len = node->offset = 0;
@@ -232,32 +242,35 @@ struct ResponseBodyChain {
 
     // Valid only after a successful reserve_tail() with no intervening
     // append()/reserve_tail() failure or consume() of the tail.
-    u8* write_ptr(const SlicePool& pool) const {
-        (void)pool;
-        return tail ? payload(tail) + static_cast<i64>(tail->len) : nullptr;
+    [[nodiscard]] u8* write_ptr(const SlicePool&) const {
+        return tail ? payload(tail) + range_int{tail->len}.template to<i64>() : nullptr;
     }
     u32 write_avail(const SlicePool& pool) const {
-        return tail ? static_cast<u32>(static_cast<i64>(payload_capacity(pool, tail)) -
-                                       static_cast<i64>(tail->len))
+        return tail ? u32(range_int{payload_capacity(pool, tail)}.template to<i64>() -
+                          range_int{tail->len}.template to<i64>())
                     : 0;
     }
 
     // Allow one extra byte so a completion can report a body overrun. Once
     // already over the limit, there is no valid receive to arm.
     [[nodiscard]] static constexpr u32 direct_receive_room(i64 received) {
-        if (received < 0 || received > kMaxBody) return 0;
-        range_int<0, __int128_t{kMaxBody} + 2> room;
-        if (!room.try_set(kMaxBody - received + 1)) return 0;
-        return room.template to<u32>();
+        constexpr i64 kMaxBodyI64 = range_int{kMaxBody}.template to<i64>();
+        if (received < 0 || received > kMaxBodyI64) return 0;
+        range_int<0, __int128_t{kMaxBodyI64} + 2> kRoom;
+        if (!kRoom.try_set(kMaxBodyI64 - received + 1)) return 0;
+        return kRoom.template to<u32>();
     }
 
     // Origin byte counts include bytes already sent. The live chain size alone
     // cannot tell whether another completion fits the declared response.
-    [[nodiscard]] static constexpr bool direct_receive_fits_body(i64 received, i64 declared, i32 result) {
+    [[nodiscard]] static constexpr bool direct_receive_fits_body(i64 received,
+                                                                 i64 declared,
+                                                                 i32 result) {
         if (received < 0 || declared < 0 || result <= 0) return false;
-        const i64 kLimit = declared < kMaxBody ? declared : kMaxBody;
-        const i64 positive_result = result;
-        return received <= kLimit && positive_result <= kLimit - received;
+        constexpr i64 kMaxBodyI64 = range_int{kMaxBody}.template to<i64>();
+        const i64 kLimit = declared < kMaxBodyI64 ? declared : kMaxBodyI64;
+        const i64 kPositiveResult = result;
+        return received <= kLimit && kPositiveResult <= kLimit - received;
     }
 
     // The retained header and this batch's newly copied bytes are both in the
@@ -274,9 +287,9 @@ struct ResponseBodyChain {
     // Record bytes a direct recv wrote straight into write_ptr()'s
     // destination (n <= the write_avail() observed when it was armed).
     constexpr void commit(u32 n) {
-        tail->len = static_cast<u32>(static_cast<i64>(tail->len) + static_cast<i64>(n));
+        tail->len = u32(range_int{tail->len}.template to<i64>() + range_int{n}.template to<i64>());
         if (tail->dirty_end < tail->len) tail->dirty_end = tail->len;
-        size = static_cast<u32>(static_cast<i64>(size) + static_cast<i64>(n));
+        size = u32(range_int{size}.template to<i64>() + range_int{n}.template to<i64>());
     }
 
     // Record physical writes before deciding whether their CQE still owns a
@@ -300,7 +313,7 @@ private:
         u32 dirty = node->dirty_end > node->len ? node->dirty_end : node->len;
         if (node == tail && tail_dirty_end > dirty) dirty = tail_dirty_end;
         const u32 extent =
-            static_cast<u32>(static_cast<i64>(header_size()) + static_cast<i64>(dirty));
+            u32(range_int{header_size()}.template to<i64>() + range_int{dirty}.template to<i64>());
         owner->free_response_body_written(reinterpret_cast<u8*>(node), extent);
         if (node == tail) tail_dirty_end = 0;
     }

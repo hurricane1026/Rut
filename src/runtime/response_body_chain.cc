@@ -18,9 +18,11 @@ constexpr ResponseBodyChain::Node* consume_head(ResponseBodyChain& chain,
     if (!node) return nullptr;
     const u32 kAvailable = chain.front_size();
     const u32 kUsed = pending < kAvailable ? pending : kAvailable;
-    node->offset = static_cast<u32>(static_cast<i64>(node->offset) + static_cast<i64>(kUsed));
-    chain.size = static_cast<u32>(static_cast<i64>(chain.size) - static_cast<i64>(kUsed));
-    pending = static_cast<u32>(static_cast<i64>(pending) - static_cast<i64>(kUsed));
+    node->offset =
+        u32(range_int{node->offset}.template to<i64>() + range_int{kUsed}.template to<i64>());
+    chain.size =
+        u32(range_int{chain.size}.template to<i64>() - range_int{kUsed}.template to<i64>());
+    pending = u32(range_int{pending}.template to<i64>() - range_int{kUsed}.template to<i64>());
     if (node->offset != node->len || (node == chain.tail && tail_pinned)) return nullptr;
     chain.head = node->next;
     return node;
@@ -43,24 +45,22 @@ consteval bool consume_contract(u32 requested, bool pinned) {
     u32 pending = requested;
     const u32 kUsed = requested < 5 ? requested : 5;
     // Nodes end at positions 2, 3 and 5 in the unsent suffix.
-    const u32 kRetired =
-        static_cast<u32>(static_cast<i64>(static_cast<u32>(kUsed >= 2)) +
-                         static_cast<i64>(static_cast<u32>(kUsed >= 3)) +
-                         static_cast<i64>(static_cast<u32>(kUsed == 5 && !pinned)));
+    const u32 kRetired = u32(range_int{u32(kUsed >= 2)}.template to<i64>() +
+                             range_int{u32(kUsed >= 3)}.template to<i64>() +
+                             range_int{u32(kUsed == 5 && !pinned)}.template to<i64>());
     for (u32 i = 0; i < kRetired; ++i) {
         if (consume_head(chain, pending, pinned) != &nodes[i]) return false;
     }
     if (consume_head(chain, pending, pinned) != nullptr ||
-        chain.size != static_cast<u32>(static_cast<i64>(5) - static_cast<i64>(kUsed)) ||
-        pending != static_cast<u32>(static_cast<i64>(requested) - static_cast<i64>(kUsed)) ||
+        chain.size != u32(5LL - range_int{kUsed}.template to<i64>()) ||
+        pending !=
+            u32(range_int{requested}.template to<i64>() - range_int{kUsed}.template to<i64>()) ||
         chain.tail != &nodes[2])
         return false;
     if (chain.head != (kRetired == 3 ? nullptr : &nodes[kRetired])) return false;
-    if (nodes[0].offset !=
-            static_cast<u32>(static_cast<i64>(1) + static_cast<i64>(kUsed < 2 ? kUsed : 2)) ||
+    if (nodes[0].offset != u32(1LL + range_int{kUsed < 2 ? kUsed : 2}.template to<i64>()) ||
         nodes[1].offset != (kUsed >= 3 ? 1u : 0u) ||
-        nodes[2].offset !=
-            (kUsed > 3 ? static_cast<u32>(static_cast<i64>(kUsed) - static_cast<i64>(3)) : 0))
+        nodes[2].offset != (kUsed > 3 ? u32(range_int{kUsed}.template to<i64>() - 3LL) : 0))
         return false;
     if (pinned && kUsed == 5) {
         u32 zero = 0;
@@ -99,15 +99,14 @@ consteval bool pinned_commit_contract(bool receive_first, u32 sent, u32 received
     if (consume_head(chain, pending, true) || pending != 0) return false;
     if (!receive_first) chain.commit(received);
 
-    const u32 kExpectedLen = static_cast<u32>(static_cast<i64>(2) + static_cast<i64>(received));
+    const u32 kExpectedLen = u32(2LL + range_int{received}.template to<i64>());
     return chain.head == (sent < 2 ? &prefix : &tail) && chain.tail == &tail &&
            (sent >= 2 || prefix.next == &tail) && prefix.len == 3 &&
-           prefix.offset ==
-               static_cast<u32>(static_cast<i64>(1) + static_cast<i64>(sent < 2 ? sent : 2)) &&
+           prefix.offset == u32(1LL + range_int{sent < 2 ? sent : 2}.template to<i64>()) &&
            tail.next == nullptr && tail.len == kExpectedLen &&
-           tail.offset == (sent > 2 ? static_cast<u32>(static_cast<i64>(sent) - 2) : 0) &&
-           chain.size == static_cast<u32>(static_cast<i64>(4) - static_cast<i64>(sent) +
-                                          static_cast<i64>(received)) &&
+           tail.offset == (sent > 2 ? u32(range_int{sent}.template to<i64>() - 2) : 0) &&
+           chain.size == u32(4 - range_int{sent}.template to<i64>() +
+                             range_int{received}.template to<i64>()) &&
            tail.dirty_end == (dirty > kExpectedLen ? dirty : kExpectedLen);
 }
 
@@ -157,19 +156,20 @@ static_assert(direct_write_extent_contract(),
 // Independently peel the header and the new copy off the observed buffer. The
 // remaining suffix must account for every old origin byte not yet sent.
 consteval bool buffered_length_contract() {
-    constexpr u32 kSizes[] = {0, 1, 2, 3, UINT32_MAX - 1, UINT32_MAX};
-    for (const u32 kBuffered : kSizes)
-        for (const u32 kHeader : kSizes)
-            for (const u32 kNew : kSizes)
-                for (const u32 kReceived : kSizes)
-                    for (const u32 kCompleted : kSizes) {
-                        const bool kMatches =
-                            kBuffered >= kHeader && kCompleted <= kReceived &&
-                            static_cast<i64>(kBuffered) - static_cast<i64>(kHeader) >=
-                                static_cast<i64>(kNew) &&
-                            static_cast<i64>(kBuffered) - static_cast<i64>(kHeader) -
-                                    static_cast<i64>(kNew) ==
-                                static_cast<i64>(kReceived) - static_cast<i64>(kCompleted);
+    constexpr i64 kSizes[] = {0, 1, 2, 3, INT64_MAX - 1, INT64_MAX};
+    for (const i64 kBuffered : kSizes)
+        for (const i64 kHeader : kSizes)
+            for (const i64 kNew : kSizes)
+                for (const i64 kReceived : kSizes)
+                    for (const i64 kCompleted : kSizes) {
+                        const bool kNonnegative = kBuffered >= 0 && kHeader >= 0 && kNew >= 0 &&
+                                                  kReceived >= 0 && kCompleted >= 0;
+                        const bool kBounds = kNonnegative && kCompleted <= kReceived &&
+                                             kBuffered <= INT64_MAX - kCompleted &&
+                                             kReceived <= INT64_MAX - kNew &&
+                                             kHeader <= INT64_MAX - kReceived - kNew;
+                        const bool kMatches = kBounds && kBuffered >= kHeader &&
+                                              kBuffered - kHeader == kReceived + kNew - kCompleted;
                         if (ResponseBodyChain::matches_buffered_length(
                                 kBuffered, kHeader, kReceived, kCompleted, kNew) != kMatches)
                             return false;
@@ -181,20 +181,17 @@ static_assert(buffered_length_contract(), "Buffered response violates retained b
 
 // Use a widened total as the reference for the production remaining-room check.
 consteval bool direct_receive_body_bounds_contract() {
-    constexpr u32 kCap = ResponseBodyChain::kMaxBody;
-    constexpr u32 kLengths[] = {0,
-                                1,
-                                2,
-                                static_cast<u32>(static_cast<i64>(kCap) - 1),
-                                kCap,
-                                static_cast<u32>(static_cast<i64>(kCap) + 1),
-                                UINT32_MAX};
-    constexpr i32 kResults[] = {INT32_MIN, -1, 0, 1, 2, static_cast<i32>(kCap), INT32_MAX};
-    for (const u32 kReceived : kLengths)
-        for (const u32 kDeclared : kLengths)
+    constexpr i64 kCap = range_int{ResponseBodyChain::kMaxBody}.template to<i64>();
+    constexpr i64 kLengths[] = {INT64_MIN, -1, 0, 1, 2, kCap - 1, kCap, kCap + 1, INT64_MAX};
+    constexpr i32 kResults[] = {INT32_MIN, -1, 0, 1, 2, INT32_MAX};
+    for (const i64 kReceived : kLengths)
+        for (const i64 kDeclared : kLengths)
             for (const i32 kResult : kResults) {
-                const i64 kTotal = static_cast<i64>(kReceived) + static_cast<i64>(kResult);
-                const bool kFits = kResult > 0 && kTotal <= kDeclared && kTotal <= kCap;
+                const i64 kPositiveResult = kResult;
+                const bool kFits = kReceived >= 0 && kDeclared >= 0 && kResult > 0 &&
+                                   kReceived <= kDeclared && kReceived <= kCap &&
+                                   kPositiveResult <= kDeclared - kReceived &&
+                                   kPositiveResult <= kCap - kReceived;
                 if (ResponseBodyChain::direct_receive_fits_body(kReceived, kDeclared, kResult) !=
                     kFits)
                     return false;
@@ -207,30 +204,27 @@ static_assert(direct_receive_body_bounds_contract(), "Direct receive violates lo
 // The maximum request must end exactly one byte beyond the logical limit.
 // That last byte can expose an overrun but must never enter the response.
 consteval bool direct_receive_room_contract() {
-    constexpr u32 kCap = ResponseBodyChain::kMaxBody;
-    constexpr u32 kCounts[] = {0,
-                               1,
-                               kCap / 2,
-                               static_cast<u32>(static_cast<i64>(kCap) - 1),
-                               kCap,
-                               static_cast<u32>(static_cast<i64>(kCap) + 1),
-                               static_cast<u32>(static_cast<i64>(kCap) + 2),
-                               UINT32_MAX};
-    for (const u32 kReceived : kCounts) {
+    constexpr i64 kCap = range_int{ResponseBodyChain::kMaxBody}.template to<i64>();
+    constexpr i64 kCounts[] = {INT64_MIN, -1, 0, 1, kCap - 1, kCap, kCap + 1, INT64_MAX};
+    for (const i64 kReceived : kCounts) {
         const u32 kRoom = ResponseBodyChain::direct_receive_room(kReceived);
-        if (kReceived > kCap) {
+        if (kReceived < 0 || kReceived > kCap) {
             if (kRoom != 0) return false;
             continue;
         }
-        if (static_cast<i64>(kReceived) + static_cast<i64>(kRoom) != static_cast<i64>(kCap) + 1 ||
-            kRoom > INT32_MAX)
+        const i64 room = kRoom;
+        if (kReceived > INT64_MAX - room || kReceived + room != kCap + 1 || kRoom > INT32_MAX)
             return false;
-        const i32 kProbe = static_cast<i32>(kRoom);
-        if (ResponseBodyChain::direct_receive_fits_body(kReceived, UINT32_MAX, kProbe))
-            return false;
-        if (kProbe > 1 && !ResponseBodyChain::direct_receive_fits_body(
-                              kReceived, kCap, static_cast<i32>(static_cast<i64>(kProbe) - 1)))
-            return false;
+        range_int<0, __int128_t{INT32_MAX} + 1> probe_range;
+        if (!probe_range.try_set(room)) return false;
+        const i32 kProbe = probe_range.template to<i32>();
+        if (ResponseBodyChain::direct_receive_fits_body(kReceived, INT64_MAX, kProbe)) return false;
+        if (kProbe > 1) {
+            range_int<0, __int128_t{INT32_MAX} + 1> smaller;
+            if (!smaller.try_set(kProbe - 1) || !ResponseBodyChain::direct_receive_fits_body(
+                                                    kReceived, kCap, smaller.template to<i32>()))
+                return false;
+        }
     }
     return true;
 }

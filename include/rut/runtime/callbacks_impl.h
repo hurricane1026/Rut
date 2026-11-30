@@ -600,27 +600,27 @@ inline bool build_probe_request(Connection& conn, const UpstreamTarget& target, 
         required += static_cast<i64>(target.hc_headers.entries[i].name_len) +
                     static_cast<i64>(target.hc_headers.entries[i].value_len) + kSeparators;
     if (required > static_cast<i64>(buf.write_avail())) return false;
-    buf.write(reinterpret_cast<const u8*>(kGet), sizeof(kGet) - 1);
+    buf.append_up_to_capacity(reinterpret_cast<const u8*>(kGet), sizeof(kGet) - 1);
     if (target.hc_path_len > 0)
-        buf.write(reinterpret_cast<const u8*>(target.hc_path), target.hc_path_len);
+        buf.append_up_to_capacity(reinterpret_cast<const u8*>(target.hc_path), target.hc_path_len);
     else
-        buf.write(reinterpret_cast<const u8*>("/"), 1);
-    buf.write(reinterpret_cast<const u8*>(kProto), sizeof(kProto) - 1);
+        buf.append_up_to_capacity(reinterpret_cast<const u8*>("/"), 1);
+    buf.append_up_to_capacity(reinterpret_cast<const u8*>(kProto), sizeof(kProto) - 1);
     if (target.hc_host_len) {
-        buf.write(reinterpret_cast<const u8*>(target.hc_host), target.hc_host_len);
+        buf.append_up_to_capacity(reinterpret_cast<const u8*>(target.hc_host), target.hc_host_len);
     } else {
         const u32 kHostLen = format_probe_host(host, target.addrs[backend_idx]);
-        buf.write(reinterpret_cast<const u8*>(host), kHostLen);
+        buf.append_up_to_capacity(reinterpret_cast<const u8*>(host), kHostLen);
     }
-    buf.write(reinterpret_cast<const u8*>(kTail), sizeof(kTail) - 1);
+    buf.append_up_to_capacity(reinterpret_cast<const u8*>(kTail), sizeof(kTail) - 1);
     for (u32 i = 0; i < target.hc_headers.count; ++i) {
         const auto& entry = target.hc_headers.entries[i];
-        buf.write(reinterpret_cast<const u8*>(entry.name), entry.name_len);
-        buf.write(reinterpret_cast<const u8*>(kColon), sizeof(kColon) - 1);
-        buf.write(reinterpret_cast<const u8*>(entry.value), entry.value_len);
-        buf.write(reinterpret_cast<const u8*>(kCrLf), sizeof(kCrLf) - 1);
+        buf.append_up_to_capacity(reinterpret_cast<const u8*>(entry.name), entry.name_len);
+        buf.append_up_to_capacity(reinterpret_cast<const u8*>(kColon), sizeof(kColon) - 1);
+        buf.append_up_to_capacity(reinterpret_cast<const u8*>(entry.value), entry.value_len);
+        buf.append_up_to_capacity(reinterpret_cast<const u8*>(kCrLf), sizeof(kCrLf) - 1);
     }
-    buf.write(reinterpret_cast<const u8*>(kCrLf), sizeof(kCrLf) - 1);
+    buf.append_up_to_capacity(reinterpret_cast<const u8*>(kCrLf), sizeof(kCrLf) - 1);
     return true;
 }
 
@@ -776,7 +776,7 @@ bool start_health_probe(Loop* loop, u16 upstream_idx, u32 backend_idx) {
     // io_uring reads the connect address after submission. Keep it in an owned,
     // otherwise unused send slice instead of borrowing a reloadable config.
     conn.send_buf.reset();
-    conn.send_buf.write(reinterpret_cast<const u8*>(&target.addrs[backend_idx]),
+    conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&target.addrs[backend_idx]),
                         sizeof(target.addrs[backend_idx]));
 
     conn.set_slots(nullptr, nullptr, nullptr, &on_probe_connected<Loop>);
@@ -4066,9 +4066,9 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         if (response_version == HttpVersion::Http11 && !headers_only) {
             conn.send_buf.reset();
             if (conn.keep_alive)
-                conn.send_buf.write(reinterpret_cast<const u8*>(kResponse200), kResponse200Len);
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(kResponse200), kResponse200Len);
             else
-                conn.send_buf.write(reinterpret_cast<const u8*>(kResponse200Close),
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(kResponse200Close),
                                     kResponse200CloseLen);
         } else {
             format_static_response(conn, 200, conn.keep_alive, headers_only, response_version);
@@ -5045,7 +5045,7 @@ void handle_jit_outcome(Loop* loop,
                                                       : conn.send_buf.write_avail());
                 conn.local_response_size = static_cast<u32>(static_cast<i64>(conn.send_buf.len()) +
                                                             static_cast<i64>(body.len));
-                conn.send_buf.write(reinterpret_cast<const u8*>(body.data), n);
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(body.data), n);
                 conn.local_body_cursor =
                     reinterpret_cast<const u8*>(body.data) + static_cast<i64>(n);
                 conn.local_body_remaining =
@@ -7211,12 +7211,12 @@ void respond_upstream_timeout(Loop* loop, Connection& conn) {
             "Gateway Timeout";
         conn.send_buf.reset();
         if (http1_request_is_head(conn)) {
-            conn.send_buf.write(
+            conn.send_buf.append_up_to_capacity(
                 reinterpret_cast<const u8*>(k504),
                 static_cast<u32>(static_cast<i64>(sizeof(k504)) - 1 -
                                  (static_cast<i64>(sizeof("Gateway Timeout")) - 1)));
         } else {
-            conn.send_buf.write(reinterpret_cast<const u8*>(k504), sizeof(k504) - 1);
+            conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k504), sizeof(k504) - 1);
         }
     }
     conn.keep_alive = false;
@@ -7488,11 +7488,11 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
         "Payload Too Large";
     conn.send_buf.reset();
     if (http1_request_is_head(conn)) {
-        conn.send_buf.write(reinterpret_cast<const u8*>(k413),
+        conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k413),
                             static_cast<u32>(static_cast<i64>(sizeof(k413)) - 1 -
                                              (static_cast<i64>(sizeof("Payload Too Large")) - 1)));
     } else {
-        conn.send_buf.write(reinterpret_cast<const u8*>(k413), sizeof(k413) - 1);
+        conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k413), sizeof(k413) - 1);
     }
     conn.keep_alive = false;
     conn.resp_status = 413;
@@ -9889,7 +9889,7 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
             if (http1_request_is_head(conn)) {
                 format_static_response(conn, 500, /*keep_alive=*/false, /*headers_only=*/true);
             } else {
-                conn.send_buf.write(reinterpret_cast<const u8*>(k500), sizeof(k500) - 1);
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k500), sizeof(k500) - 1);
             }
             conn.keep_alive = false;
             conn.resp_status = kStatusInternalServerError;
@@ -10335,7 +10335,7 @@ void on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
                    request_resendable_from_recv_buf(conn) &&
                    conn.recv_buf.len() <= conn.send_buf.capacity()) {
             conn.send_buf.reset();
-            conn.send_buf.write(conn.recv_buf.data(), conn.req_initial_send_len);
+            conn.send_buf.append_up_to_capacity(conn.recv_buf.data(), conn.req_initial_send_len);
             conn.retry_req_send_len = conn.req_initial_send_len;
             conn.retry_req_snapshot_replayable = true;
         }
@@ -10502,7 +10502,7 @@ void h2_proxy_flush(Loop* loop, Connection& conn, const u8* src, u32 resp_len) {
     loop->timer.refresh(&conn, loop->keepalive_timeout);
     conn.send_progress = 0;
     conn.send_buf.reset();
-    conn.send_buf.write(src, resp_len);
+    conn.send_buf.append_up_to_capacity(src, resp_len);
     conn.keep_alive = true;
     conn.transition_to_sending(&on_h2_sent<Loop>);
     if (!loop->submit_send(conn, conn.send_buf.data(), conn.send_buf.len())) {
@@ -11937,12 +11937,12 @@ void proxy_stream_complete(Loop* loop, Connection& conn) {
         }
         conn.pipeline_stash_len = 0;
         conn.upstream_recv_buf.reset();
-        conn.upstream_recv_buf.write(conn.recv_buf.data(), kLateLen);
+        conn.upstream_recv_buf.append_up_to_capacity(conn.recv_buf.data(), kLateLen);
         conn.reset_request_receive_buffer();
-        conn.recv_buf.write(conn.send_buf.data() + static_cast<i64>(conn.retry_req_send_len),
+        conn.recv_buf.append_up_to_capacity(conn.send_buf.data() + static_cast<i64>(conn.retry_req_send_len),
                             kStashLen);
         conn.retry_req_send_len = 0;
-        conn.recv_buf.write(conn.upstream_recv_buf.data(), kLateLen);
+        conn.recv_buf.append_up_to_capacity(conn.upstream_recv_buf.data(), kLateLen);
         conn.upstream_recv_buf.reset();
         conn.send_buf.reset();
         pipeline_dispatch<Loop>(loop, conn);
@@ -16395,7 +16395,7 @@ inline void reject_strict_response(
         "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 11\r\n"
         "Connection: close\r\n\r\nBad Gateway";
     conn.send_buf.reset();
-    conn.send_buf.write(reinterpret_cast<const u8*>(k502), sizeof(k502) - 1);
+    conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k502), sizeof(k502) - 1);
     conn.keep_alive = false;
     conn.resp_status = kStatusBadGateway;
     conn.upstream_keep_alive = false;
@@ -16670,7 +16670,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 "\r\n"
                 "Bad Gateway";
             conn.send_buf.reset();
-            conn.send_buf.write(reinterpret_cast<const u8*>(k502), sizeof(k502) - 1);
+            conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k502), sizeof(k502) - 1);
         }
         conn.keep_alive = false;
         conn.resp_status = kStatusBadGateway;
@@ -17375,7 +17375,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                         "\r\n"
                         "Bad Gateway";
                     conn.send_buf.reset();
-                    conn.send_buf.write(reinterpret_cast<const u8*>(k502), sizeof(k502) - 1);
+                    conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k502), sizeof(k502) - 1);
                     conn.keep_alive = false;
                     conn.resp_status = kStatusBadGateway;
                     conn.transition_to_sending(&on_response_sent<Loop>);
@@ -17449,7 +17449,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                     "\r\n"
                     "Bad Gateway";
                 conn.send_buf.reset();
-                conn.send_buf.write(reinterpret_cast<const u8*>(k502), sizeof(k502) - 1);
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k502), sizeof(k502) - 1);
                 conn.keep_alive = false;
                 conn.resp_status = kStatusBadGateway;
                 conn.transition_to_sending(&on_response_sent<Loop>);
@@ -17532,9 +17532,9 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                                   static_cast<i64>(kHeaderEndLen) + static_cast<i64>(body_len);
             if (drain_len <= static_cast<i64>(conn.send_buf.capacity())) {
                 conn.send_buf.reset();
-                conn.send_buf.write(d, static_cast<u32>(static_cast<i64>(kHdrEnd) + 2));
-                conn.send_buf.write(reinterpret_cast<const u8*>(kConnClose), kConnCloseLen);
-                conn.send_buf.write(d + static_cast<i64>(kHdrEnd) + 2,
+                conn.send_buf.append_up_to_capacity(d, static_cast<u32>(static_cast<i64>(kHdrEnd) + 2));
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(kConnClose), kConnCloseLen);
+                conn.send_buf.append_up_to_capacity(d + static_cast<i64>(kHdrEnd) + 2,
                                     static_cast<u32>(static_cast<i64>(body_len) + 2));
                 conn.keep_alive = false;
                 conn.resp_body_sent = conn.send_buf.len();
@@ -17651,12 +17651,12 @@ void continue_http1_request_boundary(Loop* loop, Connection& conn) {
         }
         conn.pipeline_stash_len = 0;
         conn.upstream_recv_buf.reset();
-        conn.upstream_recv_buf.write(conn.recv_buf.data(), kLateLen);
+        conn.upstream_recv_buf.append_up_to_capacity(conn.recv_buf.data(), kLateLen);
         conn.reset_request_receive_buffer();
-        conn.recv_buf.write(conn.send_buf.data() + static_cast<i64>(conn.retry_req_send_len),
+        conn.recv_buf.append_up_to_capacity(conn.send_buf.data() + static_cast<i64>(conn.retry_req_send_len),
                             kStashLen);
         conn.retry_req_send_len = 0;
-        conn.recv_buf.write(conn.upstream_recv_buf.data(), kLateLen);
+        conn.recv_buf.append_up_to_capacity(conn.upstream_recv_buf.data(), kLateLen);
         conn.upstream_recv_buf.reset();
         conn.send_buf.reset();
         pipeline_dispatch<Loop>(loop, conn);

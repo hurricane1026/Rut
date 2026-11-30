@@ -2536,8 +2536,8 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
             return;
         }
         conn.send_buf.reset();
-        conn.send_buf.append_prefix(ctrl, ctrl_len);
-        conn.send_buf.append_prefix(resp, d.resp_len);
+        conn.send_buf.append_up_to_capacity(ctrl, ctrl_len);
+        conn.send_buf.append_up_to_capacity(resp, d.resp_len);
         conn.keep_alive = true;
         conn.transition_to_sending(&on_h2_sent<Loop>);
         if (!loop->submit_send(conn, conn.send_buf.data(), conn.send_buf.len())) {
@@ -2569,8 +2569,8 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
 
     // Combine control + response frames into the send buffer and flush.
     conn.send_buf.reset();
-    conn.send_buf.append_prefix(ctrl, ctrl_len);
-    conn.send_buf.append_prefix(resp, d.resp_len);
+    conn.send_buf.append_up_to_capacity(ctrl, ctrl_len);
+    conn.send_buf.append_up_to_capacity(resp, d.resp_len);
     conn.keep_alive = !kClose;  // on_h2_sent closes the connection when false
     conn.transition_to_sending(&on_h2_sent<Loop>);
     if (!loop->submit_send(conn, conn.send_buf.data(), conn.send_buf.len())) {
@@ -2681,7 +2681,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
         }
         conn.send_progress = 0;
         conn.send_buf.reset();
-        conn.send_buf.append_prefix(resp, d.resp_len);
+        conn.send_buf.append_up_to_capacity(resp, d.resp_len);
         conn.keep_alive = true;
         conn.transition_to_sending(&on_h2_sent<Loop>);
         if (!loop->submit_send(conn, conn.send_buf.data(), conn.send_buf.len())) {
@@ -2723,7 +2723,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
         }
         conn.send_progress = 0;
         conn.send_buf.reset();
-        conn.send_buf.append_prefix(resp, d.resp_len);
+        conn.send_buf.append_up_to_capacity(resp, d.resp_len);
         conn.keep_alive = true;
         conn.transition_to_sending(&on_h2_sent<Loop>);
         if (!loop->submit_send(conn, conn.send_buf.data(), conn.send_buf.len())) {
@@ -2873,7 +2873,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
         }
         conn.send_progress = 0;
         conn.send_buf.reset();
-        conn.send_buf.append_prefix(resp, d.resp_len);
+        conn.send_buf.append_up_to_capacity(resp, d.resp_len);
         conn.keep_alive = true;
         conn.transition_to_sending(&on_h2_sent<Loop>);
         if (!loop->submit_send(conn, conn.send_buf.data(), conn.send_buf.len())) {
@@ -2971,7 +2971,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
     }
     conn.send_progress = 0;
     conn.send_buf.reset();
-    conn.send_buf.append_prefix(resp, d.resp_len);
+    conn.send_buf.append_up_to_capacity(resp, d.resp_len);
     conn.keep_alive = true;
     conn.transition_to_sending(&on_h2_sent<Loop>);
     if (!loop->submit_send(conn, conn.send_buf.data(), conn.send_buf.len())) {
