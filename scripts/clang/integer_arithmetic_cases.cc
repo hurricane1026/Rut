@@ -101,7 +101,7 @@ int proven_array_access(const int (&data)[4], range_int<0, 4> index) {
 
 int proven_path_index(const int* data, u32 length) {
     range_int<2, 256> validated;
-    if (!decltype(validated)::try_from_i64(length, &validated)) return 0;
+    if (!validated.try_set(length)) return 0;
     const auto last = validated - range_int<1, 2>{};
     const auto at = last.index();
     return data[at];

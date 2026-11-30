@@ -1,6 +1,7 @@
 #pragma once
 
-#include "rut/common/types.h"
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/integer_types.h"
 
 namespace rut {
 
@@ -9,7 +10,9 @@ template <i64 Max = INT64_MAX>
     requires(Max >= 0)
 [[nodiscard]] constexpr bool try_u64_to_i64(u64 value, i64* out) {
     if (value > u64{Max}) return false;
-    *out = static_cast<i64>(value);
+    i64 converted;
+    if (add_overflow(value, 0LL, &converted)) return false;
+    *out = converted;
     return true;
 }
 

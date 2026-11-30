@@ -415,7 +415,7 @@ inline bool grpc_has_status(const hpack::Header* hs, u32 n) {
 using GrpcDecimalDigit = range_int<0, 10>;
 
 [[nodiscard]] constexpr bool grpc_decimal_digit(char byte, GrpcDecimalDigit* digit) {
-    return GrpcDecimalDigit::try_from_i64(i64{byte} - '0', digit);
+    return digit->try_set(i64{byte} - '0');
 }
 
 // Invalid or duplicate status metadata is reported as UNKNOWN in telemetry;
@@ -437,7 +437,7 @@ using GrpcDecimalDigit = range_int<0, 10>;
             GrpcDecimalDigit digit;
             if (!grpc_decimal_digit(*cursor++, &digit)) return 2;
             const auto kNext = parsed.scaled_by<10>() + digit;
-            if (!GrpcStatus::try_from_i64(kNext.value(), &parsed)) return 2;
+            if (!parsed.try_set(kNext.value())) return 2;
         }
         status = parsed.to<u8>();
     }

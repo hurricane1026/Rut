@@ -11,19 +11,25 @@ namespace detail {
 
 template <typename T>
 concept RangeSource =
-    __is_same(T, i8) || __is_same(T, u8) || __is_same(T, i16) || __is_same(T, u16) ||
-    __is_same(T, i32) || __is_same(T, u32) || __is_same(T, i64);
+    __is_same(T, char) || __is_same(T, i8) || __is_same(T, u8) || __is_same(T, i16) ||
+    __is_same(T, u16) || __is_same(T, i32) || __is_same(T, u32) || __is_same(T, i64);
 
 template <RangeSource T>
-inline constexpr bool kRangeSourceSigned = static_cast<T>(-1) < T{0};
+inline constexpr bool kRangeSourceSigned =
+    (__is_same(T, char) && (char(-1) < char(0))) || __is_same(T, i8) || __is_same(T, i16) ||
+    __is_same(T, i32) || __is_same(T, i64);
 
 template <RangeSource T>
 inline constexpr __int128_t kRangeSourceEnd =
     __int128_t{1} << (sizeof(T) * __CHAR_BIT__ - kRangeSourceSigned<T>);
 
 template <RangeSource T>
-inline constexpr i64 kRangeSourceBegin =
-    kRangeSourceSigned<T> ? static_cast<i64>(-kRangeSourceEnd<T>) : 0;
+inline constexpr i64 kRangeSourceBegin = kRangeSourceSigned<T> ? -kRangeSourceEnd<T> : 0;
+
+template <typename T>
+concept RangeSetSource =
+    __is_same(T, i8) || __is_same(T, u8) || __is_same(T, i16) || __is_same(T, u16) ||
+    __is_same(T, i32) || __is_same(T, u32) || __is_same(T, i64) || __is_same(T, u64);
 
 struct RangeProof {};
 inline constexpr RangeProof kRangeProof{};
@@ -100,7 +106,7 @@ public:
     }
 
     template <i64 Factor>
-        requires(Factor >= 0 && static_cast<__int128_t>(Begin) * Factor >= INT64_MIN &&
+        requires(Factor >= 0 && __int128_t{Begin} * Factor >= INT64_MIN &&
                  (End - 1) * Factor <= INT64_MAX)
     constexpr auto scaled_by() const {
         // RUT_INTEGER_RANGE: the requires clause bounds the product of both endpoints.
@@ -108,14 +114,14 @@ public:
         return range_int<Begin * Factor, (End - 1) * Factor + 1>(detail::kRangeProof, kResult);
     }
 
-    // The conversion functions require a writable output and write only on success.
-    [[nodiscard]] static constexpr bool try_from_i64(i64 value, range_int* out) {
+    // The setters mutate this object only after the full range check succeeds.
+    [[nodiscard]] constexpr bool try_set(i64 value) {
         if (value < Begin || value >= End) return false;
-        out->value_ = value;
+        value_ = value;
         return true;
     }
 
-    [[nodiscard]] static constexpr bool try_from_u64(u64 value, range_int* out) {
+    [[nodiscard]] constexpr bool try_set(u64 value) {
         if constexpr (End <= 0) {
             return false;
         } else {
@@ -123,31 +129,58 @@ public:
             if constexpr (Begin > 0) {
                 if (value < u64{Begin}) return false;
             }
-            return try_u64_to_i64<kMax>(value, &out->value_);
+            i64 converted = 0;
+            if (!try_u64_to_i64<kMax>(value, &converted)) return false;
+            value_ = converted;
+            return true;
         }
     }
 
-    // Accept a count no larger than this limit, including zero.
-    [[nodiscard]] constexpr bool try_count(i64 count, range_int* out) const
-        requires(Begin == 0)
-    {
-        if (static_cast<u64>(count) > to_u64()) return false;
-        out->value_ = count;
-        return true;
+    template <detail::RangeSetSource T>
+        requires(!__is_same(T, i64) && !__is_same(T, u64))
+    [[nodiscard]] constexpr bool try_set(T value) {
+        if constexpr (detail::kRangeSourceSigned<T>) {
+            const i64 widened = value;
+            return try_set(widened);
+        } else {
+            const u64 widened = value;
+            return try_set(widened);
+        }
     }
 
-    // Select the prefix that fits and skip empty copies with the same guard
-    // that rejects negative requests.
-    [[nodiscard]] constexpr bool try_nonempty_prefix(i64 requested, range_int* out) const
+    [[nodiscard]] constexpr bool try_set(bool) = delete;
+    [[nodiscard]] constexpr bool try_set(char) = delete;
+    [[nodiscard]] constexpr bool try_set(wchar_t) = delete;
+    [[nodiscard]] constexpr bool try_set(char16_t) = delete;
+    [[nodiscard]] constexpr bool try_set(char32_t) = delete;
+
+    template <typename T>
+        requires(__is_enum(T))
+    [[nodiscard]] constexpr bool try_set(T) = delete;
+
+    // Set out to min(requested, value()) when positive; otherwise leave it unchanged.
+    [[nodiscard]] constexpr bool try_positive_min(i64 requested, range_int* out) const
         requires(Begin == 0)
     {
-        const i64 kPrefix = requested < value_ ? requested : value_;
-        if (kPrefix <= 0) return false;
-        out->value_ = kPrefix;
+        const i64 kMinimum = requested < value_ ? requested : value_;
+        if (kMinimum <= 0) return false;
+        out->value_ = kMinimum;
         return true;
     }
 
     constexpr i64 value() const { return value_; }
+
+    template <detail::RangeSetSource T>
+    [[nodiscard]] constexpr i32 operator<=>(T other) const {
+        const __int128_t lhs = value_;
+        const __int128_t rhs = other;
+        return lhs < rhs ? -1 : lhs > rhs ? 1 : 0;
+    }
+
+    template <detail::RangeSetSource T>
+    [[nodiscard]] constexpr bool operator==(T other) const {
+        return (*this <=> other) == 0;
+    }
 
     template <i64 OtherBegin, __int128_t OtherEnd>
     constexpr auto min(range_int<OtherBegin, OtherEnd> other) const {
@@ -175,8 +208,8 @@ public:
     // Only expose the conversion if the destination can represent every value.
     template <detail::RangeSource T>
         requires(Begin >= detail::kRangeSourceBegin<T> && End <= detail::kRangeSourceEnd<T>)
-    constexpr T to() const {
-        return static_cast<T>(value_);
+    [[nodiscard]] constexpr T to() const {
+        return value_;
     }
 
     // A narrower destination for a value whose range is known only at runtime.
@@ -187,7 +220,7 @@ public:
             if (value_ < detail::kRangeSourceBegin<T>) return false;
         if constexpr (End > detail::kRangeSourceEnd<T>)
             if (value_ >= detail::kRangeSourceEnd<T>) return false;
-        *out = static_cast<T>(value_);
+        *out = value_;
         return true;
     }
 
@@ -198,10 +231,10 @@ public:
                                                                    value_ / Divisor);
     }
 
-    constexpr u64 to_u64() const
+    [[nodiscard]] constexpr u64 to_u64() const
         requires(Begin >= 0)
     {
-        return static_cast<u64>(value_);
+        return value_;
     }
 
     // out must point to writable storage. Write only if the ABI type can hold the value.
@@ -211,16 +244,16 @@ public:
     [[nodiscard]] constexpr bool try_to_signed(T* out) const {
         constexpr auto kLimit = __int128_t{1} << (sizeof(T) * __CHAR_BIT__ - 1);
         if constexpr (Begin < -kLimit || End > kLimit) {
-            constexpr i64 kMin = static_cast<i64>(-kLimit);
-            constexpr i64 kMax = static_cast<i64>(kLimit - 1);
+            constexpr i64 kMin = -kLimit;
+            constexpr i64 kMax = kLimit - 1;
             if (value_ < kMin || value_ > kMax) return false;
         }
-        *out = static_cast<T>(value_);
+        *out = value_;
         return true;
     }
 
     template <i64 OtherBegin, __int128_t OtherEnd>
-        requires(static_cast<__int128_t>(Begin) + OtherBegin >= INT64_MIN &&
+        requires(__int128_t{Begin} + OtherBegin >= INT64_MIN &&
                  End + OtherEnd - 1 <= kI64ExclusiveEnd)
     constexpr auto operator+(range_int<OtherBegin, OtherEnd> other) const {
         // RUT_INTEGER_RANGE: the requires clause bounds the sum of both operand ranges.

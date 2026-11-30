@@ -115,6 +115,50 @@ i64 compare_value(Signed value) {
 #endif
 }
 
+bool compare_signed_less(i64 left, i64 right) {
+#ifdef RUT_USE_RANGE_INT
+    return range_int(left) < right;
+#else
+    return left < right;
+#endif
+}
+
+bool compare_mixed_u64(u64 left, i64 right) {
+#ifdef RUT_USE_RANGE_INT
+    range_int<0> bounded;
+    return bounded.try_set(left) && bounded < right;
+#else
+    return left <= u64{INT64_MAX} && __int128_t{left} < __int128_t{right};
+#endif
+}
+
+bool compare_mixed_u64_reversed(u64 left, i64 right) {
+#ifdef RUT_USE_RANGE_INT
+    range_int<0> bounded;
+    return bounded.try_set(left) && right > bounded;
+#else
+    return left <= u64{INT64_MAX} && __int128_t{left} < __int128_t{right};
+#endif
+}
+
+bool compare_full_u64_less(i64 left, u64 right) {
+#ifdef RUT_USE_RANGE_INT
+    const Full value{left};
+    return value < right;
+#else
+    return __int128_t{left} < __int128_t{right};
+#endif
+}
+
+bool compare_full_u64_equal(i64 left, u64 right) {
+#ifdef RUT_USE_RANGE_INT
+    const Full value{left};
+    return value == right;
+#else
+    return __int128_t{left} == __int128_t{right};
+#endif
+}
+
 u64 compare_to_u64(Nonnegative value) {
 #ifdef RUT_USE_RANGE_INT
     return value.to_u64();
@@ -263,9 +307,9 @@ i64 compare_leading_zeros(u64 value) {
 #endif
 }
 
-bool compare_try_from_i64(i64 value, Signed* out) {
+bool compare_try_set_i64(i64 value, Signed* out) {
 #ifdef RUT_USE_RANGE_INT
-    return Signed::try_from_i64(value, out);
+    return out->try_set(value);
 #else
     if (value < -100 || value >= 100) return false;
     *out = value;
@@ -273,9 +317,9 @@ bool compare_try_from_i64(i64 value, Signed* out) {
 #endif
 }
 
-bool compare_try_from_i64_lower_bound(i64 value, Positive* out) {
+bool compare_try_set_lower_bound(i64 value, Positive* out) {
 #ifdef RUT_USE_RANGE_INT
-    return Positive::try_from_i64(value, out);
+    return out->try_set(value);
 #else
     if (value < 1) return false;
     *out = value;
@@ -283,9 +327,9 @@ bool compare_try_from_i64_lower_bound(i64 value, Positive* out) {
 #endif
 }
 
-bool compare_try_from_i64_upper_bound(i64 value, Negative* out) {
+bool compare_try_set_upper_bound(i64 value, Negative* out) {
 #ifdef RUT_USE_RANGE_INT
-    return Negative::try_from_i64(value, out);
+    return out->try_set(value);
 #else
     if (value >= 0) return false;
     *out = value;
@@ -293,18 +337,18 @@ bool compare_try_from_i64_upper_bound(i64 value, Negative* out) {
 #endif
 }
 
-bool compare_try_from_i64_full(i64 value, Full* out) {
+bool compare_try_set_full(i64 value, Full* out) {
 #ifdef RUT_USE_RANGE_INT
-    return Full::try_from_i64(value, out);
+    return out->try_set(value);
 #else
     *out = value;
     return true;
 #endif
 }
 
-bool compare_try_from_u64(u64 value, Small* out) {
+bool compare_try_set_u64(u64 value, Small* out) {
 #ifdef RUT_USE_RANGE_INT
-    return Small::try_from_u64(value, out);
+    return out->try_set(value);
 #else
     if (value >= 10) return false;
     if (value < 3) return false;
@@ -313,9 +357,9 @@ bool compare_try_from_u64(u64 value, Small* out) {
 #endif
 }
 
-bool compare_try_from_u64_nonnegative(u64 value, Nonnegative* out) {
+bool compare_try_set_nonnegative(u64 value, Nonnegative* out) {
 #ifdef RUT_USE_RANGE_INT
-    return Nonnegative::try_from_u64(value, out);
+    return out->try_set(value);
 #else
     if (value > u64{INT64_MAX}) return false;
     *out = static_cast<i64>(value);
@@ -323,9 +367,9 @@ bool compare_try_from_u64_nonnegative(u64 value, Nonnegative* out) {
 #endif
 }
 
-bool compare_try_from_u64_negative([[maybe_unused]] u64 value, [[maybe_unused]] Negative* out) {
+bool compare_try_set_negative([[maybe_unused]] u64 value, [[maybe_unused]] Negative* out) {
 #ifdef RUT_USE_RANGE_INT
-    return Negative::try_from_u64(value, out);
+    return out->try_set(value);
 #else
     return false;
 #endif
@@ -367,7 +411,7 @@ void compare_copy(Signed* out, const Signed& value) {
 bool compare_checked_alignment(u64 value, i64* out) {
 #ifdef RUT_USE_RANGE_INT
     range_int<0, kI64ExclusiveEnd - 7> input;
-    if (!decltype(input)::try_from_u64(value, &input)) return false;
+    if (!input.try_set(value)) return false;
     const auto padded = input + range_int<7, 8>::constant<7>();
     *out = padded.value() / 8 * 8;
 #else
@@ -406,7 +450,7 @@ u64 compare_checked_accumulate(const u64* values, u32 size) {
     for (u32 i = 0; i < size; ++i) {
 #ifdef RUT_USE_RANGE_INT
         range_int<3, 100> value;
-        if (decltype(value)::try_from_u64(values[i], &value)) total += value.to_u64();
+        if (value.try_set(values[i])) total += value.to_u64();
 #else
         const u64 value = values[i];
         if (value >= 3 && value < 100) total += value;
@@ -452,3 +496,42 @@ u32 compare_divided_by_for_narrowing(u32 value) {
 }
 
 }  // extern "C"
+
+// Native ABI/storage boundaries retain the previous width and bit patterns.
+extern "C" {
+i64 compare_native_sink_u32(u32 value) {
+#ifdef RUT_USE_RANGE_INT
+    return range_int{value}.to<i64>();
+#else
+    return i64{value};
+#endif
+}
+i64 compare_native_sink_char(char value) {
+#ifdef RUT_USE_RANGE_INT
+    return range_int{value}.to<i64>();
+#else
+    return i64{value};
+#endif
+}
+const u8* compare_native_sink_offset(const u8* bytes, u32 offset) {
+#ifdef RUT_USE_RANGE_INT
+    return bytes + range_int{offset}.index();
+#else
+    return bytes + i64{offset};
+#endif
+}
+u32 compare_native_sink_wrapped_sum(u32 left, u32 right) {
+#ifdef RUT_USE_RANGE_INT
+    return u32(range_int{left}.to<i64>() + range_int{right}.to<i64>());
+#else
+    return static_cast<u32>(i64{left} + i64{right});
+#endif
+}
+u32 compare_native_sink_wrapped_difference(u32 left, u32 right) {
+#ifdef RUT_USE_RANGE_INT
+    return u32(range_int{left}.to<i64>() - range_int{right}.to<i64>());
+#else
+    return static_cast<u32>(i64{left} - i64{right});
+#endif
+}
+}
