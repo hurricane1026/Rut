@@ -2497,9 +2497,8 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
         conn.recv_buf.data(),
         conn.recv_buf.len(),
         ctrl + range_int{ctrl_len}.template to<i64>(),
-        static_cast<u32>(
-            range_int<(sizeof(ctrl)), __int128_t{(sizeof(ctrl))} + 1>{}.template to<i64>() -
-            range_int{ctrl_len}.template to<i64>()),
+        wrapping_sub(range_int<(sizeof(ctrl)), __int128_t{(sizeof(ctrl))} + 1>{}.template to<u32>(),
+                     range_int{ctrl_len}.template to<u32>()),
         &engine_written);
     ctrl_len = wrapping_add(range_int{ctrl_len}.template to<u32>(),
                             range_int{engine_written}.template to<u32>());
@@ -3016,9 +3015,9 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
         const u32 kN = h2_pump_outbound(
             *h2,
             resp + range_int{d.resp_len}.template to<i64>(),
-            static_cast<u32>(
-                range_int<(sizeof(resp)), __int128_t{(sizeof(resp))} + 1>{}.template to<i64>() -
-                range_int{d.resp_len}.template to<i64>()),
+            wrapping_sub(
+                range_int<(sizeof(resp)), __int128_t{(sizeof(resp))} + 1>{}.template to<u32>(),
+                range_int{d.resp_len}.template to<u32>()),
             pump_status);
         if (pump_status == H2PumpStatus::Invalid) {
             h2_clear_outbound(*h2);

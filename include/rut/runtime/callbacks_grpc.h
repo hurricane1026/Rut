@@ -972,9 +972,9 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
             nullptr,
             0,
             g.control + range_int{g.control_len}.template to<i64>(),
-            static_cast<u32>(range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{}
-                                 .template to<i64>() -
-                             range_int{g.control_len}.template to<i64>()),
+            wrapping_sub(range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{}
+                             .template to<u32>(),
+                         range_int{g.control_len}.template to<u32>()),
             &written);
         if (result.close) {
             g.busy = false;
@@ -1146,14 +1146,14 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
             downstreams[downstream_count++] = {
                 x->downstream, x->downstream->h2, x->downstream->handler_gen};
     }
-    const auto result = h.process(
-        conn.recv_buf.data(),
-        conn.recv_buf.len(),
-        g.control + range_int{g.control_len}.template to<i64>(),
-        static_cast<u32>(range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{}
-                             .template to<i64>() -
-                         range_int{g.control_len}.template to<i64>()),
-        &written);
+    const auto result =
+        h.process(conn.recv_buf.data(),
+                  conn.recv_buf.len(),
+                  g.control + range_int{g.control_len}.template to<i64>(),
+                  wrapping_sub(range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{}
+                                   .template to<u32>(),
+                               range_int{g.control_len}.template to<u32>()),
+                  &written);
     g.control_len = wrapping_add(range_int{g.control_len}.template to<u32>(),
                                  range_int{written}.template to<u32>());
     grpc_flush_pending_cancels(h);
