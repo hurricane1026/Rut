@@ -986,11 +986,13 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
     u32 n = 0;
     if (!g.preface_sent) {
         __builtin_memcpy(out, kClientPreface, kClientPrefaceLen);
-        n = static_cast<u32>(
-            range_int{kClientPrefaceLen}.template to<i64>() +
-            range_int{write_settings_frame(out + range_int{kClientPrefaceLen}.template to<i64>(),
-                                           h.our_settings)}
-                .template to<i64>());
+        const u32 settings_len = write_settings_frame(
+            out + range_int{kClientPrefaceLen}.template to<i64>(), h.our_settings);
+        if (!(range_int{kClientPrefaceLen} + range_int{settings_len}).to(&n)) {
+            g.busy = false;
+            loop->close_conn(conn);
+            return;
+        }
         g.preface_sent = true;
     } else if (g.control_len) {
         n = g.control_len;

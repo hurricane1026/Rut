@@ -679,8 +679,10 @@ void tls_process(Self* loop, Connection& c) {
         IoEvent pev = {};
         pev.conn_id = c.id;
         pev.type = IoEventType::Recv;
-        pev.result = static_cast<i32>(range_int{c.recv_buf.len()}.template to<i64>() -
-                                      range_int{kBefore}.template to<i64>());
+        if (!(range_int{c.recv_buf.len()} - range_int{kBefore}).to(&pev.result)) {
+            loop->close_conn(c);
+            return;
+        }
         auto pending_recv = c.tls_pending_on_recv;
         if (c.tls_send_owner_generation != 0 &&
             pending_recv != &tls_resume_pending_send_recv<Self>) {

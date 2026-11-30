@@ -1161,8 +1161,10 @@ inline bool fixed_upload_head_success_proof_is_stable(
         range_int{bundle.response_policy_id}.template to<u16>(), u16{1})];
     const auto& failure = config->failure_policies[wrapping_sub(
         range_int{bundle.failure_policy_id}.template to<u16>(), u16{1})];
-    const auto& timeout = config->failure_policies[static_cast<u16>(
-        range_int{bundle.timeout_failure_policy_id}.template to<i64>() - 1)];
+    u16 timeout_index = 0;
+    if (!(range_int{bundle.timeout_failure_policy_id} - range_int<1, 2>{}).to(&timeout_index))
+        return false;
+    const auto& timeout = config->failure_policies[timeout_index];
     if (!admitted_response_policy_valid(response) ||
         !admitted_forward_failure_policy_valid(failure) ||
         !admitted_forward_timeout_failure_policy_valid(timeout) ||
