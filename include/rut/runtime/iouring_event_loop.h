@@ -4283,9 +4283,7 @@ public:
     // Slot/episode authentication protects close and reuse; queue overflow uses
     // the existing kernel poll path. EAGAIN still registers a real read poll.
     void handle_response_splice_poll_failure(Connection& c) {
-        if (c.relay_owner.body_bytes < 0) {
-            close_conn(c);
-        } else if (c.relay_owner.body_bytes == 0) {
+        if (c.relay_owner.body_bytes == 0) {
             close_response_splice_pipe(c);
             c.relay_owner.initial_declined = true;
         } else {
