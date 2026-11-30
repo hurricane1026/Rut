@@ -527,8 +527,9 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
     // Fill the ring with buffer entries
     for (u32 i = 0; i < kProvidedBufCount; i++) {
         io_uring_buf* buf = &buf_ring->bufs[i];
-        buf->addr = reinterpret_cast<u64>(buf_base +
-                                          static_cast<i64>(i) * static_cast<i64>(kProvidedBufSize));
+        buf->addr =
+            reinterpret_cast<u64>(buf_base + range_int{i}.template to<i64>() *
+                                                 range_int{kProvidedBufSize}.template to<i64>());
         buf->len = kProvidedBufSize;
         buf->bid = static_cast<u16>(i);
     }
@@ -581,7 +582,8 @@ void IoUringBackend::setup_extra_buf_ring(
     auto* data = static_cast<u8*>(base);
     for (u32 i = 0; i < count; i++) {
         io_uring_buf* buf = &ring->bufs[i];
-        buf->addr = reinterpret_cast<u64>(data + static_cast<i64>(i) * static_cast<i64>(size));
+        buf->addr = reinterpret_cast<u64>(data + range_int{i}.template to<i64>() *
+                                                     range_int{size}.template to<i64>());
         buf->len = size;
         buf->bid = static_cast<u16>(static_cast<i64>(id_base) + static_cast<i64>(i));
     }
@@ -608,8 +610,9 @@ void IoUringBackend::return_buffer(u16 buf_id) {
     u16 mask = static_cast<u16>(static_cast<i64>(kProvidedBufCount) - 1);  // power of 2
 
     io_uring_buf* buf = &buf_ring->bufs[tail & mask];
-    buf->addr = reinterpret_cast<u64>(buf_base + static_cast<i64>(buf_id) *
-                                                     static_cast<i64>(kProvidedBufSize));
+    buf->addr =
+        reinterpret_cast<u64>(buf_base + range_int{buf_id}.template to<i64>() *
+                                             range_int{kProvidedBufSize}.template to<i64>());
     buf->len = kProvidedBufSize;
     buf->bid = buf_id;
 
@@ -1030,7 +1033,7 @@ bool IoUringBackend::add_send_after_direct_write(i32 fd,
         sqe->msg_flags = MSG_NOSIGNAL | extra_flags;
         sqe->fd = fd;
         sqe->addr = vector ? reinterpret_cast<u64>(&vector->message)
-                           : reinterpret_cast<u64>(buf + static_cast<i64>(written));
+                           : reinterpret_cast<u64>(buf + range_int{written}.template to<i64>());
         sqe->len =
             vector ? 1u : static_cast<u32>(static_cast<i64>(len) - static_cast<i64>(written));
     }
@@ -1438,9 +1441,11 @@ u32 IoUringBackend::wait(IoEvent* events,
         }
         if (downstream_recv_terminal_out_of_range_windows == 0) return -1;
         for (u32 i = 0; i < downstream_recv_terminal_window_count; i++) {
-            const auto& window = downstream_recv_terminal_windows
-                [(static_cast<i64>(downstream_recv_terminal_window_start) + static_cast<i64>(i)) &
-                 ring_mask];
+            const auto& window =
+                downstream_recv_terminal_windows[(range_int{downstream_recv_terminal_window_start}
+                                                      .template to<i64>() +
+                                                  range_int{i}.template to<i64>()) &
+                                                 ring_mask];
             if (window.user_data == user_data && window.tail_exclusive != head.value) {
                 window_tail = window.tail_exclusive;
                 return 0;
@@ -1464,7 +1469,8 @@ u32 IoUringBackend::wait(IoEvent* events,
                 downstream_recv_terminal_out_of_range_windows--;
             window = {};
             downstream_recv_terminal_window_start = static_cast<u32>(
-                (static_cast<i64>(downstream_recv_terminal_window_start) + 1) & ring_mask);
+                (range_int{downstream_recv_terminal_window_start}.template to<i64>() + 1) &
+                ring_mask);
             downstream_recv_terminal_window_count--;
             expired = true;
         }
@@ -1497,10 +1503,10 @@ u32 IoUringBackend::wait(IoEvent* events,
         } else {
             downstream_recv_terminal_out_of_range_windows++;
         }
-        const u32 window_index =
-            static_cast<u32>((static_cast<i64>(downstream_recv_terminal_window_start) +
-                              static_cast<i64>(downstream_recv_terminal_window_count++)) &
-                             ring_mask);
+        const u32 window_index = static_cast<u32>(
+            (static_cast<i64>(downstream_recv_terminal_window_start) +
+             range_int{downstream_recv_terminal_window_count++}.template to<i64>()) &
+            ring_mask);
         downstream_recv_terminal_windows[window_index] = {user_data, tail_exclusive};
         return true;
     };
@@ -1787,11 +1793,11 @@ u32 IoUringBackend::wait(IoEvent* events,
                     const u32 overflow =
                         static_cast<u32>(static_cast<i64>(nbytes) - static_cast<i64>(prefix_copy));
                     deadline_copy_eligible =
-                        overflow == 0 ||
-                        conn.response_body_tail.append(*response_pool,
-                                                       src + static_cast<i64>(prefix_copy),
-                                                       overflow,
-                                                       conn.buffered_response_bulk_after());
+                        overflow == 0 || conn.response_body_tail.append(
+                                             *response_pool,
+                                             src + range_int{prefix_copy}.template to<i64>(),
+                                             overflow,
+                                             conn.buffered_response_bulk_after());
                     if (deadline_copy_eligible && prefix_copy != 0) {
                         __builtin_memcpy(target_buf.write_ptr(), src, prefix_copy);
                         target_buf.commit(prefix_copy);
@@ -2275,9 +2281,10 @@ u32 IoUringBackend::wait(IoEvent* events,
                         sqe->opcode = ss.vector ? IORING_OP_SENDMSG : IORING_OP_SEND;
                         sqe->msg_flags = MSG_NOSIGNAL | ss.msg_flags;
                         sqe->fd = ss.fd;
-                        sqe->addr =
-                            ss.vector ? reinterpret_cast<u64>(&ss.vector->message)
-                                      : reinterpret_cast<u64>(ss.src + static_cast<i64>(ss.offset));
+                        sqe->addr = ss.vector
+                                        ? reinterpret_cast<u64>(&ss.vector->message)
+                                        : reinterpret_cast<u64>(
+                                              ss.src + range_int{ss.offset}.template to<i64>());
                         sqe->len = ss.vector ? 1u : ss.remaining;
                         sqe->user_data =
                             type == IoEventType::UpstreamSend

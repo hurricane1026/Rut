@@ -92,8 +92,8 @@ struct PassiveHealthPolicy {
 
     static constexpr bool contains(const u64* statuses, u16 status) {
         return status >= 200 && status <= 599 &&
-               (statuses[(static_cast<i64>(status) - 200) / 64] &
-                (u64{1} << ((static_cast<i64>(status) - 200) % 64))) != 0;
+               (statuses[(range_int{status}.template to<i64>() - 200) / 64] &
+                (u64{1} << ((range_int{status}.template to<i64>() - 200) % 64))) != 0;
     }
     constexpr bool valid() const {
         if (!enabled) return true;
@@ -115,8 +115,8 @@ struct ActiveHealthStatuses {
 
     constexpr bool contains(u16 status) const {
         return status >= 200 && status <= 599 &&
-               (words[(static_cast<i64>(status) - 200) / 64] &
-                (u64{1} << ((static_cast<i64>(status) - 200) % 64))) != 0;
+               (words[(range_int{status}.template to<i64>() - 200) / 64] &
+                (u64{1} << ((range_int{status}.template to<i64>() - 200) % 64))) != 0;
     }
     constexpr bool empty() const {
         for (u32 i = 0; i < kWords; ++i)

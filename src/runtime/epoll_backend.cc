@@ -930,7 +930,7 @@ bool EpollBackend::add_send_tls(Connection& c, const u8* buf, u32 len) {
         errno = 0;
         i32 nw =
             tls_hooks->ssl_write(ssl,
-                                 buf + static_cast<i64>(sent),
+                                 buf + range_int{sent}.template to<i64>(),
                                  static_cast<i32>(static_cast<i64>(len) - static_cast<i64>(sent)));
         if (nw > 0) {
             sent = static_cast<u32>(static_cast<i64>(sent) + static_cast<i64>(nw));
@@ -1597,15 +1597,17 @@ u32 EpollBackend::wait(
                     } else
                         while (ss.remaining > 0) {
                             errno = 0;
-                            const i32 kWritten =
-                                get_tls_hooks()->ssl_write(ssl,
-                                                           ss.src + static_cast<i64>(ss.offset),
-                                                           static_cast<i32>(ss.remaining));
+                            const i32 kWritten = get_tls_hooks()->ssl_write(
+                                ssl,
+                                ss.src + range_int{ss.offset}.template to<i64>(),
+                                static_cast<i32>(ss.remaining));
                             if (kWritten > 0) {
-                                ss.offset = static_cast<u32>(static_cast<i64>(ss.offset) +
-                                                             static_cast<i64>(kWritten));
-                                ss.remaining = static_cast<u32>(static_cast<i64>(ss.remaining) -
-                                                                static_cast<i64>(kWritten));
+                                ss.offset =
+                                    static_cast<u32>(static_cast<i64>(ss.offset) +
+                                                     range_int{kWritten}.template to<i64>());
+                                ss.remaining =
+                                    static_cast<u32>(static_cast<i64>(ss.remaining) -
+                                                     range_int{kWritten}.template to<i64>());
                                 continue;
                             }
                             const i32 kSslError = get_tls_hooks()->ssl_get_error(ssl, kWritten);
@@ -1634,7 +1636,7 @@ u32 EpollBackend::wait(
                     ssize_t nw;
                     do {
                         nw = send(ss.fd,
-                                  ss.src + static_cast<i64>(ss.offset),
+                                  ss.src + range_int{ss.offset}.template to<i64>(),
                                   ss.remaining,
                                   MSG_NOSIGNAL | ss.msg_flags);
                     } while (nw < 0 && errno == EINTR);

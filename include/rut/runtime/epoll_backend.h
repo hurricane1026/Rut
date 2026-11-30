@@ -66,8 +66,8 @@ struct EpollBackend {
     static u32 fd_interest_slot(u32 conn_id, IoEventType type) {
         return static_cast<u32>(static_cast<i64>(2) * static_cast<i64>(conn_id) +
                                 ((io_event_is_upstream(type) || type == IoEventType::RelayRead)
-                                     ? static_cast<i64>(1)
-                                     : static_cast<i64>(0)));
+                                     ? range_int{1}.template to<i64>()
+                                     : range_int{0}.template to<i64>()));
     }
     static void reset_fd_interest(FdInterest& r) {
         const u32 next = wrapping_add(r.gen, u32{1});
@@ -167,8 +167,9 @@ struct EpollBackend {
     void invalidate_fd_interest(u32 conn_id, i32 fd) {
         if (conn_id >= connection_capacity) return;
         for (u32 side = 0; side < 2; side++) {
-            FdInterest& r = fd_interest[static_cast<u32>(
-                static_cast<i64>(2) * static_cast<i64>(conn_id) + static_cast<i64>(side))];
+            FdInterest& r = fd_interest[static_cast<u32>(range_int{2}.template to<i64>() *
+                                                             range_int{conn_id}.template to<i64>() +
+                                                         range_int{side}.template to<i64>())];
             if (r.fd == fd)
                 reset_fd_interest(r);
             else

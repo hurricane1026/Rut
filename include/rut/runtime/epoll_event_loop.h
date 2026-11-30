@@ -105,7 +105,8 @@ struct YieldHeap {
 
     bool push(u64 deadline_ns, u32 handler_gen, u32 conn_id) {
         if (capacity == 0 ||
-            static_cast<i64>(size) >= static_cast<i64>(capacity) + static_cast<i64>(256))
+            range_int{size}.template to<i64>() >=
+                range_int{capacity}.template to<i64>() + range_int{256}.template to<i64>())
             return false;
         u32 i = size++;
         entries[i] = {deadline_ns, handler_gen, conn_id};
@@ -292,7 +293,8 @@ public:
         for (u32 i = 0; i < connection_capacity; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
                 conns[i].capture_buf =
-                    capture_region_ + static_cast<i64>(i) * static_cast<i64>(kCaptureSliceSize);
+                    capture_region_ + range_int{i}.template to<i64>() *
+                                          range_int{kCaptureSliceSize}.template to<i64>();
         }
         return true;
     }
@@ -690,7 +692,8 @@ public:
         conns[id].send_buf.bind(ss, SlicePool::kSliceSize);
         if (capture_region_)
             conns[id].capture_buf =
-                capture_region_ + static_cast<i64>(id) * static_cast<i64>(kCaptureSliceSize);
+                capture_region_ +
+                range_int{id}.template to<i64>() * range_int{kCaptureSliceSize}.template to<i64>();
         return &conns[id];
     }
 
@@ -856,7 +859,7 @@ public:
             }
             const u32 want = writing
                                  ? static_cast<u32>(static_cast<i64>(r.segment_len) -
-                                                    static_cast<i64>(r.segment_sent))
+                                                    range_int{r.segment_sent}.template to<i64>())
                                  : (c.resp_body_remaining <
                                             range_int{kResponseSpliceChunkSize}.template to<i64>()
                                         ? range_int(c.resp_body_remaining)

@@ -883,9 +883,9 @@ struct ConnectionBase {
         return context;
     }
     // Dedicated inline control storage is never reused while its send is pending.
-    u8 ws_close_frame_client[static_cast<i64>(kWsMaxHeaderSize) +
+    u8 ws_close_frame_client[range_int{kWsMaxHeaderSize}.template to<i64>() +
                              static_cast<i64>(kWsMaxControlPayload)];
-    u8 ws_close_frame_upstream[static_cast<i64>(kWsMaxHeaderSize) +
+    u8 ws_close_frame_upstream[range_int{kWsMaxHeaderSize}.template to<i64>() +
                                static_cast<i64>(kWsMaxControlPayload)];
 
     // JIT handler state.
@@ -911,7 +911,8 @@ struct ConnectionBase {
     u16 jit_ready_state = 0;
     bool jit_ready_queued = false;
     alignas(alignof(u64)) u8
-        handler_ctx_storage[sizeof(jit::HandlerCtx) + static_cast<i64>(kMaxJitHandlerSlots) * 8]{};
+        handler_ctx_storage[sizeof(jit::HandlerCtx) +
+                            range_int{kMaxJitHandlerSlots}.template to<i64>() * 8]{};
 
     jit::HandlerCtx* reset_jit_ctx() {
         __builtin_memset(handler_ctx_storage, 0, sizeof(handler_ctx_storage));
@@ -1710,10 +1711,11 @@ struct ConnectionBase {
             count > capacity || req_header_end > count || req_initial_send_len > count ||
             req_raw_target_offset >= req_header_end)
             return invalid;
-        const i64 target_end =
-            static_cast<i64>(req_raw_target_offset) + static_cast<i64>(req_raw_target_length);
-        if (target_end >= static_cast<i64>(req_header_end) ||
-            target_end > static_cast<i64>(count) || target_end > static_cast<i64>(capacity))
+        const i64 target_end = range_int{req_raw_target_offset}.template to<i64>() +
+                               range_int{req_raw_target_length}.template to<i64>();
+        if (target_end >= range_int{req_header_end}.template to<i64>() ||
+            target_end > range_int{count}.template to<i64>() ||
+            target_end > range_int{capacity}.template to<i64>())
             return invalid;
 
         const u8* base = recv_buf.data();
@@ -1778,17 +1780,20 @@ struct ConnectionBase {
         // Bounds above are proven before these bytes are examined.
         const bool h10 = req_http_version == static_cast<u8>(HttpVersion::Http10);
         const bool h11 = req_http_version == static_cast<u8>(HttpVersion::Http11);
-        if ((!h10 && !h11) || base[static_cast<i64>(req_raw_target_offset) - 1] != ' ' ||
+        if ((!h10 && !h11) ||
+            base[range_int{req_raw_target_offset}.template to<i64>() - 1] != ' ' ||
             base[req_raw_target_offset] != '/' || base[target_end] != ' ' ||
-            target_end + 11 > static_cast<i64>(req_header_end) || base[target_end + 1] != 'H' ||
-            base[target_end + 2] != 'T' || base[target_end + 3] != 'T' ||
-            base[target_end + 4] != 'P' || base[target_end + 5] != '/' ||
-            base[target_end + 6] != '1' || base[target_end + 7] != '.' ||
+            target_end + 11 > range_int{req_header_end}.template to<i64>() ||
+            base[target_end + 1] != 'H' || base[target_end + 2] != 'T' ||
+            base[target_end + 3] != 'T' || base[target_end + 4] != 'P' ||
+            base[target_end + 5] != '/' || base[target_end + 6] != '1' ||
+            base[target_end + 7] != '.' ||
             base[target_end + 8] != static_cast<u8>(h11 ? '1' : '0') ||
             base[target_end + 9] != '\r' || base[target_end + 10] != '\n')
             return invalid;
         return {RawRequestTargetWitnessState::Valid,
-                {reinterpret_cast<const char*>(base + static_cast<i64>(req_raw_target_offset)),
+                {reinterpret_cast<const char*>(base +
+                                               range_int{req_raw_target_offset}.template to<i64>()),
                  req_raw_target_length}};
     }
 
@@ -2136,12 +2141,12 @@ struct ConnectionBase {
         const auto* next = response_body_tail.head->next;
         return response_send_vector.first_source == buffered_response_data() &&
                response_send_vector.second_source ==
-                   ResponseBodyChain::payload(next) + static_cast<i64>(next->offset) &&
+                   ResponseBodyChain::payload(next) + range_int{next->offset}.template to<i64>() &&
                response_send_vector.first_size == first && response_send_vector.total_size == len;
     }
     u32 buffered_response_len() const {
         return static_cast<u32>(static_cast<i64>(upstream_recv_buf.len()) +
-                                static_cast<i64>(response_body_tail.size));
+                                range_int{response_body_tail.size}.template to<i64>());
     }
     const u8* buffered_response_data() const {
         return upstream_recv_buf.len() ? upstream_recv_buf.data() : response_body_tail.data();

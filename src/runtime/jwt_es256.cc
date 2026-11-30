@@ -89,8 +89,8 @@ bool decode_with_key(EcP256Sha256Verifier* verifier,
             return false;
     }
     if (first == 0 || first == token_len ||
-        static_cast<i64>(second) <= static_cast<i64>(first) + 1 ||
-        static_cast<i64>(second) >= static_cast<i64>(token_len) - 1)
+        range_int{second}.template to<i64>() <= range_int{first}.template to<i64>() + 1 ||
+        range_int{second}.template to<i64>() >= range_int{token_len}.template to<i64>() - 1)
         return false;
     char header[1024];
     u32 length = 0;
@@ -139,7 +139,7 @@ bool decode_with_key(EcP256Sha256Verifier* verifier,
         candidate_id = selected.kid;
     }
     char signature[64];
-    if (!decode({token.ptr + static_cast<i64>(second) + 1,
+    if (!decode({token.ptr + range_int{second}.template to<i64>() + 1,
                  static_cast<u32>(static_cast<i64>(token_len) - static_cast<i64>(second) - 1)},
                 signature,
                 sizeof(signature),
@@ -147,7 +147,7 @@ bool decode_with_key(EcP256Sha256Verifier* verifier,
         !verifier->verify({token.ptr, second}, {signature, length}))
         return false;
     const u32 kLimit = capacity < json::kMaxBytes ? capacity : json::kMaxBytes;
-    if (!decode({token.ptr + static_cast<i64>(first) + 1,
+    if (!decode({token.ptr + range_int{first}.template to<i64>() + 1,
                  static_cast<u32>(static_cast<i64>(second) - static_cast<i64>(first) - 1)},
                 payload_out,
                 kLimit,

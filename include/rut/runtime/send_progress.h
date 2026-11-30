@@ -17,7 +17,9 @@ namespace rut {
         !send_result_fits((kOffset + kRemaining).value()))
         return false;
     const auto kDelta = range_int(completed);
-    *offset = (kOffset + kDelta).min(range_int<UINT32_MAX, i64{UINT32_MAX} + 1>{}).to<u32>();
+    *offset = (kOffset + kDelta)
+                  .min(range_int<UINT32_MAX, range_int{UINT32_MAX}.template to<i64>() + 1>{})
+                  .to<u32>();
     *remaining = (kRemaining - kDelta).max(range_int<0, 1>{}).to<u32>();
     return true;
 }

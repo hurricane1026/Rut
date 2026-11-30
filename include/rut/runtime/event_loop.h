@@ -1111,9 +1111,9 @@ public:
             } else {
                 const u32 ring = self().backend.kPendingCap;
                 const u32 pend = self().backend.pending_count;
-                const i64 available = static_cast<i64>(ring) -
-                                      static_cast<i64>(kProbePendingReserve) -
-                                      static_cast<i64>(pend);
+                const i64 available = range_int{ring}.template to<i64>() -
+                                      range_int{kProbePendingReserve}.template to<i64>() -
+                                      range_int{pend}.template to<i64>();
                 const u32 avail = available > 0 ? static_cast<u32>(available) : 0;
                 if (avail < budget) budget = avail;
             }
@@ -1122,7 +1122,8 @@ public:
             bool cursor_advanced = false;
             for (u32 scanned = 0; scanned < n; scanned++) {
                 const u32 u = static_cast<u32>(
-                    (static_cast<i64>(start) + static_cast<i64>(scanned)) % static_cast<i64>(n));
+                    (range_int{start}.template to<i64>() + range_int{scanned}.template to<i64>()) %
+                    range_int{n}.template to<i64>());
                 const UpstreamTarget& up = cfg->upstreams[u];
                 if (!up.hc_enabled) continue;
                 if (up.hc_unhealthy_interval_ms != 0 || up.hc_concurrency != 0) {
@@ -1136,9 +1137,10 @@ public:
                     const u32 first = health_probe_backend_cursor[u] % count;
                     bool issued_here = false;
                     for (u32 scanned_backend = 0; scanned_backend < count; ++scanned_backend) {
-                        const u32 b = static_cast<u32>(
-                            (static_cast<i64>(first) + static_cast<i64>(scanned_backend)) %
-                            static_cast<i64>(count));
+                        const u32 b =
+                            static_cast<u32>((range_int{first}.template to<i64>() +
+                                              range_int{scanned_backend}.template to<i64>()) %
+                                             range_int{count}.template to<i64>());
                         if (up.weights[b] == 0 || probe_in_flight(static_cast<u16>(u), b)) continue;
                         const bool kDown = probe_backend_latched_down(static_cast<u16>(u), b);
                         if (up.hc_interval_ms == 0 && !kDown) {
@@ -1156,7 +1158,7 @@ public:
                             health_probe_backend_cursor[u] = static_cast<u8>(b);
                             health_probe_sweep_cursor =
                                 issued_here ? static_cast<u32>((static_cast<i64>(u) + 1) %
-                                                               static_cast<i64>(n))
+                                                               range_int{n}.template to<i64>())
                                             : u;
                             return;
                         }
@@ -1166,8 +1168,9 @@ public:
                             issued_here = true;
                             health_probe_last_issue_ns[u][b] = monotonic_ns();
                             health_probe_issued[u][b] = true;
-                            health_probe_backend_cursor[u] = static_cast<u8>(
-                                (static_cast<i64>(b) + 1) % static_cast<i64>(count));
+                            health_probe_backend_cursor[u] =
+                                static_cast<u8>((range_int{b}.template to<i64>() + 1) %
+                                                range_int{count}.template to<i64>());
                         }
                     }
                     next_cursor = static_cast<u32>((static_cast<i64>(u) + 1) % static_cast<i64>(n));
@@ -1361,7 +1364,8 @@ public:
         for (u32 i = 0; i < connection_capacity; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
                 conns[i].capture_buf =
-                    capture_region_ + static_cast<i64>(i) * static_cast<i64>(kCaptureSliceSize);
+                    capture_region_ + range_int{i}.template to<i64>() *
+                                          range_int{kCaptureSliceSize}.template to<i64>();
         }
         return true;
     }
@@ -1717,7 +1721,8 @@ public:
         conns[id].send_buf.bind(ss, SlicePool::kSliceSize);
         if (capture_region_)
             conns[id].capture_buf =
-                capture_region_ + static_cast<i64>(id) * static_cast<i64>(kCaptureSliceSize);
+                capture_region_ +
+                range_int{id}.template to<i64>() * range_int{kCaptureSliceSize}.template to<i64>();
         return &conns[id];
     }
 

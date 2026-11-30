@@ -188,8 +188,9 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
                 u32 end = start;
                 while (end < connection_len && connection.value.ptr[end] != ',') ++end;
                 u32 last = end;
-                while (last > start && (connection.value.ptr[static_cast<i64>(last) - 1] == ' ' ||
-                                        connection.value.ptr[static_cast<i64>(last) - 1] == '\t'))
+                while (last > start &&
+                       (connection.value.ptr[range_int{last}.template to<i64>() - 1] == ' ' ||
+                        connection.value.ptr[range_int{last}.template to<i64>() - 1] == '\t'))
                     --last;
                 const u32 token_len =
                     (range_int(last) - range_int(start)).max(range_int<0, 1>{}).to<u32>();
@@ -216,7 +217,7 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
             return false;
         for (u32 j = 0; j < name_len; ++j) {
             const char kCh = h.name.ptr[j];
-            names[static_cast<i64>(used) + static_cast<i64>(j)] =
+            names[range_int{used}.template to<i64>() + range_int{j}.template to<i64>()] =
                 kCh >= 'A' && kCh <= 'Z' ? static_cast<char>(kCh + 'a' - 'A') : kCh;
         }
         headers[(*count)++] = {{names + range_int{used}.template to<i64>(), name_len}, h.value};
@@ -350,8 +351,8 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
             break;
         }
         if (produced)
-            __builtin_memcpy(x->download + static_cast<i64>(x->download_len),
-                             c.recv_buf.data() + static_cast<i64>(start),
+            __builtin_memcpy(x->download + range_int{x->download_len}.template to<i64>(),
+                             c.recv_buf.data() + range_int{start}.template to<i64>(),
                              produced);
         x->download_len = buffered;
         if (x->ws && x->ws_accepted && !ws_h2_process(*x, false)) x->failure = 13;

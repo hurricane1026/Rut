@@ -155,7 +155,7 @@ struct Writer {
     }
     void text(Str s) {
         if (s.len < 0 || (s.len != 0 && !s.ptr) || len > cap ||
-            s.len > static_cast<i64>(cap) - static_cast<i64>(len)) {
+            s.len > range_int{cap}.template to<i64>() - range_int{len}.template to<i64>()) {
             ok = false;
             return;
         }
@@ -276,13 +276,13 @@ inline bool decode(Str s, u32& p, Writer& out) {
                     if (!hex4(s, p, cp)) return false;
                     if (cp >= 0xd800 && cp <= 0xdbff) {
                         if (static_cast<i64>(s.len) - static_cast<i64>(p) < 2 || s.ptr[p] != '\\' ||
-                            s.ptr[static_cast<i64>(p) + 1] != 'u')
+                            s.ptr[range_int{p}.template to<i64>() + 1] != 'u')
                             return false;
                         p = static_cast<u32>(static_cast<i64>(p) + 2);
                         u32 lo;
                         if (!hex4(s, p, lo) || lo < 0xdc00 || lo > 0xdfff) return false;
                         cp = static_cast<u32>(0x10000 + ((static_cast<i64>(cp) - 0xd800) << 10) +
-                                              static_cast<i64>(lo) - 0xdc00);
+                                              range_int{lo}.template to<i64>() - 0xdc00);
                     } else if (cp >= 0xdc00 && cp <= 0xdfff)
                         return false;
                     break;

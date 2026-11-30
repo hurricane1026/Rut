@@ -1050,12 +1050,13 @@ inline bool response_read_deadline_fixed_upload_materialization_is_stable(
         proof.request_policy_id != c.request_policy_id || proof.route_fn == nullptr ||
         proof.raw_header_end == 0 || proof.raw_content_length == 0 ||
         proof.raw_total_length <= proof.raw_header_end ||
-        proof.raw_content_length != static_cast<u64>(static_cast<i64>(proof.raw_total_length) -
-                                                     static_cast<i64>(proof.raw_header_end)) ||
+        proof.raw_content_length !=
+            static_cast<u64>(static_cast<i64>(proof.raw_total_length) -
+                             range_int{proof.raw_header_end}.template to<i64>()) ||
         proof.rewritten_header_end == 0 ||
         proof.rewritten_total_length <= proof.rewritten_header_end ||
         static_cast<u64>(static_cast<i64>(proof.rewritten_total_length) -
-                         static_cast<i64>(proof.rewritten_header_end)) !=
+                         range_int{proof.rewritten_header_end}.template to<i64>()) !=
             proof.raw_content_length ||
         proof.expected_upload_length != proof.rewritten_total_length ||
         !valid_upstream_episode(proof.upload_episode) ||
@@ -1159,7 +1160,7 @@ inline bool fixed_upload_head_success_proof_is_stable(
     const auto& failure =
         config->failure_policies[static_cast<u16>(static_cast<i64>(bundle.failure_policy_id) - 1)];
     const auto& timeout = config->failure_policies[static_cast<u16>(
-        static_cast<i64>(bundle.timeout_failure_policy_id) - 1)];
+        range_int{bundle.timeout_failure_policy_id}.template to<i64>() - 1)];
     if (!admitted_response_policy_valid(response) ||
         !admitted_forward_failure_policy_valid(failure) ||
         !admitted_forward_timeout_failure_policy_valid(timeout) ||
@@ -1371,8 +1372,8 @@ inline bool response_read_deadline_coalesced_get_phase1_prebuilt_stash_is_stable
                method,
                route_method) &&
            c.pipeline_stash_len != 0 && c.send_buf.len() == c.pipeline_stash_len &&
-           static_cast<i64>(c.recv_buf.len()) <=
-               c.recv_buf.capacity() - static_cast<i64>(c.pipeline_stash_len);
+           range_int{c.recv_buf.len()}.template to<i64>() <=
+               c.recv_buf.capacity() - range_int{c.pipeline_stash_len}.template to<i64>();
 }
 
 inline bool response_read_deadline_coalesced_get_phase1_stash_is_stable(
@@ -1382,8 +1383,8 @@ inline bool response_read_deadline_coalesced_get_phase1_stash_is_stable(
     if (!response_read_deadline_coalesced_get_phase1_proof_is_stable(
             c, proof, allow_retired_episode) ||
         c.pipeline_stash_len == 0 || c.send_buf.len() != c.pipeline_stash_len ||
-        static_cast<i64>(c.recv_buf.len()) >
-            c.recv_buf.capacity() - static_cast<i64>(c.pipeline_stash_len))
+        range_int{c.recv_buf.len()}.template to<i64>() >
+            c.recv_buf.capacity() - range_int{c.pipeline_stash_len}.template to<i64>())
         return false;
     return true;
 }
@@ -2315,7 +2316,7 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
         c.response_header_buf.data() == nullptr || c.upstream_recv_buf.data() == nullptr ||
         header_len > c.response_header_buf.capacity() ||
         static_cast<i64>(body_len) >
-            c.response_header_buf.capacity() - static_cast<i64>(header_len) ||
+            c.response_header_buf.capacity() - range_int{header_len}.template to<i64>() ||
         raw_header_end == 0 || raw_header_end > c.upstream_recv_buf.capacity() ||
         static_cast<i64>(body_len) >
             c.upstream_recv_buf.capacity() - static_cast<i64>(raw_header_end))
@@ -2344,7 +2345,7 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
            c.response_read_deadline_send_upstream_episode ==
                c.response_read_deadline_post_commit_episode &&
            c.response_read_deadline_send_owner_generation != 0 &&
-           __builtin_memcmp(c.response_header_buf.data() + static_cast<i64>(header_len),
+           __builtin_memcmp(c.response_header_buf.data() + range_int{header_len}.template to<i64>(),
                             c.upstream_recv_buf.data() + static_cast<i64>(raw_header_end),
                             body_len) == 0;
 }

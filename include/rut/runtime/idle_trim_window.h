@@ -21,8 +21,9 @@ struct IdleTrimWindow {
     if (timeout >= TimerWheel::kSlots || timeout <= IdleTrimWindow::kMinIdleTicks) return {};
     const u32 kYoungest = IdleTrimWindow::kMinIdleTicks;
     constexpr auto kAge =
-        range_int<kYoungest, i64{kYoungest} + 1>{} +
-        range_int<IdleTrimWindow::kAgeWindow, i64{IdleTrimWindow::kAgeWindow} + 1>{} -
+        range_int<kYoungest, range_int{kYoungest}.template to<i64>() + 1>{} +
+        range_int<IdleTrimWindow::kAgeWindow,
+                  range_int{IdleTrimWindow::kAgeWindow}.template to<i64>() + 1>{} -
         range_int<1, 2>{};
     constexpr u32 kMaxAge = kAge.to<u32>();
     const u32 kOldest =

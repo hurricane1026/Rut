@@ -245,7 +245,8 @@ struct ResponseInfo {
         response.status_code != 200 || response.headers_truncated || response.chunked ||
         !response.has_content_length || response.content_length_count != 1 ||
         response.content_length < 0 || parser.header_end > kMaxBufferedResponse ||
-        response.content_length > kMaxBufferedResponse - i64{parser.header_end})
+        response.content_length >
+            kMaxBufferedResponse - range_int{parser.header_end}.template to<i64>())
         return false;
     info.header_end = parser.header_end;
     Controls policy;
@@ -470,9 +471,11 @@ bool HttpCachePolicy::response_can_buffer(const u8* response, u32 length, u32& t
         !info.parsed.has_content_length || info.parsed.content_length_count != 1)
         return false;
     if (info.parsed.content_length < 0 || parser.header_end > kMaxBufferedResponse ||
-        info.parsed.content_length > kMaxBufferedResponse - i64{parser.header_end})
+        info.parsed.content_length >
+            kMaxBufferedResponse - range_int{parser.header_end}.template to<i64>())
         return false;
-    const i64 response_size = i64{parser.header_end} + info.parsed.content_length;
+    const i64 response_size =
+        range_int{parser.header_end}.template to<i64>() + info.parsed.content_length;
     using BufferedLength = range_int<0, kMaxBufferedResponse + 1>;
     BufferedLength checked;
     if (!checked.try_set(response_size)) return false;
@@ -487,7 +490,8 @@ bool HttpCachePolicy::prepare_record(
     ResponseInfo info;
     if (!response_info(response, length, fill.ttl, wall_us, kElapsed, info) ||
         info.header_end > length || info.parsed.content_length < 0 ||
-        info.parsed.content_length != i64{length} - i64{info.header_end})
+        info.parsed.content_length !=
+            range_int{length}.template to<i64>() - range_int{info.header_end}.template to<i64>())
         return false;
     const u64 kRemainingUs = info.remaining_us;
     u64 max_remaining = 0;

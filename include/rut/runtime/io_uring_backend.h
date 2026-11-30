@@ -495,17 +495,19 @@ struct IoUringBackend {
         if (buf_id < kProvidedBufCount) return true;
         return large_buf_ring != nullptr && buf_id >= kLargeProvidedBufIdBase &&
                static_cast<u32>(static_cast<i64>(buf_id) -
-                                static_cast<i64>(kLargeProvidedBufIdBase)) < kLargeProvidedBufCount;
+                                range_int{kLargeProvidedBufIdBase}.template to<i64>()) <
+                   kLargeProvidedBufCount;
     }
     u32 provided_buffer_size(u16 buf_id) const {
         return buf_id < kProvidedBufCount ? kProvidedBufSize : kLargeProvidedBufSize;
     }
     const u8* provided_buffer_data(u16 buf_id) const {
         if (buf_id < kProvidedBufCount)
-            return buf_base + static_cast<i64>(buf_id) * kProvidedBufSize;
-        return large_buf_base + static_cast<i64>(static_cast<i64>(buf_id) -
-                                                 static_cast<i64>(kLargeProvidedBufIdBase)) *
-                                    kLargeProvidedBufSize;
+            return buf_base + range_int{buf_id}.template to<i64>() * kProvidedBufSize;
+        return large_buf_base +
+               static_cast<i64>(static_cast<i64>(buf_id) -
+                                range_int{kLargeProvidedBufIdBase}.template to<i64>()) *
+                   kLargeProvidedBufSize;
     }
     // Largest length a bounded one-shot *provided-buffer* upstream recv may
     // request. A bulk-sized target instead uses add_recv_upstream_direct,
@@ -601,7 +603,7 @@ private:
             for (u32 i = 0; i < downstream_recv_terminal_window_count; i++) {
                 auto& window = downstream_recv_terminal_windows
                     [static_cast<u32>(static_cast<i64>(downstream_recv_terminal_window_start) +
-                                      static_cast<i64>(i)) &
+                                      range_int{i}.template to<i64>()) &
                      ring_mask];
                 const u32 conn_id = terminal_window_conn_id(window.user_data);
                 if (downstream_recv_terminal_slots != nullptr &&
