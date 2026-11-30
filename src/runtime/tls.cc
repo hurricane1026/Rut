@@ -59,15 +59,24 @@ bool load_client_crl(SSL_CTX* ctx, const char* path, bool verify_issuer) {
     u32 length = 0;
     bool ok = true;
     while (length < sizeof(pem)) {
-        const ssize_t kRead = read(
-            kFd,
-            pem + range_int{length}.to<i64>(),
-            static_cast<size_t>(range_int<sizeof(pem), __int128_t{sizeof(pem)} + 1>{}.to<i64>() -
-                                range_int{length}.to<i64>()));
+        range_int<0, __int128_t{sizeof(pem)} + 1> current;
+        if (!current.try_set(length)) {
+            ok = false;
+            break;
+        }
+        const auto room = range_int<sizeof(pem), __int128_t{sizeof(pem)} + 1>{} - current;
+        const ssize_t kRead = read(kFd, pem + current.to<i64>(), room.to<u32>());
         if (kRead < 0 && errno == EINTR) continue;
         if (kRead < 0) ok = false;
         if (kRead <= 0) break;
-        length = static_cast<u32>(range_int{length}.to<i64>() + static_cast<i64>(kRead));
+        range_int<1, __int128_t{sizeof(pem)} + 1> received;
+        u32 next_length = 0;
+        if (!received.try_set(kRead) || !(current + received).to(&next_length) ||
+            next_length > sizeof(pem)) {
+            ok = false;
+            break;
+        }
+        length = next_length;
     }
     char extra;
     ssize_t remaining;
@@ -205,11 +214,12 @@ bool client_offers(const u8* in, u32 len, const char* name, u8 nlen) {
     u32 i = 0;
     while (i < len) {
         const u8 kEntryLen = in[i];
-        if (range_int{i}.to<i64>() + 1 + range_int{kEntryLen}.to<i64>() > range_int{len}.to<i64>())
+        u32 next = 0;
+        if (!(range_int{i} + range_int<1, 2>{} + range_int{kEntryLen}).to(&next) || next > len)
             break;  // truncated entry
         if (kEntryLen == nlen && __builtin_memcmp(in + range_int{i}.to<i64>() + 1, name, nlen) == 0)
             return true;
-        i = static_cast<u32>(range_int{i}.to<i64>() + 1 + range_int{kEntryLen}.to<i64>());
+        i = next;
     }
     return false;
 }
