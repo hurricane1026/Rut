@@ -343,7 +343,9 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
     ParsedResponse raw;
     raw_parser.reset();
     raw.reset();
-    const u32 raw_header_end_u32 = static_cast<u32>(raw_header_end);
+    range_int<0, __int128_t{UINT32_MAX} + 1> raw_header_end_bounded;
+    if (!raw_header_end_bounded.try_set(raw_header_end)) return false;
+    const u32 raw_header_end_u32 = raw_header_end_bounded.to<u32>();
     if (raw_parser.parse(c.upstream_recv_buf.data(), raw_header_end_u32, &raw) !=
             ParseStatus::Complete ||
         raw_parser.header_end != raw_header_end || raw.version != HttpVersion::Http11 ||
@@ -2326,8 +2328,12 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
     const i64 send_len_i64 = header + body_len;
     const i64 retained_len_i64 = raw_header_end + body_len;
     if (send_len_i64 > UINT32_MAX || retained_len_i64 > UINT32_MAX) return false;
-    const u32 send_len = static_cast<u32>(send_len_i64);
-    const u32 retained_len = static_cast<u32>(retained_len_i64);
+    range_int<0, __int128_t{UINT32_MAX} + 1> send_len_bounded;
+    range_int<0, __int128_t{UINT32_MAX} + 1> retained_len_bounded;
+    if (!send_len_bounded.try_set(send_len_i64) || !retained_len_bounded.try_set(retained_len_i64))
+        return false;
+    const u32 send_len = send_len_bounded.to<u32>();
+    const u32 retained_len = retained_len_bounded.to<u32>();
     return c.response_read_deadline_post_commit_origin_received == body_len &&
            c.response_read_deadline_post_commit_send_body == body_len &&
            c.response_read_deadline_post_commit_downstream_submitted == body_len &&
