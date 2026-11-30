@@ -49,6 +49,15 @@ struct PortableDigits {
     [[nodiscard]] static bool read8(const char* data, u32* result) { return digits8(data, result); }
 };
 
+template <i64 Step>
+    requires(Step > 0)
+[[nodiscard]] inline bool subtract_length(i64* length) {
+    range_int<Step, kI64ExclusiveEnd> remaining;
+    if (!remaining.try_set(*length)) return false;
+    *length = (remaining - range_int<Step, Step + 1>{}).value();
+    return true;
+}
+
 }  // namespace integer_detail
 
 // Strict decimal conversion of the entire non-owning span. No allocation,
@@ -56,13 +65,14 @@ struct PortableDigits {
 // the output is unchanged. Wide selects the signed 64-bit rather than 32-bit range.
 template <bool Wide, class Digits = integer_detail::PortableDigits>
 [[nodiscard]] inline bool parse_integer(Str text, i64* output) {
-    if (!text.ptr || !text.len) return false;
+    if (!text.ptr || text.len <= 0 || !output) return false;
     const char* data = text.ptr;
-    u32 length = text.len;
+    i64 length = text.len;
     const bool negative = *data == '-';
     if (negative || *data == '+') {
         ++data;
-        if (!--length) return false;
+        if (!integer_detail::subtract_length<1>(&length)) return false;
+        if (length == 0) return false;
     }
     u64 number = 0;
     // Protocol fields are commonly short: avoid block setup and range checks
@@ -74,44 +84,45 @@ template <bool Wide, class Digits = integer_detail::PortableDigits>
                 __builtin_memcpy(&zeros, data, sizeof(zeros));
                 if (zeros != 0x3030303030303030ULL) break;
                 data += 8;
-                length = (range_int(length) - range_int<8, 9>{}).max(range_int<0, 1>{}).to<u32>();
+                if (!integer_detail::subtract_length<8>(&length)) return false;
             }
-            while (length && *data == '0') {
+            while (length > 0 && *data == '0') {
                 ++data;
-                --length;
+                if (!integer_detail::subtract_length<1>(&length)) return false;
             }
         }
-        if (length > (Wide ? 19u : 10u)) return false;
+        if (length > (Wide ? 19LL : 10LL)) return false;
         if constexpr (Digits::kBlock16) {
             if (length >= 16) {
                 u64 block;
                 if (!Digits::read16(data, &block)) return false;
                 number = block;
                 data += 16;
-                length = (range_int(length) - range_int<16, 17>{}).max(range_int<0, 1>{}).to<u32>();
+                if (!integer_detail::subtract_length<16>(&length)) return false;
             }
         }
         while (length >= 8) {
             u32 block;
             if (!Digits::read8(data, &block)) return false;
-            number = wrapping_add(number * 100000000, u64{block});
+            number = wrapping_add(wrapping_mul(number, u64{100000000}), u64{block});
             data += 8;
-            length = (range_int(length) - range_int<8, 9>{}).max(range_int<0, 1>{}).to<u32>();
+            if (!integer_detail::subtract_length<8>(&length)) return false;
         }
         if (length >= 4) {
             u32 block;
             if (!integer_detail::digits4(data, &block)) return false;
-            number = wrapping_add(number * 10000, u64{block});
+            number = wrapping_add(wrapping_mul(number, u64{10000}), u64{block});
             data += 4;
-            length = (range_int(length) - range_int<4, 5>{}).max(range_int<0, 1>{}).to<u32>();
+            if (!integer_detail::subtract_length<4>(&length)) return false;
         }
     }
-    while (length--) {
+    while (length > 0) {
         const u8 byte = byte_value(*data++);
         if (byte < '0' || byte > '9') return false;
         // In ASCII the low nibble of a validated digit is its decimal value.
         static_assert('0' == 0x30 && '9' == 0x39);
-        number = wrapping_add(number * 10, bounded_remainder<16>(byte).to_u64());
+        number = wrapping_add(wrapping_mul(number, u64{10}), bounded_remainder<16>(byte).to_u64());
+        if (!integer_detail::subtract_length<1>(&length)) return false;
     }
     constexpr u64 kPositiveLimit = Wide ? INT64_MAX : INT32_MAX;
     const u64 limit = wrapping_add(kPositiveLimit, u64{negative});

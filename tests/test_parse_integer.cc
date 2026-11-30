@@ -3,6 +3,9 @@
 
 #include <string.h>
 #include <sys/mman.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <unistd.h>
 
 using namespace rut;
@@ -10,8 +13,8 @@ using namespace rut;
 namespace {
 // Independent per-digit cutoff oracle: no length specialization or packed arithmetic.
 bool reference(Str text, bool wide, i64& output) {
-    if (!text.ptr || !text.len) return false;
-    u32 i = 0;
+    if (!text.ptr || text.len <= 0) return false;
+    i64 i = 0;
     const bool negative = text.ptr[0] == '-';
     if (negative || text.ptr[0] == '+') ++i;
     if (i == text.len) return false;
@@ -152,6 +155,80 @@ TEST(parse_integer, spans_can_end_at_an_unreadable_page) {
         }
     }
     CHECK_EQ(munmap(mapping, page * 2), 0);
+}
+
+TEST(parse_integer, wide_span_length_is_not_truncated_before_validation) {
+    const size_t length = size_t{UINT32_MAX} + 2;
+    constexpr i64 text_length = i64{UINT32_MAX} + 2;
+    void* mapping =
+        mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    REQUIRE(mapping != MAP_FAILED);
+    char* data = static_cast<char*>(mapping);
+    data[0] = '7';
+    data[1] = 'x';
+    const Str wide{data, text_length};
+    for (u32 mode = 0; mode < 2; ++mode) {
+        const bool is_wide = mode != 0;
+        i64 output = 123;
+        const bool parsed =
+            is_wide ? parse_integer<true>(wide, &output) : parse_integer<false>(wide, &output);
+        CHECK_FALSE(parsed);
+        CHECK_EQ(output, 123);
+    }
+    i64 output = 123;
+    CHECK_FALSE(parse_integer32(wide, &output));
+    CHECK_EQ(output, 123);
+    CHECK_FALSE(parse_integer64(wide, &output));
+    CHECK_EQ(output, 123);
+    CHECK_EQ(munmap(mapping, length), 0);
+}
+
+#ifdef __linux__
+TEST(parse_integer, wide_leading_zero_span_preserves_i64_length) {
+    constexpr size_t kChunk = 4 * 1024 * 1024;
+    constexpr size_t kLength = size_t{UINT32_MAX} + 2;
+    const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    const size_t mapped = (kLength + page - 1) / page * page;
+    const int fd = static_cast<int>(syscall(SYS_memfd_create, "rut-parser-wide-test", 0));
+    REQUIRE(fd >= 0);
+    REQUIRE_EQ(ftruncate(fd, kChunk), 0);
+    void* source = mmap(nullptr, kChunk, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    REQUIRE(source != MAP_FAILED);
+    memset(source, '0', kChunk);
+    void* reserved = mmap(nullptr, mapped, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    REQUIRE(reserved != MAP_FAILED);
+    char* region = static_cast<char*>(reserved);
+    size_t offset = 0;
+    while (mapped - offset >= kChunk) {
+        REQUIRE(mmap(region + offset, kChunk, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, 0) !=
+                MAP_FAILED);
+        offset += kChunk;
+    }
+    REQUIRE(mmap(region + offset,
+                 mapped - offset,
+                 PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
+                 -1,
+                 0) != MAP_FAILED);
+    memset(region + offset, '0', mapped - offset);
+    region[kLength - 1] = '1';
+    i64 output = 99;
+    CHECK(parse_integer<true>({region, i64{UINT32_MAX} + 2}, &output));
+    CHECK_EQ(output, 1);
+    CHECK_EQ(munmap(region, mapped), 0);
+    CHECK_EQ(munmap(source, kChunk), 0);
+    CHECK_EQ(close(fd), 0);
+}
+#endif
+
+TEST(parse_integer, malformed_lengths_fail_before_access) {
+    i64 output = 123;
+    CHECK_FALSE(parse_integer<true>({nullptr, -1}, &output));
+    CHECK_EQ(output, 123);
+    CHECK_FALSE(parse_integer<true>({"x", INT64_MIN}, &output));
+    CHECK_EQ(output, 123);
+    CHECK_FALSE(parse_integer<true>(lit_str("1"), nullptr));
+    CHECK_EQ(output, 123);
 }
 
 int main(int argc, char** argv) {
