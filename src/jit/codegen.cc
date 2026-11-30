@@ -74,7 +74,7 @@ struct Ctx {
     // Str type: {ptr, i32} — matches rut::Str layout
     LLVMTypeRef str_ty;
 
-    // Optional(Str): {i8, ptr, i32} — has_value byte + ptr + len
+    // Optional(Str): {i8, ptr, i64} — has_value byte + ptr + len
     LLVMTypeRef opt_str_ty;
 
     // Optional(I32): {i8, i32}
@@ -190,12 +190,12 @@ struct Ctx {
         ptr_ty = LLVMPointerTypeInContext(llvm_ctx, 0);
         void_ty = LLVMVoidTypeInContext(llvm_ctx);
 
-        // Str: {ptr, i32}
-        LLVMTypeRef str_fields[] = {ptr_ty, i32_ty};
+        // Str: {ptr, i64}; keep the native layout (16 bytes) explicit.
+        LLVMTypeRef str_fields[] = {ptr_ty, i64_ty};
         str_ty = LLVMStructTypeInContext(llvm_ctx, str_fields, 2, 0);
 
-        // Optional(Str): {i8, ptr, i32}
-        LLVMTypeRef opt_str_fields[] = {i8_ty, ptr_ty, i32_ty};
+        // Optional(Str): {i8, ptr, i64}
+        LLVMTypeRef opt_str_fields[] = {i8_ty, ptr_ty, i64_ty};
         opt_str_ty = LLVMStructTypeInContext(llvm_ctx, opt_str_fields, 3, 0);
 
         // Optional(I32): {i8, i32}
@@ -1106,7 +1106,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMBuildCall2(
                 c.builder, LLVMGlobalGetValueType(c.get_req_path()), c.get_req_path(), args, 4, "");
             LLVMValueRef p = LLVMBuildLoad2(c.builder, c.ptr_ty, out_ptr, "p");
-            LLVMValueRef l = LLVMBuildLoad2(c.builder, c.i32_ty, out_len, "l");
+            LLVMValueRef l32 = LLVMBuildLoad2(c.builder, c.i32_ty, out_len, "l");
+            LLVMValueRef l = LLVMBuildZExt(c.builder, l32, c.i64_ty, "l.wide");
             LLVMValueRef strval = LLVMGetUndef(c.str_ty);
             strval = LLVMBuildInsertValue(c.builder, strval, p, 0, "path.s.ptr");
             strval = LLVMBuildInsertValue(c.builder, strval, l, 1, "path.s.len");
@@ -1127,7 +1128,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef l = LLVMBuildLoad2(c.builder, c.i32_ty, out_len, "path_only.l");
             LLVMValueRef strval = LLVMGetUndef(c.str_ty);
             strval = LLVMBuildInsertValue(c.builder, strval, p, 0, "path_only.s.ptr");
-            strval = LLVMBuildInsertValue(c.builder, strval, l, 1, "path_only.s.len");
+            strval = LLVMBuildInsertValue(c.builder,
+                                          strval,
+                                          LLVMBuildZExt(c.builder, l, c.i64_ty, "path_only.l.wide"),
+                                          1,
+                                          "path_only.s.len");
             c.set_value(inst.result, strval);
             break;
         }
@@ -1267,7 +1272,10 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMBuildCall2(
                 c.builder, LLVMGlobalGetValueType(c.get_req_body()), c.get_req_body(), args, 4, "");
             LLVMValueRef p = LLVMBuildLoad2(c.builder, c.ptr_ty, out_ptr, "body.p");
-            LLVMValueRef l = LLVMBuildLoad2(c.builder, c.i32_ty, out_len, "body.l");
+            LLVMValueRef l = LLVMBuildZExt(c.builder,
+                                           LLVMBuildLoad2(c.builder, c.i32_ty, out_len, "body.l"),
+                                           c.i64_ty,
+                                           "body.l.wide");
             LLVMValueRef strval = LLVMGetUndef(c.str_ty);
             strval = LLVMBuildInsertValue(c.builder, strval, p, 0, "body.s.ptr");
             strval = LLVMBuildInsertValue(c.builder, strval, l, 1, "body.s.len");
@@ -1288,7 +1296,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef l = LLVMBuildLoad2(c.builder, c.i32_ty, out_len, "http_version.l");
             LLVMValueRef strval = LLVMGetUndef(c.str_ty);
             strval = LLVMBuildInsertValue(c.builder, strval, p, 0, "http_version.s.ptr");
-            strval = LLVMBuildInsertValue(c.builder, strval, l, 1, "http_version.s.len");
+            strval =
+                LLVMBuildInsertValue(c.builder,
+                                     strval,
+                                     LLVMBuildZExt(c.builder, l, c.i64_ty, "http_version.l.wide"),
+                                     1,
+                                     "http_version.s.len");
             c.set_value(inst.result, strval);
             break;
         }
@@ -1515,7 +1528,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMBuildCall2(c.builder, LLVMGlobalGetValueType(fn), fn, args, 7, "");
             LLVMValueRef h = LLVMBuildLoad2(c.builder, c.i8_ty, out_has, "h");
             LLVMValueRef p = LLVMBuildLoad2(c.builder, c.ptr_ty, out_ptr, "p");
-            LLVMValueRef l = LLVMBuildLoad2(c.builder, c.i32_ty, out_len, "l");
+            LLVMValueRef l32 = LLVMBuildLoad2(c.builder, c.i32_ty, out_len, "l");
+            LLVMValueRef l = LLVMBuildZExt(c.builder, l32, c.i64_ty, "l.wide");
             LLVMValueRef opt = LLVMGetUndef(c.opt_str_ty);
             opt = LLVMBuildInsertValue(c.builder, opt, h, 0, "opt.has");
             opt = LLVMBuildInsertValue(c.builder, opt, p, 1, "opt.ptr");
@@ -1755,7 +1769,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                            5,
                            "");
             LLVMValueRef p = LLVMBuildLoad2(c.builder, c.ptr_ty, out_ptr, "p");
-            LLVMValueRef l = LLVMBuildLoad2(c.builder, c.i32_ty, out_len, "l");
+            LLVMValueRef l32 = LLVMBuildLoad2(c.builder, c.i32_ty, out_len, "l");
+            LLVMValueRef l = LLVMBuildZExt(c.builder, l32, c.i64_ty, "l.wide");
             LLVMValueRef strval = LLVMGetUndef(c.str_ty);
             strval = LLVMBuildInsertValue(c.builder, strval, p, 0, "param.s.ptr");
             strval = LLVMBuildInsertValue(c.builder, strval, l, 1, "param.s.len");
@@ -1782,7 +1797,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef opt = LLVMGetUndef(c.opt_str_ty);
             opt = LLVMBuildInsertValue(c.builder, opt, h, 0, "cookie.opt.has");
             opt = LLVMBuildInsertValue(c.builder, opt, p, 1, "cookie.opt.ptr");
-            opt = LLVMBuildInsertValue(c.builder, opt, l, 2, "cookie.opt.len");
+            opt = LLVMBuildInsertValue(c.builder,
+                                       opt,
+                                       LLVMBuildZExt(c.builder, l, c.i64_ty, "cookie.l.wide"),
+                                       2,
+                                       "cookie.opt.len");
             c.set_value(inst.result, opt);
             break;
         }
@@ -1807,7 +1826,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef opt = LLVMGetUndef(c.opt_str_ty);
             opt = LLVMBuildInsertValue(c.builder, opt, h, 0, "query.opt.has");
             opt = LLVMBuildInsertValue(c.builder, opt, p, 1, "query.opt.ptr");
-            opt = LLVMBuildInsertValue(c.builder, opt, l, 2, "query.opt.len");
+            opt = LLVMBuildInsertValue(c.builder,
+                                       opt,
+                                       LLVMBuildZExt(c.builder, l, c.i64_ty, "query.l.wide"),
+                                       2,
+                                       "query.opt.len");
             c.set_value(inst.result, opt);
             break;
         }
@@ -1828,7 +1851,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef opt = LLVMGetUndef(c.opt_str_ty);
             opt = LLVMBuildInsertValue(c.builder, opt, h, 0, "query_string.opt.has");
             opt = LLVMBuildInsertValue(c.builder, opt, p, 1, "query_string.opt.ptr");
-            opt = LLVMBuildInsertValue(c.builder, opt, l, 2, "query_string.opt.len");
+            opt = LLVMBuildInsertValue(c.builder,
+                                       opt,
+                                       LLVMBuildZExt(c.builder, l, c.i64_ty, "query_string.l.wide"),
+                                       2,
+                                       "query_string.opt.len");
             c.set_value(inst.result, opt);
             break;
         }
@@ -1875,11 +1902,15 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                        LLVMBuildLoad2(c.builder, c.ptr_ty, ptr, "routing.p"),
                                        1,
                                        "routing.opt.ptr");
-            opt = LLVMBuildInsertValue(c.builder,
-                                       opt,
-                                       LLVMBuildLoad2(c.builder, c.i32_ty, len, "routing.l"),
-                                       2,
-                                       "routing.opt.len");
+            opt = LLVMBuildInsertValue(
+                c.builder,
+                opt,
+                LLVMBuildZExt(c.builder,
+                              LLVMBuildLoad2(c.builder, c.i32_ty, len, "routing.l"),
+                              c.i64_ty,
+                              "routing.l.wide"),
+                2,
+                "routing.opt.len");
             c.set_value(inst.result, opt);
             break;
         }
@@ -1907,12 +1938,15 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                      LLVMBuildLoad2(c.builder, c.ptr_ty, ptr, "tls_fingerprint.p"),
                                      1,
                                      "tls_fingerprint.opt.ptr");
-            opt =
-                LLVMBuildInsertValue(c.builder,
-                                     opt,
-                                     LLVMBuildLoad2(c.builder, c.i32_ty, len, "tls_fingerprint.l"),
-                                     2,
-                                     "tls_fingerprint.opt.len");
+            opt = LLVMBuildInsertValue(
+                c.builder,
+                opt,
+                LLVMBuildZExt(c.builder,
+                              LLVMBuildLoad2(c.builder, c.i32_ty, len, "tls_fingerprint.l"),
+                              c.i64_ty,
+                              "tls_fingerprint.l.wide"),
+                2,
+                "tls_fingerprint.opt.len");
             c.set_value(inst.result, opt);
             break;
         }
@@ -2240,9 +2274,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::StrRegexCapture: {
             LLVMValueRef text = c.get_value(inst.operands[0]);
             LLVMValueRef ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "capture.ptr");
-            LLVMValueRef len = LLVMBuildAlloca(c.builder, c.i32_ty, "capture.len");
+            LLVMValueRef len = LLVMBuildAlloca(c.builder, c.i64_ty, "capture.len");
             LLVMTypeRef params[] = {
-                c.ptr_ty, c.ptr_ty, c.i32_ty, c.ptr_ty, c.i32_ty, c.ptr_ty, c.ptr_ty};
+                c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.i32_ty, c.ptr_ty, c.ptr_ty};
             LLVMTypeRef type = LLVMFunctionType(c.i8_ty, params, 7, 0);
             LLVMValueRef helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_regex_capture");
             if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_regex_capture", type);
@@ -2276,7 +2310,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                        "capture.opt.ptr");
             opt = LLVMBuildInsertValue(c.builder,
                                        opt,
-                                       LLVMBuildLoad2(c.builder, c.i32_ty, len, "capture.l"),
+                                       LLVMBuildLoad2(c.builder, c.i64_ty, len, "capture.l"),
                                        2,
                                        "capture.opt.len");
             c.set_value(inst.result, opt);
@@ -3205,11 +3239,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                     c.ptr_ty,
                                     c.i32_ty,
                                     c.ptr_ty,
-                                    c.i32_ty,
+                                    c.i64_ty,
                                     c.ptr_ty,
-                                    c.i32_ty,
+                                    c.i64_ty,
                                     c.ptr_ty,
-                                    c.i32_ty,
+                                    c.i64_ty,
                                     c.i64_ty,
                                     c.ptr_ty,
                                     c.ptr_ty,
@@ -3220,17 +3254,17 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             if (!fn) fn = LLVMAddFunction(c.llvm_mod, "rut_helper_json", ft);
             LLVMValueRef out_has = LLVMBuildAlloca(c.builder, c.i8_ty, "json.has");
             LLVMValueRef out_ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "json.ptr");
-            LLVMValueRef out_len = LLVMBuildAlloca(c.builder, c.i32_ty, "json.len");
+            LLVMValueRef out_len = LLVMBuildAlloca(c.builder, c.i64_ty, "json.len");
             LLVMValueRef out_num = LLVMBuildAlloca(c.builder, c.i64_ty, "json.num");
             LLVMValueRef args[] = {c.param_conn,
                                    c.param_arena,
                                    LLVMConstInt(c.i32_ty, static_cast<u32>(inst.imm.i32_val), 0),
                                    LLVMConstNull(c.ptr_ty),
-                                   LLVMConstInt(c.i32_ty, 0, 0),
+                                   LLVMConstInt(c.i64_ty, 0, 0),
                                    LLVMConstNull(c.ptr_ty),
-                                   LLVMConstInt(c.i32_ty, 0, 0),
+                                   LLVMConstInt(c.i64_ty, 0, 0),
                                    LLVMConstNull(c.ptr_ty),
-                                   LLVMConstInt(c.i32_ty, 0, 0),
+                                   LLVMConstInt(c.i64_ty, 0, 0),
                                    LLVMConstInt(c.i64_ty, 0, 0),
                                    out_has,
                                    out_ptr,
@@ -3265,7 +3299,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 result = LLVMBuildInsertValue(
                     c.builder,
                     result,
-                    LLVMBuildLoad2(c.builder, c.i32_ty, out_len, "json.result.len"),
+                    LLVMBuildLoad2(c.builder, c.i64_ty, out_len, "json.result.len"),
                     1,
                     "");
             } else {
@@ -3298,14 +3332,14 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::HashDigest: {
             LLVMValueRef has = LLVMBuildAlloca(c.builder, c.i8_ty, "hash.has");
             LLVMValueRef ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "hash.ptr");
-            LLVMValueRef len = LLVMBuildAlloca(c.builder, c.i32_ty, "hash.len");
+            LLVMValueRef len = LLVMBuildAlloca(c.builder, c.i64_ty, "hash.len");
             LLVMBuildStore(c.builder, LLVMConstInt(c.i8_ty, 0, 0), has);
             LLVMBuildStore(c.builder, LLVMConstNull(c.ptr_ty), ptr);
-            LLVMBuildStore(c.builder, LLVMConstInt(c.i32_ty, 0, 0), len);
+            LLVMBuildStore(c.builder, LLVMConstInt(c.i64_ty, 0, 0), len);
             LLVMValueRef input[4] = {LLVMConstNull(c.ptr_ty),
-                                     LLVMConstInt(c.i32_ty, 0, 0),
+                                     LLVMConstInt(c.i64_ty, 0, 0),
                                      LLVMConstNull(c.ptr_ty),
-                                     LLVMConstInt(c.i32_ty, 0, 0)};
+                                     LLVMConstInt(c.i64_ty, 0, 0)};
             for (u32 i = 0; i < inst.operand_count; ++i) {
                 LLVMValueRef value = c.get_value(inst.operand(i));
                 const u32 kOffset = 2 * i;
@@ -3344,37 +3378,39 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 LLVMPositionBuilderAtEnd(entry_builder, entry);
             LLVMValueRef scratch = LLVMBuildAlloca(
                 entry_builder, LLVMArrayType(c.i8_ty, kMaxHashHexBytes), "hash.scratch");
-            LLVMValueRef digest_len = LLVMBuildAlloca(entry_builder, c.i32_ty, "hash.digest.len");
+            LLVMValueRef digest_len = LLVMBuildAlloca(entry_builder, c.i64_ty, "hash.digest.len");
             LLVMDisposeBuilder(entry_builder);
             LLVMPositionBuilderAtEnd(c.builder, compute);
             const u32 kOperation = static_cast<u32>(inst.imm.i32_val);
             const bool kKeyed = (kOperation & kHashHmacFlag) != 0;
             LLVMTypeRef digest_params[] = {c.i32_ty,
                                            c.ptr_ty,
+                                           c.i64_ty,
+                                           c.ptr_ty,
+                                           c.i64_ty,
                                            c.i32_ty,
                                            c.ptr_ty,
-                                           c.i32_ty,
-                                           c.i32_ty,
-                                           c.ptr_ty,
-                                           c.i32_ty,
+                                           c.i64_ty,
                                            c.ptr_ty};
             LLVMTypeRef digest_type = LLVMFunctionType(c.i32_ty, digest_params, 9, 0);
-            LLVMValueRef digest_fn = LLVMGetNamedFunction(c.llvm_mod, "rut_crypto_digest_hex_v1");
+            LLVMValueRef digest_fn =
+                LLVMGetNamedFunction(c.llvm_mod, "rut_helper_crypto_digest_hex_i64");
             if (!digest_fn)
-                digest_fn = LLVMAddFunction(c.llvm_mod, "rut_crypto_digest_hex_v1", digest_type);
+                digest_fn =
+                    LLVMAddFunction(c.llvm_mod, "rut_helper_crypto_digest_hex_i64", digest_type);
             LLVMValueRef digest_args[] = {LLVMConstInt(c.i32_ty, kOperation & ~kHashHmacFlag, 0),
                                           kKeyed ? input[2] : input[0],
                                           kKeyed ? input[3] : input[1],
                                           kKeyed ? input[0] : LLVMConstNull(c.ptr_ty),
-                                          kKeyed ? input[1] : LLVMConstInt(c.i32_ty, 0, 0),
+                                          kKeyed ? input[1] : LLVMConstInt(c.i64_ty, 0, 0),
                                           LLVMConstInt(c.i32_ty, kKeyed ? 1 : 0, 0),
                                           scratch,
-                                          LLVMConstInt(c.i32_ty, kMaxHashHexBytes, 0),
+                                          LLVMConstInt(c.i64_ty, kMaxHashHexBytes, 0),
                                           digest_len};
             LLVMValueRef computed =
                 LLVMBuildCall2(c.builder, digest_type, digest_fn, digest_args, 9, "hash.computed");
             LLVMTypeRef publish_params[] = {
-                c.ptr_ty, c.ptr_ty, c.ptr_ty, c.i32_ty, c.i32_ty, c.ptr_ty, c.ptr_ty, c.ptr_ty};
+                c.ptr_ty, c.ptr_ty, c.ptr_ty, c.i64_ty, c.i64_ty, c.ptr_ty, c.ptr_ty, c.ptr_ty};
             LLVMTypeRef publish_type = LLVMFunctionType(c.void_ty, publish_params, 8, 0);
             LLVMValueRef publish_fn = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_hash_publish");
             if (!publish_fn)
@@ -3383,8 +3419,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.param_conn,
                 c.param_arena,
                 scratch,
-                LLVMBuildLoad2(c.builder, c.i32_ty, digest_len, "hash.digest.length"),
-                computed,
+                LLVMBuildLoad2(c.builder, c.i64_ty, digest_len, "hash.digest.length"),
+                LLVMBuildZExt(c.builder, computed, c.i64_ty, "hash.computed.wide"),
                 has,
                 ptr,
                 len};
@@ -3414,7 +3450,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             result =
                 LLVMBuildInsertValue(c.builder,
                                      result,
-                                     LLVMBuildLoad2(c.builder, c.i32_ty, len, "hash.result.len"),
+                                     LLVMBuildLoad2(c.builder, c.i64_ty, len, "hash.result.len"),
                                      2,
                                      "");
             c.set_value(inst.result, result);

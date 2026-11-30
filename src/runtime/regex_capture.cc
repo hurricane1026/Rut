@@ -16,19 +16,23 @@ namespace {
 struct CaptureProgram {
     re2::RE2 regex;
     explicit CaptureProgram(Str pattern) : regex(view(pattern), options()) {}
-    static re2::StringView view(Str value) { return {value.ptr, value.len}; }
+    [[nodiscard]] static re2::StringView view(Str value) {
+        u32 length = 0;
+        if (value.len < 0 || !range_int(value.len).to(&length)) return {};
+        return {value.ptr, length};
+    }
     static re2::RE2::Options options() {
         re2::RE2::Options result;
         result.set_encoding(re2::RE2::Options::EncodingLatin1);
         result.set_log_errors(false);
-        result.set_max_mem(i64{1024} * 1024);
+        result.set_max_mem(1024LL * 1024);
         return result;
     }
 };
 }  // namespace
 
 void* capture_regex_compile(Str pattern) {
-    if (!pattern.ptr || pattern.len == 0 || pattern.len > 1024) return nullptr;
+    if (!pattern.ptr || pattern.len <= 0 || pattern.len > 1024) return nullptr;
     void* region = mmap(nullptr,
                         sizeof(CaptureProgram),
                         PROT_READ | PROT_WRITE,
@@ -53,7 +57,9 @@ void capture_regex_destroy(void* raw) {
 Str capture_regex_pattern(const void* raw) {
     if (!raw) return {};
     const auto& pattern = static_cast<const CaptureProgram*>(raw)->regex.pattern();
-    return {pattern.data(), static_cast<u32>(pattern.size())};
+    range_int<0, __int128_t{UINT32_MAX} + 1> pattern_size;
+    if (!pattern_size.try_set(pattern.size())) return {};
+    return {pattern.data(), pattern_size.to<i64>()};
 }
 u32 capture_regex_group_count(const void* raw) {
     return raw ? static_cast<u32>(
@@ -62,20 +68,25 @@ u32 capture_regex_group_count(const void* raw) {
 }
 u8 capture_regex_match(void* raw, SliceArena& arena, Str subject, u32 group, Str* output) {
     *output = {};
-    if (!raw || !subject.ptr || subject.len > 8192 || !arena.backend.pool) return 2;
+    u32 subject_len = 0;
+    if (!raw || !subject.ptr || !range_int(subject.len).to(&subject_len) || subject_len > 8192 ||
+        !arena.backend.pool)
+        return 2;
     const auto& regex = static_cast<const CaptureProgram*>(raw)->regex;
     if (group > static_cast<u32>(regex.NumberOfCapturingGroups())) return 2;
     re2::StringView captures[9];
     if (!regex.Match(CaptureProgram::view(subject),
                      0,
-                     subject.len,
+                     subject_len,
                      re2::RE2::UNANCHORED,
                      captures,
-                     static_cast<int>(static_cast<i64>(group) + 1)))
+                     int(range_int{group}.template to<i64>() + 1)))
         return 0;
     const auto kCapture = captures[group];
     if (!kCapture.data()) return 0;
-    *output = {kCapture.data(), static_cast<u32>(kCapture.size())};
+    range_int<0, __int128_t{UINT32_MAX} + 1> capture_size;
+    if (!capture_size.try_set(kCapture.size())) return 2;
+    *output = {kCapture.data(), capture_size.to<i64>()};
     return 1;
 }
 u8 capture_regex_replace(void* raw, SliceArena& arena, Str subject, Str replacement, Str* output) {

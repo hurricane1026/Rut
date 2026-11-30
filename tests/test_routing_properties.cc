@@ -140,7 +140,7 @@ TEST(routing_properties, regex_captures_are_bounded_and_preserve_participation) 
     connection.reset();
     connection.json_arena.backend.pool = &pool;
     const char* value = nullptr;
-    u32 length = 0;
+    i64 length = 0;
     CHECK_EQ(rut_helper_regex_capture(&connection, "aaa", 3, program, 1, &value, &length), 1);
     CHECK((Str{value, length}.eq({"aaa", 3})));
     CHECK_EQ(rut_helper_regex_capture(&connection, "aaa", 3, program, 2, &value, &length), 0);
@@ -169,7 +169,7 @@ TEST(routing_properties, regex_capture_serialization_roundtrip_and_compile_bound
     connection.reset();
     connection.json_arena.backend.pool = &pool;
     const char* value = nullptr;
-    u32 length = 0;
+    i64 length = 0;
     CHECK_EQ(rut_helper_regex_capture(&connection, "xx a-123 yy", 11, restored, 2, &value, &length),
              1);
     CHECK((Str{value, length}.eq({"123", 3})));
@@ -194,7 +194,7 @@ TEST(routing_properties, capture_ambiguous_nonmatch_and_missing_allocator_are_di
     __builtin_memset(subject, 'a', sizeof(subject));
     subject[128] = '!';
     const char* value = nullptr;
-    u32 length = 0;
+    i64 length = 0;
     CHECK_EQ(rut_helper_regex_capture(
                  &connection, subject, sizeof(subject), program, 1, &value, &length),
              0);

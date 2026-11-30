@@ -76,7 +76,7 @@ namespace {
 static u64 json_allocating_handler(void* conn, jit::HandlerCtx*, const u8*, u32, void*) {
     u8 has_value = 0;
     const char* out = nullptr;
-    u32 out_len = 0;
+    i64 out_len = 0;
     i64 out_number = 0;
     rut_helper_json(conn,
                     nullptr,

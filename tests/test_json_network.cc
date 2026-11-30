@@ -701,7 +701,7 @@ TEST(json_network, jwt_decode_verifies_hs256_and_returns_claims) {
             if (jwt == nullptr) jwt = token;
             u8 has = 0;
             const char* out = nullptr;
-            u32 len = 0;
+            i64 len = 0;
             i64 number = 0;
             rut_helper_json(
                 nullptr,
@@ -1421,7 +1421,7 @@ TEST(json_network, native_hs256_issue_round_trips_existing_decoder_and_claim_pol
     REQUIRE(arena.init(&pool));
     u8 has_value = 0;
     const char* decoded = nullptr;
-    u32 decoded_len = 0;
+    i64 decoded_len = 0;
     i64 number = 0;
     rut_helper_json(nullptr,
                     &arena,
@@ -1507,7 +1507,7 @@ TEST(json_network, jwt_claims_policy_uses_epoch_clock_and_fails_closed_without_a
         test_fault::ScopedSyscallFault fault(clock);
         u8 has = 0;
         const char* bytes = nullptr;
-        u32 length = 0;
+        i64 length = 0;
         i64 result = 7;
         rut_helper_json(nullptr,
                         nullptr,

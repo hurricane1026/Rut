@@ -56,7 +56,17 @@ rut::u64 rut_helper_http_call(void* conn,
                               rut::u32* length);
 
 // ── Request Access ─────────────────────────────────────────────────
-rut::u8 rut_helper_sha256_hex_valid(const char* value, rut::u32 len);
+[[nodiscard]] rut::u8 rut_helper_sha256_hex_valid(const char* value, rut::i64 len);
+
+[[nodiscard]] rut::u32 rut_helper_crypto_digest_hex_i64(rut::u32 algorithm,
+                                                        const rut::u8* data,
+                                                        rut::i64 data_len,
+                                                        const rut::u8* key,
+                                                        rut::i64 key_len,
+                                                        rut::u32 keyed,
+                                                        rut::u8* output,
+                                                        rut::i64 capacity,
+                                                        rut::i64* output_len);
 
 // Extract request path from raw HTTP request.
 // Sets *out_ptr and *out_len to the path string (points into req_data).
@@ -536,14 +546,14 @@ rut::u8 rut_helper_str_regex_result(const char* s, rut::u32 s_len, void* db);
 
 // Returns 1 when the Vectorscan backend is available.
 rut::u8 rut_helper_regex_backend_available();
-void* rut_helper_regex_capture_compile(const char* pattern, rut::u32 length);
-rut::u8 rut_helper_regex_capture(void* connection,
-                                 const char* subject,
-                                 rut::u32 length,
-                                 void* database,
-                                 rut::u32 group,
-                                 const char** output,
-                                 rut::u32* output_length);
+[[nodiscard]] void* rut_helper_regex_capture_compile(const char* pattern, rut::i64 length);
+[[nodiscard]] rut::u8 rut_helper_regex_capture(void* connection,
+                                               const char* subject,
+                                               rut::i64 length,
+                                               void* database,
+                                               rut::u32 group,
+                                               const char** output,
+                                               rut::i64* output_length);
 void rut_helper_regex_serialized_free(void* database, char* bytes, rut::u64 length);
 
 // Byte-exact suffix predicate; empty needle matches any valid String.
@@ -706,15 +716,15 @@ extern "C" void rut_helper_json(void* conn,
                                 void* arena,
                                 rut::u32 op,
                                 const char* a,
-                                rut::u32 a_len,
+                                rut::i64 a_len,
                                 const char* b,
-                                rut::u32 b_len,
+                                rut::i64 b_len,
                                 const char* c,
-                                rut::u32 c_len,
+                                rut::i64 c_len,
                                 rut::i64 number,
                                 rut::u8* has_value,
                                 const char** out_ptr,
-                                rut::u32* out_len,
+                                rut::i64* out_len,
                                 rut::i64* out_number);
 extern "C" void rut_helper_resp_body(
     void* conn, const char* ptr, rut::u32 len, const rut::u8* request, rut::u32 request_len);

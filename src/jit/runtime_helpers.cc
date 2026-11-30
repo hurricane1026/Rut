@@ -198,14 +198,17 @@ void rut_helper_req_routing_string(void* conn,
         if (!pc.ok) return;
         Str target = pc.req.path;
         if (!forward_target_valid(target)) return;
-        const auto kRemaining = range_int<262144, 262145>{} - range_int(target.len);
+        range_int<0, 8193> target_length;
+        if (!target_length.try_set(target.len)) return;
+        const u32 target_len = target_length.to<u32>();
+        const auto kRemaining = range_int<262144, 262145>{} - target_length;
         auto& arena = connection.json_arena;
         if (arena.backend.pool == nullptr || (!arena.current && !arena.init(arena.backend.pool)) ||
-            __int128_t{arena.space_used()} > kRemaining.value())
+            __int128_t{arena.space_used()} > __int128_t{kRemaining.value()})
             return;
-        auto* bytes = static_cast<char*>(arena.alloc(target.len));
+        auto* bytes = reinterpret_cast<char*>(arena.alloc(target_len));
         u32 normalized_length = 0;
-        if (!bytes || !normalize_forward_target(target, bytes, target.len, &normalized_length))
+        if (!bytes || !normalize_forward_target(target, bytes, target_len, &normalized_length))
             return;
         if (selector == 0) {
             for (u32 i = 0; i < normalized_length; i++)
@@ -2642,7 +2645,9 @@ void* rut_helper_regex_adopt(void* database) {
     return handle;
 }
 
-void* rut_helper_regex_capture_compile(const char* pattern, u32 length) {
+[[nodiscard]] void* rut_helper_regex_capture_compile(const char* pattern, i64 length) {
+    range_int<1, 1025> pattern_size;
+    if (!pattern_size.try_set(length) || !pattern) return nullptr;
     void* program = capture_regex_compile({pattern, length});
     if (!program) return nullptr;
     void* raw = rut_helper_regex_adopt(nullptr);
@@ -2654,13 +2659,14 @@ void* rut_helper_regex_capture_compile(const char* pattern, u32 length) {
     return raw;
 }
 
-u8 rut_helper_regex_capture(void* connection,
-                            const char* subject,
-                            u32 length,
-                            void* db,
-                            u32 group,
-                            const char** output,
-                            u32* output_length) {
+[[nodiscard]] u8 rut_helper_regex_capture(void* connection,
+                                          const char* subject,
+                                          i64 length,
+                                          void* db,
+                                          u32 group,
+                                          const char** output,
+                                          i64* output_length) {
+    if (!output || !output_length) return 2;
     *output = nullptr;
     *output_length = 0;
     if (!connection || !db) return 2;
@@ -3388,22 +3394,27 @@ extern "C" void rut_helper_json(void* conn,
                                 void* arena,
                                 u32 op,
                                 const char* a,
-                                u32 a_len,
+                                i64 a_len,
                                 const char* b,
-                                u32 b_len,
+                                i64 b_len,
                                 const char* c,
-                                u32 c_len,
+                                i64 c_len,
                                 i64 number,
                                 u8* has_value,
                                 const char** out_ptr,
-                                u32* out_len,
+                                i64* out_len,
                                 i64* out_number) {
     *has_value = 0;
     *out_ptr = nullptr;
     *out_len = 0;
     *out_number = 0;
+    if (a_len < 0 || b_len < 0 || c_len < 0 || (a_len && !a) || (b_len && !b) || (c_len && !c))
+        return;
     if (op == static_cast<u32>(json::Op::OauthClientBasicAuthorization)) {
-        oauth_client_basic_result(conn, arena, {a, a_len}, {b, b_len}, has_value, out_ptr, out_len);
+        u32 basic_len = 0;
+        oauth_client_basic_result(
+            conn, arena, {a, a_len}, {b, b_len}, has_value, out_ptr, &basic_len);
+        *out_len = basic_len;
         return;
     }
     if (op > static_cast<u32>(json::Op::Sha256HexValid) &&
@@ -3462,8 +3473,7 @@ extern "C" void rut_helper_json(void* conn,
         if (clock_gettime(CLOCK_REALTIME, &now) != 0 || now.tv_sec <= 0 || now.tv_nsec < 0 ||
             now.tv_nsec >= 1000000000)
             return;
-        scalar =
-            oauth_introspection_valid(document, {a, a_len}, {b, b_len}, i64{now.tv_sec}) ? 1 : 0;
+        scalar = oauth_introspection_valid(document, {a, a_len}, {b, b_len}, now.tv_sec) ? 1 : 0;
         view = {"", 0};
     } else if (operation == json::Op::Sha256HexValid) {
         scalar = rut_helper_sha256_hex_valid(a, a_len);
@@ -3488,8 +3498,7 @@ extern "C" void rut_helper_json(void* conn,
         if (clock_gettime(CLOCK_REALTIME, &now) != 0 || now.tv_sec <= 0 || now.tv_nsec < 0 ||
             now.tv_nsec >= 1000000000)
             return;
-        scalar =
-            jwt_claims_valid(document, {a, a_len}, {b, b_len}, {c, c_len}, i64{now.tv_sec}) ? 1 : 0;
+        scalar = jwt_claims_valid(document, {a, a_len}, {b, b_len}, {c, c_len}, now.tv_sec) ? 1 : 0;
         // This boolean operation borrows no output and needs no JSON arena.
         view = {"", 0};
     } else if (operation == json::Op::JwtVerifyRs256) {
@@ -3506,7 +3515,7 @@ extern "C" void rut_helper_json(void* conn,
                                 {b, b_len},
                                 document,
                                 {a, a_len},
-                                i64{now.tv_sec},
+                                now.tv_sec,
                                 payload,
                                 sizeof(payload),
                                 &length))
@@ -3527,7 +3536,7 @@ extern "C" void rut_helper_json(void* conn,
                                 {b, b_len},
                                 document,
                                 {a, a_len},
-                                i64{now.tv_sec},
+                                now.tv_sec,
                                 payload,
                                 sizeof(payload),
                                 &length))
@@ -3592,8 +3601,42 @@ extern "C" void rut_helper_json(void* conn,
     *out_number = scalar;
 }
 
-extern "C" u8 rut_helper_sha256_hex_valid(const char* value, u32 len) {
+[[nodiscard]] u8 rut_helper_sha256_hex_valid(const char* value, i64 len) {
+    if (len < 0 || (len && !value)) return 0;
     return sha256_hex_format_valid(Str{value, len}) ? 1 : 0;
+}
+
+[[nodiscard]] u32 rut_helper_crypto_digest_hex_i64(u32 algorithm,
+                                                   const u8* data,
+                                                   i64 data_len,
+                                                   const u8* key,
+                                                   i64 key_len,
+                                                   u32 keyed,
+                                                   u8* output,
+                                                   i64 capacity,
+                                                   i64* output_len) {
+    if (!output_len) return 0;
+    *output_len = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> data_size;
+    range_int<0, __int128_t{UINT32_MAX} + 1> key_size;
+    range_int<0, __int128_t{UINT32_MAX} + 1> output_capacity;
+    if (!data_size.try_set(data_len) || !key_size.try_set(key_len) ||
+        !output_capacity.try_set(capacity) || (data_len && !data) || (key_len && !key) ||
+        (capacity && !output))
+        return 0;
+    u32 narrowed = 0;
+    const u32 ok = rut_crypto_digest_hex_v1(algorithm,
+                                            data,
+                                            data_size.to<u32>(),
+                                            key,
+                                            key_size.to<u32>(),
+                                            keyed,
+                                            output,
+                                            output_capacity.to<u32>(),
+                                            &narrowed);
+    if (!ok) return 0;
+    *output_len = narrowed;
+    return 1;
 }
 
 extern "C" void rut_helper_resp_body(

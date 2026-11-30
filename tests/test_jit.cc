@@ -24735,7 +24735,7 @@ TEST(jit, json_helper_owned_strings_survive_workspace_reuse) {
     REQUIRE(arena.init(&pool));
     u8 has = 0;
     const char* ptr = nullptr;
-    u32 len = 0;
+    i64 len = 0;
     i64 number = 0;
     auto call = [&](json::Op op, Str input) {
         rut_helper_json(nullptr,
@@ -24788,7 +24788,7 @@ TEST(jit, json_helper_rejects_combined_depth_and_request_budget_overflow) {
     REQUIRE(arena.init(&pool));
     u8 has = 1;
     const char* ptr = "stale";
-    u32 len = 5;
+    i64 len = 5;
     i64 number = 1;
     char nested[2 * json::kMaxDepth + 1];
     for (u32 i = 0; i < json::kMaxDepth; ++i) nested[i] = '[';
@@ -24848,7 +24848,7 @@ TEST(jit, json_helper_rejects_combined_depth_and_request_budget_overflow) {
     arena.reset();
     rut_helper_json(nullptr,
                     &arena,
-                    static_cast<u32>(json::Op::Quote),
+                    std::to_underlying(json::Op::Quote),
                     "ok",
                     2,
                     nullptr,
@@ -29971,10 +29971,92 @@ route POST "/codec" {
     rir.destroy();
 }
 
+TEST(jit, json_helper_rejects_negative_and_null_nonempty_i64_spans) {
+    CHECK_EQ(rut_helper_sha256_hex_valid(nullptr, 1), 0u);
+    CHECK_EQ(rut_helper_sha256_hex_valid("0", -1), 0u);
+    u8 has = 1;
+    const char* ptr = "stale";
+    i64 out_len = 99;
+    i64 number = 7;
+    rut_helper_json(nullptr,
+                    nullptr,
+                    std::to_underlying(json::Op::Quote),
+                    nullptr,
+                    1,
+                    nullptr,
+                    0,
+                    nullptr,
+                    0,
+                    0,
+                    &has,
+                    &ptr,
+                    &out_len,
+                    &number);
+    CHECK_EQ(has, 0u);
+    CHECK(ptr == nullptr);
+    CHECK_EQ(out_len, 0);
+    CHECK_EQ(number, 0);
+    has = 1;
+    ptr = "stale";
+    out_len = 99;
+    number = 7;
+    rut_helper_json(nullptr,
+                    nullptr,
+                    std::to_underlying(json::Op::Quote),
+                    "x",
+                    -1,
+                    nullptr,
+                    0,
+                    nullptr,
+                    0,
+                    0,
+                    &has,
+                    &ptr,
+                    &out_len,
+                    &number);
+    CHECK_EQ(has, 0u);
+    CHECK(ptr == nullptr);
+    CHECK_EQ(out_len, 0);
+    CHECK_EQ(number, 0);
+}
+
+TEST(jit, crypto_digest_i64_adapter_checks_before_c_abi_narrowing) {
+    u8 output[128]{};
+    i64 output_len = 77;
+    CHECK_EQ(
+        rut_helper_crypto_digest_hex_i64(
+            RUT_CRYPTO_SHA256_V1, nullptr, 1, nullptr, 0, 0, output, sizeof(output), &output_len),
+        0u);
+    CHECK_EQ(output_len, 0);
+    output_len = 77;
+    CHECK_EQ(rut_helper_crypto_digest_hex_i64(RUT_CRYPTO_SHA256_V1,
+                                              reinterpret_cast<const u8*>("x"),
+                                              -1,
+                                              nullptr,
+                                              0,
+                                              0,
+                                              output,
+                                              sizeof(output),
+                                              &output_len),
+             0u);
+    CHECK_EQ(output_len, 0);
+    output_len = 0;
+    REQUIRE(rut_helper_crypto_digest_hex_i64(RUT_CRYPTO_SHA256_V1,
+                                             reinterpret_cast<const u8*>("x"),
+                                             1,
+                                             nullptr,
+                                             0,
+                                             0,
+                                             output,
+                                             sizeof(output),
+                                             &output_len));
+    CHECK_EQ(output_len, 64);
+}
+
 TEST(jit, json_allocation_failure_is_explicit) {
     u8 has = 1;
     const char* ptr = "old";
-    u32 len = 3;
+    i64 len = 3;
     i64 number = 1;
     rut_helper_json(nullptr,
                     nullptr,

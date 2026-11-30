@@ -2262,7 +2262,7 @@ static rut::u64 timer_json_fn(void*, rut::jit::HandlerCtx*, const rut::u8*, rut:
     g_timer_json_calls++;
     rut::u8 has_value = 0;
     const char* out = nullptr;
-    rut::u32 out_len = 0;
+    rut::i64 out_len = 0;
     rut::i64 out_number = 0;
     rut_helper_json(nullptr,
                     arena,
