@@ -7286,13 +7286,9 @@ void respond_upstream_timeout(Loop* loop, Connection& conn) {
         if (http1_request_is_head(conn)) {
             conn.send_buf.append_up_to_capacity(
                 reinterpret_cast<const u8*>(k504),
-                static_cast<u32>(
-                    range_int<(sizeof(k504)), __int128_t{(sizeof(k504))} + 1>{}.template to<i64>() -
-                    1 -
-                    (range_int<(sizeof("Gateway Timeout")),
-                               __int128_t{(sizeof("Gateway Timeout"))} + 1>{}
-                         .template to<i64>() -
-                     1)));
+                (range_int<sizeof(k504), __int128_t{sizeof(k504)} + 1>{} -
+                 range_int<sizeof("Gateway Timeout"), __int128_t{sizeof("Gateway Timeout")} + 1>{})
+                    .template to<i64>());
         } else {
             conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k504),
                                                 sizeof(k504) - 1);
@@ -7578,12 +7574,9 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
     if (http1_request_is_head(conn)) {
         conn.send_buf.append_up_to_capacity(
             reinterpret_cast<const u8*>(k413),
-            static_cast<u32>(
-                range_int<(sizeof(k413)), __int128_t{(sizeof(k413))} + 1>{}.template to<i64>() - 1 -
-                (range_int<(sizeof("Payload Too Large")),
-                           __int128_t{(sizeof("Payload Too Large"))} + 1>{}
-                     .template to<i64>() -
-                 1)));
+            (range_int<sizeof(k413), __int128_t{sizeof(k413)} + 1>{} -
+             range_int<sizeof("Payload Too Large"), __int128_t{sizeof("Payload Too Large")} + 1>{})
+                .template to<i64>());
     } else {
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k413), sizeof(k413) - 1);
     }
@@ -16717,7 +16710,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         const u64 kElapsedUs = first_response_us >= conn.upstream_start_us
                                    ? wrapping_sub(first_response_us, conn.upstream_start_us)
                                    : 0;
-        conn.upstream_us = static_cast<u32>(kElapsedUs);
+        conn.upstream_us = bounded_remainder<(u64{1} << 32)>(kElapsedUs).template to<u32>();
         conn.upstream_start_us = 0;
         if constexpr (requires { loop->study_note_first_response(conn, first_response_us); }) {
             if (ev.result > 0 || conn.upstream_recv_buf.len() != 0)
