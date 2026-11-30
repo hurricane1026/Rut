@@ -87,6 +87,17 @@ TEST(jit, crypto_c_abi_symbol_resolves_in_jit) {
 }
 
 using namespace rut::jit;
+static u64 checked_rate_limit_key(u64 id,
+                                  const RateLimitKeyComponent* comps,
+                                  i64 count,
+                                  const RateLimitKeyInput& in) {
+    u64 out = 0;
+    if (!try_rate_limit_key(id, comps, count, in, &out)) {
+        rut::test::report_external_failure(__FILE__, __LINE__, "try_rate_limit_key");
+        return 0;
+    }
+    return out;
+}
 
 TEST(jit, native_helper_allowlist_matches_orc_symbol_bindings) {
     JitEngine engine;
@@ -9796,7 +9807,7 @@ TEST(helpers, rate_limit_key_matches_request_extractor_identity) {
     components[2].set_name("sid", 3);
     components[3].kind = RateLimitKeyKind::Param;
     components[3].set_name("id", 2);
-    const u64 key = rate_limit_key(0, components, 4, input);
+    const u64 key = checked_rate_limit_key(0, components, 4, input);
 
     static const char canonical[] =
         "GET /search?uid=fixed HTTP/1.1\r\n"
@@ -9806,7 +9817,7 @@ TEST(helpers, rate_limit_key_matches_request_extractor_identity) {
     RateLimitKeyInput canonical_input = input;
     canonical_input.req_buf = reinterpret_cast<const u8*>(canonical);
     canonical_input.req_header_end = sizeof(canonical) - 1;
-    CHECK_EQ(key, rate_limit_key(0, components, 4, canonical_input));
+    CHECK_EQ(key, checked_rate_limit_key(0, components, 4, canonical_input));
 }
 
 TEST(helpers, req_query_ignores_fragment_suffix) {

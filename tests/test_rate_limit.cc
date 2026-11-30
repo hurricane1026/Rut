@@ -2,6 +2,17 @@
 #include "test.h"
 
 using namespace rut;
+static u64 checked_rate_limit_key(u64 id,
+                                  const RateLimitKeyComponent* comps,
+                                  i64 count,
+                                  const RateLimitKeyInput& in) {
+    u64 out = 0;
+    if (!try_rate_limit_key(id, comps, count, in, &out)) {
+        rut::test::report_external_failure(__FILE__, __LINE__, "try_rate_limit_key");
+        return 0;
+    }
+    return out;
+}
 
 static constexpr u64 kTestRateLimitIds[kMaxRateLimitRules] = {1, 2, 3, 4};
 
@@ -36,6 +47,71 @@ TEST(rate_limit_enforce, wide_signed_configuration_is_validated_without_u32_trun
     CHECK_EQ(rules.rules[0].window_sec, INT64_MAX);
     CHECK_EQ(rules.rules[0].emit_interval_us, 1'000'000ull);
     CHECK_EQ(rules.add_rule(-1, 1, 1), -1);
+}
+
+TEST(rate_limit_enforce, malformed_key_metadata_fails_closed_without_writing_output) {
+    RateLimitKeyComponent component{};
+    component.kind = RateLimitKeyKind::Header;
+    component.name_len = 1;
+    component.name[0] = 'x';
+    u64 output = 0xfeedfaceull;
+    CHECK_FALSE(try_rate_limit_key(1, &component, 5, RateLimitKeyInput{}, &output));
+    CHECK_EQ(output, 0xfeedfaceull);
+    component.kind = RateLimitKeyKind::Header;
+    component.name_len = 255;
+    CHECK_FALSE(try_rate_limit_key(1, &component, 1, RateLimitKeyInput{}, &output));
+    CHECK_EQ(output, 0xfeedfaceull);
+    CHECK_FALSE(try_rate_limit_key(1, &component, 1, RateLimitKeyInput{}, nullptr));
+    RateLimitKeyComponent param{};
+    param.kind = RateLimitKeyKind::Param;
+    param.name_len = 1;
+    param.name[0] = 'p';
+    output = 0;
+    CHECK(try_rate_limit_key(1, &param, 1, RateLimitKeyInput{}, &output));
+    const u64 missing_param_key = output;
+    RateLimitKeyInput malformed_params{};
+    malformed_params.param_count = 1;
+    CHECK_FALSE(try_rate_limit_key(1, &param, 1, malformed_params, &output));
+    CHECK_EQ(output, missing_param_key);
+    malformed_params.param_count = 17;
+    RouteParam route_params[1]{};
+    malformed_params.params = route_params;
+    CHECK_FALSE(try_rate_limit_key(1, &param, 1, malformed_params, &output));
+    CHECK_EQ(output, missing_param_key);
+}
+
+TEST(rate_limit_enforce, key_hash_boundaries_fail_closed_and_exact_four_succeeds) {
+    u64 out = 0xabcdef;
+    CHECK_FALSE(rl_detail::try_mix(1, nullptr, 1, &out));
+    CHECK_EQ(out, 0xabcdef);
+    CHECK_FALSE(rl_detail::try_mix(1, nullptr, -1, &out));
+    CHECK_EQ(out, 0xabcdef);
+    RateLimitKeyComponent components[4]{};
+    for (u32 i = 0; i < 4; ++i) components[i].kind = RateLimitKeyKind::Ip;
+    CHECK(try_rate_limit_key(1, components, 4, RateLimitKeyInput{}, &out));
+    const u64 exact = out;
+    CHECK_FALSE(try_rate_limit_key(1, components, -1, RateLimitKeyInput{}, &out));
+    CHECK_EQ(out, exact);
+    CHECK_FALSE(try_rate_limit_key(1, nullptr, INT64_MAX, RateLimitKeyInput{}, &out));
+    CHECK_EQ(out, exact);
+}
+
+TEST(rate_limit_enforce, malformed_key_metadata_denies_before_limiter_mutation) {
+    RateLimitRuleSet rules{};
+    REQUIRE_EQ(rules.add_rule(1, 1, 1), 0);
+    rules.rules[0].key.comps[0].kind = RateLimitKeyKind::Header;
+    rules.rules[0].key.comps[0].name_len = 255;
+    rules.rules[0].key.count = 1;
+    RateLimiter limiter{};
+    const u64 ids[] = {1};
+    const auto decision =
+        rate_limit_decision_with_limiters(limiter, nullptr, rules, ids, RateLimitKeyInput{}, 1000);
+    CHECK_FALSE(decision.allowed);
+    CHECK_FALSE(decision.retry_known);
+    CHECK_EQ(decision.reject_reason, RateLimitRejectReason::MissingSemanticId);
+    CHECK_EQ(limiter.slots[0].key, 0u);
+    CHECK_EQ(limiter.slots[0].tat, 0u);
+    CHECK(limiter.allow_key(1, 1, 0, 1000));
 }
 
 TEST(rate_limit_enforce, missing_global_member_fails_closed) {
@@ -406,7 +482,7 @@ TEST(rate_limit_decision, stacked_post_charge_wait_dominates_global_rejection) {
     REQUIRE_EQ(rules.add_rule(60, 60, 1, RateLimitScope::Global), 1);
     RateLimitKeyInput input{};
     // Consume only the short global budget first. The shard rule remains fresh.
-    const u64 global_key = rate_limit_key(
+    const u64 global_key = checked_rate_limit_key(
         kTestRateLimitIds[1], rules.rules[1].key.comps, rules.rules[1].key.count, input);
     REQUIRE(global.allow_key(global_key, 1'000'000, 0, 1000));
     const auto decision =

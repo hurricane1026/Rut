@@ -64,7 +64,7 @@ struct RateLimiter {
     static constexpr u32 kSlots = 8192;  // 16 B/slot → 128 KB per shard
 
     struct Slot {
-        u64 key;  // metering key (see rate_limit_key()); 0 = empty
+        u64 key;  // metering key (see try_rate_limit_key()); 0 = empty
         u64 tat;  // GCRA theoretical arrival time, in monotonic µs
     };
     Slot slots[kSlots];

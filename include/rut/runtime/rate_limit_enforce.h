@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/rate_limit_key_spec.h"  // RateLimitRule(Set), RateLimitScope, kMax…
 #include "rut/common/types.h"
 #include "rut/runtime/format_integer.h"
@@ -22,7 +23,8 @@ inline u32 rate_limit_retry_after_value(u64 wait_us, char* out) {
         reversed[n++] = last_decimal_digit(seconds);
         seconds /= 10;
     } while (seconds != 0);
-    for (u32 i = 0; i < n; i++) out[i] = reversed[static_cast<i64>(n) - 1 - static_cast<i64>(i)];
+    for (u32 i = 0; i < n; i++)
+        out[i] = reversed[range_int{n}.template to<i64>() - 1 - range_int{i}.template to<i64>()];
     return n;
 }
 
@@ -101,7 +103,13 @@ inline RateLimitDecision rate_limit_decision_with_limiters(RateLimiter& rate_lim
         if (rule.emit_interval_us == 0) continue;
         const u32 scope = rule.scope == RateLimitScope::Global ? 1u : 0u;
         out.rules_evaluated_by_scope[scope]++;
-        const u64 key = rate_limit_key(rate_limit_ids[ri], rule.key.comps, rule.key.count, key_in);
+        u64 key = 0;
+        if (!try_rate_limit_key(rate_limit_ids[ri], rule.key.comps, rule.key.count, key_in, &key)) {
+            out.allowed = false;
+            out.retry_known = false;
+            out.reject_reason = RateLimitRejectReason::MissingSemanticId;
+            return out;
+        }
         const RateLimitDecision current =
             rule.scope == RateLimitScope::Global
                 ? global_rate_limiter->allow_key_detailed(

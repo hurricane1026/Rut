@@ -28,6 +28,18 @@
 #include "test.h"
 #include "test_helpers.h"
 #include <iostream>
+
+static rut::u64 checked_rate_limit_key(rut::u64 id,
+                                       const rut::RateLimitKeyComponent* comps,
+                                       rut::i64 count,
+                                       const rut::RateLimitKeyInput& in) {
+    rut::u64 out = 0;
+    if (!rut::try_rate_limit_key(id, comps, count, in, &out)) {
+        rut::test::report_external_failure(__FILE__, __LINE__, "try_rate_limit_key");
+        return 0;
+    }
+    return out;
+}
 #include <memory>
 #include <string>
 #include <type_traits>
@@ -17230,8 +17242,9 @@ TEST(rate_limit_key, duplicate_authorization_is_ambiguous) {
     REQUIRE(auth.set_name("Authorization", 13));
     RateLimitKeyInput single =
         make_key_input("GET /p HTTP/1.1\r\nAuthorization: first\r\n\r\n", "/p", nullptr, 0);
-    CHECK(rate_limit_key(0, &auth, 1, in) != rate_limit_key(0, &auth, 1, single));
-    CHECK_EQ(rate_limit_key(0, &auth, 1, in), rate_limit_key(0, &auth, 1, RateLimitKeyInput{}));
+    CHECK(checked_rate_limit_key(0, &auth, 1, in) != checked_rate_limit_key(0, &auth, 1, single));
+    CHECK_EQ(checked_rate_limit_key(0, &auth, 1, in),
+             checked_rate_limit_key(0, &auth, 1, RateLimitKeyInput{}));
 }
 
 TEST(route, rate_limit_header_name_case_preserves_namespace) {
@@ -17326,20 +17339,25 @@ TEST(rate_limit_key, extractor_normalization_matches_h1_and_h2) {
     CHECK(param_value(in, "id", 2).eq(Str{"fixed", 5}));
     CHECK(query_value(in, "", 0).empty());
     CHECK(cookie_value(in, "", 0).empty());
-    CHECK_EQ(rate_limit_key(0, &query, 1, in), rate_limit_key(0, &query, 1, expected));
-    CHECK_EQ(rate_limit_key(0, &cookie, 1, in), rate_limit_key(0, &cookie, 1, expected));
-    CHECK_EQ(rate_limit_key(0, &header, 1, in), rate_limit_key(0, &header, 1, expected));
-    CHECK_EQ(rate_limit_key(0, &param, 1, in), rate_limit_key(0, &param, 1, expected));
+    CHECK_EQ(checked_rate_limit_key(0, &query, 1, in),
+             checked_rate_limit_key(0, &query, 1, expected));
+    CHECK_EQ(checked_rate_limit_key(0, &cookie, 1, in),
+             checked_rate_limit_key(0, &cookie, 1, expected));
+    CHECK_EQ(checked_rate_limit_key(0, &header, 1, in),
+             checked_rate_limit_key(0, &header, 1, expected));
+    CHECK_EQ(checked_rate_limit_key(0, &param, 1, in),
+             checked_rate_limit_key(0, &param, 1, expected));
 
     const char* missing = "GET /p HTTP/1.1\r\n\r\n";
     const char* empty = "GET /p HTTP/1.1\r\nX-Key:\r\n\r\n";
     RateLimitKeyInput missing_in = make_key_input(missing, "/p", nullptr, 0);
     RateLimitKeyInput empty_in = make_key_input(empty, "/p", nullptr, 0);
-    CHECK_EQ(rate_limit_key(0, &header, 1, missing_in), rate_limit_key(0, &header, 1, empty_in));
-    CHECK_EQ(rate_limit_key(0, &empty_query, 1, in),
-             rate_limit_key(0, &empty_query, 1, missing_in));
-    CHECK_EQ(rate_limit_key(0, &empty_cookie, 1, in),
-             rate_limit_key(0, &empty_cookie, 1, missing_in));
+    CHECK_EQ(checked_rate_limit_key(0, &header, 1, missing_in),
+             checked_rate_limit_key(0, &header, 1, empty_in));
+    CHECK_EQ(checked_rate_limit_key(0, &empty_query, 1, in),
+             checked_rate_limit_key(0, &empty_query, 1, missing_in));
+    CHECK_EQ(checked_rate_limit_key(0, &empty_cookie, 1, in),
+             checked_rate_limit_key(0, &empty_cookie, 1, missing_in));
 
     // HTTP/2's multiple Cookie fields are synthesized into one HTTP/1 field;
     // exercise that view as well as the direct HTTP/1 request above.
@@ -17356,9 +17374,12 @@ TEST(rate_limit_key, extractor_normalization_matches_h1_and_h2) {
         reinterpret_cast<const char*>(synth), "/p?UID=rotating&uid=fixed", nullptr, 0);
     CHECK(header_value(h2, "x-key", 5).eq(Str{"fixed", 5}));
     CHECK(cookie_value(h2, "sid", 3).eq(Str{"fixed", 5}));
-    CHECK_EQ(rate_limit_key(0, &query, 1, h2), rate_limit_key(0, &query, 1, expected));
-    CHECK_EQ(rate_limit_key(0, &cookie, 1, h2), rate_limit_key(0, &cookie, 1, expected));
-    CHECK_EQ(rate_limit_key(0, &header, 1, h2), rate_limit_key(0, &header, 1, expected));
+    CHECK_EQ(checked_rate_limit_key(0, &query, 1, h2),
+             checked_rate_limit_key(0, &query, 1, expected));
+    CHECK_EQ(checked_rate_limit_key(0, &cookie, 1, h2),
+             checked_rate_limit_key(0, &cookie, 1, expected));
+    CHECK_EQ(checked_rate_limit_key(0, &header, 1, h2),
+             checked_rate_limit_key(0, &header, 1, expected));
 }
 
 TEST(rate_limit_key, malformed_h1_recovered_path_is_untrusted) {
@@ -17391,16 +17412,17 @@ TEST(rate_limit_key, malformed_h1_recovered_path_is_untrusted) {
     RateLimitKeyComponent query{};
     query.kind = RateLimitKeyKind::Query;
     query.set_name("uid", 3);
-    const u64 recovered_key = rate_limit_key(0, &query, 1, recovered);
+    const u64 recovered_key = checked_rate_limit_key(0, &query, 1, recovered);
 
     static constexpr char canonical[] = "GET /p?uid=A HTTP/1.1\r\n\r\n";
     const RateLimitKeyInput valid = make_key_input(canonical, "/p?uid=A", nullptr, 0);
-    CHECK(recovered_key != rate_limit_key(0, &query, 1, valid));
+    CHECK(recovered_key != checked_rate_limit_key(0, &query, 1, valid));
 
     RateLimitKeyInput trusted = recovered;
     trusted.path_is_trusted = true;
     CHECK(query_value(trusted, "uid", 3).eq(Str{"A", 1}));
-    CHECK_EQ(rate_limit_key(0, &query, 1, trusted), rate_limit_key(0, &query, 1, valid));
+    CHECK_EQ(checked_rate_limit_key(0, &query, 1, trusted),
+             checked_rate_limit_key(0, &query, 1, valid));
 }
 
 TEST(rate_limit_key, malformed_request_line_does_not_use_untrusted_path_fallbacks) {
@@ -17420,10 +17442,12 @@ TEST(rate_limit_key, malformed_request_line_does_not_use_untrusted_path_fallback
     RateLimitKeyInput missing = first;
     missing.path = "/p";
     missing.path_len = 2;
-    CHECK_EQ(rate_limit_key(0, &query, 1, first), rate_limit_key(0, &query, 1, missing));
+    CHECK_EQ(checked_rate_limit_key(0, &query, 1, first),
+             checked_rate_limit_key(0, &query, 1, missing));
     first.path_is_trusted = true;
     CHECK(query_value(first, "uid", 3).eq(Str{"trusted", 7}));
-    CHECK(rate_limit_key(0, &query, 1, first) != rate_limit_key(0, &query, 1, missing));
+    CHECK(checked_rate_limit_key(0, &query, 1, first) !=
+          checked_rate_limit_key(0, &query, 1, missing));
 
     static constexpr char no_target_space[] = "GET /p?uid=wrong\r\n\r\n";
     RateLimitKeyInput second{};
@@ -17432,10 +17456,12 @@ TEST(rate_limit_key, malformed_request_line_does_not_use_untrusted_path_fallback
     second.path = "/p?uid=trusted";
     second.path_len = 14;
     CHECK(query_value(second, "uid", 3).empty());
-    CHECK_EQ(rate_limit_key(0, &query, 1, second), rate_limit_key(0, &query, 1, missing));
+    CHECK_EQ(checked_rate_limit_key(0, &query, 1, second),
+             checked_rate_limit_key(0, &query, 1, missing));
     second.path_is_trusted = true;
     CHECK(query_value(second, "uid", 3).eq(Str{"trusted", 7}));
-    CHECK(rate_limit_key(0, &query, 1, second) != rate_limit_key(0, &query, 1, missing));
+    CHECK(checked_rate_limit_key(0, &query, 1, second) !=
+          checked_rate_limit_key(0, &query, 1, missing));
 }
 
 TEST(rate_limit_key, composition) {
@@ -17446,35 +17472,38 @@ TEST(rate_limit_key, composition) {
     RateLimitKeyInput b = make_key_input(raw2, "/p", nullptr, 0);
 
     // No components → keys by IP; same IP → same key, different IP → different.
-    CHECK_EQ(rate_limit_key(0, nullptr, 0, a), rate_limit_key(0, nullptr, 0, a));
+    CHECK_EQ(checked_rate_limit_key(0, nullptr, 0, a), checked_rate_limit_key(0, nullptr, 0, a));
     RateLimitKeyInput a2 = a;
     a2.peer_addr = 0x0200007F;
-    CHECK(rate_limit_key(0, nullptr, 0, a) != rate_limit_key(0, nullptr, 0, a2));
+    CHECK(checked_rate_limit_key(0, nullptr, 0, a) != checked_rate_limit_key(0, nullptr, 0, a2));
 
     // Header component: same header value → same bucket, different → different.
     RateLimitKeyComponent hdr[1];
     hdr[0].kind = RateLimitKeyKind::Header;
     hdr[0].set_name("X-User", 6);
-    CHECK_EQ(rate_limit_key(0, hdr, 1, a), rate_limit_key(0, hdr, 1, a));
-    CHECK(rate_limit_key(0, hdr, 1, a) != rate_limit_key(0, hdr, 1, b));
+    CHECK_EQ(checked_rate_limit_key(0, hdr, 1, a), checked_rate_limit_key(0, hdr, 1, a));
+    CHECK(checked_rate_limit_key(0, hdr, 1, a) != checked_rate_limit_key(0, hdr, 1, b));
     // ...and keying by header ignores IP (alice from either IP shares a bucket).
     RateLimitKeyInput a_otherip = a;
     a_otherip.peer_addr = 0x0900007F;
-    CHECK_EQ(rate_limit_key(0, hdr, 1, a), rate_limit_key(0, hdr, 1, a_otherip));
+    CHECK_EQ(checked_rate_limit_key(0, hdr, 1, a), checked_rate_limit_key(0, hdr, 1, a_otherip));
 
     // Composite [ip, header]: each (ip, user) combination is its own bucket.
     RateLimitKeyComponent combo[2];
     combo[0].kind = RateLimitKeyKind::Ip;
     combo[1].kind = RateLimitKeyKind::Header;
     combo[1].set_name("X-User", 6);
-    CHECK(rate_limit_key(0, combo, 2, a) != rate_limit_key(0, combo, 2, a_otherip));  // diff ip
-    CHECK(rate_limit_key(0, combo, 2, a) != rate_limit_key(0, combo, 2, b));          // diff user
-    CHECK_EQ(rate_limit_key(0, combo, 2, a), rate_limit_key(0, combo, 2, a));
+    CHECK(checked_rate_limit_key(0, combo, 2, a) !=
+          checked_rate_limit_key(0, combo, 2, a_otherip));  // diff ip
+    CHECK(checked_rate_limit_key(0, combo, 2, a) !=
+          checked_rate_limit_key(0, combo, 2, b));  // diff user
+    CHECK_EQ(checked_rate_limit_key(0, combo, 2, a), checked_rate_limit_key(0, combo, 2, a));
 
     // Different route → different key (route folded in).
-    CHECK(rate_limit_key(0, hdr, 1, a) != rate_limit_key(1, hdr, 1, a));
+    CHECK(checked_rate_limit_key(0, hdr, 1, a) != checked_rate_limit_key(1, hdr, 1, a));
     // The semantic namespace is u64; high bits must not be truncated.
-    CHECK(rate_limit_key(1ull, hdr, 1, a) != rate_limit_key(1ull | (1ull << 32), hdr, 1, a));
+    CHECK(checked_rate_limit_key(1ull, hdr, 1, a) !=
+          checked_rate_limit_key(1ull | (1ull << 32), hdr, 1, a));
 }
 
 TEST(route, add_route_rate_limit_key) {
