@@ -3823,6 +3823,16 @@ static bool bitwise_namespace_receiver(const AstExpr& lhs) {
 // form: `mask | bitwise.and(_, 3)`).
 static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
 
+// Preserve the modulo-2^64 representation used by constant-folded wrapping operations.
+[[nodiscard]] static constexpr u64 unsigned_wrapping_value(i64 value) {
+    if (value >= 0) return range_int{value}.max(range_int<0, 1>{}).to_u64();
+    const i64 inverted = -(value + 1L);
+    return ~range_int{inverted}.max(range_int<0, 1>{}).to_u64();
+}
+static_assert(unsigned_wrapping_value(0) == 0 && unsigned_wrapping_value(-1) == UINT64_MAX &&
+              unsigned_wrapping_value(INT64_MIN) == (u64{1} << 63) &&
+              unsigned_wrapping_value(INT64_MAX) == INT64_MAX);
+
 static FrontendResult<HirExpr> analyze_bitwise_namespace_call(const AstExpr& expr,
                                                               HirRoute* route,
                                                               const HirModule& mod,
@@ -3944,7 +3954,7 @@ static FrontendResult<HirExpr> analyze_bitwise_namespace_call(const AstExpr& exp
             case HirExprKind::BitShl:
                 folded = static_cast<u64>(n) >= width
                              ? 0
-                             : (is64 ? signed_wrapping_value(static_cast<u64>(a) << n)
+                             : (is64 ? signed_wrapping_value(unsigned_wrapping_value(a) << n)
                                      : range_int{i32(u32(a) << u32(n))}.to<i64>());
                 break;
             case HirExprKind::BitShr:
@@ -4005,11 +4015,11 @@ static i64 fold_arith_i64(HirExprKind kind, i64 a, i64 b) {
     const bool ovf = a == INT64_MIN && b == -1;
     switch (kind) {
         case HirExprKind::Add:
-            return signed_wrapping_value(static_cast<u64>(a) + static_cast<u64>(b));
+            return signed_wrapping_value(unsigned_wrapping_value(a) + unsigned_wrapping_value(b));
         case HirExprKind::Sub:
-            return signed_wrapping_value(static_cast<u64>(a) - static_cast<u64>(b));
+            return signed_wrapping_value(unsigned_wrapping_value(a) - unsigned_wrapping_value(b));
         case HirExprKind::Mul:
-            return signed_wrapping_value(static_cast<u64>(a) * static_cast<u64>(b));
+            return signed_wrapping_value(unsigned_wrapping_value(a) * unsigned_wrapping_value(b));
         case HirExprKind::Div:
             if (b == 0) return 0;
             return ovf ? INT64_MIN : a / b;
