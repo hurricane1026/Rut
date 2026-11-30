@@ -6404,6 +6404,9 @@ public:
             c.response_read_deadline_send_owner_active || c.response_header_buf.len() == 0 ||
             c.upstream_send_len != 0)
             return false;
+        u32 checked_raw_end = 0;
+        if (!range_int{c.response_read_deadline_post_commit_raw_header_end}.to(&checked_raw_end))
+            return false;
         c.response_read_deadline_post_commit_release_target = target;
         c.response_read_deadline_post_commit_send_body = target;
         // Buffering records cumulative bytes from the raw response prefix.
@@ -6417,7 +6420,7 @@ public:
         c.resp_body_mode = BodyMode::ContentLength;
         c.resp_body_remaining = c.response_read_deadline_post_commit_declared_body;
         c.resp_body_sent = c.response_header_buf.len();
-        c.upstream_send_len = static_cast<u32>(c.response_read_deadline_post_commit_raw_header_end);
+        c.upstream_send_len = checked_raw_end;
         c.proxy_resp_started = true;
         c.response_read_deadline_post_commit_phase =
             ResponseReadDeadlinePostCommitPhase::HeaderSend;
@@ -6668,6 +6671,8 @@ public:
             (combined_send &&
              (body_to_send > UINT32_MAX - header_len || body_to_send > UINT32_MAX - raw_end)))
             return false;
+        u32 checked_raw_end = 0;
+        if (!range_int{raw_end}.to(&checked_raw_end)) return false;
         if (c.response_read_timer_phase != ResponseReadTimerPhase::None) {
             if (c.response_read_timer_phase != ResponseReadTimerPhase::Armed ||
                 !bodyless_get_complete_content_length_precise_buffering_is_stable(c) ||
@@ -6738,7 +6743,7 @@ public:
                 ? c.response_read_deadline_post_commit_declared_body
                 : body_to_send;
         c.resp_body_sent = c.response_header_buf.len();
-        c.upstream_send_len = static_cast<u32>(c.response_read_deadline_post_commit_raw_header_end);
+        c.upstream_send_len = checked_raw_end;
         c.transition_to_sending(&on_response_header_sent<Self>);
         return submit_send(c, c.response_header_buf.data(), c.response_header_buf.len());
     }
