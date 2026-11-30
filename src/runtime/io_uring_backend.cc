@@ -354,11 +354,12 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     }
 
     auto* sq_base = static_cast<u8*>(sq_ring_ptr);
-    sq_head = reinterpret_cast<u32*>(sq_base + static_cast<i64>(params.sq_off.head));
-    sq_tail = reinterpret_cast<u32*>(sq_base + static_cast<i64>(params.sq_off.tail));
-    sq_flags = reinterpret_cast<u32*>(sq_base + static_cast<i64>(params.sq_off.flags));
-    sq_ring_mask = reinterpret_cast<u32*>(sq_base + static_cast<i64>(params.sq_off.ring_mask));
-    sq_array = reinterpret_cast<u32*>(sq_base + static_cast<i64>(params.sq_off.array));
+    sq_head = reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.head}.template to<i64>());
+    sq_tail = reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.tail}.template to<i64>());
+    sq_flags = reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.flags}.template to<i64>());
+    sq_ring_mask =
+        reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.ring_mask}.template to<i64>());
+    sq_array = reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.array}.template to<i64>());
 
     // Map SQEs
     sqes_sz = static_cast<u64>(params.sq_entries) * sizeof(io_uring_sqe);
@@ -402,10 +403,12 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     }
 
     auto* cq_base = static_cast<u8*>(cq_ring_ptr);
-    cq_head = reinterpret_cast<u32*>(cq_base + static_cast<i64>(params.cq_off.head));
-    cq_tail = reinterpret_cast<u32*>(cq_base + static_cast<i64>(params.cq_off.tail));
-    cq_ring_mask = reinterpret_cast<u32*>(cq_base + static_cast<i64>(params.cq_off.ring_mask));
-    cq_entries = reinterpret_cast<io_uring_cqe*>(cq_base + static_cast<i64>(params.cq_off.cqes));
+    cq_head = reinterpret_cast<u32*>(cq_base + range_int{params.cq_off.head}.template to<i64>());
+    cq_tail = reinterpret_cast<u32*>(cq_base + range_int{params.cq_off.tail}.template to<i64>());
+    cq_ring_mask =
+        reinterpret_cast<u32*>(cq_base + range_int{params.cq_off.ring_mask}.template to<i64>());
+    cq_entries =
+        reinterpret_cast<io_uring_cqe*>(cq_base + range_int{params.cq_off.cqes}.template to<i64>());
 
     // Terminal-recv quarantine inventory (see the header): a FIFO ring sized for
     // the worst case of one window per CQ slot, plus an 8-byte-per-connection
@@ -518,7 +521,8 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
             page_size > 0 && reg.ring_addr != 0 &&
             (reg.ring_addr % static_cast<u64>(page_size)) == 0 &&
             reg.ring_entries == kProvidedBufCount && reg.ring_entries != 0 &&
-            (reg.ring_entries & static_cast<u32>(static_cast<i64>(reg.ring_entries) - 1)) == 0 &&
+            (reg.ring_entries &
+             static_cast<u32>(range_int{reg.ring_entries}.template to<i64>() - 1)) == 0 &&
             reg.ring_entries < 65536u && reg.bgid == kBufGroupId && reg.flags == 0;
         if (rc == -EINVAL && registration_is_valid)
             last_init_failure_detail = IoUringInitFailureDetail::ProvidedBufferRingUnsupported;
