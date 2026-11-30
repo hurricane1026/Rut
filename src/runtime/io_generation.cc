@@ -1,3 +1,4 @@
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/types.h"
 #include "rut/runtime/io_event.h"
 
@@ -12,34 +13,32 @@ consteval bool allocation_matches(u32 initial, u32 maximum) {
     const i64 kNext = range_int{initial}.template to<i64>() + 1;
     const bool kFits = kNext <= maximum;
     const bool kIssued = allocate_io_generation(counter, owner, maximum);
-    return kIssued == kFits && counter == (kFits ? static_cast<u32>(kNext) : initial) &&
-           owner == (kFits ? static_cast<u32>(kNext) : 73);
+    return kIssued == kFits &&
+           range_int{counter}.to<i64>() == (kFits ? kNext : range_int{initial}.to<i64>()) &&
+           range_int{owner}.to<i64>() == (kFits ? kNext : 73L);
 }
 
 consteval bool allocation_contract(u32 maximum) {
-    if (!allocation_matches(static_cast<u32>(range_int{maximum}.template to<i64>() - 1), maximum) ||
+    if (!allocation_matches(wrapping_sub(maximum, 1u), maximum) ||
         !allocation_matches(maximum, maximum) || !allocation_matches(0xffffffffu, maximum))
         return false;
     // Exercise every carry length, and both sides of every power of two.
     for (u32 bit = 0; bit < 32; ++bit) {
         const u32 kPivot = 1u << bit;
-        if (!allocation_matches(static_cast<u32>(range_int{kPivot}.template to<i64>() - 1),
-                                maximum) ||
+        if (!allocation_matches(wrapping_sub(kPivot, 1u), maximum) ||
             !allocation_matches(kPivot, maximum) ||
-            !allocation_matches(static_cast<u32>(range_int{kPivot}.template to<i64>() + 1),
-                                maximum))
+            !allocation_matches(wrapping_add(kPivot, 1u), maximum))
             return false;
     }
     return true;
 }
 
-static_assert(
-    kNonUpstreamSendGenerationMask ==
-            static_cast<u32>(range_int{kNonUpstreamSendCancelBit}.template to<i64>() - 1) &&
-        kResponseReadTimerGenerationMask ==
-            static_cast<u32>(range_int{kResponseReadTimerCancelBit}.template to<i64>() - 1) &&
-        kNonUpstreamSendCancelBit == (1u << 31) && kResponseReadTimerCancelBit == (1u << 31),
-    "Cancellation marker must remain outside the generation range");
+static_assert(kNonUpstreamSendGenerationMask == wrapping_sub(kNonUpstreamSendCancelBit, 1u) &&
+                  kResponseReadTimerGenerationMask ==
+                      wrapping_sub(kResponseReadTimerCancelBit, 1u) &&
+                  kNonUpstreamSendCancelBit == (1u << 31) &&
+                  kResponseReadTimerCancelBit == (1u << 31),
+              "Cancellation marker must remain outside the generation range");
 static_assert(allocation_contract(kNonUpstreamSendGenerationMask) &&
                   allocation_contract(kResponseReadTimerGenerationMask) &&
                   allocation_contract(0xffffffffu),
