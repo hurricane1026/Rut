@@ -1983,8 +1983,24 @@ wait(10ms)
 let cancelled = h.cancel()
 ```
 
-Operations nested inside other expressions, static loops and WebSocket callbacks
-remain rejected. Any fallible locals must be explicitly recovered. Handles cannot
+Static `for` bodies also support direct timer bindings and handle method
+statements. Each operation executes once per reached iteration, including
+nested static loops; aliases and repeated reads reuse that iteration's result.
+Guards, `break` and `continue` keep their existing loop-control behavior. Timer
+operations before or after a loop keep their source order. The existing body
+local and unrolled-block limits apply, and bare timer methods count as effectful
+bindings. Timer operations inside a loop's nested branch/failure body remain
+unsupported; use a direct body operation after a guard instead. Loops cannot
+be combined with wait in the same route.
+
+```swift
+for delay in [100, 200, 300] {
+    let h = refresh.schedule(after: delay)
+    guard h.scheduled else { return 503 }
+}
+```
+
+Operations nested inside other expressions and WebSocket callbacks remain rejected. Any fallible locals must be explicitly recovered. Handles cannot
 be stored across requests or sent to another shard. Dynamic callbacks have the same synchronous restrictions as
 declared timers.
 

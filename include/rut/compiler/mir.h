@@ -373,6 +373,9 @@ struct MirBlock {
     struct Effect {
         u32 value_index = 0xffffffffu;
         Span span{};
+        // Publish this evaluated initializer for BoundValue references in
+        // following blocks (used by effectful static-loop bindings).
+        bool binds_value = false;
     };
     Str label{};
     // Side effects materialized in this block immediately before `term`.

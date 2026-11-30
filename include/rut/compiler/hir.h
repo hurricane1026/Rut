@@ -1424,7 +1424,8 @@ struct HirRoute {
     bool cache_ops_blocked = false;
     bool cache_set_stmt_ok = false;
     const AstExpr* timer_operation_expr = nullptr;
-    bool timer_ops_blocked = false;
+    bool timer_in_static_loop = false;
+    bool timer_loop_stmt_ok = false;
     // One-shot permission for a bare `req.set(...)` statement. Like Cache.set,
     // request mutation cannot escape into an eager/lazy value expression.
     bool req_header_mutation_stmt_ok = false;

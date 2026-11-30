@@ -4808,12 +4808,13 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                     expr.span,
                     lit_str("timer operations require a direct binding or statement"));
             route->timer_operation_expr = nullptr;
-            if (route->timer_ops_blocked || route->is_ws_callback || route->for_loops.len != 0)
-                return frontend_error(
-                    FrontendError::UnsupportedSyntax,
-                    expr.span,
-                    lit_str(
-                        "timer operations cannot be combined with loops or WebSocket callbacks"));
+            if (route->is_ws_callback ||
+                (route->timer_in_static_loop && !route->timer_loop_stmt_ok))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("timer operations require direct bindings or "
+                                              "statements outside WebSocket callbacks"));
+            route->timer_loop_stmt_ok = false;
             const bool cancel = expr.name.eq(lit_str("cancel"));
             if ((!cancel && (expr.args.len != 1 || !expr.str_value.eq(lit_str("after")))) ||
                 (cancel && expr.args.len != 0) || (schedule && !timer_name))
@@ -20724,6 +20725,8 @@ static bool static_for_init_repeatable(const HirExpr& expr) {
         case HirExprKind::Nil:
         case HirExprKind::Error:
         case HirExprKind::LocalRef:
+        case HirExprKind::TimerScheduled:
+        case HirExprKind::TimerScheduleError:
         case HirExprKind::ReqHeader:
         case HirExprKind::ReqUniqueHeader:
         case HirExprKind::ReqCookie:
@@ -20823,6 +20826,22 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             stmt.expr.span,
             lit_str("static for-loop iterator must be a compile-time array literal or alias"));
 
+    struct TimerLoopScope {
+        HirRoute& route;
+        bool was_inside;
+        bool saved_permission;
+        explicit TimerLoopScope(HirRoute& value)
+            : route(value),
+              was_inside(value.timer_in_static_loop),
+              saved_permission(value.timer_loop_stmt_ok) {
+            route.timer_in_static_loop = true;
+            route.timer_loop_stmt_ok = false;
+        }
+        ~TimerLoopScope() {
+            route.timer_in_static_loop = was_inside;
+            route.timer_loop_stmt_ok = saved_permission;
+        }
+    } timer_scope(*route);
     const bool saved_allow_respond_effects = route->allow_respond_effects;
     route->allow_respond_effects = false;
     auto iter =
@@ -20935,7 +20954,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             body_uses_loop_control = true;
             continue;
         }
-        if (bstmt.kind == AstStmtKind::Let) {
+        if (bstmt.kind == AstStmtKind::Let || bstmt.kind == AstStmtKind::Expr) {
             if (loop.body.has_term)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
@@ -21062,12 +21081,22 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             local.span = bstmt.span;
             local.name = bstmt.name;
             local.ref_index = next_local_ref_index(route, route->locals.data, route->locals.len);
+            route->timer_operation_expr =
+                bstmt.expr.kind == AstExprKind::MethodCall ? &bstmt.expr : nullptr;
+            route->timer_loop_stmt_ok = true;
             auto init = analyze_expr(
                 bstmt.expr, route, mod, route->locals.data, route->locals.len, nullptr);
+            route->timer_loop_stmt_ok = false;
+            route->timer_operation_expr = nullptr;
             if (!init) return core::make_unexpected(init.error());
+            const bool timer_effect = init->kind == HirExprKind::TimerSchedule ||
+                                      init->kind == HirExprKind::TimerHandleCancel ||
+                                      init->kind == HirExprKind::TimerHandleReschedule;
+            if (bstmt.kind == AstStmtKind::Expr && !timer_effect)
+                return frontend_error(FrontendError::UnsupportedSyntax, bstmt.span);
             auto typed = apply_declared_type_to_expr(&init.value(), mod, bstmt);
             if (!typed) return core::make_unexpected(typed.error());
-            if (!static_for_init_repeatable(init.value()))
+            if (!timer_effect && !static_for_init_repeatable(init.value()))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
                     bstmt.expr.span,
@@ -26700,7 +26729,6 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 route.cache_ops_blocked = true;
                 route.time_ops_blocked = true;
             }
-            if (s.kind == AstStmtKind::For) route.timer_ops_blocked = true;
             if (s.kind == AstStmtKind::Guard) last_explicit_guard = si;
             if (s.kind == AstStmtKind::Wait || s.kind == AstStmtKind::WaitAny ||
                 s.kind == AstStmtKind::For ||

@@ -4805,8 +4805,21 @@ capacity is checked at every dispatch entry, returning 503 before any side effec
 when storage is missing or short. Bool/i32/i64 values and timer handles are
 supported; optional, borrowed and composite locals are rejected. Timer-instance
 lifetime remains shard-owned and independent of a request ending. Native
-artifact version 45 marks the expanded frame contract. Static loops, WebSocket
-callbacks and implicit error propagation remain outside this profile. Instances remain local to the calling shard and reuse
+artifact version 45 marks the expanded frame contract. WebSocket callbacks and
+implicit error propagation remain outside this profile.
+
+Static for loops support direct dynamic timer operations without suspension.
+Each unrolled timer initializer becomes its own source-ordered MIR effect step.
+The step publishes its evaluated result under the initializer's identity;
+subsequent BoundValue uses, including handle aliases, reuse that result rather
+than re-running the operation. The compiler keeps these bindings only while
+lowering that function, and runtime state remains the ordinary opaque handle.
+Effects participate in the existing iteration and loop-exit target remapping,
+so skipped iterations and break/continue paths do not replay or hoist effects.
+Pure loop bindings retain their existing substitution model. Existing body and
+MIR block capacities still apply. Nested loops are supported, while timer
+operations in nested loop branch/failure bodies and loop/wait combinations
+remain rejected. Instances remain local to the calling shard and reuse
 its configured callback without capturing request data. A timer's automatic
 declaration schedule is independent of dynamically created instances.
 

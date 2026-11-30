@@ -5,7 +5,7 @@
 namespace rut {
 // Positive helper results are admitted instance tokens. Failures remain attached
 // to the returned opaque handle, independent of later timer operations.
-enum class TimerScheduleFailure : i64 {
+enum class TimerScheduleFailure : i8 {
     Unavailable = -1,
     InvalidDelay = -2,
     Cancelled = -3,

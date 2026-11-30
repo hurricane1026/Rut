@@ -5336,6 +5336,13 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
         }
 
+        // Effect results remain available to later dominated blocks, unlike the
+        // temporary expression-only binding scopes used by LetIn.
+        constexpr i32 kMaxEffectBindings =
+            static_cast<i32>(MirFunction::kMaxBlocks * MirBlock::kMaxEffects);
+        rir::Builder::ValueBinding effect_bindings[kMaxEffectBindings]{};
+        i32 effect_binding_count = 0;
+        b.value_bindings = nullptr;
         auto fn = b.create_function(name, path, mir.functions[i].method);
         if (!fn) {
             out.destroy();
@@ -6423,6 +6430,16 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     out.destroy();
                     return core::make_unexpected(emitted.error());
                 }
+                if (effect.binds_value) {
+                    if (effect_binding_count >= kMaxEffectBindings ||
+                        emitted.value() == rir::kNoValue)
+                        return frontend_error(FrontendError::TooManyItems, effect.span);
+                    auto& binding = effect_bindings[effect_binding_count++];
+                    binding.key = &mir.functions[i].values[effect.value_index];
+                    binding.value = emitted.value();
+                    binding.parent = b.value_bindings;
+                    b.value_bindings = &binding;
+                }
             }
             auto emitted = emit_term(mir.functions[i].blocks[bi].term,
                                      mir,
@@ -6443,6 +6460,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 return core::make_unexpected(emitted.error());
             }
         }
+        b.value_bindings = nullptr;
     }
 
     return {};

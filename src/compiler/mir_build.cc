@@ -2617,6 +2617,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     If,
                     Match,
                     Term,
+                    Effect,
                     // Direct `break`: an unconditional branch to the step after
                     // the innermost loop. Needed when an earlier `continue`
                     // guard can bypass the break, so later iterations stay
@@ -2628,6 +2629,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 const HirForLoopIf* body_if = nullptr;
                 const HirForLoopMatch* body_match = nullptr;
                 const HirTerminator* term = nullptr;
+                u32 effect_value_index = 0xffffffffu;
                 Span span{};
                 u32 order_start = 0;
                 u32 order_seq = 0;
@@ -2781,8 +2783,31 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             const auto& local = fl.body.locals[body_step.index];
                             auto local_value = mir_value(local.init, module, &fn, &ctx);
                             if (!local_value) return core::make_unexpected(local_value.error());
-                            auto local_binding = push_ctx_binding(
-                                &ctx, local.ref_index, local_value.value(), local.span);
+                            const bool timer_effect =
+                                local_value->kind == MirValueKind::TimerSchedule ||
+                                local_value->kind == MirValueKind::TimerHandleCancel ||
+                                local_value->kind == MirValueKind::TimerHandleReschedule;
+                            MirValue binding_value = local_value.value();
+                            if (timer_effect) {
+                                if (!fn.values.push(local_value.value()))
+                                    return frontend_error(FrontendError::OutOfMemory, local.span);
+                                RouteStep step{};
+                                step.kind = RouteStep::Kind::Effect;
+                                step.effect_value_index = fn.values.len - 1;
+                                step.span = body_step.span;
+                                step.order_start = order_start;
+                                step.order_seq = route_step_seq++;
+                                stamp(&step);
+                                if (!steps.push(step))
+                                    return frontend_error(FrontendError::TooManyItems, local.span);
+                                binding_value = MirValue{};
+                                binding_value.kind = MirValueKind::BoundValue;
+                                binding_value.type = local_value->type;
+                                binding_value.shape_index = local_value->shape_index;
+                                binding_value.lhs = &fn.values[fn.values.len - 1];
+                            }
+                            auto local_binding =
+                                push_ctx_binding(&ctx, local.ref_index, binding_value, local.span);
                             if (!local_binding) return core::make_unexpected(local_binding.error());
                             continue;
                         }
@@ -3206,6 +3231,21 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 const ForLoopCtx* step_ctx = route_step_ctx(steps[si]);
                 MirBlock block{};
                 block.label = si == 0 ? entry_label() : cont_label();
+                if (steps[si].kind == RouteStep::Kind::Effect) {
+                    if (!block.effects.push({steps[si].effect_value_index, steps[si].span, true}))
+                        return frontend_error(FrontendError::TooManyItems, steps[si].span);
+                    block.term.kind = MirTerminatorKind::Branch;
+                    block.term.span = steps[si].span;
+                    block.term.cond.kind = MirValueKind::BoolConst;
+                    block.term.cond.type = MirTypeKind::Bool;
+                    block.term.cond.bool_value = true;
+                    const u32 next = si + 1 < step_count ? si + 1 : terminal_index;
+                    block.term.then_block = next;
+                    block.term.else_block = next;
+                    if (!fn.blocks.push(block))
+                        return frontend_error(FrontendError::TooManyItems, fn.span);
+                    continue;
+                }
                 if (steps[si].kind == RouteStep::Kind::Term) {
                     set_term_from_hir(&block.term, *steps[si].term, step_ctx);
                     if (!fn.blocks.push(block))

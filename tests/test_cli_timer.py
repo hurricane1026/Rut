@@ -82,6 +82,23 @@ def main():
             'let ev = wait(downstream.send()) '
             'guard ev.ok else { return 503 } let cancelled = h.cancel() '
             'if cancelled { return 204 } else { return 503 } }\n'
+            'route POST "/loop_cancel" { for n in [1, 2, 3] { '
+            'let h = callback.schedule(after: n * 100) guard h.scheduled else { return 503 } '
+            'let changed = h.reschedule(after: 200) let cancelled = h.cancel() '
+            'guard changed && cancelled else { return 503 } } return 204 }\n'
+            'route POST "/loop_control" { for n in [1, 2, 3, 4] { '
+            'guard n != 2 else { continue } let h = callback.schedule(after: 100) '
+            'let cancelled = h.cancel() guard cancelled && n < 3 else { break } } return 204 }\n'
+            'route POST "/loop_outer" { let h = callback.schedule(after: 200) '
+            'for n in [1, 2, 3] { let ok = h.reschedule(after: n * 100) '
+            'guard ok else { return 503 } } let cancelled = h.cancel() '
+            'if cancelled { return 204 } else { return 503 } }\n'
+            'route POST "/loop_nested" { for n in [1, 2] { for m in [1, 2] { '
+            'let h = callback.schedule(after: n * m * 100) guard h.scheduled else { return 503 } '
+            'let ok = h.cancel() guard ok else { return 503 } } } return 204 }\n'
+            'route POST "/loop_fire" { for n in [1, 2, 3] { '
+            'let h = callback.schedule(after: 20) guard h.scheduled && h.error == "" '
+            'else { return 503 } } return 204 }\n'
             'route POST "/self_start" { let h = recurring.schedule(after: 10ms) '
             'if h.scheduled { return 204 } else { return 503 } }\n'
             'route POST "/self_stop" { recurring.cancel() return 204 }\n'
@@ -192,6 +209,22 @@ def main():
                     stopped = starts()
                     time.sleep(0.3)
                     assert starts() == stopped
+                    for route in ("/loop_cancel", "/loop_control", "/loop_outer", "/loop_nested"):
+                        connection.request("POST", route)
+                        response = connection.getresponse()
+                        response.read()
+                        assert response.status == 204, (route, response.status, log_path.read_text())
+                    time.sleep(0.3)
+                    assert starts() == stopped
+                    connection.request("POST", "/loop_fire")
+                    response = connection.getresponse()
+                    response.read()
+                    assert response.status == 204
+                    deadline = time.monotonic() + 2
+                    while starts() < stopped + 3 and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    time.sleep(0.1)
+                    assert starts() == stopped + 3
                     for index in range(65):
                         connection.request("POST", "/admit")
                         response = connection.getresponse()
