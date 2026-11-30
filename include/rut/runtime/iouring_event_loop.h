@@ -4591,7 +4591,7 @@ public:
                     study_record_syscall(0, syscall_ns);
             }
             errno = splice_errno;
-            if (n > 0 && static_cast<u32>(n) < want) ++study_splice_short[0];
+            if (n > 0 && n < range_int{want}.template to<i64>()) ++study_splice_short[0];
             if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
                 close_conn(c);
                 return;
@@ -4607,15 +4607,21 @@ public:
                 }
                 return;
             }
-            const u32 segment_len = static_cast<u32>(n);
+            range_int<1, __int128_t{UINT32_MAX} + 1> completed;
+            u32 budget_after = 0;
+            if (!completed.try_set(n) || completed.to<u32>() > want ||
+                !(range_int{relay_budget_bytes} - completed).to(&budget_after)) {
+                close_conn(c);
+                return;
+            }
+            const u32 segment_len = completed.to<u32>();
             if (r.body_bytes < 0 ||
                 range_int{segment_len}.template to<i64>() > INT64_MAX - r.body_bytes) {
                 close_conn(c);
                 return;
             }
             r.segment_len = segment_len;
-            relay_budget_bytes =
-                static_cast<u32>(range_int{relay_budget_bytes}.template to<i64>() - n);
+            relay_budget_bytes = budget_after;
             relay_pulled_bytes =
                 wrapping_add(relay_pulled_bytes, range_int{n}.max(range_int<0, 1>{}).to_u64());
             r.segment_sent = 0;
@@ -4639,8 +4645,11 @@ public:
             return;
         }
         --relay_budget_calls;
-        const u32 remaining = wrapping_sub(range_int{r.segment_len}.template to<u32>(),
-                                           range_int{r.segment_sent}.template to<u32>());
+        u32 remaining = 0;
+        if (!(range_int{r.segment_len} - range_int{r.segment_sent}).to(&remaining)) {
+            close_conn(c);
+            return;
+        }
         const u32 write_want = remaining < relay_budget_bytes ? remaining : relay_budget_bytes;
         if (study_inside_cq) ++study_cq_splice_calls;
         const bool sampled = (++study_splice_calls[1] & 63u) == 0;
@@ -4654,15 +4663,17 @@ public:
                 study_record_syscall(1, syscall_ns);
         }
         errno = splice_errno;
-        if (n > 0 && static_cast<u32>(n) < write_want) ++study_splice_short[1];
+        if (n > 0 && n < range_int{write_want}.template to<i64>()) ++study_splice_short[1];
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             ++study_splice_eagain[1];
             if (!arm_response_splice_write(c)) close_conn(c);
             return;
         }
-        if (n <= 0 ||
-            static_cast<u32>(n) > wrapping_sub(range_int{r.segment_len}.template to<u32>(),
-                                               range_int{r.segment_sent}.template to<u32>())) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> completed;
+        u32 sent_after = 0, budget_after = 0;
+        if (!completed.try_set(n) || completed.to<u32>() > write_want ||
+            !(range_int{r.segment_sent} + completed).to(&sent_after) ||
+            !(range_int{relay_budget_bytes} - completed).to(&budget_after)) {
             close_conn(c);
             return;
         }
@@ -4670,8 +4681,8 @@ public:
             close_conn(c);
             return;
         }
-        r.segment_sent = static_cast<u32>(range_int{r.segment_sent}.template to<i64>() + n);
-        relay_budget_bytes = static_cast<u32>(range_int{relay_budget_bytes}.template to<i64>() - n);
+        r.segment_sent = sent_after;
+        relay_budget_bytes = budget_after;
         relay_written_bytes =
             wrapping_add(relay_written_bytes, range_int{n}.max(range_int<0, 1>{}).to_u64());
         if (study_inside_cq)
