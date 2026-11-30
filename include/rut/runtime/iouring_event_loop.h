@@ -1047,9 +1047,9 @@ public:
     }
 
     static constexpr u32 upstream_op_count(u8 mask) {
-        return static_cast<u32>(static_cast<i64>((mask & kUpstreamOpConnect) != 0) +
-                                static_cast<i64>((mask & kUpstreamOpRecv) != 0) +
-                                static_cast<i64>((mask & kUpstreamOpSend) != 0));
+        return static_cast<u32>(((mask & kUpstreamOpConnect) != 0 ? i64{1} : i64{0}) +
+                                ((mask & kUpstreamOpRecv) != 0 ? i64{1} : i64{0}) +
+                                ((mask & kUpstreamOpSend) != 0 ? i64{1} : i64{0}));
     }
 
     // Park only the post-response request-boundary tail. Every request-1 side
@@ -1794,7 +1794,7 @@ private:
 
         // Exact equality excludes every unrepresented target or cancel CQE.
         const u32 expected_pending =
-            static_cast<u32>(static_cast<i64>(c.recv_armed) +
+            static_cast<u32>((c.recv_armed ? i64{1} : i64{0}) +
                              range_int{upstream_op_count(selected_targets)}.template to<i64>());
         if (c.pending_ops != expected_pending) return false;
 
@@ -2688,7 +2688,7 @@ public:
         const u8 retry = c.upstream_retirement_cancel_retry;
         const bool has_owner = target != 0 || cancel != 0 || retry != 0;
         const u32 counted_owners =
-            static_cast<u32>(static_cast<i64>(target != 0) + static_cast<i64>(cancel != 0));
+            static_cast<u32>((target != 0 ? i64{1} : i64{0}) + (cancel != 0 ? i64{1} : i64{0}));
         const bool exact_normal_successor =
             !c.upstream_episode_quarantined &&
             c.upstream_retiring_episode < kIoUserDataMaxUpstreamEpisode &&
