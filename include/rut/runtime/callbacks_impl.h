@@ -3028,7 +3028,9 @@ bool retry_reused_upstream(Loop* loop, Connection& conn) {
 template <typename Loop>
 void handle_early_upstream_recv(Loop* loop, Connection& conn, IoEvent ev, bool send_in_flight);
 
-inline u32 request_completion_duration_us(u64 now_us, u64 start_us, bool owns_completion) {
+[[nodiscard]] inline u32 request_completion_duration_us(u64 now_us,
+                                                        u64 start_us,
+                                                        bool owns_completion) {
     if (!owns_completion) return 0;
     u64 duration_us = 0;
     if (sub_overflow(now_us, start_us, &duration_us)) return 0;
@@ -16446,10 +16448,10 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
 
     if (conn.upstream_start_us != 0) {
         const u64 first_response_us = monotonic_us();
-        u64 elapsed_us = 0;
-        // RUT_INTEGER_RANGE: existing caller discards the overflow status.
-        (void)sub_overflow(first_response_us, conn.upstream_start_us, &elapsed_us);
-        conn.upstream_us = static_cast<u32>(elapsed_us);
+        const u64 kElapsedUs = first_response_us >= conn.upstream_start_us
+                                   ? wrapping_sub(first_response_us, conn.upstream_start_us)
+                                   : 0;
+        conn.upstream_us = static_cast<u32>(kElapsedUs);
         conn.upstream_start_us = 0;
         if constexpr (requires { loop->study_note_first_response(conn, first_response_us); }) {
             if (ev.result > 0 || conn.upstream_recv_buf.len() != 0)
