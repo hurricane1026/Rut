@@ -992,8 +992,9 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
         __builtin_memcpy(out, kClientPreface, kClientPrefaceLen);
         n = static_cast<u32>(
             range_int{kClientPrefaceLen}.template to<i64>() +
-            static_cast<i64>(write_settings_frame(
-                out + range_int{kClientPrefaceLen}.template to<i64>(), h.our_settings)));
+            range_int{write_settings_frame(out + range_int{kClientPrefaceLen}.template to<i64>(),
+                                           h.our_settings)}
+                .template to<i64>());
         g.preface_sent = true;
     } else if (g.control_len) {
         n = g.control_len;

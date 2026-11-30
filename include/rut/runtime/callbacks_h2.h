@@ -2546,8 +2546,9 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
         const u32 room = storage_room < wire_room ? storage_room : wire_room;
         d.resp_len = static_cast<u32>(
             range_int{d.resp_len}.template to<i64>() +
-            static_cast<i64>(grpc_pump_downstream(
-                loop, conn, d.resp + range_int{d.resp_len}.template to<i64>(), room)));
+            range_int{grpc_pump_downstream(
+                          loop, conn, d.resp + range_int{d.resp_len}.template to<i64>(), room)}
+                .template to<i64>());
     }
     conn.h2->grpc.busy = false;
     if constexpr (requires {

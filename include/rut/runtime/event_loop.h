@@ -251,8 +251,8 @@ public:
                     continue;
                 }
                 const i64 limit =
-                    static_cast<i64>(
-                        c.request_config->upstreams[c.upstream_idx].write_timeout_seconds) *
+                    range_int{c.request_config->upstreams[c.upstream_idx].write_timeout_seconds}
+                        .template to<i64>() *
                     1'000'000;
                 const u64 now = monotonic_us();
                 const u64 progress = c.upstream_write_idle_progress_us;

@@ -1677,8 +1677,9 @@ private:
                                      c.http1_prebuilt_deadline_config->policy_bundle_id_is_valid(
                                          c.http1_prebuilt_deadline_bundle_id)
                                  ? c.http1_prebuilt_deadline_config
-                                       ->policy_bundles[static_cast<i64>(
-                                                            c.http1_prebuilt_deadline_bundle_id) -
+                                       ->policy_bundles[range_int{
+                                                            c.http1_prebuilt_deadline_bundle_id}
+                                                            .template to<i64>() -
                                                         1]
                                        .response_buffering
                                  : ForwardResponseBufferingMode::None,
