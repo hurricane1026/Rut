@@ -6540,8 +6540,8 @@ bool connect_retry_identity_valid(Loop* loop, const Connection& c) {
         c.upstream_idx >= c.request_config->upstream_count || !request_resendable_from_recv_buf(c))
         return false;
     const auto& target = c.request_config->upstreams[c.upstream_idx];
-    if (target.http2 || target.tls.enabled || c.upstream_attempts >= target.connect_attempts ||
-        c.upstream_attempts >= target.addr_count)
+    if (target.http2 || target.tls.enabled != c.connect_retry_tls_detached ||
+        c.upstream_attempts >= target.connect_attempts || c.upstream_attempts >= target.addr_count)
         return false;
     return true;
 }
@@ -6558,14 +6558,20 @@ void resume_connect_retries(Loop* loop, u32 slots) {
             loop->close_conn(c);
             continue;
         }
+        if (c.connect_retry_tls_detached && (c.h1_tls_upstream || c.upstream_fd >= 0)) {
+            loop->close_conn(c);
+            continue;
+        }
         if constexpr (requires { loop->begin_upstream_retirement(c, kUpstreamOpConnect); }) {
-            if (c.upstream_fd < 0 ||
-                c.upstream_retiring_episode != c.connect_retry_retired_episode) {
+            if (!c.connect_retry_tls_detached &&
+                (c.upstream_fd < 0 ||
+                 c.upstream_retiring_episode != c.connect_retry_retired_episode)) {
                 loop->close_conn(c);
                 continue;
             }
-            if (c.upstream_retirement_target_owned || c.upstream_retirement_cancel_owned ||
-                c.upstream_retirement_cancel_retry || c.upstream_retirement_active)
+            if (!c.connect_retry_tls_detached &&
+                (c.upstream_retirement_target_owned || c.upstream_retirement_cancel_owned ||
+                 c.upstream_retirement_cancel_retry || c.upstream_retirement_active))
                 continue;
         }
 #if defined(__linux__)
@@ -6594,6 +6600,25 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
         loop->close_conn(c);
         return;
     }
+    // For HTTPS the physical connect belongs to the sidecar, not the owner.
+    // Verify that the deadline still names that exact live connect before
+    // recording its verdict or detaching it.
+    if (c.h1_tls_upstream) {
+        auto* state = c.h1_tls_upstream;
+        if (state->owner != &c || state->owner_upstream_episode != episode || !state->transport ||
+            state->transport->h1_tls_transport != state || state->ready ||
+            state->transport->upstream_fd != c.upstream_fd ||
+            state->transport->on_upstream_send != &h1_tls_connected<Loop>) {
+            loop->close_conn(c);
+            return;
+        }
+        if constexpr (requires { loop->begin_upstream_retirement(c, kUpstreamOpConnect); }) {
+            if (!state->transport->upstream_connect_armed) {
+                loop->close_conn(c);
+                return;
+            }
+        }
+    }
     record_passive_timeout(loop, c);
     if (!c.request_config || !loop->config_ptr || *loop->config_ptr != c.request_config ||
         c.fd < 0 || c.req_start_us == 0 || c.state != ConnState::Proxying ||
@@ -6605,12 +6630,19 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
         return;
     }
     const auto& target = c.request_config->upstreams[c.upstream_idx];
-    if (target.http2 || target.tls.enabled || c.upstream_attempts >= target.connect_attempts ||
+    if (target.http2 || c.upstream_attempts >= target.connect_attempts ||
         c.upstream_attempts >= target.addr_count) {
         loop->close_conn(c);
         return;
     }
-    if constexpr (requires { loop->begin_upstream_retirement(c, kUpstreamOpConnect); }) {
+    const bool tls = target.tls.enabled;
+    if (tls) {
+        if (!c.h1_tls_upstream) {
+            loop->close_conn(c);
+            return;
+        }
+        h1_tls_detach(loop, c);
+    } else if constexpr (requires { loop->begin_upstream_retirement(c, kUpstreamOpConnect); }) {
         if (!loop->begin_upstream_retirement(c, kUpstreamOpConnect)) {
             loop->close_conn(c);
             return;
@@ -6623,6 +6655,7 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
         // The retry helper accepts an already-detached epoll transport.
     }
     c.connect_retry_pending = true;
+    c.connect_retry_tls_detached = tls;
     loop->connect_retry_scan_pending = true;
     c.connect_retry_handler_gen = c.handler_gen;
     c.connect_retry_retired_episode = episode;

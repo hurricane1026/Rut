@@ -938,6 +938,7 @@ struct ConnectionBase {
     u32 connect_timeout_episode = 0;
     // Request and transport identity while a timed-out connect is retired.
     bool connect_retry_pending = false;
+    bool connect_retry_tls_detached = false;
     bool response_body_idle_armed = false;
     bool response_body_idle_expiry_pending = false;
     u32 connect_retry_handler_gen = 0;
@@ -2225,6 +2226,7 @@ struct ConnectionBase {
         upstream_attempts = 0;
         connect_timeout_episode = 0;
         connect_retry_pending = false;
+        connect_retry_tls_detached = false;
         connect_retry_config = nullptr;
         upstream_backend_idx = 0;
         upstream_attempted_backends = 0;

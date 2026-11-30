@@ -461,11 +461,17 @@ void connect_timeout_closes_and_drains_pending_connect(rut::test::TestCase* _tc,
 template <typename Loop>
 void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
                                             bool disconnect = false,
-                                            bool reload = false) {
+                                            bool reload = false,
+                                            bool tls = false) {
     ProbeRig<Loop> rig;
     REQUIRE(rig.init());
     auto& target = rig.owner.config->upstreams[0];
     target.connect_timeout_seconds = 1;
+    if (tls) {
+        target.tls.enabled = true;
+        strcpy(target.tls.ca, RUT_TLS_FIXTURES "/localhost_cert.pem");
+        strcpy(target.tls.server_name, "localhost");
+    }
     target.passive_health.enabled = true;
     target.passive_health.timeouts = 2;
     target.passive_health.successes = 1;
@@ -521,6 +527,8 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
     c->set_slots(nullptr, nullptr, nullptr, &on_upstream_connected<Loop>);
     REQUIRE(rig.loop->submit_connect(*c, &target.addrs[0], sizeof(target.addrs[0])));
     REQUIRE(rig.loop->submit_recv(*c));
+    const u32 old_transport_id = tls ? c->h1_tls_upstream->transport->id : c->id;
+    const u32 old_transport_episode = rig.loop->conns[old_transport_id].upstream_episode;
     arm_connect_timeout(rig.loop, *c, target);
     rig.pump();
     pollfd pending{c->upstream_fd, POLLOUT, 0};
@@ -571,9 +579,61 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
         // A success already returned by epoll in the timer's batch belongs to
         // the detached episode and must not send the request to the old peer.
         const IoEvent late_success{
-            c->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, c->upstream_episode};
+            old_transport_id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, old_transport_episode};
         const IoEvent batch[] = {tick, late_success};
         rig.loop->dispatch_batch(batch, 2);
+    }
+    if (tls) {
+        Socket origin;
+        SSL_CTX* server_context = SSL_CTX_new(TLS_server_method());
+        REQUIRE(server_context);
+        REQUIRE_EQ(SSL_CTX_use_certificate_chain_file(server_context,
+                                                      RUT_TLS_FIXTURES "/localhost_cert.pem"),
+                   1);
+        REQUIRE_EQ(SSL_CTX_use_PrivateKey_file(
+                       server_context, RUT_TLS_FIXTURES "/localhost_key.pem", SSL_FILETYPE_PEM),
+                   1);
+        SSL* server = nullptr;
+        bool handshake = false;
+        char wire[256]{};
+        u32 used = 0;
+        REQUIRE(rig.until([&] {
+            if (origin.fd < 0)
+                origin.fd = accept4(alternate.fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+            if (origin.fd < 0) return false;
+            if (!server) {
+                server = SSL_new(server_context);
+                if (!server || SSL_set_fd(server, origin.fd) != 1) return false;
+            }
+            if (!handshake) handshake = SSL_accept(server) == 1;
+            if (handshake && used < sizeof(wire)) {
+                const int n = SSL_read(server, wire + used, static_cast<int>(sizeof(wire) - used));
+                if (n > 0) used += static_cast<u32>(n);
+            }
+            return used >= sizeof(request) - 1;
+        }));
+        CHECK_EQ(used, sizeof(request) - 1);
+        CHECK_EQ(memcmp(wire, request, sizeof(request) - 1), 0);
+        CHECK_EQ(c->upstream_attempts, 2u);
+        CHECK_EQ(c->upstream_backend_idx, 1u);
+        REQUIRE(c->h1_tls_upstream);
+        CHECK(c->h1_tls_upstream->transport->id != old_transport_id ||
+              rig.loop->conns[old_transport_id].pending_ops == 0);
+        REQUIRE(rig.until([&] { return rig.loop->conns[old_transport_id].pending_ops == 0; }));
+        for (u32 i = 0; i < 10; ++i) rig.pump();
+        CHECK(SSL_read(server, wire, sizeof(wire)) <= 0);
+        Socket queued_filler;
+        queued_filler.fd = accept4(rig.listener.fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        REQUIRE(queued_filler.fd >= 0);
+        CHECK_EQ(accept4(rig.listener.fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC), -1);
+        BackendHealth* health = backend_health(0, 0);
+        REQUIRE(health);
+        CHECK_EQ(health->passive_timeouts, 1u);
+        SSL_free(server);
+        SSL_CTX_free(server_context);
+        rig.loop->close_conn(*c);
+        REQUIRE(rig.until([&] { return rig.loop->active_count() == 0; }));
+        return;
     }
     Socket origin;
     char wire[256]{};
@@ -607,6 +667,25 @@ TEST(health_probe, epoll_connect_timeout_retries_pending_socket) {
 }
 TEST(health_probe, iouring_connect_timeout_retries_pending_socket) {
     connect_timeout_retries_pending_socket<IoUringEventLoop>(_tc);
+}
+
+TEST(health_probe, epoll_tls_connect_timeout_retries_pending_socket) {
+    connect_timeout_retries_pending_socket<EpollEventLoop>(_tc, false, false, true);
+}
+TEST(health_probe, iouring_tls_connect_timeout_retries_pending_socket) {
+    connect_timeout_retries_pending_socket<IoUringEventLoop>(_tc, false, false, true);
+}
+TEST(health_probe, epoll_tls_connect_timeout_disconnect) {
+    connect_timeout_retries_pending_socket<EpollEventLoop>(_tc, true, false, true);
+}
+TEST(health_probe, iouring_tls_connect_timeout_disconnect) {
+    connect_timeout_retries_pending_socket<IoUringEventLoop>(_tc, true, false, true);
+}
+TEST(health_probe, epoll_tls_connect_timeout_reload) {
+    connect_timeout_retries_pending_socket<EpollEventLoop>(_tc, false, true, true);
+}
+TEST(health_probe, iouring_tls_connect_timeout_reload) {
+    connect_timeout_retries_pending_socket<IoUringEventLoop>(_tc, false, true, true);
 }
 
 TEST(health_probe, epoll_connect_timeout_same_batch_disconnect) {
