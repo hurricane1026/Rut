@@ -1908,8 +1908,8 @@ u32 IoUringBackend::wait(IoEvent* events,
                     conn.response_read_deadline_post_commit_terminal_pending,
                     conn.response_read_deadline_post_commit_close_after_drain) ||
                 conn.response_read_deadline_post_commit_episode != target.episode;
-            const u32 declared = conn.response_read_deadline_post_commit_declared_body;
-            const u32 received = conn.response_read_deadline_post_commit_origin_received;
+            const i64 declared = conn.response_read_deadline_post_commit_declared_body;
+            const i64 received = conn.response_read_deadline_post_commit_origin_received;
             const bool logical_commit =
                 !stale_target &&
                 ResponseBodyChain::direct_receive_fits_body(received, declared, cqe->res) &&

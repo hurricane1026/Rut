@@ -483,17 +483,6 @@ public:
         return true;
     }
 
-    [[nodiscard]] static bool try_add_response_read_copy_end(i64 begin,
-                                                             i64 positive,
-                                                             i64 expected,
-                                                             i64* end) {
-        if (begin < 0 || positive < 0 || positive > INT64_MAX - begin) return false;
-        const i64 value = begin + positive;
-        if (value != expected) return false;
-        if (end != nullptr) *end = value;
-        return true;
-    }
-
     struct ResponseReadBatchOwner {
         u32 conn_id = 0;
         u32 deadline_generation = 0;
@@ -523,7 +512,7 @@ public:
         bool bounded_terminal_custody = false;
         bool bounded_terminal_prospective = false;
         bool bounded_terminal_timer_seen = false;
-        u32 bounded_terminal_buffer_begin = 0;
+        i64 bounded_terminal_buffer_begin = 0;
         bool bounded_terminal_recv_seen = false;
         bool bounded_terminal_cancel_seen = false;
         bool bounded_terminal_custody_invalid = false;
@@ -1939,15 +1928,19 @@ public:
             c.response_read_deadline_post_commit_terminal_pending ||
             c.response_read_deadline_post_commit_close_after_drain)
             return false;
-        const u32 declared = c.response_read_deadline_post_commit_declared_body;
-        const u32 received = c.response_read_deadline_post_commit_origin_received;
+        const i64 declared = c.response_read_deadline_post_commit_declared_body;
+        const i64 received = c.response_read_deadline_post_commit_origin_received;
+        if (declared < 0 || received < 0 || received > declared ||
+            c.response_read_deadline_post_commit_downstream_completed < 0 ||
+            c.response_read_deadline_post_commit_downstream_completed > received)
+            return false;
         const u32 kBodyRoom = ResponseBodyChain::direct_receive_room(received);
-        const u32 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
-        const u32 completed = c.response_read_deadline_post_commit_downstream_completed;
-        const u32 header = buffering || phase == ResponseReadDeadlinePostCommitPhase::HeaderSend
+        const i64 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
+        const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+        const i64 header = buffering || phase == ResponseReadDeadlinePostCommitPhase::HeaderSend
                                ? raw_header_end
                                : 0;
-        if (received >= declared || kBodyRoom == 0 || raw_header_end == 0 ||
+        if (received >= declared || kBodyRoom == 0 || raw_header_end <= 0 ||
             !ResponseBodyChain::matches_buffered_length(
                 c.buffered_response_len(), header, received, completed, 0) ||
             !response_read_deadline_identity_is_stable(c) || c.chain_direct_recv_owner.active ||
@@ -5179,9 +5172,9 @@ public:
             !response_read_deadline_identity_is_stable(c) ||
             !response_read_deadline_post_commit_is_stable(c))
             return false;
-        const u32 submitted = c.response_read_deadline_post_commit_downstream_submitted;
-        const u32 completed = c.response_read_deadline_post_commit_downstream_completed;
-        const u32 inflight = c.response_read_deadline_post_commit_inflight_body;
+        const i64 submitted = c.response_read_deadline_post_commit_downstream_submitted;
+        const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+        const i64 inflight = c.response_read_deadline_post_commit_inflight_body;
         const auto phase = c.response_read_deadline_post_commit_phase;
         if (phase == ResponseReadDeadlinePostCommitPhase::WaitingBody)
             return !c.send_armed && !c.response_read_deadline_send_owner_active &&
@@ -5190,11 +5183,12 @@ public:
                     c.on_send == &on_response_body_sent<Self>);
         const bool header = phase == ResponseReadDeadlinePostCommitPhase::HeaderSend;
         if (!header && phase != ResponseReadDeadlinePostCommitPhase::BodySend) return false;
-        const u32 length = header ? c.response_header_buf.len() : inflight;
+        const i64 length = header ? c.response_header_buf.len() : inflight;
         const auto* source = header ? c.response_header_buf.data() : c.buffered_response_data();
         const auto& send = backend.send_state[c.id];
-        return length != 0 && c.send_armed && c.pending_ops != 0 &&
-               c.response_read_deadline_send_owner_active &&
+        return length > 0 && length <= UINT32_MAX &&
+               (header || c.buffered_response_send_range_is_valid(length)) && c.send_armed &&
+               c.pending_ops != 0 && c.response_read_deadline_send_owner_active &&
                c.response_read_deadline_send_owner_generation != 0 &&
                c.response_read_deadline_send_deadline_generation ==
                    c.response_read_deadline_generation &&
@@ -5207,15 +5201,16 @@ public:
                                                           : ResponseReadDeadlineSendKind::Body) &&
                c.on_send ==
                    (header ? &on_response_header_sent<Self> : &on_response_body_sent<Self>) &&
-               (header ? submitted == 0 && completed == 0 && inflight == 0
-                       : submitted >= completed &&
-                             static_cast<i64>(submitted) - static_cast<i64>(completed) ==
-                                 static_cast<i64>(inflight)) &&
+               (header
+                    ? submitted == 0 && completed == 0 && inflight == 0
+                    : submitted >= completed && range_int{submitted}.template to<i64>() -
+                                                        range_int{completed}.template to<i64>() ==
+                                                    range_int{inflight}.template to<i64>()) &&
                send.src == source && send.fd == c.fd && send.type == IoEventType::Send &&
                send.generation == c.response_read_deadline_send_owner_generation &&
                send.offset <= length &&
-               send.remaining ==
-                   static_cast<u32>(static_cast<i64>(length) - static_cast<i64>(send.offset));
+               send.remaining == u32(range_int{length}.template to<i64>() -
+                                     range_int{send.offset}.template to<i64>());
     }
 
     [[nodiscard]] bool promote_streaming_response_read_timer(Connection& c) {
@@ -5449,19 +5444,18 @@ public:
             if (!owner.bounded_terminal_custody) {
                 const Connection& c = conns[cid];
                 owner.bounded_terminal_custody = true;
-                const u32 received = c.response_read_deadline_post_commit_origin_received;
-                const u32 completed = c.response_read_deadline_post_commit_downstream_completed;
-                const u32 header = c.response_read_deadline_post_commit_phase ==
+                const i64 received = c.response_read_deadline_post_commit_origin_received;
+                const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+                const i64 header = c.response_read_deadline_post_commit_phase ==
                                                ResponseReadDeadlinePostCommitPhase::HeaderSend ||
                                            c.response_read_deadline_post_commit_phase ==
                                                ResponseReadDeadlinePostCommitPhase::Buffering
                                        ? c.response_read_deadline_post_commit_raw_header_end
                                        : 0;
-                const i64 delta = static_cast<i64>(received) - static_cast<i64>(completed);
-                const bool valid_begin =
-                    delta >= 0 && delta <= static_cast<i64>(UINT32_MAX) - static_cast<i64>(header);
-                owner.bounded_terminal_buffer_begin =
-                    valid_begin ? static_cast<u32>(static_cast<i64>(header) + delta) : 0;
+                const bool ordered = completed >= 0 && received >= completed && header >= 0;
+                const i64 delta = ordered ? received - completed : 0;
+                const bool valid_begin = ordered && delta <= INT64_MAX - header;
+                owner.bounded_terminal_buffer_begin = valid_begin ? header + delta : 0;
                 owner.expected_copy_end = owner.bounded_terminal_buffer_begin;
                 owner.post_commit_at_start = true;
                 owner.valid =
@@ -5484,19 +5478,18 @@ public:
         owner.method = c.response_read_deadline_method;
         owner.post_commit_at_start = true;
         owner.bounded_terminal_custody = true;
-        const u32 received = c.response_read_deadline_post_commit_origin_received;
-        const u32 completed = c.response_read_deadline_post_commit_downstream_completed;
-        const u32 header = c.response_read_deadline_post_commit_phase ==
+        const i64 received = c.response_read_deadline_post_commit_origin_received;
+        const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+        const i64 header = c.response_read_deadline_post_commit_phase ==
                                        ResponseReadDeadlinePostCommitPhase::HeaderSend ||
                                    c.response_read_deadline_post_commit_phase ==
                                        ResponseReadDeadlinePostCommitPhase::Buffering
                                ? c.response_read_deadline_post_commit_raw_header_end
                                : 0;
-        const i64 delta = static_cast<i64>(received) - static_cast<i64>(completed);
-        const bool valid_begin =
-            delta >= 0 && delta <= static_cast<i64>(UINT32_MAX) - static_cast<i64>(header);
-        owner.bounded_terminal_buffer_begin =
-            valid_begin ? static_cast<u32>(static_cast<i64>(header) + delta) : 0;
+        const bool ordered = completed >= 0 && received >= completed && header >= 0;
+        const i64 delta = ordered ? received - completed : 0;
+        const bool valid_begin = ordered && delta <= INT64_MAX - header;
+        owner.bounded_terminal_buffer_begin = valid_begin ? header + delta : 0;
         owner.expected_copy_end = owner.bounded_terminal_buffer_begin;
         owner.valid =
             valid_begin && c.fd >= 0 && c.response_read_deadline_post_commit_terminal_pending &&
@@ -5536,9 +5529,9 @@ public:
                 !response_read_deadline_post_commit_is_stable(c) ||
                 !streaming_response_read_timer_is_stable(c))
                 continue;
-            const u32 received = c.response_read_deadline_post_commit_origin_received;
-            const u32 completed = c.response_read_deadline_post_commit_downstream_completed;
-            const u32 header = c.response_read_deadline_post_commit_raw_header_end;
+            const i64 received = c.response_read_deadline_post_commit_origin_received;
+            const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+            const i64 header = c.response_read_deadline_post_commit_raw_header_end;
             const u32 buffer_begin = c.buffered_response_len();
             if (!ResponseBodyChain::matches_buffered_length(
                     buffer_begin, header, received, completed, 0))
@@ -5830,19 +5823,18 @@ public:
                 c.response_read_deadline_progress_episode == owner.upstream_episode &&
                 c.response_read_deadline_progress_bytes == pre_batch_bytes && pre_batch_bytes != 0;
             if (owner.post_commit_at_start) {
-                const i64 unsent =
-                    static_cast<i64>(c.response_read_deadline_post_commit_origin_received) -
-                    static_cast<i64>(c.response_read_deadline_post_commit_downstream_completed);
-                const u32 header_prefix =
+                const i64 received = c.response_read_deadline_post_commit_origin_received;
+                const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+                const i64 header_prefix =
                     c.response_read_deadline_post_commit_phase ==
                                 ResponseReadDeadlinePostCommitPhase::HeaderSend ||
                             c.response_read_deadline_post_commit_phase ==
                                 ResponseReadDeadlinePostCommitPhase::Buffering
                         ? c.response_read_deadline_post_commit_raw_header_end
                         : 0;
-                if (unsent < 0 || pre_batch_bytes < static_cast<i64>(header_prefix) ||
-                    unsent > static_cast<i64>(UINT32_MAX) - header_prefix ||
-                    pre_batch_bytes - static_cast<i64>(header_prefix) != unsent ||
+                if (completed < 0 || received < completed || header_prefix < 0 ||
+                    pre_batch_bytes < header_prefix ||
+                    pre_batch_bytes - header_prefix != received - completed ||
                     c.response_read_deadline_progress_generation != owner.deadline_generation ||
                     c.response_read_deadline_progress_episode != owner.upstream_episode ||
                     c.response_read_deadline_progress_bytes !=
@@ -5853,12 +5845,10 @@ public:
                 owner.valid = false;
             }
             if (owner.saw_positive) {
-                i64 copy_end = 0;
-                if (!try_add_response_read_copy_end(owner.first_copy_begin,
-                                                    owner.positive_bytes,
-                                                    owner.expected_copy_end,
-                                                    &copy_end) ||
-                    copy_end > UINT32_MAX || owner.expected_copy_end != c.buffered_response_len())
+                if (owner.first_copy_begin < 0 || owner.positive_bytes < 0 ||
+                    owner.expected_copy_end < owner.first_copy_begin ||
+                    owner.positive_bytes != owner.expected_copy_end - owner.first_copy_begin ||
+                    owner.expected_copy_end != c.buffered_response_len())
                     owner.valid = false;
             }
         }
@@ -5932,12 +5922,10 @@ public:
             !c.upstream_recv_armed || !response_read_deadline_identity_is_stable(c))
             return false;
 
-        const u32 total = c.buffered_response_len();
-        i64 copy_end = 0;
-        if (total == 0 || owner.expected_copy_end != total ||
-            !try_add_response_read_copy_end(
-                owner.first_copy_begin, owner.positive_bytes, total, &copy_end) ||
-            copy_end > UINT32_MAX)
+        const i64 total = c.buffered_response_len();
+        if (total == 0 || owner.expected_copy_end != total || owner.first_copy_begin < 0 ||
+            owner.positive_bytes < 0 || owner.expected_copy_end < owner.first_copy_begin ||
+            owner.positive_bytes != total - owner.first_copy_begin)
             return false;
         const bool no_prior_progress = c.response_read_deadline_progress_generation == 0 &&
                                        c.response_read_deadline_progress_episode == 0 &&
@@ -5982,23 +5970,21 @@ public:
              c.response_read_deadline_state != ResponseReadDeadlineState::RefreshPending) ||
             !streaming_response_read_timer_is_stable(c))
             return false;
-        const u32 received = c.response_read_deadline_post_commit_origin_received;
-        const u32 declared = c.response_read_deadline_post_commit_declared_body;
-        const u32 completed = c.response_read_deadline_post_commit_downstream_completed;
-        const u32 header = c.response_read_deadline_post_commit_phase ==
+        const i64 received = c.response_read_deadline_post_commit_origin_received;
+        const i64 declared = c.response_read_deadline_post_commit_declared_body;
+        const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+        const i64 header = c.response_read_deadline_post_commit_phase ==
                                    ResponseReadDeadlinePostCommitPhase::HeaderSend
                                ? c.response_read_deadline_post_commit_raw_header_end
                                : 0;
-        if (received > declared ||
-            static_cast<i64>(owner.positive_bytes) >
-                static_cast<i64>(declared) - static_cast<i64>(received) ||
+        if (received < 0 || completed < 0 || declared < 0 || received > declared ||
+            completed > received || owner.positive_bytes < 0 ||
+            owner.positive_bytes > declared - received ||
             (owner.terminal_fault && !bounded_clean_eof &&
-             owner.positive_bytes !=
-                 static_cast<u32>(static_cast<i64>(declared) - static_cast<i64>(received))) ||
-            (owner.saw_positive && (!try_add_response_read_copy_end(owner.first_copy_begin,
-                                                                    owner.positive_bytes,
-                                                                    owner.expected_copy_end,
-                                                                    nullptr))) ||
+             owner.positive_bytes != declared - received) ||
+            (owner.saw_positive &&
+             (owner.first_copy_begin < 0 || owner.expected_copy_end < owner.first_copy_begin ||
+              owner.positive_bytes != owner.expected_copy_end - owner.first_copy_begin)) ||
             (!owner.saw_positive && (owner.positive_bytes != 0 || owner.first_copy_begin != 0 ||
                                      owner.expected_copy_end != 0)) ||
             !ResponseBodyChain::matches_buffered_length(
@@ -6010,16 +5996,12 @@ public:
         // prepare validated the pre-batch copy range. A valid Send CQE in this
         // batch may already have consumed header/body bytes; the retained range
         // above is checked against the current completed count, not offset zero.
-        if (received < 0 || owner.positive_bytes < 0 ||
-            owner.positive_bytes > INT64_MAX - i64{received})
-            return false;
-        const i64 next_received = i64{received} + owner.positive_bytes;
-        if (next_received > i64{UINT32_MAX}) return false;
-        const u32 next_received_u32 = range_int{next_received}.to<u32>();
-        c.response_read_deadline_post_commit_origin_received = next_received_u32;
+        if (owner.positive_bytes > INT64_MAX - received) return false;
+        const i64 next_received = received + owner.positive_bytes;
+        c.response_read_deadline_post_commit_origin_received = next_received;
         c.response_read_deadline_progress_generation = owner.deadline_generation;
         c.response_read_deadline_progress_episode = owner.upstream_episode;
-        c.response_read_deadline_progress_bytes = next_received_u32;
+        c.response_read_deadline_progress_bytes = next_received;
         c.response_read_timer_last_progress_ns = monotonic_ns();
         return true;
     }
@@ -6027,21 +6009,34 @@ public:
     [[nodiscard]] bool begin_response_read_deadline_body_stream(Connection& c,
                                                                 const IoEvent& ev,
                                                                 u32 raw_header_end,
-                                                                u32 declared_body) {
+                                                                i64 declared_body) {
         if (c.response_read_deadline_state != ResponseReadDeadlineState::BatchPending ||
             c.response_read_deadline_post_commit_phase !=
                 ResponseReadDeadlinePostCommitPhase::None ||
             !response_read_deadline_identity_is_stable(c) ||
             c.response_read_deadline_profile !=
                 ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero ||
-            c.req_method != static_cast<u8>(LogHttpMethod::Get) || declared_body == 0 ||
+            c.req_method != static_cast<u8>(LogHttpMethod::Get) || declared_body <= 0 ||
             raw_header_end == 0 || raw_header_end > c.buffered_response_len() ||
-            static_cast<i64>(declared_body) >
-                c.upstream_recv_buf.capacity() - static_cast<i64>(raw_header_end))
+            raw_header_end > c.upstream_recv_buf.len())
             return false;
-        const u32 initial_body = static_cast<u32>(static_cast<i64>(c.buffered_response_len()) -
-                                                  static_cast<i64>(raw_header_end));
+        const i64 initial_body = range_int{c.buffered_response_len()}.template to<i64>() -
+                                 range_int{raw_header_end}.template to<i64>();
         if (initial_body > declared_body) return false;
+        if (initial_body != declared_body) {
+            if (ev.result <= 0 || ev.aux != 0 || ev.upstream_episode != c.upstream_episode)
+                return false;
+            if (ev.more) {
+                if (!c.upstream_recv_armed) return false;
+            } else {
+                if (c.upstream_recv_armed || c.upstream_recv_pause_cancel_pending ||
+                    c.upstream_recv_pause_rearm_pending || c.upstream_recv_cancel_inflight ||
+                    !add_response_read_recv(c))
+                    return false;
+                c.pending_ops++;
+                c.upstream_recv_armed = true;
+            }
+        }
         const bool fragmented_header_transition =
             c.response_read_deadline_progress_generation == c.response_read_deadline_generation &&
             c.response_read_deadline_progress_episode == c.upstream_episode &&
@@ -6071,30 +6066,16 @@ public:
         c.response_read_deadline_post_commit_inflight_body = 0;
         c.response_read_deadline_post_commit_pump_pending = false;
 
-        if (initial_body == declared_body) {
-            c.response_read_deadline_state = ResponseReadDeadlineState::BodyComplete;
-            return true;
-        }
-        if (ev.result <= 0 || ev.aux != 0 || ev.upstream_episode != c.upstream_episode)
-            return false;
-        if (ev.more) {
-            if (!c.upstream_recv_armed) return false;
-        } else {
-            if (c.upstream_recv_armed || c.upstream_recv_pause_cancel_pending ||
-                c.upstream_recv_pause_rearm_pending || c.upstream_recv_cancel_inflight ||
-                !add_response_read_recv(c))
-                return false;
-            c.pending_ops++;
-            c.upstream_recv_armed = true;
-        }
-        c.response_read_deadline_state = ResponseReadDeadlineState::RefreshPending;
+        c.response_read_deadline_state = initial_body == declared_body
+                                             ? ResponseReadDeadlineState::BodyComplete
+                                             : ResponseReadDeadlineState::RefreshPending;
         return true;
     }
 
     [[nodiscard]] bool begin_complete_content_length_buffering(Connection& c,
                                                                const IoEvent& ev,
                                                                u32 raw_header_end,
-                                                               u32 declared_body) {
+                                                               i64 declared_body) {
         CompleteContentLengthResponseClassification classification{};
         if (c.response_read_deadline_state != ResponseReadDeadlineState::BatchPending ||
             c.response_read_deadline_post_commit_phase !=
@@ -6111,7 +6092,7 @@ public:
                 c.response_read_deadline_route_method) ||
             !response_read_deadline_route_method_matches(c.req_method,
                                                          c.response_read_deadline_route_method) ||
-            declared_body == 0 || raw_header_end == 0 ||
+            declared_body <= 0 || raw_header_end == 0 ||
             raw_header_end > c.buffered_response_len() ||
             declared_body > ResponseBodyChain::kMaxBody ||
             c.response_header_buf.data() == nullptr || c.response_header_buf.len() == 0 ||
@@ -6119,8 +6100,8 @@ public:
             !complete_content_length_raw_origin_matches_pinned(
                 c, raw_header_end, declared_body, &classification))
             return false;
-        const u32 initial_body = static_cast<u32>(static_cast<i64>(c.buffered_response_len()) -
-                                                  static_cast<i64>(raw_header_end));
+        const i64 initial_body = range_int{c.buffered_response_len()}.template to<i64>() -
+                                 range_int{raw_header_end}.template to<i64>();
         if (initial_body > declared_body) return false;
         const bool precise_header_timer = response_read_deadline_uses_precise_timer(c);
         if (precise_header_timer && c.response_read_timer_phase != ResponseReadTimerPhase::Armed)
@@ -6168,7 +6149,8 @@ public:
             const u16 owner_index =
                 response_read_batch_event_owner[response_read_batch_event_index];
             if (owner_index != 0 && owner_index <= response_read_batch_owner_count)
-                batch_owner = &response_read_batch_owners[static_cast<i64>(owner_index) - 1];
+                batch_owner =
+                    &response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1];
         }
         const bool same_batch_clean_eof =
             batch_owner != nullptr && batch_owner->valid && batch_owner->conn_id == c.id &&
@@ -6217,10 +6199,11 @@ public:
             owner.terminal_error)
             return false;
 
-        const u32 header = c.response_read_deadline_post_commit_raw_header_end;
-        const u32 received = c.response_read_deadline_post_commit_origin_received;
-        if (header == 0 || header > c.buffered_response_len() || received > UINT32_MAX - header ||
-            static_cast<i64>(c.buffered_response_len()) - static_cast<i64>(header) != received)
+        const i64 header = c.response_read_deadline_post_commit_raw_header_end;
+        const i64 received = c.response_read_deadline_post_commit_origin_received;
+        const i64 buffered_len = c.buffered_response_len();
+        if (header <= 0 || received < 0 || header > buffered_len ||
+            received != buffered_len - header)
             return false;
         CompleteContentLengthResponseClassification raw_classification{};
         if (!complete_content_length_raw_origin_matches_pinned(
@@ -6238,13 +6221,12 @@ public:
         // consumed that progress identity. The genuine active owner therefore
         // needs to prove only one contiguous current suffix ending at the exact
         // parsed header plus selected body extent.
+        const i64 first = owner.first_copy_begin;
+        const i64 positive = owner.positive_bytes;
+        const i64 end = owner.expected_copy_end;
         if (!owner.post_commit_at_start)
-            return owner.saw_positive && owner.first_copy_begin >= 0 &&
-                   owner.first_copy_begin <= static_cast<i64>(header) &&
-                   owner.expected_copy_end >= owner.first_copy_begin &&
-                   owner.positive_bytes == owner.expected_copy_end - owner.first_copy_begin &&
-                   owner.expected_copy_end >= static_cast<i64>(header) &&
-                   owner.expected_copy_end - static_cast<i64>(header) == received;
+            return owner.saw_positive && first >= 0 && positive >= 0 && end >= first &&
+                   first <= header && positive == end - first && end == buffered_len;
 
         if (c.response_read_deadline_progress_generation != owner.deadline_generation ||
             c.response_read_deadline_progress_episode != owner.upstream_episode ||
@@ -6253,11 +6235,9 @@ public:
         if (!owner.saw_positive)
             return owner.positive_bytes == 0 && owner.first_copy_begin == 0 &&
                    owner.expected_copy_end == 0;
-        return owner.positive_bytes >= 0 && owner.positive_bytes <= received &&
-               owner.first_copy_begin >= 0 && owner.expected_copy_end >= owner.first_copy_begin &&
-               owner.positive_bytes == owner.expected_copy_end - owner.first_copy_begin &&
-               owner.expected_copy_end >= static_cast<i64>(header) &&
-               owner.expected_copy_end - static_cast<i64>(header) == received;
+        return first >= 0 && positive >= 0 && end >= first && positive <= received &&
+               positive <= buffered_len && positive == end - first && end == buffered_len &&
+               first == buffered_len - positive;
     }
 
     [[nodiscard]] bool complete_content_length_expiry_owner_is_valid(
@@ -6284,10 +6264,11 @@ public:
             !response_read_deadline_uses_precise_timer(c))
             return false;
 
-        const u32 header = c.response_read_deadline_post_commit_raw_header_end;
-        const u32 received = c.response_read_deadline_post_commit_origin_received;
-        if (header == 0 || header > c.buffered_response_len() || received > UINT32_MAX - header ||
-            static_cast<i64>(c.buffered_response_len()) - static_cast<i64>(header) != received)
+        const i64 header = c.response_read_deadline_post_commit_raw_header_end;
+        const i64 received = c.response_read_deadline_post_commit_origin_received;
+        const i64 buffered_len = c.buffered_response_len();
+        if (header <= 0 || received < 0 || header > buffered_len ||
+            received != buffered_len - header)
             return false;
         CompleteContentLengthResponseClassification raw_classification{};
         if (!complete_content_length_raw_origin_matches_pinned(
@@ -6304,35 +6285,20 @@ public:
             c.response_read_deadline_progress_episode != owner.upstream_episode ||
             c.response_read_deadline_progress_bytes != received)
             return false;
-        i64 copy_end = 0;
-        if (owner.saw_positive && (!try_add_response_read_copy_end(owner.first_copy_begin,
-                                                                   owner.positive_bytes,
-                                                                   owner.expected_copy_end,
-                                                                   &copy_end) ||
-                                   copy_end > UINT32_MAX ||
-                                   static_cast<i64>(owner.expected_copy_end) !=
-                                       static_cast<i64>(c.buffered_response_len())))
-            return false;
-        if (received > UINT32_MAX - header) return false;
-        const i64 header_received = static_cast<i64>(header) + static_cast<i64>(received);
-        i64 first_copy_end = 0;
-        if (!try_add_response_read_copy_end(owner.first_copy_begin,
-                                            owner.positive_bytes,
-                                            owner.expected_copy_end,
-                                            &first_copy_end))
-            return false;
+        const i64 first = owner.first_copy_begin;
+        const i64 positive = owner.positive_bytes;
+        const i64 end = owner.expected_copy_end;
         if (owner.post_commit_at_start &&
             (!owner.saw_positive && (owner.positive_bytes != 0 || owner.first_copy_begin != 0 ||
                                      owner.expected_copy_end != 0) ||
              owner.saw_positive &&
-                 (owner.positive_bytes < 0 || owner.positive_bytes > received ||
-                  owner.first_copy_begin < 0 || owner.expected_copy_end < owner.first_copy_begin ||
-                  owner.positive_bytes != owner.expected_copy_end - owner.first_copy_begin ||
-                  owner.expected_copy_end != header_received)))
+                 (first < 0 || positive < 0 || end < first || positive > received ||
+                  positive > buffered_len || positive != end - first || end != buffered_len ||
+                  first != buffered_len - positive)))
             return false;
         if (!owner.post_commit_at_start &&
-            (!owner.saw_positive || owner.first_copy_begin > header ||
-             first_copy_end != header_received))
+            (!owner.saw_positive || first < 0 || positive < 0 || end < first || first > header ||
+             positive != end - first || end != buffered_len))
             return false;
         if (c.response_read_timer_last_progress_ns == 0 ||
             response_read_timer_remaining_ms(
@@ -6363,11 +6329,14 @@ public:
     // The one-shot upstream recv owner remains independent and may complete
     // while the header/body sends drain; the post-commit batch ledger accounts
     // those bytes against release_target.
-    [[nodiscard]] bool start_bounded_content_length_release(Connection& c, u32 target) {
+    [[nodiscard]] bool start_bounded_content_length_release(Connection& c, i64 target) {
         if (c.response_read_deadline_buffering != ForwardResponseBufferingMode::Bounded ||
             c.response_read_deadline_post_commit_phase !=
                 ResponseReadDeadlinePostCommitPhase::Buffering ||
-            c.response_read_deadline_state != ResponseReadDeadlineState::Armed || target == 0 ||
+            c.response_read_deadline_state != ResponseReadDeadlineState::Armed || target <= 0 ||
+            c.response_read_deadline_post_commit_raw_header_end <= 0 ||
+            c.response_read_deadline_post_commit_raw_header_end > c.upstream_recv_buf.len() ||
+            c.response_read_deadline_post_commit_raw_header_end > UINT32_MAX ||
             target > c.response_read_deadline_post_commit_origin_received ||
             target > c.response_read_deadline_post_commit_declared_body ||
             !response_read_deadline_post_commit_is_stable(c) || c.send_armed ||
@@ -6387,7 +6356,7 @@ public:
         c.resp_body_mode = BodyMode::ContentLength;
         c.resp_body_remaining = c.response_read_deadline_post_commit_declared_body;
         c.resp_body_sent = c.response_header_buf.len();
-        c.upstream_send_len = c.response_read_deadline_post_commit_raw_header_end;
+        c.upstream_send_len = static_cast<u32>(c.response_read_deadline_post_commit_raw_header_end);
         c.proxy_resp_started = true;
         c.response_read_deadline_post_commit_phase =
             ResponseReadDeadlinePostCommitPhase::HeaderSend;
@@ -6400,7 +6369,7 @@ public:
             c.response_read_deadline_post_commit_phase !=
                 ResponseReadDeadlinePostCommitPhase::Buffering)
             return true;
-        const u32 target =
+        const i64 target =
             bounded_response_release_target(c.response_read_deadline_post_commit_raw_header_end,
                                             c.response_read_deadline_post_commit_origin_received,
                                             c.response_read_deadline_post_commit_declared_body,
@@ -6412,7 +6381,7 @@ public:
     // multishot recv or cancel still owns the socket, so that path closes rather
     // than publishing a live descriptor to another request/shard-local borrower.
     [[nodiscard]] bool bounded_origin_can_return_idle(const Connection& c,
-                                                      u32 selected,
+                                                      i64 selected,
                                                       bool close_after_drain) const {
         return bounded_get_upstream_reuse_is_admitted(c) && !close_after_drain &&
                selected == c.response_read_deadline_post_commit_declared_body &&
@@ -6445,7 +6414,7 @@ public:
     }
 
     [[nodiscard]] bool finish_bounded_content_length_release(Connection& c,
-                                                             u32 target,
+                                                             i64 target,
                                                              bool close_after_drain,
                                                              bool schedule_body_pump = true) {
         if (c.response_read_deadline_buffering != ForwardResponseBufferingMode::Bounded ||
@@ -6525,9 +6494,9 @@ public:
              c.response_read_deadline_state != ResponseReadDeadlineState::ExpiryPending) ||
             !response_read_deadline_post_commit_is_stable(c))
             return false;
-        const u32 received = c.response_read_deadline_post_commit_origin_received;
-        const u32 declared = c.response_read_deadline_post_commit_declared_body;
-        u32 body_to_send = 0;
+        const i64 received = c.response_read_deadline_post_commit_origin_received;
+        const i64 declared = c.response_read_deadline_post_commit_declared_body;
+        i64 body_to_send = 0;
         bool close_after_drain = true;
         switch (disposition) {
             case CompleteContentLengthTerminalDisposition::CompleteBody:
@@ -6615,21 +6584,29 @@ public:
             if (!bodyless_get_complete_content_length_precise_buffering_is_stable(c))
                 return CombinedSendEligibility::Invalid;
             const u32 header_len = c.response_header_buf.len();
-            const u32 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
+            const i64 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
             if (c.response_header_buf.data() == nullptr || c.upstream_recv_buf.data() == nullptr ||
                 header_len == 0 || header_len > c.response_header_buf.capacity() ||
-                raw_header_end == 0 || raw_header_end > c.buffered_response_len() ||
-                static_cast<i64>(declared) !=
-                    static_cast<i64>(c.buffered_response_len()) - static_cast<i64>(raw_header_end))
+                raw_header_end <= 0 || raw_header_end > c.buffered_response_len() ||
+                range_int{declared}.template to<i64>() !=
+                    range_int{c.buffered_response_len()}.template to<i64>() -
+                        range_int{raw_header_end}.template to<i64>())
                 return CombinedSendEligibility::Invalid;
-            if (static_cast<i64>(declared) >
-                c.response_header_buf.capacity() - static_cast<i64>(header_len))
+            if (range_int{declared}.template to<i64>() >
+                c.response_header_buf.capacity() - range_int{header_len}.template to<i64>())
                 return CombinedSendEligibility::Fallback;
             return CombinedSendEligibility::Eligible;
         };
         const CombinedSendEligibility combined_send_state = combined_send_eligibility();
         if (combined_send_state == CombinedSendEligibility::Invalid) return false;
         const bool combined_send = combined_send_state == CombinedSendEligibility::Eligible;
+        const i64 raw_end = c.response_read_deadline_post_commit_raw_header_end;
+        const i64 header_len = c.response_header_buf.len();
+        if (raw_end <= 0 || raw_end > c.upstream_recv_buf.len() || raw_end > UINT32_MAX ||
+            body_to_send < 0 ||
+            (combined_send &&
+             (body_to_send > UINT32_MAX - header_len || body_to_send > UINT32_MAX - raw_end)))
+            return false;
         if (c.response_read_timer_phase != ResponseReadTimerPhase::None) {
             if (c.response_read_timer_phase != ResponseReadTimerPhase::Armed ||
                 !bodyless_get_complete_content_length_precise_buffering_is_stable(c) ||
@@ -6668,20 +6645,19 @@ public:
         c.proxy_resp_started = true;
         if (combined_send) {
             const u32 header_len = c.response_header_buf.len();
-            const u32 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
-            const i64 combined_len = static_cast<i64>(header_len) + static_cast<i64>(body_to_send);
-            const i64 upstream_send_len =
-                static_cast<i64>(raw_header_end) + static_cast<i64>(body_to_send);
-            if (combined_len > static_cast<i64>(UINT32_MAX) ||
-                upstream_send_len > static_cast<i64>(UINT32_MAX))
-                return false;
+            const i64 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
+            const i64 combined_len = range_int{header_len}.template to<i64>() +
+                                     range_int{body_to_send}.template to<i64>();
+            const i64 upstream_send_len = range_int{raw_header_end}.template to<i64>() +
+                                          range_int{body_to_send}.template to<i64>();
             // Use the header buffer's writable tail only as I/O staging. Keep
             // its logical length equal to the pure rewritten header so all
             // pinned-header proofs and response accounting retain their
             // existing meaning.
-            __builtin_memcpy(c.response_header_buf.write_ptr(),
-                             c.upstream_recv_buf.data() + static_cast<i64>(raw_header_end),
-                             body_to_send);
+            __builtin_memcpy(
+                c.response_header_buf.write_ptr(),
+                c.upstream_recv_buf.data() + range_int{raw_header_end}.template to<i64>(),
+                body_to_send);
             c.response_read_deadline_post_commit_phase =
                 ResponseReadDeadlinePostCommitPhase::CombinedSend;
             c.response_read_deadline_post_commit_downstream_submitted = body_to_send;
@@ -6701,7 +6677,7 @@ public:
                 ? c.response_read_deadline_post_commit_declared_body
                 : body_to_send;
         c.resp_body_sent = c.response_header_buf.len();
-        c.upstream_send_len = c.response_read_deadline_post_commit_raw_header_end;
+        c.upstream_send_len = static_cast<u32>(c.response_read_deadline_post_commit_raw_header_end);
         c.transition_to_sending(&on_response_header_sent<Self>);
         return submit_send(c, c.response_header_buf.data(), c.response_header_buf.len());
     }
@@ -6784,35 +6760,26 @@ public:
             if (c.response_read_timer_owner_is_neutral()) maybe_publish_http1_boundary_ready(c);
         }
 
-        const u32 header = c.response_read_deadline_post_commit_raw_header_end;
-        const u32 declared = c.response_read_deadline_post_commit_declared_body;
-        u32 received = c.response_read_deadline_post_commit_origin_received;
-        if (header == 0 || header > c.buffered_response_len() || received > declared) return false;
+        const i64 header = c.response_read_deadline_post_commit_raw_header_end;
+        const i64 declared = c.response_read_deadline_post_commit_declared_body;
+        i64 received = c.response_read_deadline_post_commit_origin_received;
+        const i64 buffered_len = c.buffered_response_len();
+        if (header <= 0 || header > buffered_len || declared < 0 || received < 0 ||
+            received > declared)
+            return false;
         if (owner.saw_positive) {
-            i64 copy_end = 0;
-            if (!try_add_response_read_copy_end(owner.first_copy_begin,
-                                                owner.positive_bytes,
-                                                owner.expected_copy_end,
-                                                &copy_end))
-                return false;
-            if (received > UINT32_MAX - header) return false;
-            const i64 header_received = static_cast<i64>(header) + static_cast<i64>(received);
-            if (owner.terminal_error || owner.expected_copy_end != c.buffered_response_len() ||
-                copy_end > static_cast<i64>(UINT32_MAX) ||
-                copy_end != static_cast<i64>(owner.expected_copy_end))
+            const i64 first = owner.first_copy_begin;
+            const i64 positive = owner.positive_bytes;
+            const i64 end = owner.expected_copy_end;
+            if (owner.terminal_error || first < 0 || positive < 0 || end < first ||
+                positive != end - first || end != buffered_len)
                 return false;
             if (owner.post_commit_at_start) {
-                if (owner.positive_bytes < 0 ||
-                    static_cast<i64>(owner.positive_bytes) >
-                        static_cast<i64>(declared) - static_cast<i64>(received) ||
-                    header_received > static_cast<i64>(UINT32_MAX) ||
-                    static_cast<i64>(owner.first_copy_begin) != header_received)
+                if (first < header || received != first - header || positive > declared - received)
                     return false;
-                received = static_cast<u32>(static_cast<i64>(received) +
-                                            static_cast<i64>(owner.positive_bytes));
+                received += positive;
                 c.response_read_deadline_post_commit_origin_received = received;
-            } else if (static_cast<i64>(received) !=
-                       static_cast<i64>(c.buffered_response_len()) - static_cast<i64>(header)) {
+            } else if (received != buffered_len - header) {
                 return false;
             }
             c.response_read_deadline_progress_generation = owner.deadline_generation;
@@ -7020,7 +6987,7 @@ public:
                     owner.saw_positive &&
                     c.response_read_deadline_post_commit_origin_received <
                         c.response_read_deadline_post_commit_declared_body) {
-                    const u32 target = bounded_response_release_target(
+                    const i64 target = bounded_response_release_target(
                         c.response_read_deadline_post_commit_raw_header_end,
                         c.response_read_deadline_post_commit_origin_received,
                         c.response_read_deadline_post_commit_declared_body,
@@ -7035,7 +7002,7 @@ public:
                     owner.clean_eof &&
                     c.response_read_deadline_post_commit_origin_received <
                         c.response_read_deadline_post_commit_declared_body) {
-                    const u32 admitted = c.response_read_deadline_post_commit_release_target;
+                    const i64 admitted = c.response_read_deadline_post_commit_release_target;
                     if (!finish_bounded_content_length_release(c,
                                                                admitted,
                                                                /*close_after_drain=*/true)) {
@@ -7101,7 +7068,7 @@ public:
                         ResponseReadDeadlinePostCommitPhase::WaitingBody) {
                     if (c.response_read_deadline_buffering ==
                         ForwardResponseBufferingMode::Bounded) {
-                        const u32 target = bounded_response_release_target(
+                        const i64 target = bounded_response_release_target(
                             c.response_read_deadline_post_commit_raw_header_end,
                             c.response_read_deadline_post_commit_origin_received,
                             c.response_read_deadline_post_commit_declared_body,
@@ -7148,8 +7115,8 @@ public:
                     c.response_read_deadline_post_commit_origin_received;
                 if (c.response_read_deadline_post_commit_phase ==
                     ResponseReadDeadlinePostCommitPhase::Buffering) {
-                    const u32 received = c.response_read_deadline_post_commit_origin_received;
-                    const u32 declared = c.response_read_deadline_post_commit_declared_body;
+                    const i64 received = c.response_read_deadline_post_commit_origin_received;
+                    const i64 declared = c.response_read_deadline_post_commit_declared_body;
                     const bool complete = received == declared;
                     if (owner.terminal_error || received > declared ||
                         (!complete && !owner.clean_eof) ||
@@ -7175,21 +7142,15 @@ public:
                        (c.response_read_deadline_state == ResponseReadDeadlineState::BatchPending ||
                         c.response_read_deadline_state ==
                             ResponseReadDeadlineState::RefreshPending)) {
-                const u32 received = c.response_read_deadline_post_commit_origin_received;
-                const u32 declared = c.response_read_deadline_post_commit_declared_body;
-                if (owner.positive_bytes < 0 ||
-                    static_cast<i64>(owner.positive_bytes) >
-                        static_cast<i64>(declared) - static_cast<i64>(received)) {
+                const i64 received = c.response_read_deadline_post_commit_origin_received;
+                const i64 declared = c.response_read_deadline_post_commit_declared_body;
+                if (received < 0 || declared < 0 || received > declared ||
+                    owner.positive_bytes < 0 || owner.positive_bytes > declared - received) {
                     close_conn(c);
                     continue;
                 }
-                const i64 next_received = static_cast<i64>(received) + owner.positive_bytes;
-                if (next_received < 0 || next_received > UINT32_MAX) {
-                    close_conn(c);
-                    continue;
-                }
-                c.response_read_deadline_post_commit_origin_received =
-                    static_cast<u32>(next_received);
+                const i64 next_received = received + owner.positive_bytes;
+                c.response_read_deadline_post_commit_origin_received = next_received;
                 c.response_read_deadline_progress_generation = owner.deadline_generation;
                 c.response_read_deadline_progress_episode = owner.upstream_episode;
                 c.response_read_deadline_progress_bytes =
@@ -7243,21 +7204,15 @@ public:
                        (c.response_read_deadline_state == ResponseReadDeadlineState::BatchPending ||
                         c.response_read_deadline_state ==
                             ResponseReadDeadlineState::RefreshPending)) {
-                const u32 received = c.response_read_deadline_post_commit_origin_received;
-                const u32 declared = c.response_read_deadline_post_commit_declared_body;
-                if (owner.positive_bytes < 0 ||
-                    static_cast<i64>(owner.positive_bytes) >
-                        static_cast<i64>(declared) - static_cast<i64>(received)) {
+                const i64 received = c.response_read_deadline_post_commit_origin_received;
+                const i64 declared = c.response_read_deadline_post_commit_declared_body;
+                if (received < 0 || declared < 0 || received > declared ||
+                    owner.positive_bytes < 0 || owner.positive_bytes > declared - received) {
                     close_conn(c);
                     continue;
                 }
-                const i64 next_received = static_cast<i64>(received) + owner.positive_bytes;
-                if (next_received < 0 || next_received > UINT32_MAX) {
-                    close_conn(c);
-                    continue;
-                }
-                c.response_read_deadline_post_commit_origin_received =
-                    static_cast<u32>(next_received);
+                const i64 next_received = received + owner.positive_bytes;
+                c.response_read_deadline_post_commit_origin_received = next_received;
                 c.response_read_deadline_progress_generation = owner.deadline_generation;
                 c.response_read_deadline_progress_episode = owner.upstream_episode;
                 c.response_read_deadline_progress_bytes =
@@ -7280,13 +7235,13 @@ public:
                         continue;
                     }
                     if (owner.clean_eof) {
-                        const u32 admitted = c.response_read_deadline_post_commit_release_target;
+                        const i64 admitted = c.response_read_deadline_post_commit_release_target;
                         if (!finish_bounded_content_length_release(
                                 c, admitted, /*close_after_drain=*/true))
                             close_conn(c);
                         continue;
                     }
-                    const u32 target = bounded_response_release_target(
+                    const i64 target = bounded_response_release_target(
                         c.response_read_deadline_post_commit_raw_header_end,
                         c.response_read_deadline_post_commit_origin_received,
                         declared,
@@ -7442,9 +7397,10 @@ public:
                 c.resp_body_remaining !=
                     static_cast<i64>(c.response_read_deadline_post_commit_declared_body) -
                         static_cast<i64>(c.response_read_deadline_post_commit_origin_received) ||
-                c.resp_body_sent !=
-                    static_cast<i64>(c.response_header_buf.len()) +
-                        static_cast<i64>(c.response_read_deadline_post_commit_origin_received) ||
+                c.response_read_deadline_post_commit_origin_received >
+                    INT64_MAX - static_cast<i64>(c.response_header_buf.len()) ||
+                c.resp_body_sent != static_cast<i64>(c.response_header_buf.len()) +
+                                        c.response_read_deadline_post_commit_origin_received ||
                 c.on_send != &on_response_body_sent<Self>)
                 return false;
             // ExpiryPending is the single timer-side entry point. Completion consumes
@@ -7484,7 +7440,7 @@ public:
                 // an ordinary live stream and close it before that custody
                 // drains; the terminal finalizer owns this state instead.
                 if (c.response_read_deadline_post_commit_terminal_pending) continue;
-                const u32 admitted = c.response_read_deadline_post_commit_release_target;
+                const i64 admitted = c.response_read_deadline_post_commit_release_target;
                 if (!finish_bounded_content_length_release(c,
                                                            admitted,
                                                            /*close_after_drain=*/true))

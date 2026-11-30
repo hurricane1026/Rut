@@ -51650,6 +51650,25 @@ TEST(http1_pipeline_generation_foundation,
         response_read_deadline_owner_is_stable(conn,
                                                &pipeline_generation_connect_callback,
                                                ResponseReadDeadlineOwnerPhase::ValidatedBeforeArm));
+    i64 Connection::* const ledger_fields[] = {
+        &Connection::response_read_deadline_progress_bytes,
+        &Connection::response_read_deadline_post_commit_raw_header_end,
+        &Connection::response_read_deadline_post_commit_declared_body,
+        &Connection::response_read_deadline_post_commit_origin_received,
+        &Connection::response_read_deadline_post_commit_downstream_submitted,
+        &Connection::response_read_deadline_post_commit_downstream_completed,
+        &Connection::response_read_deadline_post_commit_inflight_body,
+        &Connection::response_read_deadline_post_commit_release_target,
+        &Connection::response_read_deadline_post_commit_send_body,
+    };
+    for (auto field : ledger_fields) {
+        conn.*field = -1;
+        CHECK_FALSE(response_read_deadline_owner_is_stable(
+            conn,
+            &pipeline_generation_connect_callback,
+            ResponseReadDeadlineOwnerPhase::ValidatedBeforeArm));
+        conn.*field = 0;
+    }
     ++conn.http1_pipeline_request_generation;
     CHECK_FALSE(
         response_read_deadline_owner_is_stable(conn,
@@ -59961,24 +59980,6 @@ TEST(response_read_deadline, positive_copy_accumulator_boundary_matrix) {
     CHECK_FALSE(IoUringEventLoop::try_add_response_read_positive_bytes(0, -1, &next));
     CHECK_EQ(next, 77);
     CHECK_FALSE(IoUringEventLoop::try_add_response_read_positive_bytes(0, 1, nullptr));
-}
-
-TEST(response_read_deadline, copy_end_validator_is_atomic_at_signed_extrema) {
-    i64 end = 77;
-    CHECK(IoUringEventLoop::try_add_response_read_copy_end(10, 7, 17, &end));
-    CHECK_EQ(end, 17);
-    CHECK(IoUringEventLoop::try_add_response_read_copy_end(10, 7, 17, nullptr));
-    CHECK_FALSE(IoUringEventLoop::try_add_response_read_copy_end(10, 7, 18, nullptr));
-    end = 77;
-    CHECK_FALSE(IoUringEventLoop::try_add_response_read_copy_end(10, 7, 18, &end));
-    CHECK_EQ(end, 77);
-    CHECK_FALSE(IoUringEventLoop::try_add_response_read_copy_end(-1, 7, 6, &end));
-    CHECK_EQ(end, 77);
-    CHECK_FALSE(
-        IoUringEventLoop::try_add_response_read_copy_end(INT64_MIN, 1, INT64_MIN + 1, &end));
-    CHECK_EQ(end, 77);
-    CHECK_FALSE(IoUringEventLoop::try_add_response_read_copy_end(INT64_MAX, 1, INT64_MAX, &end));
-    CHECK_EQ(end, 77);
 }
 
 TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_clear) {
@@ -70124,6 +70125,51 @@ TEST(response_buffering_runtime,
     }
 }
 
+TEST(response_read_deadline, streaming_wide_content_length_admits_small_initial_body) {
+    ScopedIoUringLoopForRetirement guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    rut::test::RouteConfigFixture config_owner;
+    REQUIRE(config_owner.config);
+    RouteConfig& config = *config_owner.config;
+    REQUIRE(config.add_upstream("backend", 0x7F000001, 9000).has_value());
+    REQUIRE(add_bodyless_non_head_response_read_deadline_bundle(
+        config, 5, ForwardResponseBufferingMode::None));
+    PrebuiltD2Fixture fixture{};
+    REQUIRE(
+        stage_strict_read_timeout_method(loop, &config, nullptr, 0, &fixture, LogHttpMethod::Get));
+    REQUIRE(arm_staged_response_read_deadline(loop, fixture));
+    Connection& conn = *fixture.conn;
+    static constexpr u8 kResponse[] = "HTTP/1.1 200 OK\r\nContent-Length: 4294967400\r\n\r\na";
+    const u32 response_len = sizeof(kResponse) - 1u;
+    REQUIRE_EQ(conn.upstream_recv_buf.write(kResponse, response_len), response_len);
+    const IoEvent response = response_read_copy_event(conn, response_len, true, 0, response_len);
+    loop->dispatch_batch(&response, 1);
+    REQUIRE_EQ(conn.response_read_deadline_post_commit_phase,
+               ResponseReadDeadlinePostCommitPhase::HeaderSend);
+    CHECK_EQ(conn.response_read_deadline_post_commit_declared_body, i64{4294967400});
+    CHECK_EQ(conn.response_read_deadline_post_commit_origin_received, 1);
+    CHECK(response_read_deadline_post_commit_is_stable(conn));
+    // Seed a width-boundary ledger; this does not transfer a multi-gigabyte body.
+    const i64 completed = i64{UINT32_MAX} + 17;
+    conn.response_read_deadline_post_commit_downstream_completed = completed;
+    conn.response_read_deadline_post_commit_downstream_submitted = completed;
+    conn.response_read_deadline_post_commit_origin_received = completed + 1;
+    conn.response_read_deadline_progress_bytes = completed + 1;
+    conn.resp_body_remaining = conn.response_read_deadline_post_commit_declared_body - completed;
+    conn.resp_body_sent = conn.response_header_buf.len() + completed;
+    IoEvent header = exact_response_deadline_send_event(loop, conn);
+    loop->dispatch_batch(&header, 1);
+    REQUIRE_GE(conn.fd, 0);
+    REQUIRE_EQ(conn.response_read_deadline_post_commit_phase,
+               ResponseReadDeadlinePostCommitPhase::BodySend);
+    CHECK(response_read_deadline_post_commit_is_stable(conn));
+    CHECK_EQ(conn.response_read_deadline_post_commit_downstream_submitted, completed + 1);
+    CHECK_EQ(conn.response_read_deadline_post_commit_inflight_body, 1);
+    CHECK_EQ(conn.upstream_send_len, 1u);
+    cleanup_prebuilt_d2(loop, fixture);
+}
+
 TEST(response_buffering_runtime,
      coherent_single_range_206_complete_and_fragmented_body_release_once) {
     for (const bool fragmented_body : {false, true}) {
@@ -70520,10 +70566,10 @@ TEST(response_buffering_runtime,
         REQUIRE(owner.saw_positive);
         REQUIRE_EQ(owner.positive_bytes, sizeof(kAdditional));
         const auto valid_owner = owner;
-        const u32 origin_received = conn.response_read_deadline_post_commit_origin_received;
+        const i64 origin_received = conn.response_read_deadline_post_commit_origin_received;
         const u32 progress_generation = conn.response_read_deadline_progress_generation;
         const u32 progress_episode = conn.response_read_deadline_progress_episode;
-        const u32 progress_bytes = conn.response_read_deadline_progress_bytes;
+        const i64 progress_bytes = conn.response_read_deadline_progress_bytes;
         const u64 timer_last_progress_ns = conn.response_read_timer_last_progress_ns;
         enum class OwnerForgery : u8 { NegativePositive, WidePositive, Reversed, WrongCount };
         for (const OwnerForgery owner_forgery : {OwnerForgery::NegativePositive,
@@ -73231,6 +73277,14 @@ TEST(response_buffering_runtime,
         }
         const IoEvent event =
             response_read_copy_event(conn, sizeof(kOrigin) - 1u, true, 0, sizeof(kOrigin) - 1u);
+        if (mutation == Mutation::None) {
+            CHECK_FALSE(loop->begin_complete_content_length_buffering(
+                conn, event, raw_header_end, i64{UINT32_MAX} + 1));
+            CHECK_EQ(conn.response_read_deadline_post_commit_phase,
+                     ResponseReadDeadlinePostCommitPhase::None);
+            CHECK_EQ(conn.response_read_deadline_post_commit_declared_body, 0);
+            CHECK_EQ(loop->backend.send_state[conn.id].remaining, 0u);
+        }
         const bool began = loop->begin_complete_content_length_buffering(
             conn, event, raw_header_end, response.content_length);
         CHECK_EQ(began, mutation == Mutation::None);
@@ -75690,7 +75744,7 @@ TEST(response_read_deadline_get_positive_cl,
 }
 
 TEST(response_read_deadline_get_positive_cl,
-     exact_origin_slice_capacity_is_admitted_and_max_plus_one_is_atomic_rejection) {
+     declared_length_may_exceed_current_origin_slice_capacity) {
     char header[128];
     u32 exact_cl = SlicePool::kSliceSize - 48u;
     u32 header_len = 0;
@@ -75710,7 +75764,10 @@ TEST(response_read_deadline_get_positive_cl,
         auto* loop = guard.loop;
         RouteConfig config{};
         REQUIRE(config.add_upstream("backend", 0x7F000001, 9000).has_value());
-        REQUIRE(add_bodyless_non_head_response_read_deadline_bundle(config));
+        // CompleteContentLength retains its separate body cap, covered by
+        // response_buffering_runtime.slice_boundary_and_body_limit_are_admitted_but_limit_plus_one_is_atomic.
+        REQUIRE(add_bodyless_non_head_response_read_deadline_bundle(
+            config, 5, ForwardResponseBufferingMode::None));
         PrebuiltD2Fixture fixture{};
         REQUIRE(stage_strict_read_timeout(loop, &config, nullptr, 0, &fixture, true));
         REQUIRE(arm_staged_response_read_deadline(loop, fixture));
@@ -75721,22 +75778,14 @@ TEST(response_read_deadline_get_positive_cl,
         REQUIRE_GT(n, 0);
         const u32 len = static_cast<u32>(n);
         REQUIRE_EQ(conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(header), len), len);
-        const u32 id = conn.id;
         const IoEvent response = response_read_copy_event(conn, len, true, 0, len);
         loop->dispatch_batch(&response, 1);
-        if (!overflow) {
-            REQUIRE_GE(conn.fd, 0);
-            CHECK_EQ(conn.response_read_deadline_post_commit_declared_body, exact_cl);
-            CHECK_EQ(conn.response_read_deadline_post_commit_raw_header_end, len);
-            CHECK_EQ(len + conn.response_read_deadline_post_commit_declared_body,
-                     conn.upstream_recv_buf.capacity());
-            cleanup_prebuilt_d2(loop, fixture);
-        } else {
-            CHECK_EQ(loop->conns[id].fd, -1);
-            CHECK_EQ(loop->backend.send_state[id].remaining, 0u);
-            CHECK_EQ(loop->conns[id].response_header_buf.len(), 0u);
-            release_closed_response_read_fixture(fixture);
-        }
+        REQUIRE_GE(conn.fd, 0);
+        CHECK_EQ(conn.response_read_deadline_post_commit_declared_body, declared);
+        CHECK_EQ(conn.response_read_deadline_post_commit_raw_header_end, len);
+        CHECK_EQ(len + conn.response_read_deadline_post_commit_declared_body,
+                 conn.upstream_recv_buf.capacity() + static_cast<u32>(overflow));
+        cleanup_prebuilt_d2(loop, fixture);
     }
 }
 

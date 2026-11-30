@@ -11248,23 +11248,25 @@ void on_complete_response_sent(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
 
-    const u32 header_len = conn.response_header_buf.len();
-    const u32 body_len = conn.response_read_deadline_post_commit_declared_body;
-    const u32 raw_header_end = conn.response_read_deadline_post_commit_raw_header_end;
-    const i64 header_body_len = static_cast<i64>(header_len) + static_cast<i64>(body_len);
-    const i64 raw_body_len = static_cast<i64>(raw_header_end) + static_cast<i64>(body_len);
-    if (header_body_len > static_cast<i64>(UINT32_MAX) ||
-        static_cast<u32>(ev.result) != static_cast<u32>(header_body_len) ||
+    const i64 header_len = conn.response_header_buf.len();
+    const i64 body_len = conn.response_read_deadline_post_commit_declared_body;
+    const i64 raw_header_end = conn.response_read_deadline_post_commit_raw_header_end;
+    if (header_len < 0 || body_len < 0 || raw_header_end < 0 || header_len > INT64_MAX - body_len ||
+        raw_header_end > INT64_MAX - body_len) {
+        loop->close_conn(conn);
+        return;
+    }
+    const i64 header_body_len = header_len + body_len;
+    const i64 raw_body_len = raw_header_end + body_len;
+    if (ev.result != header_body_len ||
         conn.response_read_deadline_post_commit_origin_received != body_len ||
         conn.response_read_deadline_post_commit_send_body != body_len ||
         conn.response_read_deadline_post_commit_downstream_submitted != body_len ||
         conn.response_read_deadline_post_commit_downstream_completed != 0 ||
         conn.response_read_deadline_post_commit_inflight_body != body_len ||
-        conn.resp_body_mode != BodyMode::ContentLength ||
-        static_cast<i64>(conn.resp_body_sent) != header_body_len || conn.resp_body_remaining != 0 ||
-        raw_body_len > static_cast<i64>(UINT32_MAX) ||
-        static_cast<i64>(conn.upstream_send_len) != raw_body_len ||
-        static_cast<i64>(conn.upstream_recv_buf.len()) != raw_body_len) {
+        conn.resp_body_mode != BodyMode::ContentLength || conn.resp_body_sent != header_body_len ||
+        conn.resp_body_remaining != 0 || conn.upstream_send_len != raw_body_len ||
+        conn.upstream_recv_buf.len() != raw_body_len) {
         loop->close_conn(conn);
         return;
     }
@@ -11304,7 +11306,7 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
             conn.upstream_recv_cancel_inflight || conn.upstream_recv_pause_rearm_pending ||
             conn.upstream_recv_paused_for_send || !conn.response_read_timer_owner_is_neutral())
             return;
-        if constexpr (requires(Loop* candidate, Connection& c, u32 target) {
+        if constexpr (requires(Loop* candidate, Connection& c, i64 target) {
                           candidate->finish_bounded_content_length_release(c, target, true, false);
                       }) {
             if (!loop->finish_bounded_content_length_release(
@@ -11320,16 +11322,17 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
             return;
         }
     }
-    const u32 received = conn.response_read_deadline_post_commit_origin_received;
-    const u32 completed = conn.response_read_deadline_post_commit_downstream_completed;
-    if (completed > received || static_cast<i64>(conn.buffered_response_len()) !=
-                                    static_cast<i64>(received) - static_cast<i64>(completed)) {
+    const i64 received = conn.response_read_deadline_post_commit_origin_received;
+    const i64 completed = conn.response_read_deadline_post_commit_downstream_completed;
+    if (completed > received ||
+        range_int{conn.buffered_response_len()}.template to<i64>() !=
+            range_int{received}.template to<i64>() - range_int{completed}.template to<i64>()) {
         loop->close_conn(conn);
         return;
     }
     const bool complete_buffering = forward_response_buffering_uses_content_length_machinery(
         conn.response_read_deadline_buffering);
-    const u32 publish_body =
+    const i64 publish_body =
         conn.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded
             ? conn.response_read_deadline_post_commit_release_target
         : complete_buffering ? conn.response_read_deadline_post_commit_send_body
@@ -11338,9 +11341,8 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
         loop->close_conn(conn);
         return;
     }
-    const u32 remaining =
-        static_cast<u32>(static_cast<i64>(publish_body) - static_cast<i64>(completed));
-    u32 front = conn.buffered_response_front_size();
+    const i64 remaining = publish_body - completed;
+    i64 front = conn.buffered_response_front_size();
     // Study: combine complete already-published nodes up to a byte budget.
     // Never wait for a node or clip the next one just to fill a vector.
     const bool study_gather = [loop] {
@@ -11351,14 +11353,16 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
     if (study_gather && !conn.tls_active && conn.response_body_tail.head &&
         conn.response_body_tail.head->next && conn.upstream_recv_buf.len() == 0) {
         const auto* next = conn.response_body_tail.head->next;
-        const u32 next_len =
-            static_cast<u32>(static_cast<i64>(next->len) - static_cast<i64>(next->offset));
-        if (next_len >= 32 * 1024) {
-            const u32 combined = conn.buffered_response_send_span_size();
-            if (combined <= remaining && combined <= 512 * 1024) front = combined;
+        const i64 next_len =
+            range_int{next->len}.template to<i64>() - range_int{next->offset}.template to<i64>();
+        constexpr i64 kGatherNodeMin = 32768;
+        constexpr i64 kGatherBudget = 524288;
+        if (next_len >= kGatherNodeMin) {
+            const i64 combined = conn.buffered_response_send_span_size();
+            if (combined <= remaining && combined <= kGatherBudget) front = combined;
         }
     }
-    const u32 available = remaining < front ? remaining : front;
+    const i64 available = remaining < front ? remaining : front;
     if (available == 0) {
         if (conn.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded &&
             !conn.response_read_deadline_post_commit_close_after_drain &&
@@ -11367,14 +11371,21 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
         const bool combined_send_marker =
             conn.response_read_deadline_send_kind == ResponseReadDeadlineSendKind::Combined ||
             conn.on_send == &on_complete_response_sent<Loop>;
-        const u32 combined_header_len = conn.response_header_buf.len();
-        const u32 combined_body_len = conn.response_read_deadline_post_commit_declared_body;
+        const i64 combined_header_len = conn.response_header_buf.len();
+        const i64 combined_body_len = conn.response_read_deadline_post_commit_declared_body;
+        const bool response_body_sent_valid =
+            combined_header_len >= 0 && publish_body >= 0 &&
+            combined_header_len <= INT64_MAX - publish_body &&
+            conn.resp_body_sent == combined_header_len + publish_body;
+        i64 combined_total = 0;
+        const bool kCombinedTotalValid =
+            combined_header_len >= 0 && combined_body_len >= 0 &&
+            combined_header_len <= INT64_MAX - combined_body_len &&
+            (combined_total = combined_header_len + combined_body_len, true);
         const bool combined_terminal_valid =
-            combined_body_len != 0 &&
-            static_cast<i64>(combined_header_len) + static_cast<i64>(combined_body_len) <=
-                static_cast<i64>(UINT32_MAX) &&
-            complete_buffering && conn.state == ConnState::Sending && conn.req_start_us != 0 &&
-            !conn.epoch_held && conn.on_send == &on_complete_response_sent<Loop> &&
+            combined_body_len != 0 && kCombinedTotalValid && complete_buffering &&
+            conn.state == ConnState::Sending && conn.req_start_us != 0 && !conn.epoch_held &&
+            conn.on_send == &on_complete_response_sent<Loop> &&
             conn.response_read_deadline_send_kind == ResponseReadDeadlineSendKind::Combined &&
             !conn.response_read_deadline_send_owner_active &&
             conn.response_read_deadline_send_owner_generation != 0 &&
@@ -11395,13 +11406,10 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
             conn.response_read_deadline_post_commit_inflight_body == 0 &&
             conn.response_read_deadline_post_commit_declared_body == combined_body_len &&
             conn.response_read_deadline_send_src == conn.response_header_buf.data() &&
-            static_cast<i64>(conn.response_read_deadline_send_len) ==
-                static_cast<i64>(combined_header_len) + static_cast<i64>(combined_body_len) &&
+            conn.response_read_deadline_send_len == combined_total &&
             conn.response_read_deadline_send_fd == conn.fd && conn.resp_body_remaining == 0 &&
-            static_cast<i64>(conn.resp_body_sent) ==
-                static_cast<i64>(combined_header_len) + static_cast<i64>(combined_body_len) &&
-            conn.upstream_send_len == 0 && conn.upstream_recv_buf.len() == 0 && !conn.send_armed &&
-            conn.send_progress == 0;
+            conn.resp_body_sent == combined_total && conn.upstream_send_len == 0 &&
+            conn.upstream_recv_buf.len() == 0 && !conn.send_armed && conn.send_progress == 0;
         if (combined_send_marker && !combined_terminal_valid) {
             loop->close_conn(conn);
             return;
@@ -11418,13 +11426,12 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
                 conn.response_read_deadline_post_commit_inflight_body == 0 && !conn.send_armed &&
                 !conn.response_read_deadline_send_owner_active && conn.send_progress == 0 &&
                 (conn.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded
-                     ? static_cast<i64>(conn.resp_body_remaining) ==
-                           static_cast<i64>(conn.response_read_deadline_post_commit_declared_body) -
-                               static_cast<i64>(publish_body)
+                     ? range_int{conn.resp_body_remaining}.template to<i64>() ==
+                           range_int{conn.response_read_deadline_post_commit_declared_body}
+                                   .template to<i64>() -
+                               range_int{publish_body}.template to<i64>()
                      : conn.resp_body_remaining == 0) &&
-                static_cast<i64>(conn.resp_body_sent) ==
-                    static_cast<i64>(conn.response_header_buf.len()) +
-                        static_cast<i64>(publish_body);
+                response_body_sent_valid;
             const bool combined_completion_valid = combined_terminal_valid;
             const bool completion_callback_valid =
                 publish_body == 0
@@ -11481,21 +11488,21 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
         }
         return;
     }
-    if (conn.response_read_deadline_post_commit_downstream_submitted != completed ||
-        available > conn.resp_body_remaining) {
+    if (available <= 0 || available > UINT32_MAX || available > front ||
+        conn.response_read_deadline_post_commit_downstream_submitted != completed ||
+        completed < 0 || available > INT64_MAX - completed || conn.resp_body_sent < 0 ||
+        available > INT64_MAX - conn.resp_body_sent || available > conn.resp_body_remaining) {
         loop->close_conn(conn);
         return;
     }
-    conn.response_read_deadline_post_commit_downstream_submitted = u32(
-        range_int{conn.response_read_deadline_post_commit_downstream_submitted}.template to<i64>() +
-        range_int{available}.template to<i64>());
+    conn.response_read_deadline_post_commit_downstream_submitted = completed + available;
     conn.response_read_deadline_post_commit_inflight_body = available;
     conn.resp_body_remaining -= range_int{available}.template to<i64>();
     conn.resp_body_sent += range_int{available}.template to<i64>();
-    conn.upstream_send_len = available;
+    conn.upstream_send_len = static_cast<u32>(available);
     conn.response_read_deadline_post_commit_phase = ResponseReadDeadlinePostCommitPhase::BodySend;
     conn.transition_to_sending(&on_response_body_sent<Loop>);
-    if (!client_send(loop, conn, conn.buffered_response_data(), available))
+    if (!client_send(loop, conn, conn.buffered_response_data(), static_cast<u32>(available)))
         close_conn_if_live(loop, conn);
 }
 
@@ -11975,7 +11982,10 @@ void on_response_body_sent(void* lp, Connection& conn, IoEvent ev) {
 
     if (conn.response_read_deadline_post_commit_phase !=
         ResponseReadDeadlinePostCommitPhase::None) {
-        const u32 inflight = conn.response_read_deadline_post_commit_inflight_body;
+        const i64 inflight = conn.response_read_deadline_post_commit_inflight_body;
+        const i64 completed = conn.response_read_deadline_post_commit_downstream_completed;
+        const i64 declared = conn.response_read_deadline_post_commit_declared_body;
+        i64 next_completed = 0;
         const bool send_owner_valid = [&]() {
             if constexpr (requires(
                               const Loop* candidate, const Connection& c, const IoEvent& event) {
@@ -11987,23 +11997,20 @@ void on_response_body_sent(void* lp, Connection& conn, IoEvent ev) {
             }
             return false;
         }();
-        if (!send_owner_valid || ev.result <= 0 || static_cast<u32>(ev.result) != inflight ||
-            inflight == 0 ||
+        if (!send_owner_valid || ev.result <= 0 || ev.result != inflight || inflight == 0 ||
             conn.response_read_deadline_post_commit_phase !=
                 ResponseReadDeadlinePostCommitPhase::BodySend ||
             !response_read_deadline_post_commit_is_stable(conn) ||
             conn.upstream_send_len != inflight ||
-            !conn.buffered_response_send_range_is_valid(inflight) ||
-            static_cast<i64>(conn.response_read_deadline_post_commit_downstream_completed) +
-                    static_cast<i64>(inflight) >
-                static_cast<i64>(UINT32_MAX)) {
+            !conn.buffered_response_send_range_is_valid(inflight) || completed < 0 ||
+            declared < 0 || completed > declared || inflight > declared - completed ||
+            completed > INT64_MAX - inflight) {
             loop->close_conn(conn);
             return;
         }
+        next_completed = completed + inflight;
         conn.clear_response_read_deadline_send_owner();
-        conn.response_read_deadline_post_commit_downstream_completed = static_cast<u32>(
-            static_cast<i64>(conn.response_read_deadline_post_commit_downstream_completed) +
-            static_cast<i64>(inflight));
+        conn.response_read_deadline_post_commit_downstream_completed = next_completed;
         if constexpr (requires { loop->study_completed_responses; }) {
             ++loop->study_body_sends;
             if (conn.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded &&
@@ -16830,11 +16837,8 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             strict_common && resp.status_code == 200 && !fixed_upload &&
             explicit_buffering == ForwardResponseBufferingMode::None &&
             explicit_method == static_cast<u8>(LogHttpMethod::Get) && resp.content_length > 0 &&
-            raw_header_end <= conn.upstream_recv_buf.capacity() &&
-            static_cast<i64>(resp.content_length) <=
-                static_cast<i64>(conn.upstream_recv_buf.capacity()) -
-                    static_cast<i64>(raw_header_end) &&
-            raw_body_len >= 0 && raw_body_len <= static_cast<i64>(resp.content_length);
+            raw_header_end <= conn.upstream_recv_buf.capacity() && raw_body_len >= 0 &&
+            raw_body_len <= static_cast<i64>(resp.content_length);
         const bool strict_positive_head =
             strict_common && fixed_upload_head &&
             explicit_buffering == ForwardResponseBufferingMode::None && resp.status_code == 200 &&
@@ -16947,7 +16951,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                                        Connection& c,
                                        const IoEvent& event,
                                        u32 header_end,
-                                       u32 declared) {
+                                       i64 declared) {
                                   candidate->begin_complete_content_length_buffering(
                                       c, event, header_end, declared);
                               }) {
@@ -16964,7 +16968,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                                    Connection& c,
                                    const IoEvent& event,
                                    u32 header_end,
-                                   u32 declared) {
+                                   i64 declared) {
                               candidate->begin_response_read_deadline_body_stream(
                                   c, event, header_end, declared);
                           }) {

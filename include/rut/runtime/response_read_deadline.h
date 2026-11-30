@@ -254,10 +254,10 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
     return true;
 }
 
-inline bool complete_content_length_parsed_header_matches(
+[[nodiscard]] inline bool complete_content_length_parsed_header_matches(
     const Connection& c,
     const ParsedResponse& parsed,
-    u32 declared_body,
+    i64 declared_body,
     CompleteContentLengthResponseClassification* out_classification = nullptr) {
     if (c.request_config == nullptr ||
         !c.request_config->response_policy_id_is_valid(c.response_policy_id))
@@ -311,9 +311,9 @@ inline bool complete_content_length_parsed_header_matches(
     return true;
 }
 
-inline bool complete_content_length_pinned_header_matches(
+[[nodiscard]] inline bool complete_content_length_pinned_header_matches(
     const Connection& c,
-    u32 declared_body,
+    i64 declared_body,
     CompleteContentLengthResponseClassification* out_classification = nullptr) {
     if (c.response_header_buf.data() == nullptr || c.response_header_buf.len() == 0) return false;
     HttpResponseParser parser;
@@ -328,12 +328,13 @@ inline bool complete_content_length_pinned_header_matches(
         c, parsed, declared_body, out_classification);
 }
 
-inline bool complete_content_length_raw_origin_matches_pinned(
+[[nodiscard]] inline bool complete_content_length_raw_origin_matches_pinned(
     const Connection& c,
-    u32 raw_header_end,
-    u32 declared_body,
+    i64 raw_header_end,
+    i64 declared_body,
     CompleteContentLengthResponseClassification* out_classification = nullptr) {
-    if (raw_header_end == 0 || raw_header_end > c.upstream_recv_buf.len() ||
+    if (raw_header_end <= 0 || raw_header_end > c.upstream_recv_buf.len() ||
+        raw_header_end > UINT32_MAX || declared_body < 0 ||
         c.response_header_buf.data() == nullptr || c.response_header_buf.len() == 0)
         return false;
 
@@ -341,7 +342,8 @@ inline bool complete_content_length_raw_origin_matches_pinned(
     ParsedResponse raw;
     raw_parser.reset();
     raw.reset();
-    if (raw_parser.parse(c.upstream_recv_buf.data(), raw_header_end, &raw) !=
+    const u32 raw_header_end_u32 = static_cast<u32>(raw_header_end);
+    if (raw_parser.parse(c.upstream_recv_buf.data(), raw_header_end_u32, &raw) !=
             ParseStatus::Complete ||
         raw_parser.header_end != raw_header_end || raw.version != HttpVersion::Http11 ||
         raw.status_code != c.resp_status || raw.content_length_count != 1 ||
@@ -1810,6 +1812,16 @@ inline bool response_read_deadline_tls_output_is_settled(const Connection& c) {
 inline bool response_read_deadline_owner_is_stable(const Connection& c,
                                                    Connection::Callback expected_upstream_recv,
                                                    ResponseReadDeadlineOwnerPhase phase) {
+    if (c.response_read_deadline_progress_bytes < 0 ||
+        c.response_read_deadline_post_commit_raw_header_end < 0 ||
+        c.response_read_deadline_post_commit_declared_body < 0 ||
+        c.response_read_deadline_post_commit_origin_received < 0 ||
+        c.response_read_deadline_post_commit_downstream_submitted < 0 ||
+        c.response_read_deadline_post_commit_downstream_completed < 0 ||
+        c.response_read_deadline_post_commit_inflight_body < 0 ||
+        c.response_read_deadline_post_commit_release_target < 0 ||
+        c.response_read_deadline_post_commit_send_body < 0)
+        return false;
     const RouteConfig* cfg = c.request_config;
     const u16 bundle_id = c.response_read_deadline_bundle_id;
     if (cfg == nullptr || c.response_read_deadline_profile == ResponseReadDeadlineProfile::None ||
@@ -1990,17 +2002,20 @@ inline bool response_read_deadline_owner_is_stable(const Connection& c,
           c.response_read_deadline_method == static_cast<u8>(LogHttpMethod::Get))) &&
         response_read_deadline_route_method_matches(c.response_read_deadline_method,
                                                     c.response_read_deadline_route_method) &&
-        c.response_read_deadline_post_commit_declared_body != 0 &&
-        c.response_read_deadline_post_commit_raw_header_end != 0 &&
+        c.response_read_deadline_post_commit_declared_body > 0 &&
+        c.response_read_deadline_post_commit_raw_header_end > 0 &&
         c.response_read_deadline_post_commit_origin_received <=
             c.response_read_deadline_post_commit_declared_body &&
         c.response_read_deadline_post_commit_downstream_completed <=
             c.response_read_deadline_post_commit_downstream_submitted &&
         c.response_read_deadline_post_commit_downstream_submitted <=
             c.response_read_deadline_post_commit_origin_received &&
-        static_cast<i64>(c.response_read_deadline_post_commit_inflight_body) <=
-            static_cast<i64>(c.response_read_deadline_post_commit_downstream_submitted) -
-                static_cast<i64>(c.response_read_deadline_post_commit_downstream_completed);
+        c.response_read_deadline_post_commit_inflight_body >= 0 &&
+        c.response_read_deadline_post_commit_downstream_completed >= 0 &&
+        c.response_read_deadline_post_commit_downstream_submitted >= 0 &&
+        c.response_read_deadline_post_commit_inflight_body <=
+            c.response_read_deadline_post_commit_downstream_submitted -
+                c.response_read_deadline_post_commit_downstream_completed;
     if (post_commit && !post_commit_owner) return false;
     if (complete_buffering && !bodyless_post_commit && !fixed_upload_post_commit) return false;
     if (complete_buffering) {
@@ -2287,8 +2302,8 @@ inline bool fixed_upload_head_after_host_precise_progress_is_stable(
 // retained origin body; the Buffer length intentionally remains header-only.
 inline bool response_read_deadline_combined_send_frame_is_stable(const Connection& c) {
     const u32 header_len = c.response_header_buf.len();
-    const u32 body_len = c.response_read_deadline_post_commit_declared_body;
-    const u32 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
+    const i64 body_len = c.response_read_deadline_post_commit_declared_body;
+    const i64 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
     if (c.response_read_deadline_post_commit_phase !=
             ResponseReadDeadlinePostCommitPhase::CombinedSend ||
         !forward_response_buffering_uses_content_length_machinery(
@@ -2296,8 +2311,9 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
         c.response_read_deadline_state != ResponseReadDeadlineState::BodyComplete ||
         c.response_read_deadline_post_commit_response_class !=
             CompleteContentLengthResponseClass::BoundedPositiveBody ||
-        header_len == 0 || body_len == 0 || c.response_header_buf.data() == nullptr ||
-        c.upstream_recv_buf.data() == nullptr || header_len > c.response_header_buf.capacity() ||
+        header_len == 0 || body_len <= 0 || raw_header_end <= 0 ||
+        c.response_header_buf.data() == nullptr || c.upstream_recv_buf.data() == nullptr ||
+        header_len > c.response_header_buf.capacity() ||
         static_cast<i64>(body_len) >
             c.response_header_buf.capacity() - static_cast<i64>(header_len) ||
         raw_header_end == 0 || raw_header_end > c.upstream_recv_buf.capacity() ||
@@ -2305,10 +2321,12 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
             c.upstream_recv_buf.capacity() - static_cast<i64>(raw_header_end))
         return false;
 
-    const u32 send_len =
-        static_cast<u32>(static_cast<i64>(header_len) + static_cast<i64>(body_len));
-    const u32 retained_len =
-        static_cast<u32>(static_cast<i64>(raw_header_end) + static_cast<i64>(body_len));
+    const i64 header = range_int{header_len}.template to<i64>();
+    const i64 send_len_i64 = header + body_len;
+    const i64 retained_len_i64 = raw_header_end + body_len;
+    if (send_len_i64 > UINT32_MAX || retained_len_i64 > UINT32_MAX) return false;
+    const u32 send_len = static_cast<u32>(send_len_i64);
+    const u32 retained_len = static_cast<u32>(retained_len_i64);
     return c.response_read_deadline_post_commit_origin_received == body_len &&
            c.response_read_deadline_post_commit_send_body == body_len &&
            c.response_read_deadline_post_commit_downstream_submitted == body_len &&
@@ -2332,6 +2350,16 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
 }
 
 inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
+    if (c.response_read_deadline_progress_bytes < 0 ||
+        c.response_read_deadline_post_commit_raw_header_end < 0 ||
+        c.response_read_deadline_post_commit_declared_body < 0 ||
+        c.response_read_deadline_post_commit_origin_received < 0 ||
+        c.response_read_deadline_post_commit_downstream_submitted < 0 ||
+        c.response_read_deadline_post_commit_downstream_completed < 0 ||
+        c.response_read_deadline_post_commit_inflight_body < 0 ||
+        c.response_read_deadline_post_commit_release_target < 0 ||
+        c.response_read_deadline_post_commit_send_body < 0)
+        return false;
     const RouteConfig* cfg = c.request_config;
     const u16 bundle_id = c.response_read_deadline_bundle_id;
     const bool complete_buffering = forward_response_buffering_uses_content_length_machinery(
@@ -2382,24 +2410,20 @@ inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
         !episode_stable || !profile_stable || c.response_read_deadline_method != c.req_method ||
         !response_read_deadline_route_method_matches(c.req_method,
                                                      c.response_read_deadline_route_method) ||
-        c.response_read_deadline_post_commit_raw_header_end == 0 ||
-        c.response_read_deadline_post_commit_declared_body == 0 ||
+        c.response_read_deadline_post_commit_raw_header_end <= 0 ||
+        c.response_read_deadline_post_commit_declared_body <= 0 ||
         c.response_read_deadline_post_commit_raw_header_end > c.upstream_recv_buf.capacity() ||
-        c.response_read_deadline_post_commit_declared_body >
-            (complete_buffering
-                 ? ResponseBodyChain::kMaxBody
-                 : static_cast<u32>(
-                       c.upstream_recv_buf.capacity() -
-                       static_cast<i64>(c.response_read_deadline_post_commit_raw_header_end))) ||
+        (complete_buffering &&
+         c.response_read_deadline_post_commit_declared_body > ResponseBodyChain::kMaxBody) ||
         c.response_read_deadline_post_commit_origin_received >
             c.response_read_deadline_post_commit_declared_body ||
         c.response_read_deadline_post_commit_downstream_completed >
             c.response_read_deadline_post_commit_downstream_submitted ||
         c.response_read_deadline_post_commit_downstream_submitted >
             c.response_read_deadline_post_commit_origin_received ||
-        static_cast<i64>(c.response_read_deadline_post_commit_inflight_body) >
-            static_cast<i64>(c.response_read_deadline_post_commit_downstream_submitted) -
-                static_cast<i64>(c.response_read_deadline_post_commit_downstream_completed) ||
+        c.response_read_deadline_post_commit_inflight_body >
+            c.response_read_deadline_post_commit_downstream_submitted -
+                c.response_read_deadline_post_commit_downstream_completed ||
         c.protocol != ConnProtocol::Http11 ||
         (c.tls_active && !response_read_deadline_tls_complete_get_profile_is_stable(c)) ||
         c.h2 != nullptr || c.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
@@ -2523,24 +2547,25 @@ inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
     // mutating only the terminal selector.  Keep these checks active after
     // raw-header consumption as well as at HeaderSend.
     if (!collecting && complete_buffering) {
-        const u32 selected = c.response_read_deadline_post_commit_send_body;
-        const u32 submitted = c.response_read_deadline_post_commit_downstream_submitted;
-        const u32 completed = c.response_read_deadline_post_commit_downstream_completed;
-        const u32 inflight = c.response_read_deadline_post_commit_inflight_body;
+        const i64 selected = c.response_read_deadline_post_commit_send_body;
+        const i64 submitted = c.response_read_deadline_post_commit_downstream_submitted;
+        const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+        const i64 inflight = c.response_read_deadline_post_commit_inflight_body;
+        const i64 declared = c.response_read_deadline_post_commit_declared_body;
         const u32 header_len = c.response_header_buf.len();
-        if (submitted > selected || completed > submitted ||
-            static_cast<i64>(inflight) >
-                static_cast<i64>(submitted) - static_cast<i64>(completed) ||
+        const i64 header = range_int{header_len}.template to<i64>();
+        if (selected < 0 || submitted < 0 || completed < 0 || inflight < 0 || declared < 0 ||
+            completed > submitted || submitted > selected || submitted > declared ||
+            selected > declared || inflight > submitted - completed ||
             selected > c.response_read_deadline_post_commit_origin_received ||
-            c.resp_body_mode != BodyMode::ContentLength || c.resp_body_sent < header_len ||
-            static_cast<i64>(c.resp_body_sent) - static_cast<i64>(header_len) != submitted ||
-            c.resp_body_remaining !=
-                (c.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded
-                     ? static_cast<u32>(
-                           static_cast<i64>(c.response_read_deadline_post_commit_declared_body) -
-                           static_cast<i64>(submitted))
-                     : static_cast<u32>(static_cast<i64>(selected) - static_cast<i64>(submitted))))
+            c.resp_body_mode != BodyMode::ContentLength || c.resp_body_sent < header ||
+            c.resp_body_sent - header != submitted)
             return false;
+        const i64 remaining =
+            c.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded
+                ? declared - submitted
+                : selected - submitted;
+        if (c.resp_body_remaining != remaining) return false;
         if (selected == 0 &&
             c.response_read_deadline_buffering != ForwardResponseBufferingMode::Bounded) {
             if (submitted != 0 || completed != 0 || inflight != 0 ||

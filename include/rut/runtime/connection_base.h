@@ -996,30 +996,30 @@ struct ConnectionBase {
     // incomplete-header re-arms; cleared with active deadline ownership.
     u32 response_read_deadline_progress_generation;
     u32 response_read_deadline_progress_episode;
-    u32 response_read_deadline_progress_bytes;
+    i64 response_read_deadline_progress_bytes;
     // Bounded positive-Content-Length response owner.  This is selected only
     // after the strict GET response header is fully validated.  The counters
     // are monotonic across recv-buffer compaction and downstream send gaps.
     ResponseReadDeadlinePostCommitPhase response_read_deadline_post_commit_phase;
     u32 response_read_deadline_post_commit_generation;
     u32 response_read_deadline_post_commit_episode;
-    u32 response_read_deadline_post_commit_raw_header_end;
-    u32 response_read_deadline_post_commit_declared_body;
+    i64 response_read_deadline_post_commit_raw_header_end;
+    i64 response_read_deadline_post_commit_declared_body;
     CompleteContentLengthResponseClass response_read_deadline_post_commit_response_class;
     u64 response_read_deadline_post_commit_range_first;
     u64 response_read_deadline_post_commit_range_last;
     u64 response_read_deadline_post_commit_range_total;
-    u32 response_read_deadline_post_commit_origin_received;
-    u32 response_read_deadline_post_commit_downstream_submitted;
-    u32 response_read_deadline_post_commit_downstream_completed;
-    u32 response_read_deadline_post_commit_inflight_body;
+    i64 response_read_deadline_post_commit_origin_received;
+    i64 response_read_deadline_post_commit_downstream_submitted;
+    i64 response_read_deadline_post_commit_downstream_completed;
+    i64 response_read_deadline_post_commit_inflight_body;
     // Monotonic body prefix permitted downstream by bounded raw-upstream
     // buffer releases. CompleteContentLength leaves this zero.
-    u32 response_read_deadline_post_commit_release_target;
+    i64 response_read_deadline_post_commit_release_target;
     // For the complete-Content-Length barrier this is the exact body prefix
     // selected for publication.  It equals declared_body on success, zero on
     // inactivity, and origin_received on a clean premature EOF.
-    u32 response_read_deadline_post_commit_send_body;
+    i64 response_read_deadline_post_commit_send_body;
     bool response_read_deadline_post_commit_close_after_drain;
     bool response_read_deadline_post_commit_terminal_pending;
     bool response_read_deadline_post_commit_pump_pending;
@@ -1277,24 +1277,24 @@ struct ConnectionBase {
         visit(c.response_read_deadline_state, ResponseReadDeadlineState::None);
         visit(c.response_read_deadline_progress_generation, u32{0});
         visit(c.response_read_deadline_progress_episode, u32{0});
-        visit(c.response_read_deadline_progress_bytes, u32{0});
+        visit(c.response_read_deadline_progress_bytes, i64{});
         visit(c.response_read_deadline_post_commit_phase,
               ResponseReadDeadlinePostCommitPhase::None);
         visit(c.response_read_deadline_post_commit_generation, u32{0});
         visit(c.response_read_deadline_post_commit_episode, u32{0});
-        visit(c.response_read_deadline_post_commit_raw_header_end, u32{0});
-        visit(c.response_read_deadline_post_commit_declared_body, u32{0});
+        visit(c.response_read_deadline_post_commit_raw_header_end, i64{});
+        visit(c.response_read_deadline_post_commit_declared_body, i64{});
         visit(c.response_read_deadline_post_commit_response_class,
               CompleteContentLengthResponseClass::Unsupported);
         visit(c.response_read_deadline_post_commit_range_first, u64{0});
         visit(c.response_read_deadline_post_commit_range_last, u64{0});
         visit(c.response_read_deadline_post_commit_range_total, u64{0});
-        visit(c.response_read_deadline_post_commit_origin_received, u32{0});
-        visit(c.response_read_deadline_post_commit_downstream_submitted, u32{0});
-        visit(c.response_read_deadline_post_commit_downstream_completed, u32{0});
-        visit(c.response_read_deadline_post_commit_inflight_body, u32{0});
-        visit(c.response_read_deadline_post_commit_release_target, u32{0});
-        visit(c.response_read_deadline_post_commit_send_body, u32{0});
+        visit(c.response_read_deadline_post_commit_origin_received, i64{});
+        visit(c.response_read_deadline_post_commit_downstream_submitted, i64{});
+        visit(c.response_read_deadline_post_commit_downstream_completed, i64{});
+        visit(c.response_read_deadline_post_commit_inflight_body, i64{});
+        visit(c.response_read_deadline_post_commit_release_target, i64{});
+        visit(c.response_read_deadline_post_commit_send_body, i64{});
         visit(c.response_read_deadline_post_commit_close_after_drain, false);
         visit(c.response_read_deadline_post_commit_terminal_pending, false);
         visit(c.response_read_deadline_post_commit_pump_pending, false);
@@ -1345,23 +1345,23 @@ struct ConnectionBase {
         };
         check(response_read_deadline_progress_generation, u32{0});
         check(response_read_deadline_progress_episode, u32{0});
-        check(response_read_deadline_progress_bytes, u32{0});
+        check(response_read_deadline_progress_bytes, i64{});
         check(response_read_deadline_post_commit_phase, ResponseReadDeadlinePostCommitPhase::None);
         check(response_read_deadline_post_commit_generation, u32{0});
         check(response_read_deadline_post_commit_episode, u32{0});
-        check(response_read_deadline_post_commit_raw_header_end, u32{0});
-        check(response_read_deadline_post_commit_declared_body, u32{0});
+        check(response_read_deadline_post_commit_raw_header_end, i64{});
+        check(response_read_deadline_post_commit_declared_body, i64{});
         check(response_read_deadline_post_commit_response_class,
               CompleteContentLengthResponseClass::Unsupported);
         check(response_read_deadline_post_commit_range_first, u64{0});
         check(response_read_deadline_post_commit_range_last, u64{0});
         check(response_read_deadline_post_commit_range_total, u64{0});
-        check(response_read_deadline_post_commit_origin_received, u32{0});
-        check(response_read_deadline_post_commit_downstream_submitted, u32{0});
-        check(response_read_deadline_post_commit_downstream_completed, u32{0});
-        check(response_read_deadline_post_commit_inflight_body, u32{0});
-        check(response_read_deadline_post_commit_release_target, u32{0});
-        check(response_read_deadline_post_commit_send_body, u32{0});
+        check(response_read_deadline_post_commit_origin_received, i64{});
+        check(response_read_deadline_post_commit_downstream_submitted, i64{});
+        check(response_read_deadline_post_commit_downstream_completed, i64{});
+        check(response_read_deadline_post_commit_inflight_body, i64{});
+        check(response_read_deadline_post_commit_release_target, i64{});
+        check(response_read_deadline_post_commit_send_body, i64{});
         check(response_read_deadline_post_commit_close_after_drain, false);
         check(response_read_deadline_post_commit_terminal_pending, false);
         check(response_read_deadline_post_commit_pump_pending, false);
