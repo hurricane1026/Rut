@@ -26,10 +26,10 @@ rut::u8 rut_helper_ip_in_cidr(rut::u32 ip_net, const char* cidr, rut::u32 cidr_l
 // Strict signed decimal parsing. Always initializes output, including on failure.
 rut::u8 rut_helper_parse_int(const char* data, rut::u32 length, rut::u32 bits, rut::i64* output);
 // Raw byte search; returns an absolute byte offset, or -1 for missing/invalid input.
-rut::i32 rut_helper_bytes_find(const char* data,
-                               rut::u32 length,
+[[nodiscard]] rut::i32 rut_helper_bytes_find(const char* data,
+                               rut::i64 length,
                                const char* delimiter,
-                               rut::u32 delimiter_length,
+                               rut::i64 delimiter_length,
                                rut::i32 start);
 void* rut_helper_http_call_frame(
     void* conn, void* ctx, rut::u64 size, const rut::u8* request, rut::u32 length);
@@ -169,12 +169,12 @@ rut::u8 rut_helper_regex_replace(void* conn,
                                  const char** output,
                                  rut::u32* output_length);
 
-void* rut_helper_str_split(void* conn,
-                           void* arena,
-                           const char* data,
-                           rut::u32 length,
-                           const char* separator,
-                           rut::u32 separator_length);
+[[nodiscard]] void* rut_helper_str_split(void* conn,
+                                         void* arena,
+                                         const char* data,
+                                         rut::i64 length,
+                                         const char* separator,
+                                         rut::i64 separator_length);
 
 // Collect at most 64 raw query values; returned strings own request-arena copies.
 void* rut_helper_req_query_all(void* conn,
@@ -350,7 +350,10 @@ void rut_helper_uuid(
 // ── String Operations ──────────────────────────────────────────────
 
 // Check if string s has prefix pfx. Returns 1 (true) or 0 (false).
-rut::u8 rut_helper_str_has_prefix(const char* s, rut::u32 s_len, const char* pfx, rut::u32 pfx_len);
+[[nodiscard]] rut::u8 rut_helper_str_has_prefix(const char* s,
+                                                rut::i64 s_len,
+                                                const char* pfx,
+                                                rut::i64 pfx_len);
 
 // Bounded HTTP token subset matching; case_sensitive is a canonical boolean.
 [[nodiscard]] rut::u8 rut_helper_http_token_list_allows(const char* allowed,
@@ -422,25 +425,34 @@ rut::u8 rut_helper_str_has_prefix(const char* s, rut::u32 s_len, const char* pfx
                                                          rut::i64 b_len);
 
 // Check if two strings are equal. Returns 1 (true) or 0 (false).
-rut::u8 rut_helper_str_eq(const char* a, rut::u32 a_len, const char* b, rut::u32 b_len);
+[[nodiscard]] rut::u8 rut_helper_str_eq(const char* a,
+                                        rut::i64 a_len,
+                                        const char* b,
+                                        rut::i64 b_len);
 // Byte substring search; empty needles match without accessing either buffer.
-rut::u8 rut_helper_str_contains(const char* text,
-                                rut::u32 text_len,
-                                const char* needle,
-                                rut::u32 needle_len);
+[[nodiscard]] rut::u8 rut_helper_str_contains(const char* text,
+                                              rut::i64 text_len,
+                                              const char* needle,
+                                              rut::i64 needle_len);
 
 // Begin a synchronous post-upgrade message evaluation. The previous message's
 // temporary values have already been copied into owned send storage.
 void rut_helper_ws_begin_message(void* conn);
-rut::u32 rut_helper_ws_forward(void* conn, const char* payload, rut::u32 len, rut::u8 opcode);
-rut::u32 rut_helper_ws_close(void* conn, rut::i32 code, const char* reason, rut::u32 len);
+[[nodiscard]] rut::u32 rut_helper_ws_forward(void* conn,
+                                             const char* payload,
+                                             rut::i64 len,
+                                             rut::u8 opcode);
+[[nodiscard]] rut::u32 rut_helper_ws_close(void* conn,
+                                           rut::i64 code,
+                                           const char* reason,
+                                           rut::i64 len);
 // Downstream connection metadata, borrowed only during the synchronous message callback.
 rut::u32 rut_helper_ws_connection_scalar(void* conn, rut::u32 field);
 void rut_helper_ws_close_reason(void* conn,
                                 rut::u32 field,
                                 const char** out_ptr,
-                                rut::u32* out_len);
-void rut_helper_ws_connection_subprotocol(void* conn, const char** out_ptr, rut::u32* out_len);
+                                rut::i64* out_len);
+void rut_helper_ws_connection_subprotocol(void* conn, const char** out_ptr, rut::i64* out_len);
 
 // Validate a bounded complete JSON payload without publishing a document or allocating.
 rut::u8 rut_helper_ws_json_valid(const char* payload, rut::u64 len);
@@ -524,7 +536,10 @@ rut::u8 rut_helper_ws_json_count_compare_at_path(const char* payload,
                                                  rut::u8 comparison);
 
 // Lexicographic string comparison. Returns <0, 0, >0 like strcmp.
-rut::i32 rut_helper_str_cmp(const char* a, rut::u32 a_len, const char* b, rut::u32 b_len);
+[[nodiscard]] rut::i32 rut_helper_str_cmp(const char* a,
+                                          rut::i64 a_len,
+                                          const char* b,
+                                          rut::i64 b_len);
 
 // Compile/free a regular-expression database for full-match scans.
 void* rut_helper_regex_compile(const char* pattern, rut::u32 pattern_len);
@@ -538,11 +553,11 @@ bool rut_helper_regex_serialize(void* db, char** bytes, rut::u64* length);
 void* rut_helper_regex_deserialize(const char* bytes, rut::u64 length);
 
 // Full regular-expression match using a precompiled database.
-rut::u8 rut_helper_str_regex_match(const char* s, rut::u32 s_len, void* db);
+[[nodiscard]] rut::u8 rut_helper_str_regex_match(const char* s, rut::i64 s_len, void* db);
 
 // Full-match tri-state result: 0 no match, 1 match, 2 scan/resource failure.
 // Message callbacks must close on failure before applying Boolean operators.
-rut::u8 rut_helper_str_regex_result(const char* s, rut::u32 s_len, void* db);
+[[nodiscard]] rut::u8 rut_helper_str_regex_result(const char* s, rut::i64 s_len, void* db);
 
 // Returns 1 when the Vectorscan backend is available.
 rut::u8 rut_helper_regex_backend_available();
@@ -557,40 +572,40 @@ rut::u8 rut_helper_regex_backend_available();
 void rut_helper_regex_serialized_free(void* database, char* bytes, rut::u64 length);
 
 // Byte-exact suffix predicate; empty needle matches any valid String.
-rut::u8 rut_helper_str_has_suffix(const char* text,
-                                  rut::u32 size,
-                                  const char* needle,
-                                  rut::u32 needle_size);
+[[nodiscard]] rut::u8 rut_helper_str_has_suffix(const char* text,
+                                                rut::i64 size,
+                                                const char* needle,
+                                                rut::i64 needle_size);
 // Bounded String concatenation into the existing invocation arena. Returns 0
 // on invalid carriers or allocation failure, never a fabricated empty result.
-rut::u8 rut_helper_str_concat(void* conn,
-                              void* arena,
-                              const rut::Str* parts,
-                              rut::u32 count,
-                              const char** out_ptr,
-                              rut::u32* out_size);
+[[nodiscard]] rut::u8 rut_helper_str_concat(void* conn,
+                                            void* arena,
+                                            const rut::Str* parts,
+                                            rut::u32 count,
+                                            const char** out_ptr,
+                                            rut::i64* out_size);
 
 // Borrow the span after trimming ASCII HT/LF/VT/FF/CR/SP from both ends.
 void rut_helper_str_trim_ascii(const char* s,
-                               rut::u32 size,
+                               rut::i64 size,
                                const char** out_ptr,
-                               rut::u32* out_size);
+                               rut::i64* out_size);
 
 // Trim prefix from string. If s starts with pfx, out = remainder.
 // Otherwise out = s unchanged.
 void rut_helper_str_trim_prefix(const char* s,
-                                rut::u32 s_len,
+                                rut::i64 s_len,
                                 const char* pfx,
-                                rut::u32 pfx_len,
+                                rut::i64 pfx_len,
                                 const char** out_ptr,
-                                rut::u32* out_len);
+                                rut::i64* out_len);
 // Trim one byte-exact suffix; returns a borrowed view into s.
 void rut_helper_str_trim_suffix(const char* s,
-                                rut::u32 s_len,
+                                rut::i64 s_len,
                                 const char* suffix,
-                                rut::u32 suffix_len,
+                                rut::i64 suffix_len,
                                 const char** out_ptr,
-                                rut::u32* out_len);
+                                rut::i64* out_len);
 
 // forward(set_path:) request mutation — records a request-path override on the
 // connection (a JIT handler calls this before returning forward). `conn` is the
@@ -741,13 +756,13 @@ extern "C" const void* rut_helper_collect_get(const void* collection,
                                               rut::i32 index,
                                               rut::u32 width);
 
-extern "C" const char* rut_helper_bytes_concat(void* conn,
+extern "C" [[nodiscard]] const char* rut_helper_bytes_concat(void* conn,
                                                void* arena,
                                                const char* left,
-                                               rut::u32 left_len,
+                                               rut::i64 left_len,
                                                const char* right,
-                                               rut::u32 right_len,
+                                               rut::i64 right_len,
                                                rut::i32 limit);
 
-extern "C" rut::u8 rut_helper_format_int(
-    void* conn, void* arena, rut::i64 value, const char** out_ptr, rut::u32* out_size);
+extern "C" [[nodiscard]] rut::u8 rut_helper_format_int(
+    void* conn, void* arena, rut::i64 value, const char** out_ptr, rut::i64* out_size);

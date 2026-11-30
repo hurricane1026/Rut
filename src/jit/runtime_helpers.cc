@@ -1223,12 +1223,12 @@ u8 rut_helper_str_transform(void* conn,
     return 1;
 }
 
-void* rut_helper_str_split(void* conn,
-                           void* arena,
-                           const char* data,
-                           u32 length,
-                           const char* separator,
-                           u32 separator_length) {
+[[nodiscard]] void* rut_helper_str_split(void* conn,
+                                         void* arena,
+                                         const char* data,
+                                         i64 length,
+                                         const char* separator,
+                                         i64 separator_length) {
     auto* storage = static_cast<SliceArena*>(arena);
     if (!storage && conn) storage = &static_cast<ConnectionBase*>(conn)->json_arena;
     return split_string(storage, {data, length}, {separator, separator_length});
@@ -2044,9 +2044,10 @@ extern "C" void rut_helper_uuid(
 
 // ── String Operations ──────────────────────────────────────────────
 
-u8 rut_helper_str_has_prefix(const char* s, u32 s_len, const char* pfx, u32 pfx_len) {
-    if (pfx_len > s_len) return 0;
-    for (u32 i = 0; i < pfx_len; i++) {
+[[nodiscard]] u8 rut_helper_str_has_prefix(const char* s, i64 s_len, const char* pfx, i64 pfx_len) {
+    if (!valid_helper_span(s, s_len) || !valid_helper_span(pfx, pfx_len) || pfx_len > s_len)
+        return 0;
+    for (i64 i = 0; i < pfx_len; i++) {
         if (s[i] != pfx[i]) return 0;
     }
     return 1;
@@ -2233,23 +2234,36 @@ u8 rut_helper_str_has_prefix(const char* s, u32 s_len, const char* pfx, u32 pfx_
                                        b_size.to<u32>());
 }
 
-u8 rut_helper_str_eq(const char* a, u32 a_len, const char* b, u32 b_len) {
-    if (a_len != b_len) return 0;
-    for (u32 i = 0; i < a_len; i++) {
+[[nodiscard]] u8 rut_helper_str_eq(const char* a, i64 a_len, const char* b, i64 b_len) {
+    if (!valid_helper_span(a, a_len) || !valid_helper_span(b, b_len) || a_len != b_len) return 0;
+    for (i64 i = 0; i < a_len; i++) {
         if (a[i] != b[i]) return 0;
     }
     return 1;
 }
 
-u8 rut_helper_str_contains(const char* text, u32 text_len, const char* needle, u32 needle_len) {
+[[nodiscard]] u8 rut_helper_str_contains(const char* text,
+                                         i64 text_len,
+                                         const char* needle,
+                                         i64 needle_len) {
+    if (!valid_helper_span(text, text_len) || !valid_helper_span(needle, needle_len)) return 0;
     if (needle_len == 0) return 1;
-    if (needle_len > text_len || !text || !needle) return 0;
-    return memmem(text, text_len, needle, needle_len) != nullptr;
+    if (needle_len > text_len) return 0;
+    // `valid_helper_span` proves non-negative lengths and the non-null shape.
+    // On the supported Linux64 target, INT64_MAX fits in size_t; keep this
+    // proof adjacent to the only narrowing so this remains the libc memmem
+    // search rather than regressing to an O(n*m) hand-rolled loop.
+    range_int<0, kI64ExclusiveEnd> text_size;
+    range_int<0, kI64ExclusiveEnd> needle_size;
+    if (!text_size.try_set(text_len) || !needle_size.try_set(needle_len)) return 0;
+    const auto* found = ::memmem(text, text_size.to_u64(), needle, needle_size.to_u64());
+    return found != nullptr;
 }
 
-i32 rut_helper_str_cmp(const char* a, u32 a_len, const char* b, u32 b_len) {
-    u32 n = a_len < b_len ? a_len : b_len;
-    for (u32 i = 0; i < n; i++) {
+[[nodiscard]] i32 rut_helper_str_cmp(const char* a, i64 a_len, const char* b, i64 b_len) {
+    if (!valid_helper_span(a, a_len) || !valid_helper_span(b, b_len)) return 0;
+    const i64 n = a_len < b_len ? a_len : b_len;
+    for (i64 i = 0; i < n; i++) {
         unsigned char ac = static_cast<unsigned char>(a[i]);
         unsigned char bc = static_cast<unsigned char>(b[i]);
         if (ac < bc) return -1;
@@ -2863,8 +2877,9 @@ void rut_helper_regex_free(void* db) {
     free(handle);
 }
 
-static u8 regex_match_result(const char* s, u32 s_len, void* db) {
-    if (!s || !db) return 2;
+[[nodiscard]] static u8 regex_match_result(const char* s, i64 s_len, void* db) {
+    u32 subject_size = 0;
+    if (!narrow_external_span(s, s_len, &subject_size) || !db) return 2;
     auto* handle = static_cast<RegexHandle*>(db);
     hs_database_t* regex_db = nullptr;
     if (!begin_regex_scan(handle, &regex_db)) return 2;
@@ -2884,29 +2899,38 @@ static u8 regex_match_result(const char* s, u32 s_len, void* db) {
     }
 
     RegexMatchCtx ctx{};
-    ctx.len = s_len;
-    hs_error_t rc = hs_scan(regex_db, s, s_len, 0, scratch, on_full_regex_match, &ctx);
+    ctx.len = subject_size;
+    hs_error_t rc = hs_scan(regex_db, s, subject_size, 0, scratch, on_full_regex_match, &ctx);
     pthread_mutex_unlock(&cache->mutex);
     end_regex_scan(handle);
     if (rc != HS_SUCCESS && rc != HS_SCAN_TERMINATED) return 2;
     return ctx.matched ? 1 : 0;
 }
 
-u8 rut_helper_str_has_suffix(const char* text, u32 size, const char* needle, u32 needle_size) {
-    if ((!text && size) || (!needle && needle_size) || needle_size > size) return 0;
+[[nodiscard]] u8 rut_helper_str_has_suffix(const char* text,
+                                           i64 size,
+                                           const char* needle,
+                                           i64 needle_size) {
+    if (!valid_helper_span(text, size) || !valid_helper_span(needle, needle_size) ||
+        needle_size > size)
+        return 0;
     if (!needle_size) return 1;
-    return __builtin_memcmp(text + size - needle_size, needle, needle_size) == 0 ? 1u : 0u;
+    for (i64 i = 0; i < needle_size; ++i)
+        if (text[size - needle_size + i] != needle[i]) return 0;
+    return 1;
 }
 
-u8 rut_helper_str_concat(
-    void* conn, void* arena, const Str* parts, u32 count, const char** out_ptr, u32* out_size) {
+[[nodiscard]] u8 rut_helper_str_concat(
+    void* conn, void* arena, const Str* parts, u32 count, const char** out_ptr, i64* out_size) {
+    if (!out_ptr || !out_size) return 0;
     *out_ptr = nullptr;
     *out_size = 0;
     if (!parts || count == 0 || count > 64) return 0;
-    u32 size = 0;
-    static constexpr u32 kBudget = 262144;
+    i64 size = 0;
+    static constexpr i64 kBudget = 262144;
     for (u32 i = 0; i < count; ++i) {
-        if ((!parts[i].ptr && parts[i].len) || parts[i].len > kBudget - size) return 0;
+        if (parts[i].len < 0 || (!parts[i].ptr && parts[i].len) || parts[i].len > kBudget - size)
+            return 0;
         size += parts[i].len;
     }
     if (size == 0) {
@@ -2920,7 +2944,7 @@ u8 rut_helper_str_concat(
         return 0;
     auto* result = static_cast<char*>(storage->alloc(size));
     if (!result) return 0;
-    u32 offset = 0;
+    i64 offset = 0;
     for (u32 i = 0; i < count; ++i) {
         if (parts[i].len) __builtin_memcpy(result + offset, parts[i].ptr, parts[i].len);
         offset += parts[i].len;
@@ -2930,11 +2954,11 @@ u8 rut_helper_str_concat(
     return 1;
 }
 
-u8 rut_helper_str_regex_result(const char* s, u32 s_len, void* db) {
+[[nodiscard]] u8 rut_helper_str_regex_result(const char* s, i64 s_len, void* db) {
     return regex_match_result(s, s_len, db);
 }
 
-u8 rut_helper_str_regex_match(const char* s, u32 s_len, void* db) {
+[[nodiscard]] u8 rut_helper_str_regex_match(const char* s, i64 s_len, void* db) {
     return regex_match_result(s, s_len, db) == 1 ? 1u : 0u;
 }
 
@@ -2959,34 +2983,55 @@ extern "C" u32 rut_helper_regex_scratch_cache_count_for_test() {
     return count;
 }
 
-void rut_helper_str_trim_ascii(const char* s, u32 size, const char** out_ptr, u32* out_size) {
+void rut_helper_str_trim_ascii(const char* s, i64 size, const char** out_ptr, i64* out_size) {
+    if (!out_ptr || !out_size) return;
+    *out_ptr = nullptr;
+    *out_size = 0;
+    if (!valid_helper_span(s, size)) return;
     const Str result = trim_ascii_string({s, size});
     *out_ptr = result.ptr;
     *out_size = result.len;
 }
 
 void rut_helper_str_trim_prefix(
-    const char* s, u32 s_len, const char* pfx, u32 pfx_len, const char** out_ptr, u32* out_len) {
+    const char* s, i64 s_len, const char* pfx, i64 pfx_len, const char** out_ptr, i64* out_len) {
+    if (!out_ptr || !out_len) return;
+    if (!valid_helper_span(s, s_len) || !valid_helper_span(pfx, pfx_len)) {
+        *out_ptr = nullptr;
+        *out_len = 0;
+        return;
+    }
     *out_ptr = s;
     *out_len = s_len;
-    if ((!s && s_len) || (!pfx && pfx_len) || pfx_len == 0 || pfx_len > s_len) return;
-    if (__builtin_memcmp(s, pfx, pfx_len) == 0) {
+    if (pfx_len == 0 || pfx_len > s_len) return;
+    bool equal = true;
+    for (i64 i = 0; i < pfx_len; ++i)
+        if (s[i] != pfx[i]) equal = false;
+    if (equal) {
         *out_ptr = s + pfx_len;
         *out_len = s_len - pfx_len;
     }
 }
 
 void rut_helper_str_trim_suffix(const char* s,
-                                u32 s_len,
+                                i64 s_len,
                                 const char* suffix,
-                                u32 suffix_len,
+                                i64 suffix_len,
                                 const char** out_ptr,
-                                u32* out_len) {
+                                i64* out_len) {
+    if (!out_ptr || !out_len) return;
+    if (!valid_helper_span(s, s_len) || !valid_helper_span(suffix, suffix_len)) {
+        *out_ptr = nullptr;
+        *out_len = 0;
+        return;
+    }
     *out_ptr = s;
     *out_len = s_len;
-    if ((!s && s_len) || (!suffix && suffix_len) || suffix_len == 0 || suffix_len > s_len) return;
-    if (__builtin_memcmp(s + s_len - suffix_len, suffix, suffix_len) == 0)
-        *out_len = s_len - suffix_len;
+    if (suffix_len == 0 || suffix_len > s_len) return;
+    bool equal = true;
+    for (i64 i = 0; i < suffix_len; ++i)
+        if (s[s_len - suffix_len + i] != suffix[i]) equal = false;
+    if (equal) *out_len = s_len - suffix_len;
 }
 
 // JSON workspace is shard-thread local and cannot escape a synchronous helper.
@@ -3210,7 +3255,10 @@ extern "C" u32 rut_helper_ws_connection_scalar(void* conn, u32 field) {
 extern "C" void rut_helper_ws_close_reason(void* conn,
                                            u32 field,
                                            const char** out_ptr,
-                                           u32* out_len) {
+                                           i64* out_len) {
+    if (!out_ptr || !out_len) return;
+    *out_ptr = nullptr;
+    *out_len = 0;
     Str reason{};
     if (conn) {
         const auto kContext = static_cast<const ConnectionBase*>(conn)->ws_session_close_context();
@@ -3219,52 +3267,89 @@ extern "C" void rut_helper_ws_close_reason(void* conn,
         if (field == static_cast<u32>(WsMessageFieldId::CloseUpstreamReason))
             reason = kContext.upstream.reason;
     }
+    if (!valid_helper_span(reason.ptr, reason.len)) return;
     *out_ptr = reason.ptr;
     *out_len = reason.len;
 }
 
 extern "C" void rut_helper_ws_connection_subprotocol(void* conn,
                                                      const char** out_ptr,
-                                                     u32* out_len) {
+                                                     i64* out_len) {
+    if (!out_ptr || !out_len) return;
+    *out_ptr = nullptr;
+    *out_len = 0;
     const auto* connection = static_cast<const ConnectionBase*>(conn);
     const Str kProtocol = !connection ? Str{}
                           : connection->ws_negotiated_subprotocol.len
                               ? connection->ws_negotiated_subprotocol
                               : connection->ws_subprotocol;
+    if (!valid_helper_span(kProtocol.ptr, kProtocol.len)) return;
     *out_ptr = kProtocol.ptr;
     *out_len = kProtocol.len;
 }
 
-extern "C" u32 rut_helper_ws_forward(void* conn, const char* payload, u32 len, u8 opcode) {
-    if (!conn) return static_cast<u32>(WsFrameAction::Close);
+[[nodiscard]] u32 rut_helper_ws_forward(void* conn, const char* payload, i64 len, u8 opcode) {
+    u32 payload_size = 0;
+    if (!valid_helper_span(payload, len)) {
+        if (conn) {
+            reinterpret_cast<ConnectionBase*>(conn)->ws_handler_output = {
+                {}, 1011, WsOpcode::Close, true};
+            return std::to_underlying(WsFrameAction::CloseDynamic);
+        }
+        return std::to_underlying(WsFrameAction::Close);
+    }
+    if (!conn) return std::to_underlying(WsFrameAction::Close);
     auto& connection = *static_cast<ConnectionBase*>(conn);
     const u32 kCap = connection.ws_max_message_size ? connection.ws_max_message_size
                                                     : kWsTerminateMessageCapacity;
-    if (len > kCap || len > kWsMaxMessageCapacity) {
+    range_int<0, kI64ExclusiveEnd> cap;
+    range_int<0, kI64ExclusiveEnd> max_cap;
+    if (!cap.try_set(kCap) || !max_cap.try_set(kWsMaxMessageCapacity) || len > cap.value() ||
+        len > max_cap.value()) {
         connection.ws_handler_output = {{}, 1009, WsOpcode::Close, true};
-        return static_cast<u32>(WsFrameAction::CloseDynamic);
+        return std::to_underlying(WsFrameAction::CloseDynamic);
     }
-    if ((opcode != 1 && opcode != 2) || (!payload && len) ||
-        (opcode == 1 && !ws_valid_text_payload({payload, len}))) {
+    if (!narrow_helper_len(len, &payload_size)) {
+        connection.ws_handler_output = {{}, 1009, WsOpcode::Close, true};
+        return std::to_underlying(WsFrameAction::CloseDynamic);
+    }
+    if ((opcode != 1 && opcode != 2) ||
+        (opcode == 1 && !ws_valid_text_payload({payload, payload_size}))) {
         connection.ws_handler_output = {{}, 1011, WsOpcode::Close, true};
-        return static_cast<u32>(WsFrameAction::CloseDynamic);
+        return std::to_underlying(WsFrameAction::CloseDynamic);
     }
-    connection.ws_handler_output = {{payload, len}, 1000, static_cast<WsOpcode>(opcode), true};
-    return static_cast<u32>(WsFrameAction::ForwardDynamic);
+    const WsOpcode message_opcode = opcode == 1 ? WsOpcode::Text : WsOpcode::Binary;
+    connection.ws_handler_output = {{payload, payload_size}, 1000, message_opcode, true};
+    return std::to_underlying(WsFrameAction::ForwardDynamic);
 }
 
-extern "C" u32 rut_helper_ws_close(void* conn, i32 code, const char* reason, u32 len) {
-    if (!conn) return static_cast<u32>(WsFrameAction::Close);
+[[nodiscard]] u32 rut_helper_ws_close(void* conn, i64 code, const char* reason, i64 len) {
+    u32 reason_size = 0;
+    if (!valid_helper_span(reason, len)) {
+        if (conn) {
+            reinterpret_cast<ConnectionBase*>(conn)->ws_handler_output = {
+                {}, 1011, WsOpcode::Close, true};
+            return std::to_underlying(WsFrameAction::CloseDynamic);
+        }
+        return std::to_underlying(WsFrameAction::Close);
+    }
+    if (!conn) return std::to_underlying(WsFrameAction::Close);
     auto& connection = *static_cast<ConnectionBase*>(conn);
     // Check before narrowing: a large integer must never wrap to a valid wire code.
-    if (code < 0 || !ws_valid_close_code(static_cast<u32>(code)) ||
-        !ws_valid_close_reason({reason, len})) {
-        code = 1011;
+    range_int<0, __int128_t{UINT16_MAX} + 1> close_code;
+    i64 safe_code = code;
+    if (!close_code.try_set(code) || !ws_valid_close_code(close_code.to<u32>()) ||
+        !ws_valid_close_reason({reason, len}) || !narrow_helper_len(len, &reason_size)) {
+        safe_code = 1011;
         reason = nullptr;
-        len = 0;
+        reason_size = 0;
     }
-    connection.ws_handler_output = {{reason, len}, static_cast<u16>(code), WsOpcode::Close, true};
-    return static_cast<u32>(WsFrameAction::CloseDynamic);
+    range_int<0, __int128_t{UINT16_MAX} + 1> wire_code;
+    if (!wire_code.try_set(safe_code))
+        wire_code = range_int<0, __int128_t{UINT16_MAX} + 1>::constant<1011>();
+    connection.ws_handler_output = {
+        {reason, reason_size}, wire_code.to<u16>(), WsOpcode::Close, true};
+    return std::to_underlying(WsFrameAction::CloseDynamic);
 }
 
 extern "C" u8 rut_helper_ws_json_string_regex_at_path(
@@ -3747,19 +3832,19 @@ extern "C" rut::u8 rut_helper_parse_int(const char* data,
     return 0;
 }
 
-extern "C" rut::i32 rut_helper_bytes_find(const char* data,
-                                          rut::u32 length,
+extern "C" [[nodiscard]] rut::i32 rut_helper_bytes_find(const char* data,
+                                          rut::i64 length,
                                           const char* delimiter,
-                                          rut::u32 delimiter_length,
+                                          rut::i64 delimiter_length,
                                           rut::i32 start) {
-    if (start < 0 || static_cast<u32>(start) > length || length > 0x7fffffffu ||
+    if (length < 0 || delimiter_length < 0 || length > INT32_MAX || start < 0 || start > length ||
         (!data && length) || (!delimiter && delimiter_length))
         return -1;
-    if (!delimiter_length) return start;
-    const u32 kRemaining = length - static_cast<u32>(start);
-    if (delimiter_length > kRemaining) return -1;
+    if (delimiter_length == 0) return start;
+    const i64 remaining = length - start;
+    if (delimiter_length > remaining) return -1;
     const auto* found =
-        static_cast<const char*>(memmem(data + start, kRemaining, delimiter, delimiter_length));
+        static_cast<const char*>(memmem(data + start, remaining, delimiter, delimiter_length));
     return found ? static_cast<i32>(found - data) : -1;
 }
 
@@ -3788,20 +3873,20 @@ extern "C" const void* rut_helper_collect_get(const void* collection,
                       : nullptr;
 }
 
-extern "C" const char* rut_helper_bytes_concat(void* conn,
+extern "C" [[nodiscard]] const char* rut_helper_bytes_concat(void* conn,
                                                void* arena,
                                                const char* left,
-                                               rut::u32 left_len,
+                                               rut::i64 left_len,
                                                const char* right,
-                                               rut::u32 right_len,
+                                               rut::i64 right_len,
                                                rut::i32 limit) {
     auto* storage = static_cast<rut::SliceArena*>(arena);
     if (!storage && conn) storage = &static_cast<rut::ConnectionBase*>(conn)->json_arena;
     return rut::concat_bytes(storage, {left, left_len}, {right, right_len}, limit);
 }
 
-extern "C" rut::u8 rut_helper_format_int(
-    void* conn, void* arena, rut::i64 value, const char** out_ptr, rut::u32* out_size) {
+[[nodiscard]] rut::u8 rut_helper_format_int(
+    void* conn, void* arena, rut::i64 value, const char** out_ptr, rut::i64* out_size) {
     if (!out_ptr || !out_size) return 0;
     char buffer[rut::kFormatIntegerBufferSize];
     const rut::Str kText = rut::format_integer(value, buffer);

@@ -908,6 +908,9 @@ TEST(jit, bytes_subscripts_execute_without_arena_and_reject_malformed_rir) {
 
 TEST(jit, bytes_find_checks_raw_spans_and_protected_page_boundaries) {
     CHECK_EQ(rut_helper_bytes_find(nullptr, 0, nullptr, 0, 0), 0);
+    CHECK_EQ(rut_helper_bytes_find("x", -1, "x", 1, 0), -1);
+    CHECK_EQ(rut_helper_bytes_find("x", INT64_MAX, "x", 1, 0), -1);
+    CHECK_EQ(rut_helper_bytes_find("x", 1, "x", -1, 0), -1);
     CHECK_EQ(rut_helper_bytes_find(nullptr, 1, "x", 1, 0), -1);
     CHECK_EQ(rut_helper_bytes_find("x", 1, nullptr, 1, 0), -1);
     CHECK_EQ(rut_helper_bytes_find("x", 1, "", 0, -1), -1);
@@ -10109,6 +10112,9 @@ TEST(helpers, str_has_prefix_edge_cases) {
 
 TEST(helpers, str_regex_match) {
     if (!rut_helper_regex_backend_available()) SKIP("vectorscan backend not available");
+    CHECK(rut_helper_regex_compile(nullptr, -1) == nullptr);
+    CHECK(rut_helper_regex_compile(nullptr, INT64_MAX) == nullptr);
+    CHECK(rut_helper_regex_compile("", INT64_MAX) == nullptr);
     void* db = rut_helper_regex_compile("^/v[0-9]+/users$", 16);
     REQUIRE(db != nullptr);
     CHECK(rut_helper_str_regex_match("/v12/users", 10, db) == 1);
@@ -10257,7 +10263,7 @@ TEST(helpers, str_regex_free_prunes_other_thread_scratch_cache) {
 
 TEST(helpers, str_trim_prefix) {
     const char* out = nullptr;
-    u32 len = 0;
+    i64 len = 0;
 
     // Prefix present
     rut_helper_str_trim_prefix("/api/users", 10, "/api", 4, &out, &len);
@@ -22851,6 +22857,8 @@ TEST(jit, byte_substring_helper_boundaries) {
     CHECK_FALSE(rut_helper_str_contains(payload, 3, needle, sizeof(needle)));
     CHECK_FALSE(rut_helper_str_contains(payload, sizeof(payload), "aby", 3));
     CHECK(rut_helper_str_contains(nullptr, 0, nullptr, 0));
+    CHECK_FALSE(rut_helper_str_contains(nullptr, 1, nullptr, 0));
+    CHECK_FALSE(rut_helper_str_contains("x", -1, nullptr, 0));
     CHECK(rut_helper_str_contains(payload, sizeof(payload), nullptr, 0));
     CHECK_FALSE(rut_helper_str_contains(nullptr, 10, needle, sizeof(needle)));
     CHECK_FALSE(rut_helper_str_contains(payload, sizeof(payload), nullptr, 1));
@@ -30153,6 +30161,123 @@ TEST(jit, hmac_i64_helper_accepts_exact_caps_and_rejects_one_past) {
              0u);
 }
 
+TEST(helpers, str_compare_i64_span_validation) {
+    CHECK_EQ(rut_helper_str_eq("abc", 3, "abc", 3), 1u);
+    CHECK_EQ(rut_helper_str_eq(nullptr, -1, "", 0), 0u);
+    CHECK_EQ(rut_helper_str_eq(nullptr, INT64_MAX, "", 0), 0u);
+    CHECK_EQ(rut_helper_str_cmp("a", 1, "b", 1), -1);
+    CHECK_EQ(rut_helper_str_cmp(nullptr, 1, "", 0), 0);
+    CHECK_EQ(rut_helper_str_cmp(nullptr, INT64_MAX, "", 0), 0);
+}
+
+TEST(helpers, str_helpers_preserve_wide_i64_semantics_without_reads) {
+    // These are valid carriers with a >u32 length, but each operation can
+    // reject from the length relation before touching the wide span.
+    const char text[] = "x";
+    CHECK_EQ(rut_helper_str_has_prefix(text, 1, "y", INT64_MAX), 0u);
+    CHECK_EQ(rut_helper_str_contains(text, 1, "y", INT64_MAX), 0u);
+    CHECK_EQ(rut_helper_str_has_suffix(text, 1, "y", INT64_MAX), 0u);
+    CHECK_EQ(rut_helper_str_eq(text, 1, "y", INT64_MAX), 0u);
+    CHECK_EQ(rut_helper_str_cmp(text, 1, "y", INT64_MAX), -1);
+
+    const char* output = nullptr;
+    i64 length = -1;
+    rut_helper_str_trim_prefix(text, 1, "y", INT64_MAX, &output, &length);
+    CHECK(output == text);
+    CHECK_EQ(length, 1);
+    output = nullptr;
+    length = -1;
+    rut_helper_str_trim_suffix(text, 1, "y", INT64_MAX, &output, &length);
+    CHECK(output == text);
+    CHECK_EQ(length, 1);
+}
+
+TEST(helpers, str_regex_i64_span_validation) {
+    CHECK_EQ(rut_helper_str_regex_result(nullptr, -1, nullptr), 2u);
+    CHECK_EQ(rut_helper_str_regex_match(nullptr, INT64_MAX, nullptr), 0u);
+}
+
+TEST(helpers, str_trim_i64_span_validation) {
+    const char* output = reinterpret_cast<const char*>(1);
+    i64 length = INT64_MAX;
+    rut_helper_str_trim_ascii(nullptr, -1, &output, &length);
+    CHECK(output == nullptr);
+    CHECK_EQ(length, 0);
+    output = reinterpret_cast<const char*>(1);
+    length = INT64_MAX;
+    rut_helper_str_trim_prefix(nullptr, INT64_MAX, "", 0, &output, &length);
+    CHECK(output == nullptr);
+    CHECK_EQ(length, 0);
+    output = reinterpret_cast<const char*>(1);
+    length = INT64_MAX;
+    rut_helper_str_trim_suffix("x", 1, nullptr, -1, &output, &length);
+    CHECK(output == nullptr);
+    CHECK_EQ(length, 0);
+}
+
+TEST(helpers, websocket_string_i64_abi_validation) {
+    CHECK_EQ(rut_helper_ws_forward(nullptr, nullptr, -1, 1),
+             std::to_underlying(WsFrameAction::Close));
+    CHECK_EQ(rut_helper_ws_forward(nullptr, nullptr, INT64_MAX, 1),
+             std::to_underlying(WsFrameAction::Close));
+    CHECK_EQ(rut_helper_ws_close(nullptr, 1000, nullptr, -1),
+             std::to_underlying(WsFrameAction::Close));
+    CHECK_EQ(rut_helper_ws_close(nullptr, 1000, nullptr, INT64_MAX),
+             std::to_underlying(WsFrameAction::Close));
+
+    const char* output = reinterpret_cast<const char*>(1);
+    i64 length = INT64_MAX;
+    rut_helper_ws_close_reason(
+        nullptr, std::to_underlying(WsMessageFieldId::CloseReason), &output, &length);
+    CHECK(output == nullptr);
+    CHECK_EQ(length, 0);
+    output = reinterpret_cast<const char*>(1);
+    length = INT64_MAX;
+    rut_helper_ws_connection_subprotocol(nullptr, &output, &length);
+    CHECK(output == nullptr);
+    CHECK_EQ(length, 0);
+}
+
+TEST(jit, websocket_string_comparisons_fail_closed_for_null_and_negative_lengths) {
+    TestContext tc;
+    REQUIRE(tc.init());
+    Builder b;
+    b.init(&tc.mod);
+    auto* fn = V(b.create_function(lit("invalid_string_comparisons"), lit("/"), 'G'));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    const auto payload = V(b.emit_ws_message_field(WsMessageFieldId::Payload));
+    const auto empty = V(b.emit_const_str(lit("")));
+    const Opcode predicates[] = {
+        Opcode::CmpEq, Opcode::CmpNe, Opcode::CmpLt, Opcode::CmpGt, Opcode::CmpLe, Opcode::CmpGe};
+    auto status = V(b.emit_const_i32(200));
+    for (const auto predicate : predicates) {
+        const auto result = V(b.emit_cmp(predicate, payload, empty));
+        const auto one = V(b.emit_const_i32(1));
+        const auto zero = V(b.emit_const_i32(0));
+        const auto contribution = V(b.emit_select(result, one, zero));
+        status = V(b.emit_arith(Opcode::Add, status, contribution));
+    }
+    VOK(b.emit_ret_status(status));
+    const auto cg = codegen_ws_body(tc.mod);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    using MessageBodyFn = u64 (*)(void*, HandlerCtx*, const u8*, i64, void*, u8, u8);
+    auto handler =
+        reinterpret_cast<MessageBodyFn>(engine.lookup("handler_invalid_string_comparisons"));
+    REQUIRE(handler);
+    const auto null_result =
+        HandlerResult::unpack(handler(nullptr, nullptr, nullptr, 1, nullptr, 1, 1));
+    const auto negative_result =
+        HandlerResult::unpack(handler(nullptr, nullptr, nullptr, -1, nullptr, 1, 1));
+    CHECK_EQ(null_result.status_code, 200u);
+    CHECK_EQ(negative_result.status_code, 200u);
+    engine.shutdown();
+    tc.destroy();
+}
+
 TEST(jit, json_allocation_failure_is_explicit) {
     u8 has = 1;
     const char* ptr = "old";
@@ -31007,7 +31132,9 @@ TEST(helpers, string_concat_retains_bytes_and_never_turns_failure_into_empty_tex
     char first[] = {'a', 0, 'b'};
     Str parts[] = {{first, sizeof(first)}, lit("!")};
     const char* output = nullptr;
-    u32 size = 0;
+    i64 size = 0;
+    CHECK_EQ(rut_helper_str_concat(conn.get(), nullptr, parts, 2, nullptr, &size), 0u);
+    CHECK_EQ(rut_helper_str_concat(conn.get(), nullptr, parts, 2, &output, nullptr), 0u);
     REQUIRE(rut_helper_str_concat(conn.get(), nullptr, parts, 2, &output, &size));
     CHECK((Str{output, size}.eq({"a\0b!", 4})));
     first[0] = 'z';
@@ -32286,7 +32413,7 @@ TEST(jit, bytes_construction_validates_direct_rir_operand_and_result_shapes) {
 
 TEST(helpers, integer_formatting_owns_output_and_reports_arena_exhaustion) {
     const char* output = reinterpret_cast<const char*>(1);
-    u32 length = 999;
+    i64 length = 999;
     CHECK_EQ(rut_helper_format_int(nullptr, nullptr, 42, &output, &length), 0u);
     CHECK(output == nullptr);
     CHECK_EQ(length, 0u);
@@ -34237,7 +34364,7 @@ TEST(helpers, string_trim_borrows_exact_binary_spans) {
     const char prefix[] = {'a', 0};
     const char suffix[] = {0, 'a'};
     const char* output = nullptr;
-    u32 size = 0;
+    i64 size = 0;
     rut_helper_str_trim_prefix(text, sizeof(text), prefix, sizeof(prefix), &output, &size);
     CHECK(output == text + 2);
     CHECK_EQ(size, 3u);
@@ -34643,9 +34770,10 @@ TEST(jit, string_core_executes_owned_and_borrowed_results_at_both_optimization_l
             if (item.route != 4 && item.output.len) {
                 memset(request.data(), 'z', request.size());
                 CHECK(connection->jit_response_body.eq(item.output));
-                const u64 expected_storage =
-                    item.route == 4 ? 0
-                                    : ((u64{item.output.len ? item.output.len : 1} + 7) & ~u64{7});
+                range_int<1, kI64ExclusiveEnd> storage_len;
+                REQUIRE(storage_len.try_set(item.output.len));
+                const u64 storage_size = storage_len.to_u64();
+                const u64 expected_storage = (storage_size + u64{7}) & ~u64{7};
                 CHECK_EQ(arena.space_used(), expected_storage);
             }
         }

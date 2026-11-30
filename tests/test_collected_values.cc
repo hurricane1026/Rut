@@ -97,6 +97,9 @@ TEST(bytes_concat, guarded_binary_views_are_copied_and_limits_fail_closed) {
     CHECK(first != second);
     CHECK(concat_bytes(&arena, {first, 3}, {first, 3}, 5) == nullptr);
     CHECK(concat_bytes(&arena, {nullptr, 1}, {}, 8192) == nullptr);
+    CHECK(concat_bytes(&arena, {"x", -1}, {}, 8192) == nullptr);
+    CHECK(concat_bytes(&arena, {}, {"x", INT64_MIN}, 8192) == nullptr);
+    CHECK(concat_bytes(&arena, {"x", INT64_MAX}, {}, 8192) == nullptr);
     CHECK(concat_bytes(&arena, {}, {}, 0) == nullptr);
     CHECK(concat_bytes(&arena, {}, {}, 8193) == nullptr);
     CHECK(concat_bytes(&arena, {}, {}, 8192) != nullptr);

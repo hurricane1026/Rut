@@ -25,6 +25,7 @@ TEST(string_ops, trim_is_an_exact_borrowed_ascii_view) {
         CHECK(result.ptr + result.len <= values[i].ptr + values[i].len);
     }
     CHECK(trim_ascii_string({}).ptr == nullptr);
+    CHECK(trim_ascii_string({"x", -1}).ptr == nullptr);
     const u32 page = static_cast<u32>(sysconf(_SC_PAGESIZE));
     void* raw = mmap(nullptr, page * 3, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     REQUIRE(raw != MAP_FAILED);

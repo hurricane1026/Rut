@@ -15,6 +15,10 @@
 namespace rut {
 
 namespace {
+[[nodiscard]] bool ws_str_u32(Str value, u32* out) {
+    return out != nullptr && range_int(value.len).to(out);
+}
+
 json::Document& ws_json_document() {
     thread_local json::Document document;
     return document;
@@ -34,9 +38,12 @@ json::Document& ws_json_document() {
 
 [[nodiscard]] bool ws_json_suffix_matches(Str actual, Str suffix) {
     if (suffix.empty()) return true;
+    u32 actual_len = 0;
+    u32 suffix_len = 0;
+    if (!ws_str_u32(actual, &actual_len) || !ws_str_u32(suffix, &suffix_len)) return false;
     u32 offset;
-    return (range_int{actual.len} - range_int{suffix.len}).to(&offset) &&
-           memcmp(actual.ptr + range_int{offset}.index(), suffix.ptr, suffix.len) == 0;
+    return (range_int{actual_len} - range_int{suffix_len}).to(&offset) &&
+           memcmp(actual.ptr + range_int{offset}.index(), suffix.ptr, suffix_len) == 0;
 }
 
 bool ws_json_stringify_to_workspace(
@@ -401,8 +408,11 @@ namespace {
     using PayloadLength = range_int<0, __int128_t{UINT32_MAX} + 1>;
     PayloadLength payload_count;
     if (!payload_count.try_set(len)) return false;
+    u32 prefix_len = 0;
+    u32 suffix_len = 0;
+    if (!ws_str_u32(prefix, &prefix_len) || !ws_str_u32(suffix, &suffix_len)) return false;
     u32 output_len;
-    if (!(payload_count + range_int{prefix.len} + range_int{suffix.len}).to(&output_len))
+    if (!(payload_count + range_int{prefix_len} + range_int{suffix_len}).to(&output_len))
         return false;
     const u32 kHeaderLength =
         ws_write_header(hdr, op, /*fin=*/true, masked, key, output_len, compressed);
@@ -416,11 +426,11 @@ namespace {
     u8* frame = out + cursor.index();
     for (u32 i = 0; i < kHeaderLength; i++) frame[i] = hdr[i];
     u8* dst = out + payload_start.index();
-    for (u32 i = 0; i < prefix.len; i++) dst[i] = byte_value(prefix.ptr[i]);
-    u8* const body = dst + range_int{prefix.len}.index();
+    for (u32 i = 0; i < prefix_len; i++) dst[i] = byte_value(prefix.ptr[i]);
+    u8* const body = dst + range_int{prefix_len}.index();
     for (u32 i = 0; i < payload_count.to<u32>(); i++) body[i] = payload[i];
-    const auto suffix_offset = range_int{prefix.len} + payload_count;
-    for (u32 i = 0; i < suffix.len; i++)
+    const auto suffix_offset = range_int{prefix_len} + payload_count;
+    for (u32 i = 0; i < suffix_len; i++)
         dst[(suffix_offset + range_int{i}).index()] = byte_value(suffix.ptr[i]);
     if (masked) ws_unmask(dst, output_len, key);
     *produced = end.to<u32>();
@@ -512,8 +522,16 @@ bool emit_json_string_frame(u8* out,
         json::Writer decoded{document.scratch};
         if (document.string(kId, decoded) && decoded.ok &&
             ws_valid_text_payload({document.scratch, decoded.len})) {
+            u32 prefix_len = 0;
+            u32 decoded_len = 0;
+            u32 suffix_len = 0;
+            if (!ws_str_u32(prefix, &prefix_len) || !ws_str_u32(suffix, &suffix_len) ||
+                !range_int(decoded.len).to(&decoded_len)) {
+                document.source = {};
+                return false;
+            }
             const u64 kOutputSize =
-                (range_int{prefix.len} + range_int{decoded.len} + range_int{suffix.len}).to_u64();
+                (range_int{prefix_len} + range_int{decoded_len} + range_int{suffix_len}).to_u64();
             if (kOutputSize <= kWsMaxMessageCapacity &&
                 (max_size == 0 || kOutputSize <= max_size)) {
                 emitted = emit_frame(out,
@@ -521,7 +539,7 @@ bool emit_json_string_frame(u8* out,
                                      produced,
                                      WsOpcode::Text,
                                      reinterpret_cast<const u8*>(document.scratch),
-                                     decoded.len,
+                                     decoded_len,
                                      masked,
                                      mask_rng,
                                      prefix,
@@ -556,15 +574,23 @@ bool emit_json_number_text_frame(u8* out,
     bool emitted = false;
     if (kId != json::kNone && document.nodes[kId].kind == json::Kind::Number) {
         const Str kLexeme = document.raw(kId);
+        u32 prefix_len = 0;
+        u32 lexeme_len = 0;
+        u32 suffix_len = 0;
+        if (!ws_str_u32(prefix, &prefix_len) || !ws_str_u32(suffix, &suffix_len) ||
+            !ws_str_u32(kLexeme, &lexeme_len)) {
+            document.source = {};
+            return false;
+        }
         const u64 kOutputSize =
-            (range_int{prefix.len} + range_int{kLexeme.len} + range_int{suffix.len}).to_u64();
+            (range_int{prefix_len} + range_int{lexeme_len} + range_int{suffix_len}).to_u64();
         if (kOutputSize <= kWsMaxMessageCapacity && (max_size == 0 || kOutputSize <= max_size)) {
             emitted = emit_frame(out,
                                  out_cap,
                                  produced,
                                  WsOpcode::Text,
                                  reinterpret_cast<const u8*>(kLexeme.ptr),
-                                 kLexeme.len,
+                                 lexeme_len,
                                  masked,
                                  mask_rng,
                                  prefix,
@@ -590,8 +616,11 @@ bool emit_json_stringify_frame(u8* out,
     json::Document& document = ws_json_document();
     u32 serialized_len = 0;
     if (!ws_json_stringify_to_workspace(document, payload, len, path, serialized_len)) return false;
+    u32 prefix_len = 0;
+    u32 suffix_len = 0;
+    if (!ws_str_u32(prefix, &prefix_len) || !ws_str_u32(suffix, &suffix_len)) return false;
     const u64 kOutputSize =
-        (range_int{prefix.len} + range_int{serialized_len} + range_int{suffix.len}).to_u64();
+        (range_int{prefix_len} + range_int{serialized_len} + range_int{suffix_len}).to_u64();
     if (kOutputSize > kWsMaxMessageCapacity || (max_size != 0 && kOutputSize > max_size))
         return false;
     return emit_frame(out,
@@ -616,8 +645,11 @@ bool ws_valid_text_rewrite(const WsTextRewrite& rewrite, u64 max_size) {
     if (rewrite.source == WsTextSource::Dynamic)
         return !rewrite.prefix.ptr && !rewrite.prefix.len && !rewrite.suffix.ptr &&
                !rewrite.suffix.len && !rewrite.source_path.ptr && !rewrite.source_path.len;
-    const u64 literal_size =
-        (range_int{rewrite.prefix.len} + range_int{rewrite.suffix.len}).to_u64();
+    u32 prefix_len = 0;
+    u32 suffix_len = 0;
+    if (!ws_str_u32(rewrite.prefix, &prefix_len) || !ws_str_u32(rewrite.suffix, &suffix_len))
+        return false;
+    const u64 literal_size = (range_int{prefix_len} + range_int{suffix_len}).to_u64();
     const bool kSourceValid =
         rewrite.source <= WsTextSource::MessageBytes &&
         (rewrite.source != WsTextSource::MessageBytes ||
@@ -791,8 +823,12 @@ WsInspectStatus ws_inspect(WsInspector& st,
                                                     rewrite.source != WsTextSource::LiteralBinary
                                                 ? kOriginalSize
                                                 : 0;
-                    return (range_int(rewrite.prefix.len) + range_int(rewrite.suffix.len) +
-                            range_int(kSourceSize))
+                    u32 prefix_len = 0;
+                    u32 suffix_len = 0;
+                    if (!ws_str_u32(rewrite.prefix, &prefix_len) ||
+                        !ws_str_u32(rewrite.suffix, &suffix_len))
+                        return UINT64_MAX;
+                    return (range_int(prefix_len) + range_int(suffix_len) + range_int(kSourceSize))
                         .to_u64();
                 };
                 u64 data_size = rewritten_size(st.forward_text);
@@ -987,8 +1023,12 @@ WsInspectStatus ws_inspect(WsInspector& st,
                                          ? total
                                          : 0;
             u32 output_size;
-            const auto decoration_len =
-                range_int(rewrite.prefix.len) + range_int(rewrite.suffix.len);
+            u32 prefix_len = 0;
+            u32 suffix_len = 0;
+            if (!ws_str_u32(rewrite.prefix, &prefix_len) ||
+                !ws_str_u32(rewrite.suffix, &suffix_len))
+                return WsInspectStatus::Error;
+            const auto decoration_len = range_int(prefix_len) + range_int(suffix_len);
             if (add_overflow(kPayloadSize, decoration_len.value(), &output_size) ||
                 rewrite.source == WsTextSource::Dynamic ||
                 !ws_valid_text_rewrite(rewrite, st.max_message_size) ||

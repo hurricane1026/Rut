@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/collected_values.h"
@@ -12,13 +13,18 @@ namespace rut {
 inline CollectedValues* split_string(SliceArena* arena, Str input, Str separator) {
     constexpr u32 kMaxInput = 8192;
     constexpr u32 kMaxSeparator = 256;
-    if ((!input.ptr && input.len) || input.len > kMaxInput || !separator.ptr || !separator.len ||
-        separator.len > kMaxSeparator)
+    if (input.len < 0 || separator.len < 0 || (!input.ptr && input.len) || input.len > kMaxInput ||
+        !separator.ptr || !separator.len || separator.len > kMaxSeparator)
         return nullptr;
+    range_int<0, kMaxInput + 1> input_size;
+    range_int<1, kMaxSeparator + 1> separator_size;
+    if (!input_size.try_set(input.len) || !separator_size.try_set(separator.len)) return nullptr;
+    const u32 input_len = input_size.to<u32>();
+    const u32 separator_len = separator_size.to<u32>();
     const char* data = input.ptr ? input.ptr : "";
     // KMP keeps repetitive subjects and delimiters linear in their byte lengths.
     u16 prefixes[kMaxSeparator]{};
-    for (u32 i = 1, matched = 0; i < separator.len; ++i) {
+    for (u32 i = 1, matched = 0; i < separator_len; ++i) {
         while (matched && separator.ptr[i] != separator.ptr[matched])
             matched = prefixes[matched - 1];
         if (separator.ptr[i] == separator.ptr[matched]) ++matched;
@@ -27,16 +33,16 @@ inline CollectedValues* split_string(SliceArena* arena, Str input, Str separator
     FixedVec<Str, CollectedValues::kMaxItems> fields;
     u32 start = 0;
     u32 matched = 0;
-    for (u32 i = 0; i < input.len; ++i) {
+    for (u32 i = 0; i < input_len; ++i) {
         while (matched && data[i] != separator.ptr[matched]) matched = prefixes[matched - 1];
         if (data[i] == separator.ptr[matched]) ++matched;
-        if (matched != separator.len) continue;
-        const u32 kEnd = i + 1 - separator.len;
+        if (matched != separator_len) continue;
+        const u32 kEnd = i + 1 - separator_len;
         if (!fields.push({data + start, kEnd - start})) return nullptr;
         start = i + 1;
         matched = 0;
     }
-    if (!fields.push({data + start, input.len - start})) return nullptr;
+    if (!fields.push({data + start, input_len - start})) return nullptr;
     constexpr u32 kOffset = 0;
     auto* result = CollectedValues::create(arena, sizeof(Str), fields.len, &kOffset, 1);
     if (!result) return nullptr;

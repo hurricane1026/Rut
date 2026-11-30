@@ -206,7 +206,8 @@ struct Ctx {
         result_ty = i64_ty;
 
         // Handler fn: i64 (ptr %conn, ptr %ctx, ptr %req_data, i32 %req_len, ptr %arena)
-        LLVMTypeRef param_types[] = {ptr_ty, ptr_ty, ptr_ty, i32_ty, ptr_ty, i8_ty, i8_ty};
+        LLVMTypeRef length_ty = ws_body_mode ? i64_ty : i32_ty;
+        LLVMTypeRef param_types[] = {ptr_ty, ptr_ty, ptr_ty, length_ty, ptr_ty, i8_ty, i8_ty};
         handler_fn_ty = LLVMFunctionType(result_ty, param_types, ws_body_mode ? 7 : 5, 0);
     }
 
@@ -747,7 +748,7 @@ struct Ctx {
     // u8 rut_helper_str_has_prefix(ptr, i32, ptr, i32)
     LLVMValueRef get_str_has_prefix() {
         if (!fn_str_has_prefix) {
-            LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty};
+            LLVMTypeRef params[] = {ptr_ty, i64_ty, ptr_ty, i64_ty};
             LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 4, 0);
             fn_str_has_prefix = LLVMAddFunction(llvm_mod, "rut_helper_str_has_prefix", ft);
         }
@@ -757,7 +758,7 @@ struct Ctx {
     // u8 rut_helper_str_eq(ptr, i32, ptr, i32)
     LLVMValueRef get_str_eq() {
         if (!fn_str_eq) {
-            LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty};
+            LLVMTypeRef params[] = {ptr_ty, i64_ty, ptr_ty, i64_ty};
             LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 4, 0);
             fn_str_eq = LLVMAddFunction(llvm_mod, "rut_helper_str_eq", ft);
         }
@@ -767,7 +768,7 @@ struct Ctx {
     // i32 rut_helper_str_cmp(ptr, i32, ptr, i32)
     LLVMValueRef get_str_cmp() {
         if (!fn_str_cmp) {
-            LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty};
+            LLVMTypeRef params[] = {ptr_ty, i64_ty, ptr_ty, i64_ty};
             LLVMTypeRef ft = LLVMFunctionType(i32_ty, params, 4, 0);
             fn_str_cmp = LLVMAddFunction(llvm_mod, "rut_helper_str_cmp", ft);
         }
@@ -777,7 +778,7 @@ struct Ctx {
     // u8 regex helper(ptr, i32, ptr); message mode retains scan failures.
     LLVMValueRef get_str_regex_match() {
         if (!fn_str_regex_match) {
-            LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty};
+            LLVMTypeRef params[] = {ptr_ty, i64_ty, ptr_ty};
             LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 3, 0);
             fn_str_regex_match = LLVMAddFunction(
                 llvm_mod,
@@ -790,7 +791,7 @@ struct Ctx {
     // void rut_helper_str_trim_prefix(ptr, i32, ptr, i32, ptr, ptr)
     LLVMValueRef get_str_trim_prefix() {
         if (!fn_str_trim_prefix) {
-            LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty, ptr_ty, ptr_ty};
+            LLVMTypeRef params[] = {ptr_ty, i64_ty, ptr_ty, i64_ty, ptr_ty, ptr_ty};
             LLVMTypeRef ft = LLVMFunctionType(void_ty, params, 6, 0);
             fn_str_trim_prefix = LLVMAddFunction(llvm_mod, "rut_helper_str_trim_prefix", ft);
         }
@@ -1142,8 +1143,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef payload = c.get_value(inst.operands[kForward ? 0 : 1]);
             LLVMValueRef ptr = LLVMBuildExtractValue(c.builder, payload, 0, "ws.output.ptr");
             LLVMValueRef len = LLVMBuildExtractValue(c.builder, payload, 1, "ws.output.len");
-            LLVMTypeRef params_forward[] = {c.ptr_ty, c.ptr_ty, c.i32_ty, c.i8_ty};
-            LLVMTypeRef params_close[] = {c.ptr_ty, c.i32_ty, c.ptr_ty, c.i32_ty};
+            LLVMTypeRef params_forward[] = {c.ptr_ty, c.ptr_ty, c.i64_ty, c.i8_ty};
+            LLVMTypeRef params_close[] = {c.ptr_ty, c.i64_ty, c.ptr_ty, c.i64_ty};
             LLVMTypeRef ft =
                 LLVMFunctionType(c.i32_ty, kForward ? params_forward : params_close, 4, 0);
             const char* name = kForward ? "rut_helper_ws_forward" : "rut_helper_ws_close";
@@ -1151,8 +1152,10 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             if (!fn) fn = LLVMAddFunction(c.llvm_mod, name, ft);
             LLVMValueRef args_forward[] = {
                 c.param_conn, ptr, len, LLVMConstInt(c.i8_ty, inst.imm.i32_val, 0)};
-            LLVMValueRef args_close[] = {
-                c.param_conn, kForward ? nullptr : c.get_value(inst.operands[0]), ptr, len};
+            LLVMValueRef close_code = kForward ? nullptr : c.get_value(inst.operands[0]);
+            if (!kForward && LLVMTypeOf(close_code) == c.i32_ty)
+                close_code = LLVMBuildSExt(c.builder, close_code, c.i64_ty, "ws.close.code");
+            LLVMValueRef args_close[] = {c.param_conn, close_code, ptr, len};
             c.set_value(
                 inst.result,
                 LLVMBuildCall2(
@@ -1172,7 +1175,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 if (!helper)
                     helper = LLVMAddFunction(c.llvm_mod, "rut_helper_ws_close_reason", type);
                 LLVMValueRef ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "close.reason.ptr");
-                LLVMValueRef len = LLVMBuildAlloca(c.builder, c.i32_ty, "close.reason.len");
+                LLVMValueRef len = LLVMBuildAlloca(c.builder, c.i64_ty, "close.reason.len");
                 LLVMValueRef args[] = {
                     c.param_conn, LLVMConstInt(c.i32_ty, static_cast<u32>(kField), 0), ptr, len};
                 LLVMBuildCall2(c.builder, type, helper, args, 4, "");
@@ -1186,7 +1189,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 value = LLVMBuildInsertValue(
                     c.builder,
                     value,
-                    LLVMBuildLoad2(c.builder, c.i32_ty, len, "close.reason.size"),
+                    LLVMBuildLoad2(c.builder, c.i64_ty, len, "close.reason.size"),
                     1,
                     "close.reason");
             } else if (kField == WsMessageFieldId::ConnectionSubprotocol) {
@@ -1199,7 +1202,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     helper =
                         LLVMAddFunction(c.llvm_mod, "rut_helper_ws_connection_subprotocol", type);
                 LLVMValueRef ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "connection.protocol.ptr");
-                LLVMValueRef len = LLVMBuildAlloca(c.builder, c.i32_ty, "connection.protocol.len");
+                LLVMValueRef len = LLVMBuildAlloca(c.builder, c.i64_ty, "connection.protocol.len");
                 LLVMValueRef args[] = {c.param_conn, ptr, len};
                 LLVMBuildCall2(c.builder, type, helper, args, 3, "");
                 value = LLVMGetUndef(c.str_ty);
@@ -1212,7 +1215,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 value = LLVMBuildInsertValue(
                     c.builder,
                     value,
-                    LLVMBuildLoad2(c.builder, c.i32_ty, len, "connection.protocol.size"),
+                    LLVMBuildLoad2(c.builder, c.i64_ty, len, "connection.protocol.size"),
                     1,
                     "connection.protocol");
             } else if (kField == WsMessageFieldId::ConnectionRemoteAddr ||
@@ -1239,6 +1242,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             } else if (kField == WsMessageFieldId::Payload) {
                 value = LLVMGetUndef(c.str_ty);
                 value = LLVMBuildInsertValue(c.builder, value, c.param_req_data, 0, "msg.ptr");
+                // The callback ABI carries this in a 64-bit register already;
+                // preserve its signed i64 shape so malformed negative carriers
+                // are rejected by the comparison validity proof.
                 value = LLVMBuildInsertValue(c.builder, value, c.param_req_len, 1, "msg.len");
             } else if (kField == WsMessageFieldId::Length) {
                 value = c.param_req_len;
@@ -1454,7 +1460,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::StrSplit: {
             const auto kText = c.get_value(inst.operand(0));
             const auto kSeparator = c.get_value(inst.operand(1));
-            LLVMTypeRef parameters[] = {c.ptr_ty, c.ptr_ty, c.ptr_ty, c.i32_ty, c.ptr_ty, c.i32_ty};
+            LLVMTypeRef parameters[] = {c.ptr_ty, c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.i64_ty};
             const auto kType = LLVMFunctionType(c.ptr_ty, parameters, 6, 0);
             auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_str_split");
             if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_str_split", kType);
@@ -2148,7 +2154,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.set_value(
                     inst.result,
                     LLVMBuildICmp(
-                        c.builder, LLVMIntEQ, s_len, LLVMConstInt(c.i32_ty, 0, 0), "str.empty"));
+                        c.builder, LLVMIntEQ, s_len, LLVMConstInt(c.i64_ty, 0, 0), "str.empty"));
                 break;
             }
             LLVMValueRef helper = c.get_str_has_prefix();
@@ -2157,7 +2163,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     inst.imm.i32_val == 1 ? "rut_helper_str_has_suffix" : "rut_helper_str_contains";
                 helper = LLVMGetNamedFunction(c.llvm_mod, name);
                 if (!helper) {
-                    LLVMTypeRef params[] = {c.ptr_ty, c.i32_ty, c.ptr_ty, c.i32_ty};
+                    LLVMTypeRef params[] = {c.ptr_ty, c.i64_ty, c.ptr_ty, c.i64_ty};
                     helper =
                         LLVMAddFunction(c.llvm_mod, name, LLVMFunctionType(c.i8_ty, params, 4, 0));
                 }
@@ -2185,7 +2191,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_str_concat");
             if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_str_concat", type);
             LLVMValueRef ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "concat.ptr");
-            LLVMValueRef len = LLVMBuildAlloca(c.builder, c.i32_ty, "concat.len");
+            LLVMValueRef len = LLVMBuildAlloca(c.builder, c.i64_ty, "concat.len");
             LLVMValueRef args[] = {c.param_conn,
                                    c.param_arena,
                                    parts,
@@ -2202,9 +2208,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMPositionBuilderAtEnd(c.builder, failure);
             c.emit_parse_unprime();
             const u64 kFailed =
-                static_cast<u64>(HandlerAction::ReturnStatus) |
-                (static_cast<u64>(c.ws_body_mode ? static_cast<u32>(WsFrameAction::Close) : 500u)
-                 << 8);
+                std::to_underlying(HandlerAction::ReturnStatus) |
+                (u64{c.ws_body_mode ? std::to_underlying(WsFrameAction::Close) : 500u} << 8);
             LLVMBuildRet(c.builder, LLVMConstInt(c.i64_ty, kFailed, 0));
             LLVMPositionBuilderAtEnd(c.builder, success);
             LLVMValueRef text = LLVMGetUndef(c.str_ty);
@@ -2215,7 +2220,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                         "concat.text.ptr");
             text = LLVMBuildInsertValue(c.builder,
                                         text,
-                                        LLVMBuildLoad2(c.builder, c.i32_ty, len, "concat.size"),
+                                        LLVMBuildLoad2(c.builder, c.i64_ty, len, "concat.size"),
                                         1,
                                         "concat.text.len");
             c.set_value(inst.result, text);
@@ -2349,10 +2354,10 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             const auto ptr = LLVMBuildExtractValue(c.builder, text, 0, "trim.ptr");
             const auto len = LLVMBuildExtractValue(c.builder, text, 1, "trim.len");
             const auto output_ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "trim.output.ptr");
-            const auto output_len = LLVMBuildAlloca(c.builder, c.i32_ty, "trim.output.len");
+            const auto output_len = LLVMBuildAlloca(c.builder, c.i64_ty, "trim.output.len");
             auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_str_trim_ascii");
             if (!helper) {
-                LLVMTypeRef params[] = {c.ptr_ty, c.i32_ty, c.ptr_ty, c.ptr_ty};
+                LLVMTypeRef params[] = {c.ptr_ty, c.i64_ty, c.ptr_ty, c.ptr_ty};
                 helper = LLVMAddFunction(c.llvm_mod,
                                          "rut_helper_str_trim_ascii",
                                          LLVMFunctionType(c.void_ty, params, 4, 0));
@@ -2369,7 +2374,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             result =
                 LLVMBuildInsertValue(c.builder,
                                      result,
-                                     LLVMBuildLoad2(c.builder, c.i32_ty, output_len, "trim.size"),
+                                     LLVMBuildLoad2(c.builder, c.i64_ty, output_len, "trim.size"),
                                      1,
                                      "trim.result.len");
             c.set_value(inst.result, result);
@@ -2384,14 +2389,14 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef p_ptr = LLVMBuildExtractValue(c.builder, pfx, 0, "p.ptr");
             LLVMValueRef p_len = LLVMBuildExtractValue(c.builder, pfx, 1, "p.len");
             LLVMValueRef out_ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "tp.ptr");
-            LLVMValueRef out_len = LLVMBuildAlloca(c.builder, c.i32_ty, "tp.len");
+            LLVMValueRef out_len = LLVMBuildAlloca(c.builder, c.i64_ty, "tp.len");
             LLVMValueRef args[] = {s_ptr, s_len, p_ptr, p_len, out_ptr, out_len};
             LLVMValueRef helper = c.get_str_trim_prefix();
             if (inst.op == rir::Opcode::StrTrimSuffix) {
                 helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_str_trim_suffix");
                 if (!helper) {
                     LLVMTypeRef params[] = {
-                        c.ptr_ty, c.i32_ty, c.ptr_ty, c.i32_ty, c.ptr_ty, c.ptr_ty};
+                        c.ptr_ty, c.i64_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.ptr_ty};
                     helper = LLVMAddFunction(c.llvm_mod,
                                              "rut_helper_str_trim_suffix",
                                              LLVMFunctionType(c.void_ty, params, 6, 0));
@@ -2399,7 +2404,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             }
             LLVMBuildCall2(c.builder, LLVMGlobalGetValueType(helper), helper, args, 6, "");
             LLVMValueRef rp = LLVMBuildLoad2(c.builder, c.ptr_ty, out_ptr, "tp.rp");
-            LLVMValueRef rl = LLVMBuildLoad2(c.builder, c.i32_ty, out_len, "tp.rl");
+            LLVMValueRef rl = LLVMBuildLoad2(c.builder, c.i64_ty, out_len, "tp.rl");
             LLVMValueRef strval = LLVMGetUndef(c.str_ty);
             strval = LLVMBuildInsertValue(c.builder, strval, rp, 0, "tp.s.ptr");
             strval = LLVMBuildInsertValue(c.builder, strval, rl, 1, "tp.s.len");
@@ -2673,7 +2678,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_format_int");
                 if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_format_int", kType);
                 const auto kPointer = LLVMBuildAlloca(c.builder, c.ptr_ty, "format.ptr");
-                const auto kLength = LLVMBuildAlloca(c.builder, c.i32_ty, "format.len");
+                const auto kLength = LLVMBuildAlloca(c.builder, c.i64_ty, "format.len");
                 LLVMValueRef args[] = {c.param_conn, c.param_arena, value, kPointer, kLength};
                 const auto kHas = LLVMBuildCall2(c.builder, kType, helper, args, 5, "format.has");
                 const auto* result_type = c.cur_fn->values[inst.result.id].type;
@@ -2688,7 +2693,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 result = LLVMBuildInsertValue(
                     c.builder,
                     result,
-                    LLVMBuildLoad2(c.builder, c.i32_ty, kLength, "format.size"),
+                    LLVMBuildLoad2(c.builder, c.i64_ty, kLength, "format.size"),
                     2,
                     "");
                 c.set_value(inst.result, result);
@@ -2701,7 +2706,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 const auto right_len =
                     LLVMBuildExtractValue(c.builder, right, 1, "concat.right.len");
                 LLVMTypeRef parameters[] = {
-                    c.ptr_ty, c.ptr_ty, c.ptr_ty, c.i32_ty, c.ptr_ty, c.i32_ty, c.i32_ty};
+                    c.ptr_ty, c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.i64_ty, c.i32_ty};
                 const auto type = LLVMFunctionType(c.ptr_ty, parameters, 7, 0);
                 auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_bytes_concat");
                 if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_bytes_concat", type);
@@ -2724,7 +2729,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     LLVMBuildSelect(c.builder,
                                     has,
                                     LLVMBuildAdd(c.builder, left_len, right_len, ""),
-                                    LLVMConstInt(c.i32_ty, 0, 0),
+                                    LLVMConstInt(c.i64_ty, 0, 0),
                                     "concat.length");
                 result = LLVMBuildInsertValue(c.builder, result, length, 2, "");
                 c.set_value(inst.result, result);
@@ -2732,11 +2737,15 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             }
             if (kJsonOp == json::Op::BytesSlice) {
                 const auto kBytes = c.get_value(inst.operands[0]);
-                const auto kStart = c.get_value(inst.operands[1]);
-                const auto kEnd = c.get_value(inst.operands[2]);
+                auto kStart = c.get_value(inst.operands[1]);
+                auto kEnd = c.get_value(inst.operands[2]);
+                if (LLVMTypeOf(kStart) == c.i32_ty)
+                    kStart = LLVMBuildSExt(c.builder, kStart, c.i64_ty, "slice.start.wide");
+                if (LLVMTypeOf(kEnd) == c.i32_ty)
+                    kEnd = LLVMBuildSExt(c.builder, kEnd, c.i64_ty, "slice.end.wide");
                 const auto kPointer = LLVMBuildExtractValue(c.builder, kBytes, 0, "slice.ptr");
                 const auto kLength = LLVMBuildExtractValue(c.builder, kBytes, 1, "slice.len");
-                const auto kZero = LLVMConstInt(c.i32_ty, 0, 0);
+                const auto kZero = LLVMConstInt(c.i64_ty, 0, 0);
                 auto valid =
                     LLVMBuildICmp(c.builder, LLVMIntSGE, kStart, kZero, "slice.start.valid");
                 valid = LLVMBuildAnd(
@@ -2779,7 +2788,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 LLVMBuildBr(c.builder, kMerge);
                 LLVMPositionBuilderAtEnd(c.builder, kMerge);
                 const auto kOutPtr = LLVMBuildPhi(c.builder, c.ptr_ty, "slice.result.ptr");
-                const auto kOutLen = LLVMBuildPhi(c.builder, c.i32_ty, "slice.result.len");
+                const auto kOutLen = LLVMBuildPhi(c.builder, c.i64_ty, "slice.result.len");
                 LLVMValueRef pointers[] = {LLVMConstNull(c.ptr_ty), kAddress};
                 LLVMValueRef lengths[] = {kZero, kCount};
                 LLVMBasicBlockRef blocks[] = {kOrigin, kView};
@@ -2800,7 +2809,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             if (kJsonOp == json::Op::BytesFind) {
                 const auto kBytes = c.get_value(inst.operands[0]);
                 const auto kDelimiter = c.get_value(inst.operands[1]);
-                LLVMTypeRef params[] = {c.ptr_ty, c.i32_ty, c.ptr_ty, c.i32_ty, c.i32_ty};
+                LLVMTypeRef params[] = {c.ptr_ty, c.i64_ty, c.ptr_ty, c.i64_ty, c.i32_ty};
                 const auto kType = LLVMFunctionType(c.i32_ty, params, 5, 0);
                 auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_bytes_find");
                 if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_bytes_find", kType);
@@ -3657,6 +3666,22 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 LLVMValueRef b_ptr = LLVMBuildExtractValue(c.builder, b, 0, "cmp.s.b.ptr");
                 LLVMValueRef b_len = LLVMBuildExtractValue(c.builder, b, 1, "cmp.s.b.len");
                 LLVMValueRef args[] = {a_ptr, a_len, b_ptr, b_len};
+                const auto valid_span = [&](LLVMValueRef ptr, LLVMValueRef len) {
+                    LLVMValueRef nonnegative = LLVMBuildICmp(
+                        c.builder, LLVMIntSGE, len, LLVMConstInt(c.i64_ty, 0, 0), "cmp.len.valid");
+                    LLVMValueRef empty = LLVMBuildICmp(
+                        c.builder, LLVMIntEQ, len, LLVMConstInt(c.i64_ty, 0, 0), "cmp.len.empty");
+                    LLVMValueRef present = LLVMBuildICmp(
+                        c.builder, LLVMIntNE, ptr, LLVMConstNull(c.ptr_ty), "cmp.ptr.present");
+                    return LLVMBuildAnd(c.builder,
+                                        nonnegative,
+                                        LLVMBuildOr(c.builder, empty, present, "cmp.ptr.valid"),
+                                        "cmp.span.valid");
+                };
+                LLVMValueRef valid = LLVMBuildAnd(c.builder,
+                                                  valid_span(a_ptr, a_len),
+                                                  valid_span(b_ptr, b_len),
+                                                  "cmp.spans.valid");
                 if (inst.op == rir::Opcode::CmpEq || inst.op == rir::Opcode::CmpNe) {
                     LLVMValueRef eq = LLVMBuildCall2(c.builder,
                                                      LLVMGlobalGetValueType(c.get_str_eq()),
@@ -3669,6 +3694,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     if (inst.op == rir::Opcode::CmpNe) {
                         as_bool = LLVMBuildNot(c.builder, as_bool, "str.ne.bool");
                     }
+                    as_bool = LLVMBuildAnd(c.builder, valid, as_bool, "str.compare.valid");
                     c.set_value(inst.result, as_bool);
                     break;
                 }
@@ -3678,6 +3704,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                                   args,
                                                   4,
                                                   "str.cmp");
+                cmp = LLVMBuildSelect(
+                    c.builder, valid, cmp, LLVMConstInt(c.i32_ty, 0, 0), "str.cmp.valid");
                 LLVMIntPredicate pred;
                 switch (inst.op) {
                     case rir::Opcode::CmpLt:
@@ -3698,11 +3726,18 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 }
                 LLVMValueRef as_bool = LLVMBuildICmp(
                     c.builder, pred, cmp, LLVMConstInt(c.i32_ty, 0, 0), "str.ord.bool");
+                as_bool = LLVMBuildAnd(c.builder, valid, as_bool, "str.ord.valid");
                 c.set_value(inst.result, as_bool);
                 break;
             }
             // Eq/Ne are sign-agnostic. For ordered comparisons, pick
             // signed vs unsigned predicates based on the RIR operand type.
+            if (LLVMTypeOf(a) != LLVMTypeOf(b)) {
+                if (LLVMTypeOf(a) == c.i64_ty && LLVMTypeOf(b) == c.i32_ty)
+                    b = LLVMBuildSExt(c.builder, b, c.i64_ty, "cmp.rhs.wide");
+                else if (LLVMTypeOf(a) == c.i32_ty && LLVMTypeOf(b) == c.i64_ty)
+                    a = LLVMBuildSExt(c.builder, a, c.i64_ty, "cmp.lhs.wide");
+            }
             bool uns = c.is_unsigned_operand(inst.operands[0]);
             LLVMIntPredicate pred;
             switch (inst.op) {
@@ -4598,10 +4633,13 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                         const auto* type = fn.values[id.id].type;
                         return type && type->kind == kind && !type->inner && !type->struct_def;
                     };
+                    const bool kCodeType =
+                        kForward ? kExactType(inst.operands[0], rir::TypeKind::Str)
+                                 : (kExactType(inst.operands[0], rir::TypeKind::I32) ||
+                                    kExactType(inst.operands[0], rir::TypeKind::I64));
                     if (!ws_body_mode || inst.operand_count != (kForward ? 1u : 2u) ||
                         inst.extra_operands || !kExactType(inst.result, rir::TypeKind::I32) ||
-                        !kExactType(inst.operands[0],
-                                    kForward ? rir::TypeKind::Str : rir::TypeKind::I32) ||
+                        !kCodeType ||
                         (kForward ? inst.imm.i32_val != 1 && inst.imm.i32_val != 2
                                   : !kExactType(inst.operands[1], rir::TypeKind::Str)))
                         return {nullptr, nullptr, false};
@@ -4943,7 +4981,6 @@ bool emit_ws_body(LLVMModuleRef module,
 
     LLVMTypeRef ptr_ty = LLVMPointerTypeInContext(context, 0);
     LLVMTypeRef i8_ty = LLVMInt8TypeInContext(context);
-    LLVMTypeRef i32_ty = LLVMInt32TypeInContext(context);
     LLVMTypeRef i64_ty = LLVMInt64TypeInContext(context);
     LLVMTypeRef wrapper_params[] = {ptr_ty, i8_ty, ptr_ty, i64_ty, i8_ty};
     LLVMTypeRef wrapper_type = LLVMFunctionType(i8_ty, wrapper_params, 5, 0);
@@ -5007,13 +5044,8 @@ bool emit_ws_body(LLVMModuleRef module,
         begin = LLVMAddFunction(module, "rut_helper_ws_begin_message", begin_type);
     LLVMValueRef begin_args[] = {conn};
     LLVMBuildCall2(builder, begin_type, begin, begin_args, 1, "");
-    LLVMValueRef args[] = {conn,
-                           frame,
-                           safe_payload,
-                           LLVMBuildTrunc(builder, length, i32_ty, "length"),
-                           LLVMConstNull(ptr_ty),
-                           opcode,
-                           from_client};
+    LLVMValueRef args[] = {
+        conn, frame, safe_payload, length, LLVMConstNull(ptr_ty), opcode, from_client};
     LLVMValueRef result =
         LLVMBuildCall2(builder, LLVMGlobalGetValueType(callee), callee, args, 7, "decision");
     LLVMValueRef action = LLVMBuildAnd(builder, result, LLVMConstInt(i64_ty, 0xffu, 0), "action");
@@ -5144,9 +5176,9 @@ bool emit_ws_handler(LLVMModuleRef mod,
     if (!builder) return false;
     LLVMPositionBuilderAtEnd(builder, entry);
 
-    // u8 tri-state regex helper(ptr payload, i32 len, ptr db);
+    // u8 tri-state regex helper(ptr payload, i64 len, ptr db);
     // get-or-declare so we don't duplicate a decl the HTTP codegen already put in this module.
-    LLVMTypeRef rx_params[3] = {ptr_ty, i32_ty, ptr_ty};
+    LLVMTypeRef rx_params[3] = {ptr_ty, i64_ty, ptr_ty};
     LLVMTypeRef rx_fn_ty = LLVMFunctionType(i8_ty, rx_params, 3, 0);
     u32 regex_seq = 0;
 
@@ -5529,8 +5561,7 @@ bool emit_ws_handler(LLVMModuleRef mod,
             } else {
                 LLVMValueRef rx_fn = LLVMGetNamedFunction(mod, "rut_helper_str_regex_result");
                 if (!rx_fn) rx_fn = LLVMAddFunction(mod, "rut_helper_str_regex_result", rx_fn_ty);
-                LLVMValueRef len32 = LLVMBuildTrunc(builder, len, i32_ty, "len32");
-                LLVMValueRef rx_args[3] = {payload, len32, db};
+                LLVMValueRef rx_args[3] = {payload, len, db};
                 LLVMValueRef result = LLVMBuildCall2(builder, rx_fn_ty, rx_fn, rx_args, 3, "rx");
                 auto* scanned = LLVMAppendBasicBlockInContext(ctx, fn, "rx.ok");
                 auto* failed = LLVMAppendBasicBlockInContext(ctx, fn, "rx.error");
@@ -5553,12 +5584,6 @@ bool emit_ws_handler(LLVMModuleRef mod,
                               len,
                               LLVMConstInt(i64_ty, guards[i].pattern_len, 0),
                               "text.len");
-            if (guards[i].accessor == 9) {
-                // The substring helper accepts u32 lengths; reject before narrowing.
-                LLVMValueRef fits = LLVMBuildICmp(
-                    builder, LLVMIntULE, len, LLVMConstInt(i64_ty, 0xffffffffULL, 0), "text.fits");
-                length_matches = LLVMBuildAnd(builder, length_matches, fits, "text.valid.length");
-            }
             LLVMBuildCondBr(builder, length_matches, compare, no);
             LLVMPositionBuilderAtEnd(builder, compare);
             LLVMValueRef literal = LLVMBuildGlobalStringPtr(builder, "", "text.empty");
@@ -5571,13 +5596,13 @@ bool emit_ws_handler(LLVMModuleRef mod,
                 LLVMSetLinkage(literal, LLVMPrivateLinkage);
                 LLVMSetUnnamedAddress(literal, LLVMGlobalUnnamedAddr);
             }
-            LLVMTypeRef eq_params[4] = {ptr_ty, i32_ty, ptr_ty, i32_ty};
+            LLVMTypeRef eq_params[4] = {ptr_ty, i64_ty, ptr_ty, i64_ty};
             LLVMTypeRef eq_ty = LLVMFunctionType(i8_ty, eq_params, 4, 0);
             const char* helper =
                 guards[i].accessor == 9 ? "rut_helper_str_contains" : "rut_helper_str_eq";
             LLVMValueRef eq_fn = LLVMGetNamedFunction(mod, helper);
             if (!eq_fn) eq_fn = LLVMAddFunction(mod, helper, eq_ty);
-            LLVMValueRef size = LLVMConstInt(i32_ty, guards[i].pattern_len, 0);
+            LLVMValueRef size = LLVMConstInt(i64_ty, guards[i].pattern_len, 0);
             LLVMValueRef compared_payload = payload;
             if (guards[i].pattern_len != 0 && guards[i].accessor == 8) {
                 // Only form the suffix view after the full-width length check.
@@ -5585,8 +5610,7 @@ bool emit_ws_handler(LLVMModuleRef mod,
                     builder, len, LLVMConstInt(i64_ty, guards[i].pattern_len, 0), "suffix.offset");
                 compared_payload = LLVMBuildGEP2(builder, i8_ty, payload, &offset, 1, "suffix");
             }
-            LLVMValueRef text_size =
-                guards[i].accessor == 9 ? LLVMBuildTrunc(builder, len, i32_ty, "text.size") : size;
+            LLVMValueRef text_size = guards[i].accessor == 9 ? len : size;
             LLVMValueRef args[4] = {compared_payload, text_size, literal, size};
             LLVMValueRef equal = LLVMBuildCall2(builder, eq_ty, eq_fn, args, 4, "text.eq");
             cond =
