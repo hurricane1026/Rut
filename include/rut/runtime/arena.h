@@ -148,7 +148,7 @@ struct Arena {
         const auto elements = range_int{count};
         if (elements.to_u64() > u64{INT64_MAX} / sizeof(T)) return nullptr;
         const u64 bytes = elements.to_u64() * sizeof(T);
-        auto* a = static_cast<T*>(alloc(bytes));
+        auto* a = reinterpret_cast<T*>(alloc(bytes));
         if (!a) return nullptr;
         for (u32 i = 0; i < count; i++) {
             // NOLINTNEXTLINE(bugprone-multi-level-implicit-pointer-conversion)

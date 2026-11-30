@@ -8317,7 +8317,7 @@ public:
             ::close(static_cast<i32>(fd));
             return false;
         }
-        *static_cast<volatile u8*>(page) = 1;
+        *reinterpret_cast<volatile u8*>(page) = 1;
         struct iovec iov = {page, SlicePool::kSliceSize};
         const long r = detail::idle_trim_inject(detail::IdleTrimProbeAdvise, 0) >= 0
                            ? -1
@@ -8325,7 +8325,7 @@ public:
         const bool ok =
             r == range_int<SlicePool::kSliceSize, __int128_t{SlicePool::kSliceSize} + 1>{}
                      .template to<long>() &&
-            *static_cast<volatile u8*>(page) == 0;
+            *reinterpret_cast<volatile u8*>(page) == 0;
         munmap(page, SlicePool::kSliceSize);
         if (!ok) {
             ::close(static_cast<i32>(fd));

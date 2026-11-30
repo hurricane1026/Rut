@@ -984,7 +984,7 @@ void rut_helper_req_set_owned_header(
     void* conn, void* arena, const char* name, u32 nlen, const char* val, i64 vlen) {
     u32 value_len = 0;
     if (!narrow_helper_len(vlen, &value_len) || (value_len != 0 && val == nullptr)) {
-        if (conn) static_cast<ConnectionBase*>(conn)->req_header_override_overflow = true;
+        if (conn) reinterpret_cast<ConnectionBase*>(conn)->req_header_override_overflow = true;
         return;
     }
     record_req_owned_header(conn, arena, name, nlen, val, value_len, false);
@@ -994,7 +994,7 @@ void rut_helper_req_add_owned_header(
     void* conn, void* arena, const char* name, u32 nlen, const char* val, i64 vlen) {
     u32 value_len = 0;
     if (!narrow_helper_len(vlen, &value_len) || (value_len != 0 && val == nullptr)) {
-        if (conn) static_cast<ConnectionBase*>(conn)->req_header_override_overflow = true;
+        if (conn) reinterpret_cast<ConnectionBase*>(conn)->req_header_override_overflow = true;
         return;
     }
     record_req_owned_header(conn, arena, name, nlen, val, value_len, true);
@@ -1050,7 +1050,7 @@ static void record_resp_header(void* conn,
 void rut_helper_resp_set_header(void* conn, const char* name, u32 nlen, const char* val, i64 vlen) {
     u32 value_len = 0;
     if (!narrow_helper_len(vlen, &value_len) || (value_len != 0 && val == nullptr)) {
-        if (conn) static_cast<Connection*>(conn)->resp_header_mutation_pending_overflow = true;
+        if (conn) reinterpret_cast<Connection*>(conn)->resp_header_mutation_pending_overflow = true;
         return;
     }
     record_resp_header(conn, name, nlen, val, value_len, Connection::RespHeaderMutationMode::Set);
@@ -1070,7 +1070,7 @@ void rut_helper_resp_set_optional_header(
 void rut_helper_resp_add_header(void* conn, const char* name, u32 nlen, const char* val, i64 vlen) {
     u32 value_len = 0;
     if (!narrow_helper_len(vlen, &value_len) || (value_len != 0 && val == nullptr)) {
-        if (conn) static_cast<Connection*>(conn)->resp_header_mutation_pending_overflow = true;
+        if (conn) reinterpret_cast<Connection*>(conn)->resp_header_mutation_pending_overflow = true;
         return;
     }
     record_resp_header(conn, name, nlen, val, value_len, Connection::RespHeaderMutationMode::Add);
@@ -3923,7 +3923,7 @@ extern "C" [[nodiscard]] rut::i32 rut_helper_bytes_find(const char* data,
     const i64 remaining = length - start;
     if (delimiter_length > remaining) return -1;
     const auto* found =
-        static_cast<const char*>(memmem(data + start, remaining, delimiter, delimiter_length));
+        reinterpret_cast<const char*>(memmem(data + start, remaining, delimiter, delimiter_length));
     return found ? static_cast<i32>(found - data) : -1;
 }
 
