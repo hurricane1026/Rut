@@ -620,9 +620,9 @@ struct Ctx {
 
     LLVMValueRef get_cache_notify() {
         if (!fn_cache_notify) {
-            LLVMTypeRef params[] = {i64_ty, i32_ty, i64_ty, i32_ty, i8_ty};
-            LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 5, 0);
-            fn_cache_notify = LLVMAddFunction(llvm_mod, "rut_helper_notify_cache_set", ft);
+            LLVMTypeRef params[] = {i64_ty, i32_ty, i64_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 4, 0);
+            fn_cache_notify = LLVMAddFunction(llvm_mod, "rut_helper_notify_cache_set_to_shard", ft);
         }
         return fn_cache_notify;
     }
@@ -3474,18 +3474,16 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::CacheNotify: {
             const auto index = static_cast<u32>(inst.imm.i32_val);
             const Str name = c.source_module->cache_instances[index].name;
-            const bool broadcast = inst.operand_count == 2;
             LLVMValueRef value = c.get_value(inst.operands[1]);
             LLVMValueRef args[] = {
                 LLVMConstInt(c.i64_ty, cache_instance_identity(name.ptr, name.len), 0),
                 c.get_value(inst.operands[0]),
                 value,
-                broadcast ? LLVMConstInt(c.i32_ty, 0, 0) : c.get_value(inst.operands[2]),
-                LLVMConstInt(c.i8_ty, broadcast, 0),
+                c.get_value(inst.operands[2]),
             };
             LLVMValueRef helper = c.get_cache_notify();
             LLVMValueRef admitted = LLVMBuildCall2(
-                c.builder, LLVMGlobalGetValueType(helper), helper, args, 5, "notify.admitted");
+                c.builder, LLVMGlobalGetValueType(helper), helper, args, 4, "notify.admitted");
             LLVMValueRef function = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c.builder));
             auto* ok = LLVMAppendBasicBlockInContext(c.llvm_ctx, function, "notify.ok");
             auto* failed = LLVMAppendBasicBlockInContext(c.llvm_ctx, function, "notify.failed");

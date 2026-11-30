@@ -1309,10 +1309,12 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.cache_index = expr.cache_index;
         v.lhs = key_ptr;
         v.rhs = &fn->values[fn->values.len - 1];
-        if (expr.args.len != 0) {
-            auto owner = mir_value(*expr.args[0], module, fn, ctx);
-            if (!owner) return core::make_unexpected(owner.error());
-            if (!fn->values.push(owner.value()) || !v.args.push(&fn->values[fn->values.len - 1]))
+        if (expr.kind == HirExprKind::CacheNotify) {
+            if (expr.args.len != 1 || !expr.args[0])
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+            auto target = mir_value(*expr.args[0], module, fn, ctx);
+            if (!target) return core::make_unexpected(target.error());
+            if (!fn->values.push(target.value()) || !v.args.push(&fn->values[fn->values.len - 1]))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
         }
         return v;

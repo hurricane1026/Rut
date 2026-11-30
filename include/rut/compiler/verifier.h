@@ -966,8 +966,7 @@ inline bool verify_phi_types_equal(const Type* first, const Type* second, u32 de
 
 inline bool valid_cache_notification(const Function& fn, const Instruction& inst) {
     if (inst.op != Opcode::CacheNotify) return true;
-    if (!fn.values || fn.yield_count != 0 || inst.extra_operands ||
-        (inst.operand_count != 2 && inst.operand_count != 3))
+    if (!fn.values || fn.yield_count != 0 || inst.extra_operands || inst.operand_count != 3)
         return false;
     const auto has_type = [&](ValueId id, TypeKind kind) {
         if (id.id >= fn.value_count) return false;
@@ -975,8 +974,7 @@ inline bool valid_cache_notification(const Function& fn, const Instruction& inst
         return type && type->kind == kind && !type->inner && !type->struct_def;
     };
     return has_type(inst.result, TypeKind::I64) && has_type(inst.operands[0], TypeKind::IP) &&
-           has_type(inst.operands[1], TypeKind::I64) &&
-           (inst.operand_count == 2 || has_type(inst.operands[2], TypeKind::IP));
+           has_type(inst.operands[1], TypeKind::I64) && has_type(inst.operands[2], TypeKind::I64);
 }
 
 inline bool valid_collected_instruction(const Function& fn, const Instruction& inst) {

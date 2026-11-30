@@ -17,19 +17,20 @@ let values = Cache<IP, i64>(capacity: 64)
 
 timer mark, every: 10ms, shard: 0 {
     guard let key = IP.parse("127.0.0.1") else { return 500 }
-    notify all marks.set(key, 1)
+    notify(1) marks.set(key, 1)
     return 204
 }
 route GET "/mark" {
     if marks.get(req.remoteAddr).or(0) == 1 { return 204 } else { return 404 }
 }
-route POST "/broadcast" {
+route POST "/notify-zero" {
     guard req.header("x-allow").or("") == "yes" else { return 403 }
-    notify all values.set(req.remoteAddr, 7)
+    notify(0) values.set(req.remoteAddr, 7)
     return 204
 }
-route POST "/keyed" {
-    notify(req.remoteAddr) values.set(req.remoteAddr, 9)
+route POST "/notify" {
+    guard let target = parseInt64(req.header("x-shard").or("")) else { return 400 }
+    notify(target) values.set(req.remoteAddr, 9)
     return 204
 }
 route GET "/value" {
@@ -50,7 +51,7 @@ def request(connection, path, method="GET", headers=None):
 
 def exercise(port):
     with ExitStack() as cleanup:
-        # shard 0's timer has marked only shard 1 through notify all.
+        # Shard 0's timer explicitly marks shard 1.
         deadline = time.monotonic() + 5
         nodes = {}
         while len(nodes) != 2 and time.monotonic() < deadline:
@@ -67,26 +68,30 @@ def exercise(port):
         assert request(shard0, "/mark") == 404
 
         # Notify can originate on shard 1 and wake shard 0 without a broker.
-        assert request(shard1, "/broadcast", "POST") == 403
+        assert request(shard1, "/notify-zero", "POST") == 403
         assert request(shard0, "/value") == 404
-        assert request(shard1, "/broadcast", "POST", {"x-allow": "yes"}) == 204
+        assert request(shard1, "/notify-zero", "POST", {"x-allow": "yes"}) == 204
         deadline = time.monotonic() + 0.75
         while request(shard0, "/value") != 204:
-            assert time.monotonic() < deadline, "shard 0 did not apply broadcast"
+            assert time.monotonic() < deadline, "shard 0 did not apply notification"
             time.sleep(0.005)
         assert request(shard1, "/value") == 404
 
-        # Both senders target the same owner for the same key.
-        for sender in (shard0, shard1):
-            assert request(sender, "/keyed", "POST") == 204
+        for invalid in ("-1", "2", "4294967296", "9223372036854775807"):
+            assert request(shard0, "/notify", "POST", {"x-shard": invalid}) == 503
+        assert request(shard0, "/value") == 204
+        assert request(shard1, "/value") == 404
+
+        # A local target applies immediately. The same key can then be sent
+        # to the other shard by changing only the target index.
+        assert request(shard0, "/notify", "POST", {"x-shard": "0"}) == 204
+        assert request(shard0, "/value") == 202
+        assert request(shard1, "/value") == 404
+        assert request(shard0, "/notify", "POST", {"x-shard": "1"}) == 204
         deadline = time.monotonic() + 0.75
-        while True:
-            values = [request(shard, "/value") for shard in (shard0, shard1)]
-            if 202 in values:
-                break
-            assert time.monotonic() < deadline, "owner did not apply keyed notification"
+        while request(shard1, "/value") != 202:
+            assert time.monotonic() < deadline, "shard 1 did not apply notification"
             time.sleep(0.005)
-        assert values in ([202, 404], [204, 202]), values
 
 
 def main():

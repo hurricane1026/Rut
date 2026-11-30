@@ -3795,22 +3795,17 @@ struct Parser {
             return frontend_error(FrontendError::UnexpectedEof, span_from(cur()));
         // Contextual statement: a cache named notify can still use notify.set(...).
         if (cur().type == TokenType::Ident && cur().text.eq(lit_str("notify")) &&
-            (peek().type == TokenType::LParen ||
-             (peek().type == TokenType::Ident && peek().text.eq(lit_str("all"))))) {
-            ++pos;
+            peek().type == TokenType::LParen) {
+            pos += 2;  // notify(
+            auto target = parse_expr();
+            if (!target) return core::make_unexpected(target.error());
+            auto rparen = expect(TokenType::RParen);
+            if (!rparen) return core::make_unexpected(rparen.error());
+            auto owned = alloc_expr(target.value());
+            if (!owned) return core::make_unexpected(owned.error());
             AstStatement stmt{};
             stmt.kind = AstStmtKind::Notify;
-            if (take(TokenType::LParen)) {
-                auto key = parse_expr();
-                if (!key) return core::make_unexpected(key.error());
-                auto rparen = expect(TokenType::RParen);
-                if (!rparen) return core::make_unexpected(rparen.error());
-                auto owned = alloc_expr(key.value());
-                if (!owned) return core::make_unexpected(owned.error());
-                stmt.notify_key = owned.value();
-            } else {
-                ++pos;  // all
-            }
+            stmt.notify_target = owned.value();
             auto operation = parse_expr();
             if (!operation) return core::make_unexpected(operation.error());
             stmt.expr = operation.value();

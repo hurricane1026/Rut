@@ -3064,21 +3064,23 @@ route GET "/x" {
     rir.destroy();
 }
 
-TEST(frontend, cache_notify_rejects_unsupported_operations_keys_and_positions) {
+TEST(frontend, cache_notify_rejects_unsupported_operations_targets_and_positions) {
     const char* sources[] = {
         R"rut(let c = Cache<IP, i64>(capacity: 64)
-route GET "/x" { notify all c.get(req.remoteAddr) return 204 })rut",
+route GET "/x" { notify(0) c.get(req.remoteAddr) return 204 })rut",
         R"rut(let c = Cache<IP, i64>(capacity: 64)
-route GET "/x" { notify(1) c.set(req.remoteAddr, 1) return 204 })rut",
+route GET "/x" { notify(req.remoteAddr) c.set(req.remoteAddr, 1) return 204 })rut",
         R"rut(let c = Cache<IP, i64>(capacity: 64)
-route GET "/x" { notify all c.set(req.remoteAddr, 1)
+route GET "/x" { notify(parseInt("1")) c.set(req.remoteAddr, 1) return 204 })rut",
+        R"rut(let c = Cache<IP, i64>(capacity: 64)
+route GET "/x" { notify(0) c.set(req.remoteAddr, 1)
     guard req.http11 else { return 400 }
     return 204
 })rut",
         R"rut(let c = Cache<IP, i64>(capacity: 64)
-route GET "/x" { notify all c.set(req.remoteAddr, 1) })rut",
+route GET "/x" { notify(0) c.set(req.remoteAddr, 1) })rut",
         R"rut(let c = Cache<IP, i64>(capacity: 64)
-route GET "/x" { wait(10ms) notify all c.set(req.remoteAddr, 1) return 204 })rut",
+route GET "/x" { wait(10ms) notify(0) c.set(req.remoteAddr, 1) return 204 })rut",
     };
     for (const char* source : sources) {
         auto lexed = lex(lit(source));
@@ -3088,6 +3090,14 @@ route GET "/x" { wait(10ms) notify all c.set(req.remoteAddr, 1) return 204 })rut
         auto hir = analyze_file_heap(ast.value());
         CHECK_FALSE(hir.has_value());
     }
+}
+
+TEST(frontend, cache_notify_broadcast_syntax_is_rejected) {
+    const auto source = R"rut(let c = Cache<IP, i64>(capacity: 64)
+route GET "/x" { notify all c.set(req.remoteAddr, 1) return 204 })rut";
+    auto lexed = lex(lit(source));
+    REQUIRE(lexed);
+    CHECK_FALSE(parse_file_heap(lexed.value()).has_value());
 }
 
 TEST(frontend, cache_get_feeds_guard_let_and_nil_test) {

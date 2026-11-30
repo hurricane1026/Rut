@@ -24902,7 +24902,7 @@ TEST(route, notify_admission_failure_returns_service_unavailable) {
     const char* source = R"rut(
 let c = Cache<IP, i64>(capacity: 64)
 route POST "/notify" {
-    notify all c.set(req.remoteAddr, 1)
+    notify(0) c.set(req.remoteAddr, 1)
     return 204
 }
 )rut";

@@ -1609,7 +1609,7 @@ void rut_helper_cache_set_bound(u32 instance, u64 identity, u32 key_ip, i64 valu
     if (table) table->set(key_ip, value);
 }
 
-u8 rut_helper_notify_cache_set(u64 identity, u32 key, i64 value, u32 owner_key, u8 broadcast) {
+u8 rut_helper_notify_cache_set_to_shard(u64 identity, u32 key, i64 value, i64 target_shard) {
     const auto [dispatch, shard] = rut::active_cache_notify;
     if (!dispatch || identity == 0) return 0;
     CacheRegistrySnapshot snapshot;
@@ -1617,10 +1617,7 @@ u8 rut_helper_notify_cache_set(u64 identity, u32 key, i64 value, u32 owner_key, 
     const u32 instance = snapshot.resolve(identity, snapshot.count);
     if (instance == snapshot.count) return 0;
     const rut::CacheNotifyMessage message{identity, value, snapshot.births[instance], key};
-    if (broadcast) return dispatch->broadcast(shard, message);
-    const u64 owner_hash = rut::CacheTable::mix(owner_key, snapshot.seed);
-    const u32 destination = static_cast<u32>(owner_hash % dispatch->shard_count());
-    return dispatch->send(shard, destination, message);
+    return dispatch->send(shard, target_shard, message);
 }
 
 rut::CacheNotifyApplyResult rut_helper_apply_cache_notification(
