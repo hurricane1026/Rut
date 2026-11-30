@@ -1202,6 +1202,33 @@ TEST(h2_request, grpc_forwarding_does_not_buffer_for_target_rewrite) {
     CHECK(h2_should_buffer_forward_body(route, req));
 }
 
+TEST(h2_request, rejects_malformed_signed_header_carriers) {
+    hpack::Header headers[] = {
+        {{":method", 7}, {"GET", 3}}, {{":path", 5}, {"/", 1}}, {{"x-test", 6}, {"v", 1}}};
+    ParsedRequest request;
+    REQUIRE(h2_headers_to_request(headers, 3, &request));
+    for (const i64 invalid : {-1L, INT64_MIN}) {
+        headers[2].name = {"x", invalid};
+        CHECK_FALSE(h2_headers_to_request(headers, 3, &request));
+        headers[2].name = {"x-test", 6};
+        headers[2].value = {"x", invalid};
+        CHECK_FALSE(h2_headers_to_request(headers, 3, &request));
+        headers[2].value = {"v", 1};
+        headers[1].value = {"/", invalid};
+        CHECK_FALSE(h2_headers_to_request(headers, 3, &request));
+        headers[1].value = {"/", 1};
+    }
+    headers[2].name = {nullptr, 5};
+    CHECK_FALSE(h2_headers_to_request(headers, 3, &request));
+    headers[2].name = {"x-test", 6};
+    headers[2].value = {nullptr, 1};
+    CHECK_FALSE(h2_headers_to_request(headers, 3, &request));
+    headers[2].value = {nullptr, 0};
+    CHECK(h2_headers_to_request(headers, 3, &request));
+    headers[1].value = {nullptr, 1};
+    CHECK_FALSE(h2_headers_to_request(headers, 3, &request));
+}
+
 TEST(h2_request, canon_strips_query_and_trailing_slash) {
     hpack::Header hs[] = {{{":method", 7}, {"GET", 3}}, {{":path", 5}, {"/api/users/?id=1", 16}}};
     ParsedRequest req;

@@ -570,7 +570,8 @@ namespace {
 // let a crafted h2 header inject extra headers / split the request once it is
 // serialized back into HTTP/1 syntax to prime the handler's parse cache.
 [[nodiscard]] bool h2_value_ok(Str v) {
-    for (u32 i = 0; i < v.len; i++) {
+    if (v.len < 0 || (v.len != 0 && v.ptr == nullptr)) return false;
+    for (i64 i = 0; i < v.len; i++) {
         const char kCh = v.ptr[i];
         if (kCh == '\0' || kCh == '\r' || kCh == '\n') return false;
     }
@@ -581,8 +582,8 @@ namespace {
 // uppercase, no control chars / space / DEL, and no ':' (which would split the
 // HTTP/1 line). Pseudo-headers (leading ':') are validated separately.
 [[nodiscard]] bool h2_name_ok(Str n) {
-    if (n.len == 0) return false;
-    for (u32 i = 0; i < n.len; i++) {
+    if (n.len <= 0 || n.ptr == nullptr) return false;
+    for (i64 i = 0; i < n.len; i++) {
         const auto kCh = byte_value(n.ptr[i]);
         if ((kCh >= 'a' && kCh <= 'z') || (kCh >= '0' && kCh <= '9')) continue;
         switch (kCh) {
@@ -643,14 +644,18 @@ namespace {
     // must still see a fragment in any supplied :path value before a 400 can be
     // staged. The values are HPACK-decoded bounded views owned by this block.
     for (u32 i = 0; i < n; i++) {
-        if (!h2_str_eq(hs[i].name, ":path")) continue;
-        for (u32 byte = 0; byte < hs[i].value.len; byte++)
-            req->target_has_fragment |= hs[i].value.ptr[byte] == '#';
+        if (hs[i].name.ptr == nullptr || hs[i].name.len <= 0 || !h2_str_eq(hs[i].name, ":path"))
+            continue;
+        const Str value = hs[i].value;
+        if (value.len < 0 || (value.len != 0 && value.ptr == nullptr)) continue;
+        for (i64 byte = 0; byte < value.len; byte++)
+            req->target_has_fragment |= value.ptr[byte] == '#';
     }
     for (u32 i = 0; i < n; i++) {
         const Str kName = hs[i].name;
         const Str kValue = hs[i].value;
-        if (kName.len > 0 && kName.ptr[0] == ':') {
+        if (kName.len <= 0 || kName.ptr == nullptr) return false;
+        if (kName.ptr[0] == ':') {
             // Pseudo-header: MUST precede all regular headers (§8.1.2.1), must be
             // a recognized request pseudo-header, and its value must be
             // injection-free (a CRLF in :path/:authority would split the request).
