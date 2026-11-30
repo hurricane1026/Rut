@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/runtime/parse_integer.h"
 
 #if defined(RUT_INTEGER_ARCH_SSE2) || defined(RUT_INTEGER_ARCH_AVX2) || \
@@ -52,8 +53,9 @@ struct X86Digits {
     [[nodiscard]] static bool read8(const char* data, u32* result) {
         u64 word;
         __builtin_memcpy(&word, data, sizeof(word));
+        // This is an opaque eight-byte digit pattern, not a numeric counter.
         const auto digits =
-            _mm_sub_epi8(_mm_cvtsi64_si128(static_cast<i64>(word)), _mm_set1_epi8('0'));
+            _mm_sub_epi8(_mm_cvtsi64_si128(signed_wrapping_value(word)), _mm_set1_epi8('0'));
         if (!valid_digits(digits, 0xff)) return false;
         const auto groups = four_digit_groups(digits);
         *result = wrapping_add(wrapping_mul(low_group(groups), u32{10000}),
@@ -106,8 +108,9 @@ struct NeonDigits {
         const u32 pair_weights[] = {100, 1, 100, 1};
         const auto pairs = vpaddlq_u16(vmull_u8(digits, vld1_u8(byte_weights)));
         const auto groups = vpaddlq_u32(vmulq_u32(pairs, vld1q_u32(pair_weights)));
-        return static_cast<u32>(wrapping_add(wrapping_mul(vgetq_lane_u64(groups, 0), u64{10000}),
-                                             vgetq_lane_u64(groups, 1)));
+        const u64 combined = wrapping_add(wrapping_mul(vgetq_lane_u64(groups, 0), u64{10000}),
+                                          vgetq_lane_u64(groups, 1));
+        return bounded_remainder<(u64{1} << 32)>(combined).to<u32>();
     }
     [[nodiscard]] static bool read8(const char* data, u32* result) {
         const auto digits = vsub_u8(vld1_u8(reinterpret_cast<const u8*>(data)), vdup_n_u8('0'));

@@ -109,6 +109,12 @@ TEST(parse_integer, packed_digits_match_cutoff_oracle) {
                          lit_str("123456789012"),
                          lit_str("1234567890123456"),
                          lit_str("1234567890123456789")};
+    const u64 high_bit_words[] = {u64{1} << 63, UINT64_MAX, 0x8030303030303030ULL};
+    char high_bit_bytes[sizeof(u64)];
+    for (const u64 word : high_bit_words) {
+        memcpy(high_bit_bytes, &word, sizeof(high_bit_bytes));
+        compare(_tc, {high_bit_bytes, sizeof(high_bit_bytes)});
+    }
     for (const auto base : bases) {
         memcpy(text, base.ptr, base.len);
         for (u32 i = 0; i < base.len; ++i) {
@@ -163,7 +169,7 @@ TEST(parse_integer, wide_span_length_is_not_truncated_before_validation) {
     void* mapping =
         mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     REQUIRE(mapping != MAP_FAILED);
-    char* data = static_cast<char*>(mapping);
+    char* data = ::new (mapping) char[length];
     data[0] = '7';
     data[1] = 'x';
     const Str wide{data, text_length};
