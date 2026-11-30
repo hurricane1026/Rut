@@ -348,3 +348,25 @@ int main(int argc, char** argv) {
     if (!CRYPTO_set_mem_functions(counted_malloc, counted_realloc, counted_free)) return 2;
     return rut::test::run_all(argc, argv);
 }
+
+TEST(signed_request, rejects_negative_signed_spans) {
+    CHECK_FALSE(get_valid(lit_str("GET"), {"/", -1}));
+    CHECK_FALSE(get_valid(lit_str("GET"), lit_str("/"), {"x", INT64_MIN}));
+    CHECK_FALSE(get_valid(
+        lit_str("GET"), lit_str("/v1/items?x=a%2Fb"), kGetAuth, kGetDate, kGetDigest, {"x", -1}));
+    CHECK_FALSE(get_valid(lit_str("GET"),
+                          lit_str("/v1/items?x=a%2Fb"),
+                          kGetAuth,
+                          kGetDate,
+                          kGetDigest,
+                          {},
+                          {"x", -1}));
+    CHECK_FALSE(get_valid(lit_str("GET"),
+                          lit_str("/v1/items?x=a%2Fb"),
+                          kGetAuth,
+                          kGetDate,
+                          kGetDigest,
+                          {},
+                          lit_str("key-1"),
+                          {"x", INT64_MIN}));
+}

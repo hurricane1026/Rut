@@ -8,12 +8,17 @@
 
 namespace rut {
 namespace {
+constexpr i64 kMaxEncodedTokenBytes = 3LL * json::kMaxBytes;
+
 bool decode(Str in, char* out, u32 capacity, u32& length) {
     length = 0;
-    if (in.len % 4 == 1) return false;
+    range_int<0, __int128_t{kMaxEncodedTokenBytes} + 1> input_size;
+    if (!input_size.try_set(in.len) || (in.len != 0 && in.ptr == nullptr) || in.len % 4 == 1)
+        return false;
+    const u32 input_len = input_size.to<u32>();
     u32 accumulator = 0;
     u32 bits = 0;
-    for (u32 i = 0; i < in.len; ++i) {
+    for (u32 i = 0; i < input_len; ++i) {
         const char c = in.ptr[i];
         u32 value = 0;
         if (c >= 'A' && c <= 'Z')
@@ -61,27 +66,32 @@ bool decode_with_key(RsaSha256Verifier* verifier,
     payload_len = 0;
     selected_kid = {};
     Publication publication{document};
-    if (required_type.len > kMaxJwtTypeBytes || (required_type.len && !required_type.ptr))
+    if (required_type.len < 0 || required_type.len > kMaxJwtTypeBytes ||
+        (required_type.len && !required_type.ptr))
         return false;
     for (u32 i = 0; i < required_type.len; ++i)
         if (required_type.ptr[i] < 0x21 || required_type.ptr[i] > 0x7e) return false;
     if ((verifier == nullptr) == (keys == nullptr) || (verifier && !verifier->valid()) ||
-        (keys && !keys->valid()) || !token.ptr || !payload_out || token.len > json::kMaxBytes * 3)
+        (keys && !keys->valid()) || !token.ptr || !payload_out || token.len < 0 ||
+        token.len > kMaxEncodedTokenBytes)
         return false;
-    u32 first = token.len;
-    u32 second = token.len;
-    for (u32 i = 0; i < token.len; ++i) {
+    range_int<0, __int128_t{kMaxEncodedTokenBytes} + 1> checked_token;
+    if (!checked_token.try_set(token.len)) return false;
+    const u32 token_len = checked_token.to<u32>();
+    u32 first = token_len;
+    u32 second = token_len;
+    for (u32 i = 0; i < token_len; ++i) {
         if (token.ptr[i] != '.') continue;
-        if (first == token.len)
+        if (first == token_len)
             first = i;
-        else if (second == token.len)
+        else if (second == token_len)
             second = i;
         else
             return false;
     }
-    if (first == 0 || first == token.len ||
+    if (first == 0 || first == token_len ||
         static_cast<i64>(second) <= static_cast<i64>(first) + 1 ||
-        static_cast<i64>(second) >= static_cast<i64>(token.len) - 1)
+        static_cast<i64>(second) >= static_cast<i64>(token_len) - 1)
         return false;
     char header[1024];
     u32 length = 0;
@@ -139,7 +149,7 @@ bool decode_with_key(RsaSha256Verifier* verifier,
     }
     char signature[512];
     if (!decode({token.ptr + static_cast<i64>(second) + 1,
-                 static_cast<u32>(static_cast<i64>(token.len) - static_cast<i64>(second) - 1)},
+                 static_cast<u32>(static_cast<i64>(token_len) - static_cast<i64>(second) - 1)},
                 signature,
                 sizeof(signature),
                 length) ||
@@ -186,7 +196,7 @@ bool jwt_rs256_validate(RsaSha256Verifier& verifier,
                         u32& payload_len) {
     payload_len = 0;
     Publication publication{document};
-    if (!issuer.ptr || issuer.len == 0 || !audience.ptr || audience.len == 0 || unix_seconds <= 0)
+    if (!issuer.ptr || issuer.len <= 0 || !audience.ptr || audience.len <= 0 || unix_seconds <= 0)
         return false;
     u32 decoded_length = 0;
     if (!jwt_rs256_decode(verifier, document, token, payload_out, capacity, decoded_length) ||
@@ -210,7 +220,7 @@ bool jwt_rs256_validate_set(Rs256VerifierSet& keys,
     payload_len = 0;
     verified_kid = {};
     Publication publication{document};
-    if (!issuer.ptr || issuer.len == 0 || !audience.ptr || audience.len == 0 || unix_seconds <= 0)
+    if (!issuer.ptr || issuer.len <= 0 || !audience.ptr || audience.len <= 0 || unix_seconds <= 0)
         return false;
     u32 decoded_length = 0;
     Str selected_id;

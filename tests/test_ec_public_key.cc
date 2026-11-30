@@ -63,6 +63,11 @@ TEST(ec_public_key, rfc7515_signature_and_independent_workspace_ownership) {
     EcP256PublicKey key;
     EcP256Sha256Verifier verifier;
     CHECK(!verifier.init(key));
+    CHECK(!key.load({"x", -1}));
+    CHECK(!key.load_es256_jwk({"x", INT64_MIN}));
+    CHECK(!key.load_es256_jwks({"x", -1}, lit_str("id")));
+    CHECK(!key.load_es256_jwks(lit_str("{}"), {"x", -1}));
+    CHECK(!key.valid());
     char input[512];
     REQUIRE(kEs256Jwk.len < sizeof(input));
     __builtin_memcpy(input, kEs256Jwk.ptr, kEs256Jwk.len);
@@ -74,6 +79,9 @@ TEST(ec_public_key, rfc7515_signature_and_independent_workspace_ownership) {
     key.reset();
     key.reset();
     CHECK(verifier.verify(kEs256SigningInput, bytes(kEs256Signature)));
+    CHECK(!verifier.verify({"x", -1}, bytes(kEs256Signature)));
+    CHECK(!verifier.verify({"x", INT64_MAX}, bytes(kEs256Signature)));
+    CHECK(!verifier.verify({nullptr, 1}, bytes(kEs256Signature)));
     CHECK(!verifier.verify(lit_str("different signed bytes"), bytes(kEs256Signature)));
     verifier.reset();
     verifier.reset();
@@ -193,12 +201,18 @@ TEST(ec_public_key, approved_subset_is_copied_exact_and_rolls_back_on_failure) {
                                  keyed,
                                  lit_str(R"(,{"kid":"untrusted","kty":"RSA"}]})"));
     Es256KeySet keys;
+    const Str invalid[] = {{"x", -1}};
+    CHECK(!keys.load(document, invalid, 1));
+    CHECK(!keys.load({"x", INT64_MIN}, invalid, 1));
+    CHECK(!keys.valid());
     const Str approved[] = {lit_str("approved")};
     REQUIRE(keys.load(document, approved, 1));
     Es256VerifierSet verifiers;
     REQUIRE(verifiers.init(keys));
     keys.reset();
     __builtin_memset(jwks, 0, sizeof(jwks));
+    CHECK(!verifiers.select({"x", -1}).verifier);
+    CHECK(!verifiers.select({nullptr, 1}).verifier);
     auto selected = verifiers.select(lit_str("approved"));
     REQUIRE(selected.verifier);
     CHECK(selected.kid.eq(lit_str("approved")));

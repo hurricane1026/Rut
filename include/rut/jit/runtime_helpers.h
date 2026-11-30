@@ -186,22 +186,22 @@ void* rut_helper_req_query_all(void* conn,
 
 // Low 32 bits: 1/0/-1/-2, or 0x80000000 while pending. High 32 bits:
 // pending retry milliseconds. The worker owns credential copies across yields.
-rut::u64 rut_helper_password_verify_header(void* connection,
-                                           const rut::u8* data,
-                                           rut::u32 length,
-                                           const char* header,
-                                           rut::u32 header_length,
-                                           const char* record,
-                                           rut::u32 record_length,
-                                           rut::u32 timeout_ms);
-rut::u64 rut_helper_forward_auth_header(void* connection,
-                                        const rut::u8* data,
-                                        rut::u32 length,
-                                        const char* header,
-                                        rut::u32 header_length,
-                                        const char* record,
-                                        rut::u32 record_length,
-                                        rut::u32 timeout_ms);
+[[nodiscard]] rut::u64 rut_helper_password_verify_header(void* connection,
+                                                         const rut::u8* data,
+                                                         rut::u32 length,
+                                                         const char* header,
+                                                         rut::i64 header_length,
+                                                         const char* record,
+                                                         rut::i64 record_length,
+                                                         rut::u32 timeout_ms);
+[[nodiscard]] rut::u64 rut_helper_forward_auth_header(void* connection,
+                                                      const rut::u8* data,
+                                                      rut::u32 length,
+                                                      const char* header,
+                                                      rut::i64 header_length,
+                                                      const char* record,
+                                                      rut::i64 record_length,
+                                                      rut::u32 timeout_ms);
 
 // Absent unless exactly one field with this name exists (case-insensitive).
 void rut_helper_req_unique_header(const rut::u8* req_data,
@@ -309,7 +309,7 @@ void rut_helper_jwt_issue_hs256(void* conn,
                                 rut::i32 ttl_seconds,
                                 rut::u8* has_value,
                                 const char** out_ptr,
-                                rut::u32* out_len);
+                                rut::i64* out_len);
 void rut_helper_jwt_issue_hs256_with_id(void* conn,
                                         void* arena,
                                         const char* subject,
@@ -325,7 +325,7 @@ void rut_helper_jwt_issue_hs256_with_id(void* conn,
                                         rut::i32 ttl_seconds,
                                         rut::u8* has_value,
                                         const char** out_ptr,
-                                        rut::u32* out_len);
+                                        rut::i64* out_len);
 void rut_helper_jwt_issue_hs256_with_id_and_scope(void* conn,
                                                   void* arena,
                                                   const char* subject,
@@ -343,9 +343,9 @@ void rut_helper_jwt_issue_hs256_with_id_and_scope(void* conn,
                                                   rut::i32 ttl_seconds,
                                                   rut::u8* has_value,
                                                   const char** out_ptr,
-                                                  rut::u32* out_len);
+                                                  rut::i64* out_len);
 void rut_helper_uuid(
-    void* conn, void* arena, rut::u8* has_value, const char** out_ptr, rut::u32* out_len);
+    void* conn, void* arena, rut::u8* has_value, const char** out_ptr, rut::i64* out_len);
 
 // ── String Operations ──────────────────────────────────────────────
 
@@ -353,73 +353,73 @@ void rut_helper_uuid(
 rut::u8 rut_helper_str_has_prefix(const char* s, rut::u32 s_len, const char* pfx, rut::u32 pfx_len);
 
 // Bounded HTTP token subset matching; case_sensitive is a canonical boolean.
-rut::u8 rut_helper_http_token_list_allows(const char* allowed,
-                                          rut::u32 allowed_len,
-                                          const char* requested,
-                                          rut::u32 requested_len,
-                                          rut::u8 case_sensitive);
-rut::u8 rut_helper_http_origin_list_allows(const char* allowed,
-                                           rut::u32 allowed_len,
-                                           const char* origin,
-                                           rut::u32 origin_len,
-                                           rut::u8 credentials);
-rut::u8 rut_helper_bearer_matches(const char* authorization,
-                                  rut::u32 authorization_len,
-                                  const char* key,
-                                  rut::u32 key_len);
-rut::u8 rut_helper_standard_webhook_valid(const char* id,
-                                          rut::u32 id_len,
-                                          const char* timestamp,
-                                          rut::u32 timestamp_len,
-                                          const char* signature,
-                                          rut::u32 signature_len,
-                                          const char* body,
-                                          rut::u32 body_len,
-                                          const char* raw_key,
-                                          rut::u32 raw_key_len);
-rut::u8 rut_helper_signed_request_valid(rut::u8 method,
-                                        const char* target,
-                                        rut::u32 target_len,
-                                        const char* authorization,
-                                        rut::u32 authorization_len,
-                                        const char* date,
-                                        rut::u32 date_len,
-                                        const char* digest,
-                                        rut::u32 digest_len,
-                                        const char* body,
-                                        rut::u32 body_len,
-                                        const char* key_id,
-                                        rut::u32 key_id_len,
-                                        const char* key,
-                                        rut::u32 key_len);
-rut::u8 rut_helper_jwt_claims_valid_with_lifetime(const char* claims,
-                                                  rut::u32 claims_len,
-                                                  const char* issuer,
-                                                  rut::u32 issuer_len,
-                                                  const char* audience,
-                                                  rut::u32 audience_len,
-                                                  rut::i64 max_age_seconds,
-                                                  rut::i64 max_lifetime_seconds);
+[[nodiscard]] rut::u8 rut_helper_http_token_list_allows(const char* allowed,
+                                                        rut::i64 allowed_len,
+                                                        const char* requested,
+                                                        rut::i64 requested_len,
+                                                        rut::u8 case_sensitive);
+[[nodiscard]] rut::u8 rut_helper_http_origin_list_allows(const char* allowed,
+                                                         rut::i64 allowed_len,
+                                                         const char* origin,
+                                                         rut::i64 origin_len,
+                                                         rut::u8 credentials);
+[[nodiscard]] rut::u8 rut_helper_bearer_matches(const char* authorization,
+                                                rut::i64 authorization_len,
+                                                const char* key,
+                                                rut::i64 key_len);
+[[nodiscard]] rut::u8 rut_helper_standard_webhook_valid(const char* id,
+                                                        rut::i64 id_len,
+                                                        const char* timestamp,
+                                                        rut::i64 timestamp_len,
+                                                        const char* signature,
+                                                        rut::i64 signature_len,
+                                                        const char* body,
+                                                        rut::i64 body_len,
+                                                        const char* raw_key,
+                                                        rut::i64 raw_key_len);
+[[nodiscard]] rut::u8 rut_helper_signed_request_valid(rut::u8 method,
+                                                      const char* target,
+                                                      rut::i64 target_len,
+                                                      const char* authorization,
+                                                      rut::i64 authorization_len,
+                                                      const char* date,
+                                                      rut::i64 date_len,
+                                                      const char* digest,
+                                                      rut::i64 digest_len,
+                                                      const char* body,
+                                                      rut::i64 body_len,
+                                                      const char* key_id,
+                                                      rut::i64 key_id_len,
+                                                      const char* key,
+                                                      rut::i64 key_len);
+[[nodiscard]] rut::u8 rut_helper_jwt_claims_valid_with_lifetime(const char* claims,
+                                                                rut::i64 claims_len,
+                                                                const char* issuer,
+                                                                rut::i64 issuer_len,
+                                                                const char* audience,
+                                                                rut::i64 audience_len,
+                                                                rut::i64 max_age_seconds,
+                                                                rut::i64 max_lifetime_seconds);
 
-rut::u8 rut_helper_hmac_sha256_matches(const char* message,
-                                       rut::u32 message_len,
-                                       const char* key,
-                                       rut::u32 key_len,
-                                       const char* signature,
-                                       rut::u32 signature_len,
-                                       const char* prefix,
-                                       rut::u32 prefix_len);
-rut::u8 rut_helper_basic_matches(const char* authorization,
-                                 rut::u32 authorization_len,
-                                 const char* credentials,
-                                 rut::u32 credentials_len);
+[[nodiscard]] rut::u8 rut_helper_hmac_sha256_matches(const char* message,
+                                                     rut::i64 message_len,
+                                                     const char* key,
+                                                     rut::i64 key_len,
+                                                     const char* signature,
+                                                     rut::i64 signature_len,
+                                                     const char* prefix,
+                                                     rut::i64 prefix_len);
+[[nodiscard]] rut::u8 rut_helper_basic_matches(const char* authorization,
+                                               rut::i64 authorization_len,
+                                               const char* credentials,
+                                               rut::i64 credentials_len);
 
 // Equal-length content comparison uses OpenSSL CRYPTO_memcmp. Lengths are public.
 // Empty spans compare equal; invalid or oversized spans fail closed without reads.
-rut::u8 rut_helper_str_constant_time_equal(const char* a,
-                                           rut::u32 a_len,
-                                           const char* b,
-                                           rut::u32 b_len);
+[[nodiscard]] rut::u8 rut_helper_str_constant_time_equal(const char* a,
+                                                         rut::i64 a_len,
+                                                         const char* b,
+                                                         rut::i64 b_len);
 
 // Check if two strings are equal. Returns 1 (true) or 0 (false).
 rut::u8 rut_helper_str_eq(const char* a, rut::u32 a_len, const char* b, rut::u32 b_len);

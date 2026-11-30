@@ -53,6 +53,40 @@ TEST(jwt_es256, published_rfc_decode_and_failure_publication) {
     }
     CHECK(!jwt_es256_decode(verifier, document, kEs256Token, payload, 1, length));
     CHECK(!jwt_es256_decode(verifier, document, {nullptr, 1}, payload, sizeof(payload), length));
+    length = 42;
+    CHECK(!jwt_es256_decode(verifier, document, {"x", -1}, payload, sizeof(payload), length));
+    CHECK_EQ(length, 0u);
+    CHECK_FALSE(document.valid);
+    length = 42;
+    CHECK(
+        !jwt_es256_decode(verifier, document, {"x", INT64_MAX}, payload, sizeof(payload), length));
+    CHECK_EQ(length, 0u);
+    CHECK_FALSE(document.valid);
+    length = 42;
+    CHECK(!jwt_es256_validate(verifier,
+                              document,
+                              kEs256Token,
+                              {"x", -1},
+                              lit_str("aud"),
+                              1,
+                              payload,
+                              sizeof(payload),
+                              length));
+    CHECK_EQ(length, 0u);
+    CHECK_FALSE(document.valid);
+    length = 42;
+    CHECK(!jwt_es256_validate(verifier,
+                              document,
+                              kEs256Token,
+                              lit_str("iss"),
+                              {"x", INT64_MIN},
+                              1,
+                              payload,
+                              sizeof(payload),
+                              length));
+    CHECK_EQ(length, 0u);
+    CHECK_FALSE(document.valid);
+
     // The RFC payload intentionally lacks this resource-server profile's sub/aud.
     CHECK(!jwt_es256_validate(verifier,
                               document,
@@ -402,6 +436,24 @@ TEST(jwt_es256, explicit_type_configuration_is_bounded_owned_and_strict) {
                                      selected,
                                      policy.required_type()));
         CHECK(selected.eq(lit_str("current")));
+        for (Str bad : {Str{"x", -1}, Str{"x", INT64_MIN}, Str{nullptr, 1}}) {
+            selected = lit_str("stale");
+            length = 42;
+            CHECK(!jwt_es256_validate_set(keys,
+                                          document,
+                                          value,
+                                          policy.issuer(),
+                                          policy.audience(),
+                                          100,
+                                          payload,
+                                          sizeof(payload),
+                                          length,
+                                          selected,
+                                          bad));
+            CHECK_EQ(selected.len, 0u);
+            CHECK_EQ(length, 0u);
+            CHECK(!document.valid);
+        }
         // Invalid native policy input also fails without publishing a selected key.
         CHECK(!jwt_es256_validate_set(keys,
                                       document,

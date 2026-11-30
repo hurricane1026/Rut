@@ -26,32 +26,43 @@ bool standard_webhook_valid(Str id,
                             Str raw_key,
                             i64 unix_seconds,
                             u32 tolerance_seconds) {
-    if (!id.ptr || id.len == 0 || id.len > 256 || !timestamp.ptr || timestamp.len == 0 ||
-        timestamp.len > 19 || !signature.ptr || signature.len == 0 || signature.len > 4096 ||
-        (!body.ptr && body.len != 0) || body.len > kMaxHashInputBytes || !raw_key.ptr ||
-        raw_key.len == 0 || raw_key.len > kMaxHashKeyBytes || tolerance_seconds > 300)
+    if (!id.ptr || id.len <= 0 || id.len > 256 || !timestamp.ptr || timestamp.len <= 0 ||
+        timestamp.len > 19 || !signature.ptr || signature.len <= 0 || signature.len > 4096 ||
+        (!body.ptr && body.len != 0) || body.len < 0 || body.len > kMaxHashInputBytes ||
+        !raw_key.ptr || raw_key.len <= 0 || raw_key.len > kMaxHashKeyBytes ||
+        tolerance_seconds > 300)
         return false;
     range_int<1> now;
-    if (!decltype(now)::try_from_i64(unix_seconds, &now)) return false;
+    if (!now.try_set(unix_seconds)) return false;
     for (u32 i = 0; i < id.len; ++i)
         if (id.ptr[i] < 0x21 || id.ptr[i] > 0x7e || id.ptr[i] == '.') return false;
     if (timestamp.ptr[0] < '1' || timestamp.ptr[0] > '9') return false;
     i64 parsed_seconds;
     range_int<1> seconds;
-    if (!parse_integer64(timestamp, &parsed_seconds) ||
-        !decltype(seconds)::try_from_i64(parsed_seconds, &seconds))
+    if (!parse_integer64(timestamp, &parsed_seconds) || !seconds.try_set(parsed_seconds))
         return false;
     const i64 delta = (seconds - now).value();
     const i64 tolerance = tolerance_seconds;
     if (delta < -tolerance || delta > tolerance) return false;
 
     static constexpr u8 kDot[] = {'.'};
+    auto legacy_len = [](i64 value, u32* out) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> checked;
+        return checked.try_set(value) && checked.to(out);
+    };
+    u32 id_len = 0;
+    u32 timestamp_len = 0;
+    u32 body_len = 0;
+    u32 key_len = 0;
+    if (!legacy_len(id.len, &id_len) || !legacy_len(timestamp.len, &timestamp_len) ||
+        !legacy_len(body.len, &body_len) || !legacy_len(raw_key.len, &key_len))
+        return false;
     const rut_crypto_span_v1 parts[] = {
-        {reinterpret_cast<const u8*>(id.ptr), id.len},
+        {reinterpret_cast<const u8*>(id.ptr), id_len},
         {kDot, sizeof(kDot)},
-        {reinterpret_cast<const u8*>(timestamp.ptr), timestamp.len},
+        {reinterpret_cast<const u8*>(timestamp.ptr), timestamp_len},
         {kDot, sizeof(kDot)},
-        {reinterpret_cast<const u8*>(body.ptr), body.len},
+        {reinterpret_cast<const u8*>(body.ptr), body_len},
     };
     u8 digest[32];
     u32 digest_len = 0;
@@ -59,7 +70,7 @@ bool standard_webhook_valid(Str id,
                                     parts,
                                     5,
                                     reinterpret_cast<const u8*>(raw_key.ptr),
-                                    raw_key.len,
+                                    key_len,
                                     1,
                                     digest,
                                     sizeof(digest),
@@ -90,18 +101,19 @@ bool standard_webhook_valid(Str id,
             ++comma;
         }
         if (comma == begin || comma == end ||
-            static_cast<i64>(comma) + 1 == static_cast<i64>(end)) {
+            range_int{comma}.template to<i64>() + 1 == range_int{end}.template to<i64>()) {
             valid = false;
             break;
         }
-        for (u32 i = static_cast<u32>(static_cast<i64>(comma) + 1); i < end; ++i)
+        for (u32 i = u32(range_int{comma}.template to<i64>() + 1); i < end; ++i)
             if (signature.ptr[i] < 0x21 || signature.ptr[i] > 0x7e || signature.ptr[i] == ',')
                 valid = false;
-        if (Str{signature.ptr + static_cast<i64>(begin),
-                static_cast<u32>(static_cast<i64>(comma) - static_cast<i64>(begin))}
+        if (Str{signature.ptr + range_int{begin}.template to<i64>(),
+                u32(range_int{comma}.template to<i64>() - range_int{begin}.template to<i64>())}
                 .eq(lit_str("v1"))) {
-            const Str value{signature.ptr + static_cast<i64>(comma) + 1,
-                            static_cast<u32>(static_cast<i64>(end) - static_cast<i64>(comma) - 1)};
+            const Str value{
+                signature.ptr + range_int{comma}.template to<i64>() + 1,
+                u32(range_int{end}.template to<i64>() - range_int{comma}.template to<i64>() - 1)};
             if (value.len != 44 || value.ptr[43] != '=') {
                 valid = false;
                 break;
@@ -113,7 +125,7 @@ bool standard_webhook_valid(Str id,
                 rut_crypto_equal_v1(reinterpret_cast<const u8*>(value.ptr), encoded, 44) != 0;
         }
         if (end == signature.len) break;
-        begin = static_cast<u32>(static_cast<i64>(end) + 1);
+        begin = u32(range_int{end}.template to<i64>() + 1);
         if (begin == signature.len) valid = false;
     }
     rut_crypto_clear_v1(encoded, sizeof(encoded));
@@ -126,6 +138,6 @@ bool standard_webhook_valid_now(Str id, Str timestamp, Str signature, Str body, 
         now.tv_nsec >= 1000000000)
         return false;
     return standard_webhook_valid(
-        id, timestamp, signature, body, raw_key, static_cast<i64>(now.tv_sec), 300);
+        id, timestamp, signature, body, raw_key, range_int{now.tv_sec}.template to<i64>(), 300);
 }
 }  // namespace rut

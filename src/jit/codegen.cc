@@ -650,17 +650,17 @@ struct Ctx {
     // u32 rut_crypto_equal_bounded_v1(ptr, i32, ptr, i32)
     LLVMValueRef get_str_constant_time_equal() {
         if (!fn_str_constant_time_equal) {
-            LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty};
-            LLVMTypeRef ft = LLVMFunctionType(i32_ty, params, 4, 0);
+            LLVMTypeRef params[] = {ptr_ty, i64_ty, ptr_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 4, 0);
             fn_str_constant_time_equal =
-                LLVMAddFunction(llvm_mod, "rut_crypto_equal_bounded_v1", ft);
+                LLVMAddFunction(llvm_mod, "rut_helper_str_constant_time_equal", ft);
         }
         return fn_str_constant_time_equal;
     }
     LLVMValueRef fn_http_origin_list_allows = nullptr;
     LLVMValueRef get_http_origin_list_allows() {
         if (!fn_http_origin_list_allows) {
-            LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty, i8_ty};
+            LLVMTypeRef params[] = {ptr_ty, i64_ty, ptr_ty, i64_ty, i8_ty};
             fn_http_origin_list_allows = LLVMAddFunction(llvm_mod,
                                                          "rut_helper_http_origin_list_allows",
                                                          LLVMFunctionType(i8_ty, params, 5, 0));
@@ -669,7 +669,7 @@ struct Ctx {
     }
     LLVMValueRef get_http_token_list_allows() {
         if (!fn_http_token_list_allows) {
-            LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty, i8_ty};
+            LLVMTypeRef params[] = {ptr_ty, i64_ty, ptr_ty, i64_ty, i8_ty};
             LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 5, 0);
             fn_http_token_list_allows =
                 LLVMAddFunction(llvm_mod, "rut_helper_http_token_list_allows", ft);
@@ -678,7 +678,7 @@ struct Ctx {
     }
     LLVMValueRef get_bearer_matches() {
         if (!fn_bearer_matches) {
-            LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty};
+            LLVMTypeRef params[] = {ptr_ty, i64_ty, ptr_ty, i64_ty};
             LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 4, 0);
             fn_bearer_matches = LLVMAddFunction(llvm_mod, "rut_helper_bearer_matches", ft);
         }
@@ -686,17 +686,17 @@ struct Ctx {
     }
     LLVMValueRef get_hmac_sha256_matches() {
         if (!fn_hmac_sha256_matches) {
-            LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty, ptr_ty, i32_ty, ptr_ty, i32_ty};
-            LLVMTypeRef ft = LLVMFunctionType(i32_ty, params, 8, 0);
+            LLVMTypeRef params[] = {ptr_ty, i64_ty, ptr_ty, i64_ty, ptr_ty, i64_ty, ptr_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 8, 0);
             fn_hmac_sha256_matches =
-                LLVMAddFunction(llvm_mod, "rut_crypto_hmac_sha256_matches_v1", ft);
+                LLVMAddFunction(llvm_mod, "rut_helper_hmac_sha256_matches", ft);
         }
         return fn_hmac_sha256_matches;
     }
     LLVMValueRef get_standard_webhook_valid() {
         if (!fn_standard_webhook_valid) {
             LLVMTypeRef params[] = {
-                ptr_ty, i32_ty, ptr_ty, i32_ty, ptr_ty, i32_ty, ptr_ty, i32_ty, ptr_ty, i32_ty};
+                ptr_ty, i64_ty, ptr_ty, i64_ty, ptr_ty, i64_ty, ptr_ty, i64_ty, ptr_ty, i64_ty};
             LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 10, 0);
             fn_standard_webhook_valid =
                 LLVMAddFunction(llvm_mod, "rut_helper_standard_webhook_valid", ft);
@@ -707,19 +707,19 @@ struct Ctx {
         if (!fn_signed_request_valid) {
             LLVMTypeRef params[] = {i8_ty,
                                     ptr_ty,
-                                    i32_ty,
+                                    i64_ty,
                                     ptr_ty,
-                                    i32_ty,
+                                    i64_ty,
                                     ptr_ty,
-                                    i32_ty,
+                                    i64_ty,
                                     ptr_ty,
-                                    i32_ty,
+                                    i64_ty,
                                     ptr_ty,
-                                    i32_ty,
+                                    i64_ty,
                                     ptr_ty,
-                                    i32_ty,
+                                    i64_ty,
                                     ptr_ty,
-                                    i32_ty};
+                                    i64_ty};
             LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 15, 0);
             fn_signed_request_valid =
                 LLVMAddFunction(llvm_mod, "rut_helper_signed_request_valid", ft);
@@ -728,7 +728,7 @@ struct Ctx {
     }
     LLVMValueRef get_jwt_claims_valid_with_lifetime() {
         if (!fn_jwt_claims_valid_with_lifetime) {
-            LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty, ptr_ty, i32_ty, i64_ty, i64_ty};
+            LLVMTypeRef params[] = {ptr_ty, i64_ty, ptr_ty, i64_ty, ptr_ty, i64_ty, i64_ty, i64_ty};
             LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 8, 0);
             fn_jwt_claims_valid_with_lifetime =
                 LLVMAddFunction(llvm_mod, "rut_helper_jwt_claims_valid_with_lifetime", ft);
@@ -737,7 +737,7 @@ struct Ctx {
     }
     LLVMValueRef get_basic_matches() {
         if (!fn_basic_matches) {
-            LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty};
+            LLVMTypeRef params[] = {ptr_ty, i64_ty, ptr_ty, i64_ty};
             LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 4, 0);
             fn_basic_matches = LLVMAddFunction(llvm_mod, "rut_helper_basic_matches", ft);
         }
@@ -2007,7 +2007,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             c.set_value(
                 inst.result,
                 LLVMBuildICmp(
-                    c.builder, LLVMIntNE, result, LLVMConstInt(c.i32_ty, 0, 0), "hmac.bool"));
+                    c.builder, LLVMIntNE, result, LLVMConstInt(c.i8_ty, 0, 0), "hmac.bool"));
             break;
         }
         case rir::Opcode::StandardWebhookValid: {
@@ -2088,8 +2088,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                   : c.get_str_constant_time_equal();
             LLVMValueRef r =
                 LLVMBuildCall2(c.builder, LLVMGlobalGetValueType(fn), fn, args, 4, "cte");
-            const auto return_type =
-                inst.op == rir::Opcode::StrConstantTimeEqual ? c.i32_ty : c.i8_ty;
+            const auto return_type = c.i8_ty;
             LLVMValueRef b =
                 LLVMBuildICmp(c.builder, LLVMIntNE, r, LLVMConstInt(return_type, 0, 0), "cte.bool");
             c.set_value(inst.result, b);
@@ -3128,7 +3127,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                               ? "rut_helper_forward_auth_header"
                                               : "rut_helper_password_verify_header";
                 LLVMTypeRef params[] = {
-                    c.ptr_ty, c.ptr_ty, c.i32_ty, c.ptr_ty, c.i32_ty, c.ptr_ty, c.i32_ty, c.i32_ty};
+                    c.ptr_ty, c.ptr_ty, c.i32_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.i64_ty, c.i32_ty};
                 LLVMTypeRef ft = LLVMFunctionType(c.i64_ty, params, 8, 0);
                 auto helper = LLVMGetNamedFunction(c.llvm_mod, helper_name);
                 if (!helper) helper = LLVMAddFunction(c.llvm_mod, helper_name, ft);
@@ -3179,13 +3178,13 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 const u32 kParamCount = kTtlIndex + 4u;
                 LLVMValueRef output_has = LLVMBuildAlloca(c.builder, c.i8_ty, "jwt.issue.has");
                 LLVMValueRef output_ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "jwt.issue.ptr");
-                LLVMValueRef output_len = LLVMBuildAlloca(c.builder, c.i32_ty, "jwt.issue.len");
+                LLVMValueRef output_len = LLVMBuildAlloca(c.builder, c.i64_ty, "jwt.issue.len");
                 LLVMTypeRef params[18]{};
                 params[0] = c.ptr_ty;
                 params[1] = c.ptr_ty;
                 for (u32 i = 0; i < kStringCount; ++i) {
                     params[2 + i * 2] = c.ptr_ty;
-                    params[3 + i * 2] = c.i32_ty;
+                    params[3 + i * 2] = c.i64_ty;
                 }
                 params[kTtlIndex] = c.i32_ty;
                 params[kTtlIndex + 1] = c.ptr_ty;
@@ -3229,7 +3228,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 result =
                     LLVMBuildInsertValue(c.builder,
                                          result,
-                                         LLVMBuildLoad2(c.builder, c.i32_ty, output_len, "jwt.len"),
+                                         LLVMBuildLoad2(c.builder, c.i64_ty, output_len, "jwt.len"),
                                          2,
                                          "");
                 c.set_value(inst.result, result);
@@ -3463,7 +3462,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             if (!fn) fn = LLVMAddFunction(c.llvm_mod, "rut_helper_uuid", ft);
             LLVMValueRef has = LLVMBuildAlloca(c.builder, c.i8_ty, "uuid.has");
             LLVMValueRef ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "uuid.ptr");
-            LLVMValueRef len = LLVMBuildAlloca(c.builder, c.i32_ty, "uuid.len");
+            LLVMValueRef len = LLVMBuildAlloca(c.builder, c.i64_ty, "uuid.len");
             LLVMValueRef args[] = {c.param_conn, c.param_arena, has, ptr, len};
             LLVMBuildCall2(c.builder, ft, fn, args, 5, "");
             LLVMValueRef result = LLVMGetUndef(c.map_type(c.cur_fn->values[inst.result.id].type));
@@ -3482,7 +3481,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             result =
                 LLVMBuildInsertValue(c.builder,
                                      result,
-                                     LLVMBuildLoad2(c.builder, c.i32_ty, len, "uuid.result.len"),
+                                     LLVMBuildLoad2(c.builder, c.i64_ty, len, "uuid.result.len"),
                                      2,
                                      "");
             c.set_value(inst.result, result);

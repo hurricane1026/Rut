@@ -210,3 +210,11 @@ int main(int argc, char** argv) {
     if (!CRYPTO_set_mem_functions(counted_malloc, counted_realloc, counted_free)) return 2;
     return rut::test::run_all(argc, argv);
 }
+
+TEST(webhook, rejects_negative_signed_spans_before_crypto) {
+    CHECK(!standard_webhook_valid({"x", -1}, kTime, kSignature, kBody, kKey, 1700000000));
+    CHECK(!standard_webhook_valid(kId, {"x", INT64_MIN}, kSignature, kBody, kKey, 1700000000));
+    CHECK(!standard_webhook_valid(kId, kTime, {"x", -1}, kBody, kKey, 1700000000));
+    CHECK(!standard_webhook_valid(kId, kTime, kSignature, {"x", INT64_MIN}, kKey, 1700000000));
+    CHECK(!standard_webhook_valid(kId, kTime, kSignature, kBody, {"x", -1}, 1700000000));
+}

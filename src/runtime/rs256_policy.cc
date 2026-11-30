@@ -9,6 +9,13 @@
 #include <new>
 
 namespace rut {
+namespace {
+[[nodiscard]] bool try_crypto_length(i64 length, u32* out) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> checked;
+    return checked.try_set(length) && checked.to(out);
+}
+}  // namespace
+
 bool Rs256Policy::load_jwks(
     Str jwks, Str issuer, Str audience, const Str* approved_ids, u32 count) {
     if (!import_jwks(jwks, issuer, audience, approved_ids, count)) return false;
@@ -22,16 +29,24 @@ bool Rs256Policy::load_jwks(
 
 bool Rs256Policy::import_jwks(
     Str jwks, Str issuer, Str audience, const Str* approved_ids, u32 count) {
-    if (keys_.valid() || !issuer.ptr || issuer.len == 0 || issuer.len > kMaxName || !audience.ptr ||
-        audience.len == 0 || audience.len > kMaxName)
+    if (keys_.valid() || !issuer.ptr || issuer.len <= 0 || issuer.len > kMaxName || !audience.ptr ||
+        audience.len <= 0 || audience.len > kMaxName)
         return false;
-    if (!approved_ids || count == 0 || count > Rs256KeySet::kMaxKeys) return false;
+    u32 jwks_len = 0;
+    if (!try_crypto_length(jwks.len, &jwks_len) || (jwks_len != 0 && jwks.ptr == nullptr) ||
+        !approved_ids || count == 0 || count > Rs256KeySet::kMaxKeys)
+        return false;
     rut_crypto_span_v1 ids[Rs256KeySet::kMaxKeys]{};
-    for (u32 i = 0; i < count; ++i)
-        ids[i] = {reinterpret_cast<const uint8_t*>(approved_ids[i].ptr), approved_ids[i].len};
+    for (u32 i = 0; i < count; ++i) {
+        u32 length;
+        if (!try_crypto_length(approved_ids[i].len, &length) ||
+            (length != 0 && approved_ids[i].ptr == nullptr))
+            return false;
+        ids[i] = {reinterpret_cast<const uint8_t*>(approved_ids[i].ptr), length};
+    }
     if (!rut_crypto_rsa_key_set_load_v1(reinterpret_cast<rut_crypto_rsa_key_set_v1*>(&keys_),
                                         reinterpret_cast<const uint8_t*>(jwks.ptr),
-                                        jwks.len,
+                                        jwks_len,
                                         ids,
                                         count))
         return false;
@@ -47,7 +62,9 @@ bool Rs256Policy::import_jwks(
 }
 
 bool Rs256Policy::load(Str configuration) {
-    if (keys_.valid() || !configuration.ptr || configuration.len > kMaxText) return false;
+    if (keys_.valid() || !configuration.ptr || configuration.len <= 0 ||
+        configuration.len > kMaxText)
+        return false;
     json::Document document;
     if (!document.parse(configuration) || document.nodes[0].kind != json::Kind::Object)
         return false;
@@ -315,7 +332,7 @@ bool Rs256Policies::activate(u32 shard) {
             if (!monotonic_ms || !remote->last_success || remote->empty ||
                 monotonic_ms < remote->last_success ||
                 sub_overflow(monotonic_ms, remote->last_success, &age) ||
-                age >= static_cast<u64>(policies_[i].remote().max_age_seconds) * 1000)
+                age >= u64{policies_[i].remote().max_age_seconds} * 1000)
                 return false;
             if (remote->use_alternate) verifiers = &remote->alternate;
         }

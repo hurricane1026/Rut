@@ -36,6 +36,12 @@ TEST(public_key, owner_retains_parsed_key_not_the_configuration_view) {
 
 TEST(public_key, invalid_input_does_not_publish_a_partial_key) {
     RsaPublicKey key;
+    CHECK(!key.load({"x", -1}));
+    CHECK(!key.load({"x", INT64_MAX}));
+    CHECK(!key.load_rs256_jwk({"x", INT64_MIN}));
+    CHECK(!key.load_rs256_jwks({"x", -1}, lit_str("id")));
+    CHECK(!key.load_rs256_jwks(lit_str("{}"), {"x", -1}));
+    CHECK(!key.valid());
     CHECK(!key.load({nullptr, 0}));
     CHECK(!key.load({nullptr, 10}));
     CHECK(!key.load({"", 0}));

@@ -103,6 +103,39 @@ TEST(jwt_rs256, rfc_vector_and_failure_publication) {
     tracking = false;
     CHECK_EQ(allocations, 0u);
     CHECK(!jwt_rs256_decode(verifier, doc, {nullptr, 1}, output, sizeof(output), out_length));
+    out_length = 42;
+    CHECK(!jwt_rs256_decode(verifier, doc, {"x", -1}, output, sizeof(output), out_length));
+    CHECK_EQ(out_length, 0u);
+    CHECK_FALSE(doc.valid);
+    out_length = 42;
+    CHECK(!jwt_rs256_decode(verifier, doc, {"x", INT64_MAX}, output, sizeof(output), out_length));
+    CHECK_EQ(out_length, 0u);
+    CHECK_FALSE(doc.valid);
+    out_length = 42;
+    CHECK(!jwt_rs256_validate(verifier,
+                              doc,
+                              {token, length},
+                              {"x", -1},
+                              lit_str("aud"),
+                              1,
+                              output,
+                              sizeof(output),
+                              out_length));
+    CHECK_EQ(out_length, 0u);
+    CHECK_FALSE(doc.valid);
+    out_length = 42;
+    CHECK(!jwt_rs256_validate(verifier,
+                              doc,
+                              {token, length},
+                              lit_str("iss"),
+                              {"x", INT64_MIN},
+                              1,
+                              output,
+                              sizeof(output),
+                              out_length));
+    CHECK_EQ(out_length, 0u);
+    CHECK_FALSE(doc.valid);
+
     CHECK(!jwt_rs256_decode(verifier, doc, {token, 24577}, output, sizeof(output), out_length));
     CHECK(!jwt_rs256_decode(verifier, doc, {token, length}, nullptr, 8192, out_length));
     CHECK(!jwt_rs256_decode(verifier, doc, {token, length}, output, 1, out_length));
@@ -908,6 +941,14 @@ TEST(jwt_rs256, separately_supplied_jwks_respects_trusted_policy_and_owns_inputs
     Rs256Policy policy;
     CHECK(!policy.load_jwks(fixture.configuration_view, {}, lit_str("gateway"), approved, 2));
     CHECK(!policy.load_jwks(fixture.configuration_view, lit_str("issuer"), {}, approved, 2));
+    CHECK(
+        !policy.load_jwks(fixture.configuration_view, {"x", -1}, lit_str("gateway"), approved, 2));
+    CHECK(!policy.load_jwks(
+        fixture.configuration_view, lit_str("issuer"), {"x", INT64_MIN}, approved, 2));
+    CHECK(!policy.load_jwks(
+        {"x", i64{UINT32_MAX} + 1}, lit_str("issuer"), lit_str("gateway"), approved, 2));
+    CHECK(!policy.load_jwks({nullptr, 1}, lit_str("issuer"), lit_str("gateway"), approved, 2));
+    CHECK(!policy.keys().valid());
     CHECK(!policy.load_jwks(
         fixture.configuration_view, lit_str("issuer"), lit_str("gateway"), duplicate, 2));
     CHECK(!policy.load_jwks(
@@ -1406,6 +1447,24 @@ TEST(jwt_rs256, explicit_type_configuration_is_bounded_owned_and_strict) {
                                      selected,
                                      policy.required_type()));
         CHECK(selected.eq(lit_str("current")));
+        for (Str bad : {Str{"x", -1}, Str{"x", INT64_MIN}, Str{nullptr, 1}}) {
+            selected = lit_str("stale");
+            length = 42;
+            CHECK(!jwt_rs256_validate_set(keys,
+                                          document,
+                                          value,
+                                          policy.issuer(),
+                                          policy.audience(),
+                                          100,
+                                          payload,
+                                          sizeof(payload),
+                                          length,
+                                          selected,
+                                          bad));
+            CHECK_EQ(selected.len, 0u);
+            CHECK_EQ(length, 0u);
+            CHECK(!document.valid);
+        }
         // Invalid native policy input also fails without publishing a selected key.
         CHECK(!jwt_rs256_validate_set(keys,
                                       document,

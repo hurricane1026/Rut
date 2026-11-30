@@ -24357,7 +24357,7 @@ TEST(jit, guard_let_shorthand_over_pure_optional_local) {
 TEST(jit, uuid_storage_budget_failure_and_live_views) {
     u8 has = 1;
     const char* ptr = "stale";
-    u32 len = 99;
+    i64 len = 99;
     rut_helper_uuid(nullptr, nullptr, &has, &ptr, &len);
     CHECK_EQ(has, 0);
     CHECK(ptr == nullptr);
@@ -25161,6 +25161,8 @@ TEST(jit, constant_time_equal_helper_binary_bounds_and_invalid_spans) {
     CHECK_EQ(rut_helper_str_constant_time_equal(nullptr, 1, "a", 1), 0);
     CHECK_EQ(rut_helper_str_constant_time_equal("a", 1, nullptr, 1), 0);
     CHECK_EQ(rut_helper_str_constant_time_equal(nullptr, 1, nullptr, 2), 0);
+    CHECK_EQ(rut_helper_str_constant_time_equal(nullptr, -1, nullptr, 0), 0);
+    CHECK_EQ(rut_helper_str_constant_time_equal(nullptr, INT64_MAX, nullptr, 0), 0);
     // Invalid/over-limit spans must be rejected before dereferencing their pointers.
     CHECK_EQ(rut_helper_str_constant_time_equal(
                  nullptr, kMaxConstantTimeEqualBytes + 1, nullptr, kMaxConstantTimeEqualBytes + 1),
@@ -30051,6 +30053,104 @@ TEST(jit, crypto_digest_i64_adapter_checks_before_c_abi_narrowing) {
                                              sizeof(output),
                                              &output_len));
     CHECK_EQ(output_len, 64);
+}
+
+TEST(jit, auth_predicate_helpers_reject_malformed_i64_spans) {
+    CHECK_EQ(rut_helper_http_token_list_allows(nullptr, -1, "x", 1, 1), 0u);
+    CHECK_EQ(rut_helper_http_origin_list_allows(nullptr, INT64_MAX, "x", 1, 0), 0u);
+    CHECK_EQ(rut_helper_bearer_matches(nullptr, 1, "key", 3), 0u);
+    CHECK_EQ(rut_helper_basic_matches("x", 1, nullptr, INT64_MAX), 0u);
+    CHECK_EQ(rut_helper_standard_webhook_valid(
+                 nullptr, -1, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0),
+             0u);
+    CHECK_EQ(rut_helper_signed_request_valid(0,
+                                             nullptr,
+                                             0,
+                                             nullptr,
+                                             INT64_MAX,
+                                             nullptr,
+                                             0,
+                                             nullptr,
+                                             0,
+                                             nullptr,
+                                             0,
+                                             nullptr,
+                                             0,
+                                             nullptr,
+                                             0),
+             0u);
+    CHECK_EQ(rut_helper_jwt_claims_valid_with_lifetime(nullptr, -1, nullptr, 0, nullptr, 0, 0, 0),
+             0u);
+}
+
+TEST(jit, hmac_i64_helper_accepts_exact_caps_and_rejects_one_past) {
+    static u8 message[1024 * 1024 + 1]{};
+    static u8 key[4096 + 1]{};
+    static u8 prefix[65]{};
+    u8 digest[128]{};
+    u8 signature[129]{};
+    u8 signature_one_past[129]{};
+    u32 signature_len = 0;
+    REQUIRE(rut_crypto_digest_hex_v1(RUT_CRYPTO_SHA256_V1,
+                                     message,
+                                     sizeof(message) - 1,
+                                     key,
+                                     sizeof(key) - 1,
+                                     1,
+                                     digest,
+                                     sizeof(digest),
+                                     &signature_len));
+    CHECK_EQ(signature_len, 64u);
+    CHECK_EQ(rut_helper_hmac_sha256_matches(reinterpret_cast<const char*>(message),
+                                            sizeof(message) - 1,
+                                            reinterpret_cast<const char*>(key),
+                                            sizeof(key) - 1,
+                                            reinterpret_cast<const char*>(digest),
+                                            signature_len,
+                                            nullptr,
+                                            0),
+             1u);
+    CHECK_EQ(rut_helper_hmac_sha256_matches(reinterpret_cast<const char*>(message),
+                                            sizeof(message),
+                                            reinterpret_cast<const char*>(key),
+                                            sizeof(key) - 1,
+                                            reinterpret_cast<const char*>(digest),
+                                            signature_len,
+                                            nullptr,
+                                            0),
+             0u);
+    CHECK_EQ(rut_helper_hmac_sha256_matches(reinterpret_cast<const char*>(message),
+                                            sizeof(message) - 1,
+                                            reinterpret_cast<const char*>(key),
+                                            sizeof(key),
+                                            reinterpret_cast<const char*>(digest),
+                                            signature_len,
+                                            nullptr,
+                                            0),
+             0u);
+    __builtin_memcpy(prefix, "prefix", 6);
+    __builtin_memcpy(signature, prefix, sizeof(prefix) - 1);
+    __builtin_memcpy(signature + sizeof(prefix) - 1, digest, signature_len);
+    __builtin_memcpy(signature_one_past, prefix, sizeof(prefix));
+    __builtin_memcpy(signature_one_past + sizeof(prefix), digest, signature_len);
+    CHECK_EQ(rut_helper_hmac_sha256_matches(reinterpret_cast<const char*>(message),
+                                            sizeof(message) - 1,
+                                            reinterpret_cast<const char*>(key),
+                                            sizeof(key) - 1,
+                                            reinterpret_cast<const char*>(signature),
+                                            sizeof(prefix) - 1 + signature_len,
+                                            reinterpret_cast<const char*>(prefix),
+                                            sizeof(prefix) - 1),
+             1u);
+    CHECK_EQ(rut_helper_hmac_sha256_matches(reinterpret_cast<const char*>(message),
+                                            sizeof(message) - 1,
+                                            reinterpret_cast<const char*>(key),
+                                            sizeof(key) - 1,
+                                            reinterpret_cast<const char*>(signature_one_past),
+                                            sizeof(prefix) + signature_len,
+                                            reinterpret_cast<const char*>(prefix),
+                                            sizeof(prefix)),
+             0u);
 }
 
 TEST(jit, json_allocation_failure_is_explicit) {

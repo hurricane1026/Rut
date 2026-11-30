@@ -1,6 +1,7 @@
 #include "rut/runtime/public_key.h"
 
 #include "crypto_rsa_math_internal.h"
+#include "rut/common/range_int.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/json.h"
 
@@ -26,9 +27,12 @@ u32 RsaPublicKey::bits() const {
 }
 
 bool RsaPublicKey::load(Str der) {
-    if (key_ || !der.ptr || der.len == 0 || der.len > kMaxDerBytes) return false;
+    if (key_ || !der.ptr || der.len <= 0 || der.len > kMaxDerBytes) return false;
     ErrorScope errors;
-    key_ = rut_crypto_rsa_load_der_internal(reinterpret_cast<const u8*>(der.ptr), der.len);
+    range_int<1, __int128_t{kMaxDerBytes} + 1> der_size;
+    if (!der_size.try_set(der.len)) return false;
+    key_ =
+        rut_crypto_rsa_load_der_internal(reinterpret_cast<const u8*>(der.ptr), der_size.to<u32>());
     return key_ != nullptr;
 }
 
@@ -43,7 +47,7 @@ bool jwk_string(json::Document& document, u32 node, Str expected) {
 // sign-padding byte. Decode only bounded RSA moduli; exponent is fixed below.
 bool jwk_modulus(Str input, unsigned char (&output)[512], u32& length) {
     length = 0;
-    if (input.len == 0 || input.len > 683 || input.len % 4 == 1) return false;
+    if (!input.ptr || input.len <= 0 || input.len > 683 || input.len % 4 == 1) return false;
     u32 accumulator = 0;
     u32 bits = 0;
     for (u32 i = 0; i < input.len; ++i) {
@@ -75,7 +79,7 @@ bool jwk_modulus(Str input, unsigned char (&output)[512], u32& length) {
 }  // namespace
 
 bool RsaPublicKey::load_rs256_jwk(Str jwk) {
-    if (key_ || !jwk.ptr || jwk.len == 0 || jwk.len > kMaxDerBytes) return false;
+    if (key_ || !jwk.ptr || jwk.len <= 0 || jwk.len > kMaxDerBytes) return false;
     ErrorScope errors;
     json::Document document;
     if (!document.parse(jwk) || document.nodes[0].kind != json::Kind::Object) return false;
@@ -122,8 +126,8 @@ bool RsaPublicKey::load_rs256_jwk(Str jwk) {
 }
 
 bool RsaPublicKey::load_rs256_jwks(Str jwks, Str configured_kid) {
-    if (key_ || !jwks.ptr || jwks.len == 0 || jwks.len > kMaxDerBytes || !configured_kid.ptr ||
-        configured_kid.len == 0 || configured_kid.len > 128)
+    if (key_ || !jwks.ptr || jwks.len <= 0 || jwks.len > kMaxDerBytes || !configured_kid.ptr ||
+        configured_kid.len <= 0 || configured_kid.len > 128)
         return false;
     json::Document document;
     if (!document.parse(jwks) || document.nodes[0].kind != json::Kind::Object) return false;
@@ -190,9 +194,11 @@ bool RsaSha256Verifier::init(const RsaPublicKey& key) {
 }
 
 bool RsaSha256Verifier::verify(Str message, Str signature) {
-    if (!valid() || signature.ptr == nullptr || signature.len != bytes_ ||
+    if (!valid() || signature.ptr == nullptr || signature.len != bytes_ || message.len < 0 ||
         message.len > kMaxHashInputBytes || (!message.ptr && message.len != 0))
         return false;
+    range_int<0, __int128_t{kMaxHashInputBytes} + 1> message_size;
+    if (!message_size.try_set(message.len)) return false;
     ErrorScope errors;
     return rut_crypto_rsa_verify_internal(modulus_,
                                           exponent_,
@@ -202,17 +208,17 @@ bool RsaSha256Verifier::verify(Str message, Str signature) {
                                           mont_,
                                           bytes_,
                                           reinterpret_cast<const u8*>(message.ptr),
-                                          message.len,
+                                          message_size.to<u32>(),
                                           reinterpret_cast<const u8*>(signature.ptr),
-                                          signature.len) != 0;
+                                          bytes_) != 0;
 }
 
 bool Rs256KeySet::load(Str jwks, const Str* approved_ids, u32 count) {
-    if (valid() || !approved_ids || count == 0 || count > kMaxKeys || !jwks.ptr || jwks.len == 0 ||
+    if (valid() || !approved_ids || count == 0 || count > kMaxKeys || !jwks.ptr || jwks.len <= 0 ||
         jwks.len > RsaPublicKey::kMaxDerBytes)
         return false;
     for (u32 i = 0; i < count; ++i) {
-        if (!approved_ids[i].ptr || approved_ids[i].len == 0 || approved_ids[i].len > kMaxKidBytes)
+        if (!approved_ids[i].ptr || approved_ids[i].len <= 0 || approved_ids[i].len > kMaxKidBytes)
             return false;
         for (u32 j = 0; j < i; ++j)
             if (approved_ids[i].eq(approved_ids[j])) return false;
@@ -224,8 +230,13 @@ bool Rs256KeySet::load(Str jwks, const Str* approved_ids, u32 count) {
             reset();
             return false;
         }
-        lengths_[i] = approved_ids[i].len;
-        for (u32 j = 0; j < approved_ids[i].len; ++j) ids_[i][j] = approved_ids[i].ptr[j];
+        range_int<1, __int128_t{kMaxKidBytes} + 1> id_size;
+        if (!id_size.try_set(approved_ids[i].len)) {
+            reset();
+            return false;
+        }
+        lengths_[i] = id_size.to<u32>();
+        for (u32 j = 0; j < lengths_[i]; ++j) ids_[i][j] = approved_ids[i].ptr[j];
     }
     count_ = count;
     return true;
@@ -262,7 +273,7 @@ void Rs256VerifierSet::reset() {
 }
 
 Rs256VerifierSet::Selection Rs256VerifierSet::select(Str kid) {
-    if (!kid.ptr || kid.len == 0 || kid.len > Rs256KeySet::kMaxKidBytes) return {};
+    if (!kid.ptr || kid.len <= 0 || kid.len > Rs256KeySet::kMaxKidBytes) return {};
     for (u32 i = 0; i < count_; ++i) {
         const Str configured{ids_[i], lengths_[i]};
         if (kid.eq(configured)) return {&verifiers_[i], configured};

@@ -69,6 +69,25 @@
 
 using namespace rut;
 
+namespace {
+[[nodiscard]] bool narrow_helper_len(i64 value, u32* narrowed) {
+    if (!narrowed) return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> checked;
+    if (!checked.try_set(value)) return false;
+    *narrowed = checked.template to<u32>();
+    return true;
+}
+
+[[nodiscard]] bool valid_helper_span(const char* ptr, i64 length) {
+    return length >= 0 && (length == 0 || ptr != nullptr);
+}
+
+[[nodiscard]] bool narrow_external_span(const char* ptr, i64 length, u32* narrowed) {
+    return valid_helper_span(ptr, length) && narrow_helper_len(length, narrowed);
+}
+
+}  // namespace
+
 // ── Per-invocation parse cache (parse-once) ────────────────────────
 //
 // The handler ABI passes raw request bytes, and historically every
@@ -588,27 +607,32 @@ extern "C" u64 rut_helper_http_call(void* connection,
     return 0;
 }
 
-extern "C" u64 rut_helper_forward_auth_header(void* connection,
-                                              const u8* data,
-                                              u32 length,
-                                              const char* header,
-                                              u32 header_length,
-                                              const char* configuration,
-                                              u32 configuration_length,
-                                              u32 timeout_ms) {
+[[nodiscard]] u64 rut_helper_forward_auth_header(void* connection,
+                                                 const u8* data,
+                                                 u32 length,
+                                                 const char* header,
+                                                 i64 header_length,
+                                                 const char* configuration,
+                                                 i64 configuration_length,
+                                                 u32 timeout_ms) {
+    u32 header_len = 0;
+    u32 configuration_len = 0;
+    if (!narrow_helper_len(header_length, &header_len) ||
+        !narrow_helper_len(configuration_length, &configuration_len))
+        return 0xffffffffu;
     if (!connection || !data || !length ||
         !forward_auth_policy_valid(
-            {header, header_length}, {configuration, configuration_length}, timeout_ms))
+            {header, header_len}, {configuration, configuration_len}, timeout_ms))
         return 0xffffffffu;
     ForwardAuthPolicy policy;
-    if (!policy.load({configuration, configuration_length})) return 0xffffffffu;
+    if (!policy.load({configuration, configuration_len})) return 0xffffffffu;
     const auto& parsed = parse_cached(data, length);
     if (!parsed.ok) return 0xffffffffu;
     u8 present = 0;
     const char* credential = nullptr;
     u32 credential_length = 0;
     rut_helper_req_unique_header(
-        data, length, header, header_length, &present, &credential, &credential_length);
+        data, length, header, header_len, &present, &credential, &credential_length);
     if (!present || !credential_length || credential_length > 2048) return 0;
     // The parser keeps path and query separate; preserve the exact request target
     // by taking the bytes between the first two spaces in the validated start line.
@@ -622,7 +646,7 @@ extern "C" u64 rut_helper_forward_auth_header(void* connection,
     if (end == length) return 0xffffffffu;
     const auto kTargetLength = range_int(end) - range_int(start);
     const auto reply = forward_auth_for_request(connection,
-                                                {header, header_length},
+                                                {header, header_len},
                                                 policy,
                                                 {credential, credential_length},
                                                 method,
@@ -639,31 +663,36 @@ extern "C" u64 rut_helper_forward_auth_header(void* connection,
                                         name_length,
                                         reply.identity,
                                         reply.identity_length);
-        rut_helper_req_remove_header(connection, header, header_length);
+        rut_helper_req_remove_header(connection, header, header_len);
         if (static_cast<ConnectionBase*>(connection)->req_header_override_overflow)
             return 0xffffffffu;
     }
     return static_cast<u32>(reply.status);
 }
 
-extern "C" u64 rut_helper_password_verify_header(void* connection,
-                                                 const u8* data,
-                                                 u32 length,
-                                                 const char* header,
-                                                 u32 header_length,
-                                                 const char* record,
-                                                 u32 record_length,
-                                                 u32 timeout_ms) {
-    if (!password_header_policy_valid({header, header_length}, {record, record_length}, timeout_ms))
+[[nodiscard]] u64 rut_helper_password_verify_header(void* connection,
+                                                    const u8* data,
+                                                    u32 length,
+                                                    const char* header,
+                                                    i64 header_length,
+                                                    const char* record,
+                                                    i64 record_length,
+                                                    u32 timeout_ms) {
+    u32 header_len = 0;
+    u32 record_len = 0;
+    if (!narrow_helper_len(header_length, &header_len) ||
+        !narrow_helper_len(record_length, &record_len))
+        return 0xffffffffu;
+    if (!password_header_policy_valid({header, header_len}, {record, record_len}, timeout_ms))
         return 0xffffffffu;
     u8 present = 0;
     const char* password = nullptr;
     u32 password_length = 0;
     rut_helper_req_unique_header(
-        data, length, header, header_length, &present, &password, &password_length);
+        data, length, header, header_len, &present, &password, &password_length);
     if (!present || password_length == 0 || password_length > kPasswordMaxBytes) return 0;
     const auto reply = verify_password_for_request(
-        connection, {password, password_length}, {record, record_length}, timeout_ms);
+        connection, {password, password_length}, {record, record_len}, timeout_ms);
     if (reply.status == PasswordRequestStatus::Pending)
         return (u64{reply.retry_ms} << 32) | 0x80000000u;
     if (reply.status == PasswordRequestStatus::Matched) return 1;
@@ -1804,7 +1833,7 @@ extern "C" void rut_helper_jwt_issue_hs256(void* conn,
                                            i32 ttl_seconds,
                                            u8* has_value,
                                            const char** out_ptr,
-                                           u32* out_len) {
+                                           i64* out_len) {
     *has_value = 0;
     *out_ptr = nullptr;
     *out_len = 0;
@@ -1824,7 +1853,7 @@ extern "C" void rut_helper_jwt_issue_hs256(void* conn,
                                          {subject, subject_len},
                                          {issuer, issuer_len},
                                          {audience, audience_len},
-                                         i64{now.tv_sec},
+                                         now.tv_sec,
                                          ttl_seconds,
                                          token,
                                          sizeof(token),
@@ -1867,7 +1896,7 @@ extern "C" void rut_helper_jwt_issue_hs256_with_id(void* conn,
                                                    i32 ttl_seconds,
                                                    u8* has_value,
                                                    const char** out_ptr,
-                                                   u32* out_len) {
+                                                   i64* out_len) {
     *has_value = 0;
     *out_ptr = nullptr;
     *out_len = 0;
@@ -1888,7 +1917,7 @@ extern "C" void rut_helper_jwt_issue_hs256_with_id(void* conn,
                                                  {issuer, issuer_len},
                                                  {audience, audience_len},
                                                  {token_id, token_id_len},
-                                                 i64{now.tv_sec},
+                                                 now.tv_sec,
                                                  ttl_seconds,
                                                  token,
                                                  sizeof(token),
@@ -1933,7 +1962,7 @@ extern "C" void rut_helper_jwt_issue_hs256_with_id_and_scope(void* conn,
                                                              i32 ttl_seconds,
                                                              u8* has_value,
                                                              const char** out_ptr,
-                                                             u32* out_len) {
+                                                             i64* out_len) {
     *has_value = 0;
     *out_ptr = nullptr;
     *out_len = 0;
@@ -1955,7 +1984,7 @@ extern "C" void rut_helper_jwt_issue_hs256_with_id_and_scope(void* conn,
                                                            {audience, audience_len},
                                                            {token_id, token_id_len},
                                                            {scope, scope_len},
-                                                           i64{now.tv_sec},
+                                                           now.tv_sec,
                                                            ttl_seconds,
                                                            token,
                                                            sizeof(token),
@@ -1984,7 +2013,7 @@ extern "C" void rut_helper_jwt_issue_hs256_with_id_and_scope(void* conn,
 }
 
 extern "C" void rut_helper_uuid(
-    void* conn, void* arena, u8* has_value, const char** out_ptr, u32* out_len) {
+    void* conn, void* arena, u8* has_value, const char** out_ptr, i64* out_len) {
     *has_value = 0;
     *out_ptr = nullptr;
     *out_len = 0;
@@ -2023,39 +2052,49 @@ u8 rut_helper_str_has_prefix(const char* s, u32 s_len, const char* pfx, u32 pfx_
     return 1;
 }
 
-u8 rut_helper_http_token_list_allows(const char* allowed,
-                                     u32 allowed_len,
-                                     const char* requested,
-                                     u32 requested_len,
-                                     u8 case_sensitive) {
+[[nodiscard]] u8 rut_helper_http_token_list_allows(const char* allowed,
+                                                   i64 allowed_len,
+                                                   const char* requested,
+                                                   i64 requested_len,
+                                                   u8 case_sensitive) {
+    if (!valid_helper_span(allowed, allowed_len) || !valid_helper_span(requested, requested_len))
+        return 0;
     return case_sensitive <= 1 &&
            http_token_list_allows(
                {allowed, allowed_len}, {requested, requested_len}, case_sensitive != 0);
 }
 
-u8 rut_helper_http_origin_list_allows(
-    const char* allowed, u32 allowed_len, const char* origin, u32 origin_len, u8 credentials) {
+[[nodiscard]] u8 rut_helper_http_origin_list_allows(
+    const char* allowed, i64 allowed_len, const char* origin, i64 origin_len, u8 credentials) {
+    if (!valid_helper_span(allowed, allowed_len) || !valid_helper_span(origin, origin_len))
+        return 0;
     return credentials <= 1 &&
            http_origin_list_allows({allowed, allowed_len}, {origin, origin_len}, credentials != 0);
 }
 
-u8 rut_helper_bearer_matches(const char* authorization,
-                             u32 authorization_len,
-                             const char* key,
-                             u32 key_len) {
+[[nodiscard]] u8 rut_helper_bearer_matches(const char* authorization,
+                                           i64 authorization_len,
+                                           const char* key,
+                                           i64 key_len) {
+    if (!valid_helper_span(authorization, authorization_len) || !valid_helper_span(key, key_len))
+        return 0;
     return bearer_matches({authorization, authorization_len}, {key, key_len});
 }
 
-rut::u8 rut_helper_standard_webhook_valid(const char* id,
-                                          rut::u32 id_len,
-                                          const char* timestamp,
-                                          rut::u32 timestamp_len,
-                                          const char* signature,
-                                          rut::u32 signature_len,
-                                          const char* body,
-                                          rut::u32 body_len,
-                                          const char* raw_key,
-                                          rut::u32 raw_key_len) {
+[[nodiscard]] rut::u8 rut_helper_standard_webhook_valid(const char* id,
+                                                        rut::i64 id_len,
+                                                        const char* timestamp,
+                                                        rut::i64 timestamp_len,
+                                                        const char* signature,
+                                                        rut::i64 signature_len,
+                                                        const char* body,
+                                                        rut::i64 body_len,
+                                                        const char* raw_key,
+                                                        rut::i64 raw_key_len) {
+    if (!valid_helper_span(id, id_len) || !valid_helper_span(timestamp, timestamp_len) ||
+        !valid_helper_span(signature, signature_len) || !valid_helper_span(body, body_len) ||
+        !valid_helper_span(raw_key, raw_key_len))
+        return 0;
     return standard_webhook_valid_now({id, id_len},
                                       {timestamp, timestamp_len},
                                       {signature, signature_len},
@@ -2063,24 +2102,29 @@ rut::u8 rut_helper_standard_webhook_valid(const char* id,
                                       {raw_key, raw_key_len});
 }
 
-rut::u8 rut_helper_signed_request_valid(rut::u8 method,
-                                        const char* target,
-                                        rut::u32 target_len,
-                                        const char* authorization,
-                                        rut::u32 authorization_len,
-                                        const char* date,
-                                        rut::u32 date_len,
-                                        const char* digest,
-                                        rut::u32 digest_len,
-                                        const char* body,
-                                        rut::u32 body_len,
-                                        const char* key_id,
-                                        rut::u32 key_id_len,
-                                        const char* key,
-                                        rut::u32 key_len) {
-    if (body_len > 16 * 1024) return 0;
+[[nodiscard]] rut::u8 rut_helper_signed_request_valid(rut::u8 method,
+                                                      const char* target,
+                                                      rut::i64 target_len,
+                                                      const char* authorization,
+                                                      rut::i64 authorization_len,
+                                                      const char* date,
+                                                      rut::i64 date_len,
+                                                      const char* digest,
+                                                      rut::i64 digest_len,
+                                                      const char* body,
+                                                      rut::i64 body_len,
+                                                      const char* key_id,
+                                                      rut::i64 key_id_len,
+                                                      const char* key,
+                                                      rut::i64 key_len) {
+    if (!valid_helper_span(target, target_len) ||
+        !valid_helper_span(authorization, authorization_len) ||
+        !valid_helper_span(date, date_len) || !valid_helper_span(digest, digest_len) ||
+        !valid_helper_span(body, body_len) || !valid_helper_span(key_id, key_id_len) ||
+        !valid_helper_span(key, key_len) || body_len > __int128_t{16} * 1024)
+        return 0;
     const char* kMethod = nullptr;
-    u32 kMethodLen = 0;
+    i64 kMethodLen = 0;
     switch (static_cast<HttpMethod>(method)) {
         case HttpMethod::GET:
             kMethod = "GET";
@@ -2131,32 +2175,62 @@ rut::u8 rut_helper_signed_request_valid(rut::u8 method,
                                             {body, body_len},
                                             {key_id, key_id_len},
                                             {key, key_len},
-                                            rut::i64{kNow.tv_sec});
+                                            kNow.tv_sec);
 }
 
-u8 rut_helper_hmac_sha256_matches(const char* message,
-                                  u32 message_len,
-                                  const char* key,
-                                  u32 key_len,
-                                  const char* signature,
-                                  u32 signature_len,
-                                  const char* prefix,
-                                  u32 prefix_len) {
-    return hmac_sha256_matches(
-        {message, message_len}, {key, key_len}, {signature, signature_len}, {prefix, prefix_len});
+[[nodiscard]] u8 rut_helper_hmac_sha256_matches(const char* message,
+                                                i64 message_len,
+                                                const char* key,
+                                                i64 key_len,
+                                                const char* signature,
+                                                i64 signature_len,
+                                                const char* prefix,
+                                                i64 prefix_len) {
+    range_int<0, __int128_t{1024} * 1024 + 1> message_size;
+    range_int<1, __int128_t{4096} + 1> key_size;
+    range_int<0, __int128_t{64} + 1> prefix_size;
+    range_int<64, __int128_t{128} + 1> signature_size;
+    if (!message_size.try_set(message_len) || !key_size.try_set(key_len) ||
+        !prefix_size.try_set(prefix_len) || !signature_size.try_set(signature_len) ||
+        (message_len && !message) || !key || !signature || (prefix_len && !prefix) ||
+        signature_size.value() != prefix_size.value() + 64)
+        return 0;
+    return rut_crypto_hmac_sha256_matches_v1(reinterpret_cast<const u8*>(message),
+                                             message_size.to<u32>(),
+                                             reinterpret_cast<const u8*>(key),
+                                             key_size.to<u32>(),
+                                             reinterpret_cast<const u8*>(signature),
+                                             signature_size.to<u32>(),
+                                             reinterpret_cast<const u8*>(prefix),
+                                             prefix_size.to<u32>())
+               ? 1u
+               : 0u;
 }
 
-u8 rut_helper_basic_matches(const char* authorization,
-                            u32 authorization_len,
-                            const char* credentials,
-                            u32 credentials_len) {
+[[nodiscard]] u8 rut_helper_basic_matches(const char* authorization,
+                                          i64 authorization_len,
+                                          const char* credentials,
+                                          i64 credentials_len) {
+    if (!valid_helper_span(authorization, authorization_len) ||
+        !valid_helper_span(credentials, credentials_len))
+        return 0;
     return basic_matches({authorization, authorization_len}, {credentials, credentials_len});
 }
 
-u8 rut_helper_str_constant_time_equal(const char* a, u32 a_len, const char* b, u32 b_len) {
+[[nodiscard]] u8 rut_helper_str_constant_time_equal(const char* a,
+                                                    i64 a_len,
+                                                    const char* b,
+                                                    i64 b_len) {
     static_assert(kMaxConstantTimeEqualBytes == 16u * 1024u);
-    return rut_crypto_equal_bounded_v1(
-        reinterpret_cast<const u8*>(a), a_len, reinterpret_cast<const u8*>(b), b_len);
+    range_int<0, __int128_t{kMaxConstantTimeEqualBytes} + 1> a_size;
+    range_int<0, __int128_t{kMaxConstantTimeEqualBytes} + 1> b_size;
+    if (!a_size.try_set(a_len) || !b_size.try_set(b_len) || a_size.value() != b_size.value() ||
+        (a_len && !a) || (b_len && !b))
+        return 0;
+    return rut_crypto_equal_bounded_v1(reinterpret_cast<const u8*>(a),
+                                       a_size.to<u32>(),
+                                       reinterpret_cast<const u8*>(b),
+                                       b_size.to<u32>());
 }
 
 u8 rut_helper_str_eq(const char* a, u32 a_len, const char* b, u32 b_len) {
@@ -3070,14 +3144,17 @@ bool jwt_decode_claims(Str token,
 
 }  // namespace
 
-extern "C" u8 rut_helper_jwt_claims_valid_with_lifetime(const char* claims,
-                                                        u32 claims_len,
-                                                        const char* issuer,
-                                                        u32 issuer_len,
-                                                        const char* audience,
-                                                        u32 audience_len,
-                                                        i64 max_age_seconds,
-                                                        i64 max_lifetime_seconds) {
+[[nodiscard]] u8 rut_helper_jwt_claims_valid_with_lifetime(const char* claims,
+                                                           i64 claims_len,
+                                                           const char* issuer,
+                                                           i64 issuer_len,
+                                                           const char* audience,
+                                                           i64 audience_len,
+                                                           i64 max_age_seconds,
+                                                           i64 max_lifetime_seconds) {
+    if (!valid_helper_span(claims, claims_len) || !valid_helper_span(issuer, issuer_len) ||
+        !valid_helper_span(audience, audience_len))
+        return 0;
     timespec now{};
     if (clock_gettime(CLOCK_REALTIME, &now) != 0 || now.tv_sec <= 0 || now.tv_nsec < 0 ||
         now.tv_nsec >= 1000000000)
@@ -3087,7 +3164,7 @@ extern "C" u8 rut_helper_jwt_claims_valid_with_lifetime(const char* claims,
                                           {claims, claims_len},
                                           {issuer, issuer_len},
                                           {audience, audience_len},
-                                          i64{now.tv_sec},
+                                          now.tv_sec,
                                           max_age_seconds,
                                           max_lifetime_seconds)
                ? 1u

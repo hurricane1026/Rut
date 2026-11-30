@@ -906,7 +906,7 @@ TEST(json_network, hs256_issue_helper_uses_request_arena_and_fails_closed_on_bud
     for (char& byte : key) byte = 'k';
     u8 has_value = 9;
     const char* output = reinterpret_cast<const char*>(1);
-    u32 output_len = 99;
+    i64 output_len = 99;
     rut_helper_jwt_issue_hs256(nullptr,
                                &arena,
                                "alice",
@@ -1239,7 +1239,7 @@ TEST(json_network, hs256_issue_with_id_helper_uses_request_arena_and_fails_close
     for (char& byte : key) byte = 'k';
     u8 has_value = 9;
     const char* output = reinterpret_cast<const char*>(1);
-    u32 output_len = 99;
+    i64 output_len = 99;
     rut_helper_jwt_issue_hs256_with_id(nullptr,
                                        &arena,
                                        "alice",
@@ -1322,7 +1322,7 @@ TEST(json_network, hs256_issue_with_id_and_scope_helper_uses_request_arena_and_f
     for (char& byte : key) byte = 's';
     u8 has = 0;
     const char* output = nullptr;
-    u32 output_len = 0;
+    i64 output_len = 0;
     rut_helper_jwt_issue_hs256_with_id_and_scope(nullptr,
                                                  &arena,
                                                  "alice",
