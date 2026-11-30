@@ -2624,15 +2624,8 @@ inline bool http_cache_cors_mutations_admitted(const Connection& conn) {
         const u64 begin = reinterpret_cast<u64>(value.ptr);
         const u64 base = reinterpret_cast<u64>(buffer.data());
         // Reject even a zero-length view pointing into a buffer we will rewrite.
-        u64 distance = 0;
-        if (begin >= base) {
-            // RUT_INTEGER_RANGE: existing caller discards the overflow status.
-            (void)sub_overflow(begin, base, &distance);
-            return distance < buffer.capacity();
-        }
-        // RUT_INTEGER_RANGE: existing caller discards the overflow status.
-        (void)sub_overflow(base, begin, &distance);
-        return value.len > distance;
+        if (begin >= base) return wrapping_sub(begin, base) < buffer.capacity();
+        return value.len > wrapping_sub(base, begin);
     };
     for (u32 i = 0; i < conn.resp_header_mutation_count; ++i) {
         const auto& m = conn.resp_header_mutations[i];
