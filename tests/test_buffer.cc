@@ -717,7 +717,7 @@ TEST(buffer, allocation_and_offsets_above_u32) {
     void* allocation =
         mmap(nullptr, kCapacity, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     REQUIRE(allocation != MAP_FAILED);
-    auto* data = static_cast<u8*>(allocation);
+    auto* data = reinterpret_cast<u8*>(allocation);
     Buffer buffer(data, kCapacity);
     CHECK_EQ(buffer.capacity(), kCapacity);
     CHECK_EQ(buffer.write_avail(), kCapacity);

@@ -76019,7 +76019,7 @@ TEST(response_read_deadline_get_positive_cl,
         CHECK_EQ(conn.response_read_deadline_post_commit_declared_body, declared);
         CHECK_EQ(conn.response_read_deadline_post_commit_raw_header_end, len);
         CHECK_EQ(len + conn.response_read_deadline_post_commit_declared_body,
-                 conn.upstream_recv_buf.capacity() + static_cast<u32>(overflow));
+                 conn.upstream_recv_buf.capacity() + (overflow ? 1u : 0u));
         cleanup_prebuilt_d2(loop, fixture);
     }
 }
