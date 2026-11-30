@@ -208,9 +208,9 @@ struct Parser {
     using HexDigit = range_int<0, 16>;
 
     [[nodiscard]] static bool decode_hex_digit(char c, HexDigit* out) {
-        if (c >= '0' && c <= '9') return HexDigit::try_from_i64(c - '0', out);
-        if (c >= 'a' && c <= 'f') return HexDigit::try_from_i64(c - 'a' + 10, out);
-        if (c >= 'A' && c <= 'F') return HexDigit::try_from_i64(c - 'A' + 10, out);
+        if (c >= '0' && c <= '9') return out->try_set(c - '0');
+        if (c >= 'a' && c <= 'f') return out->try_set(c - 'a' + 10);
+        if (c >= 'A' && c <= 'F') return out->try_set(c - 'A' + 10);
         return false;
     }
 
@@ -251,7 +251,7 @@ struct Parser {
         auto parsed = parse_integer_literal(token, Maximum);
         if (!parsed) return core::make_unexpected(parsed.error());
         range_int<0, __int128_t{Maximum} + 1> bounded;
-        if (!decltype(bounded)::try_from_u64(parsed.value(), &bounded))
+        if (!bounded.try_set(parsed.value()))
             return frontend_error(FrontendError::InvalidInteger, span_from(token), token.text);
         return bounded;
     }
@@ -270,7 +270,7 @@ struct Parser {
         u32 value = 0;
         for (u32 i = 0; i < token.text.len; i++) {
             range_int<0, 10> digit_range;
-            if (!decltype(digit_range)::try_from_i64(token.text.ptr[i] - '0', &digit_range))
+            if (!digit_range.try_set(token.text.ptr[i] - '0'))
                 return frontend_error(FrontendError::InvalidInteger, span_from(token), token.text);
             const u32 digit = digit_range.to<u32>();
             if (digit > maximum || value > (maximum - digit) / 10u)
@@ -1062,8 +1062,8 @@ struct Parser {
             auto parsed_value = parse_integer_literal<UINT32_MAX>(integer_token);
             if (!parsed_value) return core::make_unexpected(parsed_value.error());
             const u64 kValue = parsed_value.value().to_u64();
-            range_int<0, i64{UINT32_MAX} + 1> ms;
-            if (!decltype(ms)::try_from_u64(kValue * multiplier_ms, &ms))
+            range_int<0, __int128_t{UINT32_MAX} + 1> ms;
+            if (!ms.try_set(kValue * multiplier_ms))
                 return frontend_error(FrontendError::InvalidInteger, span_from(*arg), arg->text);
             auto rparen = expect(TokenType::RParen);
             if (!rparen) return core::make_unexpected(rparen.error());
@@ -1166,7 +1166,7 @@ struct Parser {
             auto parsed_value = parse_integer_literal(tok, u64{INT64_MAX});
             if (!parsed_value) return core::make_unexpected(parsed_value.error());
             range_int<0> value;
-            if (!decltype(value)::try_from_u64(parsed_value.value(), &value))
+            if (!value.try_set(parsed_value.value()))
                 return frontend_error(FrontendError::InvalidInteger, span_from(tok), tok.text);
             expr.kind = AstExprKind::IntLit;
             expr.int_value = value.value();
@@ -3274,8 +3274,8 @@ struct Parser {
                         return frontend_error(
                             FrontendError::UnsupportedSyntax, kValueSpan, kWsMaxMessageSizeDetail);
                     }
-                    range_int<1, i64{kWsMaxMessageCapacity} + 1> size;
-                    if (!decltype(size)::try_from_u64(bytes, &size))
+                    range_int<1, kWsMaxMessageCapacity + 1> size;
+                    if (!size.try_set(bytes))
                         return frontend_error(FrontendError::UnsupportedSyntax, span_from(start));
                     ws_max_size = size.to<u32>();
                 }
@@ -3373,7 +3373,7 @@ struct Parser {
                 auto parsed = parse_status_i32(*count.value());
                 if (!parsed) return core::make_unexpected(parsed.error());
                 range_int<1, 1048577> bytes;
-                if (!decltype(bytes)::try_from_i64(parsed.value(), &bytes))
+                if (!bytes.try_set(parsed.value()))
                     return frontend_error(FrontendError::InvalidInteger, span_from(start));
                 auto close = expect(TokenType::RParen);
                 if (!close) return core::make_unexpected(close.error());
@@ -3638,8 +3638,8 @@ struct Parser {
             if (!parsed_value) return core::make_unexpected(parsed_value.error());
             const u64 kValue = parsed_value.value().to_u64();
             // Apply unit; re-check against u32 range after multiplication.
-            range_int<0, i64{UINT32_MAX} + 1> ms;
-            if (!decltype(ms)::try_from_u64(kValue * multiplier_ms, &ms))
+            range_int<0, __int128_t{UINT32_MAX} + 1> ms;
+            if (!ms.try_set(kValue * multiplier_ms))
                 return frontend_error(FrontendError::InvalidInteger, span_from(*arg), arg->text);
             auto rparen = expect(TokenType::RParen);
             if (!rparen) return core::make_unexpected(rparen.error());
@@ -4008,7 +4008,7 @@ struct Parser {
                         dst[kText.len] = 0;
                         seen |= bit;
                         if (cur().type == TokenType::RBrace) break;
-                        (void)take(TokenType::Comma);
+                        if (cur().type == TokenType::Comma) ++pos;
                         if (cur().type == TokenType::RBrace) break;
                     }
                     auto end = expect(TokenType::RBrace);
@@ -4051,7 +4051,7 @@ struct Parser {
                     if (!dur) return core::make_unexpected(dur.error());
                     const u32 ms = dur_lit_to_ms(dur.value()->text);
                     range_int<1, TimerWheel::kSlots> seconds;
-                    if (ms % 1000 != 0 || !decltype(seconds)::try_from_i64(ms / 1000, &seconds))
+                    if (ms % 1000 != 0 || !seconds.try_set(ms / 1000))
                         return frontend_error(
                             FrontendError::UnsupportedSyntax,
                             span_from(*dur.value()),
@@ -4227,7 +4227,7 @@ struct Parser {
                             auto parsed = parse_health_status_array(statuses, kName);
                             if (!parsed) return core::make_unexpected(parsed.error());
                         }
-                        (void)take(TokenType::Comma);
+                        if (cur().type == TokenType::Comma) ++pos;
                     }
                     auto close = expect(TokenType::RBrace);
                     if (!close) return core::make_unexpected(close.error());
@@ -4558,7 +4558,7 @@ struct Parser {
                                                   span_from(*hc_field.value()),
                                                   hc_key);
                         }
-                        (void)take(TokenType::Comma);
+                        if (cur().type == TokenType::Comma) ++pos;
                         if (cur().type == TokenType::RBrace) break;  // trailing comma
                     }
                     auto hc_rbrace = expect(TokenType::RBrace);
@@ -4611,7 +4611,7 @@ struct Parser {
                 // (`{ backends: [...]\n health_check: {...} }`) blocks. The
                 // lexer drops newlines, so we stop only at the closing brace
                 // and let the next iteration parse the following `field:`.
-                (void)take(TokenType::Comma);
+                if (cur().type == TokenType::Comma) ++pos;
                 if (cur().type == TokenType::RBrace) break;
             }
             auto rbrace = expect(TokenType::RBrace);
@@ -5742,7 +5742,7 @@ struct Parser {
         u32 i = 0;
         for (; i < t.len; i++) {
             range_int<0, 10> digit;
-            if (!decltype(digit)::try_from_i64(t.ptr[i] - '0', &digit)) break;
+            if (!digit.try_set(t.ptr[i] - '0')) break;
             digits = digits * 10 + digit.to_u64();
             if (digits > 0xffffffffull) return 0;
         }
@@ -5759,8 +5759,8 @@ struct Parser {
         else
             return 0;
         if (secs == 0 && digits > 0) secs = 1;  // e.g. 1ms → 1s
-        range_int<0, i64{UINT32_MAX} + 1> seconds;
-        return decltype(seconds)::try_from_u64(secs, &seconds) ? seconds.to<u32>() : UINT32_MAX;
+        range_int<0, __int128_t{UINT32_MAX} + 1> seconds;
+        return seconds.try_set(secs) ? seconds.to<u32>() : UINT32_MAX;
     }
 
     // Rate-limit windows are stored exactly as u32 seconds. Unlike throttle's
@@ -5772,7 +5772,7 @@ struct Parser {
         u32 i = 0;
         for (; i < t.len; i++) {
             range_int<0, 10> parsed_digit;
-            if (!decltype(parsed_digit)::try_from_i64(t.ptr[i] - '0', &parsed_digit)) break;
+            if (!parsed_digit.try_set(t.ptr[i] - '0')) break;
             const u64 digit = parsed_digit.to_u64();
             if (digits > (0xffffffffffffffffull - digit) / 10ull) return false;
             digits = digits * 10ull + digit;
@@ -5792,8 +5792,8 @@ struct Parser {
         } else {
             return false;
         }
-        range_int<1, i64{UINT32_MAX} + 1> checked;
-        if (!decltype(checked)::try_from_u64(seconds, &checked)) return false;
+        range_int<1, __int128_t{UINT32_MAX} + 1> checked;
+        if (!checked.try_set(seconds)) return false;
         *out = checked.to<u32>();
         return true;
     }
@@ -5807,7 +5807,7 @@ struct Parser {
         u32 i = 0;
         for (; i < t.len; i++) {
             range_int<0, 10> parsed_digit;
-            if (!decltype(parsed_digit)::try_from_i64(t.ptr[i] - '0', &parsed_digit)) break;
+            if (!parsed_digit.try_set(t.ptr[i] - '0')) break;
             const u64 digit = parsed_digit.to_u64();
             if (digits > (0xffffffffffffffffull - digit) / 10ull) return false;
             digits = digits * 10ull + digit;
@@ -5829,7 +5829,7 @@ struct Parser {
             return false;
         }
         range_int<1, 64> checked;
-        if (!decltype(checked)::try_from_u64(seconds, &checked)) return false;
+        if (!checked.try_set(seconds)) return false;
         *out = checked.to<u8>();
         return true;
     }
@@ -6036,8 +6036,8 @@ struct Parser {
             const u64 kAmount = parsed.value().to_u64();
             if (!kMult || !kAmount || kAmount > UINT32_MAX / kMult || !expect(TokenType::RParen))
                 return frontend_error(FrontendError::UnsupportedSyntax, deco.span, deco.name);
-            range_int<0, i64{UINT32_MAX} + 1> bytes;
-            if (!decltype(bytes)::try_from_u64(kAmount * kMult, &bytes))
+            range_int<0, __int128_t{UINT32_MAX} + 1> bytes;
+            if (!bytes.try_set(kAmount * kMult))
                 return frontend_error(FrontendError::UnsupportedSyntax, deco.span, deco.name);
             deco.request_body_limit = bytes.to<u32>();
             return deco;
@@ -6081,8 +6081,8 @@ struct Parser {
                     FrontendError::UnsupportedSyntax, deco.span, dur.value()->text);
             if (!expect(TokenType::RParen))
                 return frontend_error(FrontendError::UnexpectedToken, deco.span, deco.name);
-            range_int<1, i64{UINT32_MAX} + 1> bps;
-            if (!decltype(bps)::try_from_u64(kBytes / kWin, &bps))
+            range_int<1, __int128_t{UINT32_MAX} + 1> bps;
+            if (!bps.try_set(kBytes / kWin))
                 return frontend_error(FrontendError::UnsupportedSyntax, deco.span, deco.name);
             deco.throttle_down_bps = bps.to<u32>();
             return deco;
@@ -6549,7 +6549,7 @@ struct Parser {
 
         static_assert(kRouteMethodSlots == kStrictLocalResponseMethodSlots);
         range_int<1, kStrictLocalResponseMethodSlots> method_slot;
-        if (!decltype(method_slot)::try_from_i64(slot, &method_slot))
+        if (!method_slot.try_set(slot))
             return frontend_error(FrontendError::UnsupportedSyntax, span_from(start), start.text);
         if (file->pre_route_policy_ids[slot] != 0)
             return frontend_error(FrontendError::UnsupportedSyntax,
@@ -6632,8 +6632,8 @@ struct Parser {
         if (!path) return core::make_unexpected(path.error());
         ExactStrictLocalResponseBinding binding{};
         binding.path_view = path_view;
-        range_int<1, i64{kMaxExactStrictLocalResponsePathLen} + 1> path_len;
-        if (!decltype(path_len)::try_from_i64(path.value()->text.len, &path_len) ||
+        range_int<1, kMaxExactStrictLocalResponsePathLen + 1> path_len;
+        if (!path_len.try_set(path.value()->text.len) ||
             !range_int(method_slot).to(&binding.method))
             return frontend_error(
                 FrontendError::UnsupportedSyntax, span_from(*path.value()), path.value()->text);
@@ -6703,7 +6703,7 @@ struct Parser {
         u32 i = 0;
         for (; i < t.len; i++) {
             range_int<0, 10> digit;
-            if (!decltype(digit)::try_from_i64(t.ptr[i] - '0', &digit)) break;
+            if (!digit.try_set(t.ptr[i] - '0')) break;
             digits = digits * 10 + digit.to_u64();
             if (digits > 0xffffffffull) return 0;
         }
@@ -6719,9 +6719,8 @@ struct Parser {
             ms = digits * 3600ull * 1000ull;
         else
             return 0;
-        range_int<0, i64{UINT32_MAX} + 1> milliseconds;
-        return decltype(milliseconds)::try_from_u64(ms, &milliseconds) ? milliseconds.to<u32>()
-                                                                       : UINT32_MAX;
+        range_int<0, __int128_t{UINT32_MAX} + 1> milliseconds;
+        return milliseconds.try_set(ms) ? milliseconds.to<u32>() : UINT32_MAX;
     }
 
     // `timer <name>[, every:/after: <duration>][, shard: N] { <body> }`.

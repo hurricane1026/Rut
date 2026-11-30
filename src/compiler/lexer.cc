@@ -112,7 +112,8 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
     constexpr auto kTwo = range_int<2, 3>{};
     constexpr auto kThree = range_int<3, 4>{};
     const auto end = range_int(source.len);
-    const auto location_limit = (end + kOne).min(range_int<UINT32_MAX, i64{UINT32_MAX} + 1>{});
+    const auto location_limit =
+        (end + kOne).min(range_int<UINT32_MAX, __int128_t{UINT32_MAX} + 1>{});
     auto position_after = [&](auto step) { return range_int(pos) + step; };
     auto after = [&](auto step) { return position_after(step).value(); };
     // Callers prove that the step consumes existing bytes. The length
@@ -451,11 +452,10 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
                 // not (`!x`) never directly follows a value token without
                 // whitespace, so "value token immediately before, no gap"
                 // identifies the postfix reading.
-                range_int<1, i64{UINT32_MAX} + 1> token_count;
-                const Token* last =
-                    decltype(token_count)::try_from_i64(out.tokens.len, &token_count)
-                        ? &out.tokens[(token_count - kOne).index()]
-                        : nullptr;
+                range_int<1, __int128_t{UINT32_MAX} + 1> token_count;
+                const Token* last = token_count.try_set(out.tokens.len)
+                                        ? &out.tokens[(token_count - kOne).index()]
+                                        : nullptr;
                 // String/regex tokens store `end` at the closing quote, so
                 // the character after the literal starts at end + 1.
                 const bool last_is_quoted =

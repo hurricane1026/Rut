@@ -253,7 +253,7 @@ static Str stash_owned_string(std::deque<std::string>& store, const std::string&
 #if RUT_VALIDATE_REGEX_WITH_VECTORSCAN
 static bool validate_regex_literal(Str pattern, std::string* error) {
     std::string wrapped;
-    wrapped.reserve(static_cast<size_t>(pattern.len) + 7);
+    wrapped.reserve(size_t{pattern.len} + 7);
     wrapped.append("^(?:", 4);
     wrapped.append(pattern.ptr, pattern.len);
     wrapped.append(")$", 2);
@@ -3604,7 +3604,7 @@ static WsOutputLiteralBounds ws_output_literal_bounds(
     if (value.kind == HirExprKind::StringConcat && value.lhs && value.rhs) {
         const auto kLhs = ws_output_literal_bounds(*value.lhs, locals, count, visits, depth + 1);
         const auto kRhs = ws_output_literal_bounds(*value.rhs, locals, count, visits, depth + 1);
-        const u64 kSize = static_cast<u64>(kLhs.minimum) + kRhs.minimum;
+        const u64 kSize = u64{kLhs.minimum} + kRhs.minimum;
         return {kSize > 0xffffffffu ? 0xffffffffu : static_cast<u32>(kSize),
                 kLhs.valid_utf8 && kRhs.valid_utf8,
                 kLhs.complete && kRhs.complete};
@@ -3770,7 +3770,7 @@ static FrontendResult<HirExpr> analyze_bitwise_namespace_call(const AstExpr& exp
         if (pipe_lhs == nullptr)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, arg.span, lit_str("placeholder outside pipe"));
-        if (arg.int_value <= 0 || arg.int_value > static_cast<i32>(kMaxTupleSlots))
+        if (arg.int_value <= 0 || arg.int_value > i32{kMaxTupleSlots})
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   arg.span,
                                   lit_str("placeholder slot out of range"));
@@ -3879,8 +3879,7 @@ static FrontendResult<HirExpr> analyze_bitwise_namespace_call(const AstExpr& exp
                 folded = static_cast<u64>(n) >= width
                              ? 0
                              : (is64 ? signed_wrapping_value(static_cast<u64>(a) << n)
-                                     : static_cast<i64>(static_cast<i32>(static_cast<u32>(a)
-                                                                         << static_cast<u32>(n))));
+                                     : range_int{i32(u32(a) << u32(n))}.to<i64>());
                 break;
             case HirExprKind::BitShr:
                 // Arithmetic shift at the operand width; i32 values stored in
@@ -4053,10 +4052,10 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         out.kind = HirExprKind::IntLit;
         out.type = lhs->type;
         out.span = expr.span;
-        out.int_value = is_i64 ? fold_arith_i64(arith_kind, lhs->int_value, rhs->int_value)
-                               : static_cast<i64>(fold_arith_i32(arith_kind,
-                                                                 static_cast<i32>(lhs->int_value),
-                                                                 static_cast<i32>(rhs->int_value)));
+        out.int_value =
+            is_i64 ? fold_arith_i64(arith_kind, lhs->int_value, rhs->int_value)
+                   : range_int{fold_arith_i32(arith_kind, i32(lhs->int_value), i32(rhs->int_value))}
+                         .to<i64>();
         return out;
     }
     HirExpr out{};
@@ -4086,7 +4085,7 @@ static FrontendResult<HirExpr> make_json_op(json::Op op,
     out.kind = HirExprKind::JsonOp;
     out.type = type;
     out.may_nil = optional;
-    out.int_value = static_cast<i64>(op);
+    out.int_value = u8(op);
     out.span = span;
     const HirExpr* values[] = {a, b, c};
     for (const HirExpr* value : values) {
@@ -4105,12 +4104,12 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
                                                         const HirLocal* locals,
                                                         u32 local_count) {
     if (expression.kind != HirExprKind::JsonOp ||
-        (expression.int_value != static_cast<i64>(json::Op::ConsumerAuthenticate) &&
-         expression.int_value != static_cast<i64>(json::Op::ConsumerAuthenticateQuery) &&
-         expression.int_value != static_cast<i64>(json::Op::ConsumerAuthenticateForm) &&
-         expression.int_value != static_cast<i64>(json::Op::ConsumerAuthenticateMtls)))
+        (expression.int_value != u8(json::Op::ConsumerAuthenticate) &&
+         expression.int_value != u8(json::Op::ConsumerAuthenticateQuery) &&
+         expression.int_value != u8(json::Op::ConsumerAuthenticateForm) &&
+         expression.int_value != u8(json::Op::ConsumerAuthenticateMtls)))
         return {};
-    const bool kMtls = expression.int_value == static_cast<i64>(json::Op::ConsumerAuthenticateMtls);
+    const bool kMtls = expression.int_value == u8(json::Op::ConsumerAuthenticateMtls);
     if (expression.args.len != (kMtls ? 1u : 3u) || !expression.args[kMtls ? 0 : 1])
         return frontend_error(FrontendError::UnsupportedSyntax, expression.span);
     const u32 kConfigIndex = kMtls ? 0u : 1u;
@@ -4170,7 +4169,7 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
                               expression.span,
                               lit_str("Consumer method must be compile-time configuration"));
     }
-    const bool kFields = expression.int_value != static_cast<i64>(json::Op::ConsumerAuthenticate);
+    const bool kFields = expression.int_value != u8(json::Op::ConsumerAuthenticate);
     if (kFields && !consumer_credential_name_valid(method->str_value))
         return frontend_error(FrontendError::UnsupportedSyntax,
                               expression.span,
@@ -4206,7 +4205,7 @@ static FrontendResult<void> normalize_rs256_policy(HirExpr& expression,
                                                    const HirLocal* locals,
                                                    u32 local_count) {
     if (expression.kind != HirExprKind::JsonOp ||
-        expression.int_value != static_cast<i64>(json::Op::JwtVerifyRs256))
+        expression.int_value != u8(json::Op::JwtVerifyRs256))
         return {};
     if (expression.args.len != 2 || !expression.args[1])
         return frontend_error(FrontendError::UnsupportedSyntax, expression.span);
@@ -4253,7 +4252,7 @@ static FrontendResult<void> normalize_es256_policy(HirExpr& expression,
                                                    const HirLocal* locals,
                                                    u32 local_count) {
     if (expression.kind != HirExprKind::JsonOp ||
-        expression.int_value != static_cast<i64>(json::Op::JwtVerifyEs256))
+        expression.int_value != u8(json::Op::JwtVerifyEs256))
         return {};
     if (expression.args.len != 2 || !expression.args[1])
         return frontend_error(FrontendError::UnsupportedSyntax, expression.span);
@@ -5631,7 +5630,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                       arg.span,
                                       lit_str("placeholder outside pipe"));
             const i64 kSlot = arg.int_value;
-            if (kSlot <= 0 || kSlot > static_cast<i64>(kMaxTupleSlots))
+            if (kSlot <= 0 || kSlot > kMaxTupleSlots)
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       arg.span,
                                       lit_str("placeholder slot out of range"));
@@ -5642,7 +5641,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                           lit_str("non-tuple source with non-unit placeholder"));
                 return *pipe_placeholder_source;
             }
-            if (kSlot > static_cast<i64>(pipe_placeholder_source->tuple_len))
+            if (kSlot > pipe_placeholder_source->tuple_len)
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       arg.span,
                                       lit_str("placeholder slot exceeds tuple arity"));
@@ -6484,10 +6483,9 @@ static bool uses_lexical_values(const HirRoute* route) {
 static bool hir_has_resumable_call(const HirExpr& value, u32 depth = 0) {
     if (depth > 128) return true;
     if (value.kind == HirExprKind::JsonOp &&
-        (value.int_value == static_cast<i64>(json::Op::HttpCall) ||
-         (value.int_value >= static_cast<i64>(json::Op::NetTcp) &&
-          value.int_value <= static_cast<i64>(json::Op::NetClose)) ||
-         value.int_value == static_cast<i64>(json::Op::NetRelease)))
+        (value.int_value == u8(json::Op::HttpCall) ||
+         (value.int_value >= u8(json::Op::NetTcp) && value.int_value <= u8(json::Op::NetClose)) ||
+         value.int_value == u8(json::Op::NetRelease)))
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
     if (value.lhs && hir_has_resumable_call(*value.lhs, depth + 1)) return true;
@@ -6504,9 +6502,7 @@ static bool hir_has_resumable_call(const HirExpr& value, u32 depth = 0) {
 static bool hir_has_net_error_query(const HirExpr& value, u32 depth = 0) {
     if (value.kind == HirExprKind::BoundValue) return false;
     if (depth > 128) return true;
-    if (value.kind == HirExprKind::JsonOp &&
-        value.int_value == static_cast<i64>(json::Op::NetError))
-        return true;
+    if (value.kind == HirExprKind::JsonOp && value.int_value == u8(json::Op::NetError)) return true;
     if (value.lhs && hir_has_net_error_query(*value.lhs, depth + 1)) return true;
     if (value.rhs && hir_has_net_error_query(*value.rhs, depth + 1)) return true;
     for (u32 i = 0; i < value.args.len; ++i)
@@ -10096,24 +10092,22 @@ static bool ws_typed_json_path(const HirExpr& expr, Str& path) {
     const HirExpr* root = &expr;
     path = {};
     if (root->kind == HirExprKind::JsonOp && root->type == HirTypeKind::Json && !root->may_nil &&
-        !root->may_error && root->int_value == static_cast<i64>(json::Op::Get) &&
-        root->args.len == 2 && root->args[0] && root->args[1] &&
-        root->args[1]->kind == HirExprKind::StrLit) {
+        !root->may_error && root->int_value == u8(json::Op::Get) && root->args.len == 2 &&
+        root->args[0] && root->args[1] && root->args[1]->kind == HirExprKind::StrLit) {
         path = root->args[1]->str_value;
         if (path.len > json::kMaxBytes || (!path.ptr && path.len)) return false;
         root = root->args[0];
     }
     return root->kind == HirExprKind::JsonOp && root->type == HirTypeKind::Json && !root->may_nil &&
-           !root->may_error && root->int_value == static_cast<i64>(json::Op::Parse) &&
-           root->args.len == 1 && root->args[0] &&
-           ws_typed_field(*root->args[0], lit_str("text")) &&
+           !root->may_error && root->int_value == u8(json::Op::Parse) && root->args.len == 1 &&
+           root->args[0] && ws_typed_field(*root->args[0], lit_str("text")) &&
            root->args[0]->lhs->kind == HirExprKind::LocalRef &&
            root->args[0]->lhs->local_index == 0;
 }
 
 static bool ws_typed_json_scalar(const HirExpr& expr, json::Op op, Str& path) {
     return expr.kind == HirExprKind::JsonOp && !expr.may_nil && !expr.may_error &&
-           expr.int_value == static_cast<i64>(op) && expr.args.len == 1 && expr.args[0] &&
+           expr.int_value == u8(op) && expr.args.len == 1 && expr.args[0] &&
            ws_typed_json_path(*expr.args[0], path);
 }
 
@@ -10769,11 +10763,11 @@ static FrontendResult<Str> ws_json_proof_path(const HirExpr& value,
     if (value.type != HirTypeKind::Json || value.may_nil || value.may_error ||
         value.kind != HirExprKind::JsonOp || value.args.len == 0 || !value.args[0])
         return frontend_error(FrontendError::UnsupportedSyntax, value.span);
-    if (value.int_value == static_cast<i64>(json::Op::Parse) && value.args.len == 1 &&
+    if (value.int_value == u8(json::Op::Parse) && value.args.len == 1 &&
         ws_typed_field(*value.args[0], lit_str("text")))
         return Str{};
-    if (value.int_value != static_cast<i64>(json::Op::Get) || value.args.len != 2 ||
-        !value.args[1] || value.args[1]->kind != HirExprKind::StrLit)
+    if (value.int_value != u8(json::Op::Get) || value.args.len != 2 || !value.args[1] ||
+        value.args[1]->kind != HirExprKind::StrLit)
         return frontend_error(FrontendError::UnsupportedSyntax, value.span);
     auto source = ws_json_proof_path(*value.args[0], mod, proofs, depth + 1);
     if (!source) return core::make_unexpected(source.error());
@@ -10885,7 +10879,7 @@ static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
             value.span,
             lit_str("message optional bindings require a supported value or JSON projection"));
     for (const auto& projection : kWsJsonProjections) {
-        if (value.int_value != static_cast<i64>(projection.op)) continue;
+        if (value.int_value != u8(projection.op)) continue;
         binding.kind = projection.kind;
         WsLenGuard node{};
         node.verdict = verdict;
@@ -11325,8 +11319,11 @@ static AstStatement ws_remaining_body(const AstStatement& body, u32 first) {
     AstStatement tail{};
     tail.kind = AstStmtKind::Block;
     tail.span = body.span;
-    for (u32 i = first; i < body.block_stmts.len; ++i)
-        (void)tail.block_stmts.push(body.block_stmts[i]);
+    if (first < body.block_stmts.len) {
+        tail.block_stmts.len = body.block_stmts.len - first;
+        for (u32 i = 0; i < tail.block_stmts.len; ++i)
+            tail.block_stmts[i] = body.block_stmts[first + i];
+    }
     return tail;
 }
 
@@ -14297,7 +14294,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         out.kind = HirExprKind::JsonOp;
         out.type = HirTypeKind::Str;
         out.may_nil = true;
-        out.int_value = static_cast<i64>(json::Op::JwtIssueHs256);
+        out.int_value = u8(json::Op::JwtIssueHs256);
         out.span = expr.span;
         for (const auto& value : values) {
             if (!route->exprs.push(value))
@@ -14330,7 +14327,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         out.kind = HirExprKind::JsonOp;
         out.type = HirTypeKind::Str;
         out.may_nil = true;
-        out.int_value = static_cast<i64>(json::Op::JwtIssueHs256WithId);
+        out.int_value = u8(json::Op::JwtIssueHs256WithId);
         out.span = expr.span;
         for (const auto& value : values) {
             if (!route->exprs.push(value))
@@ -14364,7 +14361,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         out.kind = HirExprKind::JsonOp;
         out.type = HirTypeKind::Str;
         out.may_nil = true;
-        out.int_value = static_cast<i64>(json::Op::JwtIssueHs256WithIdAndScope);
+        out.int_value = u8(json::Op::JwtIssueHs256WithIdAndScope);
         out.span = expr.span;
         for (const auto& value : values) {
             if (!route->exprs.push(value))
@@ -14401,7 +14398,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         if (pipe_lhs == nullptr)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, arg.span, lit_str("placeholder outside pipe"));
-        if (arg.int_value <= 0 || arg.int_value > static_cast<i32>(kMaxTupleSlots))
+        if (arg.int_value <= 0 || arg.int_value > i32{kMaxTupleSlots})
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   arg.span,
                                   lit_str("placeholder slot out of range"));
@@ -15812,9 +15809,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         if (!concretized) return core::make_unexpected(concretized.error());
         return out;
     };
-    const auto apply_return_type = [&](HirExpr& target,
-                                       const char* context) -> FrontendResult<void> {
-        (void)context;
+    const auto apply_return_type = [&](HirExpr& target) -> FrontendResult<void> {
         auto ret = concrete_return_expr();
         if (!ret) return core::make_unexpected(ret.error());
         if (!same_hir_type_shape(mod, target, ret.value())) {
@@ -15844,7 +15839,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
     };
     auto placeholder_slot_expr =
         [&](const HirExpr& source, i32 slot, Span span) -> FrontendResult<HirExpr> {
-        if (slot <= 0 || slot > static_cast<i32>(kMaxTupleSlots))
+        if (slot <= 0 || slot > i32{kMaxTupleSlots})
             return fail_call(span, "placeholder slot out of range", nullptr);
         if (source.type != HirTypeKind::Tuple) {
             if (slot != 1)
@@ -16104,7 +16099,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                                                   fn.type_params.len,
                                                   expr.span);
             if (!then_expr) return core::make_unexpected(then_expr.error());
-            auto pipe_then_typed = apply_return_type(then_expr.value(), "pipe conditional");
+            auto pipe_then_typed = apply_return_type(then_expr.value());
             if (!pipe_then_typed) return core::make_unexpected(pipe_then_typed.error());
             if (pipe_lhs->may_error && then_expr->may_error &&
                 (pipe_lhs->error_struct_index != then_expr->error_struct_index ||
@@ -16249,7 +16244,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
     if (!inlined) {
         return core::make_unexpected(inlined.error());
     }
-    auto return_typed = apply_return_type(inlined.value(), "direct");
+    auto return_typed = apply_return_type(inlined.value());
     if (!return_typed) return core::make_unexpected(return_typed.error());
     inlined->span = expr.span;
     // Same rule as the any/all gates: a fallible i64 has no error carrier
@@ -16794,8 +16789,8 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
                     break;
                 case HirExprKind::JsonOp:
                     // String/Bytes field extraction is pure and allocation-free.
-                    if (e.int_value != static_cast<i64>(json::Op::BytesSlice) &&
-                        e.int_value != static_cast<i64>(json::Op::BytesFind))
+                    if (e.int_value != u8(json::Op::BytesSlice) &&
+                        e.int_value != u8(json::Op::BytesFind))
                         return false;
                     break;
                 default:
@@ -17200,8 +17195,8 @@ static bool const_eval_expr(
         out->int_value =
             lhs.type == HirTypeKind::I64
                 ? fold_arith_i64(expr.kind, lhs.int_value, rhs.int_value)
-                : static_cast<i64>(fold_arith_i32(
-                      expr.kind, static_cast<i32>(lhs.int_value), static_cast<i32>(rhs.int_value)));
+                : range_int{fold_arith_i32(expr.kind, i32(lhs.int_value), i32(rhs.int_value))}
+                      .to<i64>();
         return true;
     }
     if ((expr.kind == HirExprKind::MaxInt || expr.kind == HirExprKind::MinInt) &&
@@ -20640,7 +20635,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
     wait.span = stmt.span;
     wait.event_kind = WaitEventKind::Any;
     wait.ms = timer_ms;
-    wait.arm_mask = static_cast<u8>(kWaitEventArmRecv | kWaitEventArmTimer);
+    wait.arm_mask = u8{kWaitEventArmRecv | kWaitEventArmTimer};
     const u32 wait_index = route.waits.len;
     if (!route.waits.push(wait)) return frontend_error(FrontendError::TooManyItems, stmt.span);
 
@@ -26614,7 +26609,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             timer_count++;
             // A selector outside the process shard range would compile into a
             // timer that never fires on any shard.
-            if (item.timer.shard >= static_cast<i32>(kMaxShards))
+            if (item.timer.shard >= i32{kMaxShards})
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
                     item.timer.span,

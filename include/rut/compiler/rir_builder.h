@@ -1891,7 +1891,7 @@ struct Builder {
         if (policy_id == 0) return err(RirError::InvalidState);
         auto r = TRY(emit(Opcode::RetRedirect, nullptr, loc));
         r.inst->operand_count = 0;
-        r.inst->imm.i32_val = static_cast<i32>(policy_id);
+        r.inst->imm.i32_val = i32{policy_id};
         return {};
     }
 
@@ -1920,8 +1920,10 @@ struct Builder {
         if (cur_func->yield_count == 0 || next_state == 0 || next_state > cur_func->yield_count)
             return err(RirError::InvalidState);
         auto r = TRY(emit(Opcode::YieldTimer, nullptr, loc));
-        r.inst->imm.i64_val = (static_cast<i64>(kind) << 48) |
-                              (static_cast<i64>(next_state) << 32) | static_cast<i64>(payload);
+        const auto kKind = range_int{kind}.scaled_by<(1LL << 48)>();
+        const auto kState = range_int{next_state}.scaled_by<(1LL << 32)>();
+        // The disjoint fields occupy at most 56 bits; their sum is the packed value.
+        r.inst->imm.i64_val = (kKind + kState + range_int{payload}).to<i64>();
         return {};
     }
 };

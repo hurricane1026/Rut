@@ -12,7 +12,7 @@ namespace rut {
 [[nodiscard]] inline bool utf8_valid(const u8* s, u64 n) {
     if (n == 0) return true;
     range_int<0> length;
-    if (!s || !range_int<0>::try_from_u64(n, &length)) return false;
+    if (!s || !length.try_set(n)) return false;
     const u8* const end = s + length.value();
     while (s != end) {
         const u8 c = *s++;

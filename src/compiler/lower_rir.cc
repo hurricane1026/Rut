@@ -4216,12 +4216,11 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                 return frontend_error(FrontendError::OutOfMemory, term.span);
         }
         const u16 upstream_id = mir.upstreams[term.upstream_index].id;
-        auto upstream =
-            b.emit_const_i32(static_cast<i32>(upstream_id), {term.span.line, term.span.col});
+        auto upstream = b.emit_const_i32(i32{upstream_id}, {term.span.line, term.span.col});
         if (!upstream) return frontend_error(FrontendError::OutOfMemory, term.span);
         rir::ValueId policy = rir::kNoValue;
         if (term.forward_request_policy_id != 0) {
-            auto p = b.emit_const_i32(static_cast<i32>(term.forward_request_policy_id),
+            auto p = b.emit_const_i32(i32{term.forward_request_policy_id},
                                       {term.span.line, term.span.col});
             if (!p) return frontend_error(FrontendError::OutOfMemory, term.span);
             policy = p.value();
@@ -4265,8 +4264,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                                         term.forward_response_read_timeout_seconds,
                                                         term.forward_response_buffering};
             }
-            auto bundle =
-                b.emit_const_i32(static_cast<i32>(bundle_id), {term.span.line, term.span.col});
+            auto bundle = b.emit_const_i32(i32{bundle_id}, {term.span.line, term.span.col});
             if (!bundle) return frontend_error(FrontendError::OutOfMemory, term.span);
             if (policy == rir::kNoValue) {
                 auto p0 = b.emit_const_i32(0, {term.span.line, term.span.col});
@@ -4313,7 +4311,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                 if (!p0) return frontend_error(FrontendError::OutOfMemory, term.span);
                 policy = p0.value();
             }
-            auto p = b.emit_const_i32(static_cast<i32>(term.forward_response_policy_id),
+            auto p = b.emit_const_i32(i32{term.forward_response_policy_id},
                                       {term.span.line, term.span.col});
             if (!p) return frontend_error(FrontendError::OutOfMemory, term.span);
             response_policy = p.value();
@@ -4570,10 +4568,9 @@ static bool mir_has_http_call(const MirValue& value, u32 depth = 0) {
     if (depth > 128) return true;
     if (value.kind == MirValueKind::BoundValue) return false;
     if (value.kind == MirValueKind::JsonOp &&
-        (value.int_value == static_cast<i64>(json::Op::HttpCall) ||
-         (value.int_value >= static_cast<i64>(json::Op::NetTcp) &&
-          value.int_value <= static_cast<i64>(json::Op::NetClose)) ||
-         value.int_value == static_cast<i64>(json::Op::NetRelease)))
+        (value.int_value == u8(json::Op::HttpCall) ||
+         (value.int_value >= u8(json::Op::NetTcp) && value.int_value <= u8(json::Op::NetClose)) ||
+         value.int_value == u8(json::Op::NetRelease)))
         return true;
     if (value.lhs && mir_has_http_call(*value.lhs, depth + 1)) return true;
     if (value.rhs && mir_has_http_call(*value.rhs, depth + 1)) return true;

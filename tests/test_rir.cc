@@ -1,5 +1,6 @@
 #include "rut/common/ws_message.h"
 #include "rut/compiler/ast.h"
+#include "rut/compiler/call_liveness.h"
 #include "rut/compiler/rir.h"
 #include "rut/compiler/rir_builder.h"
 #include "rut/compiler/rir_printer.h"
@@ -62,6 +63,64 @@ struct TestContext {
 
     void destroy() { arena.destroy(); }
 };
+
+TEST(RirLiveness, CompactWordBoundaries) {
+    for (u32 candidate_count : {63u, 64u, 65u}) {
+        TestContext ctx;
+        REQUIRE(ctx.init());
+
+        Function fn{};
+        fn.blocks = ctx.arena.alloc_array<Block>(2);
+        fn.block_count = 2;
+        fn.block_cap = 2;
+        fn.values = ctx.arena.alloc_array<Value>(candidate_count);
+        fn.value_count = candidate_count;
+        fn.value_cap = candidate_count;
+        REQUIRE(fn.blocks && fn.values);
+        fn.blocks[0] = {
+            BlockId{0}, lit("entry"), nullptr, candidate_count + 1, candidate_count + 1};
+        fn.blocks[1] = {BlockId{1}, lit("call"), nullptr, candidate_count + 2, candidate_count + 2};
+        fn.blocks[0].insts = ctx.arena.alloc_array<Instruction>(candidate_count + 1);
+        fn.blocks[1].insts = ctx.arena.alloc_array<Instruction>(candidate_count + 2);
+        REQUIRE(fn.blocks[0].insts && fn.blocks[1].insts);
+
+        for (u32 i = 0; i < candidate_count; ++i) {
+            auto& definition = fn.blocks[0].insts[i];
+            definition = {};
+            definition.op = Opcode::ConstI32;
+            definition.result = ValueId{i};
+            fn.values[i] = {nullptr, BlockId{0}, i};
+        }
+        auto& jump = fn.blocks[0].insts[candidate_count];
+        jump = {};
+        jump.op = Opcode::Jmp;
+        jump.result = kNoValue;
+        jump.imm.block_targets[0] = BlockId{1};
+
+        auto& call = fn.blocks[1].insts[0];
+        call = {};
+        call.op = Opcode::JsonOp;
+        call.result = kNoValue;
+        call.imm.i32_val = i32(json::Op::HttpCall);
+        for (u32 i = 0; i < candidate_count; ++i) {
+            auto& use = fn.blocks[1].insts[i + 1];
+            use = {};
+            use.op = Opcode::ReqSetHeader;
+            use.result = kNoValue;
+            use.operand_count = 1;
+            use.operands[0] = ValueId{i};
+        }
+        auto& ret = fn.blocks[1].insts[candidate_count + 1];
+        ret = {};
+        ret.op = Opcode::RetStatus;
+        ret.result = kNoValue;
+
+        u32 saved[65]{};
+        REQUIRE(rir::call_live_values(fn, ctx.arena, saved));
+        for (u32 i = 0; i < candidate_count; ++i) CHECK_EQ(saved[i], 1u);
+        ctx.destroy();
+    }
+}
 
 // ── Type System Tests ───────────────────────────────────────────────
 
@@ -1001,8 +1060,7 @@ TEST(RirVerifier, RejectsInvalidEncodedYieldKind) {
 
     b.set_insert_point(fn, entry);
     VOK(b.emit_yield_event(static_cast<u8>(jit::YieldKind::Timer), 50, 1));
-    fn->blocks[entry.id].insts[0].imm.i64_val =
-        (static_cast<i64>(99) << 48) | (static_cast<i64>(1) << 32) | 50;
+    fn->blocks[entry.id].insts[0].imm.i64_val = (i64{99} << 48) | (i64{1} << 32) | 50;
 
     b.set_insert_point(fn, resume);
     VOK(b.emit_ret_status(204));
