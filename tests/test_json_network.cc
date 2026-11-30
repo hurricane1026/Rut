@@ -427,13 +427,18 @@ TEST(json_network, dynamic_response_helper_rejects_body_over_one_slice) {
     u8 oversized[SlicePool::kSliceSize + 1];
     __builtin_memset(oversized, 'x', sizeof(oversized));
     const u8 request[] = "GET / HTTP/1.1\r\nHost: test\r\n\r\n";
+    conn->jit_response_body = {"old", 3};
+    conn->jit_response_body_valid = true;
+    conn->jit_response_head = true;
     rut_helper_resp_body(conn,
                          reinterpret_cast<const char*>(oversized),
                          sizeof(oversized),
                          request,
                          sizeof(request) - 1);
     CHECK_FALSE(conn->jit_response_body_valid);
-    CHECK_EQ(conn->jit_response_body.len, sizeof(oversized));
+    CHECK_FALSE(conn->jit_response_head);
+    CHECK_EQ(conn->jit_response_body.ptr, nullptr);
+    CHECK_EQ(conn->jit_response_body.len, 0);
     loop.free_conn(*conn);
 }
 
