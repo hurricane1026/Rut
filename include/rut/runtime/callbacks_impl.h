@@ -512,12 +512,14 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
         if ((eligible & (1u << i)) == 0) continue;
         // Eight u16 weights total at most 524280; the maintained i32 credits
         // therefore remain representable after each bounded update.
-        current[i] = static_cast<i32>(range_int{current[i]}.template to<i64>() +
-                                      range_int{weights[i]}.template to<i64>());
+        if (!(range_int{current[i]} + range_int{weights[i]}).to(&current[i])) return count;
         total += range_int{weights[i]}.template to<i64>();
         if (best == count || current[i] > current[best]) best = i;
     }
-    current[best] = static_cast<i32>(range_int{current[best]}.template to<i64>() - total);
+    range_int<0, 524281> bounded_total;
+    if (!bounded_total.try_set(total) ||
+        !(range_int{current[best]} - bounded_total).to(&current[best]))
+        return count;
     cursor = static_cast<u16>((static_cast<i32>(best) + 1) % static_cast<i32>(count));
     return best;
 }
@@ -5218,8 +5220,9 @@ void handle_jit_outcome(Loop* loop,
             auto upstream_target_matches = [&]() {
                 if (conn.upstream_fd < 0) return false;
                 if (outcome.timer_ms == 0) return true;
-                return conn.upstream_idx ==
-                       static_cast<u16>(range_int{outcome.timer_ms}.template to<i64>() - 1);
+                u16 upstream_index = 0;
+                return (range_int{outcome.timer_ms} - range_int<1, 2>{}).to(&upstream_index) &&
+                       conn.upstream_idx == upstream_index;
             };
             if constexpr (requires { Loop::kSupportsEventYieldResume; }) {
                 if (!Loop::kSupportsEventYieldResume) {
@@ -7918,10 +7921,8 @@ inline void strip_ws_extensions(Connection& conn) {
         bool match = true;
         for (u32 j = 0; j < kHdrLen; j++) {
             u8 c = buf[range_int{i}.template to<i64>() + range_int{j}.template to<i64>()];
-            if (c >= 'A' && c <= 'Z')
-                c = static_cast<u8>(range_int{c}.template to<i64>() -
-                                    range_int{'A'}.template to<i64>() + 'a');
-            if (c != static_cast<u8>(kHdr[j])) {
+            c = ascii_lower(c);
+            if (c != byte_value(kHdr[j])) {
                 match = false;
                 break;
             }
@@ -8090,12 +8091,10 @@ inline void strip_ws_extensions(Connection& conn) {
     auto header_name_eq = [](const Str& name, const char* literal, u32 literal_len) {
         if (name.len != literal_len) return false;
         for (u32 i = 0; i < name.len; i++) {
-            u8 a = static_cast<u8>(name.ptr[i]);
-            u8 b = static_cast<u8>(literal[i]);
-            if (a >= 'A' && a <= 'Z')
-                a = static_cast<u8>(range_int{a}.template to<i64>() + ('a' - 'A'));
-            if (b >= 'A' && b <= 'Z')
-                b = static_cast<u8>(range_int{b}.template to<i64>() + ('a' - 'A'));
+            u8 a = byte_value(name.ptr[i]);
+            u8 b = byte_value(literal[i]);
+            a = ascii_lower(a);
+            b = ascii_lower(b);
             if (a != b) return false;
         }
         return true;
@@ -8224,11 +8223,9 @@ inline bool request_policy_name_eq(const u8* p, u32 n, const char* q, u32 qn) {
     if (n != qn) return false;
     for (u32 i = 0; i < n; i++) {
         u8 a = p[i];
-        u8 b = static_cast<u8>(q[i]);
-        if (a >= 'A' && a <= 'Z')
-            a = static_cast<u8>(range_int{a}.template to<i64>() + ('a' - 'A'));
-        if (b >= 'A' && b <= 'Z')
-            b = static_cast<u8>(range_int{b}.template to<i64>() + ('a' - 'A'));
+        u8 b = byte_value(q[i]);
+        a = ascii_lower(a);
+        b = ascii_lower(b);
         if (a != b) return false;
     }
     return true;
@@ -9286,8 +9283,7 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     auto append_lower = [&](const u8* p, u32 n) {
         for (u32 i = 0; i < n; i++) {
             u8 c = p[i];
-            if (c >= 'A' && c <= 'Z')
-                c = static_cast<u8>(range_int{c}.template to<i64>() + ('a' - 'A'));
+            c = ascii_lower(c);
             if (!append(&c, 1)) return false;
         }
         return true;
