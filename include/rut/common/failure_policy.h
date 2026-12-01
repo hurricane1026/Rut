@@ -108,12 +108,12 @@ inline bool response_read_timeout_seconds_valid(u8 seconds) {
     return seconds >= 1 && seconds <= 63;
 }
 
-inline bool failure_policy_safe_text(Str value, u32 cap, bool allow_empty = false) {
-    if ((value.ptr == nullptr && !(allow_empty && value.len.value() == 0)) ||
+[[nodiscard]] inline bool failure_policy_safe_text(Str value, i64 cap, bool allow_empty = false) {
+    if (cap < 0 || (value.ptr == nullptr && !(allow_empty && value.len.value() == 0)) ||
         value.len.value() > cap || (!allow_empty && value.len.value() == 0))
         return false;
-    for (u32 i = 0; i < value.len.value(); i++) {
-        const u8 c = static_cast<u8>(value.ptr[i]);
+    for (i64 i = 0; i < value.len.value(); i++) {
+        const u8 c = byte_value(value.ptr[i]);
         if (c < 0x20 || c == 0x7f) return false;
     }
     return true;

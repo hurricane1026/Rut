@@ -1074,6 +1074,23 @@ TEST(header_validation, failure_content_type_preserves_stricter_value_validation
     }
 }
 
+TEST(header_validation, failure_policy_text_cap_preserves_i64_bounds) {
+    const Str text = lit_str("abc");
+    CHECK(failure_policy_safe_text(text, 3));
+    CHECK_FALSE(failure_policy_safe_text(text, 2));
+    CHECK(failure_policy_safe_text(text, 4294967296L));
+    CHECK(failure_policy_safe_text(text, INT64_MAX));
+    CHECK_FALSE(failure_policy_safe_text(text, 0));
+    CHECK_FALSE(failure_policy_safe_text(text, -1));
+    CHECK_FALSE(failure_policy_safe_text(text, INT64_MIN));
+    CHECK_FALSE(failure_policy_safe_text({nullptr, 0}, 0));
+    CHECK(failure_policy_safe_text({nullptr, 0}, 0, true));
+    CHECK(failure_policy_safe_text({"", 0}, 0, true));
+    CHECK_FALSE(failure_policy_safe_text({nullptr, 0}, -1, true));
+    CHECK_FALSE(failure_policy_safe_text({"", 0}, INT64_MIN, true));
+    CHECK_FALSE(failure_policy_safe_text({nullptr, 1}, INT64_MAX, true));
+}
+
 TEST(header_validation, failure_policy_rejects_negative_string_lengths) {
     ForwardFailurePolicySpec policy{};
     policy.version = ForwardFailurePolicyVersion::Http11;
