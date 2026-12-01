@@ -56,7 +56,17 @@ struct LatencyHistogram {
     }
 };
 
-// Per-shard metrics — all counters are u64, written by shard thread only.
+enum class BackgroundTimerEvent : u8 {
+    Started,
+    Coalesced,
+    QueueFull,
+    Stale,
+    Expired,
+    LateStart,
+    Count,
+};
+
+// Per-shard metrics are written by their owning shard thread only.
 // Read by the metrics/Prometheus endpoint (cross-thread, but reads of u64
 // on x86-64 are atomic at aligned addresses).
 
@@ -82,6 +92,21 @@ struct ShardMetrics {
     u64 grpc_active;
     u64 grpc_completed[17];  // canonical grpc-status 0..16
     LatencyHistogram grpc_latency;
+
+    // Timer updates and cross-thread scrapes use relaxed atomic accesses.
+    static constexpr u32 kBackgroundTimerEventCount = static_cast<u32>(BackgroundTimerEvent::Count);
+    i64 background_timer_events[kBackgroundTimerEventCount];
+
+    i64 background_timer_count(BackgroundTimerEvent event) const {
+        return __atomic_load_n(&background_timer_events[static_cast<u32>(event)], __ATOMIC_RELAXED);
+    }
+
+    void on_background_timer(BackgroundTimerEvent event) {
+        const i64 count = background_timer_count(event);
+        if (count < INT64_MAX)
+            __atomic_store_n(
+                &background_timer_events[static_cast<u32>(event)], count + 1, __ATOMIC_RELAXED);
+    }
 
     // --- Connection metrics ---
     u64 connections_total;   // total accepted
@@ -111,6 +136,7 @@ struct ShardMetrics {
         grpc_started = grpc_active = 0;
         for (auto& count : grpc_completed) count = 0;
         grpc_latency.init();
+        for (auto& count : background_timer_events) count = 0;
         connections_total = 0;
         connections_active = 0;
         connections_closed = 0;
@@ -220,6 +246,13 @@ inline ShardMetrics aggregate_metrics(ShardMetrics* const* shards, u32 count) {
                     agg.rate_limit_rules_rejected_by_scope_reason[scope][reason],
                     s.rate_limit_rules_rejected_by_scope_reason[scope][reason],
                     &agg.rate_limit_rules_rejected_by_scope_reason[scope][reason]);
+        }
+        for (u32 event = 0; event < ShardMetrics::kBackgroundTimerEventCount; ++event) {
+            i64 sum = 0;
+            const i64 count = s.background_timer_count(static_cast<BackgroundTimerEvent>(event));
+            agg.background_timer_events[event] =
+                __builtin_add_overflow(agg.background_timer_events[event], count, &sum) ? INT64_MAX
+                                                                                        : sum;
         }
         (void)__builtin_add_overflow(agg.grpc_started, s.grpc_started, &agg.grpc_started);
         (void)__builtin_add_overflow(agg.grpc_active, s.grpc_active, &agg.grpc_active);

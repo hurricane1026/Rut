@@ -315,7 +315,8 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
                                       fn.route_pattern.len,
                                       fn.timer_interval_ms,
                                       handler,
-                                      fn.timer_shard))
+                                      fn.timer_shard,
+                                      fn.timer_one_shot))
                     return false;
                 continue;
             }

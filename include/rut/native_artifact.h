@@ -27,7 +27,9 @@ constexpr u64 kMagic = 0x5255544e41544956ull;
 // Version 42 records active probe headers.
 // Version 43 changes the native notification helper to accept a shard index.
 // Version 44 records the active probe TLS identity.
-constexpr u32 kVersion = 44;
+// Version 45 records one-shot timers and supports persistent scalar locals across waits.
+// Version 46 permits timer callbacks without an automatic schedule.
+constexpr u32 kVersion = 46;
 struct StreamHeader {
     u64 magic;
     u32 version;

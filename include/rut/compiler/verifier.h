@@ -3,6 +3,7 @@
 #include "rut/common/http_header_validation.h"
 #include "rut/common/http_query.h"
 #include "rut/common/request_policy.h"
+#include "rut/common/wait_limits.h"
 #include "rut/common/ws_message.h"
 #include "rut/compiler/concurrency_verifier.h"
 #include "rut/compiler/http_call_profile.h"
@@ -969,6 +970,43 @@ inline bool verify_phi_types_equal(const Type* first, const Type* second, u32 de
         return first->struct_def != nullptr && first->struct_def == second->struct_def;
     return first->inner == nullptr && second->inner == nullptr && first->struct_def == nullptr &&
            second->struct_def == nullptr;
+}
+
+inline bool valid_persistent_scalar(const Function& fn, const Instruction& inst) {
+    const bool count = inst.op == Opcode::CtxSlotCount;
+    const bool load = inst.op == Opcode::CtxLoadSlotScalar;
+    const bool store = inst.op == Opcode::CtxStoreSlotScalar;
+    if (!count && !load && !store) return true;
+    if (!fn.values || (store && inst.result != kNoValue) || inst.extra_operands ||
+        inst.operand_count != (store ? 1 : 0))
+        return false;
+    const ValueId value = store ? inst.operands[0] : inst.result;
+    if (value == kNoValue || value.id >= fn.value_count) return false;
+    const auto* type = fn.values[value.id].type;
+    if (!type || type->inner || type->struct_def) return false;
+    if (count) return type->kind == TypeKind::I32;
+    return inst.imm.i32_val >= static_cast<i32>(kPersistentLocalSlotBase) &&
+           inst.imm.i32_val < static_cast<i32>(kMaxJitHandlerSlots) &&
+           (type->kind == TypeKind::Bool || type->kind == TypeKind::I32 ||
+            type->kind == TypeKind::I64);
+}
+
+inline bool valid_dynamic_timer(const Function& fn, const Instruction& inst) {
+    const bool schedule = inst.op == Opcode::TimerSchedule;
+    const bool cancel = inst.op == Opcode::TimerHandleCancel;
+    if (!schedule && !cancel && inst.op != Opcode::TimerHandleReschedule) return true;
+    if (!fn.values || inst.extra_operands || inst.operand_count != (schedule || cancel ? 1 : 2))
+        return false;
+    const auto has_type = [&](ValueId id, TypeKind kind) {
+        if (id.id >= fn.value_count) return false;
+        const auto* type = fn.values[id.id].type;
+        return type && type->kind == kind && !type->inner && !type->struct_def;
+    };
+    if (!has_type(inst.result, schedule ? TypeKind::I64 : TypeKind::Bool)) return false;
+    for (u32 i = 0; i < inst.operand_count; ++i)
+        if (!has_type(inst.operands[i], TypeKind::I64)) return false;
+    return !schedule ||
+           (inst.imm.str_val.ptr && inst.imm.str_val.len > 0 && inst.imm.str_val.len <= 31);
 }
 
 inline bool valid_cache_notification(const Function& fn, const Instruction& inst) {

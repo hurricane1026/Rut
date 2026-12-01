@@ -6,6 +6,7 @@
 #include "rut/common/http_query.h"
 #include "rut/common/load_balance.h"
 #include "rut/common/shard_limits.h"
+#include "rut/common/timer_status.h"
 #include "rut/common/types.h"
 #include "rut/common/uri_normalize.h"
 #include "rut/common/ws_message.h"
@@ -42,6 +43,7 @@
 #include "rut/runtime/signed_request.h"
 #include "rut/runtime/string_ops.h"
 #include "rut/runtime/string_split.h"
+#include "rut/runtime/timer_control.h"
 #include "rut/runtime/uuid.h"
 #include "rut/runtime/webhook.h"
 #include "rut/runtime/ws_frame.h"
@@ -1589,6 +1591,22 @@ void rut_helper_cache_get(u32 instance, u32 key_ip, u8* out_has, i64* out_val) {
     }
     *out_has = 0;
     *out_val = 0;
+}
+
+i64 rut_helper_timer_schedule(const char* name, u32 length, i64 delay) {
+    const auto control = rut::active_timer_control;
+    return control.schedule ? control.schedule(control.context, name, length, delay)
+                            : static_cast<i64>(TimerScheduleFailure::Unavailable);
+}
+
+i64 rut_helper_timer_change(i64 handle, i64 delay, u32 cancel) {
+    const auto control = rut::active_timer_control;
+    return control.change && control.change(control.context, handle, delay, cancel != 0) ? 1 : 0;
+}
+
+i64 rut_helper_timer_cancel(const char* name, u32 length) {
+    const auto control = rut::active_timer_control;
+    return control.cancel && control.cancel(control.context, name, length) ? 1 : 0;
 }
 
 void rut_helper_cache_set(u32 instance, u32 key_ip, i64 val) {

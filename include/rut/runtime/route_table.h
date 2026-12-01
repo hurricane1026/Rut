@@ -507,14 +507,15 @@ struct RouteConfig {
 
     // Background periodic tasks: `timer name, every: D {...}`. Each holds the
     // compiled handler + interval; the shard event loop fires them on schedule
-    // (they are NOT matched against requests). Slice 1: bodies are no-ops, so this
-    // exercises the scheduling/compile path only.
+    // (they are not matched against requests). Automatic and manual instances
+    // invoke these callbacks locally on their owning shard.
     static constexpr u32 kMaxTimers = 16;
     struct TimerEntry {
         char name[32];
         u32 name_len = 0;
         jit::HandlerFn fn = nullptr;
-        u32 interval_ms = 0;
+        u32 interval_ms = 0;  // Zero registers a manual callback without an automatic deadline.
+        bool one_shot = false;
         // `shard: N` — fire on that shard only; -1 = every shard (default).
         i32 shard = -1;
     };
@@ -535,8 +536,12 @@ struct RouteConfig {
         return -1;
     }
 
-    bool add_timer(
-        const char* name, u32 name_len, u32 interval_ms, jit::HandlerFn fn, i32 shard = -1);
+    bool add_timer(const char* name,
+                   u32 name_len,
+                   u32 interval_ms,
+                   jit::HandlerFn fn,
+                   i32 shard = -1,
+                   bool one_shot = false);
     bool refresh_timer_generation();
 
     // Cache<K, i64> instance descriptors from top-level `let x = Cache<IP,

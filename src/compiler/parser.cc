@@ -1441,7 +1441,8 @@ struct Parser {
             // so the WebSocket message verdict can be spelled `message.forward()` even though
             // `forward` is the proxy-terminator keyword (the `message.` receiver disambiguates).
             if (cur().type == TokenType::Ident || cur().type == TokenType::KwFunc ||
-                cur().type == TokenType::KwForward || cur().type == TokenType::KwGet) {
+                cur().type == TokenType::KwForward || cur().type == TokenType::KwGet ||
+                cur().type == TokenType::KwError) {
                 // KwGet: `get` doubles as the HTTP-method keyword, but after
                 // `.` it is unambiguously a member name (`buckets.get(k)`).
                 field_name = &cur();
@@ -1492,6 +1493,42 @@ struct Parser {
             if (take(TokenType::LParen)) {
                 NestedDelimiterGuard nested(this);
                 const u32 after_lparen = pos;
+                if ((field.name.eq(lit_str("schedule")) || field.name.eq(lit_str("reschedule"))) &&
+                    cur().type == TokenType::Ident && cur().text.eq(lit_str("after")) &&
+                    peek().type == TokenType::Colon) {
+                    pos += 2;
+                    AstExpr delay{};
+                    if (cur().type == TokenType::DurLit) {
+                        const Token duration = cur();
+                        ++pos;
+                        const u32 ms = dur_lit_to_ms(duration.text);
+                        if (ms == 0)
+                            return frontend_error(FrontendError::UnsupportedSyntax,
+                                                  span_from(duration));
+                        delay.kind = AstExprKind::IntLit;
+                        delay.int_value = ms;
+                        delay.span = span_from(duration);
+                    } else {
+                        auto value = parse_expr();
+                        if (!value) return core::make_unexpected(value.error());
+                        delay = value.value();
+                    }
+                    auto end = expect(TokenType::RParen);
+                    if (!end) return core::make_unexpected(end.error());
+                    auto value = alloc_expr(delay);
+                    if (!value) return core::make_unexpected(value.error());
+                    AstExpr method{};
+                    method.kind = AstExprKind::MethodCall;
+                    method.lhs = lhs_ptr.value();
+                    method.name = field.name;
+                    method.str_value = lit_str("after");
+                    method.span = field.span;
+                    method.span.end = end.value()->end;
+                    if (!method.args.push(value.value()))
+                        return frontend_error(FrontendError::OutOfMemory, method.span);
+                    expr = method;
+                    continue;
+                }
                 const bool maybe_named_init =
                     expr.kind == AstExprKind::Ident && cur().type != TokenType::RParen &&
                     (cur().type == TokenType::Ident || cur().type == TokenType::KwFunc) &&
@@ -4720,7 +4757,9 @@ struct Parser {
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   exact_address_span,
                                   kListenerWildcardSpellingDetail);
-        if (cur().type == TokenType::Ident || cur().type == TokenType::Comma)
+        const bool timer_on_next_line = cur().line > port_token->line && is_timer_decl_start();
+        if ((cur().type == TokenType::Ident && !timer_on_next_line) ||
+            cur().type == TokenType::Comma)
             return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
 
         AstItem item{};
@@ -6711,7 +6750,12 @@ struct Parser {
         return ms > 0xffffffffull ? 0xffffffffu : static_cast<u32>(ms);
     }
 
-    // `timer <name>, every: <duration>[, shard: N] { <body> }`.
+    // `timer <name>[, every:/after: <duration>][, shard: N] { <body> }`.
+    bool is_timer_decl_start() const {
+        return cur().type == TokenType::Ident && cur().text.eq(lit_str("timer")) &&
+               peek().type == TokenType::Ident;
+    }
+
     FrontendResult<AstItem> parse_timer() {
         // `timer` is a contextual keyword (an Ident, not reserved). The top-level
         // dispatch only routes here when cur() is the `timer` identifier.
@@ -6722,34 +6766,50 @@ struct Parser {
         item.kind = AstItemKind::Timer;
         auto name = expect(TokenType::Ident);
         if (!name) return core::make_unexpected(name.error());
-        if (!expect(TokenType::Comma))
-            return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
-        auto every_kw = expect(TokenType::Ident);
-        if (!every_kw || !every_kw.value()->text.eq({"every", 5}))
-            return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
-        if (!expect(TokenType::Colon))
-            return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
-        auto dur = expect(TokenType::DurLit);
-        if (!dur) return core::make_unexpected(dur.error());
-        const u32 kInterval = dur_lit_to_ms(dur.value()->text);
-        if (kInterval == 0)
-            return frontend_error(
-                FrontendError::UnsupportedSyntax, span_from(*dur.value()), dur.value()->text);
-        // Optional `, shard: N` selector — pin the timer to one shard.
-        if (take(TokenType::Comma)) {
-            auto shard_kw = expect(TokenType::Ident);
-            if (!shard_kw || !shard_kw.value()->text.eq({"shard", 5}))
-                return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
-            if (!expect(TokenType::Colon))
-                return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
-            auto shard_lit = expect(TokenType::IntLit);
-            if (!shard_lit) return core::make_unexpected(shard_lit.error());
-            auto shard_value = parse_integer_literal(*shard_lit.value(), 65535);
-            if (!shard_value)
+        // No scheduling option means a manually scheduled callback. A shard
+        // selector can still restrict which shard may create an instance.
+        u32 interval_ms = 0;
+        const auto parse_shard = [&](const Token& option) -> FrontendResult<void> {
+            if (!option.text.eq(lit_str("shard")))
+                return frontend_error(
+                    FrontendError::UnexpectedToken, span_from(option), option.text);
+            auto colon = expect(TokenType::Colon);
+            if (!colon) return core::make_unexpected(colon.error());
+            auto shard = expect(TokenType::IntLit);
+            if (!shard) return core::make_unexpected(shard.error());
+            auto value = parse_integer_literal(*shard.value(), 65535);
+            if (!value)
                 return frontend_error(FrontendError::UnsupportedSyntax,
-                                      span_from(*shard_lit.value()),
-                                      shard_lit.value()->text);
-            item.timer.shard = static_cast<i32>(shard_value.value());
+                                      span_from(*shard.value()),
+                                      shard.value()->text);
+            item.timer.shard = static_cast<i32>(value.value());
+            return {};
+        };
+        if (take(TokenType::Comma)) {
+            auto option = expect(TokenType::Ident);
+            if (!option) return core::make_unexpected(option.error());
+            if (option.value()->text.eq(lit_str("every")) ||
+                option.value()->text.eq(lit_str("after"))) {
+                item.timer.one_shot = option.value()->text.eq(lit_str("after"));
+                auto colon = expect(TokenType::Colon);
+                if (!colon) return core::make_unexpected(colon.error());
+                auto duration = expect(TokenType::DurLit);
+                if (!duration) return core::make_unexpected(duration.error());
+                interval_ms = dur_lit_to_ms(duration.value()->text);
+                if (interval_ms == 0)
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          span_from(*duration.value()),
+                                          duration.value()->text);
+                if (take(TokenType::Comma)) {
+                    auto selector = expect(TokenType::Ident);
+                    if (!selector) return core::make_unexpected(selector.error());
+                    auto parsed = parse_shard(*selector.value());
+                    if (!parsed) return core::make_unexpected(parsed.error());
+                }
+            } else {
+                auto parsed = parse_shard(*option.value());
+                if (!parsed) return core::make_unexpected(parsed.error());
+            }
         }
         auto lbrace = expect(TokenType::LBrace);
         if (!lbrace) return core::make_unexpected(lbrace.error());
@@ -6768,7 +6828,7 @@ struct Parser {
         item.timer.body_span = Span{
             lbrace.value()->start, rbrace.value()->end, lbrace.value()->line, lbrace.value()->col};
         item.timer.name = name.value()->text;
-        item.timer.interval_ms = kInterval;
+        item.timer.interval_ms = interval_ms;
         return item;
     }
 
@@ -6974,8 +7034,7 @@ FrontendResult<AstFile*> parse_file(const LexedTokens& tokens) {
                 // `timer <name>, every: ...` — contextual top-level declaration.
                 // peek == Ident (the timer name) disambiguates from a bare `timer`
                 // identifier used elsewhere.
-                if (p.cur().type == TokenType::Ident && p.cur().text.eq({"timer", 5}) &&
-                    p.peek().type == TokenType::Ident) {
+                if (p.is_timer_decl_start()) {
                     item = p.parse_timer();
                     break;
                 }

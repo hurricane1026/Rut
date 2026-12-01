@@ -153,6 +153,9 @@
     X(rut_helper_resp_body)                           \
     X(rut_helper_json)                                \
     X(rut_helper_cache_get)                           \
+    X(rut_helper_timer_schedule)                      \
+    X(rut_helper_timer_change)                        \
+    X(rut_helper_timer_cancel)                        \
     X(rut_helper_cache_set)                           \
     X(rut_helper_cache_get_bound)                     \
     X(rut_helper_notify_cache_set_to_shard)           \

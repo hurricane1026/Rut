@@ -1,5 +1,6 @@
 #include "rut/compiler/lower_rir.h"
 
+#include "rut/common/timer_status.h"
 #include "rut/common/types.h"
 #include "rut/common/ws_message.h"
 #include "rut/compiler/mir.h"
@@ -2193,6 +2194,102 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
     }
     if (value.kind == MirValueKind::Uuid) {
         auto result = b.emit_uuid({span.line, span.col});
+        if (!result) return frontend_error(FrontendError::OutOfMemory, span);
+        return result.value();
+    }
+    if (value.kind == MirValueKind::TimerScheduled ||
+        value.kind == MirValueKind::TimerScheduleError) {
+        if (!value.lhs || value.lhs->may_nil || value.lhs->may_error ||
+            value.lhs->type != MirTypeKind::I64)
+            return frontend_error(FrontendError::UnsupportedSyntax, span);
+        auto token = materialize_value(*value.lhs,
+                                       mir,
+                                       variant_infos,
+                                       tuple_infos,
+                                       tuple_info_count,
+                                       error_scalar_infos,
+                                       error_variant_infos,
+                                       error_struct_infos,
+                                       user_struct_defs,
+                                       b,
+                                       locals,
+                                       local_count,
+                                       span);
+        if (!token) return core::make_unexpected(token.error());
+        const rir::SourceLoc location{span.line, span.col};
+        if (value.kind == MirValueKind::TimerScheduled) {
+            auto zero = b.emit_const_i64(0, location);
+            if (!zero) return frontend_error(FrontendError::OutOfMemory, span);
+            auto valid = b.emit_cmp(rir::Opcode::CmpGt, token.value(), zero.value(), location);
+            if (!valid) return frontend_error(FrontendError::UnsupportedSyntax, span);
+            return valid.value();
+        }
+        auto result = b.emit_const_str(Str{}, location);
+        if (!result) return frontend_error(FrontendError::OutOfMemory, span);
+        const TimerScheduleFailure reasons[] = {TimerScheduleFailure::Unavailable,
+                                                TimerScheduleFailure::InvalidDelay,
+                                                TimerScheduleFailure::Cancelled,
+                                                TimerScheduleFailure::ShardMismatch,
+                                                TimerScheduleFailure::Shutdown,
+                                                TimerScheduleFailure::Capacity,
+                                                TimerScheduleFailure::SequenceExhausted};
+        for (auto reason : reasons) {
+            auto code = b.emit_const_i64(static_cast<i64>(reason), location);
+            auto text = b.emit_const_str(timer_schedule_failure_name(reason), location);
+            if (!code || !text) return frontend_error(FrontendError::OutOfMemory, span);
+            auto match = b.emit_cmp(rir::Opcode::CmpEq, token.value(), code.value(), location);
+            if (!match) return frontend_error(FrontendError::UnsupportedSyntax, span);
+            result = b.emit_select(match.value(), text.value(), result.value(), location);
+            if (!result) return frontend_error(FrontendError::OutOfMemory, span);
+        }
+        return result.value();
+    }
+    if (value.kind == MirValueKind::TimerSchedule ||
+        value.kind == MirValueKind::TimerHandleCancel ||
+        value.kind == MirValueKind::TimerHandleReschedule) {
+        rir::ValueId handle = rir::kNoValue;
+        rir::ValueId delay = rir::kNoValue;
+        const auto materialize = [&](const MirValue& operand) {
+            return materialize_value(operand,
+                                     mir,
+                                     variant_infos,
+                                     tuple_infos,
+                                     tuple_info_count,
+                                     error_scalar_infos,
+                                     error_variant_infos,
+                                     error_struct_infos,
+                                     user_struct_defs,
+                                     b,
+                                     locals,
+                                     local_count,
+                                     span);
+        };
+        if (value.lhs) {
+            auto result = materialize(*value.lhs);
+            if (!result) return core::make_unexpected(result.error());
+            handle = result.value();
+        }
+        if (value.rhs) {
+            auto result = materialize(*value.rhs);
+            if (!result) return core::make_unexpected(result.error());
+            delay = result.value();
+            if (value.rhs->type == MirTypeKind::I32) {
+                auto wide = b.emit_sext_i64(delay, {span.line, span.col});
+                if (!wide) return frontend_error(FrontendError::OutOfMemory, span);
+                delay = wide.value();
+            }
+        }
+        const auto op = value.kind == MirValueKind::TimerSchedule ? rir::Opcode::TimerSchedule
+                        : value.kind == MirValueKind::TimerHandleCancel
+                            ? rir::Opcode::TimerHandleCancel
+                            : rir::Opcode::TimerHandleReschedule;
+        auto result =
+            b.emit_dynamic_timer(op, value.str_value, handle, delay, {span.line, span.col});
+        if (!result) return frontend_error(FrontendError::OutOfMemory, span);
+        return result.value();
+    }
+    if (value.kind == MirValueKind::TimerCancel) {
+        auto result = b.emit_timer_cancel(value.str_value, {span.line, span.col});
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
         return result.value();
     }
@@ -4487,6 +4584,24 @@ static bool mir_has_http_call(const MirValue& value, u32 depth = 0) {
             return true;
     return false;
 }
+static bool mir_has_timer_operation(const MirValue& value, u32 depth = 0) {
+    if (depth > 128) return true;
+    if (value.kind == MirValueKind::BoundValue) return false;
+    if (value.kind == MirValueKind::TimerSchedule ||
+        value.kind == MirValueKind::TimerHandleCancel ||
+        value.kind == MirValueKind::TimerHandleReschedule)
+        return true;
+    if (value.lhs && mir_has_timer_operation(*value.lhs, depth + 1)) return true;
+    if (value.rhs && mir_has_timer_operation(*value.rhs, depth + 1)) return true;
+    for (u32 i = 0; i < value.args.len; ++i)
+        if (value.args[i] && mir_has_timer_operation(*value.args[i], depth + 1)) return true;
+    for (u32 i = 0; i < value.field_inits.len; ++i)
+        if (value.field_inits[i].value &&
+            mir_has_timer_operation(*value.field_inits[i].value, depth + 1))
+            return true;
+    return false;
+}
+
 static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                               FrontendRirModule& out,
                                               bool internal_strict_local_response_propagation) {
@@ -5224,6 +5339,13 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
         }
 
+        // Effect results remain available to later dominated blocks, unlike the
+        // temporary expression-only binding scopes used by LetIn.
+        constexpr i32 kMaxEffectBindings =
+            static_cast<i32>(MirFunction::kMaxBlocks * MirBlock::kMaxEffects);
+        rir::Builder::ValueBinding effect_bindings[kMaxEffectBindings]{};
+        i32 effect_binding_count = 0;
+        b.value_bindings = nullptr;
         auto fn = b.create_function(name, path, mir.functions[i].method);
         if (!fn) {
             out.destroy();
@@ -5240,6 +5362,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         fn.value()->http_cache_ttl = mir.functions[i].http_cache_ttl;
         fn.value()->is_timer = mir.functions[i].is_timer;
         fn.value()->timer_interval_ms = mir.functions[i].timer_interval_ms;
+        fn.value()->timer_one_shot = mir.functions[i].timer_one_shot;
         fn.value()->timer_shard = mir.functions[i].timer_shard;
         if (mir.functions[i].waits.len > 0) {
             u32 ms_list[MirFunction::kMaxWaits]{};
@@ -5968,6 +6091,32 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             callout_locals |= mir_has_http_call(mir.functions[i].locals[j].init);
         for (u32 j = 0; j < mir.functions[i].values.len; ++j)
             callout_locals |= mir_has_http_call(mir.functions[i].values[j]);
+        bool timer_locals = false;
+        for (u32 j = 0; j < mir.functions[i].locals.len; ++j)
+            timer_locals |= mir_has_timer_operation(mir.functions[i].locals[j].init);
+        for (u32 j = 0; j < mir.functions[i].values.len; ++j)
+            timer_locals |= mir_has_timer_operation(mir.functions[i].values[j]);
+        if (timer_locals && (has_error_prelude || mir.functions[i].is_ws_callback))
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  mir.functions[i].span,
+                                  lit_str("timer operations require explicit error recovery "
+                                          "outside WebSocket callbacks"));
+        const bool persistent_timer_locals = timer_locals && mir.functions[i].waits.len != 0;
+        if (persistent_timer_locals) {
+            static_assert(MirFunction::kMaxLocals <= kMaxPersistentScalarLocals);
+            for (u32 li = 0; li < mir.functions[i].locals.len; ++li) {
+                const auto& local = mir.functions[i].locals[li];
+                if (local.ref_index >= kMaxPersistentScalarLocals || local.may_nil ||
+                    local.may_error ||
+                    (local.type != MirTypeKind::Bool && local.type != MirTypeKind::I32 &&
+                     local.type != MirTypeKind::I64))
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          local.span,
+                                          lit_str("timer wait routes preserve only nonoptional "
+                                                  "Bool, integer and timer-handle locals"));
+            }
+        }
+        const bool lexical_locals = callout_locals || timer_locals;
         u32 local_blocks[MirFunction::kMaxLocals]{};
         if (callout_locals) {
             constexpr auto detail = lit_str(
@@ -5984,7 +6133,9 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, block.term.span, detail);
             }
-            // Pure routes historically hoist their locals. Callouts have effects:
+        }
+        if (lexical_locals) {
+            // Pure routes historically hoist their locals. Calls and timers have effects:
             // bind each local at the next lexical control boundary instead, so a
             // failed guard cannot run later calls or their request construction.
             for (u32 li = 0; li < mir.functions[i].locals.len; ++li) {
@@ -6011,6 +6162,20 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             prelude_block = block.value();
         }
 
+        rir::BlockId frame_gate[rir::Function::kMaxResumeBlocks]{};
+        rir::BlockId frame_failure{};
+        if (persistent_timer_locals) {
+            if (!mir.functions[i].has_explicit_resume_blocks)
+                return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
+            for (u32 ri = 0; ri <= mir.functions[i].waits.len; ++ri) {
+                auto gate = b.create_block(fn.value(), lit("frame.check"));
+                if (!gate) return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
+                frame_gate[ri] = gate.value();
+            }
+            auto failure = b.create_block(fn.value(), lit("frame.missing"));
+            if (!failure) return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
+            frame_failure = failure.value();
+        }
         rir::BlockId block_ids[MirFunction::kMaxBlocks]{};
         for (u32 bi = 0; bi < mir.functions[i].blocks.len; bi++) {
             auto block = b.create_block(fn.value(), mir.functions[i].blocks[bi].label);
@@ -6035,7 +6200,9 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     out.destroy();
                     return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
                 }
-                resume_blocks[ri] = block_ids[mir.functions[i].resume_blocks[ri]];
+                resume_blocks[ri] = persistent_timer_locals
+                                        ? frame_gate[ri]
+                                        : block_ids[mir.functions[i].resume_blocks[ri]];
             }
             if (has_error_prelude) resume_blocks[0] = prelude_block;
             if (!b.set_explicit_resume_blocks(
@@ -6050,6 +6217,26 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                                has_error_prelude ? prelude_block : block_ids[0])) {
                 out.destroy();
                 return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
+            }
+        }
+        if (persistent_timer_locals) {
+            const rir::SourceLoc location{mir.functions[i].span.line, mir.functions[i].span.col};
+            b.set_insert_point(fn.value(), frame_failure);
+            if (!b.emit_ret_status(503, location))
+                return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
+            for (u32 ri = 0; ri <= mir.functions[i].waits.len; ++ri) {
+                b.set_insert_point(fn.value(), frame_gate[ri]);
+                auto count = b.emit_ctx_slot_count(location);
+                auto required = b.emit_const_i32(static_cast<i32>(kMaxJitHandlerSlots), location);
+                if (!count || !required)
+                    return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
+                auto enough =
+                    b.emit_cmp(rir::Opcode::CmpGe, count.value(), required.value(), location);
+                if (!enough || !b.emit_br(enough.value(),
+                                          block_ids[mir.functions[i].resume_blocks[ri]],
+                                          frame_failure,
+                                          location))
+                    return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
             }
         }
         rir::BlockId error_return_block{};
@@ -6075,7 +6262,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
 
         rir::ValueId local_vals[MirFunction::kMaxLocals]{};
         for (u32 li = 0; li < mir.functions[i].locals.len; li++) {
-            if (callout_locals) continue;
+            if (lexical_locals) continue;
             auto val = materialize_local_init(mir.functions[i].locals[li],
                                               mir,
                                               variant_infos,
@@ -6154,7 +6341,45 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                        !mir.functions[i].has_explicit_resume_blocks
                                    ? kLocalContinuation
                                    : block_ids[bi]);
-            if (callout_locals) {
+            if (mir.functions[i].has_explicit_resume_blocks) {
+                const Span store_span = mir.functions[i].blocks[bi].term.span;
+                for (u32 wi = 0; wi < mir.functions[i].waits.len; wi++) {
+                    if (mir.functions[i].resume_blocks[wi + 1] != bi) continue;
+                    // Slot persistence is optional at runtime: some callers run
+                    // handlers without frame slots by leaving ctx.slot_count==0.
+                    // Codegen defends against this by guarding slot writes with
+                    // the stored slot_count.
+                    auto kind = b.emit_resume_event_kind({store_span.line, store_span.col});
+                    if (!kind ||
+                        !b.emit_ctx_store_slot_i32(
+                            wait_kind_slot(wi), kind.value(), {store_span.line, store_span.col})) {
+                        out.destroy();
+                        return frontend_error(FrontendError::OutOfMemory, store_span);
+                    }
+                    auto result = b.emit_resume_event_result({store_span.line, store_span.col});
+                    if (!result || !b.emit_ctx_store_slot_i32(wait_result_slot(wi),
+                                                              result.value(),
+                                                              {store_span.line, store_span.col})) {
+                        out.destroy();
+                        return frontend_error(FrontendError::OutOfMemory, store_span);
+                    }
+                }
+            }
+            if (persistent_timer_locals) {
+                for (u32 li = 0; li < mir.functions[i].locals.len; ++li) {
+                    const auto& local = mir.functions[i].locals[li];
+                    const auto kind = local.type == MirTypeKind::Bool  ? rir::TypeKind::Bool
+                                      : local.type == MirTypeKind::I32 ? rir::TypeKind::I32
+                                                                       : rir::TypeKind::I64;
+                    auto restored =
+                        b.emit_ctx_load_scalar(kPersistentLocalSlotBase + local.ref_index,
+                                               kind,
+                                               {local.span.line, local.span.col});
+                    if (!restored) return frontend_error(FrontendError::OutOfMemory, local.span);
+                    local_vals[local.ref_index] = restored.value();
+                }
+            }
+            if (lexical_locals) {
                 for (u32 li = 0; li < mir.functions[i].locals.len; ++li) {
                     if (local_blocks[li] != bi) continue;
                     const auto& local = mir.functions[i].locals[li];
@@ -6178,30 +6403,11 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                         return core::make_unexpected(val.error());
                     }
                     local_vals[local.ref_index] = val.value();
-                }
-            }
-            if (mir.functions[i].has_explicit_resume_blocks) {
-                const Span store_span = mir.functions[i].blocks[bi].term.span;
-                for (u32 wi = 0; wi < mir.functions[i].waits.len; wi++) {
-                    if (mir.functions[i].resume_blocks[wi + 1] != bi) continue;
-                    // Slot persistence is optional at runtime: some callers run
-                    // handlers without frame slots by leaving ctx.slot_count==0.
-                    // Codegen defends against this by guarding slot writes with
-                    // the stored slot_count.
-                    auto kind = b.emit_resume_event_kind({store_span.line, store_span.col});
-                    if (!kind ||
-                        !b.emit_ctx_store_slot_i32(
-                            wait_kind_slot(wi), kind.value(), {store_span.line, store_span.col})) {
-                        out.destroy();
-                        return frontend_error(FrontendError::OutOfMemory, store_span);
-                    }
-                    auto result = b.emit_resume_event_result({store_span.line, store_span.col});
-                    if (!result || !b.emit_ctx_store_slot_i32(wait_result_slot(wi),
-                                                              result.value(),
-                                                              {store_span.line, store_span.col})) {
-                        out.destroy();
-                        return frontend_error(FrontendError::OutOfMemory, store_span);
-                    }
+                    if (persistent_timer_locals &&
+                        !b.emit_ctx_store_scalar(kPersistentLocalSlotBase + local.ref_index,
+                                                 val.value(),
+                                                 {local.span.line, local.span.col}))
+                        return frontend_error(FrontendError::OutOfMemory, local.span);
                 }
             }
             for (u32 ei = 0; ei < mir.functions[i].blocks[bi].effects.len; ei++) {
@@ -6227,6 +6433,16 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     out.destroy();
                     return core::make_unexpected(emitted.error());
                 }
+                if (effect.binds_value) {
+                    if (effect_binding_count >= kMaxEffectBindings ||
+                        emitted.value() == rir::kNoValue)
+                        return frontend_error(FrontendError::TooManyItems, effect.span);
+                    auto& binding = effect_bindings[effect_binding_count++];
+                    binding.key = &mir.functions[i].values[effect.value_index];
+                    binding.value = emitted.value();
+                    binding.parent = b.value_bindings;
+                    b.value_bindings = &binding;
+                }
             }
             auto emitted = emit_term(mir.functions[i].blocks[bi].term,
                                      mir,
@@ -6247,6 +6463,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 return core::make_unexpected(emitted.error());
             }
         }
+        b.value_bindings = nullptr;
     }
 
     return {};

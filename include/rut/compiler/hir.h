@@ -28,6 +28,8 @@
 
 namespace rut {
 
+struct AstExpr;
+
 enum class HirProtocolKind : u8 {
     Custom,
     Error,
@@ -286,6 +288,12 @@ enum class HirExprKind : u8 {
     // the value in rhs and echoes it (type I64).
     CacheGet,
     CacheSet,
+    TimerSchedule,
+    TimerHandleCancel,
+    TimerHandleReschedule,
+    TimerScheduled,
+    TimerScheduleError,
+    TimerCancel,
     CacheNotify,
     // A projection from a callback-scoped WebSocketMessage. lhs retains the
     // typed receiver through ordinary helper inlining; str_value names the field.
@@ -349,6 +357,7 @@ enum class HirTypeKind : u8 {
     TcpConnection,
     UdpSocket,
     Collected,  // immutable bounded result collection; element shape below
+    TimerHandle,
 };
 
 constexpr bool is_ws_enum_type(HirTypeKind type) {
@@ -1016,6 +1025,7 @@ struct HirGuardBody {
 
     static constexpr u32 kMaxLocals = 4;
     BodyKind body_kind = BodyKind::Direct;
+    bool lexical_timer_locals = false;
     FixedVec<HirLocal, kMaxLocals> locals;
     HirExpr cond{};
     HirTerminator then_term{};
@@ -1414,6 +1424,9 @@ struct HirRoute {
     // value position, where eager lowering could run it on non-taken paths.
     bool cache_ops_blocked = false;
     bool cache_set_stmt_ok = false;
+    const AstExpr* timer_operation_expr = nullptr;
+    bool timer_in_static_loop = false;
+    bool timer_loop_stmt_ok = false;
     // One-shot permission for a bare `req.set(...)` statement. Like Cache.set,
     // request mutation cannot escape into an eager/lazy value expression.
     bool req_header_mutation_stmt_ok = false;
@@ -1489,10 +1502,11 @@ struct HirRoute {
     HirWsHandler ws_handler{};
     // Timer route: the body is a `timer name, every: D {...}` background periodic
     // task, not an HTTP route. `path` holds the timer name; `timer_interval_ms`
-    // the period. Registered into RouteConfig.timers[] (not routes[]) and fired by
-    // the shard event loop instead of matched against requests.
+    // the period/delay (zero for a manual callback). Registered into RouteConfig.timers[] and fired
+    // by the shard event loop instead of matched against requests.
     bool is_timer = false;
     u32 timer_interval_ms = 0;
+    bool timer_one_shot = false;
     // `shard: N` — fire on that shard only; -1 = every shard (default).
     i32 timer_shard = -1;
 
@@ -1525,6 +1539,7 @@ struct HirRoute {
           ws_handler(other.ws_handler),
           is_timer(other.is_timer),
           timer_interval_ms(other.timer_interval_ms),
+          timer_one_shot(other.timer_one_shot),
           timer_shard(other.timer_shard) {
         rebase_from(other);
     }
@@ -1557,6 +1572,7 @@ struct HirRoute {
         ws_handler = other.ws_handler;
         is_timer = other.is_timer;
         timer_interval_ms = other.timer_interval_ms;
+        timer_one_shot = other.timer_one_shot;
         timer_shard = other.timer_shard;
         rebase_from(other);
         return *this;
@@ -1589,6 +1605,7 @@ struct HirRoute {
           ws_handler(other.ws_handler),
           is_timer(other.is_timer),
           timer_interval_ms(other.timer_interval_ms),
+          timer_one_shot(other.timer_one_shot),
           timer_shard(other.timer_shard) {
         rebase_from(other);
     }
@@ -1621,6 +1638,7 @@ struct HirRoute {
         ws_handler = other.ws_handler;
         is_timer = other.is_timer;
         timer_interval_ms = other.timer_interval_ms;
+        timer_one_shot = other.timer_one_shot;
         timer_shard = other.timer_shard;
         rebase_from(other);
         return *this;

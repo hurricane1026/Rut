@@ -696,20 +696,21 @@ struct AstExactStrictLocalResponseDecl {
     ExactStrictLocalResponseBinding binding{};
 };
 
-// Background periodic task: `timer name, every: <duration> { <body> }`. The body
-// compiles to a no-request/no-response state-machine handler the shard event loop
-// fires every interval. (slice 1: `shard:` selector deferred — runs every shard.)
+// Background callback: `timer name[, every:/after: <duration>][, shard: N] { ... }`.
+// An omitted scheduling option registers a manual callback (interval_ms == 0).
+// All forms compile to no-request/no-response handlers on the owning shard.
 struct AstTimerDecl {
     Span span{};
     Span body_span{};
     Str name{};
     u32 interval_ms = 0;
+    bool one_shot = false;
     // Body statements live in AstFile::stmt_pool (alloc_stmt), same as
     // AstRouteDecl — storing AstStatement inline here overflowed the parser's
     // per-item stack frames on the recursive-import path (see AstRouteDecl).
     FixedVec<AstStatement*, AstRouteDecl::kMaxStatements> statements;
-    // `shard: N` selector — run on shard N only (singleton tasks like a global
-    // metrics push). -1 (default, no selector) = every shard runs its own copy.
+    // `shard: N` restricts automatic dispatch and manual admission to shard N.
+    // -1 permits every shard; manual callbacks still require explicit scheduling.
     i32 shard = -1;
 };
 

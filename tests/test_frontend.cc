@@ -499,6 +499,280 @@ TEST(frontend, exact_ipv4_listen_reaches_hir_with_host_order_boundaries_and_comp
     rir.destroy();
 }
 
+TEST(frontend, dynamic_timer_handle_operations_lower_and_verify) {
+    const char* sources[] = {
+        "timer tick, after: 60s { return 204 } route GET \"/\" { "
+        "let h = tick.schedule(after: 25ms) let ok = h.reschedule(after: 50ms) "
+        "let done = h.cancel() if done { return 204 } else { return 503 } }",
+        "timer tick, after: 60s { return 204 } route GET \"/\" { "
+        "let h = tick.schedule(after: 25ms) h.reschedule(after: 50ms) "
+        "h.cancel() return 204 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        CHECK(hir->routes[1].locals[0].type == HirTypeKind::TimerHandle);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+}
+
+TEST(frontend, dynamic_timer_rejects_unsafe_placements_and_types) {
+    const char* sources[] = {
+        "timer tick, after: 60s { return 204 } route GET \"/\" { "
+        "let h = tick.schedule(after: 25ms) let n = h + 1 return 204 }",
+        "timer tick, after: 60s { return 204 } route GET \"/\" { "
+        "let h = tick.schedule(after: \"bad\") return 204 }",
+        "timer tick, after: 60s { return 204 } route GET \"/\" { "
+        "let h = tick.schedule(25) return 204 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        if (!ast) continue;
+        auto hir = analyze_file_heap(ast.value());
+        CHECK(!hir);
+    }
+}
+
+TEST(frontend, dynamic_timer_control_flow_and_admission_fields_verify) {
+    const char* sources[] = {
+        "timer tick, after: 60s { return 204 } route POST \"/\" { "
+        "guard req.header(\"X-Allow\") == \"yes\" else { return 403 } "
+        "let h = tick.schedule(after: 100ms) guard h.scheduled else { return 503 } "
+        "h.cancel() return 204 }",
+        "timer tick, after: 60s { return 204 } route POST \"/\" { "
+        "if req.header(\"X-Allow\") == \"yes\" { let h = tick.schedule(after: 100ms) "
+        "guard h.scheduled else { return 503 } h.reschedule(after: 50ms) h.cancel() return 204 "
+        "} else { return 403 } }",
+        "timer tick, after: 60s { return 204 } route POST \"/\" { "
+        "let h = tick.schedule(after: -1) if !h.scheduled && h.error == \"invalid_delay\" "
+        "{ return 204 } else { return 503 } }",
+        "timer tick, after: 60s { return 204 } route POST \"/\" { "
+        "guard req.header(\"X-Allow\") == \"yes\" else { "
+        "let h = tick.schedule(after: 100ms) let reason = h.error h.cancel() "
+        "if reason == \"\" { return 403 } else { return 503 } } return 204 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+}
+
+TEST(frontend, dynamic_timer_wait_preserves_scalar_locals_and_separate_slots) {
+    const char* sources[] = {
+        "timer tick, after: 60s { return 204 } route POST \"/\" { "
+        "let h = tick.schedule(after: 100ms) wait(1) let ok = h.cancel() "
+        "if ok { return 204 } else { return 503 } }",
+        "timer tick, after: 60s { return 204 } route POST \"/\" { "
+        "wait(1) let delay = 100 let h = tick.schedule(after: delay) "
+        "wait(1) guard h.scheduled else { return 503 } h.cancel() return 204 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        const auto& fn = rir.module.functions[1];
+        CHECK(fn.has_explicit_resume_blocks);
+        i32 saves = 0;
+        for (u32 bi = 0; bi < fn.block_count; ++bi)
+            for (u32 ii = 0; ii < fn.blocks[bi].inst_count; ++ii) {
+                const auto& instruction = fn.blocks[bi].insts[ii];
+                if (instruction.op != rir::Opcode::CtxStoreSlotScalar) continue;
+                ++saves;
+                CHECK(instruction.imm.i32_val >= static_cast<i32>(kPersistentLocalSlotBase));
+            }
+        CHECK(saves >= 2);
+        rir.destroy();
+    }
+}
+
+TEST(frontend, dynamic_timer_wait_rejects_borrowed_or_optional_local_storage) {
+    const char* sources[] = {
+        "timer tick, after: 60s { return 204 } route POST \"/\" { "
+        "let text = \"borrowed\" let h = tick.schedule(after: 100ms) "
+        "wait(1) h.cancel() return 204 }",
+        "timer tick, after: 60s { return 204 } route POST \"/\" { "
+        "let n = parseInt(\"10\") let h = tick.schedule(after: 100ms) "
+        "wait(1) h.cancel() return 204 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        CHECK(!lower_to_rir(mir.value(), rir));
+        rir.destroy();
+    }
+}
+
+TEST(frontend, timer_loop_effects_are_bound_once_per_unrolled_iteration) {
+    const char* sources[] = {
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2, 3] { "
+        "let h = tick.schedule(after: n * 100) guard h.scheduled else { return 503 } "
+        "let changed = h.reschedule(after: 200) let cancelled = h.cancel() "
+        "guard changed && cancelled else { return 503 } } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { let h = tick.schedule(after: 200) "
+        "for n in [1, 2, 3] { let ok = h.reschedule(after: n * 100) "
+        "guard ok else { return 503 } } let cancelled = h.cancel() "
+        "if cancelled { return 204 } else { return 503 } }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "for m in [1, 2] { let h = tick.schedule(after: n * m * 100) "
+        "guard h.scheduled else { return 503 } let ok = h.cancel() "
+        "guard ok else { return 503 } } } return 204 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+}
+
+TEST(frontend, timer_loop_rejects_nested_effect_expressions_and_waits) {
+    const char* sources[] = {
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "let h = tick.schedule(after: 100) guard h.cancel() else { return 503 } } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "let h = tick.schedule(after: 100) wait(1) } return 204 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        CHECK_FALSE(analyze_file_heap(ast.value()));
+    }
+}
+
+TEST(frontend, manual_timer_callbacks_preserve_zero_interval_and_can_schedule_themselves) {
+    const char* sources[] = {
+        "timer callback { return 204 }",
+        "timer callback, shard: 1 { return 204 }",
+        "timer callback { }",
+        "timer callback { let next = callback.schedule(after: 100ms) return 204 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        CHECK_EQ(ast->items[0].timer.interval_ms, 0u);
+        CHECK_FALSE(ast->items[0].timer.one_shot);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        CHECK_EQ(hir->routes[0].timer_interval_ms, 0u);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        CHECK_EQ(mir->functions[0].timer_interval_ms, 0u);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK_EQ(rir.module.functions[0].timer_interval_ms, 0u);
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+}
+
+TEST(frontend, timer_declarations_reject_ambiguous_names_and_zero_explicit_intervals) {
+    const char* sources[] = {
+        "timer callback, every: 0ms { return 204 }",
+        "timer callback, after: 0ms { return 204 }",
+        "timer callback, shard: 64 { return 204 }",
+        "timer callback { } timer callback, every: 1s { }",
+        "timer callback { } timer callback { }",
+        "timer abcdefghijklmnopqrstuvwxyzabcdef { }",
+        "timer callback, shard: 0, shard: 1 { }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        if (!ast) continue;
+        CHECK_FALSE(analyze_file_heap(ast.value()));
+    }
+}
+
+TEST(frontend, one_shot_timer_survives_lowering) {
+    auto tokens = lex(lit("timer once, after: 25ms, shard: 1 { return 204 }"));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    CHECK(ast->items[0].timer.one_shot);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    CHECK(hir->routes[0].timer_one_shot);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    CHECK(mir->functions[0].timer_one_shot);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir.module.functions[0].timer_one_shot);
+    CHECK_EQ(rir.module.functions[0].timer_interval_ms, 25u);
+    rir.destroy();
+}
+
+TEST(frontend, timer_can_immediately_follow_listener) {
+    const char* sources[] = {
+        "listen :0\ntimer pulse, every: 10ms, shard: 1 { return 204 }\n",
+        "listen 127.0.0.1:0\ntimer pulse, every: 10ms, shard: 1 { return 204 }\n",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        REQUIRE_EQ(ast->items.len, 2u);
+        CHECK_EQ(ast->items[0].kind, AstItemKind::Listen);
+        CHECK_EQ(ast->items[1].kind, AstItemKind::Timer);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        CHECK(hir->has_listener);
+        REQUIRE_EQ(hir->routes.len, 1u);
+        CHECK(hir->routes[0].is_timer);
+        CHECK_EQ(hir->routes[0].timer_shard, 1);
+    }
+}
+
 TEST(frontend, listen_rejects_invalid_shape_and_multiple_declarations) {
     const struct {
         const char* source;

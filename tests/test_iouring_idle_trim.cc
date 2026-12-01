@@ -1204,7 +1204,9 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // 6384 bytes with or without WebSocket. The live DNS endpoint is connection-owned
     // so asynchronous connect submission retains a stable sockaddr. The upstream write-idle owner
     // fits existing padding after reordering the receive-slice capacity field.
-    CHECK_EQ(sizeof(Connection), 6384u);
+    // Persistent timer/wait scalar locals reserve 16 additional eight-byte slots.
+    // They add 128 bytes; the idle-trim marker still uses existing padding.
+    CHECK_EQ(sizeof(Connection), 6512u);
 }
 
 TEST(iouring_idle_trim,

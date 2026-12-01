@@ -4785,6 +4785,76 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
     const HirExpr* receiver_override = nullptr,
     const HirExpr* pipe_placeholder_source = nullptr) {
     if (expr.lhs == nullptr) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+    if (route && expr.lhs->kind == AstExprKind::Ident &&
+        (expr.name.eq(lit_str("schedule")) || expr.name.eq(lit_str("cancel")) ||
+         expr.name.eq(lit_str("reschedule")))) {
+        const bool schedule = expr.name.eq(lit_str("schedule"));
+        bool timer_name = false;
+        if (schedule && !user_bound_ident_name(mod, locals, local_count, binding, expr.lhs->name)) {
+            timer_name = route->is_timer && route->path.eq(expr.lhs->name);
+            for (u32 i = 0; i < mod.routes.len; ++i)
+                timer_name |= mod.routes[i].is_timer && mod.routes[i].path.eq(expr.lhs->name);
+        }
+        const HirLocal* handle_local = nullptr;
+        for (u32 i = local_count; i > 0; --i) {
+            if (!locals[i - 1].name.eq(expr.lhs->name)) continue;
+            if (locals[i - 1].type == HirTypeKind::TimerHandle) handle_local = &locals[i - 1];
+            break;
+        }
+        if (timer_name || handle_local) {
+            if (route->timer_operation_expr != &expr)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.span,
+                    lit_str("timer operations require a direct binding or statement"));
+            route->timer_operation_expr = nullptr;
+            if (route->is_ws_callback ||
+                (route->timer_in_static_loop && !route->timer_loop_stmt_ok))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("timer operations require direct bindings or "
+                                              "statements outside WebSocket callbacks"));
+            route->timer_loop_stmt_ok = false;
+            const bool cancel = expr.name.eq(lit_str("cancel"));
+            if ((!cancel && (expr.args.len != 1 || !expr.str_value.eq(lit_str("after")))) ||
+                (cancel && expr.args.len != 0) || (schedule && !timer_name))
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+            HirExpr out{};
+            out.kind = timer_name ? HirExprKind::TimerSchedule
+                       : cancel   ? HirExprKind::TimerHandleCancel
+                                  : HirExprKind::TimerHandleReschedule;
+            out.type = timer_name ? HirTypeKind::TimerHandle : HirTypeKind::Bool;
+            out.may_nil = false;
+            out.span = expr.span;
+            out.str_value = expr.lhs->name;
+            if (handle_local) {
+                auto handle = analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
+                if (!handle) return core::make_unexpected(handle.error());
+                if (handle->may_nil || handle->may_error)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        expr.span,
+                        lit_str("unwrap the optional timer handle before using it"));
+                if (!route->exprs.push(handle.value()))
+                    return frontend_error(FrontendError::OutOfMemory, expr.span);
+                out.lhs = &route->exprs[route->exprs.len - 1];
+            }
+            if (!cancel) {
+                auto delay = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+                if (!delay) return core::make_unexpected(delay.error());
+                if ((delay->type != HirTypeKind::I32 && delay->type != HirTypeKind::I64) ||
+                    delay->may_nil || delay->may_error)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        expr.span,
+                        lit_str("timer delay must be an unwrapped integer in milliseconds"));
+                if (!route->exprs.push(delay.value()))
+                    return frontend_error(FrontendError::OutOfMemory, expr.span);
+                out.rhs = &route->exprs[route->exprs.len - 1];
+            }
+            return out;
+        }
+    }
     if (receiver_override == nullptr && expr.lhs->kind == AstExprKind::Ident &&
         expr.lhs->name.eq(lit_str("req")) && expr.name.eq(lit_str("body")) &&
         !user_bound_req_name(mod, locals, local_count, binding)) {
@@ -12219,6 +12289,32 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
     }
     if (expr.kind == AstExprKind::Field) {
         if (expr.lhs == nullptr) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+        if (expr.lhs->kind == AstExprKind::Ident &&
+            (expr.name.eq(lit_str("scheduled")) || expr.name.eq(lit_str("error")))) {
+            const HirLocal* local = nullptr;
+            for (u32 i = local_count; i > 0; --i) {
+                if (!locals[i - 1].name.eq(expr.lhs->name)) continue;
+                local = &locals[i - 1];
+                break;
+            }
+            if (local && local->type == HirTypeKind::TimerHandle) {
+                auto base = analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
+                if (!base) return core::make_unexpected(base.error());
+                if (base->may_nil || base->may_error || !route)
+                    return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+                if (!route->exprs.push(base.value()))
+                    return frontend_error(FrontendError::OutOfMemory, expr.span);
+                HirExpr out{};
+                out.kind = expr.name.eq(lit_str("scheduled")) ? HirExprKind::TimerScheduled
+                                                              : HirExprKind::TimerScheduleError;
+                out.type =
+                    expr.name.eq(lit_str("scheduled")) ? HirTypeKind::Bool : HirTypeKind::Str;
+                out.may_nil = false;
+                out.span = expr.span;
+                out.lhs = &route->exprs[route->exprs.len - 1];
+                return out;
+            }
+        }
         // `req.params.<name>` — route captures live in the params namespace
         // (DESIGN.md §3.3.4). Mirrors the ReqParam lowering of req.param("name").
         if (expr.lhs->kind == AstExprKind::Field && expr.lhs->lhs != nullptr &&
@@ -17392,8 +17488,11 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 local.name = inner.name;
                 local.ref_index =
                     next_local_ref_index(route, scoped_locals.data, scoped_locals.len);
+                route->timer_operation_expr =
+                    inner.expr.kind == AstExprKind::MethodCall ? &inner.expr : nullptr;
                 auto init = analyze_expr(
                     inner.expr, route, mod, scoped_locals.data, scoped_locals.len, binding);
+                route->timer_operation_expr = nullptr;
                 if (!init) return core::make_unexpected(init.error());
                 // Mirror the route-level let handler's ArrayLit-at-RHS gate
                 // (MIR has no ArrayLit lowering yet).
@@ -17557,20 +17656,38 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                     inner.expr.lhs->name.eq({"req", 3}) &&
                     (inner.expr.name.eq({"set", 3}) || inner.expr.name.eq({"add", 3}) ||
                      inner.expr.name.eq({"remove", 6}));
-                if (route->cache_ops_blocked || route->for_loops.len != 0)
+                const bool timer_syntax = inner.expr.kind == AstExprKind::MethodCall &&
+                                          (inner.expr.name.eq(lit_str("schedule")) ||
+                                           inner.expr.name.eq(lit_str("cancel")) ||
+                                           inner.expr.name.eq(lit_str("reschedule")));
+                if ((route->cache_ops_blocked && !timer_syntax) || route->for_loops.len != 0)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax,
                         inner.span,
                         req_mutation_syntax ? kReqHeaderMutationOrderDetail : kCacheStmtDetail);
+                route->timer_operation_expr =
+                    inner.expr.kind == AstExprKind::MethodCall ? &inner.expr : nullptr;
                 route->cache_set_stmt_ok = !req_mutation_syntax;
                 route->req_header_mutation_stmt_ok = req_mutation_syntax;
                 const u32 guards_before_set = route->guards.len;
                 auto value = analyze_expr(
                     inner.expr, route, mod, scoped_locals.data, scoped_locals.len, binding);
+                route->timer_operation_expr = nullptr;
                 route->cache_set_stmt_ok = false;
                 route->req_header_mutation_stmt_ok = false;
                 if (!value) return core::make_unexpected(value.error());
-                const bool supported_effect = value->kind == HirExprKind::CacheSet ||
+                const bool timer_effect = value->kind == HirExprKind::TimerSchedule ||
+                                          value->kind == HirExprKind::TimerHandleCancel ||
+                                          value->kind == HirExprKind::TimerHandleReschedule;
+                if (route->cache_ops_blocked && !timer_effect)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        inner.span,
+                        req_mutation_syntax ? kReqHeaderMutationOrderDetail : kCacheStmtDetail);
+                const bool supported_effect = value->kind == HirExprKind::TimerSchedule ||
+                                              value->kind == HirExprKind::TimerHandleCancel ||
+                                              value->kind == HirExprKind::TimerHandleReschedule ||
+                                              value->kind == HirExprKind::CacheSet ||
                                               value->kind == HirExprKind::ReqSetHeader ||
                                               value->kind == HirExprKind::ReqAddHeader ||
                                               value->kind == HirExprKind::ReqRemoveHeader;
@@ -17648,16 +17765,25 @@ static FrontendResult<void> analyze_guard_fail_body(const AstStatement& stmt,
         for (u32 si = 0; si < stmt.block_stmts.len; si++) {
             const auto& inner = *stmt.block_stmts[si];
             const bool is_last = si + 1 == stmt.block_stmts.len;
-            if (inner.kind == AstStmtKind::Let) {
+            if (inner.kind == AstStmtKind::Let || inner.kind == AstStmtKind::Expr) {
                 if (is_last) return frontend_error(FrontendError::UnsupportedSyntax, inner.span);
                 HirLocal local{};
                 local.span = inner.span;
                 local.name = inner.name;
                 local.ref_index =
                     next_local_ref_index(route, scoped_locals.data, scoped_locals.len);
+                route->timer_operation_expr =
+                    inner.expr.kind == AstExprKind::MethodCall ? &inner.expr : nullptr;
                 auto init = analyze_expr(
                     inner.expr, route, mod, scoped_locals.data, scoped_locals.len, binding);
+                route->timer_operation_expr = nullptr;
                 if (!init) return core::make_unexpected(init.error());
+                const bool timer_effect = init->kind == HirExprKind::TimerSchedule ||
+                                          init->kind == HirExprKind::TimerHandleCancel ||
+                                          init->kind == HirExprKind::TimerHandleReschedule;
+                if (inner.kind == AstStmtKind::Expr && !timer_effect)
+                    return frontend_error(FrontendError::UnsupportedSyntax, inner.span);
+                body->lexical_timer_locals |= timer_effect;
                 // Mirror the route-level let handler's ArrayLit-at-RHS gate
                 // (MIR has no ArrayLit lowering yet).
                 if (init->kind == HirExprKind::ArrayLit)
@@ -17700,8 +17826,17 @@ static FrontendResult<void> analyze_guard_fail_body(const AstStatement& stmt,
                 continue;
             }
             if (!is_last) return frontend_error(FrontendError::UnsupportedSyntax, inner.span);
-            return analyze_guard_fail_body(
+            auto result = analyze_guard_fail_body(
                 inner, body, route, mod, scoped_locals.data, scoped_locals.len, binding);
+            if (result && body->lexical_timer_locals) {
+                // Keep actual bindings for effectful fail bodies. Pure fail-body
+                // locals otherwise use expression substitution during MIR building.
+                for (u32 bi = 0; bi < body->locals.len; ++bi)
+                    for (u32 li = 0; li < route->locals.len; ++li)
+                        if (route->locals[li].ref_index == body->locals[bi].ref_index)
+                            route->locals[li].is_runtime_synthetic = true;
+            }
+            return result;
         }
         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
     }
@@ -20617,6 +20752,8 @@ static bool static_for_init_repeatable(const HirExpr& expr) {
         case HirExprKind::Nil:
         case HirExprKind::Error:
         case HirExprKind::LocalRef:
+        case HirExprKind::TimerScheduled:
+        case HirExprKind::TimerScheduleError:
         case HirExprKind::ReqHeader:
         case HirExprKind::ReqUniqueHeader:
         case HirExprKind::ReqCookie:
@@ -20717,6 +20854,22 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             stmt.expr.span,
             lit_str("static for-loop iterator must be a compile-time array literal or alias"));
 
+    struct TimerLoopScope {
+        HirRoute& route;
+        bool was_inside;
+        bool saved_permission;
+        explicit TimerLoopScope(HirRoute& value)
+            : route(value),
+              was_inside(value.timer_in_static_loop),
+              saved_permission(value.timer_loop_stmt_ok) {
+            route.timer_in_static_loop = true;
+            route.timer_loop_stmt_ok = false;
+        }
+        ~TimerLoopScope() {
+            route.timer_in_static_loop = was_inside;
+            route.timer_loop_stmt_ok = saved_permission;
+        }
+    } timer_scope(*route);
     const bool saved_allow_respond_effects = route->allow_respond_effects;
     route->allow_respond_effects = false;
     auto iter =
@@ -20829,7 +20982,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             body_uses_loop_control = true;
             continue;
         }
-        if (bstmt.kind == AstStmtKind::Let) {
+        if (bstmt.kind == AstStmtKind::Let || bstmt.kind == AstStmtKind::Expr) {
             if (loop.body.has_term)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
@@ -20956,12 +21109,22 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             local.span = bstmt.span;
             local.name = bstmt.name;
             local.ref_index = next_local_ref_index(route, route->locals.data, route->locals.len);
+            route->timer_operation_expr =
+                bstmt.expr.kind == AstExprKind::MethodCall ? &bstmt.expr : nullptr;
+            route->timer_loop_stmt_ok = true;
             auto init = analyze_expr(
                 bstmt.expr, route, mod, route->locals.data, route->locals.len, nullptr);
+            route->timer_loop_stmt_ok = false;
+            route->timer_operation_expr = nullptr;
             if (!init) return core::make_unexpected(init.error());
+            const bool timer_effect = init->kind == HirExprKind::TimerSchedule ||
+                                      init->kind == HirExprKind::TimerHandleCancel ||
+                                      init->kind == HirExprKind::TimerHandleReschedule;
+            if (bstmt.kind == AstStmtKind::Expr && !timer_effect)
+                return frontend_error(FrontendError::UnsupportedSyntax, bstmt.span);
             auto typed = apply_declared_type_to_expr(&init.value(), mod, bstmt);
             if (!typed) return core::make_unexpected(typed.error());
-            if (!static_for_init_repeatable(init.value()))
+            if (!timer_effect && !static_for_init_repeatable(init.value()))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
                     bstmt.expr.span,
@@ -26320,6 +26483,15 @@ static FrontendResult<HirModule*> analyze_file_internal(
         // RouteConfig::add_timer reject the surplus at load time.
         std::unique_ptr<AstRouteDecl> timer_route_view;
         if (is_timer_item) {
+            if (item.timer.name.len == 0 || item.timer.name.len > 31)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      item.timer.span,
+                                      lit_str("timer names must contain 1...31 bytes"));
+            for (u32 ri = 0; ri < mod.routes.len; ++ri)
+                if (mod.routes[ri].is_timer && mod.routes[ri].path.eq(item.timer.name))
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          item.timer.span,
+                                          lit_str("timer name is already declared"));
             timer_route_view = std::unique_ptr<AstRouteDecl>(new (std::nothrow) AstRouteDecl{});
             if (!timer_route_view)
                 return frontend_error(FrontendError::OutOfMemory, item.timer.span);
@@ -26358,6 +26530,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             route.method = route_method_key_from_token(static_cast<u8>(TokenType::KwGet));
             route.is_timer = true;
             route.timer_interval_ms = item.timer.interval_ms;
+            route.timer_one_shot = item.timer.one_shot;
             route.timer_shard = item.timer.shard;
             route.control.kind = HirControlKind::Direct;
             route.control.direct_term.kind = HirTerminatorKind::ReturnStatus;
@@ -26389,6 +26562,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         route.is_timer = is_timer_item;
         if (is_timer_item) {
             route.timer_interval_ms = item.timer.interval_ms;
+            route.timer_one_shot = item.timer.one_shot;
             route.timer_shard = item.timer.shard;
         }
 
@@ -26544,6 +26718,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
         // wait(0) is rejected: it has no meaning for a sleep primitive
         // and would stall 1s under the wheel fallback.
         bool seen_wait = false;
+        bool has_post_wait_local = false;
+        Span post_wait_local_span{};
         bool seen_for = false;
         // Chain `before` steps have already appended guards to route.guards,
         // and decorator guards are appended after body analysis then rotated
@@ -26593,8 +26769,71 @@ static FrontendResult<HirModule*> analyze_file_internal(
         bool notify_suffix = false;
         for (u32 si = 0; si < route_decl.statements.len; si++) {
             const AstStatement& stmt = *route_decl.statements[si];
+            route.timer_operation_expr =
+                (stmt.kind == AstStmtKind::Let || stmt.kind == AstStmtKind::Expr) &&
+                        stmt.tuple_let_count == 0 && stmt.expr.kind == AstExprKind::MethodCall
+                    ? &stmt.expr
+                    : nullptr;
             constexpr auto kNotifyPosition = lit_str(
                 "notify must follow all guards and immediately precede a direct route return");
+            if (stmt.kind == AstStmtKind::Expr && stmt.expr.kind == AstExprKind::MethodCall &&
+                stmt.expr.lhs && stmt.expr.lhs->kind == AstExprKind::Ident &&
+                (stmt.expr.name.eq(lit_str("cancel")) ||
+                 stmt.expr.name.eq(lit_str("reschedule")))) {
+                bool handle_receiver = false;
+                for (u32 i = route.locals.len; i > 0; --i) {
+                    if (!route.locals[i - 1].name.eq(stmt.expr.lhs->name)) continue;
+                    handle_receiver = route.locals[i - 1].type == HirTypeKind::TimerHandle;
+                    break;
+                }
+                if (handle_receiver) {
+                    auto effect = analyze_expr(
+                        stmt.expr, &route, mod, route.locals.data, route.locals.len, nullptr);
+                    if (!effect) return core::make_unexpected(effect.error());
+                    HirLocal carrier{};
+                    carrier.ref_index =
+                        next_local_ref_index(&route, route.locals.data, route.locals.len);
+                    carrier.span = stmt.span;
+                    carrier.type = HirTypeKind::Bool;
+                    carrier.is_runtime_synthetic = true;
+                    carrier.init = effect.value();
+                    if (!route.locals.push(carrier))
+                        return frontend_error(FrontendError::OutOfMemory, stmt.span);
+                    continue;
+                }
+            }
+            if (stmt.kind == AstStmtKind::Expr && stmt.expr.kind == AstExprKind::MethodCall &&
+                stmt.expr.lhs && stmt.expr.lhs->kind == AstExprKind::Ident &&
+                stmt.expr.name.eq(lit_str("cancel"))) {
+                bool named_timer = false;
+                for (u32 ti = 0; ti < file.items.len; ++ti)
+                    named_timer |= file.items[ti].kind == AstItemKind::Timer &&
+                                   file.items[ti].timer.name.eq(stmt.expr.lhs->name);
+                for (u32 li = 0; li < route.locals.len; ++li)
+                    if (route.locals[li].name.eq(stmt.expr.lhs->name)) named_timer = false;
+                if (named_timer) {
+                    if (response_runtime_mutation_blocked || si < last_explicit_guard ||
+                        si + 1 == route_decl.statements.len || stmt.expr.args.len != 0 ||
+                        (route_decl.statements[si + 1]->kind != AstStmtKind::ReturnStatus))
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            stmt.span,
+                            lit_str("timer.cancel() must immediately precede a direct return"));
+                    HirLocal carrier{};
+                    carrier.span = stmt.span;
+                    carrier.ref_index =
+                        next_local_ref_index(&route, route.locals.data, route.locals.len);
+                    carrier.type = HirTypeKind::I64;
+                    carrier.run_at_route_return = true;
+                    carrier.init.kind = HirExprKind::TimerCancel;
+                    carrier.init.type = HirTypeKind::I64;
+                    carrier.init.str_value = stmt.expr.lhs->name;
+                    carrier.init.span = stmt.span;
+                    if (!route.locals.push(carrier))
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                    continue;
+                }
+            }
             if (stmt.kind == AstStmtKind::Notify) {
                 constexpr auto kNotifyOperation =
                     lit_str("notify currently requires Cache<IP, i64>.set(key, value)");
@@ -26918,13 +27157,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     return frontend_error(FrontendError::TooManyItems, stmt.span);
                 continue;
             }
-            // Post-wait locals need frame slots or per-state rematerialization
-            // to preserve source order across resume. Keep that scoped out
-            // while guards/control are now source-ordered around waits.
+            // Timer wait routes have bounded scalar frame slots. Defer this
+            // check until the full route has established its timer profile;
+            // ordinary wait routes retain their existing let restriction.
             const bool let_wait_result =
                 stmt.kind == AstStmtKind::Let && stmt.expr.kind == AstExprKind::Wait;
             if (stmt.kind == AstStmtKind::Let && seen_wait && !let_wait_result) {
-                return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+                if (!has_post_wait_local) post_wait_local_span = stmt.span;
+                has_post_wait_local = true;
             }
             if (stmt.kind == AstStmtKind::Let) {
                 if (stmt.tuple_let_count != 0) {
@@ -27788,6 +28028,23 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                            : deferred_canonical
                                                ? ForwardPreflightMode::AfterCanonicalSelection
                                                : ForwardPreflightMode::AfterRequestFramingSelection;
+        }
+
+        if (has_post_wait_local) {
+            // Dead-arm validation can roll back analyzed expressions. Inspect
+            // retained nodes rather than enabling a profile from discarded code.
+            const auto is_timer_effect = [](const HirExpr& expr) {
+                return expr.kind == HirExprKind::TimerSchedule ||
+                       expr.kind == HirExprKind::TimerHandleCancel ||
+                       expr.kind == HirExprKind::TimerHandleReschedule;
+            };
+            bool timer_profile = false;
+            for (u32 li = 0; li < route.locals.len; ++li)
+                timer_profile |= is_timer_effect(route.locals[li].init);
+            for (u32 ei = 0; ei < route.exprs.len; ++ei)
+                timer_profile |= is_timer_effect(route.exprs[ei]);
+            if (!timer_profile)
+                return frontend_error(FrontendError::UnsupportedSyntax, post_wait_local_span);
         }
 
         if (route.has_password_prefix && route.waits.len != 0)
