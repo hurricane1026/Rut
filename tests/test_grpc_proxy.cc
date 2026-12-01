@@ -47,8 +47,29 @@ TEST(grpc_accounting, overflow_leaves_the_last_exact_total) {
     CHECK_EQ(bytes, UINT64_MAX);
 }
 
-static_assert(grpc_stream_slot(GrpcProxyState::kStreamSlots - 1, 1).to<u32>() == 0);
-static_assert(grpc_stream_slot(UINT32_MAX, UINT32_MAX).to<u32>() == 62);
+static_assert(grpc_stream_slot(GrpcProxyState::Slot::constant<63>(),
+                               GrpcProxyState::Slot::constant<1>())
+                  .value() == 0);
+static_assert([] {
+    GrpcProxyState::Slot slot;
+    return !slot.try_set(UINT32_MAX) && slot.value() == 0;
+}());
+
+TEST(grpc_proxy, stream_slot_visits_all_positions) {
+    for (i64 cursor = 0; cursor < GrpcProxyState::kStreamSlots; ++cursor) {
+        GrpcProxyState::Slot start;
+        REQUIRE(start.try_set(cursor));
+        GrpcProxyState::Slot step;
+        i64 visits = 0;
+        do {
+            const auto slot = grpc_stream_slot(start, step);
+            CHECK_EQ(slot.value(), (cursor + visits) % GrpcProxyState::kStreamSlots);
+            step = grpc_stream_slot(step, GrpcProxyState::Slot::constant<1>());
+            ++visits;
+        } while (step.value() != 0);
+        CHECK_EQ(visits, GrpcProxyState::kStreamSlots);
+    }
+}
 
 static_assert(grpc_elapsed_us(UINT64_MAX, 0) == UINT64_MAX);
 static_assert(grpc_elapsed_us(0, UINT64_MAX) == 0);
@@ -2185,6 +2206,59 @@ struct SyncCloseGrpcDriveFixture : GrpcDriveFixture {
 };
 void pending_send(void*, Connection&, IoEvent) {}
 }  // namespace
+
+TEST(grpc_proxy, pumps_preserve_cursor_without_output_and_advance_after_skips) {
+    GrpcDriveFixture loop;
+    REQUIRE(loop.pool_ready);
+    Connection upstream;
+    upstream.reset();
+    u8 send[SlicePool::kSliceSize];
+    upstream.send_slice = send;
+    upstream.send_buf.bind(send, sizeof(send));
+    Http2Conn up_h2;
+    up_h2.init_client();
+    up_h2.grpc.upstream = true;
+    up_h2.grpc.preface_sent = true;
+    up_h2.peer_settings_seen = true;
+    upstream.h2 = &up_h2;
+    up_h2.grpc.set_cursor(GrpcProxyState::Slot::constant<63>());
+    grpc_drive_upstream(&loop, upstream);
+    GrpcProxyState::Slot cursor;
+    REQUIRE(up_h2.grpc.read_cursor(&cursor));
+    CHECK_EQ(cursor.value(), 63);
+
+    GrpcExchange exchange;
+    exchange.init();
+    exchange.upstream_stream = 1;
+    exchange.request_headers_len = 1;
+    exchange.request_headers[0] = 42;
+    REQUIRE(up_h2.open_stream(1) != nullptr);
+    up_h2.grpc.streams[1] = &exchange;
+    grpc_drive_upstream(&loop, upstream);
+    REQUIRE(up_h2.grpc.read_cursor(&cursor));
+    CHECK_EQ(cursor.value(), 2);
+    CHECK_EQ(loop.last_send_len, 1u);
+
+    Connection downstream;
+    downstream.reset();
+    Http2Conn down_h2;
+    down_h2.init_client();
+    downstream.h2 = &down_h2;
+    down_h2.grpc.set_cursor(GrpcProxyState::Slot::constant<63>());
+    u8 output[64];
+    CHECK_EQ(grpc_pump_downstream(&loop, downstream, output, sizeof(output)), 0u);
+    REQUIRE(down_h2.grpc.read_cursor(&cursor));
+    CHECK_EQ(cursor.value(), 63);
+    exchange.downstream_stream = 1;
+    exchange.response_headers_len = 1;
+    exchange.response_headers[0] = 73;
+    REQUIRE(down_h2.open_stream(1) != nullptr);
+    down_h2.grpc.streams[1] = &exchange;
+    CHECK_EQ(grpc_pump_downstream(&loop, downstream, output, sizeof(output)), 1u);
+    REQUIRE(down_h2.grpc.read_cursor(&cursor));
+    CHECK_EQ(cursor.value(), 2);
+    CHECK_EQ(output[0], 73);
+}
 
 TEST(http2_websocket, h1_closing_deadline_cancels_blocked_send_and_reclaims_session) {
     SyncCloseGrpcDriveFixture loop;

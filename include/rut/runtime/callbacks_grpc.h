@@ -18,8 +18,9 @@ namespace rut {
     return try_add_to(total, count);
 }
 
-[[nodiscard]] constexpr auto grpc_stream_slot(u32 cursor, u32 offset) {
-    const auto kPosition = range_int{cursor} + range_int{offset};
+[[nodiscard]] constexpr auto grpc_stream_slot(GrpcProxyState::Slot cursor,
+                                              GrpcProxyState::Slot offset) {
+    const auto kPosition = cursor + offset;
     return bounded_remainder<GrpcProxyState::kStreamSlots>(kPosition.to_u64());
 }
 
@@ -1022,8 +1023,12 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
             if (x->failure || (x->response_end && !x->ws_accepted)) continue;
             if (x->upstream_stream < next_header) next_header = x->upstream_stream;
         }
-        for (u32 step = 0; step < GrpcProxyState::kStreamSlots; ++step) {
-            const auto kSlot = grpc_stream_slot(g.cursor, step);
+        GrpcProxyState::Slot step;
+        do {
+            GrpcProxyState::Slot cursor;
+            if (!g.read_cursor(&cursor)) break;
+            const auto kSlot = grpc_stream_slot(cursor, step);
+            step = grpc_stream_slot(step, GrpcProxyState::Slot::constant<1>());
             auto* x = kSlot.at(g.streams);
             if (!x || x->failure || (x->response_end && !x->ws_accepted)) continue;
             auto* stream = h.find_stream(x->upstream_stream);
@@ -1075,10 +1080,10 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
                                     : Http2StreamState::HalfClosedLocal;
             }
             if (n) {
-                g.cursor = grpc_stream_slot(kSlot.to<u32>(), 1).to<u32>();
+                g.set_cursor(grpc_stream_slot(kSlot, GrpcProxyState::Slot::constant<1>()));
                 break;
             }
-        }
+        } while (step.value() != 0);
     }
     if (n) {
         conn.send_buf.commit(n);
@@ -1603,8 +1608,12 @@ u32 grpc_pump_downstream(Loop* loop, Connection& down, u8* out, u32 cap) {
     else {
         auto& h = *down.h2;
         u32 total = 0;
-        for (u32 step = 0; step < GrpcProxyState::kStreamSlots; ++step) {
-            const auto kSlot = grpc_stream_slot(h.grpc.cursor, step);
+        GrpcProxyState::Slot step;
+        do {
+            GrpcProxyState::Slot cursor;
+            if (!h.grpc.read_cursor(&cursor)) break;
+            const auto kSlot = grpc_stream_slot(cursor, step);
+            step = grpc_stream_slot(step, GrpcProxyState::Slot::constant<1>());
             auto* x = kSlot.at(h.grpc.streams);
             if (!x) continue;
             if (x->websocket && x->response_end_sent && !x->failure) {
@@ -1707,10 +1716,10 @@ u32 grpc_pump_downstream(Loop* loop, Connection& down, u8* out, u32 cap) {
                 grpc_on_upstream_data<Loop>(loop, *up, {up->id, 1, 0, 0, IoEventType::Recv, 0});
             }
             if (n) {
-                h.grpc.cursor = grpc_stream_slot(kSlot.to<u32>(), 1).to<u32>();
+                h.grpc.set_cursor(grpc_stream_slot(kSlot, GrpcProxyState::Slot::constant<1>()));
                 break;
             }
-        }
+        } while (step.value() != 0);
         return total;
     }
 }

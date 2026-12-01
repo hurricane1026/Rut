@@ -105,14 +105,21 @@ struct GrpcExchange {
 // Only upstream sessions join the shard-local pool; mappings keep stream IDs
 // independent on the two hops, allowing multiple downstream clients to share it.
 struct GrpcProxyState {
-    static constexpr u32 kStreamSlots = 64;
+    static constexpr i64 kStreamSlots = 64;
+    using Slot = range_int<0, kStreamSlots>;
 
     TlsClientContext client_tls;
     bool tls_verified;
     GrpcExchange* streams[kStreamSlots];
     ConnectionBase* pool_next;
     u32 active;
-    u32 cursor;
+
+private:
+    i64 cursor;
+
+public:
+    [[nodiscard]] bool read_cursor(Slot* out) const { return out && out->try_set(cursor); }
+    void set_cursor(Slot value) { cursor = value.value(); }
     u32 control_len;
     u32 pending_cancel_count;
     // At most 64 header-sent streams can be awaiting cancellation.
@@ -136,7 +143,8 @@ struct GrpcProxyState {
         tls_verified = false;
         for (auto& stream : streams) stream = nullptr;
         pool_next = nullptr;
-        active = cursor = control_len = pending_cancel_count = 0;
+        active = control_len = pending_cancel_count = 0;
+        set_cursor(Slot{});
         connected_at_us = idle_since_us = timer_deadline_us = 0;
         upstream = connecting = busy = preface_sent = session_failure_recorded = false;
         websocket_http1 = websocket_http1_downstream = false;
