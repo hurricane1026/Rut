@@ -280,6 +280,7 @@ jobs:
         run: |
           clang++-22 $(llvm-config-22 --cxxflags) -std=c++17 -fPIC -shared scripts/clang/check_u64_to_i64.cc \
             -lclang-cpp $(llvm-config-22 --ldflags --libs --system-libs) -o build/check_u64_to_i64.so
+          python3 scripts/test_str_bound_gate.py build/check_u64_to_i64.so --clang clang-22
           audit_args=()
           if [[ -n "$OVERFLOW_BASE" && ! "$OVERFLOW_BASE" =~ ^0+$ ]]; then
             if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then

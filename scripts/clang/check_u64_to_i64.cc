@@ -8,6 +8,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallVector.h"
 
 using namespace clang;
 
@@ -988,6 +989,269 @@ class NodiscardAction : public PluginASTAction {
         return true;
     }
 };
+// A dynamic unsigned value cannot represent the full signed Str length
+// domain. Follow scalar aliases, but stop at explicit checked range boundaries.
+using StrBoundAssignmentMap = llvm::DenseMap<const VarDecl*, llvm::SmallVector<const Expr*, 4>>;
+
+// One index per enclosing function, keyed by declaration identity. Nested
+// lambda assignments to a captured declaration are intentionally conservative.
+class StrBoundAssignments : public RecursiveASTVisitor<StrBoundAssignments> {
+    StrBoundAssignmentMap& sources;
+
+public:
+    explicit StrBoundAssignments(StrBoundAssignmentMap& sources) : sources(sources) {}
+    bool VisitBinaryOperator(const BinaryOperator* op) {
+        if (op->isAssignmentOp())
+            if (const auto* target = variable(op->getLHS()))
+                sources[target].push_back(op->getRHS());
+        return true;
+    }
+};
+
+class StrBoundVisitor : public RecursiveASTVisitor<StrBoundVisitor> {
+    ASTContext& context;
+    mutable llvm::DenseMap<const FunctionDecl*, std::unique_ptr<StrBoundAssignmentMap>> assignments;
+    llvm::DenseSet<std::pair<unsigned, unsigned>> reported;
+    llvm::DenseSet<std::pair<unsigned, unsigned>> reported_narrowing;
+
+    const llvm::SmallVector<const Expr*, 4>* assigned_sources(const DeclRefExpr& ref,
+                                                              const VarDecl* var) const {
+        const auto* function = enclosing_function(context, ref);
+        if (!function || !function->hasBody()) return nullptr;
+        auto& index = assignments[function];
+        if (!index) {
+            index = std::make_unique<StrBoundAssignmentMap>();
+            StrBoundAssignments(*index).TraverseStmt(function->getBody());
+        }
+        const auto found = index->find(var);
+        return found == index->end() ? nullptr : &found->second;
+    }
+
+    static bool is_range_type(QualType type) {
+        type = type.getNonReferenceType().getUnqualifiedType();
+        const auto* record = type->getAsCXXRecordDecl();
+        const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(record);
+        return spec &&
+               spec->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::range_int";
+    }
+
+    bool is_str_length_type(QualType type) const {
+        type = type.getNonReferenceType().getUnqualifiedType();
+        for (unsigned depth = 0; depth < 16 && !type.isNull(); ++depth) {
+            if (const auto* alias = dyn_cast<TypedefType>(type.getTypePtr())) {
+                if (alias->getDecl()->getQualifiedNameAsString() == "rut::StrLength") return true;
+                type = alias->desugar().getUnqualifiedType();
+                continue;
+            }
+            const QualType next = type.getSingleStepDesugaredType(context);
+            if (next == type) break;
+            type = next.getUnqualifiedType();
+        }
+        return false;
+    }
+
+    bool checked_range_boundary(const Expr* expr) const {
+        if (!expr) return false;
+        expr = expr->IgnoreParenImpCasts();
+        if (const auto* call = dyn_cast<CXXMemberCallExpr>(expr)) {
+            const auto* object = call->getImplicitObjectArgument();
+            return object && is_range_type(object->getType());
+        }
+        return isa<CXXConstructExpr>(expr) && is_range_type(expr->getType());
+    }
+
+    bool str_length(const Stmt* node,
+                    llvm::SmallPtrSetImpl<const VarDecl*>& seen,
+                    unsigned depth = 0) const {
+        if (!node || depth > 32) return false;
+        if (const auto* expr = dyn_cast<Expr>(node))
+            if (expr->getType()->isPointerType()) return false;
+        if (const auto* member = dyn_cast<MemberExpr>(node)) {
+            const auto* field = dyn_cast<FieldDecl>(member->getMemberDecl());
+            return field && field->getIdentifier() && field->getName() == "len" &&
+                   field->getParent()->getQualifiedNameAsString() == "rut::Str";
+        }
+        if (const auto* call = dyn_cast<CXXMemberCallExpr>(node)) {
+            const auto* method = call->getMethodDecl();
+            const auto* object = call->getImplicitObjectArgument();
+            return method && method->getIdentifier() && object &&
+                   (method->getName() == "value" || method->getName() == "index") &&
+                   str_length(object, seen, depth + 1);
+        }
+        if (isa<CallExpr, ArraySubscriptExpr>(node)) return false;
+        if (const auto* ref = dyn_cast<DeclRefExpr>(node)) {
+            const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+            if (var && is_str_length_type(var->getType())) return true;
+            if (var && !isa<ParmVarDecl>(var) && seen.insert(var).second) {
+                if (var->hasInit() && str_length(var->getInit(), seen, depth + 1)) return true;
+                if (const auto* sources = assigned_sources(*ref, var))
+                    for (const Expr* source : *sources)
+                        if (str_length(source, seen, depth + 1)) return true;
+            }
+            return false;
+        }
+        if (const auto* conditional = dyn_cast<ConditionalOperator>(node))
+            return str_length(conditional->getTrueExpr(), seen, depth + 1) ||
+                   str_length(conditional->getFalseExpr(), seen, depth + 1);
+        if (const auto* op = dyn_cast<BinaryOperator>(node)) {
+            if (op->getLHS()->getType()->isPointerType() ||
+                op->getRHS()->getType()->isPointerType())
+                return false;
+            if (op->isComparisonOp() || op->isLogicalOp()) return false;
+            if (op->getOpcode() == BO_Comma || op->getOpcode() == BO_Assign)
+                return str_length(op->getRHS(), seen, depth + 1);
+            return str_length(op->getLHS(), seen, depth + 1) ||
+                   str_length(op->getRHS(), seen, depth + 1);
+        }
+        if (const auto* op = dyn_cast<UnaryOperator>(node)) {
+            if (op->getOpcode() != UO_Plus && op->getOpcode() != UO_Minus &&
+                op->getOpcode() != UO_Not)
+                return false;
+            return str_length(op->getSubExpr(), seen, depth + 1);
+        }
+        if (const auto* temporary = dyn_cast<MaterializeTemporaryExpr>(node))
+            return str_length(temporary->getSubExpr(), seen, depth + 1);
+        if (const auto* cleanup = dyn_cast<ExprWithCleanups>(node))
+            return str_length(cleanup->getSubExpr(), seen, depth + 1);
+        if (const auto* binding = dyn_cast<CXXBindTemporaryExpr>(node))
+            return str_length(binding->getSubExpr(), seen, depth + 1);
+        if (const auto* cast = dyn_cast<CastExpr>(node))
+            return str_length(cast->getSubExpr(), seen, depth + 1);
+        if (const auto* paren = dyn_cast<ParenExpr>(node))
+            return str_length(paren->getSubExpr(), seen, depth + 1);
+        return false;
+    }
+
+    bool unsigned_parameter(const Stmt* node,
+                            llvm::SmallPtrSetImpl<const VarDecl*>& seen,
+                            unsigned depth = 0) const {
+        if (!node || depth > 32) return false;
+        const auto* expr = dyn_cast<Expr>(node);
+        if (!expr || expr->getIntegerConstantExpr(context) || checked_range_boundary(expr))
+            return false;
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
+            const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+            if (!var) return false;
+            if (const auto* param = dyn_cast<ParmVarDecl>(var))
+                return param->getType().getNonReferenceType()->isUnsignedIntegerType();
+            if (!seen.insert(var).second) return false;
+            const auto* sources = assigned_sources(*ref, var);
+            if (var->hasInit() && unsigned_parameter(var->getInit(), seen, depth + 1)) return true;
+            if (sources)
+                for (const Expr* source : *sources)
+                    if (unsigned_parameter(source, seen, depth + 1)) return true;
+            if (var->hasInit() && checked_range_boundary(var->getInit()) && !sources) return false;
+            return var->getType().getNonReferenceType()->isUnsignedIntegerType();
+        }
+        if (isa<MemberExpr, ArraySubscriptExpr, CallExpr>(expr))
+            return expr->getType()->isUnsignedIntegerType();
+        if (const auto* conditional = dyn_cast<ConditionalOperator>(expr))
+            return unsigned_parameter(conditional->getTrueExpr(), seen, depth + 1) ||
+                   unsigned_parameter(conditional->getFalseExpr(), seen, depth + 1);
+        if (const auto* op = dyn_cast<BinaryOperator>(expr)) {
+            if (op->isComparisonOp() || op->isLogicalOp()) return false;
+            if (op->getOpcode() == BO_Comma || op->getOpcode() == BO_Assign)
+                return unsigned_parameter(op->getRHS(), seen, depth + 1);
+            return unsigned_parameter(op->getLHS(), seen, depth + 1) ||
+                   unsigned_parameter(op->getRHS(), seen, depth + 1);
+        }
+        if (const auto* op = dyn_cast<UnaryOperator>(expr)) {
+            if (op->getOpcode() != UO_Plus && op->getOpcode() != UO_Minus &&
+                op->getOpcode() != UO_Not)
+                return false;
+            return unsigned_parameter(op->getSubExpr(), seen, depth + 1);
+        }
+        if (const auto* cast = dyn_cast<CastExpr>(expr)) {
+            if (isa<ExplicitCastExpr>(cast) && cast->getType()->isUnsignedIntegerType())
+                return true;
+            return unsigned_parameter(cast->getSubExpr(), seen, depth + 1);
+        }
+        if (const auto* paren = dyn_cast<ParenExpr>(expr))
+            return unsigned_parameter(paren->getSubExpr(), seen, depth + 1);
+        return expr->getType()->isUnsignedIntegerType();
+    }
+
+    void check_relational(const Expr* op, const Expr* lhs, const Expr* rhs) {
+        if (op->isTypeDependent() || op->isValueDependent() ||
+            context.getSourceManager().isInSystemHeader(op->getExprLoc()))
+            return;
+        llvm::SmallPtrSet<const VarDecl*, 16> a, b;
+        const bool forward = str_length(lhs, a) && unsigned_parameter(rhs, b);
+        a.clear();
+        b.clear();
+        const bool reverse = str_length(rhs, a) && unsigned_parameter(lhs, b);
+        if (forward || reverse) {
+            const auto& source = context.getSourceManager();
+            const auto begin = source.getExpansionLoc(op->getBeginLoc());
+            const auto end = source.getExpansionLoc(op->getEndLoc());
+            if (!reported.insert({begin.getRawEncoding(), end.getRawEncoding()}).second) return;
+            auto& diagnostics = context.getDiagnostics();
+            const auto id = diagnostics.getCustomDiagID(
+                DiagnosticsEngine::Warning,
+                "Str length bounds must use signed or checked range integers");
+            diagnostics.Report(op->getExprLoc(), id) << op->getSourceRange();
+        }
+    }
+
+public:
+    explicit StrBoundVisitor(ASTContext& context) : context(context) {}
+    bool shouldVisitTemplateInstantiations() const { return true; }
+    bool VisitCastExpr(const CastExpr* cast) {
+        if (cast->isTypeDependent() || cast->isValueDependent() ||
+            cast->getCastKind() != CK_IntegralCast ||
+            context.getSourceManager().isInSystemHeader(cast->getExprLoc()))
+            return true;
+        const QualType dest = cast->getType();
+        if (dest->isDependentType() || !dest->isIntegerType() || dest->isBooleanType() ||
+            context.getTypeSize(dest) >= 64 || cast->getSubExpr()->getIntegerConstantExpr(context))
+            return true;
+        llvm::SmallPtrSet<const VarDecl*, 16> seen;
+        if (!str_length(cast->getSubExpr(), seen)) return true;
+        const auto& source = context.getSourceManager();
+        const auto begin = source.getExpansionLoc(cast->getBeginLoc());
+        const auto end = source.getExpansionLoc(cast->getEndLoc());
+        if (!reported_narrowing.insert({begin.getRawEncoding(), end.getRawEncoding()}).second)
+            return true;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(
+            DiagnosticsEngine::Warning, "Str length narrowing requires checked conversion");
+        diagnostics.Report(cast->getExprLoc(), id) << cast->getSourceRange();
+        return true;
+    }
+    bool VisitBinaryOperator(const BinaryOperator* op) {
+        if (op->isRelationalOp()) check_relational(op, op->getLHS(), op->getRHS());
+        return true;
+    }
+    bool VisitCXXRewrittenBinaryOperator(const CXXRewrittenBinaryOperator* op) {
+        const auto opcode = op->getOpcode();
+        if (opcode == BO_LT || opcode == BO_LE || opcode == BO_GT || opcode == BO_GE)
+            check_relational(op, op->getLHS(), op->getRHS());
+        return true;
+    }
+    bool VisitCXXOperatorCallExpr(const CXXOperatorCallExpr* op) {
+        const auto opcode = op->getOperator();
+        if (op->getNumArgs() == 2 && (opcode == OO_Less || opcode == OO_LessEqual ||
+                                      opcode == OO_Greater || opcode == OO_GreaterEqual))
+            check_relational(op, op->getArg(0), op->getArg(1));
+        return true;
+    }
+};
+
+class StrBoundConsumer : public ASTConsumer {
+    void HandleTranslationUnit(ASTContext& context) override {
+        StrBoundVisitor(context).TraverseDecl(context.getTranslationUnitDecl());
+    }
+};
+
+class StrBoundAction : public PluginASTAction {
+    std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
+        return std::make_unique<StrBoundConsumer>();
+    }
+    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>&) override {
+        return true;
+    }
+};
+
 class ExplicitCastStyleVisitor : public RecursiveASTVisitor<ExplicitCastStyleVisitor> {
     ASTContext& context;
 
@@ -1052,3 +1316,6 @@ static FrontendPluginRegistry::Add<AddressAdditionAction> address_addition_regis
 
 static FrontendPluginRegistry::Add<ExplicitCastStyleAction> cast_style_registration(
     "rut-explicit-cast-style", "Prohibit static_cast and C-style casts");
+
+static FrontendPluginRegistry::Add<StrBoundAction> str_bound_registration(
+    "rut-str-bound", "Require signed or checked Str length bounds");

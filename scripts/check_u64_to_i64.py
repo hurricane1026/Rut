@@ -12,6 +12,8 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 MESSAGE = 'u64 to i64 conversion requires a range proof'
+STR_BOUND_MESSAGE = 'Str length bounds must use signed or checked range integers'
+STR_NARROW_MESSAGE = 'Str length narrowing requires checked conversion'
 EXPLICIT_I64_MESSAGE = 'explicit non-i64 to i64 conversion requires a range proof'
 OVERFLOW_MESSAGE = 'checked arithmetic requires an explicit return from a nodiscard function'
 OVERFLOW_NODISCARD_MESSAGE = 'checked arithmetic status requires [[nodiscard]]'
@@ -29,7 +31,7 @@ TU_EXTENSIONS = {'.cc', '.cpp', '.cxx', '.c++', '.c'}
 SOURCE_EXTENSIONS = TU_EXTENSIONS | {'.h', '.hh', '.hpp', '.hxx', '.inc'}
 CAST_FOLDERS = ('src', 'include', 'tests', 'testing', 'bench', 'helpers')
 ARITHMETIC_MESSAGES = (ARITHMETIC_MESSAGE, NARROWING_MESSAGE)
-MESSAGES = (MESSAGE, EXPLICIT_I64_MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE, INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
+MESSAGES = (MESSAGE, STR_BOUND_MESSAGE, STR_NARROW_MESSAGE, EXPLICIT_I64_MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE, INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
             ADDRESS_MESSAGE, BIT_CAST_MESSAGE, VOID_DISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
             *CAST_MESSAGES, *ARITHMETIC_MESSAGES)
 DIAGNOSTIC = re.compile(
@@ -178,6 +180,12 @@ def main():
                         '-I', ROOT / 'include', '-std=c++23',
                         ROOT / 'scripts/clang/u64_to_i64_cases.cc'], check=True)
 
+    str_bound_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-str-bound']
+    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+                    str(args.plugin.resolve()), *str_bound_check, '-Xclang', '-verify',
+                    '-I', ROOT / 'include', '-std=c++23',
+                    ROOT / 'scripts/clang/str_bound_cases.cc'], check=True)
+
     overflow_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-overflow-result']
     subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *overflow_check, '-Xclang', '-verify',
@@ -258,7 +266,8 @@ def main():
         compiler = [args.clang, *flags, '-Wno-error', '-fno-color-diagnostics',
                     '-fdiagnostics-print-source-range-info']
         if production:
-            compiler += [*check, *overflow_check, *arithmetic_check, *nodiscard_check, *address_check]
+            compiler += ['-Werror=format', '-Wno-error=format-security',
+                         *check, *str_bound_check, *overflow_check, *arithmetic_check, *nodiscard_check, *address_check]
         else:
             compiler += load_plugin
         run = subprocess.run([*compiler, *cast_check], cwd=cwd,
