@@ -30,10 +30,10 @@ inline bool forward_target_transform_clean_prefix(Str value) {
     if (!length.try_set(value.len.value())) return false;
     constexpr auto kOne = range_int<1, 2>{};
     if (value.len.value() > 1 && value.ptr[(length - kOne).index()] != '/') return false;
-    for (u32 i = 0; i < value.len.value(); i++) {
+    for (u32 i = 1; i < value.len.value(); i++) {
         const u8 c = static_cast<u8>(value.ptr[i]);
         if (c < 0x21 || c == 0x7f || c == '%' || c == '?' || c == '#') return false;
-        if (i > 0 && value.ptr[i] == '/') {
+        if (value.ptr[i] == '/') {
             range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> position;
             if (!position.try_set(i) || value.ptr[(position - kOne).index()] == '/') return false;
         }
