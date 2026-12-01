@@ -4827,9 +4827,17 @@ lowering that function, and runtime state remains the ordinary opaque handle.
 Effects participate in the existing iteration and loop-exit target remapping,
 so skipped iterations and break/continue paths do not replay or hoist effects.
 Pure loop bindings retain their existing substitution model. Existing body and
-MIR block capacities still apply. Nested loops are supported, while timer
-operations in nested loop branch/failure bodies and loop/wait combinations
-remain rejected. Instances remain local to the calling shard and reuse
+MIR block capacities still apply. Guard failure bodies in static loops emit
+fresh initializer identities and ordered binding blocks per unrolled iteration.
+The fail edge enters those blocks; the success edge skips them. A scoped loop
+context resolves both iteration variables and preceding failure-body bindings,
+so aliases, admission fields and the final return/if reuse each evaluated
+result. This profile accepts nonoptional Bool/i32/i64/Str and timer-handle
+locals, rejecting nullable, fallible and composite bindings. Failure bodies
+keep their existing four-local capacity, and their
+binding blocks count toward the checked MIR block budget. Nested static loops
+use the same path. Timer operations in ordinary loop if/match branches and
+loop/wait combinations remain rejected. Instances remain local to the calling shard and reuse
 its configured callback without capturing request data. A timer's automatic
 declaration schedule is independent of dynamically created instances.
 

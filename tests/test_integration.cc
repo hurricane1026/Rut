@@ -1703,6 +1703,69 @@ TEST(timer_dsl, static_loop_timer_aliases_execute_once_and_obey_break_continue) 
     rir.destroy();
 }
 
+TEST(timer_dsl, static_loop_guard_failure_effects_execute_once_in_selected_iteration) {
+    using namespace rut;
+    const char* source =
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2, 3] { "
+        "guard n != 2 else { let h = tick.schedule(after: n * 10) let alias = h "
+        "let cancelled = alias.cancel() if cancelled && h.scheduled && alias.scheduled "
+        "{ return 204 } else { return 503 } } } return 500 }";
+    auto lexed = lex(Str{source, static_cast<u32>(strlen(source))});
+    REQUIRE(lexed);
+    auto ast = parse_file(lexed.value());
+    REQUIRE(ast);
+    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto hir = analyze_file(*ast_owned);
+    REQUIRE(hir);
+    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto mir = build_mir(*hir_owned);
+    REQUIRE(mir);
+    std::unique_ptr<MirModule> mir_owned(mir.value());
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(*mir_owned, rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    auto cg = jit::codegen(rir.module);
+    REQUIRE(cg.ok);
+    jit::JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto handler = reinterpret_cast<jit::HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(handler != nullptr);
+    struct Probe {
+        i32 scheduled = 0;
+        i32 cancelled = 0;
+        i64 delays[4]{};
+        i64 token = 0;
+    } probe;
+    TimerControl control{};
+    control.context = &probe;
+    control.schedule = [](void* context, const char*, u32, i64 delay) -> i64 {
+        auto& p = *static_cast<Probe*>(context);
+        if (p.scheduled >= 4) return -6;
+        p.delays[p.scheduled] = delay;
+        ++p.scheduled;
+        p.token = 0x123456789abc + static_cast<i64>(p.scheduled) * 64;
+        return p.token;
+    };
+    control.change = [](void* context, i64 token, i64, bool cancel) {
+        auto& p = *static_cast<Probe*>(context);
+        if (!cancel || token != p.token) return false;
+        ++p.cancelled;
+        p.token = 0;
+        return true;
+    };
+    ScopedTimerControl timer_scope(control);
+    jit::HandlerCtx context{};
+    auto result = jit::HandlerResult::unpack(handler(nullptr, &context, nullptr, 0, nullptr));
+    CHECK(result.action == jit::HandlerAction::ReturnStatus);
+    CHECK_EQ(result.status_code, 204);
+    CHECK_EQ(probe.scheduled, 1);
+    CHECK_EQ(probe.cancelled, 1);
+    CHECK_EQ(probe.delays[0], 20);
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(timer_dsl, wait_frame_preserves_handle_and_rejects_short_frames_before_effects) {
     using namespace rut;
     const char* source =

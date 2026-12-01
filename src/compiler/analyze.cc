@@ -17774,9 +17774,11 @@ static FrontendResult<void> analyze_guard_fail_body(const AstStatement& stmt,
                     next_local_ref_index(route, scoped_locals.data, scoped_locals.len);
                 route->timer_operation_expr =
                     inner.expr.kind == AstExprKind::MethodCall ? &inner.expr : nullptr;
+                route->timer_loop_stmt_ok = route->timer_in_static_loop;
                 auto init = analyze_expr(
                     inner.expr, route, mod, scoped_locals.data, scoped_locals.len, binding);
                 route->timer_operation_expr = nullptr;
+                route->timer_loop_stmt_ok = false;
                 if (!init) return core::make_unexpected(init.error());
                 const bool timer_effect = init->kind == HirExprKind::TimerSchedule ||
                                           init->kind == HirExprKind::TimerHandleCancel ||
@@ -17784,6 +17786,7 @@ static FrontendResult<void> analyze_guard_fail_body(const AstStatement& stmt,
                 if (inner.kind == AstStmtKind::Expr && !timer_effect)
                     return frontend_error(FrontendError::UnsupportedSyntax, inner.span);
                 body->lexical_timer_locals |= timer_effect;
+                body->iteration_timer_locals |= timer_effect && route->timer_in_static_loop;
                 // Mirror the route-level let handler's ArrayLit-at-RHS gate
                 // (MIR has no ArrayLit lowering yet).
                 if (init->kind == HirExprKind::ArrayLit)
@@ -17828,7 +17831,21 @@ static FrontendResult<void> analyze_guard_fail_body(const AstStatement& stmt,
             if (!is_last) return frontend_error(FrontendError::UnsupportedSyntax, inner.span);
             auto result = analyze_guard_fail_body(
                 inner, body, route, mod, scoped_locals.data, scoped_locals.len, binding);
-            if (result && body->lexical_timer_locals) {
+            if (result && body->iteration_timer_locals) {
+                for (u32 li = 0; li < body->locals.len; ++li) {
+                    const auto& local = body->locals[li];
+                    if (local.may_nil || local.may_error ||
+                        (local.type != HirTypeKind::Bool && local.type != HirTypeKind::I32 &&
+                         local.type != HirTypeKind::I64 && local.type != HirTypeKind::Str &&
+                         local.type != HirTypeKind::TimerHandle))
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            local.span,
+                            lit_str("loop timer failure bodies require nonoptional "
+                                    "Bool/i32/i64/Str or timer-handle locals"));
+                }
+            }
+            if (result && body->lexical_timer_locals && !body->iteration_timer_locals) {
                 // Keep actual bindings for effectful fail bodies. Pure fail-body
                 // locals otherwise use expression substitution during MIR building.
                 for (u32 bi = 0; bi < body->locals.len; ++bi)

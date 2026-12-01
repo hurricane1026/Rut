@@ -2005,14 +2005,30 @@ nested static loops; aliases and repeated reads reuse that iteration's result.
 Guards, `break` and `continue` keep their existing loop-control behavior. Timer
 operations before or after a loop keep their source order. The existing body
 local and unrolled-block limits apply, and bare timer methods count as effectful
-bindings. Timer operations inside a loop's nested branch/failure body remain
-unsupported; use a direct body operation after a guard instead. Loops cannot
-be combined with wait in the same route.
+bindings. A loop guard's failure body may also bind and call timer operations
+before a direct return or a final `if` with returning branches. Its bindings
+execute once, in order, only on the failing iteration; aliases and admission
+fields reuse the evaluated handle. These timer failure bodies accept
+nonoptional Bool/i32/i64/Str and timer-handle locals; recover optional/fallible
+initializers before binding. The existing four-local failure-body and
+unrolled-block limits apply. This includes guards inside nested static loops.
+Timer operations inside a loop's ordinary `if`/`match` branches remain
+unsupported. Loops cannot be combined with wait in the same route.
 
 ```swift
 for delay in [100, 200, 300] {
     let h = refresh.schedule(after: delay)
     guard h.scheduled else { return 503 }
+}
+```
+
+```swift
+for delay in [100, 200, 300] {
+    guard req.header("X-Allow") == "yes" else {
+        let h = refresh.schedule(after: delay)
+        let cancelled = h.cancel()
+        if cancelled && h.scheduled { return 403 } else { return 503 }
+    }
 }
 ```
 

@@ -2053,8 +2053,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             if (guard.fail_kind == HirGuard::FailKind::LoopBreak ||
                 guard.fail_kind == HirGuard::FailKind::LoopContinue)
                 return 0;
-            if (guard.fail_kind == HirGuard::FailKind::Body)
-                return guard.fail_body.body_kind == HirGuardBody::BodyKind::If ? 3u : 1u;
+            if (guard.fail_kind == HirGuard::FailKind::Body) {
+                const u32 local_blocks =
+                    guard.fail_body.iteration_timer_locals ? guard.fail_body.locals.len : 0;
+                return local_blocks +
+                       (guard.fail_body.body_kind == HirGuardBody::BodyKind::If ? 3u : 1u);
+            }
             u32 non_wildcard = 0;
             for (u32 ai = 0; ai < guard.fail_match_count; ai++) {
                 // one test block per non-wildcard arm, one case/default block per arm
@@ -2094,6 +2098,46 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         auto local_value = mir_value(local.init, module, &fn, body_ctx);
                         if (!local_value) return core::make_unexpected(local_value.error());
                         if (!fn.values.push(local_value.value()))
+                            return frontend_error(FrontendError::OutOfMemory, local.span);
+                        ForLoopCtx::LocalBinding binding{};
+                        binding.ref_index = local.ref_index;
+                        binding.value = &fn.values[fn.values.len - 1];
+                        if (!scoped_ctx.locals.push(binding))
+                            return frontend_error(FrontendError::TooManyItems, local.span);
+                    }
+                }
+                if (guard.fail_body.iteration_timer_locals) {
+                    if (ctx != nullptr) scoped_ctx = *ctx;
+                    body_ctx = &scoped_ctx;
+                    // Each iteration owns fresh initializer identities. Emit every
+                    // binding in order so handle aliases and repeated reads reuse
+                    // the evaluated result, including in the final condition.
+                    for (u32 li = 0; li < guard.fail_body.locals.len; ++li) {
+                        const auto& local = guard.fail_body.locals[li];
+                        auto value = mir_value(local.init, module, &fn, body_ctx);
+                        if (!value) return core::make_unexpected(value.error());
+                        if (!fn.values.push(value.value()))
+                            return frontend_error(FrontendError::OutOfMemory, local.span);
+                        const u32 value_index = fn.values.len - 1;
+                        MirBlock local_block{};
+                        local_block.label = fail_label();
+                        if (!local_block.effects.push({value_index, local.span, true}))
+                            return frontend_error(FrontendError::TooManyItems, local.span);
+                        local_block.term.kind = MirTerminatorKind::Branch;
+                        local_block.term.span = local.span;
+                        local_block.term.then_block = fn.blocks.len + 1;
+                        local_block.term.else_block = fn.blocks.len + 1;
+                        local_block.term.cond.kind = MirValueKind::BoolConst;
+                        local_block.term.cond.type = MirTypeKind::Bool;
+                        local_block.term.cond.bool_value = true;
+                        if (!fn.blocks.push(local_block))
+                            return frontend_error(FrontendError::TooManyItems, local.span);
+                        MirValue bound{};
+                        bound.kind = MirValueKind::BoundValue;
+                        bound.type = value->type;
+                        bound.shape_index = value->shape_index;
+                        bound.lhs = &fn.values[value_index];
+                        if (!fn.values.push(bound))
                             return frontend_error(FrontendError::OutOfMemory, local.span);
                         ForLoopCtx::LocalBinding binding{};
                         binding.ref_index = local.ref_index;
