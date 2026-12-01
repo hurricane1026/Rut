@@ -16,6 +16,7 @@ def main():
         source = path / "server.rut"
         source.write_text(
             'listen 127.0.0.1:0\n'
+            'variant Plan { delay(i32), none }\n'
             'timer once, after: 250ms, shard: 1 { return 204 }\n'
             'timer repeat, every: 20ms, shard: 1 { repeat.cancel() return 204 }\n'
             'timer callback { return 204 }\n'
@@ -129,6 +130,26 @@ def main():
             'route POST "/loop_if_nested" { for n in [1, 2] { for m in [1, 2] { '
             'if n * m == 4 { let h = callback.schedule(after: n * m * 100) '
             'h.reschedule(after: 100) h.cancel() return 204 } else { continue } } } return 500 }\n'
+            'route POST "/loop_match" { for n in [1, 2] { '
+            'match req.header("X-Allow").or("") { '
+            '"yes" if false => { let h = callback.schedule(after: 100) return 500 } '
+            '"yes" => { let delay = n * 100 guard delay > 0 else { return 500 } '
+            'let h = callback.schedule(after: delay) let alias = h let ok = alias.cancel() '
+            'if ok && h.scheduled && alias.scheduled { return 204 } else { return 503 } } '
+            '_ => { let h = callback.schedule(after: 100) let ok = h.cancel() '
+            'if ok { return 403 } else { return 503 } } } } return 500 }\n'
+            'route POST "/loop_match_guard" { for n in [1, 2] { match n { '
+            '1 => { guard req.header("X-Allow") == "yes" else { return 403 } '
+            'let h = callback.schedule(after: n * 100) h.cancel() return 204 } '
+            '_ => return 500 } } return 500 }\n'
+            'route POST "/loop_match_outer" { let h = callback.schedule(after: 1000) '
+            'for n in [1, 2] { for m in [1, 2] { match n * m { '
+            '1 => { h.reschedule(after: n * m * 100) h.cancel() return 204 } '
+            '_ => return 500 } } } return 500 }\n'
+            'route POST "/loop_match_payload" { let plan = Plan.delay(100) '
+            'for n in [1, 2] { match plan { '
+            '.delay(ms) => { let h = callback.schedule(after: ms + n) let ok = h.cancel() '
+            'if ok { return 204 } else { return 503 } } _ => return 500 } } return 500 }\n'
             'route POST "/loop_fire" { for n in [1, 2, 3] { '
             'let h = callback.schedule(after: 20) guard h.scheduled && h.error == "" '
             'else { return 503 } } return 204 }\n'
@@ -180,7 +201,8 @@ def main():
                         response = connection.getresponse()
                         response.read()
                         assert response.status == 204, (route, response.status, log_path.read_text())
-                    for route in ("/guarded", "/branch", "/guard_else", "/match", "/wait_branch", "/loop_if", "/loop_if_break"):
+                    for route in ("/guarded", "/branch", "/guard_else", "/match", "/wait_branch", "/loop_if", "/loop_if_break",
+                                  "/loop_match", "/loop_match_guard"):
                         for headers, expected in (({}, 403), ({"X-Allow": "yes"}, 204)):
                             connection.request("POST", route, headers=headers)
                             response = connection.getresponse()
@@ -244,7 +266,7 @@ def main():
                     assert starts() == stopped
                     for route in ("/loop_cancel", "/loop_control", "/loop_outer", "/loop_nested",
                                   "/loop_fail", "/loop_fail_skip", "/loop_fail_nested", "/loop_fail_outer",
-                                  "/loop_if_continue", "/loop_if_nested"):
+                                  "/loop_if_continue", "/loop_if_nested", "/loop_match_outer", "/loop_match_payload"):
                         connection.request("POST", route)
                         response = connection.getresponse()
                         response.read()

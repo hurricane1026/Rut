@@ -4844,8 +4844,16 @@ and return-block count before control targets are assigned, including when the
 opposite branch is a direct break/continue. Only the selected branch runs its
 timer operations. Guards and compound timer-if branches share the two existing
 body slots, preserving the compiler's inline memory bound. Compound branches
-ending in break/continue, timer operations in loop match arms, and loop/wait
-combinations remain rejected. Instances remain local to the calling shard and reuse
+ending in break/continue and loop/wait combinations remain rejected.
+Loop-match arms store their terminal timer sequence in the final existing
+arm guard slot. The prelude guard count excludes this storage-only entry;
+pattern/arm guards and real prelude guards run before the sequence. The case
+entry reserves the complete sequence's initializer and return blocks and uses
+the same scoped binding lowering, including prefix locals and payload bindings.
+Unselected arms and failed prelude guards do not enter it. Prefix and timer
+locals share the arm's four-local cap, and one prelude guard plus one terminal
+timer body fits its two existing guard slots. Guards after effects and nested
+matches within that sequence remain rejected. Instances remain local to the calling shard and reuse
 its configured callback without capturing request data. A timer's automatic
 declaration schedule is independent of dynamically created instances.
 
