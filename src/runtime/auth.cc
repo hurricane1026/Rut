@@ -24,12 +24,13 @@ Str auth_payload(Str authorization, Str scheme) {
 
 }  // namespace
 
-static bool bearer_bytes_valid(Str key, u32 maximum) {
-    if (key.ptr == nullptr || key.len.value() <= 0 || key.len.value() > maximum) return false;
+[[nodiscard]] static bool bearer_bytes_valid(Str key, i64 maximum) {
+    if (maximum < 0 || key.ptr == nullptr || key.len.value() <= 0 || key.len.value() > maximum)
+        return false;
     bool padding = false;
-    u32 data_len = 0;
-    for (u32 i = 0; i < key.len.value(); ++i) {
-        const auto kByte = static_cast<u8>(key.ptr[i]);
+    i64 data_len = 0;
+    for (i64 i = 0; i < key.len.value(); ++i) {
+        const auto kByte = byte_value(key.ptr[i]);
         if (kByte == '=') {
             padding = true;
             continue;

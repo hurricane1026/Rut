@@ -40,11 +40,12 @@ bool safe_field(Str name) {
             return false;
     return true;
 }
-bool wire_value(Str value, u32 max) {
-    if (!value.ptr || value.len.value() <= 0 || value.len.value() > max) return false;
-    for (u32 i = 0; i < value.len.value(); ++i)
-        if (static_cast<u8>(value.ptr[i]) < 0x21 || static_cast<u8>(value.ptr[i]) > 0x7e)
-            return false;
+[[nodiscard]] bool wire_value(Str value, i64 max) {
+    if (max < 0 || !value.ptr || value.len.value() <= 0 || value.len.value() > max) return false;
+    for (i64 i = 0; i < value.len.value(); ++i) {
+        const u8 byte = byte_value(value.ptr[i]);
+        if (byte < 0x21 || byte > 0x7e) return false;
+    }
     return true;
 }
 }  // namespace

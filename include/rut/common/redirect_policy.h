@@ -79,10 +79,11 @@ struct RedirectPolicySpec {
     Str body{};
 };
 
-inline bool redirect_policy_safe_text(Str value, u32 cap) {
-    if (value.ptr == nullptr || value.len.value() <= 0 || value.len.value() > cap) return false;
-    for (u32 i = 0; i < value.len.value(); i++) {
-        const u8 c = static_cast<u8>(value.ptr[i]);
+[[nodiscard]] inline bool redirect_policy_safe_text(Str value, i64 cap) {
+    if (cap < 0 || value.ptr == nullptr || value.len.value() <= 0 || value.len.value() > cap)
+        return false;
+    for (i64 i = 0; i < value.len.value(); i++) {
+        const u8 c = byte_value(value.ptr[i]);
         if (c < 0x20 || c == 0x7f) return false;
     }
     return true;
