@@ -1517,12 +1517,12 @@ static Str resolve_alias_target_leaf(const HirModule& mod, Str name) {
 static Str import_namespace_name(Str path, bool has_alias, Str alias) {
     if (has_alias) return alias;
     const char* ptr = path.ptr;
-    u32 len = path.len.value();
-    u32 start = 0;
-    for (u32 i = 0; i < len; i++) {
+    i64 len = path.len.value();
+    i64 start = 0;
+    for (i64 i = 0; i < len; i++) {
         if (ptr[i] == '/' || ptr[i] == '\\') start = i + 1;
     }
-    u32 end = len;
+    i64 end = len;
     if (end >= 4 && ptr[end - 4] == '.' && ptr[end - 3] == 'r' && ptr[end - 2] == 'u' &&
         ptr[end - 1] == 't')
         end -= 4;
@@ -1540,20 +1540,21 @@ static bool is_route_param_name_byte(char c) {
 }
 
 static bool route_path_has_param(Str path, Str name) {
-    u32 segment_start = 0;
+    i64 segment_start = 0;
     while (segment_start < path.len.value()) {
         while (segment_start < path.len.value() && path.ptr[segment_start] == '/') segment_start++;
-        u32 segment_end = segment_start;
+        i64 segment_end = segment_start;
         while (segment_end < path.len.value() && path.ptr[segment_end] != '/') segment_end++;
         if (segment_end > segment_start && path.ptr[segment_start] == ':') {
-            const u32 name_start = segment_start + 1;
-            u32 name_end = name_start;
+            const i64 name_start = segment_start + 1;
+            i64 name_end = name_start;
             while (name_end < segment_end && is_route_param_name_byte(path.ptr[name_end]))
                 name_end++;
             if (name_end == segment_end && name_end > name_start &&
                 Str{path.ptr + name_start, name_end - name_start}.eq(name))
                 return true;
         }
+        if (segment_end == path.len.value()) break;
         segment_start = segment_end + 1;
     }
     return false;
@@ -4621,7 +4622,7 @@ static FrontendResult<HirExpr> analyze_json_decode(const HirExpr& source,
         // JSON Pointer field names are compiler-owned and escaped, not pasted
         // into generated Rut source.
         std::string path = "/";
-        for (u32 j = 0; j < field.name.len.value(); ++j) {
+        for (i64 j = 0; j < field.name.len.value(); ++j) {
             const char c = field.name.ptr[j];
             if (c == '~')
                 path += "~0";
@@ -5494,8 +5495,8 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         } else if (expr.name.eq({"uniqueCookie", 12})) {
             if (out.str_value.len.value() == 0)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
-            for (u32 i = 0; i < out.str_value.len.value(); ++i)
-                if (!is_http_tchar(static_cast<u8>(out.str_value.ptr[i])))
+            for (i64 i = 0; i < out.str_value.len.value(); ++i)
+                if (!is_http_tchar(byte_value(out.str_value.ptr[i])))
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
             out.kind = HirExprKind::ReqUniqueCookie;
             out.may_nil = true;
@@ -5510,8 +5511,8 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                     (kQuery && !http_query_name_valid(out.str_value)))
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
                 if (!kQuery) {
-                    for (u32 i = 0; i < out.str_value.len.value(); ++i)
-                        if (!is_http_tchar(static_cast<u8>(out.str_value.ptr[i])))
+                    for (i64 i = 0; i < out.str_value.len.value(); ++i)
+                        if (!is_http_tchar(byte_value(out.str_value.ptr[i])))
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax, expr.span, expr.name);
                 }
@@ -7952,13 +7953,14 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                          (known.int_value < 0 || known.int_value > 65535 ||
                           !ws_valid_close_code(static_cast<u32>(known.int_value)))) ||
                         ((!kForward && i == 1) && !ws_valid_close_reason(known.str_value)) ||
-                        (kForward &&
-                         (known.str_value.len.value() > kWsMaxMessageCapacity ||
-                          known.str_value.len.value() > (scratch->ws_handler.max_message_size
-                                                             ? scratch->ws_handler.max_message_size
-                                                             : kWsTerminateMessageCapacity) ||
-                          (value->type == HirTypeKind::Str &&
-                           !ws_valid_text_payload(known.str_value)))))
+                        (kForward && (known.str_value.len.value() > kWsMaxMessageCapacity ||
+                                      known.str_value.len.value() >
+                                          range_int{scratch->ws_handler.max_message_size
+                                                        ? scratch->ws_handler.max_message_size
+                                                        : kWsTerminateMessageCapacity}
+                                              .to<i64>() ||
+                                      (value->type == HirTypeKind::Str &&
+                                       !ws_valid_text_payload(known.str_value)))))
                         return frontend_error(FrontendError::UnsupportedSyntax, call.args[i]->span);
                 }
                 if (kForward || i == 1) {
@@ -9752,10 +9754,10 @@ static FrontendResult<WsLenGuard> analyze_message_guard_cond(const AstExpr& cond
                     if (needle->len.value() == 0)
                         matched = true;
                     else if (needle->len.value() <= kText.len.value()) {
-                        const u32 kLast = kText.len.value() - needle->len.value();
-                        const u32 kFirst = cond.name.eq(lit_str("hasSuffix")) ? kLast : 0;
-                        const u32 kEnd = cond.name.eq(lit_str("contains")) ? kLast : kFirst;
-                        for (u32 offset = kFirst; offset <= kEnd; ++offset)
+                        const i64 kLast = kText.len.value() - needle->len.value();
+                        const i64 kFirst = cond.name.eq(lit_str("hasSuffix")) ? kLast : 0;
+                        const i64 kEnd = cond.name.eq(lit_str("contains")) ? kLast : kFirst;
+                        for (i64 offset = kFirst; offset <= kEnd; ++offset)
                             if (Str{kText.ptr + offset, needle->len.value()}.eq(needle.value())) {
                                 matched = true;
                                 break;
@@ -11787,11 +11789,11 @@ static FrontendResult<HirExpr> analyze_wait_result_expr(const AstExpr& expr, con
 
 static FrontendResult<Str> decoded_expression_string(Str raw, const HirModule& mod, Span span) {
     bool escaped = false;
-    for (u32 i = 0; i < raw.len.value(); ++i)
+    for (i64 i = 0; i < raw.len.value(); ++i)
         if (raw.ptr[i] == '\\') escaped = true;
     if (!escaped) return raw;
     std::string text;
-    for (u32 i = 0; i < raw.len.value(); ++i) {
+    for (i64 i = 0; i < raw.len.value(); ++i) {
         char c = raw.ptr[i];
         if (c != '\\') {
             text += c;
@@ -11859,7 +11861,12 @@ static FrontendResult<Str> decoded_expression_string(Str raw, const HirModule& m
                 char bytes[4];
                 json::Writer out{bytes};
                 out.utf8(cp);
-                text.append(bytes, out.len);
+                range_int<0, 5> physical_length;
+                if (!physical_length.try_set(out.len))
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          span,
+                                          lit_str("invalid Unicode scalar escape"));
+                text.append(bytes, physical_length.to_u64());
                 break;
             }
             default:
@@ -14246,7 +14253,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             return frontend_error(
                 FrontendError::UnsupportedSyntax, expr.span, lit_str("invalid environment name"));
         char key[256];
-        for (u32 i = 0; i < name.len.value(); ++i) {
+        for (i64 i = 0; i < name.len.value(); ++i) {
             if (name.ptr[i] == '\0' || name.ptr[i] == '=')
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.span,
@@ -23149,12 +23156,12 @@ static FrontendResult<HirModule*> analyze_file_internal(
     // false on any malformed input (non-digit, octet > 255, missing
     // dot, empty octet). `len` is the number of bytes at `s` to
     // consider (does NOT need to be NUL-terminated).
-    auto parse_ipv4 = [](const char* s, u32 len, u32& out_ip) -> bool {
+    auto parse_ipv4 = [](const char* s, i64 len, u32& out_ip) -> bool {
         u32 octets[4] = {0, 0, 0, 0};
         u32 octet_idx = 0;
         u32 digit_count = 0;
         u32 cur = 0;
-        for (u32 i = 0; i < len; i++) {
+        for (i64 i = 0; i < len; i++) {
             const char c = s[i];
             if (c == '.') {
                 if (digit_count == 0 || octet_idx >= 3) return false;
@@ -23243,13 +23250,13 @@ static FrontendResult<HirModule*> analyze_file_internal(
         // host, 1..65535 port) into (ip, port). Used by the backends-list
         // form; returns false on any malformed component.
         auto parse_host_port = [&](Str lit, u32& out_ip, u16& out_port) -> bool {
-            u32 colon_idx = 0xffffffffu;
-            for (u32 k = 0; k < lit.len.value(); k++)
+            i64 colon_idx = -1;
+            for (i64 k = 0; k < lit.len.value(); k++)
                 if (lit.ptr[k] == ':') colon_idx = k;
-            if (colon_idx == 0xffffffffu || colon_idx + 1 == lit.len.value()) return false;
+            if (colon_idx == -1 || colon_idx + 1 == lit.len.value()) return false;
             const Str host_part = {lit.ptr, colon_idx};
             u32 port_value = 0;
-            for (u32 k = colon_idx + 1; k < lit.len.value(); k++) {
+            for (i64 k = colon_idx + 1; k < lit.len.value(); k++) {
                 const char c = lit.ptr[k];
                 if (c < '0' || c > '9') return false;
                 port_value = port_value * 10 + static_cast<u32>(c - '0');
@@ -23296,17 +23303,17 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 // `at "host:port"` form — split on the LAST colon so a
                 // future IPv6 literal (`[::1]:8080`) can replace this
                 // without refactoring the field layout.
-                u32 colon_idx = 0xffffffffu;
-                for (u32 k = 0; k < lit.len.value(); k++) {
+                i64 colon_idx = -1;
+                for (i64 k = 0; k < lit.len.value(); k++) {
                     if (lit.ptr[k] == ':') colon_idx = k;
                 }
-                if (colon_idx == 0xffffffffu || colon_idx + 1 == lit.len.value()) {
+                if (colon_idx == -1 || colon_idx + 1 == lit.len.value()) {
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, item.upstream.addr_span, lit);
                 }
                 host_part = {lit.ptr, colon_idx};
                 port_value = 0;
-                for (u32 k = colon_idx + 1; k < lit.len.value(); k++) {
+                for (i64 k = colon_idx + 1; k < lit.len.value(); k++) {
                     const char c = lit.ptr[k];
                     if (c < '0' || c > '9') {
                         return frontend_error(
@@ -23337,7 +23344,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                   host_part.len.value() < sizeof(dns_name) &&
                                   item.upstream.failover_count == 0;
                 if (valid_name) {
-                    for (u32 j = 0; j < host_part.len.value(); ++j) {
+                    for (i64 j = 0; j < host_part.len.value(); ++j) {
                         if (host_part.ptr[j] == 0) valid_name = false;
                         dns_name[j] = host_part.ptr[j];
                     }
@@ -23402,8 +23409,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       item.span,
                                       lit_str("invalid active health header value"));
-            for (u32 j = 0; j < name.len.value(); ++j) entry.name[j] = name.ptr[j];
-            for (u32 j = 0; j < value.len.value(); ++j) entry.value[j] = value.ptr[j];
+            for (i64 j = 0; j < name.len.value(); ++j) entry.name[j] = name.ptr[j];
+            for (i64 j = 0; j < value.len.value(); ++j) entry.value[j] = value.ptr[j];
         }
         up.hc_host = item.upstream.hc_host_lit;
         up.hc_path = item.upstream.hc_path_lit;

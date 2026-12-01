@@ -25,10 +25,10 @@ bool ranges_overlap(const void* left, u32 left_length, const void* right, u32 ri
 
 bool valid_claim_string(Str value) {
     if (!value.ptr || value.len.value() <= 0 || value.len.value() > json::kMaxBytes) return false;
-    u32 position = 0;
+    i64 position = 0;
     while (position < value.len.value()) {
         u32 codepoint = 0;
-        if (!json::scalar(value, position, codepoint) || codepoint <= 0x1f || codepoint == 0x7f)
+        if (!json::scalar(value, &position, &codepoint) || codepoint <= 0x1f || codepoint == 0x7f)
             return false;
     }
     return true;
@@ -46,11 +46,14 @@ bool append_positive_integer(json::Writer& output, i64 value) {
     return output.ok;
 }
 
-bool base64url_encode(const u8* input, u32 input_length, char* output, u32 capacity, u32& length) {
+[[nodiscard]] bool base64url_encode(
+    const u8* input, i64 input_length, char* output, u32 capacity, u32& length) {
     length = 0;
+    u32 physical_input_length;
+    if (!range_int{input_length}.to(&physical_input_length)) return false;
     u32 encoded_length = 0;
     if (!rut_crypto_base64_encode_v1(
-            input, input_length, reinterpret_cast<u8*>(output), capacity, &encoded_length))
+            input, physical_input_length, reinterpret_cast<u8*>(output), capacity, &encoded_length))
         return false;
     for (u32 i = 0; i < encoded_length; ++i) {
         if (output[i] == '+')
@@ -178,7 +181,7 @@ bool issue(Str key,
                                     kSigningInput,
                                     sizeof(kSigningInput) / sizeof(kSigningInput[0]),
                                     reinterpret_cast<const u8*>(key.ptr),
-                                    key.len.value(),
+                                    key_length.to<u32>(),
                                     1,
                                     mac,
                                     sizeof(mac),

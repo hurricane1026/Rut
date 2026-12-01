@@ -108,13 +108,15 @@ PasswordTask PasswordWorker::submit(Str password, Str record) {
         password.len.value() > kPasswordMaxBytes || !record.ptr ||
         record.len.value() != kPasswordRecordBytes)
         return {};
+    range_int<1, __int128_t{kPasswordMaxBytes} + 1> password_length;
+    if (!password_length.try_set(password.len.value())) return {};
     for (u32 i = 0; i < kCapacity; ++i) {
         auto& slot = slots[i];
         if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != Empty) continue;
         // Only this producer publishes Empty slots; the worker cannot touch them.
-        for (u32 j = 0; j < password.len.value(); ++j) slot.password[j] = password.ptr[j];
-        for (u32 j = 0; j < record.len.value(); ++j) slot.record[j] = record.ptr[j];
-        slot.password_len = password.len.value();
+        for (i64 j = 0; j < password.len.value(); ++j) slot.password[j] = password.ptr[j];
+        for (i64 j = 0; j < record.len.value(); ++j) slot.record[j] = record.ptr[j];
+        slot.password_len = password_length.to<u32>();
         slot.generation = next_generation++;
         __atomic_store_n(&slot.state, static_cast<u32>(Queued), __ATOMIC_RELEASE);
         return {this, slot.generation, i};

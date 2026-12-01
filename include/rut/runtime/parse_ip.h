@@ -9,9 +9,9 @@ namespace rut {
 inline bool parse_ipv4_address(Str text, u32& output) {
     if (!text.ptr || text.len.value() < 7 || text.len.value() > 15) return false;
     u8 octets[4];
-    u32 pos = 0;
+    i64 pos = 0;
     for (u32 part = 0; part < 4; ++part) {
-        const u32 kStart = pos;
+        const i64 kStart = pos;
         u32 value = 0;
         while (pos < text.len.value() && text.ptr[pos] >= '0' && text.ptr[pos] <= '9') {
             if (pos - kStart == 3) return false;

@@ -93,8 +93,8 @@ inline bool redirect_policy_safe_target_path(Str value) {
     if (value.ptr == nullptr || value.len.value() <= 0 ||
         value.len.value() > kMaxRedirectTargetPathLen || value.ptr[0] != '/')
         return false;
-    for (u32 i = 0; i < value.len.value(); i++) {
-        const u8 c = static_cast<u8>(value.ptr[i]);
+    for (i64 i = 0; i < value.len.value(); i++) {
+        const u8 c = byte_value(value.ptr[i]);
         // Query and fragment are separate policy dimensions.  Keeping them
         // out of this field makes raw-query preservation unambiguous.
         if (c < 0x21 || c == 0x7f || c == '?' || c == '#') return false;
@@ -106,10 +106,10 @@ inline bool redirect_policy_safe_static_authority(Str value) {
     if (value.ptr == nullptr || value.len.value() <= 0 ||
         value.len.value() > kMaxRedirectStaticAuthorityLen)
         return false;
-    u32 label_len = 0;
+    i64 label_len = 0;
     bool previous_hyphen = false;
-    for (u32 i = 0; i < value.len.value(); i++) {
-        const u8 c = static_cast<u8>(value.ptr[i]);
+    for (i64 i = 0; i < value.len.value(); i++) {
+        const u8 c = byte_value(value.ptr[i]);
         if (c == '.') {
             if (label_len == 0 || previous_hyphen) return false;
             label_len = 0;

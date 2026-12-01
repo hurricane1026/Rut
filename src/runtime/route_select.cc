@@ -15,7 +15,7 @@ namespace {
 // the first a.len bytes are equal).
 bool is_strict_byte_prefix(Str a, Str b) {
     if (a.len.value() >= b.len.value()) return false;
-    for (u32 i = 0; i < a.len.value(); i++) {
+    for (i64 i = 0; i < a.len.value(); i++) {
         if (a.ptr[i] != b.ptr[i]) return false;
     }
     return true;
@@ -40,7 +40,7 @@ bool boundary_sensitive_after_prefix(Str shorter, Str longer) {
 
 bool path_has_param_segment(Str path) {
     bool at_segment_start = true;
-    for (u32 i = 0; i < path.len.value(); i++) {
+    for (i64 i = 0; i < path.len.value(); i++) {
         const char c = path.ptr[i];
         if (c == '/') {
             at_segment_start = true;

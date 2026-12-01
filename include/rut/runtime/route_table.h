@@ -1040,7 +1040,7 @@ private:
             for (u32 i = 0; i < exact_strict_local_response_binding_count; i++) {
                 const auto& binding = exact_strict_local_response_bindings[i];
                 if (binding.path_view != ExactPathView::Raw || binding.method != wanted ||
-                    raw_target.len.value() < binding.path_len)
+                    raw_target.len.value() < range_int{binding.path_len}.to<i64>())
                     continue;
                 bool equal = true;
                 for (u32 byte = 0; byte < binding.path_len; byte++)
@@ -1090,7 +1090,7 @@ private:
             return invalid;
         if (raw_target.ptr[0] != '/' || slash_normalized_path.ptr[0] != '/') return invalid;
         bool previous_slash = false;
-        for (u32 i = 0; i < slash_normalized_path.len.value(); i++) {
+        for (i64 i = 0; i < slash_normalized_path.len.value(); i++) {
             const char byte = slash_normalized_path.ptr[i];
             const u8 unsigned_byte = static_cast<u8>(byte);
             if (byte == '?' || byte == '#' || unsigned_byte < 0x20 || unsigned_byte == 0x7f ||
@@ -1104,7 +1104,7 @@ private:
             for (u32 i = 0; i < exact_strict_local_response_binding_count; i++) {
                 const auto& binding = exact_strict_local_response_bindings[i];
                 if (binding.path_view != view || binding.method != wanted ||
-                    target.len.value() < binding.path_len)
+                    target.len.value() < range_int{binding.path_len}.to<i64>())
                     continue;
                 bool equal = true;
                 for (u32 byte = 0; byte < binding.path_len; byte++)
@@ -2276,7 +2276,7 @@ private:
         u32 octet_idx = 0;
         u32 digit_count = 0;
         u32 cur = 0;
-        for (u32 i = 0; i < s.len.value(); i++) {
+        for (i64 i = 0; i < s.len.value(); i++) {
             const char c = s.ptr[i];
             if (c == '.') {
                 if (digit_count == 0 || octet_idx >= 3) return false;
@@ -2297,20 +2297,17 @@ private:
     }
 
     static bool parse_ipv4_cidr(Str s, u32& out_ip, u8& out_prefix_len) {
-        u32 slash_idx = 0xffffffffu;
-        for (u32 i = 0; i < s.len.value(); i++) {
+        i64 slash_idx = -1;
+        for (i64 i = 0; i < s.len.value(); i++) {
             if (s.ptr[i] == '/') {
-                if (slash_idx != 0xffffffffu) return false;
+                if (slash_idx != -1) return false;
                 slash_idx = i;
             }
         }
-        if (slash_idx == 0xffffffffu || slash_idx == 0 ||
-            range_int{slash_idx}.template to<i64>() + 1 >=
-                range_int{s.len.value()}.template to<i64>())
-            return false;
+        if (slash_idx == -1 || slash_idx == 0 || slash_idx + 1 >= s.len.value()) return false;
         if (!parse_ipv4_dotted({s.ptr, slash_idx}, out_ip)) return false;
         u32 prefix = 0;
-        for (u32 i = range_int{slash_idx}.template to<i64>() + 1; i < s.len.value(); i++) {
+        for (i64 i = slash_idx + 1; i < s.len.value(); i++) {
             const char c = s.ptr[i];
             if (c < '0' || c > '9') return false;
             prefix = u32(range_int{prefix}.template to<i64>() * 10 +
@@ -2321,23 +2318,16 @@ private:
         return true;
     }
     static bool parse_ipv4_range(Str s, u32& out_start_ip, u32& out_end_ip) {
-        u32 dash_idx = 0xffffffffu;
-        for (u32 i = 0; i < s.len.value(); i++) {
+        i64 dash_idx = -1;
+        for (i64 i = 0; i < s.len.value(); i++) {
             if (s.ptr[i] == '-') {
-                if (dash_idx != 0xffffffffu) return false;
+                if (dash_idx != -1) return false;
                 dash_idx = i;
             }
         }
-        if (dash_idx == 0xffffffffu || dash_idx == 0 ||
-            range_int{dash_idx}.template to<i64>() + 1 >=
-                range_int{s.len.value()}.template to<i64>())
-            return false;
+        if (dash_idx == -1 || dash_idx == 0 || dash_idx + 1 >= s.len.value()) return false;
         if (!parse_ipv4_dotted({s.ptr, dash_idx}, out_start_ip)) return false;
-        if (!parse_ipv4_dotted({s.ptr + range_int{dash_idx}.template to<i64>() + 1,
-                                u32(range_int{s.len.value()}.template to<i64>() -
-                                    range_int{dash_idx}.template to<i64>() - 1)},
-                               out_end_ip))
-            return false;
+        if (!parse_ipv4_dotted(s.slice(dash_idx + 1, s.len.value()), out_end_ip)) return false;
         return out_start_ip <= out_end_ip;
     }
 
@@ -2428,10 +2418,13 @@ public:
         }
         u16 idx;
         switch (dispatch_kind_) {
-            case DispatchKind::ArtJit:
-                idx = art_jit_fn_ ? art_jit_fn_(canon.ptr, canon.len.value(), method)
-                                  : art_state.match_canonical_key(canon, method);
+            case DispatchKind::ArtJit: {
+                u32 physical_length;
+                idx = art_jit_fn_ && canon.len.to(&physical_length)
+                          ? art_jit_fn_(canon.ptr, physical_length, method)
+                          : art_state.match_canonical_key(canon, method);
                 break;
+            }
             case DispatchKind::SegmentTrie:
                 idx = trie.match_key(canon, method, out_params, out_param_count, out_param_cap);
                 break;

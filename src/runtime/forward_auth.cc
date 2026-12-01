@@ -58,7 +58,7 @@ bool ForwardAuthPolicy::load(Str configuration) {
         return false;
     u32 seen = 0;
     endpoint.tls.enabled = true;
-    for (u32 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
+    for (i64 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
         json::Writer key{document.scratch};
         if (!document.string(document.nodes[n].key, key)) return false;
         const Str kName{document.scratch, key.len};
@@ -323,9 +323,13 @@ void ForwardAuthWorker::run() {
                         validate_response_header(
                             kName.ptr, kName.len.value(), kIdentity.ptr, kIdentity.len.value()) ==
                             HttpHeaderValidation::Ok) {
-                        slot.reply.status = 1;
-                        __builtin_memcpy(slot.reply.identity, kIdentity.ptr, kIdentity.len.value());
-                        slot.reply.identity_length = kIdentity.len.value();
+                        u32 identity_length = 0;
+                        if (kIdentity.len.to(&identity_length)) {
+                            __builtin_memcpy(
+                                slot.reply.identity, kIdentity.ptr, kIdentity.len.to_u64());
+                            slot.reply.identity_length = identity_length;
+                            slot.reply.status = 1;
+                        }
                     }
                 }
             }

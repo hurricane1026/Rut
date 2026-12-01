@@ -195,9 +195,9 @@ inline CacheRegistry& cache_registry() {
 
 // FNV-1a of the declaration name — the instance's identity across reloads.
 // Never returns 0 (0 marks an empty thread-local identity slot).
-inline u64 cache_instance_identity(const char* name, u32 name_len) {
+[[nodiscard]] inline u64 cache_instance_identity(const char* name, i64 name_len) {
     u64 h = 0xCBF29CE484222325ull;
-    for (u32 i = 0; i < name_len; i++) {
+    for (i64 i = 0; i < name_len; i++) {
         h ^= byte_value(name[i]);
         h *= 0x100000001B3ull;
     }

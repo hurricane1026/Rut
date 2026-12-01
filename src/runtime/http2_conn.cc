@@ -268,7 +268,7 @@ namespace {
             return 0;
         const auto field_size = name_len + value_len;
         const i64 kWorst = o + field_size.template to<i64>() +
-                           hpack_field_overhead(hs[i].name.len.value(), hs[i].value.len.value());
+                           hpack_field_overhead(name_len.to<u32>(), value_len.to<u32>());
         if (kWorst > output_capacity || kWorst - kFrameHeader.value() > kMaxAllowedFrameSize)
             return 0;
         const i64 kEncoded = hpack::encode_header(out + o, hs[i].name, hs[i].value);
@@ -390,9 +390,9 @@ namespace {
             !value_len.try_set(hdrs[i].value.len.value()))
             return 0;
         const auto field_size = name_len + value_len;
-        const i64 kWorst =
-            hb + field_size.template to<i64>() +
-            hpack_field_overhead(hdrs[i].name.len.value(), hdrs[i].value.len.value()) + kClReserve;
+        const i64 kWorst = hb + field_size.template to<i64>() +
+                           hpack_field_overhead(name_len.to<u32>(), value_len.to<u32>()) +
+                           kClReserve;
         if (kWorst > kCapacity.value()) return 0;
         // HTTP/2 header names MUST be lowercase (RFC 7540 §8.1.2); the route
         // config (or a proxied upstream) may hold mixed case (HTTP/1 tolerates it).
@@ -400,7 +400,7 @@ namespace {
         u8 lname[256];
         Str name = hdrs[i].name;
         if (name.len.value() <= sizeof(lname)) {
-            for (u32 j = 0; j < name.len.value(); j++) {
+            for (i64 j = 0; j < name.len.value(); j++) {
                 const u8 ch = byte_value(name.ptr[j]);
                 if (ch >= 'A' && ch <= 'Z') {
                     lname[j] = bounded_remainder<256>(ch | 0x20).to<u8>();
@@ -414,7 +414,7 @@ namespace {
             // an uppercase (invalid) HTTP/2 name, so reject the response (→ 502)
             // unless it's already all-lowercase. A >256-byte field name is
             // pathological regardless.
-            for (u32 j = 0; j < name.len.value(); j++) {
+            for (i64 j = 0; j < name.len.value(); j++) {
                 const char kC = name.ptr[j];
                 if (kC >= 'A' && kC <= 'Z') return 0;
             }
@@ -549,18 +549,18 @@ namespace {
 // '/' and any trailing '/' run, exclude query (?) and fragment (#).
 [[nodiscard]] Str h2_canon_path(Str path) {
     const char* p = path.ptr;
-    u32 end = 0;
+    i64 end = 0;
     while (end < path.len.value() && p[end] != '?' && p[end] != '#') end++;
-    u32 start = 0;
+    i64 start = 0;
     if (start < end && p[start] == '/') ++start;
-    while (end > start && *(p + range_int{end}.index() - 1) == '/') --end;
+    while (end > start && p[end - 1] == '/') --end;
     return path.slice(start, end);
 }
 
 [[nodiscard]] bool h2_value_to_i64(Str v, i64* out) {
     if (v.len.value() == 0) return false;
     i64 acc = 0;
-    for (u32 i = 0; i < v.len.value(); i++) {
+    for (i64 i = 0; i < v.len.value(); i++) {
         range_int<0, 10> digit;
         if (!digit.try_set(v.ptr[i] - '0')) return false;
         const i64 kDigit = digit.value();

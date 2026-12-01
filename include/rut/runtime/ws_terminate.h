@@ -230,8 +230,10 @@ struct WsInspector {
     bool set_echo_close_reason(Str reason) {
         if (reason.len.value() > kWsMaxCloseReasonBytes || (!reason.ptr && reason.len.value()))
             return false;
-        for (u32 i = 0; i < reason.len.value(); ++i) echo_close_storage[i] = reason.ptr[i];
-        echo_close_reason_len = reason.len.value();
+        u32 physical_length = 0;
+        if (!reason.len.to(&physical_length)) return false;
+        for (i64 i = 0; i < reason.len.value(); ++i) echo_close_storage[i] = reason.ptr[i];
+        echo_close_reason_len = physical_length;
         return true;
     }
     u16 close_code = 1000;

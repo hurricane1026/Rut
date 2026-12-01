@@ -52,14 +52,14 @@ namespace rut {
 // to the empty canon view {nullptr, 0}. Without this guard the
 // final `Str{ptr + lo, ...}` would do pointer arithmetic on nullptr
 // (technically UB even when the offset is 0), so we short-circuit.
-inline Str finalize_path_canonical(const char* ptr, u32 len) {
+[[nodiscard]] inline Str finalize_path_canonical(const char* ptr, i64 len) {
+    const Str path{ptr, len};
     if (ptr == nullptr) return Str{nullptr, 0};
-    u32 lo = 0;
+    i64 lo = 0;
     while (lo < len && ptr[lo] == '/') lo++;
-    u32 hi = len;
-    while (hi > lo && ptr[range_int{hi}.template to<i64>() - 1] == '/') --hi;
-    return Str{ptr + range_int{lo}.template to<i64>(),
-               u32(range_int{hi}.template to<i64>() - range_int{lo}.template to<i64>())};
+    i64 hi = len;
+    while (hi > lo && ptr[hi - 1] == '/') --hi;
+    return path.slice(lo, hi);
 }
 
 // Canonicalize a raw URI: scan for first '?'/'#' to find the canon-end
@@ -68,7 +68,7 @@ inline Str finalize_path_canonical(const char* ptr, u32 len) {
 // is handled cleanly via finalize_path_canonical's null guard.
 inline Str canonicalize_request(Str path) {
     if (path.ptr == nullptr) return Str{nullptr, 0};
-    u32 hi = 0;
+    i64 hi = 0;
     while (hi < path.len.value() && path.ptr[hi] != '?' && path.ptr[hi] != '#') hi++;
     return finalize_path_canonical(path.ptr, hi);
 }

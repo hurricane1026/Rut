@@ -246,7 +246,7 @@ u16 RouteTrie::match_key(Str path,
     if (!needs_backtracking_) {
         u16 current = 0;
         u16 winner = TrieNode::kInvalidRoute;
-        u32 position = 0;
+        i64 position = 0;
         u32 captured = 0;
         u32 winner_captures = 0;
         const u32 kCap = out_params && out_param_count
@@ -264,7 +264,7 @@ u16 RouteTrie::match_key(Str path,
             if (node.children.empty()) break;
             while (position < path.len.value() && path.ptr[position] == '/') ++position;
             if (position == path.len.value()) break;
-            const u32 kStart = position;
+            const i64 kStart = position;
             while (position < path.len.value() && path.ptr[position] != '/') ++position;
             // The scan starts at kStart and only advances toward path.len.
             const Str kValue = path.slice(kStart, position);

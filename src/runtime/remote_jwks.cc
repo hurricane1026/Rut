@@ -103,27 +103,29 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
 }
 }  // namespace
 
-bool RemoteJwks::load(json::Document& document, u32 node) {
+[[nodiscard]] bool RemoteJwks::load(json::Document& document, i64 node) {
     *this = {};
-    if (!document.valid || node >= document.count) return false;
+    if (!document.valid || node < 0 || node >= document.count) return false;
     RemoteJwks next;
     if (document.nodes[node].kind != json::Kind::Object) return false;
     u32 fields = 0;
-    for (u32 entry = document.nodes[node].child; entry != json::kNone;
+    for (i64 entry = document.nodes[node].child; entry != json::kNone;
          entry = document.nodes[entry].next) {
         json::Writer name{document.scratch};
         if (!document.string(document.nodes[entry].key, name)) return false;
         const Str kKey{document.scratch, name.len};
         if (kKey.eq(lit_str("allowedAddresses"))) {
             if (document.nodes[entry].kind != json::Kind::Array) return false;
-            for (u32 n = document.nodes[entry].child; n != json::kNone;
+            for (i64 n = document.nodes[entry].child; n != json::kNone;
                  n = document.nodes[n].next) {
                 if (next.allowed_count == 8) return false;
                 auto& address = next.allowed_addresses[next.allowed_count++];
                 json::Writer value{address, sizeof(address) - 1};
                 if (!document.string(n, value) || !value.ok || !value.len) return false;
                 address[value.len] = 0;
-                if (strlen(address) != value.len) return false;
+                StrLength value_length;
+                if (!value_length.try_set(value.len) || strlen(address) != value_length.to_u64())
+                    return false;
             }
             fields |= 256;
             continue;
@@ -435,7 +437,7 @@ u32 jwks_response_retry_after(const ParsedResponse& response, u32 cap_seconds) {
             (kValue.len.value() > 1 && kValue.ptr[0] == '0'))
             return 0;
         seen = true;
-        for (u32 j = 0; j < kValue.len.value(); ++j)
+        for (i64 j = 0; j < kValue.len.value(); ++j)
             if (!append_decimal_digit(kValue.ptr[j], &delay)) return 0;
     }
     return delay < cap_seconds ? delay : cap_seconds;
@@ -560,7 +562,7 @@ bool jwks_discovery_valid(json::Document& document, Str body, const RemoteJwks& 
                               configuration.endpoint.path);
     UriLength expected_length;
     if (!expected_length.try_set(size)) return false;
-    for (u32 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
+    for (i64 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
         json::Writer key{document.scratch};
         if (!document.string(document.nodes[n].key, key)) return false;
         const Str name{document.scratch, key.len};
@@ -597,6 +599,8 @@ bool jwks_dns_answer(Str packet,
     if (!packet.ptr || !query.ptr || !query_size.try_set(query.len.value()) ||
         packet.len.value() > kJwksDnsMessageLimit || packet.len.value() < query.len.value())
         return false;
+    range_int<17, __int128_t{kJwksDnsMessageLimit} + 1> packet_size;
+    if (!packet_size.try_set(packet.len.value())) return false;
     const auto* bytes = reinterpret_cast<const u8*>(packet.ptr);
     if (memcmp(packet.ptr, query.ptr, 2) != 0 || (read16(bytes + 2) & 0xfa4f) != 0x8000 ||
         read16(bytes + 4) != 1 || read16(bytes + 8) || read16(bytes + 10) ||
@@ -615,7 +619,7 @@ bool jwks_dns_answer(Str packet,
     bool boundaries[512]{};
     char current[254]{};
     u32 question_end = 12;
-    if (!jwks_dns_name(bytes, packet.len.value(), &question_end, boundaries, current) ||
+    if (!jwks_dns_name(bytes, packet_size.to<u32>(), &question_end, boundaries, current) ||
         question_end != query_tail.to<u32>())
         return false;
     const u8* question_tail = bytes + range_int{question_end}.index();
@@ -628,12 +632,12 @@ bool jwks_dns_answer(Str packet,
         bool used = false;
     };
     Record records[kMaxAnswers]{};
-    u32 offset = query.len.value();
+    u32 offset = query_size.to<u32>();
     u32 min_ttl = ~u32{0};
-    const auto wire_size = range_int{packet.len.value()};
+    const auto wire_size = packet_size;
     for (u32 i = 0; i < answers; ++i) {
         auto& record = records[i];
-        if (!jwks_dns_name(bytes, packet.len.value(), &offset, boundaries, record.owner))
+        if (!jwks_dns_name(bytes, packet_size.to<u32>(), &offset, boundaries, record.owner))
             return false;
         const auto cursor = range_int{offset};
         auto record_data = cursor;
@@ -654,7 +658,7 @@ bool jwks_dns_answer(Str packet,
         const i64 record_end = (record_data + range_int{size}).value();
         if (record_end < 0 || record_end > wire_size || !end.try_set(record_end)) return false;
         if (record.type == 5) {
-            if (!jwks_dns_name(bytes, packet.len.value(), &offset, boundaries, record.target) ||
+            if (!jwks_dns_name(bytes, packet_size.to<u32>(), &offset, boundaries, record.target) ||
                 offset != end.value())
                 return false;
         } else if (record.type == kRecordType) {
@@ -1069,7 +1073,7 @@ bool JwksFetch::advance_dns_https(u64 now) {
         if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "Age", 3)) continue;
         if (seen_age || !header.value.len.value() || header.value.len.value() > 10) return false;
         u32 age = 0;
-        for (u32 j = 0; j < header.value.len.value(); ++j) {
+        for (i64 j = 0; j < header.value.len.value(); ++j) {
             if (!append_decimal_digit(header.value.ptr[j], &age)) return false;
         }
         if (age && age >= result.ttl_seconds) return false;

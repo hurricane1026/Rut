@@ -136,30 +136,30 @@ inline constexpr BytesReadSpec bytes_read_spec(Op op) {
             return {};
     }
 }
-inline constexpr u32 kMaxBytes = 8192;
-inline constexpr u32 kMaxNodes = 2048;
-inline constexpr u32 kMaxDepth = 64;
-inline constexpr u32 kNone = 0xffffffffu;
+inline constexpr i64 kMaxBytes = 8192;
+inline constexpr i64 kMaxNodes = 2048;
+inline constexpr i64 kMaxDepth = 64;
+inline constexpr i64 kNone = -1;
 
 struct Writer {
     char* data;
-    u32 cap = kMaxBytes;
-    u32 len = 0;
+    i64 cap = kMaxBytes;
+    i64 len = 0;
     bool ok = true;
     void put(char c) {
-        if (len == cap) {
+        if (!ok || !data || cap < 0 || len < 0 || len >= cap) {
             ok = false;
             return;
         }
         data[len++] = c;
     }
     void text(Str s) {
-        if ((s.len.value() != 0 && !s.ptr) || len > cap ||
-            s.len.value() > range_int{cap}.template to<i64>() - range_int{len}.template to<i64>()) {
+        if (!ok || cap < 0 || len < 0 || len > cap || (s.len.value() != 0 && (!s.ptr || !data)) ||
+            s.len.value() > cap - len) {
             ok = false;
             return;
         }
-        for (u32 i = 0; i < s.len.value(); ++i) data[len++] = s.ptr[i];
+        for (i64 i = 0; i < s.len.value(); ++i) data[len++] = s.ptr[i];
     }
     void utf8(u32 cp) {
         if (cp < 0x80)
@@ -180,10 +180,13 @@ struct Writer {
     }
 };
 
-inline bool hex4(Str s, u32& p, u32& cp) {
-    if (!s.ptr || s.len.value() > UINT32_MAX || p > s.len.value()) return false;
+[[nodiscard]] inline bool hex4(Str s, i64* cursor, u32* codepoint) {
+    if (!cursor || !codepoint) return false;
+    auto& p = *cursor;
+    auto& cp = *codepoint;
+    if (!s.ptr || p < 0 || p > s.len.value()) return false;
     cp = 0;
-    for (u32 i = 0; i < 4; ++i) {
+    for (i64 i = 0; i < 4; ++i) {
         if (p == s.len.value()) return false;
         const char c = s.ptr[p++];
         u32 d;
@@ -202,14 +205,17 @@ inline bool hex4(Str s, u32& p, u32& cp) {
 
 // Consume one Unicode scalar from a raw UTF-8 string. Reject overlong forms,
 // surrogates, truncated sequences, stray continuations and values above U+10FFFF.
-inline bool scalar(Str s, u32& p, u32& cp) {
-    if (!s.ptr || s.len.value() > UINT32_MAX || p >= s.len.value()) return false;
+[[nodiscard]] inline bool scalar(Str s, i64* cursor, u32* codepoint) {
+    if (!cursor || !codepoint) return false;
+    auto& p = *cursor;
+    auto& cp = *codepoint;
+    if (!s.ptr || p < 0 || p >= s.len.value()) return false;
     const u8 c = static_cast<u8>(s.ptr[p++]);
     if (c < 128) {
         cp = c;
         return true;
     }
-    u32 n;
+    i64 n;
     u32 min;
     if (c >= 0xc2 && c <= 0xdf) {
         n = 1;
@@ -225,7 +231,7 @@ inline bool scalar(Str s, u32& p, u32& cp) {
         cp = c & 7;
     } else
         return false;
-    for (u32 i = 0; i < n; ++i) {
+    for (i64 i = 0; i < n; ++i) {
         if (p >= s.len.value()) return false;
         const u8 d = static_cast<u8>(s.ptr[p++]);
         if ((d & 0xc0) != 0x80) return false;
@@ -234,8 +240,10 @@ inline bool scalar(Str s, u32& p, u32& cp) {
     return cp >= min && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff);
 }
 
-inline bool decode(Str s, u32& p, Writer& out) {
-    if (!s.ptr || s.len.value() > UINT32_MAX || p >= s.len.value() || s.ptr[p] != '"') return false;
+[[nodiscard]] inline bool decode(Str s, i64* cursor, Writer& out) {
+    if (!cursor) return false;
+    auto& p = *cursor;
+    if (!s.ptr || p < 0 || p >= s.len.value() || s.ptr[p] != '"') return false;
     ++p;
     while (p < s.len.value()) {
         if (s.ptr[p] == '"') {
@@ -273,14 +281,13 @@ inline bool decode(Str s, u32& p, Writer& out) {
                     cp = 9;
                     break;
                 case 'u': {
-                    if (!hex4(s, p, cp)) return false;
+                    if (!hex4(s, &p, &cp)) return false;
                     if (cp >= 0xd800 && cp <= 0xdbff) {
-                        if (s.len.value() - range_int{p}.template to<i64>() < 2 ||
-                            s.ptr[p] != '\\' || s.ptr[range_int{p}.template to<i64>() + 1] != 'u')
+                        if (s.len.value() - p < 2 || s.ptr[p] != '\\' || s.ptr[p + 1] != 'u')
                             return false;
-                        p = wrapping_add(range_int{p}.template to<u32>(), u32{2});
+                        p += 2;
                         u32 lo;
-                        if (!hex4(s, p, lo) || lo < 0xdc00 || lo > 0xdfff) return false;
+                        if (!hex4(s, &p, &lo) || lo < 0xdc00 || lo > 0xdfff) return false;
                         range_int<0xd800, 0xdc00> high;
                         range_int<0xdc00, 0xe000> low;
                         if (!high.try_set(cp) || !low.try_set(lo)) return false;
@@ -296,7 +303,7 @@ inline bool decode(Str s, u32& p, Writer& out) {
                     return false;
             }
         } else {
-            if (!scalar(s, p, cp) || cp < 32) return false;
+            if (!scalar(s, &p, &cp) || cp < 32) return false;
         }
         out.utf8(cp);
     }
@@ -304,12 +311,14 @@ inline bool decode(Str s, u32& p, Writer& out) {
 }
 
 inline bool quote(Str s, Writer& out) {
-    if ((s.len.value() != 0 && !s.ptr) || s.len.value() > out.cap) return false;
+    if (!out.ok || out.cap < 0 || out.len < 0 || out.len > out.cap ||
+        (s.len.value() != 0 && !s.ptr) || s.len.value() > out.cap)
+        return false;
     out.put('"');
-    u32 p = 0;
+    i64 p = 0;
     while (p < s.len.value()) {
         u32 cp;
-        if (!scalar(s, p, cp)) return false;
+        if (!scalar(s, &p, &cp)) return false;
         if (cp == '"' || cp == '\\') {
             out.put('\\');
             out.put(static_cast<char>(cp));
@@ -327,21 +336,21 @@ inline bool quote(Str s, Writer& out) {
 
 struct Node {
     Kind kind = Kind::Null;
-    u32 start = 0;
-    u32 end = 0;
-    u32 child = kNone;
-    u32 next = kNone;
-    u32 key = kNone;
+    i64 start = 0;
+    i64 end = 0;
+    i64 child = kNone;
+    i64 next = kNone;
+    i64 key = kNone;
 };
 
 // Caller owns bounded workspace; no malloc, standard library or global state.
 struct Document {
     Node nodes[kMaxNodes];
-    u32 count = 0;
+    i64 count = 0;
     Str source{};
     char scratch[kMaxBytes];
     char other[kMaxBytes];
-    u32 p = 0;
+    i64 p = 0;
     bool valid = true;
 
     void whitespace() {
@@ -356,54 +365,57 @@ struct Document {
         }
         return false;
     }
-    Str raw(u32 i) const { return source.slice(nodes[i].start, nodes[i].end); }
-    bool string(u32 i, Writer& w) const {
-        if (i >= count || i >= kMaxNodes) return false;
-        u32 start = nodes[i].start;
-        return nodes[i].kind == Kind::String && decode(source, start, w);
+    [[nodiscard]] Str raw(i64 i) const {
+        if (i < 0 || i >= count || i >= kMaxNodes) return {};
+        return source.slice(nodes[i].start, nodes[i].end);
     }
-    bool key_equal(u32 a, u32 b) {
+    [[nodiscard]] bool string(i64 i, Writer& w) const {
+        if (i < 0 || i >= count || i >= kMaxNodes) return false;
+        i64 start = nodes[i].start;
+        return nodes[i].kind == Kind::String && decode(source, &start, w);
+    }
+    [[nodiscard]] bool key_equal(i64 a, i64 b) {
         Writer x{scratch}, y{other};
         return string(a, x) && string(b, y) && Str{scratch, x.len}.eq({other, y.len});
     }
-    u32 parse_value(u32 depth) {
+    [[nodiscard]] i64 parse_value(i64 depth) {
         whitespace();
-        if (depth > kMaxDepth || count == kMaxNodes || p == source.len.value()) {
+        if (depth < 0 || depth > kMaxDepth || count < 0 || count >= kMaxNodes || p < 0 ||
+            p >= source.len.value()) {
             valid = false;
             return kNone;
         }
-        const u32 id = count++;
+        const i64 id = count++;
         nodes[id] = {};
         nodes[id].start = p;
         const char c = source.ptr[p];
         if (c == '"') {
             nodes[id].kind = Kind::String;
             Writer w{scratch};
-            if (!decode(source, p, w)) valid = false;
+            if (!decode(source, &p, w)) valid = false;
         } else if (c == '[' || c == '{') {
             nodes[id].kind = c == '[' ? Kind::Array : Kind::Object;
             ++p;
             whitespace();
             const char close = c == '[' ? ']' : '}';
-            u32 last = kNone;
+            i64 last = kNone;
             if (!take(close)) {
                 while (valid) {
-                    u32 key = kNone;
+                    i64 key = kNone;
                     if (c == '{') {
                         whitespace();
                         if (p == source.len.value() || source.ptr[p] != '"') {
                             valid = false;
                             break;
                         }
-                        key =
-                            parse_value(wrapping_add(range_int{depth}.template to<u32>(), u32{1}));
+                        key = parse_value(depth + 1);
                         whitespace();
                         if (!valid || !take(':')) {
                             valid = false;
                             break;
                         }
                         // Reject decoded duplicate member names, including escaped aliases.
-                        for (u32 n = nodes[id].child; n != kNone; n = nodes[n].next) {
+                        for (i64 n = nodes[id].child; n != kNone; n = nodes[n].next) {
                             if (key_equal(nodes[n].key, key)) {
                                 valid = false;
                                 break;
@@ -411,8 +423,7 @@ struct Document {
                         }
                     }
                     if (!valid) break;
-                    const u32 child =
-                        parse_value(wrapping_add(range_int{depth}.template to<u32>(), u32{1}));
+                    const i64 child = parse_value(depth + 1);
                     if (!valid) break;
                     nodes[child].key = key;
                     if (last == kNone)
@@ -432,14 +443,11 @@ struct Document {
             const Str token = c == 'n'   ? lit_str("null")
                               : c == 't' ? lit_str("true")
                                          : lit_str("false");
-            range_int<0, __int128_t{UINT32_MAX} + 1> token_len;
-            u32 token_end = 0;
-            if (source.len.value() - range_int{p}.template to<i64>() < token.len.value() ||
-                !token_len.try_set(token.len.value()) ||
-                !(range_int{p} + token_len).to(&token_end) || !source.slice(p, token_end).eq(token))
+            if (source.len.value() - p < token.len.value() ||
+                !source.slice(p, p + token.len.value()).eq(token))
                 valid = false;
             else
-                p = token_end;
+                p += token.len.value();
             nodes[id].kind = c == 'n' ? Kind::Null : Kind::Boolean;
         } else {
             nodes[id].kind = Kind::Number;
@@ -452,13 +460,13 @@ struct Document {
                         ++p;
             }
             if (valid && take('.')) {
-                const u32 start = p;
+                const i64 start = p;
                 while (p < source.len.value() && source.ptr[p] >= '0' && source.ptr[p] <= '9') ++p;
                 if (p == start) valid = false;
             }
             if (valid && (take('e') || take('E'))) {
                 if (!take('+')) take('-');
-                const u32 start = p;
+                const i64 start = p;
                 while (p < source.len.value() && source.ptr[p] >= '0' && source.ptr[p] <= '9') ++p;
                 if (p == start) valid = false;
             }
@@ -475,36 +483,35 @@ struct Document {
         whitespace();
         return valid = valid && p == s.len.value();
     }
-    u32 size(u32 id) const {
-        u32 n = 0;
-        for (u32 i = nodes[id].child; i != kNone; i = nodes[i].next) ++n;
+    [[nodiscard]] i64 size(i64 id) const {
+        if (id < 0 || id >= count || id >= kMaxNodes) return 0;
+        i64 n = 0;
+        for (i64 i = nodes[id].child; i != kNone; i = nodes[i].next) {
+            if (i < 0 || i >= count || i >= kMaxNodes) return 0;
+            ++n;
+        }
         return n;
     }
-    u32 at(u32 id, u32 index) const {
-        u32 n = nodes[id].child;
+    [[nodiscard]] i64 at(i64 id, i64 index) const {
+        if (id < 0 || id >= count || id >= kMaxNodes || index < 0) return kNone;
+        i64 n = nodes[id].child;
         while (n != kNone && index != 0) {
+            if (n < 0 || n >= count || n >= kMaxNodes) return kNone;
             n = nodes[n].next;
             --index;
         }
-        return n;
+        return n >= 0 && n < count && n < kMaxNodes ? n : kNone;
     }
-    [[nodiscard]] static bool index(Str s, u32* out) {
-        if (!s.ptr || !out || s.len.value() <= 0 || (s.len.value() > 1 && s.ptr[0] == '0'))
+    [[nodiscard]] static bool index(Str s, i64* out) {
+        if (!s.ptr || !out || s.len.value() <= 0 || s.ptr[0] < '0' || s.ptr[0] > '9' ||
+            (s.len.value() > 1 && s.ptr[0] == '0'))
             return false;
-        u32 result = 0;
-        for (u32 i = 0; i < s.len.value(); ++i) {
-            const u8 byte = byte_value(s.ptr[i]);
-            if (byte < '0' || byte > '9') return false;
-            static_assert('0' == 0x30 && '9' == 0x39);
-            const auto digit = bounded_remainder<16>(byte);
-            if (!(range_int(result).scaled_by<10>() + digit).to(&result)) return false;
-        }
-        *out = result;
-        return true;
+        return parse_integer<true>(s, out);
     }
     // RFC 6901 string form, not URI-fragment form. Empty pointer selects root.
-    u32 pointer(Str path) {
-        u32 id = 0, pos = 0;
+    [[nodiscard]] i64 pointer(Str path) {
+        if (!valid || count <= 0 || count > kMaxNodes) return kNone;
+        i64 id = 0, pos = 0;
         if ((path.len.value() != 0 && !path.ptr) || path.len.value() > kMaxBytes) return kNone;
         while (pos < path.len.value()) {
             if (path.ptr[pos++] != '/') return kNone;
@@ -526,12 +533,13 @@ struct Document {
             if (!token.ok) return kNone;
             const Str key{other, token.len};
             if (nodes[id].kind == Kind::Array) {
-                u32 n;
+                i64 n;
                 if (!index(key, &n)) return kNone;
                 id = at(id, n);
             } else if (nodes[id].kind == Kind::Object) {
-                u32 found = kNone;
-                for (u32 n = nodes[id].child; n != kNone; n = nodes[n].next) {
+                i64 found = kNone;
+                for (i64 n = nodes[id].child; n != kNone; n = nodes[n].next) {
+                    if (n < 0 || n >= count || n >= kMaxNodes) return kNone;
                     Writer decoded{scratch};
                     if (!string(nodes[n].key, decoded)) return kNone;
                     if (Str{scratch, decoded.len}.eq(key)) {
@@ -542,16 +550,17 @@ struct Document {
                 id = found;
             } else
                 return kNone;
-            if (id == kNone) return kNone;
+            if (id < 0 || id >= count || id >= kMaxNodes) return kNone;
         }
         return id;
     }
-    bool write(u32 id,
-               Writer& w,
-               u32 replace = kNone,
-               Str value = {},
-               bool remove = false,
-               u32 append = kNone) {
+    [[nodiscard]] bool write(i64 id,
+                             Writer& w,
+                             i64 replace = kNone,
+                             Str value = {},
+                             bool remove = false,
+                             i64 append = kNone) {
+        if (id < 0 || id >= count || id >= kMaxNodes) return false;
         if (id == replace) {
             if (!remove) w.text(value);
             return w.ok;
@@ -569,7 +578,8 @@ struct Document {
         const bool obj = n.kind == Kind::Object;
         w.put(obj ? '{' : '[');
         bool first = true;
-        for (u32 child = n.child; child != kNone; child = nodes[child].next) {
+        for (i64 child = n.child; child != kNone; child = nodes[child].next) {
+            if (child < 0 || child >= count || child >= kMaxNodes) return false;
             if (child == replace && remove) continue;
             if (!first) w.put(',');
             first = false;
@@ -637,14 +647,14 @@ inline bool apply(
     }
     if (op == Op::Stringify) return d.write(0, w);
     if (op == Op::Get) {
-        const u32 id = d.pointer(b);
+        const i64 id = d.pointer(b);
         if (id == kNone) return false;
         view = d.raw(id);
         return true;
     }
     if (op == Op::At) {
-        if (kind != Kind::Array || number < 0 || static_cast<u64>(number) > kMaxNodes) return false;
-        const u32 id = d.at(0, static_cast<u32>(number));
+        if (kind != Kind::Array || number < 0 || number > kMaxNodes) return false;
+        const i64 id = d.at(0, number);
         if (id == kNone) return false;
         view = d.raw(id);
         return true;
@@ -701,7 +711,7 @@ inline bool apply(
         if (kind != Kind::Object) return false;
         w.put('[');
         bool first = true;
-        for (u32 n = d.nodes[0].child; n != kNone; n = d.nodes[n].next) {
+        for (i64 n = d.nodes[0].child; n != kNone; n = d.nodes[n].next) {
             if (!first) w.put(',');
             first = false;
             if (!d.write(d.nodes[n].key, w)) return false;
@@ -711,7 +721,7 @@ inline bool apply(
     }
     if (op == Op::Member) {
         if (kind != Kind::Object) return false;
-        for (u32 n = d.nodes[0].child; n != kNone; n = d.nodes[n].next) {
+        for (i64 n = d.nodes[0].child; n != kNone; n = d.nodes[n].next) {
             Writer key{d.scratch};
             if (!d.string(d.nodes[n].key, key)) return false;
             if (Str{d.scratch, key.len}.eq(b)) return d.write(0, w, n, c);
@@ -727,7 +737,7 @@ inline bool apply(
         return kind == Kind::Array && d.write(0, w, kNone, b, false, 0);
     }
     if (op == Op::Set || op == Op::Remove || op == Op::Append) {
-        const u32 id = d.pointer(b);
+        const i64 id = d.pointer(b);
         if (id == kNone) return false;
         if (op == Op::Remove && id == 0) return false;
         if (op == Op::Append) {

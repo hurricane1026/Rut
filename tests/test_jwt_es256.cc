@@ -33,8 +33,8 @@ TEST(jwt_es256, published_rfc_decode_and_failure_publication) {
     REQUIRE(verifier.init(key));
     json::Document document;
     char payload[8192];
-    u32 length = 42;
-    REQUIRE(jwt_es256_decode(verifier, document, kEs256Token, payload, sizeof(payload), length));
+    i64 length = 42;
+    REQUIRE(jwt_es256_decode(verifier, document, kEs256Token, payload, sizeof(payload), &length));
     CHECK(length > 0);
     CHECK(document.valid);
     CHECK(document.source.ptr == payload);
@@ -48,18 +48,23 @@ TEST(jwt_es256, published_rfc_decode_and_failure_publication) {
                                 {token, kEs256Token.len.value()},
                                 payload,
                                 sizeof(payload),
-                                length));
+                                &length));
         CHECK_EQ(length, 0u);
         CHECK(!document.valid);
         CHECK_EQ(document.count, 0u);
         CHECK(document.source.ptr == nullptr);
         token[i] = original;
     }
-    CHECK(!jwt_es256_decode(verifier, document, kEs256Token, payload, 1, length));
-    CHECK(!jwt_es256_decode(verifier, document, {nullptr, 1}, payload, sizeof(payload), length));
+    payload[0] = 'z';
+    length = 42;
+    CHECK_FALSE(jwt_es256_decode(verifier, document, kEs256Token, payload, -1, &length));
+    CHECK_EQ(length, 0);
+    CHECK_EQ(payload[0], 'z');
+    CHECK(!jwt_es256_decode(verifier, document, kEs256Token, payload, 1, &length));
+    CHECK(!jwt_es256_decode(verifier, document, {nullptr, 1}, payload, sizeof(payload), &length));
     length = 42;
     CHECK(
-        !jwt_es256_decode(verifier, document, {"x", INT64_MAX}, payload, sizeof(payload), length));
+        !jwt_es256_decode(verifier, document, {"x", INT64_MAX}, payload, sizeof(payload), &length));
     CHECK_EQ(length, 0u);
     CHECK_FALSE(document.valid);
 
@@ -72,7 +77,7 @@ TEST(jwt_es256, published_rfc_decode_and_failure_publication) {
                               1300819300,
                               payload,
                               sizeof(payload),
-                              length));
+                              &length));
     CHECK(!document.valid);
 }
 
@@ -85,7 +90,7 @@ TEST(jwt_es256, authenticated_algorithm_header_and_claims_rejections) {
     REQUIRE(policies.activate(0));
     json::Document document;
     char payload[8192], token[16384];
-    u32 length = 0;
+    i64 length = 0;
     auto check = [&](Str header, Str claims) {
         const Str signed_token = fixture.sign(header, claims, token);
         if (signed_token.empty()) return false;
@@ -151,7 +156,7 @@ TEST(jwt_es256, shard_activation_configuration_ownership_and_revocation) {
     REQUIRE(policies.load(configurations, 1));
     json::Document document;
     char payload[8192], token[4096];
-    u32 length = 0;
+    i64 length = 0;
     Str signed_token = fixture.sign(test::Es256Fixture::header, test::Es256Fixture::claims, token);
     CHECK(!policies.verify(
         0, policy, document, signed_token, 1700000000, payload, sizeof(payload), &length));
@@ -308,7 +313,7 @@ TEST(jwt_es256, explicit_type_binds_protected_header_before_identity_publication
             for (u32 policy = 0; policy < 2; ++policy) {
                 json::Document document;
                 REQUIRE(document.parse(lit_str("{}")));
-                u32 length = 99;
+                i64 length = 99;
                 allocations = 0;
                 tracking = true;
                 const bool accepted = policies.verify(shard,
@@ -339,7 +344,7 @@ TEST(jwt_es256, explicit_type_binds_protected_header_before_identity_publication
                            token);
     REQUIRE(value.len.value());
     json::Document document;
-    u32 length = 99;
+    i64 length = 99;
     CHECK(!policies.verify(0, typed, document, value, 100, payload, sizeof(payload), &length));
     CHECK_EQ(length, 0u);
     CHECK(!document.valid);
@@ -398,7 +403,7 @@ TEST(jwt_es256, explicit_type_configuration_is_bounded_owned_and_strict) {
         Es256VerifierSet keys;
         REQUIRE(keys.init(policy.keys()));
         json::Document document;
-        u32 length = 0;
+        i64 length = 0;
         Str selected;
         CHECK(jwt_es256_validate_set(keys,
                                      document,
@@ -408,7 +413,7 @@ TEST(jwt_es256, explicit_type_configuration_is_bounded_owned_and_strict) {
                                      100,
                                      payload,
                                      sizeof(payload),
-                                     length,
+                                     &length,
                                      selected,
                                      policy.required_type()));
         CHECK(selected.eq(lit_str("current")));
@@ -423,7 +428,7 @@ TEST(jwt_es256, explicit_type_configuration_is_bounded_owned_and_strict) {
                                           100,
                                           payload,
                                           sizeof(payload),
-                                          length,
+                                          &length,
                                           selected,
                                           bad));
             CHECK_EQ(selected.len.value(), 0u);
@@ -439,7 +444,7 @@ TEST(jwt_es256, explicit_type_configuration_is_bounded_owned_and_strict) {
                                       100,
                                       payload,
                                       sizeof(payload),
-                                      length,
+                                      &length,
                                       selected,
                                       {nullptr, 1}));
         CHECK_EQ(selected.len.value(), 0u);
@@ -460,7 +465,7 @@ TEST(jwt_es256, failed_type_policy_does_not_leak_into_separately_trusted_jwks_im
     json::Document document;
     REQUIRE(document.parse(fixture.policy));
     Str jwks;
-    for (u32 node = document.nodes[0].child; node != json::kNone;
+    for (i64 node = document.nodes[0].child; node != json::kNone;
          node = document.nodes[node].next) {
         json::Writer name{document.scratch};
         REQUIRE(document.string(document.nodes[node].key, name));
@@ -476,7 +481,7 @@ TEST(jwt_es256, failed_type_policy_does_not_leak_into_separately_trusted_jwks_im
     const Str value = fixture.sign(test::Es256Fixture::header, test::Es256Fixture::claims, token);
     REQUIRE(value.len.value());
     Str selected;
-    u32 length = 0;
+    i64 length = 0;
     CHECK(jwt_es256_validate_set(keys,
                                  document,
                                  value,
@@ -485,7 +490,7 @@ TEST(jwt_es256, failed_type_policy_does_not_leak_into_separately_trusted_jwks_im
                                  1700000000,
                                  payload,
                                  sizeof(payload),
-                                 length,
+                                 &length,
                                  selected,
                                  policy.required_type()));
 }

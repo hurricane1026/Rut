@@ -17,12 +17,12 @@ struct Tokens {
 };
 bool parse_tokens(Str text, Tokens& tokens) {
     if (text.len.value() > kMaxHttpTokenListBytes || (text.len.value() && !text.ptr)) return false;
-    u32 offset = 0;
+    i64 offset = 0;
     while (offset < text.len.value() && (text.ptr[offset] == ' ' || text.ptr[offset] == '\t'))
         ++offset;
     if (offset == text.len.value()) return true;
     while (offset < text.len.value()) {
-        const u32 kStart = offset;
+        const i64 kStart = offset;
         while (offset < text.len.value() && is_http_tchar(byte_value(text.ptr[offset]))) ++offset;
         if (offset == kStart || tokens.count == kMaxHttpTokenListItems) return false;
         tokens.values[tokens.count++] = text.slice(kStart, offset);
@@ -40,34 +40,36 @@ bool parse_tokens(Str text, Tokens& tokens) {
 bool valid_origin(Str origin) {
     if (!origin.ptr || !origin.len.value() || origin.len.value() > 2048) return false;
     if (origin.eq(lit_str("null"))) return true;
-    u32 start = 0;
+    i64 start = 0;
     if (origin.len.value() > 7 && Str{origin.ptr, 7}.eq(lit_str("http://"))) start = 7;
     if (origin.len.value() > 8 && Str{origin.ptr, 8}.eq(lit_str("https://"))) start = 8;
     if (!start) return false;
-    u32 end = start;
+    i64 end = start;
     if (origin.ptr[start] == '[') {
         while (end < origin.len.value() && origin.ptr[end] != ']') ++end;
         if (end == origin.len.value()) return false;
         ++start;
         const Str literal = origin.slice(start, end);
         if (literal.empty() || literal.len.value() >= INET6_ADDRSTRLEN) return false;
-        for (u32 i = 0; i < literal.len.value(); ++i) {
+        for (i64 i = 0; i < literal.len.value(); ++i) {
             const char kC = literal.ptr[i];
             const bool kHex =
                 (kC >= '0' && kC <= '9') || (kC >= 'a' && kC <= 'f') || (kC >= 'A' && kC <= 'F');
             if (!kHex && kC != ':' && kC != '.') return false;
         }
         char address[INET6_ADDRSTRLEN]{};
-        __builtin_memcpy(address, literal.ptr, literal.len.value());
+        __builtin_memcpy(address, literal.ptr, literal.len.to_u64());
         in6_addr parsed{};
         if (inet_pton(AF_INET6, address, &parsed) != 1) return false;
         ++end;
     } else {
-        u32 label_start = start;
+        i64 label_start = start;
         while (end < origin.len.value() && origin.ptr[end] != ':') {
             const char kC = origin.ptr[end];
             if (kC == '.') {
-                if (end == label_start || *(origin.ptr + range_int{end}.index() - 1) == '-')
+                range_int<1, 2049> position;
+                if (end == label_start || !position.try_set(end) ||
+                    origin.ptr[(position - range_int<1, 2>{}).index()] == '-')
                     return false;
                 label_start = end;
                 ++label_start;
@@ -79,7 +81,9 @@ bool valid_origin(Str origin) {
             ++end;
         }
         if (end == start || end == label_start) return false;
-        if (*(origin.ptr + range_int{end}.index() - 1) == '-') return false;
+        range_int<1, 2049> position;
+        if (!position.try_set(end) || origin.ptr[(position - range_int<1, 2>{}).index()] == '-')
+            return false;
     }
     if (end == origin.len.value()) return true;
     if (origin.ptr[end] != ':') return false;
@@ -122,17 +126,19 @@ bool http_origin_list_allows(Str allowed, Str origin, bool credentials) {
     if (origin.len.value() && !valid_origin(origin)) return false;
     if (allowed.eq(lit_str("*"))) return !credentials;
     bool found = origin.len.value() == 0;
-    u32 offset = 0;
-    u32 count = 0;
+    i64 offset = 0;
+    i64 count = 0;
     while (offset < allowed.len.value()) {
         while (offset < allowed.len.value() &&
                (allowed.ptr[offset] == ' ' || allowed.ptr[offset] == '\t'))
             ++offset;
-        const u32 kStart = offset;
+        const i64 kStart = offset;
         while (offset < allowed.len.value() && allowed.ptr[offset] != ',') ++offset;
-        u32 end = offset;
+        i64 end = offset;
         while (end > kStart) {
-            const char last = *(allowed.ptr + range_int{end}.index() - 1);
+            range_int<1, __int128_t{kMaxHttpTokenListBytes} + 1> position;
+            if (!position.try_set(end)) return false;
+            const char last = allowed.ptr[(position - range_int<1, 2>{}).index()];
             if (last != ' ' && last != '\t') break;
             --end;
         }

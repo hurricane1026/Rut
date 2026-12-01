@@ -30,7 +30,7 @@ bool net_endpoint(Str configuration, bool datagram, NetEndpoint& endpoint) {
     thread_local json::Document doc;
     if (!doc.parse(configuration) || doc.nodes[0].kind != json::Kind::Object) return false;
     u32 seen = 0;
-    for (u32 n = doc.nodes[0].child; n != json::kNone; n = doc.nodes[n].next) {
+    for (i64 n = doc.nodes[0].child; n != json::kNone; n = doc.nodes[n].next) {
         json::Writer key{doc.scratch};
         if (!doc.string(doc.nodes[n].key, key)) return false;
         const Str name{doc.scratch, key.len};

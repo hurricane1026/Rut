@@ -17,18 +17,18 @@ constexpr auto kAcceptLength =
     range_int<kWsHandshakeAcceptLength, __int128_t{kWsHandshakeAcceptLength} + 1>{};
 constexpr auto kAcceptCapacity = kAcceptLength + range_int<1, 2>{};
 
-bool name_is(Str name, const char* value, u32 length) {
+[[nodiscard]] bool name_is(Str name, const char* value, i64 length) {
     return name.len.value() == length &&
            http_header_name_eq_ci(name.ptr, name.len.value(), value, length);
 }
 
 Str trim_ows(Str value) {
     if (value.ptr == nullptr) return value;
-    u32 start = 0;
-    u32 end = value.len.value();
+    i64 start = 0;
+    i64 end = value.len.value();
     while (start < end && (value.ptr[start] == ' ' || value.ptr[start] == '\t')) ++start;
     while (end > start) {
-        const char last = *(value.ptr + range_int{end}.index() - 1);
+        const char last = value.ptr[end - 1];
         if (last != ' ' && last != '\t') break;
         --end;
     }
@@ -85,19 +85,19 @@ bool protocol_token_valid(Str token) {
 
 [[nodiscard]] bool token_was_offered_before(const ParsedRequest& request,
                                             i64 current_header,
-                                            u32 current_start,
+                                            i64 current_start,
                                             Str candidate) {
     for (i64 i = 0; i <= current_header; i++) {
         const Header& header = request.headers[i];
         if (!name_is(header.name, "sec-websocket-protocol", 22)) continue;
-        u32 start = 0;
+        i64 start = 0;
         for (;;) {
-            u32 end = start;
+            i64 end = start;
             while (end < header.value.len.value() && header.value.ptr[end] != ',') end++;
             if (i == current_header && start >= current_start) return false;
             const Str kPrevious = trim_ows(header.value.slice(start, end));
             if (kPrevious.len.value() == candidate.len.value() &&
-                __builtin_memcmp(kPrevious.ptr, candidate.ptr, candidate.len.value()) == 0)
+                __builtin_memcmp(kPrevious.ptr, candidate.ptr, candidate.len.to_u64()) == 0)
                 return true;
             if (end == header.value.len.value()) break;
             start = end;
@@ -112,9 +112,9 @@ bool request_protocols_valid(const ParsedRequest& request, u32* out_canonical_le
     for (i64 i = 0; i < request.header_count; i++) {
         const Header& header = request.headers[i];
         if (!name_is(header.name, "sec-websocket-protocol", 22)) continue;
-        u32 start = 0;
+        i64 start = 0;
         for (;;) {
-            u32 end = start;
+            i64 end = start;
             while (end < header.value.len.value() && header.value.ptr[end] != ',') end++;
             const Str kToken = trim_ows(header.value.slice(start, end));
             if (!protocol_token_valid(kToken) ||
@@ -143,7 +143,7 @@ bool offered_protocol_exists(const u8* storage, u32 offers_len, Str candidate) {
         i64 end = start;
         while (end < offers_len && offers[end] != ',') ++end;
         if (end - start == range_int{candidate.len.value()}.template to<i64>() &&
-            __builtin_memcmp(offers + start, candidate.ptr, candidate.len.value()) == 0)
+            __builtin_memcmp(offers + start, candidate.ptr, candidate.len.to_u64()) == 0)
             return true;
         start = end;
         ++start;
@@ -164,9 +164,9 @@ bool append_request_protocols(const ParsedRequest& request,
         const Header& header = request.headers[i];
         if (!name_is(header.name, "sec-websocket-protocol", 22)) continue;
         const Str kValue = header.value;
-        u32 start = 0;
+        i64 start = 0;
         for (;;) {
-            u32 end = start;
+            i64 end = start;
             while (end < kValue.len.value() && kValue.ptr[end] != ',') end++;
             const Str kToken = trim_ows(kValue.slice(start, end));
             if (!protocol_token_valid(kToken)) return false;
@@ -209,9 +209,9 @@ bool encode_accept(Str key, u8* out, u32 out_capacity) {
 }
 
 bool connection_value_is_valid(Str value, bool* has_upgrade) {
-    u32 start = 0;
+    i64 start = 0;
     for (;;) {
-        u32 end = start;
+        i64 end = start;
         while (end < value.len.value() && value.ptr[end] != ',') end++;
         const Str kItem = trim_ows(value.slice(start, end));
         if (!protocol_token_valid(kItem)) return false;
@@ -225,8 +225,8 @@ bool connection_value_is_valid(Str value, bool* has_upgrade) {
 }
 
 bool upgrade_protocol_valid(Str protocol, bool* is_websocket) {
-    u32 slash = protocol.len.value();
-    for (u32 i = 0; i < protocol.len.value(); i++) {
+    i64 slash = protocol.len.value();
+    for (i64 i = 0; i < protocol.len.value(); i++) {
         if (protocol.ptr[i] != '/') continue;
         if (slash != protocol.len.value()) return false;
         slash = i;
@@ -245,9 +245,9 @@ bool upgrade_protocol_valid(Str protocol, bool* is_websocket) {
 }
 
 bool request_upgrade_value_is_valid(Str value, bool* offers_websocket) {
-    u32 start = 0;
+    i64 start = 0;
     for (;;) {
-        u32 end = start;
+        i64 end = start;
         while (end < value.len.value() && value.ptr[end] != ',') end++;
         const Str kItem = trim_ows(value.slice(start, end));
         if (!upgrade_protocol_valid(kItem, offers_websocket)) return false;
@@ -392,9 +392,9 @@ WsHandshakeRequestResult ws_prepare_handshake(const u8* request,
         for (i64 i = 0; i < parsed.header_count; i++) {
             const Header& header = parsed.headers[i];
             if (!name_is(header.name, "sec-websocket-protocol", 22)) continue;
-            u32 start = 0;
+            i64 start = 0;
             for (;;) {
-                u32 end = start;
+                i64 end = start;
                 while (end < header.value.len.value() && header.value.ptr[end] != ',') end++;
                 offered |= trim_ows(header.value.slice(start, end)).eq(required_subprotocol);
                 if (end == header.value.len.value()) break;

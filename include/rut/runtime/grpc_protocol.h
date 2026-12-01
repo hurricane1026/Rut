@@ -5,7 +5,7 @@
 namespace rut {
 inline bool grpc_header_name(Str name, Str expected) {
     if (name.len.value() != expected.len.value()) return false;
-    for (u32 i = 0; i < name.len.value(); i++) {
+    for (i64 i = 0; i < name.len.value(); i++) {
         char c = name.ptr[i];
         if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
         if (c != expected.ptr[i]) return false;
@@ -15,7 +15,7 @@ inline bool grpc_header_name(Str name, Str expected) {
 inline bool grpc_content_type(Str value) {
     constexpr Str prefix{"application/grpc", 16};
     if (value.len.value() < prefix.len.value()) return false;
-    for (u32 i = 0; i < prefix.len.value(); i++) {
+    for (i64 i = 0; i < prefix.len.value(); i++) {
         char c = value.ptr[i];
         if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
         if (c != prefix.ptr[i]) return false;

@@ -359,7 +359,7 @@ inline u32 h2_pump_outbound(Http2Conn& h2, u8* out, u32 cap, H2PumpStatus& statu
 // / Transfer-Encoding / Content-Length, but a route's response(headers:) set can
 // still carry keep-alive / proxy-connection / upgrade / te — drop those on the h2
 // path so a compliant client doesn't reject the response as malformed.
-inline bool h2_is_prohibited_response_header(const char* name, u32 len) {
+[[nodiscard]] inline bool h2_is_prohibited_response_header(const char* name, i64 len) {
     return http_header_name_eq_ci(name, len, "connection", 10) ||
            http_header_name_eq_ci(name, len, "keep-alive", 10) ||
            http_header_name_eq_ci(name, len, "proxy-connection", 16) ||
@@ -591,14 +591,14 @@ inline u32 h2_synth_h1_request(const hpack::Header* hs, u32 n, u8* out, u32 cap)
     if (method.len.value() == 0 || path.len.value() == 0) return 0;
 
     u32 o = 0;
-    auto put = [&](const char* s, u32 len) -> bool {
-        if (o > cap || range_int{len}.template to<i64>() >
-                           range_int{cap}.template to<i64>() - range_int{o}.template to<i64>())
+    auto put = [&](const char* s, i64 len) -> bool {
+        if (len < 0 || o > cap || len > range_int{cap}.to<i64>() - range_int{o}.to<i64>())
             return false;
-        for (u32 i = 0; i < len; i++) {
-            out[range_int{o}.template to<i64>()] = byte_value(s[i]);
-            o = wrapping_add(range_int{o}.template to<u32>(), u32{1});
-        }
+        range_int<0, __int128_t{UINT32_MAX} + 1> end;
+        if (!end.try_set(range_int{o}.to<i64>() + len)) return false;
+        const i64 start = range_int{o}.to<i64>();
+        for (i64 i = 0; i < len; i++) out[start + i] = byte_value(s[i]);
+        o = end.to<u32>();
         return true;
     };
     if (!put(method.ptr, method.len.value()) || !put(" ", 1) || !put(path.ptr, path.len.value()) ||

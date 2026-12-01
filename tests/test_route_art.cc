@@ -11,6 +11,10 @@
 #include <string>
 #include <vector>
 
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
+
 using namespace rut;
 
 namespace {
@@ -148,6 +152,44 @@ TEST(route_art, method_post_put_patch_are_distinct) {
     CHECK_EQ(t.match(S("/x"), kRouteMethodPatch), 30u);
     CHECK_EQ(t.match(S("/x"), 'G'), TrieNode::kInvalidRoute);
 }
+
+#if defined(__linux__)
+namespace {
+u32 art_jit_probe_calls = 0;
+u16 art_jit_probe(const char*, u32, u8) {
+    ++art_jit_probe_calls;
+    return 0;
+}
+}  // namespace
+
+TEST(route_config, wide_canonical_path_falls_back_to_native_art) {
+    constexpr size_t kLength = size_t{UINT32_MAX} + 2;
+    void* mapping = mmap(nullptr,
+                         kLength,
+                         PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
+                         -1,
+                         0);
+    if (mapping == MAP_FAILED) SKIP("large sparse mapping unavailable");
+    struct Mapping {
+        void* ptr;
+        ~Mapping() { munmap(ptr, kLength); }
+    } cleanup{mapping};
+    auto* bytes = static_cast<char*>(mapping);
+    bytes[0] = 'x';
+    bytes[1] = 'y';
+    bytes[2] = 'z';
+    bytes[kLength - 1] = 'x';
+    RouteConfig cfg;
+    REQUIRE(cfg.add_static("/xy", 0, 200));
+    cfg.install_art_jit_fn(&art_jit_probe);
+    art_jit_probe_calls = 0;
+    CHECK(cfg.match_canonical(lit_str("xy"), 0) != nullptr);
+    CHECK_EQ(art_jit_probe_calls, 1u);
+    CHECK(cfg.match_canonical({bytes, kLength}, 0) == nullptr);
+    CHECK_EQ(art_jit_probe_calls, 1u);
+}
+#endif
 
 TEST(route_config, post_put_patch_are_distinct_on_art_dispatch) {
     RouteConfig cfg;

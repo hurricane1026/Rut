@@ -1041,6 +1041,14 @@ static u32 count_upstream_send_ops(const SmallLoop& loop, const Connection& conn
 
 // Replacing a header the client sent twice must replace the first AND drop the
 // rest, so the client's value can't survive past the override.
+TEST(header_validation, casefold_comparison_keeps_signed_length) {
+    CHECK_FALSE(http_header_name_eq_ci("x", 4294967296L, "", 0));
+    CHECK_FALSE(http_header_name_eq_ci("x", -1, "x", -1));
+    CHECK(http_header_name_eq_ci("HeAdEr", 6, "header", 6));
+    CHECK(validate_response_header(nullptr, -1, "", 0) == HttpHeaderValidation::InvalidKeyChar);
+    CHECK(validate_response_header("x", 1, nullptr, 1) == HttpHeaderValidation::InvalidValueChar);
+}
+
 TEST(header_validation, token_bitmap_matches_rfc_for_every_byte) {
     constexpr char punctuation[] = "!#$%&'*+-.^_`|~";
     for (u32 byte = 0; byte < 256; ++byte) {
@@ -69828,6 +69836,18 @@ static void drain_strict_304_timer_cancel(rut::test::TestCase* _tc,
                                           Connection& conn,
                                           bool cancel_first);
 #endif
+
+TEST(response_buffering_runtime, content_range_cursor_rejects_negative_without_publication) {
+    i64 position = -1;
+    u64 value = 42;
+    CHECK_FALSE(complete_content_length_parse_u64(lit_str("12"), &position, &value));
+    CHECK_EQ(position, -1);
+    CHECK_EQ(value, 42u);
+    position = 0;
+    CHECK(complete_content_length_parse_u64(lit_str("12-"), &position, &value));
+    CHECK_EQ(position, 2);
+    CHECK_EQ(value, 12u);
+}
 
 TEST(response_buffering_runtime, coherent_single_range_206_classifier_is_exact) {
     const auto classify = [](const std::string& wire) {

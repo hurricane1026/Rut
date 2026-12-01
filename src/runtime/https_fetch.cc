@@ -156,10 +156,12 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
                     return Result::Error;
             } else if (equal_ci(header.name, lit_str("Content-Type"))) {
                 if (++type_count != 1) return Result::Error;
-                u32 end = 0;
+                i64 end = 0;
                 while (end < header.value.len.value() && header.value.ptr[end] != ';') ++end;
                 while (end) {
-                    const char last = *(header.value.ptr + range_int{end}.index() - 1);
+                    StrLength last_offset;
+                    if (!last_offset.try_set(end - 1)) return Result::Error;
+                    const char last = header.value.ptr[last_offset.index()];
                     if (last != ' ' && last != '\t') break;
                     --end;
                 }

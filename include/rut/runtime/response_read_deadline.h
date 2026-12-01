@@ -143,15 +143,15 @@ struct CompleteContentLengthResponseClassification {
     u64 total = 0;
 };
 
-[[nodiscard]] inline bool complete_content_length_parse_u64(Str value, u32* position, u64* out) {
-    if (position == nullptr || out == nullptr || value.ptr == nullptr ||
+[[nodiscard]] inline bool complete_content_length_parse_u64(Str value, i64* position, u64* out) {
+    if (position == nullptr || out == nullptr || value.ptr == nullptr || *position < 0 ||
         *position >= value.len.value())
         return false;
     u64 parsed = 0;
-    u32 cursor = *position;
-    const u32 first_digit = cursor;
+    i64 cursor = *position;
+    const i64 first_digit = cursor;
     while (cursor < value.len.value()) {
-        const u8 byte = static_cast<u8>(value.ptr[cursor]);
+        const u8 byte = byte_value(value.ptr[cursor]);
         if (byte < '0' || byte > '9') break;
         const u64 digit =
             (range_int{byte} - range_int<'0', '0' + 1>{}).max(range_int<0, 1>{}).to_u64();
@@ -200,7 +200,7 @@ classify_complete_content_length_response(const ParsedResponse& response) {
         !http_header_name_eq_ci(content_range.ptr, 5, "bytes", 5) || content_range.ptr[5] != ' ')
         return classification;
 
-    u32 position = 6;
+    i64 position = 6;
     if (!complete_content_length_parse_u64(content_range, &position, &classification.first) ||
         position >= content_range.len.value() || content_range.ptr[position] != '-')
         return {};

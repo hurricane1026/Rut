@@ -25,12 +25,12 @@ constexpr i64 kMaxBufferedResponse =
 }
 
 [[nodiscard]] bool valid_name(Str name) {
-    if (!name.len.value()) return false;
-    for (u32 i = 0; i < name.len.value(); ++i)
+    if (!name.ptr || !name.len.value()) return false;
+    for (i64 i = 0; i < name.len.value(); ++i)
         if (!is_http_tchar(byte_value(name.ptr[i]))) return false;
     return true;
 }
-[[nodiscard]] bool eq(Str value, const char* text, u32 length) {
+[[nodiscard]] bool eq(Str value, const char* text, i64 length) {
     return http_header_name_eq_ci(value.ptr, value.len.value(), text, length);
 }
 [[nodiscard]] Str trim(Str text) {
@@ -58,7 +58,7 @@ constexpr i64 kMaxBufferedResponse =
     if (!text.len.value()) return false;
     u32 result = 0;
     constexpr range_int<UINT32_MAX, UINT32_MAX + 1LL> kMax{};
-    for (u32 i = 0; i < text.len.value(); ++i) {
+    for (i64 i = 0; i < text.len.value(); ++i) {
         const char byte = text.ptr[i];
         if (byte < '0' || byte > '9') return false;
         static_assert('0' == 0x30 && '9' == 0x39);
@@ -79,9 +79,9 @@ struct Controls {
     u32 min_fresh = 0;
 };
 [[nodiscard]] bool controls(Str text, Controls& out, bool response) {
-    u32 begin = 0;
+    i64 begin = 0;
     while (begin < text.len.value()) {
-        u32 end = begin;
+        i64 end = begin;
         bool quoted = false;
         for (; end < text.len.value(); ++end) {
             if (text.ptr[end] == '"') quoted = !quoted;
@@ -91,7 +91,7 @@ struct Controls {
         if (quoted) return false;
         const Str item = trim(text.slice(begin, end));
         if (!item.len.value()) return false;
-        u32 separator = 0;
+        i64 separator = 0;
         while (separator < item.len.value() && item.ptr[separator] != '=') ++separator;
         const Str name = trim({item.ptr, separator});
         if (!valid_name(name)) return false;
@@ -138,9 +138,9 @@ bool hop_header(Str name) {
            eq(name, "trailer", 7) || eq(name, "upgrade", 7);
 }
 [[nodiscard]] bool token_list(Str text, bool vary) {
-    u32 begin = 0;
+    i64 begin = 0;
     while (begin < text.len.value()) {
-        u32 end = begin;
+        i64 end = begin;
         while (end < text.len.value() && text.ptr[end] != ',') ++end;
         const Str name = trim(text.slice(begin, end));
         if (!valid_name(name)) return false;
@@ -159,15 +159,17 @@ u64 hash_bytes(u64 hash, const void* bytes, u32 size) {
     for (u32 i = 0; i < size; ++i) hash = (hash ^ data[i]) * 1099511628211ull;
     return hash;
 }
-[[nodiscard]] bool append(HttpCachePolicy::Key& key, const void* bytes, u32 size) {
-    const auto start = range_int(key.len);
+[[nodiscard]] bool append(HttpCachePolicy::Key& key, const void* bytes, i64 size) {
     using KeyLength = range_int<0, __int128_t{HttpCachePolicy::kMaxKey} + 1>;
-    KeyLength end;
-    if (!end.try_set((start + range_int{size}).value())) return false;
-    __builtin_memcpy(key.bytes + start.index(), bytes, size);
+    KeyLength start, length, end;
+    if ((size != 0 && !bytes) || !start.try_set(key.len) || !length.try_set(size) ||
+        !end.try_set((start + length).value()))
+        return false;
+    if (size != 0) __builtin_memcpy(key.bytes + start.index(), bytes, length.to_u64());
     key.len = end.to<u32>();
     return true;
 }
+
 using HttpDateSeconds = range_int<0, 1LL << 40>;
 
 [[nodiscard]] bool date_pair(const char* text, range_int<0, 100>* out) {
@@ -257,7 +259,7 @@ struct ResponseInfo {
         const auto& header = response.headers[i];
         const Str name = header.name;
         if (!valid_name(name)) return false;
-        for (u32 j = 0; j < header.value.len.value(); ++j) {
+        for (i64 j = 0; j < header.value.len.value(); ++j) {
             const u8 c = byte_value(header.value.ptr[j]);
             if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
         }
@@ -329,12 +331,14 @@ struct ResponseInfo {
             (range_int(entry.response_len) - range_int(parser.header_end)).value())
         return false;
     const auto limit = range_int{capacity};
-    auto add = [&](const void* p, u32 n) {
+    auto add = [&](const void* p, i64 n) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> size;
+        if (!size.try_set(n) || (n != 0 && !p)) return false;
         const auto start = range_int(*written);
         auto end = range_int{u32{0}};
-        const i64 end_value = (start + range_int{n}).value();
-        if (end_value < 0 || end_value > limit || !end.try_set(end_value)) return false;
-        __builtin_memcpy(out + start.index(), p, n);
+        const i64 end_value = (start + size).value();
+        if (end_value > limit || !end.try_set(end_value)) return false;
+        __builtin_memcpy(out + start.index(), p, size.to_u64());
         *written = end.to<u32>();
         return true;
     };
@@ -410,7 +414,7 @@ bool HttpCachePolicy::make_key(
     if (hosts != 1 || host.len.value() == 0 || req.path.len.value() == 0 || req.path.ptr[0] != '/')
         return false;
     u64 host_hash = hash_bytes(1469598103934665603ull, &tls, sizeof(tls));
-    for (u32 i = 0; i < host.len.value(); ++i) {
+    for (i64 i = 0; i < host.len.value(); ++i) {
         const u8 c = ascii_lower(host.ptr[i]);
         host_hash = hash_bytes(host_hash, &c, 1);
     }
@@ -423,7 +427,7 @@ bool HttpCachePolicy::make_key(
     for (u32 i = 0; i < req.header_count; ++i) {
         const auto& header = req.headers[i];
         if (ignored_key_header(header.name)) continue;
-        for (u32 j = 0; j < header.name.len.value(); ++j) {
+        for (i64 j = 0; j < header.name.len.value(); ++j) {
             const u8 c = ascii_lower(header.name.ptr[j]);
             if (!append(key, &c, 1)) return true;
         }

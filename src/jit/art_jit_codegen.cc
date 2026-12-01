@@ -78,6 +78,7 @@ struct EmitCtx {
     LLVMTypeRef ptr_ty;
 
     const ArtTrie* trie;
+    bool failed = false;
 };
 
 // Load a single byte from `eff_ptr[offset]`. `offset` is an i32 IR
@@ -188,16 +189,25 @@ void emit_child_descent(EmitCtx& c, ArtChildRef child_ref, u32 depth) {
     const ArtNodeHeader& hdr = header_of(*c.trie, child_ref);
     const Str edge = hdr.edge;
 
+    // The JIT ABI carries physical path offsets as u32. Refuse specialization
+    // when an edge endpoint cannot be represented; native ART remains usable.
+    range_int<0, __int128_t{UINT32_MAX} + 1> edge_size;
+    u32 physical_end;
+    if (!edge_size.try_set(edge.len.value()) || !(range_int{depth} + edge_size).to(&physical_end)) {
+        c.failed = true;
+        LLVMBuildBr(c.builder, c.return_best_bb);
+        return;
+    }
     // Edge bound check: depth + edge.len <= eff_len.
-    LLVMValueRef end = LLVMConstInt(c.i32_ty, depth + edge.len.value(), 0);
+    LLVMValueRef end = LLVMConstInt(c.i32_ty, physical_end, 0);
     LLVMValueRef fits = LLVMBuildICmp(c.builder, LLVMIntULE, end, c.eff_len, "edge_fits");
     emit_check_or_break(c, fits, "edge_fits_ok");
 
     // Compare bounded native-width chunks. The full edge length was checked
     // above, so unaligned loads never read beyond the request (including at
     // a guard page). Long compressed edges no longer branch on every byte.
-    for (u32 k = 0; k < edge.len.value();) {
-        const u32 kRemaining = edge.len.value() - k;
+    for (i64 k = 0; k < edge.len.value();) {
+        const i64 kRemaining = edge.len.value() - k;
         const u32 kWidth = kRemaining >= 8 ? 8 : kRemaining >= 4 ? 4 : kRemaining >= 2 ? 2 : 1;
         u64 expected = 0;
         for (u32 j = 0; j < kWidth; ++j) {
@@ -209,14 +219,20 @@ void emit_child_descent(EmitCtx& c, ArtChildRef child_ref, u32 depth) {
             expected |= static_cast<u64>(static_cast<u8>(edge.ptr[k + j])) << kShift;
         }
         LLVMTypeRef ty = LLVMIntTypeInContext(c.ctx, kWidth * 8);
-        LLVMValueRef off = LLVMConstInt(c.i32_ty, depth + k, 0);
+        u32 physical_offset;
+        if (!range_int{range_int{depth}.to<i64>() + k}.to(&physical_offset)) {
+            c.failed = true;
+            LLVMBuildBr(c.builder, c.return_best_bb);
+            return;
+        }
+        LLVMValueRef off = LLVMConstInt(c.i32_ty, physical_offset, 0);
         LLVMValueRef ptr = LLVMBuildGEP2(c.builder, c.i8_ty, c.eff_ptr, &off, 1, "edge_ptr");
         LLVMValueRef actual = LLVMBuildLoad2(c.builder, ty, ptr, "edge_chunk");
         LLVMSetAlignment(actual, 1);
         LLVMValueRef eq =
             LLVMBuildICmp(c.builder, LLVMIntEQ, actual, LLVMConstInt(ty, expected, 0), "edge_eq");
         emit_check_or_break(c, eq, "edge_chunk_ok");
-        k += kWidth;
+        k += range_int{kWidth}.to<i64>();
     }
 
     // A terminal inside a request segment is not a route match. Keep descending:
@@ -247,7 +263,7 @@ void emit_child_descent(EmitCtx& c, ArtChildRef child_ref, u32 depth) {
     }
 
     // Recurse: emit dispatch for child's own children.
-    emit_node_dispatch(c, child_ref, depth + edge.len.value());
+    emit_node_dispatch(c, child_ref, physical_end);
 }
 
 // Emit dispatch for `node_ref` at `depth`: read the next byte,
@@ -443,6 +459,11 @@ ArtJitMatchFn art_jit_specialize(JitEngine& engine, const ArtTrie& trie, const c
     LLVMBuildRet(c.builder, LLVMConstInt(c.i16_ty, TrieNode::kInvalidRoute, 0));
 
     LLVMDisposeBuilder(c.builder);
+    if (c.failed) {
+        LLVMDisposeModule(c.mod);
+        LLVMContextDispose(c.ctx);
+        return nullptr;
+    }
 
     if (!engine.compile(c.mod, c.ctx)) {
         log_err("art_jit_specialize: compile failed");

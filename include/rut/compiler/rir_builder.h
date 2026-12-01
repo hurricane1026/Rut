@@ -485,8 +485,8 @@ struct Builder {
 
     Result<ValueId> emit_req_header_all(Str name, SourceLoc loc = {}) {
         if (!name.ptr || name.len.value() == 0) return err(RirError::InvalidState);
-        for (u32 i = 0; i < name.len.value(); ++i)
-            if (!is_http_tchar(static_cast<u8>(name.ptr[i]))) return err(RirError::InvalidState);
+        for (i64 i = 0; i < name.len.value(); ++i)
+            if (!is_http_tchar(byte_value(name.ptr[i]))) return err(RirError::InvalidState);
         auto* element = TRY(make_type(TypeKind::Str));
         auto* array = TRY(make_type(TypeKind::Array, element));
         auto* ty = TRY(make_type(TypeKind::Optional, array));
@@ -520,8 +520,8 @@ struct Builder {
 
     Result<ValueId> emit_req_header_count(Str name, SourceLoc loc = {}) {
         if (!name.ptr || name.len.value() == 0) return err(RirError::InvalidState);
-        for (u32 i = 0; i < name.len.value(); ++i)
-            if (!is_http_tchar(static_cast<u8>(name.ptr[i]))) return err(RirError::InvalidState);
+        for (i64 i = 0; i < name.len.value(); ++i)
+            if (!is_http_tchar(byte_value(name.ptr[i]))) return err(RirError::InvalidState);
         auto* ty = TRY(make_type(TypeKind::I32));
         auto [inst, vid] = TRY(emit(Opcode::ReqHeaderCount, ty, loc));
         inst->imm.str_val = name;
@@ -1751,9 +1751,11 @@ struct Builder {
         if (mod->response_body_count >= Module::kMaxResponseBodies) return 0;
         char* buf = nullptr;
         if (body.len.value() > 0) {
-            buf = mod->arena->alloc_array<char>(body.len.value());
+            u32 size = 0;
+            if (!body.len.to(&size)) return 0;
+            buf = mod->arena->alloc_array<char>(size);
             if (!buf) return 0;
-            for (u32 i = 0; i < body.len.value(); i++) buf[i] = body.ptr[i];
+            for (i64 i = 0; i < body.len.value(); i++) buf[i] = body.ptr[i];
         }
         const u32 idx = mod->response_body_count++;
         mod->response_bodies[idx] = {buf, body.len.value()};
@@ -1791,17 +1793,23 @@ struct Builder {
         if (count > Module::kMaxHeaderPoolEntries - mod->header_pool_used) return 0;
         const u16 offset = static_cast<u16>(mod->header_pool_used);
         for (u32 j = 0; j < count; j++) {
-            auto copy_into_arena = [&](Str s) -> Str {
-                if (s.len.value() == 0) return {nullptr, 0};
-                char* buf = mod->arena->template alloc_array<char>(s.len.value());
-                if (!buf) return {nullptr, 0xffffffffu};  // sentinel for failure
-                for (u32 k = 0; k < s.len.value(); k++) buf[k] = s.ptr[k];
-                return {buf, s.len.value()};
+            auto copy_into_arena = [&](Str s, Str* out) -> bool {
+                if (s.len.value() == 0) {
+                    *out = {nullptr, 0};
+                    return true;
+                }
+                u32 size = 0;
+                if (!s.len.to(&size)) return false;
+                char* buf = mod->arena->template alloc_array<char>(size);
+                if (!buf) return false;
+                for (i64 k = 0; k < s.len.value(); k++) buf[k] = s.ptr[k];
+                *out = {buf, s.len.value()};
+                return true;
             };
-            const Str k = copy_into_arena(pairs[j].key);
-            if (k.len.value() == 0xffffffffu) return 0;
-            const Str v = copy_into_arena(pairs[j].value);
-            if (v.len.value() == 0xffffffffu) return 0;
+            Str k{};
+            Str v{};
+            if (!copy_into_arena(pairs[j].key, &k) || !copy_into_arena(pairs[j].value, &v))
+                return 0;
             mod->header_keys[offset + j] = k;
             mod->header_values[offset + j] = v;
         }

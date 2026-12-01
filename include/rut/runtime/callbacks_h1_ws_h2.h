@@ -283,30 +283,25 @@ inline bool h1ws_h2_hop_header(const ParsedRequest& req, Str name) {
         const auto& header = req.headers[i];
         if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "connection", 10))
             continue;
-        u32 start = 0;
+        i64 start = 0;
         while (start < header.value.len.value()) {
-            u32 end = start;
+            i64 end = start;
             while (end < header.value.len.value() && header.value.ptr[end] != ',') ++end;
-            const u32 token_len =
-                (range_int(end) - range_int(start)).max(range_int<0, 1>{}).to<u32>();
-            Str token{header.value.ptr + range_int{start}.template to<i64>(), token_len};
+            Str token = header.value.slice(start, end);
             while (token.len.value() && (token.ptr[0] == ' ' || token.ptr[0] == '\t')) {
                 ++token.ptr;
                 if (!token.try_set_len(token.len.value() - 1)) return false;
             }
             while (token.len.value()) {
-                range_int<1, UINT32_MAX + 1LL> token_len;
-                if (!token_len.try_set(token.len.value())) return false;
-                const char last = token.ptr[token_len.index() - 1];
+                const char last =
+                    token.ptr[(token.len.max(range_int<1, 2>{}) - range_int<1, 2>{}).index()];
                 if (last != ' ' && last != '\t') break;
                 if (!token.try_set_len(token.len.value() - 1)) return false;
             }
             if (http_header_name_eq_ci(name.ptr, name.len.value(), token.ptr, token.len.value()))
                 return true;
             if (end == header.value.len.value()) break;
-            range_int<0, UINT32_MAX + 1LL> header_len;
-            if (!header_len.try_set(header.value.len.value())) return false;
-            start = (range_int(end) + range_int<1, 2>{}).min(header_len).to<u32>();
+            start = end + 1;
         }
     }
     return false;
@@ -385,27 +380,20 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         for (u32 i = 0; i < request.header_count; ++i) {
             const auto& h = request.headers[i];
             if (h1ws_h2_hop_header(request, h.name)) continue;
-            u32 available = 0;
-            if (n == Http2Conn::kMaxHeadersPerReq ||
-                sub_overflow(static_cast<u32>(sizeof(names)), used, &available) ||
-                h.name.len.value() > available) {
+            range_int<0, __int128_t{sizeof(names)} + 1> name_len;
+            u32 name_end;
+            if (n == Http2Conn::kMaxHeadersPerReq || !name_len.try_set(h.name.len.value()) ||
+                !(range_int{used} + name_len).to(&name_end) || name_end > sizeof(names)) {
                 reject(400);
                 return true;
             }
-            for (u32 j = 0; j < h.name.len.value(); ++j) {
+            for (i64 j = 0; j < h.name.len.value(); ++j) {
                 const char kCh = h.name.ptr[j];
-                names[range_int{used}.template to<i64>() + range_int{j}.template to<i64>()] =
+                names[range_int{used}.template to<i64>() + j] =
                     kCh >= 'A' && kCh <= 'Z' ? static_cast<char>(kCh + 'a' - 'A') : kCh;
             }
-            range_int<0, UINT32_MAX + 1LL> name_len;
-            if (!name_len.try_set(h.name.len.value())) return false;
-            hs[n++] = {{names + range_int{used}.template to<i64>(), name_len.to<u32>()}, h.value};
-            used = (range_int(used) + name_len)
-                       .min(range_int<sizeof(names),
-                                      range_int<(sizeof(names)), __int128_t{(sizeof(names))} + 1>{}
-                                              .template to<i64>() +
-                                          1>{})
-                       .to<u32>();
+            hs[n++] = {{names + range_int{used}.template to<i64>(), name_len.value()}, h.value};
+            used = name_end;
         }
         ParsedRequest translated{};
         Str protocol{};

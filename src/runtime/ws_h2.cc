@@ -26,16 +26,16 @@ bool offered(const ParsedRequest& request, Str required) {
     for (u32 i = 0; i < request.header_count; ++i) {
         const auto& h = request.headers[i];
         if (!header_is(h.name, lit_str("sec-websocket-protocol"))) continue;
-        u32 start = 0;
+        i64 start = 0;
         while (start < h.value.len.value()) {
             while (start < h.value.len.value() &&
                    (h.value.ptr[start] == ' ' || h.value.ptr[start] == '\t'))
                 ++start;
-            u32 end = start;
+            i64 end = start;
             while (end < h.value.len.value() && h.value.ptr[end] != ',') ++end;
-            u32 last = end;
+            i64 last = end;
             while (last > start) {
-                const char ch = *(h.value.ptr + range_int{last}.index() - 1);
+                const char ch = h.value.ptr[last - 1];
                 if (ch != ' ' && ch != '\t') break;
                 --last;
             }
@@ -165,7 +165,7 @@ bool ws_h2_accept(WsH2Session& session, SlicePool& pool, const Header* headers, 
         if (selected.len.value() > SlicePool::kSliceSize) return false;
         c.response_header_slice = pool.alloc();
         if (!c.response_header_slice) return false;
-        __builtin_memcpy(c.response_header_slice, selected.ptr, selected.len.value());
+        __builtin_memcpy(c.response_header_slice, selected.ptr, selected.len.to_u64());
         c.ws_negotiated_subprotocol = {reinterpret_cast<const char*>(c.response_header_slice),
                                        selected.len.value()};
     }

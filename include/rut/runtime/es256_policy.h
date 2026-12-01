@@ -34,15 +34,15 @@ private:
     Es256KeySet key_set;
     char issuer_bytes[kMaxName]{};
     char audience_bytes[kMaxName]{};
-    u32 issuer_len = 0;
-    u32 audience_len = 0;
+    i64 issuer_len = 0;
+    i64 audience_len = 0;
     char revoked_jtis[kMaxRevokedJtis][kMaxJtiBytes]{};
-    u32 revoked_lengths[kMaxRevokedJtis]{};
-    u32 revoked_count = 0;
+    i64 revoked_lengths[kMaxRevokedJtis]{};
+    i64 revoked_count = 0;
     bool require_jti = false;
     i64 issued_after = 0;
     char type_bytes[kMaxEs256TypeBytes]{};
-    u32 type_length = 0;
+    i64 type_length = 0;
     Remote remote_configuration{};
 };
 
@@ -61,8 +61,8 @@ public:
                               Str token,
                               i64 now,
                               char* payload,
-                              u32 capacity,
-                              u32* length,
+                              i64 capacity,
+                              i64* length,
                               u64 monotonic_ms = ~u64{0});
     void maintain(u32 shard, u64 monotonic_ms = ~u64{0});
     bool fetch_busy(u32 shard) const;

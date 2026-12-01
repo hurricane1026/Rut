@@ -19,18 +19,16 @@ struct Value {
 };
 struct Cursor {
     Str value;
-    u32 offset = 0;
+    i64 offset = 0;
     void whitespace() {
         while (offset < value.len.value() &&
                (value.ptr[offset] == ' ' || value.ptr[offset] == '\t'))
             ++offset;
     }
     [[nodiscard]] Str token() {
-        const u32 kStart = offset;
+        const i64 kStart = offset;
         while (offset < value.len.value() && is_http_tchar(byte_value(value.ptr[offset]))) ++offset;
-        const auto start = range_int(kStart);
-        const auto length = (range_int(offset) - start).max(range_int<0, 1>{});
-        return {value.ptr + start.index(), length.to<u32>()};
+        return value.slice(kStart, offset);
     }
     [[nodiscard]] bool parameter_value(Value& result) {
         result.present = true;
@@ -179,7 +177,7 @@ u32 ws_format_deflate_agreement(const WsDeflateAgreement& agreement, char* outpu
         const auto start = range_int(written);
         const auto end = start + text_len;
         if (end.value() > capacity) return false;
-        memcpy(output + start.index(), text.ptr, text.len.value());
+        memcpy(output + start.index(), text.ptr, text.len.to_u64());
         written = end.min(range_int(capacity)).to<u32>();
         return true;
     };
@@ -229,7 +227,7 @@ u32 ws_rewrite_extensions(
     if (!(range_int{total_len} - header).to(&tail_length) ||
         memcmp(buffer + header.index() - 4, "\r\n\r\n", 4) != 0)
         return 0;
-    for (u32 i = 0; i < extension_value.len.value(); ++i) {
+    for (i64 i = 0; i < extension_value.len.value(); ++i) {
         const u8 kByte = byte_value(extension_value.ptr[i]);
         if (kByte < 0x20 || kByte >= 0x7f) return 0;
     }
@@ -278,9 +276,9 @@ u32 ws_rewrite_extensions(
     // fields still being read, and growing must not overwrite early frame bytes.
     memmove(buffer + range_int{new_header_len}.index(), buffer + header.index(), tail_length);
     if (extension_value.len.value()) {
-        memcpy(buffer + written, kPrefix.ptr, kPrefix.len.value());
+        memcpy(buffer + written, kPrefix.ptr, kPrefix.len.to_u64());
         written += kPrefixLen.template to<i64>();
-        memcpy(buffer + written, extension_value.ptr, extension_value.len.value());
+        memcpy(buffer + written, extension_value.ptr, extension_value.len.to_u64());
         written += range_int{extension_value.len.value()}.template to<i64>();
         memcpy(buffer + written, "\r\n", 2);
         written += 2;

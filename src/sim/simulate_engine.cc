@@ -377,8 +377,8 @@ static const Engine::CompiledRoute* select_route(const Engine& engine,
         engine, method_key, path, path_len, {}, true, out_params, out_param_count, out_param_cap);
 }
 
-static u32 visible_path_len(Str path) {
-    u32 n = 0;
+static i64 visible_path_len(Str path) {
+    i64 n = 0;
     while (n < path.len.value() && path.ptr[n] != '?' && path.ptr[n] != '#') n++;
     return n;
 }
@@ -985,7 +985,7 @@ bool Engine::init(const rir::Module& module,
 
         auto& route = next_routes[next_route_count++];
         route.method = route_method_key_from_legacy_char(fn.http_method);
-        route.pattern_len = fn.route_pattern.len.value();
+        if (!fn.route_pattern.len.to(&route.pattern_len)) return fail();
         for (u32 j = 0; j < route.pattern_len; j++) route.pattern[j] = fn.route_pattern.ptr[j];
         route.pattern[route.pattern_len] = '\0';
         if (!fn.route_host.len.to(&route.host_len)) return fail();
@@ -1025,7 +1025,13 @@ SimulateResult simulate_one(Engine& engine, const CaptureEntry& entry) {
     }
 
     result.method = log_method(req.method);
-    const u32 kPathLen = visible_path_len(req.path);
+    const i64 visible_length = visible_path_len(req.path);
+    range_int<0, __int128_t{UINT32_MAX} + 1> physical_path;
+    if (!physical_path.try_set(visible_length)) {
+        result.verdict = Verdict::Failed;
+        return result;
+    }
+    const u32 kPathLen = physical_path.to<u32>();
     u32 copy_len = kPathLen;
     if (copy_len >= sizeof(result.path)) copy_len = sizeof(result.path) - 1;
     for (u32 i = 0; i < copy_len; i++) result.path[i] = req.path.ptr[i];

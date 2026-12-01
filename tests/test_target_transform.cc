@@ -509,12 +509,12 @@ TEST(forward_target, normalized_path_and_query_vectors_are_idempotent_and_inplac
     };
     for (const auto& vector : kVectors) {
         char output[256];
-        u32 length = 0;
+        i64 length = 0;
         const Str kInput{vector.input, static_cast<u32>(strlen(vector.input))};
         const Str kExpected{vector.output, static_cast<u32>(strlen(vector.output))};
         REQUIRE(normalize_forward_target(kInput, output, sizeof(output), &length));
         CHECK((Str{output, length}.eq(kExpected)));
-        u32 again = 0;
+        i64 again = 0;
         REQUIRE(normalize_forward_target({output, length}, output, sizeof(output), &again));
         CHECK((Str{output, again}.eq(kExpected)));
         memcpy(output, kInput.ptr, kInput.len.value());
@@ -526,7 +526,7 @@ TEST(forward_target, normalized_path_and_query_vectors_are_idempotent_and_inplac
 
 TEST(forward_target, normalization_rejects_invalid_input_and_insufficient_capacity_atomically) {
     char output[16] = "unchanged";
-    u32 length = 99;
+    i64 length = 99;
     CHECK_FALSE(normalize_forward_target({"/bad%", 5}, output, sizeof(output), &length));
     CHECK_EQ(length, 0u);
     CHECK_STREQ(output, "unchanged");
@@ -552,4 +552,19 @@ TEST(target_transform,
     CHECK_FALSE(forward_target_transform_spec_valid(normalized));
     normalized.mode = static_cast<ForwardTargetTransformMode>(255);
     CHECK_FALSE(forward_target_transform_spec_valid(normalized));
+}
+
+TEST(target_transform, wide_capacity_preserves_i64_and_negative_rejects) {
+    const i64 capacities[] = {4294967296L, INT64_MAX};
+    for (i64 capacity : capacities) {
+        char output[16]{};
+        i64 length = 99;
+        REQUIRE(normalize_forward_target(lit_str("/a/../b"), output, capacity, &length));
+        CHECK((Str{output, length}.eq(lit_str("/b"))));
+    }
+    char output[] = {'z', 'z', 'z', 'z'};
+    i64 length = 99;
+    CHECK_FALSE(normalize_forward_target(lit_str("/"), output, -1, &length));
+    CHECK_EQ(length, 0);
+    for (char byte : output) CHECK_EQ(byte, 'z');
 }

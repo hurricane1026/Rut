@@ -1061,8 +1061,8 @@ inline bool valid_collected_instruction(const Function& fn, const Instruction& i
             !inst.imm.str_val.ptr || !inst.imm.str_val.len.value())
             return false;
         if (kQueryAll) return http_query_name_valid(inst.imm.str_val);
-        for (u32 i = 0; i < inst.imm.str_val.len.value(); ++i)
-            if (!is_http_tchar(static_cast<u8>(inst.imm.str_val.ptr[i]))) return false;
+        for (i64 i = 0; i < inst.imm.str_val.len.value(); ++i)
+            if (!is_http_tchar(byte_value(inst.imm.str_val.ptr[i]))) return false;
         return true;
     }
     if (kAllocation)

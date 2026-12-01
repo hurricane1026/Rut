@@ -18,12 +18,12 @@ inline constexpr u32 kMaxEs256TypeBytes = 128;
 // views. On success document borrows payload_out; on failure payload_len is zero
 // and document is invalid. Output bytes on failure are unspecified. Output must
 // not overlap token or document. All workspace belongs to the calling shard.
-bool jwt_es256_decode(EcP256Sha256Verifier& verifier,
-                      json::Document& document,
-                      Str token,
-                      char* payload_out,
-                      u32 capacity,
-                      u32& payload_len);
+[[nodiscard]] bool jwt_es256_decode(EcP256Sha256Verifier& verifier,
+                                    json::Document& document,
+                                    Str token,
+                                    char* payload_out,
+                                    i64 capacity,
+                                    i64* payload_len);
 
 // Decode and apply the strict jwt_claims_valid resource-server profile before
 // publishing claims: nonempty subject, exact trusted issuer/audience, required
@@ -32,15 +32,15 @@ bool jwt_es256_decode(EcP256Sha256Verifier& verifier,
 // Same workspace/lifetime/non-overlap contract as decode; issuer and audience
 // must also not alias payload_out or document. Every failure sets payload_len
 // to zero and invalidates document; output bytes remain unspecified.
-bool jwt_es256_validate(EcP256Sha256Verifier& verifier,
-                        json::Document& document,
-                        Str token,
-                        Str issuer,
-                        Str audience,
-                        i64 unix_seconds,
-                        char* payload_out,
-                        u32 capacity,
-                        u32& payload_len);
+[[nodiscard]] bool jwt_es256_validate(EcP256Sha256Verifier& verifier,
+                                      json::Document& document,
+                                      Str token,
+                                      Str issuer,
+                                      Str audience,
+                                      i64 unix_seconds,
+                                      char* payload_out,
+                                      i64 capacity,
+                                      i64* payload_len);
 // Required protected-header kid selects ONLY an explicitly approved key in an
 // already-activated shard-local set. Exact decoded ID bytes, 1..128 bytes; no
 // default key, algorithm fallback, token-supplied key import or URL fetching.
@@ -54,15 +54,15 @@ bool jwt_es256_validate(EcP256Sha256Verifier& verifier,
 // Empty disables the policy; enabled values are 1..128 visible ASCII bytes.
 // No media-type aliases, normalization or payload/HTTP-field fallback applies.
 // Like issuer/audience, required_type must not alias document or payload_out.
-bool jwt_es256_validate_set(Es256VerifierSet& keys,
-                            json::Document& document,
-                            Str token,
-                            Str issuer,
-                            Str audience,
-                            i64 unix_seconds,
-                            char* payload_out,
-                            u32 capacity,
-                            u32& payload_len,
-                            Str& verified_kid,
-                            Str required_type = {});
+[[nodiscard]] bool jwt_es256_validate_set(Es256VerifierSet& keys,
+                                          json::Document& document,
+                                          Str token,
+                                          Str issuer,
+                                          Str audience,
+                                          i64 unix_seconds,
+                                          char* payload_out,
+                                          i64 capacity,
+                                          i64* payload_len,
+                                          Str& verified_kid,
+                                          Str required_type = {});
 }  // namespace rut

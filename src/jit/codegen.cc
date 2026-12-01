@@ -40,7 +40,7 @@ u32 format_handler_symbol(Str name, char* out, u32 out_size) {
     u32 max_pos = 0;
     if (out_size > 1) max_pos = out_size - 2;
     if (max_pos > 254) max_pos = 254;
-    for (u32 i = 0; i < name.len.value() && pos < max_pos; i++) {
+    for (i64 i = 0; i < name.len.value() && pos < max_pos; i++) {
         out[pos++] = name.ptr[i];
     }
     out[pos] = '\0';
@@ -180,6 +180,7 @@ struct Ctx {
     RegexGlobalEntry* regex_globals;
     u32 regex_global_count;
     u32 regex_global_cap;
+    bool failed = false;
 
     void init_types() {
         i1_ty = LLVMInt1TypeInContext(llvm_ctx);
@@ -843,11 +844,16 @@ struct Ctx {
     }
 
     LLVMValueRef make_regex_db_load(Str pattern, bool capture = false) {
+        range_int<1, 1025> pattern_length;
+        if (!pattern.ptr || !pattern_length.try_set(pattern.len.value())) {
+            failed = true;
+            return LLVMGetUndef(ptr_ty);
+        }
         for (u32 i = 0; i < regex_global_count; i++) {
             const Str cached = regex_globals[i].pattern;
             if (regex_globals[i].capture == capture && cached.len.value() == pattern.len.value() &&
                 (pattern.len.value() == 0 ||
-                 memcmp(cached.ptr, pattern.ptr, pattern.len.value()) == 0)) {
+                 memcmp(cached.ptr, pattern.ptr, pattern.len.to_u64()) == 0)) {
                 return LLVMBuildLoad2(builder, ptr_ty, regex_globals[i].db_global, "regex.db");
             }
         }
@@ -867,7 +873,7 @@ struct Ctx {
                  id);
 
         LLVMValueRef str_const = LLVMConstStringInContext(
-            llvm_ctx, pattern.ptr, pattern.len.value(), /*DontNullTerminate=*/0);
+            llvm_ctx, pattern.ptr, pattern_length.to<u32>(), /*DontNullTerminate=*/0);
         LLVMValueRef pattern_global = LLVMAddGlobal(llvm_mod, LLVMTypeOf(str_const), pattern_name);
         LLVMSetInitializer(pattern_global, str_const);
         LLVMSetGlobalConstant(pattern_global, 1);
@@ -4555,6 +4561,7 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
                     }
                 }
                 emit_instruction(c, inst);
+                if (c.failed) return false;
             }
             if (!blk.terminator()) LLVMBuildUnreachable(c.builder);
             exits[blk.id.id] = LLVMGetInsertBlock(c.builder);

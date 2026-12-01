@@ -311,8 +311,10 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
             // against requests: register it into the timer table (route_pattern holds
             // the timer name) and skip route registration.
             if (fn.is_timer) {
+                u32 physical_name_len = 0;
+                if (!fn.route_pattern.len.to(&physical_name_len)) return false;
                 if (!target.add_timer(fn.route_pattern.ptr,
-                                      fn.route_pattern.len.value(),
+                                      physical_name_len,
                                       fn.timer_interval_ms,
                                       handler,
                                       fn.timer_shard,
@@ -322,7 +324,7 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
             }
 
             char path[RouteEntry::kMaxPathLen];
-            for (u32 j = 0; j < fn.route_pattern.len.value(); j++)
+            for (i64 j = 0; j < fn.route_pattern.len.value(); j++)
                 path[j] = fn.route_pattern.ptr[j];
             path[fn.route_pattern.len.index()] = '\0';
 
@@ -581,7 +583,7 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
                 up.extra_count != 0 || up.weight_count != 0 || up.failover_mask != 0)
                 return false;
             char name[254]{};
-            for (u32 j = 0; j < up.dns_host.len.value(); ++j) {
+            for (i64 j = 0; j < up.dns_host.len.value(); ++j) {
                 if (up.dns_host.ptr[j] == 0) return false;
                 name[j] = up.dns_host.ptr[j];
             }
@@ -624,16 +626,16 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             // a hard limit belongs as a frontend diagnostic, not here.
             char name_buf[UpstreamTarget::kMaxUpstreamNameLen];
             if (up.name.len.value() > 0 && up.name.ptr == nullptr) return false;
-            u32 copy_len = up.name.len.value();
+            i64 copy_len = up.name.len.value();
             if (copy_len >= sizeof(name_buf)) copy_len = sizeof(name_buf) - 1;
-            for (u32 j = 0; j < copy_len; j++) name_buf[j] = up.name.ptr[j];
+            for (i64 j = 0; j < copy_len; j++) name_buf[j] = up.name.ptr[j];
             name_buf[copy_len] = '\0';
             auto r = cfg.add_upstream(name_buf, up.ip, up.port);
             if (!r.has_value()) return false;
             if (r.value() != i) return false;
             if (up.dns_host.len.value() != 0) {
                 auto& target = cfg.upstreams[i];
-                for (u32 j = 0; j < up.dns_host.len.value(); ++j)
+                for (i64 j = 0; j < up.dns_host.len.value(); ++j)
                     target.dns_host[j] = up.dns_host.ptr[j];
                 target.dns_host[up.dns_host.len.index()] = 0;
                 if (!dns_hostname(target.dns_host)) return false;
@@ -671,9 +673,11 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
                 }
             }
             if (up.hc_enabled) {
+                u32 physical_path_len = 0;
+                if (!up.hc_path.len.to(&physical_path_len)) return false;
                 if (!cfg.set_upstream_health_check(i,
                                                    up.hc_path.ptr,
-                                                   up.hc_path.len.value(),
+                                                   physical_path_len,
                                                    up.hc_interval_ms,
                                                    up.hc_expected_status,
                                                    up.hc_thresholds,
@@ -710,7 +714,7 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             if (up.name.len.value() > 0 && up.name.ptr == nullptr) return false;
             if (up.name.len.value() >= UpstreamTarget::kMaxUpstreamNameLen) return false;
             if (cfg.upstreams[i].name_len != up.name.len.value()) return false;
-            for (u32 j = 0; j < up.name.len.value(); j++) {
+            for (i64 j = 0; j < up.name.len.value(); j++) {
                 if (cfg.upstreams[i].name[j] != up.name.ptr[j]) return false;
             }
             if (up.failover_mask != 0) {
@@ -758,9 +762,11 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
                 }
             }
             if (up.hc_enabled) {
+                u32 physical_path_len = 0;
+                if (!up.hc_path.len.to(&physical_path_len)) return false;
                 if (!cfg.set_upstream_health_check(i,
                                                    up.hc_path.ptr,
-                                                   up.hc_path.len.value(),
+                                                   physical_path_len,
                                                    up.hc_interval_ms,
                                                    up.hc_expected_status,
                                                    up.hc_thresholds,
@@ -784,9 +790,11 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     // feed the bytes straight through.
     for (u32 i = 0; i < mod.response_body_count; i++) {
         const auto& body = mod.response_bodies[i];
+        u32 physical_body_len = 0;
+        if (!body.len.to(&physical_body_len)) return false;
         u16 idx = retain_response_body_views
-                      ? cfg.add_response_body_view(body.ptr, body.len.value())
-                      : cfg.add_response_body(body.ptr, body.len.value());
+                      ? cfg.add_response_body_view(body.ptr, physical_body_len)
+                      : cfg.add_response_body(body.ptr, physical_body_len);
         if (idx == 0) return false;
         // Belt-and-suspenders: the 1-based index must match i+1 so
         // callers that packed body_idx at compile time still resolve
@@ -808,9 +816,9 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             const auto& k = mod.header_keys[ref.offset + j];
             const auto& v = mod.header_values[ref.offset + j];
             keys[j] = k.ptr;
-            key_lens[j] = k.len.value();
+            if (!k.len.to(&key_lens[j])) return false;
             vals[j] = v.ptr;
-            val_lens[j] = v.len.value();
+            if (!v.len.to(&val_lens[j])) return false;
         }
         u16 idx = cfg.add_response_header_set(keys, key_lens, vals, val_lens, ref.count);
         if (idx == 0) return false;
@@ -844,7 +852,10 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     for (u32 i = 0; i < mod.cache_instance_count; i++) {
         const auto& ci = mod.cache_instances[i];
         if (ci.name.len.value() > 0 && ci.name.ptr == nullptr) return false;
-        if (!cfg.add_cache_instance(ci.name.ptr, ci.name.len.value(), ci.capacity)) return false;
+        u32 physical_name_len = 0;
+        if (!ci.name.len.to(&physical_name_len) ||
+            !cfg.add_cache_instance(ci.name.ptr, physical_name_len, ci.capacity))
+            return false;
     }
 
     // Target-transform metadata is copied last.  Every operation above can

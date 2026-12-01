@@ -94,7 +94,7 @@ bool password_hash(Str password, Str salt, char* output, u32 capacity, u32& outp
     char record[kPasswordRecordBytes];
     const bool kOk = derive(password, salt, key);
     if (kOk) {
-        for (u32 i = 0; i < kPrefix.len.value(); ++i) record[i] = kPrefix.ptr[i];
+        for (i64 i = 0; i < kPrefix.len.value(); ++i) record[i] = kPrefix.ptr[i];
         hex(reinterpret_cast<const u8*>(salt.ptr),
             kPasswordSaltBytes,
             record + kPrefixBytes.index());

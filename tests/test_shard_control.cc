@@ -1815,7 +1815,7 @@ void rs256_reload_activates_only_the_adopting_shard(rut::test::TestCase* _tc) {
     json::Document document;
     char payload[8192];
     char token[4096];
-    u32 length = 0;
+    i64 length = 0;
     auto verify = [&](Rs256Policies& owner, u32 shard, Str policy, Str jwt) {
         return owner.verify(
             shard, policy, document, jwt, 2000000000, payload, sizeof(payload), &length);
@@ -1907,7 +1907,7 @@ void es256_reload_cancels_retired_refresh(rut::test::TestCase* _tc) {
     const Str token =
         new_key.sign(test::Es256Fixture::header, test::Es256Fixture::claims, token_bytes);
     REQUIRE(token.len.value());
-    u32 length = 0;
+    i64 length = 0;
     CHECK(new_owner.verify(
         3, new_key.policy, document, token, 2000000000, payload, sizeof(payload), &length));
     CHECK(!new_owner.verify(
@@ -1923,3 +1923,72 @@ TEST(shard_control, es256_reload_cancels_only_retired_iouring_shard_refresh) {
     es256_reload_cancels_retired_refresh<IoUringEventLoop>(_tc);
 }
 #endif
+
+TEST(shard_control, owned_jwt_configurations_remain_distinct_and_select_their_keys) {
+    test::Rs256Fixture rs_first, rs_second;
+    test::Es256Fixture es_first, es_second;
+    REQUIRE(rs_first.init());
+    REQUIRE(rs_second.init());
+    REQUIRE(es_first.init());
+    REQUIRE(es_second.init());
+    MappedArray<RouteConfig> configs;
+    REQUIRE(configs.init(1).has_value());
+    RouteConfig& config = configs[0];
+    REQUIRE(config.add_rs256_configuration(rs_first.policy));
+    REQUIRE(config.add_rs256_configuration(rs_second.policy));
+    REQUIRE(config.add_es256_configuration(es_first.policy));
+    REQUIRE(config.add_es256_configuration(es_second.policy));
+    CHECK(config.rs256_configurations[0].eq(rs_first.policy));
+    CHECK(config.rs256_configurations[1].eq(rs_second.policy));
+    CHECK(config.es256_configurations[0].eq(es_first.policy));
+    CHECK(config.es256_configurations[1].eq(es_second.policy));
+    CHECK(config.rs256_configurations[0].ptr + config.rs256_configurations[0].len.value() <=
+          config.rs256_configurations[1].ptr);
+    CHECK(config.es256_configurations[0].ptr + config.es256_configurations[0].len.value() <=
+          config.es256_configurations[1].ptr);
+    Rs256Policies rs;
+    Es256Policies es;
+    REQUIRE(rs.load(config.rs256_configurations, config.rs256_configuration_count));
+    REQUIRE(es.load(config.es256_configurations, config.es256_configuration_count));
+    REQUIRE(rs.activate(0));
+    REQUIRE(es.activate(0));
+    json::Document document;
+    char token_bytes[4096], payload[8192];
+    i64 length = 0;
+    Str token = rs_first.sign(test::Rs256Fixture::header, test::Rs256Fixture::claims, token_bytes);
+    REQUIRE(token.len.value() != 0);
+    CHECK(rs.verify(0,
+                    config.rs256_configurations[0],
+                    document,
+                    token,
+                    2000000000,
+                    payload,
+                    sizeof(payload),
+                    &length));
+    CHECK(!rs.verify(0,
+                     config.rs256_configurations[1],
+                     document,
+                     token,
+                     2000000000,
+                     payload,
+                     sizeof(payload),
+                     &length));
+    token = es_first.sign(test::Es256Fixture::header, test::Es256Fixture::claims, token_bytes);
+    REQUIRE(token.len.value() != 0);
+    CHECK(es.verify(0,
+                    config.es256_configurations[0],
+                    document,
+                    token,
+                    2000000000,
+                    payload,
+                    sizeof(payload),
+                    &length));
+    CHECK(!es.verify(0,
+                     config.es256_configurations[1],
+                     document,
+                     token,
+                     2000000000,
+                     payload,
+                     sizeof(payload),
+                     &length));
+}

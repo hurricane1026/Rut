@@ -45,7 +45,7 @@ struct RemoteJwks {
     u32 max_age_seconds = 0;
     u32 timeout_seconds = 0;
     bool enabled() const { return refresh_seconds != 0; }
-    bool load(json::Document& document, u32 node);
+    [[nodiscard]] bool load(json::Document& document, i64 node);
 };
 
 // Shard-local delay between failed attempts. A server hint does not affect

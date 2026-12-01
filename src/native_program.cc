@@ -747,10 +747,10 @@ bool load_native_program(const char* source,
     // Only owned configuration byte views may reach the public-key parser.
     for (u32 i = 0; i < c.rs256_configuration_count; ++i) {
         const auto text = c.rs256_configurations[i];
-        const uintptr_t base = reinterpret_cast<uintptr_t>(c.rs256_configuration_bytes);
-        const uintptr_t address = reinterpret_cast<uintptr_t>(text.ptr);
-        if (address < base || address - base > c.rs256_configuration_bytes_used ||
-            text.len.value() > c.rs256_configuration_bytes_used - (address - base))
+        if (!byte_span_within(c.rs256_configuration_bytes,
+                              c.rs256_configuration_bytes_used,
+                              text.ptr,
+                              text.len.value()))
             return fail("invalid native RS256 configuration view");
     }
     if (!out.rs256.load(c.rs256_configurations, c.rs256_configuration_count))
@@ -762,10 +762,10 @@ bool load_native_program(const char* source,
     // Only owned configuration byte views may reach the public-key parser.
     for (u32 i = 0; i < c.es256_configuration_count; ++i) {
         const auto text = c.es256_configurations[i];
-        const uintptr_t base = reinterpret_cast<uintptr_t>(c.es256_configuration_bytes);
-        const uintptr_t address = reinterpret_cast<uintptr_t>(text.ptr);
-        if (address < base || address - base > c.es256_configuration_bytes_used ||
-            text.len.value() > c.es256_configuration_bytes_used - (address - base))
+        if (!byte_span_within(c.es256_configuration_bytes,
+                              c.es256_configuration_bytes_used,
+                              text.ptr,
+                              text.len.value()))
             return fail("invalid native ES256 configuration view");
     }
     if (!out.es256.load(c.es256_configurations, c.es256_configuration_count))

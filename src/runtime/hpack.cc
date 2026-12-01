@@ -697,6 +697,9 @@ void DynamicTable::init(u32 settings_max) {
     if (!valid_str_carrier(name) || !valid_str_carrier(value) || name.len.value() > UINT32_MAX ||
         value.len.value() > UINT32_MAX)
         return -1;
+    u32 physical_name_len = 0;
+    u32 physical_value_len = 0;
+    if (!name.len.to(&physical_name_len) || !value.len.to(&physical_value_len)) return -1;
     const u32 kFull = static_find_full(name, value);
     if (kFull > 0) return encode_integer(out, kFull, 7, 0x80);
 
@@ -704,8 +707,8 @@ void DynamicTable::init(u32 settings_max) {
     // Literal without indexing (0000xxxx): name index (0 = literal name).
     i64 o = encode_integer(out, kNameIdx, 4, 0x00);
     if (kNameIdx == 0)
-        o += encode_string(out + o, reinterpret_cast<const u8*>(name.ptr), name.len.value());
-    o += encode_string(out + o, reinterpret_cast<const u8*>(value.ptr), value.len.value());
+        o += encode_string(out + o, reinterpret_cast<const u8*>(name.ptr), physical_name_len);
+    o += encode_string(out + o, reinterpret_cast<const u8*>(value.ptr), physical_value_len);
     return o;
 }
 
@@ -713,6 +716,9 @@ void DynamicTable::init(u32 settings_max) {
     if (!valid_str_carrier(name) || !valid_str_carrier(value) || name.len.value() > UINT32_MAX ||
         value.len.value() > UINT32_MAX)
         return -1;
+    u32 physical_name_len = 0;
+    u32 physical_value_len = 0;
+    if (!name.len.to(&physical_name_len) || !value.len.to(&physical_value_len)) return -1;
     // Exact (name,value) match → Indexed Header Field (§6.1, 1 byte for small
     // indices). Check the dynamic table first: in steady state most fields hit
     // it, and it is far smaller than the 61-entry static table, so this skips
@@ -728,8 +734,8 @@ void DynamicTable::init(u32 settings_max) {
     if (nidx == 0) nidx = dyn_find_name(dyn, name);
     i64 o = encode_integer(out, nidx, 6, 0x40);
     if (nidx == 0)
-        o += encode_string(out + o, reinterpret_cast<const u8*>(name.ptr), name.len.value());
-    o += encode_string(out + o, reinterpret_cast<const u8*>(value.ptr), value.len.value());
+        o += encode_string(out + o, reinterpret_cast<const u8*>(name.ptr), physical_name_len);
+    o += encode_string(out + o, reinterpret_cast<const u8*>(value.ptr), physical_value_len);
     // Index resolution above used the pre-add table — the same order the peer's
     // decoder sees — so adding now keeps both tables in sync.
     if (!dyn_add(dyn, name, value)) return -1;

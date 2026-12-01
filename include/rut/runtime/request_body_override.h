@@ -81,7 +81,7 @@ inline bool replace_h1_body_in_place(
 
     char digits[10];
     u32 digit_count = 0;
-    u32 value = body.len.value();
+    u32 value = body_len.to<u32>();
     do {
         digits[digit_count++] = last_decimal_digit(value);
         value /= 10;

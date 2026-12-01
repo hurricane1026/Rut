@@ -58,7 +58,7 @@ class Es256KeySet {
     static constexpr u32 kCapacity = 16;
     EcP256PublicKey keys[kCapacity];
     char ids[kCapacity][128]{};
-    u32 lengths[kCapacity]{};
+    i64 lengths[kCapacity]{};
     u32 count = 0;
 
 public:
@@ -77,7 +77,7 @@ public:
 class Es256VerifierSet {
     EcP256Sha256Verifier verifiers[Es256KeySet::kMaxKeys];
     char ids[Es256KeySet::kMaxKeys][Es256KeySet::kMaxKidBytes]{};
-    u32 lengths[Es256KeySet::kMaxKeys]{};
+    i64 lengths[Es256KeySet::kMaxKeys]{};
     u32 count = 0;
 
 public:

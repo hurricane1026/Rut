@@ -35,7 +35,7 @@ bool standard_webhook_valid(Str id,
         return false;
     range_int<1> now;
     if (!now.try_set(unix_seconds)) return false;
-    for (u32 i = 0; i < id.len.value(); ++i)
+    for (i64 i = 0; i < id.len.value(); ++i)
         if (id.ptr[i] < 0x21 || id.ptr[i] > 0x7e || id.ptr[i] == '.') return false;
     if (timestamp.ptr[0] < '1' || timestamp.ptr[0] > '9') return false;
     i64 parsed_seconds;
@@ -86,36 +86,31 @@ bool standard_webhook_valid(Str id,
         encoded_len == 44;
     rut_crypto_clear_v1(digest, sizeof(digest));
     bool matches = false;
-    u32 begin = 0;
-    u32 count = 0;
+    i64 begin = 0;
+    i64 count = 0;
     while (valid && begin < signature.len.value()) {
         if (++count > 16) {
             valid = false;
             break;
         }
-        u32 end = begin;
+        i64 end = begin;
         while (end < signature.len.value() && signature.ptr[end] != ' ') ++end;
-        u32 comma = begin;
+        i64 comma = begin;
         while (comma < end && signature.ptr[comma] != ',') {
             const char c = signature.ptr[comma];
             if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')))
                 valid = false;
             ++comma;
         }
-        if (comma == begin || comma == end ||
-            range_int{comma}.template to<i64>() + 1 == range_int{end}.template to<i64>()) {
+        if (comma == begin || comma == end || comma + 1 == end) {
             valid = false;
             break;
         }
-        for (u32 i = u32(range_int{comma}.template to<i64>() + 1); i < end; ++i)
+        for (i64 i = comma + 1; i < end; ++i)
             if (signature.ptr[i] < 0x21 || signature.ptr[i] > 0x7e || signature.ptr[i] == ',')
                 valid = false;
-        if (Str{signature.ptr + range_int{begin}.template to<i64>(),
-                u32(range_int{comma}.template to<i64>() - range_int{begin}.template to<i64>())}
-                .eq(lit_str("v1"))) {
-            const Str value{
-                signature.ptr + range_int{comma}.template to<i64>() + 1,
-                u32(range_int{end}.template to<i64>() - range_int{comma}.template to<i64>() - 1)};
+        if (signature.slice(begin, comma).eq(lit_str("v1"))) {
+            const Str value = signature.slice(comma + 1, end);
             if (value.len.value() != 44 || value.ptr[43] != '=') {
                 valid = false;
                 break;
@@ -127,7 +122,7 @@ bool standard_webhook_valid(Str id,
                 rut_crypto_equal_v1(reinterpret_cast<const u8*>(value.ptr), encoded, 44) != 0;
         }
         if (end == signature.len.value()) break;
-        begin = u32(range_int{end}.template to<i64>() + 1);
+        begin = end + 1;
         if (begin == signature.len.value()) valid = false;
     }
     rut_crypto_clear_v1(encoded, sizeof(encoded));

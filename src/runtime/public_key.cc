@@ -37,8 +37,9 @@ bool RsaPublicKey::load(Str der) {
 }
 
 namespace {
-bool jwk_string(json::Document& document, u32 node, Str expected) {
-    if (document.nodes[node].kind != json::Kind::String) return false;
+[[nodiscard]] bool jwk_string(json::Document& document, i64 node, Str expected) {
+    if (node < 0 || node >= document.count || document.nodes[node].kind != json::Kind::String)
+        return false;
     json::Writer writer{document.other};
     return document.string(node, writer) && Str{document.other, writer.len}.eq(expected);
 }
@@ -50,7 +51,7 @@ bool jwk_modulus(Str input, unsigned char (&output)[512], u32& length) {
     if (!input.ptr || input.len <= 0 || input.len > 683 || input.len.value() % 4 == 1) return false;
     u32 accumulator = 0;
     u32 bits = 0;
-    for (u32 i = 0; i < input.len.value(); ++i) {
+    for (i64 i = 0; i < input.len.value(); ++i) {
         const char c = input.ptr[i];
         u32 value = 0;
         if (c >= 'A' && c <= 'Z')
@@ -87,7 +88,7 @@ bool RsaPublicKey::load_rs256_jwk(Str jwk) {
     bool has_type = false, has_algorithm = false, has_modulus = false, has_exponent = false;
     unsigned char modulus[512];
     u32 modulus_length = 0;
-    for (u32 node = document.nodes[0].child; node != json::kNone;
+    for (i64 node = document.nodes[0].child; node != json::kNone;
          node = document.nodes[node].next) {
         json::Writer writer{document.scratch};
         if (!document.string(document.nodes[node].key, writer)) return false;
@@ -99,7 +100,9 @@ bool RsaPublicKey::load_rs256_jwk(Str jwk) {
             if (!jwk_string(document, node, lit_str("RS256"))) return false;
             has_algorithm = true;
         } else if (name.eq(lit_str("n"))) {
-            if (document.nodes[node].kind != json::Kind::String) return false;
+            if (node < 0 || node >= document.count ||
+                document.nodes[node].kind != json::Kind::String)
+                return false;
             json::Writer value{document.other};
             if (!document.string(node, value) ||
                 !jwk_modulus({document.other, value.len}, modulus, modulus_length))
@@ -111,8 +114,9 @@ bool RsaPublicKey::load_rs256_jwk(Str jwk) {
         } else if (name.eq(lit_str("use"))) {
             if (!jwk_string(document, node, lit_str("sig"))) return false;
         } else if (name.eq(lit_str("key_ops"))) {
-            const u32 child = document.nodes[node].child;
-            if (document.nodes[node].kind != json::Kind::Array || child == json::kNone ||
+            const i64 child = document.nodes[node].child;
+            if (document.nodes[node].kind != json::Kind::Array ||
+                (child < 0 || child >= document.count) ||
                 document.nodes[child].next != json::kNone ||
                 !jwk_string(document, child, lit_str("verify")))
                 return false;
@@ -132,8 +136,8 @@ bool RsaPublicKey::load_rs256_jwks(Str jwks, Str configured_kid) {
         return false;
     json::Document document;
     if (!document.parse(jwks) || document.nodes[0].kind != json::Kind::Object) return false;
-    u32 keys = json::kNone;
-    for (u32 node = document.nodes[0].child; node != json::kNone;
+    i64 keys = json::kNone;
+    for (i64 node = document.nodes[0].child; node != json::kNone;
          node = document.nodes[node].next) {
         json::Writer name{document.scratch};
         if (!document.string(document.nodes[node].key, name)) return false;
@@ -141,14 +145,14 @@ bool RsaPublicKey::load_rs256_jwks(Str jwks, Str configured_kid) {
     }
     if (keys == json::kNone || document.nodes[keys].kind != json::Kind::Array) return false;
     char ids[16][128];
-    u32 lengths[16];
-    u32 count = 0;
-    u32 selected = json::kNone;
-    for (u32 node = document.nodes[keys].child; node != json::kNone;
+    i64 lengths[16];
+    i64 count = 0;
+    i64 selected = json::kNone;
+    for (i64 node = document.nodes[keys].child; node != json::kNone;
          node = document.nodes[node].next) {
         if (count == 16 || document.nodes[node].kind != json::Kind::Object) return false;
-        u32 kid = json::kNone;
-        for (u32 member = document.nodes[node].child; member != json::kNone;
+        i64 kid = json::kNone;
+        for (i64 member = document.nodes[node].child; member != json::kNone;
              member = document.nodes[member].next) {
             json::Writer name{document.scratch};
             if (!document.string(document.nodes[member].key, name)) return false;
@@ -158,7 +162,7 @@ bool RsaPublicKey::load_rs256_jwks(Str jwks, Str configured_kid) {
         json::Writer id{ids[count], 128};
         if (!document.string(kid, id) || id.len == 0) return false;
         const Str value{ids[count], id.len};
-        for (u32 i = 0; i < count; ++i) {
+        for (i64 i = 0; i < count; ++i) {
             if (value.eq({ids[i], lengths[i]})) return false;
         }
         lengths[count++] = id.len;
@@ -237,8 +241,8 @@ bool Rs256KeySet::load(Str jwks, const Str* approved_ids, u32 count) {
             reset();
             return false;
         }
-        lengths_[i] = id_size.to<u32>();
-        for (u32 j = 0; j < lengths_[i]; ++j) ids_[i][j] = approved_ids[i].ptr[j];
+        lengths_[i] = id_size.value();
+        for (i64 j = 0; j < lengths_[i]; ++j) ids_[i][j] = approved_ids[i].ptr[j];
     }
     count_ = count;
     return true;
@@ -260,7 +264,7 @@ bool Rs256VerifierSet::init(const Rs256KeySet& keys) {
             return false;
         }
         lengths_[i] = keys.lengths_[i];
-        for (u32 j = 0; j < lengths_[i]; ++j) ids_[i][j] = keys.ids_[i][j];
+        for (i64 j = 0; j < lengths_[i]; ++j) ids_[i][j] = keys.ids_[i][j];
     }
     count_ = keys.count_;
     return true;

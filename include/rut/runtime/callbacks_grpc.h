@@ -127,7 +127,7 @@ inline void grpc_detach(Http2Conn& h, GrpcExchange* x) {
 inline bool grpc_timeout(Str value, u64* micros) {
     if (value.len.value() < 2 || value.len.value() > 9) return false;
     i64 n = 0;
-    for (u32 i = 0; range_int{i}.template to<i64>() + 1 < (value.len.value()); i++) {
+    for (i64 i = 0; i + 1 < value.len.value(); i++) {
         if (value.ptr[i] < '0' || value.ptr[i] > '9') return false;
         n = n * 10 + range_int{value.ptr[i]}.template to<i64>() - range_int{'0'}.template to<i64>();
     }
@@ -179,8 +179,8 @@ inline u32 h2_websocket_error(u8* out, u32 cap, u32 sid, u8 failure, bool starte
 inline void grpc_log_target(AccessLogEntry& entry, Str path, bool path_only = false) {
     bool valid = path.ptr && path.len.value() && path.ptr[0] == '/' &&
                  path.len.value() <= kAccessLogObservedStrictH1TargetMax;
-    for (u32 j = 0; valid && j < path.len.value(); ++j) {
-        const u8 kByte = static_cast<u8>(path.ptr[j]);
+    for (i64 j = 0; valid && j < path.len.value(); ++j) {
+        const u8 kByte = byte_value(path.ptr[j]);
         valid = kByte > 32 && kByte != 127;
     }
     if (!valid) {
@@ -1458,7 +1458,7 @@ template <typename Loop>
                 break;
             }
             char* name = inspected_names + range_int{inspected_name_bytes}.template to<i64>();
-            for (u32 j = 0; j < header.name.len.value(); ++j) {
+            for (i64 j = 0; j < header.name.len.value(); ++j) {
                 const char kCh = header.name.ptr[j];
                 name[j] = kCh >= 'A' && kCh <= 'Z' ? static_cast<char>(kCh + 'a' - 'A') : kCh;
             }
@@ -2017,9 +2017,9 @@ bool grpc_start_synth(H2Dispatch<Loop>& d,
         if (n >= Http2Conn::kMaxHeadersPerReq || !name_length.try_set(header.name.len.value()) ||
             !(range_int{used} + name_length).to(&name_end) || name_end > sizeof(names))
             return false;
-        for (u32 j = 0; j < header.name.len.value(); j++) {
+        for (i64 j = 0; j < header.name.len.value(); j++) {
             char c = header.name.ptr[j];
-            names[range_int{used}.template to<i64>() + range_int{j}.template to<i64>()] =
+            names[range_int{used}.template to<i64>() + j] =
                 c >= 'A' && c <= 'Z' ? c + 'a' - 'A' : c;
         }
         hs[n] = {{reinterpret_cast<const char*>(names + range_int{used}.template to<i64>()),

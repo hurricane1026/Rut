@@ -387,39 +387,35 @@ void capture_request_metadata(Connection& conn) {
             }
         }
         conn.req_method = map_log_method(req.method);
-        u32 copy_len = req.path.len.value();
-        if (copy_len >= sizeof(conn.req_path)) copy_len = sizeof(conn.req_path) - 1;
-        for (u32 i = 0; i < copy_len; i++) conn.req_path[i] = req.path.ptr[i];
+        i64 copy_len = req.path.len.value();
+        constexpr i64 kPathLimit = sizeof(conn.req_path) - 1;
+        if (copy_len > kPathLimit) copy_len = kPathLimit;
+        for (i64 i = 0; i < copy_len; i++) conn.req_path[i] = req.path.ptr[i];
         conn.req_path[copy_len] = '\0';
-        // Translate the parser's path_canon (a view into recv_buf) into a
-        // view over conn.req_path, which has the same byte layout for
-        // [0, copy_len). On truncation, clamp so canon stays in-bounds.
-        // If the parser left path_canon null (non-origin-form request-
-        // target like "*" or "host:port"), clear conn.req_path_canon so
-        // dispatch returns null (security: those targets must not fall
-        // into a configured "/" catchall via the fast path).
+        // The canonical path is a view into the full parser-input path. The
+        // copied path may be shorter, so prove the original relationship and
+        // clamp both offset and length to the bytes actually copied.
         if (req.path_canon.ptr != nullptr) {
-            // canon_off is computed from the FULL parser-input path, but
-            // we only mirrored [0, copy_len) into conn.req_path[]. If the
-            // URI is longer than kMaxReqPathLen and the leading-slash run
-            // is long enough, canon_off can exceed copy_len — forming
-            // conn.req_path + canon_off would be out-of-bounds pointer
-            // arithmetic (UB sanitizers flag it, and the resulting
-            // non-null pointer would then enter routing). Clamp to
-            // copy_len so the pointer always lands in [conn.req_path,
-            // conn.req_path + copy_len], the range we wrote bytes into.
-            u32 canon_off = static_cast<u32>(req.path_canon.ptr - req.path.ptr);
-            u32 canon_len = req.path_canon.len.value();
-            if (canon_off >= copy_len) {
-                canon_off = copy_len;
-                canon_len = 0;
-            } else if (canon_len > wrapping_sub(range_int{copy_len}.template to<u32>(),
-                                                range_int{canon_off}.template to<u32>())) {
-                canon_len = wrapping_sub(range_int{copy_len}.template to<u32>(),
-                                         range_int{canon_off}.template to<u32>());
+            u64 raw_offset;
+            range_int<0, kI64ExclusiveEnd> offset;
+            if (!byte_span_offset_within(req.path.ptr,
+                                         req.path.len.to_u64(),
+                                         req.path_canon.ptr,
+                                         req.path_canon.len.to_u64(),
+                                         &raw_offset) ||
+                !offset.try_set(raw_offset)) {
+                conn.req_path_canon = {nullptr, 0};
+            } else {
+                i64 canon_off = offset.value();
+                i64 canon_len = req.path_canon.len.value();
+                if (canon_off >= copy_len) {
+                    canon_off = copy_len;
+                    canon_len = 0;
+                } else if (canon_len > copy_len - canon_off) {
+                    canon_len = copy_len - canon_off;
+                }
+                conn.req_path_canon = Str{conn.req_path + canon_off, canon_len};
             }
-            conn.req_path_canon =
-                Str{conn.req_path + range_int{canon_off}.template to<i64>(), canon_len};
         } else {
             conn.req_path_canon = {nullptr, 0};
         }

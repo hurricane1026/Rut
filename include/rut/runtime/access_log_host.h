@@ -174,13 +174,18 @@ inline void capture_access_log_downstream_host_snapshot(AccessLogDownstreamHostS
         snapshot.record.state = AccessLogDownstreamHostState::Duplicate;
     } else if (host.len.value() == 0u) {
         snapshot.record.state = AccessLogDownstreamHostState::Empty;
-    } else if (host.len.value() > kAccessLogDownstreamHostMax) {
-        snapshot.record.state = AccessLogDownstreamHostState::OverLimit;
-        snapshot.record.observed_length = host.len.value();
     } else {
-        snapshot.record.state = AccessLogDownstreamHostState::Complete;
-        snapshot.record.observed_length = host.len.value();
-        for (u32 i = 0; i < host.len.value(); i++) snapshot.record.value[i] = host.ptr[i];
+        u32 observed_length = 0;
+        if (!host.len.to(&observed_length)) {
+            snapshot.record.state = AccessLogDownstreamHostState::Invalid;
+        } else if (host.len.value() > kAccessLogDownstreamHostMax) {
+            snapshot.record.state = AccessLogDownstreamHostState::OverLimit;
+            snapshot.record.observed_length = observed_length;
+        } else {
+            snapshot.record.state = AccessLogDownstreamHostState::Complete;
+            snapshot.record.observed_length = observed_length;
+            for (i64 i = 0; i < host.len.value(); i++) snapshot.record.value[i] = host.ptr[i];
+        }
     }
     snapshot.original_header_end = original_header_end;
     // Publish the owner last; zero is never a valid request episode.

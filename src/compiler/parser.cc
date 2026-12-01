@@ -174,8 +174,8 @@ struct Parser {
             return frontend_error(FrontendError::UnsupportedSyntax, span_from(cur()), cases);
         const Token& member = cur();
         if (member.type == TokenType::Ident || member.type == TokenType::KwUpstream) {
-            for (u32 begin = 0; begin < cases.len.value();) {
-                u32 end = begin;
+            for (i64 begin = 0; begin < cases.len.value();) {
+                i64 end = begin;
                 while (end < cases.len.value() && cases.ptr[end] != ' ') ++end;
                 if (end > begin + 1 && member.text.eq({cases.ptr + begin + 1, end - begin - 1})) {
                     ++pos;
@@ -220,7 +220,7 @@ struct Parser {
     static FrontendResult<u64> parse_integer_literal(const Token& token, u64 maximum) {
         const Str kText = token.text;
         u32 radix = 10;
-        u32 begin = 0;
+        i64 begin = 0;
         if (kText.len.value() >= 2 && kText.ptr[0] == '0') {
             if (kText.ptr[1] == 'b') radix = 2;
             if (kText.ptr[1] == 'o') radix = 8;
@@ -230,7 +230,7 @@ struct Parser {
         if (begin == kText.len.value() || kText.ptr[begin] == '_')
             return frontend_error(FrontendError::InvalidInteger, span_from(token), kText);
         u64 value = 0;
-        for (u32 i = begin; i < kText.len.value(); ++i) {
+        for (i64 i = begin; i < kText.len.value(); ++i) {
             const char kC = kText.ptr[i];
             if (kC == '_') continue;
             HexDigit digit;
@@ -268,7 +268,7 @@ struct Parser {
         if (reject_leading_zero && token.text.len.value() > 1u && token.text.ptr[0] == '0')
             return frontend_error(FrontendError::InvalidInteger, span_from(token), token.text);
         u32 value = 0;
-        for (u32 i = 0; i < token.text.len.value(); i++) {
+        for (i64 i = 0; i < token.text.len.value(); i++) {
             range_int<0, 10> digit_range;
             if (!digit_range.try_set(token.text.ptr[i] - '0'))
                 return frontend_error(FrontendError::InvalidInteger, span_from(token), token.text);
@@ -303,7 +303,7 @@ struct Parser {
         u8 decoded[kMaxFailurePolicyBodyLen];
         u32 decoded_len = 0;
         const Str raw = literal.value()->text;
-        for (u32 i = 0; i < raw.len.value(); i++) {
+        for (i64 i = 0; i < raw.len.value(); i++) {
             u8 value = byte_value(raw.ptr[i]);
             if (value == '\\') {
                 if (++i >= raw.len.value())
@@ -370,7 +370,7 @@ struct Parser {
         u8 decoded[kMaxStrictLocalResponseBodyLen];
         u32 decoded_len = 0;
         const Str raw = literal.value()->text;
-        for (u32 i = 0; i < raw.len.value(); i++) {
+        for (i64 i = 0; i < raw.len.value(); i++) {
             u8 value = byte_value(raw.ptr[i]);
             if (value == '\\') {
                 if (++i >= raw.len.value())
@@ -440,7 +440,7 @@ struct Parser {
         u8 decoded[kMaxStrictLocalResponseBodyLen];
         u32 decoded_len = 0;
         const Str raw = literal.value()->text;
-        for (u32 i = 0; i < raw.len.value(); i++) {
+        for (i64 i = 0; i < raw.len.value(); i++) {
             u8 value = byte_value(raw.ptr[i]);
             if (value == '\\') {
                 if (++i >= raw.len.value())
@@ -506,7 +506,7 @@ struct Parser {
         u8 decoded[kMaxRedirectBodyLen];
         u32 decoded_len = 0;
         const Str raw = literal.value()->text;
-        for (u32 i = 0; i < raw.len.value(); i++) {
+        for (i64 i = 0; i < raw.len.value(); i++) {
             u8 value = byte_value(raw.ptr[i]);
             if (value == '\\') {
                 if (++i >= raw.len.value())
@@ -1037,7 +1037,7 @@ struct Parser {
                 expr.span = Span{start.start, rparen.value()->end, start.line, start.col};
                 return expr;
             }
-            u32 digit_len = arg->text.len.value();
+            i64 digit_len = arg->text.len.value();
             u64 multiplier_ms = 1;
             if (arg->type == TokenType::DurLit) {
                 if (digit_len >= 2 && arg->text.ptr[digit_len - 2] == 'm' &&
@@ -1242,7 +1242,7 @@ struct Parser {
         if (ident.value()->text.len.value() >= 2 && ident.value()->text.ptr[0] == '_') {
             bool all_digits = true;
             i32 index = 0;
-            for (u32 i = 1; i < ident.value()->text.len.value(); i++) {
+            for (i64 i = 1; i < ident.value()->text.len.value(); i++) {
                 const char ch = ident.value()->text.ptr[i];
                 if (ch < '0' || ch > '9') {
                     all_digits = false;
@@ -1390,7 +1390,7 @@ struct Parser {
                 bool plain_decimal = slot_token.start == prev().end &&
                                      slot_token.text.len.value() != 0 &&
                                      slot_token.text.len.value() <= 2;
-                for (u32 i = 0; plain_decimal && i < slot_token.text.len.value(); i++) {
+                for (i64 i = 0; plain_decimal && i < slot_token.text.len.value(); i++) {
                     const char c = slot_token.text.ptr[i];
                     if (c < '0' || c > '9') plain_decimal = false;
                 }
@@ -3618,7 +3618,7 @@ struct Parser {
             }
             // Peel the unit suffix (if any) off the end of the text:
             // DurLit ends in ms/s/m/h; IntLit has no suffix.
-            u32 digit_len = arg->text.len.value();
+            i64 digit_len = arg->text.len.value();
             u64 multiplier_ms = 1;  // default: bare IntLit = ms
             if (arg->type == TokenType::DurLit) {
                 if (digit_len >= 2 && arg->text.ptr[digit_len - 2] == 'm' &&
@@ -3996,10 +3996,11 @@ struct Parser {
                                                   span_from(*key.value()));
                         }
                         const Str kText = value.value()->text;
-                        if ((seen & bit) || !kText.len.value() || kText.len.value() >= capacity)
+                        if ((seen & bit) || !kText.len.value() ||
+                            kText.len.value() >= range_int{capacity}.to<i64>())
                             return frontend_error(FrontendError::UnsupportedSyntax,
                                                   span_from(*value.value()));
-                        for (u32 i = 0; i < kText.len.value(); i++) {
+                        for (i64 i = 0; i < kText.len.value(); i++) {
                             const u8 kByte = byte_value(kText.ptr[i]);
                             if (kByte < 32 || kByte == 127 || kByte == '\\')
                                 return frontend_error(FrontendError::UnsupportedSyntax,
@@ -4408,7 +4409,7 @@ struct Parser {
                                 return frontend_error(FrontendError::UnsupportedSyntax,
                                                       span_from(*lit.value()),
                                                       path_text);
-                            for (u32 i = 0; i < path_text.len.value(); i++) {
+                            for (i64 i = 0; i < path_text.len.value(); i++) {
                                 const unsigned char ch = byte_value(path_text.ptr[i]);
                                 if (ch <= 0x20 || ch == 0x7f)
                                     return frontend_error(FrontendError::UnsupportedSyntax,
@@ -4426,7 +4427,7 @@ struct Parser {
                             if (!dur) return core::make_unexpected(dur.error());
                             const u32 kIntervalMs = dur_lit_to_ms(dur.value()->text);
                             bool zero_literal = true;
-                            for (u32 i = 0; i < dur.value()->text.len.value(); ++i) {
+                            for (i64 i = 0; i < dur.value()->text.len.value(); ++i) {
                                 const char kCh = dur.value()->text.ptr[i];
                                 if (kCh < '0' || kCh > '9') break;
                                 if (kCh != '0') zero_literal = false;
@@ -4757,7 +4758,7 @@ struct Parser {
         if (!path_colon) return core::make_unexpected(path_colon.error());
         auto path = expect(TokenType::StringLit);
         if (!path) return core::make_unexpected(path.error());
-        for (u32 i = 0; i < path.value()->text.len.value(); i++) {
+        for (i64 i = 0; i < path.value()->text.len.value(); i++) {
             if (path.value()->text.ptr[i] == '\\')
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, span_from(*path.value()), path.value()->text);
@@ -5749,7 +5750,7 @@ struct Parser {
     // up sub-second values to 1. Returns 0 on a malformed literal.
     static u32 dur_lit_to_seconds(Str t) {
         u64 digits = 0;
-        u32 i = 0;
+        i64 i = 0;
         for (; i < t.len.value(); i++) {
             range_int<0, 10> digit;
             if (!digit.try_set(t.ptr[i] - '0')) break;
@@ -5779,7 +5780,7 @@ struct Parser {
     static bool dur_lit_to_rate_limit_seconds(Str t, u32* out) {
         if (out == nullptr) return false;
         u64 digits = 0;
-        u32 i = 0;
+        i64 i = 0;
         for (; i < t.len.value(); i++) {
             range_int<0, 10> parsed_digit;
             if (!parsed_digit.try_set(t.ptr[i] - '0')) break;
@@ -5811,7 +5812,7 @@ struct Parser {
     [[nodiscard]] static bool dur_lit_to_rate_limit_seconds_i64(Str t, i64* out) {
         if (out == nullptr) return false;
         u64 digits = 0;
-        u32 i = 0;
+        i64 i = 0;
         for (; i < t.len.value(); i++) {
             range_int<0, 10> parsed_digit;
             if (!parsed_digit.try_set(t.ptr[i] - '0')) break;
@@ -5847,7 +5848,7 @@ struct Parser {
     static bool dur_lit_to_exact_response_read_seconds(Str t, u8* out) {
         if (out == nullptr) return false;
         u64 digits = 0;
-        u32 i = 0;
+        i64 i = 0;
         for (; i < t.len.value(); i++) {
             range_int<0, 10> parsed_digit;
             if (!parsed_digit.try_set(t.ptr[i] - '0')) break;
@@ -6222,7 +6223,7 @@ struct Parser {
     static bool binding_matches(Str pattern, bool is_wildcard, Str path) {
         if (is_wildcard) return true;
         if (path.len.value() < pattern.len.value()) return false;
-        for (u32 i = 0; i < pattern.len.value(); i++) {
+        for (i64 i = 0; i < pattern.len.value(); i++) {
             if (path.ptr[i] != pattern.ptr[i]) return false;
         }
         return true;
@@ -6745,7 +6746,7 @@ struct Parser {
     // unit / numeric magnitude beyond u32. Conversion preserves sub-second values.
     static u32 dur_lit_to_ms(Str t) {
         u64 digits = 0;
-        u32 i = 0;
+        i64 i = 0;
         for (; i < t.len.value(); i++) {
             range_int<0, 10> digit;
             if (!digit.try_set(t.ptr[i] - '0')) break;

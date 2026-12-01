@@ -19,7 +19,7 @@ auto oversized_source() {
         FrontendError::TooManyItems, {}, lit_str("source position exceeds 32 bits"));
 }
 
-enum class TokenKind : u8 { Word, LBrace, RBrace, Semicolon, End };
+enum class TokenKind : u8 { Word, LBrace, RBrace, Semicolon, End, InvalidSpan };
 
 struct Token {
     TokenKind kind = TokenKind::End;
@@ -44,7 +44,7 @@ public:
         skip_space_and_comments();
         if (pos_ >= source_.len.value() || source_.ptr[pos_] != '"') return next_unskipped();
 
-        const u32 start = pos_;
+        const i64 start = pos_;
         const u32 line = line_;
         const u32 col = col_;
         advance();
@@ -58,14 +58,23 @@ public:
             advance();
             if (ch == '"') break;
         }
-        return {TokenKind::Word, source_.slice(start, pos_), Span{start, pos_, line, col}};
+        return token(TokenKind::Word, start, line, col);
     }
 
 private:
-    Token next_unskipped() {
-        if (pos_ >= source_.len.value()) return {TokenKind::End, {}, Span{pos_, pos_, line_, col_}};
+    [[nodiscard]] Token token(TokenKind kind, i64 start, u32 line, u32 col) const {
+        u32 first, last;
+        if (!range_int{start}.to(&first) || !range_int{pos_}.to(&last))
+            return {TokenKind::InvalidSpan, {}, {}};
+        return {kind,
+                kind == TokenKind::End ? Str{} : source_.slice(start, pos_),
+                Span{first, last, line, col}};
+    }
 
-        const u32 start = pos_;
+    Token next_unskipped() {
+        if (pos_ >= source_.len.value()) return token(TokenKind::End, pos_, line_, col_);
+
+        const i64 start = pos_;
         const u32 line = line_;
         const u32 col = col_;
         const char c = source_.ptr[pos_];
@@ -74,7 +83,7 @@ private:
             const TokenKind kind = c == '{'   ? TokenKind::LBrace
                                    : c == '}' ? TokenKind::RBrace
                                               : TokenKind::Semicolon;
-            return {kind, source_.slice(start, pos_), Span{start, pos_, line, col}};
+            return token(kind, start, line, col);
         }
 
         while (pos_ < source_.len.value()) {
@@ -82,7 +91,7 @@ private:
             if (ch == '#' || ch == '{' || ch == '}' || ch == ';' || is_space(ch)) break;
             advance();
         }
-        return {TokenKind::Word, source_.slice(start, pos_), Span{start, pos_, line, col}};
+        return token(TokenKind::Word, start, line, col);
     }
     static bool is_space(char c) {
         return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v';
@@ -101,9 +110,7 @@ private:
                        .min(range_int<UINT32_MAX, __int128_t{UINT32_MAX} + 1>{})
                        .to<u32>();
         }
-        pos_ = (range_int(pos_) + kOne)
-                   .min(range_int<UINT32_MAX, __int128_t{UINT32_MAX} + 1>{})
-                   .to<u32>();
+        ++pos_;
     }
 
     void skip_space_and_comments() {
@@ -115,21 +122,21 @@ private:
     }
 
     Str source_{};
-    u32 pos_ = 0;
+    i64 pos_ = 0;
     u32 line_ = 1;
     u32 col_ = 1;
 };
 
-constexpr bool eq(Str a, const char* b, u32 n) {
+[[nodiscard]] constexpr bool eq(Str a, const char* b, i64 n) {
     if (a.len.value() != n) return false;
-    for (u32 i = 0; i < n; i++) {
+    for (i64 i = 0; i < n; i++) {
         if (a.ptr[i] != b[i]) return false;
     }
     return true;
 }
 
 constexpr bool contains(Str a, char needle) {
-    for (u32 i = 0; i < a.len.value(); i++) {
+    for (i64 i = 0; i < a.len.value(); i++) {
         if (a.ptr[i] == needle) return true;
     }
     return false;
@@ -137,20 +144,19 @@ constexpr bool contains(Str a, char needle) {
 
 bool parse_canonical_ipv4_endpoint(Str endpoint, u32* ipv4_host, Str* port) {
     if (endpoint.ptr == nullptr || ipv4_host == nullptr || port == nullptr) return false;
-    u32 pos = 0u;
+    i64 pos = 0;
     u32 address = 0u;
     for (u32 octet = 0u; octet < 4u; octet++) {
-        const u32 start = pos;
+        const i64 start = pos;
         u8 value = 0;
         while (pos < endpoint.len.value() && endpoint.ptr[pos] >= '0' && endpoint.ptr[pos] <= '9') {
-            if ((range_int(pos) - range_int(start)).value() == 3) return false;
+            if (pos - start == 3) return false;
             const auto kNext = append_decimal_digit(value, endpoint.ptr[pos]);
             if (!kNext.to(&value)) return false;
             pos++;
         }
-        const auto kDigits = range_int(pos) - range_int(start);
-        if (kDigits.value() == 0 || (kDigits.value() > 1 && endpoint.ptr[start] == '0'))
-            return false;
+        const i64 kDigits = pos - start;
+        if (kDigits == 0 || (kDigits > 1 && endpoint.ptr[start] == '0')) return false;
         const char delimiter = octet == 3u ? ':' : '.';
         if (pos >= endpoint.len.value() || endpoint.ptr[pos] != delimiter) return false;
         address = (address << 8u) | value;
@@ -180,14 +186,14 @@ bool proxy_pass_uri_is_clean(Str uri) {
         return false;
     if (uri.len.value() == 1) return true;
 
-    u32 segment_start = 1;
-    for (u32 i = 1; i < uri.len.value(); i++) {
+    i64 segment_start = 1;
+    for (i64 i = 1; i < uri.len.value(); i++) {
         if (uri.ptr[i] != '/') {
             if (!clean_path_segment_byte_is_unreserved(uri.ptr[i])) return false;
             continue;
         }
 
-        const u32 segment_len = i - segment_start;
+        const i64 segment_len = i - segment_start;
         if (segment_len == 0 || (segment_len == 1 && uri.ptr[segment_start] == '.') ||
             (segment_len == 2 && uri.ptr[segment_start] == '.' &&
              uri.ptr[segment_start + 1] == '.'))
@@ -205,14 +211,14 @@ bool proxy_location_path_is_clean(Str path) {
         return false;
     if (path.len.value() == 1) return true;
 
-    u32 segment_start = 1;
-    for (u32 i = 1; i < path.len.value(); i++) {
+    i64 segment_start = 1;
+    for (i64 i = 1; i < path.len.value(); i++) {
         if (path.ptr[i] != '/') {
             if (!clean_path_segment_byte_is_unreserved(path.ptr[i])) return false;
             continue;
         }
 
-        const u32 segment_len = i - segment_start;
+        const i64 segment_len = i - segment_start;
         if (segment_len == 0 || (segment_len == 1 && path.ptr[segment_start] == '.') ||
             (segment_len == 2 && path.ptr[segment_start] == '.' &&
              path.ptr[segment_start + 1] == '.'))
@@ -227,14 +233,14 @@ bool exact_local_return_path_is_clean(Str path) {
         path.len.value() > kMaxExactLocalReturnPathLen || path.ptr[0] != '/')
         return false;
 
-    u32 segment_start = 1;
-    for (u32 i = 1; i < path.len.value(); i++) {
+    i64 segment_start = 1;
+    for (i64 i = 1; i < path.len.value(); i++) {
         if (path.ptr[i] != '/') {
             if (!clean_path_segment_byte_is_unreserved(path.ptr[i])) return false;
             continue;
         }
 
-        const u32 segment_len = i - segment_start;
+        const i64 segment_len = i - segment_start;
         if (segment_len == 0 || (segment_len == 1 && path.ptr[segment_start] == '.') ||
             (segment_len == 2 && path.ptr[segment_start] == '.' &&
              path.ptr[segment_start + 1] == '.'))
@@ -245,7 +251,7 @@ bool exact_local_return_path_is_clean(Str path) {
     // A single trailing slash is part of the clean bounded profile. Otherwise
     // the final segment must be non-empty and cannot be a dot segment.
     if (segment_start == path.len.value()) return true;
-    const u32 segment_len = path.len.value() - segment_start;
+    const i64 segment_len = path.len.value() - segment_start;
     return !(
         (segment_len == 1 && path.ptr[segment_start] == '.') ||
         (segment_len == 2 && path.ptr[segment_start] == '.' && path.ptr[segment_start + 1] == '.'));
@@ -258,16 +264,16 @@ bool access_log_path_is_clean(Str path) {
         eq(path, "/dev/stderr", 11))
         return false;
 
-    u32 segment_start = 1u;
-    for (u32 i = 1u; i <= path.len.value(); i++) {
+    i64 segment_start = 1;
+    for (i64 i = 1; i <= path.len.value(); i++) {
         if (i != path.len.value() && path.ptr[i] != '/') {
-            const u8 byte = static_cast<u8>(path.ptr[i]);
+            const u8 byte = byte_value(path.ptr[i]);
             if (!((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
                   (byte >= '0' && byte <= '9') || byte == '.' || byte == '_' || byte == '-'))
                 return false;
             continue;
         }
-        const u32 segment_len = i - segment_start;
+        const i64 segment_len = i - segment_start;
         if (segment_len == 0u || (segment_len == 1u && path.ptr[segment_start] == '.') ||
             (segment_len == 2u && path.ptr[segment_start] == '.' &&
              path.ptr[segment_start + 1u] == '.'))
@@ -424,15 +430,15 @@ public:
         if (cur_.kind != TokenKind::Word || !eq(cur_.text, "http", 4))
             return unsupported(cur_.span, lit_str("expected one http profile after events"));
         const Span http_origin = cur_.span;
-        if (http_origin.start > source_.len.value())
+        if (range_int{http_origin.start}.to<i64>() > source_.len.value())
             return invalid(http_origin, lit_str("http source origin is out of bounds"));
         const Str http_source = source_.slice(http_origin.start, source_.len.value());
         Parser http_parser(http_source);
         auto parsed = http_parser.run_http_profile();
         if (!parsed) {
             Diagnostic diagnostic = parsed.error();
-            if (diagnostic.span.start > http_source.len.value() ||
-                diagnostic.span.end > http_source.len.value() ||
+            if (range_int{diagnostic.span.start}.to<i64>() > http_source.len.value() ||
+                range_int{diagnostic.span.end}.to<i64>() > http_source.len.value() ||
                 diagnostic.span.start > diagnostic.span.end || diagnostic.span.line == 0 ||
                 diagnostic.span.col == 0)
                 return invalid(http_origin, lit_str("http diagnostic span is out of bounds"));
@@ -457,7 +463,8 @@ public:
         }
 
         const HttpProfile http = parsed.value();
-        if (http.span.start > http_source.len.value() || http.span.end > http_source.len.value() ||
+        if (range_int{http.span.start}.to<i64>() > http_source.len.value() ||
+            range_int{http.span.end}.to<i64>() > http_source.len.value() ||
             http.span.start > http.span.end || http_origin.start > (~u32{0}) - http.span.end)
             return invalid(http_origin, lit_str("http span is out of bounds"));
         const u32 http_end = http_origin.start + http.span.end;
@@ -842,8 +849,8 @@ private:
         const Token path = cur_;
         if (contains(path.text, '$'))
             return unsupported(path.span, lit_str("variables are unsupported"));
-        const bool adjacent_comment =
-            path.span.end < source_.len.value() && source_.ptr[path.span.end] == '#';
+        const bool adjacent_comment = range_int{path.span.end}.to<i64>() < source_.len.value() &&
+                                      source_.ptr[path.span.end] == '#';
         if (adjacent_comment)
             return unsupported(
                 path.span, lit_str("exact local return path is outside the bounded clean profile"));
@@ -990,7 +997,8 @@ private:
             return invalid(cur_.span, lit_str("return requires status and body"));
         const Token status = cur_;
         if (eq(status.text, "204", 3)) {
-            if (status.span.end < source_.len.value() && source_.ptr[status.span.end] == '#')
+            if (range_int{status.span.end}.to<i64>() < source_.len.value() &&
+                source_.ptr[status.span.end] == '#')
                 return unsupported(status.span,
                                    lit_str("return 204 status adjacent comment is unsupported"));
             advance();
@@ -1049,10 +1057,10 @@ private:
         if (text.len.value() < 3 || text.ptr[0] != '"' ||
             text.ptr[(text.len.max(range_int<1, 2>{}) - range_int<1, 2>{}).index()] != '"')
             return false;
-        const u32 body_len = text.len.value() - 2;
+        const i64 body_len = text.len.value() - 2;
         if (body_len == 0 || body_len > kMaxLocalReturnBodyLen) return false;
-        for (u32 i = 1; i + 1 < text.len.value(); i++) {
-            const u8 value = static_cast<u8>(text.ptr[i]);
+        for (i64 i = 1; i + 1 < text.len.value(); i++) {
+            const u8 value = byte_value(text.ptr[i]);
             if (value == 0x20) {
                 if (i == 1 || i + 2 == text.len.value()) return false;
                 continue;
@@ -1199,7 +1207,7 @@ private:
     static bool parse_port(Str text, u16* out) {
         if (text.len.value() == 0) return false;
         u16 value = 0;
-        for (u32 i = 0; i < text.len.value(); i++) {
+        for (i64 i = 0; i < text.len.value(); i++) {
             if (text.ptr[i] < '0' || text.ptr[i] > '9') return false;
             const auto kNext = append_decimal_digit(value, text.ptr[i]);
             if (!kNext.to(&value)) return false;
@@ -1213,15 +1221,15 @@ private:
 
     static TimeoutParseStatus parse_timeout_seconds(Str text, u32* out) {
         if (text.len.value() == 0) return TimeoutParseStatus::Invalid;
-        for (u32 i = 0; i < text.len.value(); i++) {
+        for (i64 i = 0; i < text.len.value(); i++) {
             if (text.ptr[i] == '"' || text.ptr[i] == '\'' || text.ptr[i] == '\\')
                 return TimeoutParseStatus::Unsupported;
         }
         if (text.ptr[0] < '0' || text.ptr[0] > '9') return TimeoutParseStatus::Invalid;
 
-        u32 pos = 0;
+        i64 pos = 0;
         while (pos < text.len.value() && text.ptr[pos] >= '0' && text.ptr[pos] <= '9') pos++;
-        if ((range_int(pos) + kOne).value() == text.len.value() && text.ptr[pos] == 's') {
+        if (pos + 1 == text.len.value() && text.ptr[pos] == 's') {
             if (text.ptr[0] == '0' && pos > 1) return TimeoutParseStatus::Unsupported;
             if (pos > 2) {
                 *out = 64;
@@ -1229,13 +1237,13 @@ private:
             }
             u8 seconds = 0;
             // At most two decimal digits reach this loop.
-            for (u32 i = 0; i < pos; i++)
+            for (i64 i = 0; i < pos; i++)
                 if (!append_decimal_digit(seconds, text.ptr[i]).to(&seconds))
                     return TimeoutParseStatus::Invalid;
             *out = seconds;
             return TimeoutParseStatus::Ok;
         }
-        for (u32 i = pos; i < text.len.value(); i++) {
+        for (i64 i = pos; i < text.len.value(); i++) {
             if (text.ptr[i] == '.') return TimeoutParseStatus::Invalid;
         }
         // nginx accepts bare seconds, other units, quoted values, and compound
@@ -1311,7 +1319,7 @@ bool proxy_pass_replacement_uri_is_clean(Str uri) {
     if (uri.ptr == nullptr || uri.len.value() < 3 || uri.len.value() > kMaxProxyPassUriLen)
         return false;
 
-    u32 query_delimiter = 0;
+    i64 query_delimiter = 0;
     while (query_delimiter < uri.len.value() && uri.ptr[query_delimiter] != '?') query_delimiter++;
     return query_delimiter < uri.len.value() &&
            proxy_pass_uri_is_clean(uri.slice(0, query_delimiter)) &&
@@ -1319,17 +1327,17 @@ bool proxy_pass_replacement_uri_is_clean(Str uri) {
 }
 
 FrontendResult<Server> parse(Str source) {
-    if (source.len.value() == UINT32_MAX) return oversized_source();
+    if (source.len.value() >= UINT32_MAX) return oversized_source();
     return Parser(source).run();
 }
 
 FrontendResult<HttpProfile> parse_http_profile(Str source) {
-    if (source.len.value() == UINT32_MAX) return oversized_source();
+    if (source.len.value() >= UINT32_MAX) return oversized_source();
     return Parser(source).run_http_profile();
 }
 
 FrontendResult<NginxHttpConfig> parse_nginx_http_config(Str source) {
-    if (source.len.value() == UINT32_MAX) return oversized_source();
+    if (source.len.value() >= UINT32_MAX) return oversized_source();
     return Parser(source).run_nginx_http_config();
 }
 

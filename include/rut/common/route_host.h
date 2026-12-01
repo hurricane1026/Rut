@@ -29,7 +29,7 @@ inline bool route_host_equal(Str lhs, Str rhs) {
                __builtin_memcmp(&left, &right, sizeof(left)) == 0;
     }
     if (lhs.len.value() != rhs.len.value()) return false;
-    for (u32 i = 0; i < lhs.len.value(); i++)
+    for (i64 i = 0; i < lhs.len.value(); i++)
         if (route_host_lower(lhs.ptr[i]) != route_host_lower(rhs.ptr[i])) return false;
     return true;
 }
@@ -39,8 +39,8 @@ inline bool route_host_pattern_valid(Str host) {
         in6_addr address{};
         return route_host_ipv6(host, &address);
     }
-    u32 begin = 0;
-    u32 end = host.len.value();
+    i64 begin = 0;
+    i64 end = host.len.value();
     if (host.len.value() > 2 && host.ptr[0] == '*' && host.ptr[1] == '.')
         begin = 2;
     else if (host.len.value() > 2) {
@@ -50,8 +50,8 @@ inline bool route_host_pattern_valid(Str host) {
         if (Str{host.ptr + kSuffixOffset.index(), 2}.eq(lit_str(".*")) && !kSuffixOffset.to(&end))
             return false;
     }
-    u32 label = 0;
-    for (u32 i = begin; i < end; i++) {
+    i64 label = 0;
+    for (i64 i = begin; i < end; i++) {
         const char kByte = route_host_lower(host.ptr[i]);
         if (kByte == '.') {
             range_int<1, 254> position;
@@ -110,33 +110,32 @@ inline bool route_host_from_authority(Str authority, char output[254], u16* leng
         return true;
     };
     if (authority.ptr[0] == '[') {
-        u32 close = 0;
+        i64 close = 0;
         while (close < authority.len.value() && authority.ptr[close] != ']') close++;
         in6_addr address{};
         range_int<0, 261> close_position;
         if (close == authority.len.value() || !close_position.try_set(close)) return false;
         const auto kAfterClose = close_position + range_int<1, 2>{};
-        if (!route_host_ipv6({authority.ptr, kAfterClose.to<u32>()}, &address)) return false;
+        if (!route_host_ipv6({authority.ptr, kAfterClose.value()}, &address)) return false;
         if (kAfterClose < authority.len.value()) {
             const auto kPortStart = close_position + range_int<2, 3>{};
             if (authority.ptr[kAfterClose.index()] != ':' || kPortStart == authority.len.value())
                 return false;
             u32 port = 0;
-            for (u32 i = kPortStart.to<u32>(); i < authority.len.value(); i++)
+            for (i64 i = kPortStart.value(); i < authority.len.value(); i++)
                 if (!port_digit(&port, authority.ptr[i])) return false;
             if (port > 65535) return false;
         }
         output[0] = '[';
         if (!inet_ntop(AF_INET6, &address, output + 1, 252)) return false;
-        u32 size = 1;
+        i64 size = 1;
         while (output[size]) size++;
         output[size++] = ']';
         output[size] = '\0';
-        *length = static_cast<u16>(size);
-        return true;
+        return range_int{size}.to(length);
     }
-    u32 end = authority.len.value();
-    for (u32 i = 0; i < authority.len.value(); i++) {
+    i64 end = authority.len.value();
+    for (i64 i = 0; i < authority.len.value(); i++) {
         if (authority.ptr[i] != ':') continue;
         end = i;
         u32 port = 0;
@@ -144,7 +143,7 @@ inline bool route_host_from_authority(Str authority, char output[254], u16* leng
         if (!position.try_set(i)) return false;
         const auto kPortStart = position + range_int<1, 2>{};
         if (kPortStart == authority.len.value()) return false;
-        for (u32 j = kPortStart.to<u32>(); j < authority.len.value(); j++)
+        for (i64 j = kPortStart.value(); j < authority.len.value(); j++)
             if (!port_digit(&port, authority.ptr[j])) return false;
         if (port > 65535) return false;
         break;
@@ -153,22 +152,23 @@ inline bool route_host_from_authority(Str authority, char output[254], u16* leng
         range_int<1, 261> end_position;
         if (!end_position.try_set(end)) return false;
         const auto kLast = end_position - range_int<1, 2>{};
-        if (authority.ptr[kLast.index()] == '.') end = kLast.to<u32>();
+        if (authority.ptr[kLast.index()] == '.') end = kLast.value();
     }
     if (end == 0 || end > 253) return false;
-    for (u32 i = 0; i < end; i++) output[i] = route_host_lower(authority.ptr[i]);
+    for (i64 i = 0; i < end; i++) output[i] = route_host_lower(authority.ptr[i]);
     output[end] = '\0';
     if (!route_host_pattern_valid({output, end})) {
         // A valid URI reg-name can be outside the DNS scope grammar. Retain
         // global-route eligibility; it must never be mistaken for a DNS scope.
-        for (u32 i = 0; i < end; i++) {
+        for (i64 i = 0; i < end; i++) {
             const char kByte = output[i];
             if ((kByte >= 'a' && kByte <= 'z') || (kByte >= '0' && kByte <= '9') || kByte == '-' ||
                 kByte == '.' || kByte == '_' || kByte == '~' || kByte == '!' || kByte == '$' ||
                 kByte == '&' || kByte == '\'' || kByte == '(' || kByte == ')' || kByte == '+' ||
                 kByte == ',' || kByte == ';' || kByte == '=')
                 continue;
-            const auto kPosition = range_int{i};
+            range_int<0, 254> kPosition;
+            if (!kPosition.try_set(i)) return false;
             const auto kSecond = kPosition + range_int<2, 3>{};
             if (kByte == '%' && kSecond < end) {
                 const auto hex = [](char byte) {
@@ -183,9 +183,8 @@ inline bool route_host_from_authority(Str authority, char output[254], u16* leng
             return false;
         }
     }
-    for (u32 i = 0; i < end; i++)
+    for (i64 i = 0; i < end; i++)
         if (output[i] == '*') return false;
-    *length = static_cast<u16>(end);
-    return true;
+    return range_int{end}.to(length);
 }
 }  // namespace rut

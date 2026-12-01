@@ -56,19 +56,21 @@ Str bearer_token(Str authorization) {
 bool bearer_matches(Str authorization, Str key) {
     if (!bearer_key_valid(key)) return false;
     const Str kToken = auth_payload(authorization, lit_str("Bearer"));
-    return kToken.len.value() == key.len.value() && kToken.ptr != nullptr &&
+    range_int<1, __int128_t{kMaxBearerKeyBytes} + 1> key_length;
+    return key_length.try_set(key.len.value()) && kToken.len.value() == key.len.value() &&
+           kToken.ptr != nullptr &&
            rut_crypto_equal_v1(reinterpret_cast<const u8*>(kToken.ptr),
                                reinterpret_cast<const u8*>(key.ptr),
-                               key.len.value());
+                               key_length.to<u32>());
 }
 
 bool basic_credentials_valid(Str credentials) {
     if (credentials.ptr == nullptr || credentials.len.value() <= 0 ||
         credentials.len.value() > kMaxBasicCredentialBytes)
         return false;
-    u32 separator = credentials.len.value();
-    for (u32 i = 0; i < credentials.len.value(); ++i) {
-        const auto kByte = static_cast<u8>(credentials.ptr[i]);
+    i64 separator = credentials.len.value();
+    for (i64 i = 0; i < credentials.len.value(); ++i) {
+        const auto kByte = byte_value(credentials.ptr[i]);
         if (kByte < 0x20 || kByte == 0x7f) return false;
         if (kByte == ':' && separator == credentials.len.value()) separator = i;
     }
@@ -89,7 +91,7 @@ bool basic_matches(Str authorization, Str credentials) {
     u32 written = 0;
     const bool encoded_ok =
         rut_crypto_base64_encode_v1(reinterpret_cast<const u8*>(credentials.ptr),
-                                    credentials.len.value(),
+                                    credential_length.to<u32>(),
                                     encoded,
                                     sizeof(encoded),
                                     &written);
@@ -125,8 +127,8 @@ bool hmac_sha256_matches(Str message, Str key, Str signature, Str prefix) {
 
 bool sha256_hex_format_valid(Str value) {
     if (value.ptr == nullptr || value.len.value() != 64) return false;
-    for (u32 i = 0; i < value.len.value(); ++i) {
-        const auto kByte = static_cast<u8>(value.ptr[i]);
+    for (i64 i = 0; i < value.len.value(); ++i) {
+        const auto kByte = byte_value(value.ptr[i]);
         if ((kByte < '0' || kByte > '9') && (kByte < 'a' || kByte > 'f')) return false;
     }
     return true;

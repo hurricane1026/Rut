@@ -15,16 +15,13 @@
 namespace rut {
 namespace {
 bool same(Str a, Str b) {
-    range_int<0, __int128_t{UINT32_MAX} + 1> a_length, b_length;
-    if ((a.len.value() != 0 && !a.ptr) || (b.len.value() != 0 && !b.ptr) ||
-        !a_length.try_set(a.len.value()) || !b_length.try_set(b.len.value()))
-        return false;
-    return http_header_name_eq_ci(a.ptr, a_length.to<u32>(), b.ptr, b_length.to<u32>());
+    return http_header_name_eq_ci(a.ptr, a.len.value(), b.ptr, b.len.value());
 }
-bool decoded(json::Document& doc, u32 node, char* out, u32 cap, u32& length) {
+[[nodiscard]] bool decoded(json::Document& doc, i64 node, char* out, i64 cap, i64* length) {
+    if (!length) return false;
     json::Writer writer{out, cap};
     if (!doc.string(node, writer) || !writer.ok) return false;
-    length = writer.len;
+    *length = writer.len;
     return true;
 }
 bool header_allowed(Str name) {
@@ -66,7 +63,7 @@ bool response_document(HttpsFetch& fetch, HttpCallReply& reply) {
         first = false;
         u8 lower[128];
         if (name.len.value() > sizeof(lower)) return false;
-        for (u32 j = 0; j < name.len.value(); ++j) {
+        for (i64 j = 0; j < name.len.value(); ++j) {
             const u8 byte = byte_value(name.ptr[j]);
             using Uppercase = range_int<'A', 'Z' + 1>;
             Uppercase upper;
@@ -90,7 +87,7 @@ bool response_document(HttpsFetch& fetch, HttpCallReply& reply) {
     if (!json::quote(fetch.body(), out)) return false;
     out.put('}');
     if (!out.ok) return false;
-    reply.length = out.len;
+    if (!range_int{out.len}.to(&reply.length)) return false;
     reply.status = 0;
     return true;
 }
@@ -104,7 +101,7 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
     thread_local json::Document doc;
     if (!doc.parse(configuration) || doc.nodes[0].kind != json::Kind::Object) return false;
     u32 seen = 0;
-    for (u32 n = doc.nodes[0].child; n != json::kNone; n = doc.nodes[n].next) {
+    for (i64 n = doc.nodes[0].child; n != json::kNone; n = doc.nodes[n].next) {
         json::Writer key{doc.scratch};
         if (!doc.string(doc.nodes[n].key, key)) return false;
         const Str name{doc.scratch, key.len};
@@ -136,12 +133,12 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
             continue;
         } else
             return false;
-        u32 length = 0;
+        i64 length = 0;
         u32 value_capacity;
         if ((seen & bit) || !(range_int{cap} - range_int<1, 2>{}).to(&value_capacity) ||
-            !decoded(doc, n, value, value_capacity, length) || !length)
+            !decoded(doc, n, value, value_capacity, &length) || !length)
             return false;
-        for (u32 i = 0; i < length; ++i)
+        for (i64 i = 0; i < length; ++i)
             if (!value[i]) return false;
         value[length] = 0;
         seen |= bit;
@@ -157,22 +154,23 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
     thread_local json::Document doc;
     if (!doc.parse(input) || doc.nodes[0].kind != json::Kind::Object) return false;
     char method[8]{}, body[4096];
-    u32 method_len = 0, body_len = 0, headers = json::kNone, seen = 0;
-    for (u32 n = doc.nodes[0].child; n != json::kNone; n = doc.nodes[n].next) {
+    i64 method_len = 0, body_len = 0, headers = json::kNone;
+    u32 seen = 0;
+    for (i64 n = doc.nodes[0].child; n != json::kNone; n = doc.nodes[n].next) {
         json::Writer key{doc.scratch};
         if (!doc.string(doc.nodes[n].key, key)) return false;
         const Str name{doc.scratch, key.len};
         u32 bit = 0;
         if (name.eq(lit_str("method"))) {
             bit = 1;
-            if (!decoded(doc, n, method, sizeof(method), method_len)) return false;
+            if (!decoded(doc, n, method, sizeof(method), &method_len)) return false;
         } else if (name.eq(lit_str("headers"))) {
             bit = 2;
             headers = n;
             if (doc.nodes[n].kind != json::Kind::Object) return false;
         } else if (name.eq(lit_str("body"))) {
             bit = 4;
-            if (!decoded(doc, n, body, sizeof(body), body_len)) return false;
+            if (!decoded(doc, n, body, sizeof(body), &body_len)) return false;
         } else
             return false;
         if (seen & bit) return false;
@@ -192,6 +190,8 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
     char port_suffix[7]{};
     if (endpoint.port != 443)
         snprintf(port_suffix, sizeof(port_suffix), ":%u", range_int{endpoint.port}.to<u32>());
+    u32 physical_body_length;
+    if (!range_int{body_len}.to(&physical_body_length)) return false;
     const int prefix = snprintf(out,
                                 cap,
                                 "%s %s HTTP/1.1\r\nHost: %s%s\r\nAccept-Encoding: "
@@ -200,25 +200,25 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
                                 endpoint.path,
                                 endpoint.tls.server_name,
                                 port_suffix,
-                                body_len);
+                                physical_body_length);
     u32 prefix_size;
     if (prefix == 0 || !range_int{prefix}.to(&prefix_size) || prefix_size >= cap) return false;
     json::Writer wire{out, cap, prefix_size};
     if (headers != json::kNone) {
         char names[16][128]{};
-        u32 sizes[16]{}, count = 0;
-        for (u32 n = doc.nodes[headers].child; n != json::kNone; n = doc.nodes[n].next) {
+        i64 sizes[16]{}, count = 0;
+        for (i64 n = doc.nodes[headers].child; n != json::kNone; n = doc.nodes[n].next) {
             if (count == 16) return false;
             json::Writer key{names[count], 128};
             if (!doc.string(doc.nodes[n].key, key)) return false;
             sizes[count] = key.len;
             const Str name{names[count], sizes[count]};
             if (!header_allowed(name)) return false;
-            for (u32 i = 0; i < count; ++i)
+            for (i64 i = 0; i < count; ++i)
                 if (same(name, {names[i], sizes[i]})) return false;
             char value[2048];
-            u32 size = 0;
-            if (!decoded(doc, n, value, sizeof(value), size) ||
+            i64 size = 0;
+            if (!decoded(doc, n, value, sizeof(value), &size) ||
                 validate_response_header(name.ptr, name.len.value(), value, size) !=
                     HttpHeaderValidation::Ok)
                 return false;
@@ -232,8 +232,7 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
     wire.text(lit_str("\r\n"));
     wire.text({body, body_len});
     if (!wire.ok) return false;
-    length = wire.len;
-    return true;
+    return range_int{wire.len}.to(&length);
 }
 
 core::Expected<void, Error> HttpCallWorker::start() {

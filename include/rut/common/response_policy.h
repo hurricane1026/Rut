@@ -84,8 +84,8 @@ inline bool response_policy_safe_server(Str value) {
     if (value.ptr == nullptr || value.len.value() <= 0 ||
         value.len.value() > kMaxResponsePolicyServerLen)
         return false;
-    for (u32 i = 0; i < value.len.value(); i++) {
-        const u8 c = static_cast<u8>(value.ptr[i]);
+    for (i64 i = 0; i < value.len.value(); i++) {
+        const u8 c = byte_value(value.ptr[i]);
         if (c < 0x20 || c == 0x7f) return false;
     }
     return true;
@@ -95,8 +95,8 @@ inline bool response_policy_safe_header_name(Str value) {
     if (value.ptr == nullptr || value.len.value() <= 0 ||
         value.len.value() > kMaxResponsePolicyHeaderNameLen)
         return false;
-    for (u32 i = 0; i < value.len.value(); i++) {
-        if (!is_http_tchar(static_cast<u8>(value.ptr[i]))) return false;
+    for (i64 i = 0; i < value.len.value(); i++) {
+        if (!is_http_tchar(byte_value(value.ptr[i]))) return false;
     }
     return true;
 }
@@ -106,9 +106,7 @@ inline bool response_policy_safe_content_type(Str value) {
     if (value.ptr == nullptr || value.len.value() <= 0 ||
         value.len.value() > kMaxForwardResponseContentTypeLen)
         return false;
-    range_int<1, __int128_t{kMaxForwardResponseContentTypeLen} + 1> length;
-    if (!length.try_set(value.len.value())) return false;
-    return validate_response_header(kName, sizeof(kName) - 1u, value.ptr, length.to<u32>()) ==
+    return validate_response_header(kName, sizeof(kName) - 1u, value.ptr, value.len.value()) ==
            HttpHeaderValidation::Ok;
 }
 

@@ -30,23 +30,25 @@ inline bool forward_target_transform_clean_prefix(Str value) {
     if (!length.try_set(value.len.value())) return false;
     constexpr auto kOne = range_int<1, 2>{};
     if (value.len.value() > 1 && value.ptr[(length - kOne).index()] != '/') return false;
-    for (u32 i = 1; i < value.len.value(); i++) {
-        const u8 c = static_cast<u8>(value.ptr[i]);
+    for (i64 i = 1; i < value.len.value(); i++) {
+        const u8 c = byte_value(value.ptr[i]);
         if (c < 0x21 || c == 0x7f || c == '%' || c == '?' || c == '#') return false;
         if (value.ptr[i] == '/') {
             range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> position;
             if (!position.try_set(i) || value.ptr[(position - kOne).index()] == '/') return false;
         }
     }
-    u32 segment_start = 1;
-    for (u32 i = 1; i <= value.len.value(); i++) {
+    i64 segment_start = 1;
+    for (i64 i = 1; i <= value.len.value(); i++) {
         if (i != value.len.value() && value.ptr[i] != '/') continue;
-        const auto segment_len = range_int{i} - range_int{segment_start};
+        range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 2> position, start;
+        if (!position.try_set(i) || !start.try_set(segment_start)) return false;
+        const auto segment_len = position - start;
         if (segment_len == 1 && value.ptr[segment_start] == '.') return false;
         if (segment_len == 2 && value.ptr[segment_start] == '.' &&
-            value.ptr[(range_int{segment_start} + kOne).index()] == '.')
+            value.ptr[(start + kOne).index()] == '.')
             return false;
-        if (!(range_int{i} + kOne).to(&segment_start)) return false;
+        if (!(position + kOne).to(&segment_start)) return false;
     }
     return true;
 }
@@ -57,8 +59,8 @@ inline bool forward_target_transform_replacement_prefix(Str value) {
         value.len.value() > kMaxForwardTargetTransformPrefixLen)
         return false;
 
-    u32 query_delimiter = value.len.value();
-    for (u32 i = 0; i < value.len.value(); i++) {
+    i64 query_delimiter = value.len.value();
+    for (i64 i = 0; i < value.len.value(); i++) {
         if (value.ptr[i] != '?') continue;
         if (query_delimiter != value.len.value()) return false;
         query_delimiter = i;
@@ -67,10 +69,12 @@ inline bool forward_target_transform_replacement_prefix(Str value) {
         !forward_target_transform_clean_prefix({value.ptr, query_delimiter}))
         return false;
 
-    u32 query_begin = 0;
-    if (!(range_int{query_delimiter} + range_int<1, 2>{}).to(&query_begin)) return false;
-    for (u32 i = query_begin; i < value.len.value(); i++) {
-        const u8 c = static_cast<u8>(value.ptr[i]);
+    range_int<0, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> delimiter;
+    if (!delimiter.try_set(query_delimiter)) return false;
+    i64 query_begin = 0;
+    if (!(delimiter + range_int<1, 2>{}).to(&query_begin)) return false;
+    for (i64 i = query_begin; i < value.len.value(); i++) {
+        const u8 c = byte_value(value.ptr[i]);
         const bool alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
         const bool digit = c >= '0' && c <= '9';
         if (!alpha && !digit && c != '.' && c != '_' && c != '~' && c != '-' && c != '=' &&
@@ -89,11 +93,11 @@ inline bool forward_target_transform_spec_valid(const ForwardTargetTransformSpec
             spec.replace_prefix.len.value() > kMaxForwardTargetTransformPrefixLen ||
             !forward_target_valid(spec.strip_prefix) || !forward_target_valid(spec.replace_prefix))
             return false;
-        for (u32 i = 0; i < spec.strip_prefix.len.value(); i++)
+        for (i64 i = 0; i < spec.strip_prefix.len.value(); i++)
             if (spec.strip_prefix.ptr[i] == '?') return false;
         if (spec.mode == ForwardTargetTransformMode::NormalizedPrefix) {
             char normalized[kMaxForwardTargetTransformPrefixLen];
-            u32 length = 0;
+            i64 length = 0;
             const Str kValues[] = {spec.strip_prefix, spec.replace_prefix};
             for (const Str kValue : kValues) {
                 if (!normalize_forward_target(kValue, normalized, sizeof(normalized), &length) ||

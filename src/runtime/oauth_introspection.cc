@@ -13,13 +13,13 @@
 
 namespace rut {
 namespace {
-bool string_value(json::Document& doc, u32 node, json::Writer& output) {
+[[nodiscard]] bool string_value(json::Document& doc, i64 node, json::Writer& output) {
     return node != json::kNone && doc.string(node, output);
 }
 
-bool date_value(json::Document& doc, u32 node, i64& value) {
-    return node != json::kNone && doc.nodes[node].kind == json::Kind::Number &&
-           json::integer(doc.raw(node), value) && value >= 0;
+[[nodiscard]] bool date_value(json::Document& doc, i64 node, i64* value) {
+    return value && node >= 0 && node < doc.count && doc.nodes[node].kind == json::Kind::Number &&
+           json::integer(doc.raw(node), *value) && *value >= 0;
 }
 bool service_authorization_valid(Str authorization, bool allow_bearer) {
     if (!authorization.ptr || authorization.len.value() > 2048) return false;
@@ -28,8 +28,8 @@ bool service_authorization_valid(Str authorization, bool allow_bearer) {
     const bool kBearer = allow_bearer && authorization.len.value() > 7 &&
                          http_header_name_eq_ci(authorization.ptr, 7, "Bearer ", 7);
     if (!kBasic && !kBearer) return false;
-    for (u32 i = 0; i < authorization.len.value(); ++i) {
-        const auto kByte = static_cast<u8>(authorization.ptr[i]);
+    for (i64 i = 0; i < authorization.len.value(); ++i) {
+        const auto kByte = byte_value(authorization.ptr[i]);
         if (kByte < 0x20 || kByte > 0x7e) return false;
     }
     return true;
@@ -44,40 +44,39 @@ bool resource_identifier_valid(Str resource) {
     if (!resource.ptr || resource.len.value() > 1024 || resource.len.value() <= 8 ||
         !http_header_name_eq_ci(resource.ptr, 8, "https://", 8))
         return false;
-    u32 end = 8;
+    i64 end = 8;
     while (end < resource.len.value() && resource.ptr[end] != '/' && resource.ptr[end] != '?')
         ++end;
     if (end == 8) return false;
-    u32 port;
+    i64 port;
     if (resource.ptr[8] == '[') {
-        u32 close = 9;
+        i64 close = 9;
         while (close < end && resource.ptr[close] != ']') ++close;
         char address[INET6_ADDRSTRLEN];
-        const i64 address_len = range_int{close}.template to<i64>() - 9;
+        const i64 address_len = close - 9;
         if (close == end || close == 9 ||
             address_len >= range_int<(sizeof(address)), __int128_t{(sizeof(address))} + 1>{}
                                .template to<i64>())
             return false;
-        for (u32 i = 9; i < close; ++i) {
+        for (i64 i = 9; i < close; ++i) {
             const char kByte = resource.ptr[i];
             if (!hex_byte(kByte) && kByte != ':' && kByte != '.') return false;
-            address[range_int{i}.template to<i64>() - 9] = kByte;
+            address[i - 9] = kByte;
         }
         address[address_len] = 0;
         struct in6_addr parsed{};
         if (inet_pton(AF_INET6, address, &parsed) != 1) return false;
-        if (!(range_int{close} + range_int<1, 2>{}).to(&port)) return false;
+        port = close + 1;
         if (port != end && resource.ptr[port] != ':') return false;
     } else {
-        u32 host_end = 8;
+        i64 host_end = 8;
         while (host_end < end && resource.ptr[host_end] != ':') ++host_end;
-        if (host_end == 8 || range_int{host_end}.template to<i64>() - 8 > 253) return false;
-        u32 label = 0;
-        for (u32 i = 8; i < host_end; ++i) {
+        if (host_end == 8 || host_end - 8 > 253) return false;
+        i64 label = 0;
+        for (i64 i = 8; i < host_end; ++i) {
             const char kByte = resource.ptr[i];
             if (kByte == '.') {
-                if (!label || resource.ptr[range_int{i}.template to<i64>() - 1] == '-')
-                    return false;
+                if (!label || resource.ptr[i - 1] == '-') return false;
                 label = 0;
             } else {
                 const bool kLetter =
@@ -89,7 +88,7 @@ bool resource_identifier_valid(Str resource) {
                 if (label > 63) return false;
             }
         }
-        if (!label || resource.ptr[range_int{host_end}.template to<i64>() - 1] == '-') return false;
+        if (!label || resource.ptr[host_end - 1] == '-') return false;
         port = host_end;
     }
     if (port < end) {
@@ -107,14 +106,13 @@ bool resource_identifier_valid(Str resource) {
     }
     // RFC 3986 pchar plus path/query separators; percent escapes are preserved,
     // not decoded. No userinfo, fragment, raw control, Unicode or backslash.
-    for (u32 i = end; i < resource.len.value(); ++i) {
+    for (i64 i = end; i < resource.len.value(); ++i) {
         const char kByte = resource.ptr[i];
         if (kByte == '%') {
-            if (resource.len.value() - range_int{i}.template to<i64>() < 3 ||
-                !hex_byte(resource.ptr[range_int{i}.template to<i64>() + 1]) ||
-                !hex_byte(resource.ptr[range_int{i}.template to<i64>() + 2]))
+            if (resource.len.value() - i < 3 || !hex_byte(resource.ptr[i + 1]) ||
+                !hex_byte(resource.ptr[i + 2]))
                 return false;
-            if (!(range_int{i} + range_int<2, 3>{}).to(&i)) return false;
+            i += 2;
         } else {
             const bool kAllowed =
                 (kByte >= 'a' && kByte <= 'z') || (kByte >= 'A' && kByte <= 'Z') ||
@@ -131,8 +129,8 @@ bool resource_identifier_valid(Str resource) {
 
 void form_value(Str value, json::Writer& form) {
     constexpr char kHex[] = "0123456789ABCDEF";
-    for (u32 i = 0; i < value.len.value(); ++i) {
-        const auto kByte = static_cast<u8>(value.ptr[i]);
+    for (i64 i = 0; i < value.len.value(); ++i) {
+        const auto kByte = byte_value(value.ptr[i]);
         if ((kByte >= 'a' && kByte <= 'z') || (kByte >= 'A' && kByte <= 'Z') ||
             (kByte >= '0' && kByte <= '9') || kByte == '-' || kByte == '.' || kByte == '_' ||
             kByte == '~') {
@@ -161,8 +159,8 @@ bool form_request(Str body, Str authorization, json::Writer& output) {
 bool oauth_client_basic_authorization(Str client_id, Str client_secret, json::Writer& output) {
     const auto kValid = [](Str value) {
         if (!value.ptr || value.len.value() <= 0 || value.len.value() > 256) return false;
-        for (u32 i = 0; i < value.len.value(); ++i) {
-            const auto kByte = static_cast<u8>(value.ptr[i]);
+        for (i64 i = 0; i < value.len.value(); ++i) {
+            const auto kByte = byte_value(value.ptr[i]);
             if (kByte < 0x20 || kByte > 0x7e) return false;
         }
         return true;
@@ -176,8 +174,8 @@ bool oauth_client_basic_authorization(Str client_id, Str client_secret, json::Wr
     json::Writer form{scratch.userinfo, sizeof(scratch.userinfo)};
     const auto kComponent = [&](Str value) {
         constexpr char kHex[] = "0123456789ABCDEF";
-        for (u32 i = 0; i < value.len.value(); ++i) {
-            const auto kByte = static_cast<u8>(value.ptr[i]);
+        for (i64 i = 0; i < value.len.value(); ++i) {
+            const auto kByte = byte_value(value.ptr[i]);
             if ((kByte >= 'a' && kByte <= 'z') || (kByte >= 'A' && kByte <= 'Z') ||
                 (kByte >= '0' && kByte <= '9') || kByte == '*' || kByte == '-' || kByte == '.' ||
                 kByte == '_') {
@@ -196,8 +194,10 @@ bool oauth_client_basic_authorization(Str client_id, Str client_secret, json::Wr
     kComponent(client_secret);
     if (!form.ok) return false;
     u32 encoded_length = 0;
+    u32 physical_form_length;
+    if (!range_int{form.len}.to(&physical_form_length)) return false;
     if (!rut_crypto_base64_encode_v1(reinterpret_cast<const u8*>(form.data),
-                                     form.len,
+                                     physical_form_length,
                                      scratch.encoded,
                                      sizeof(scratch.encoded),
                                      &encoded_length) ||
@@ -262,7 +262,7 @@ bool oauth_token_exchange_request(json::Document& scratch,
     char scopes[1024], resource[1024];
     json::Writer scope_value{scopes, sizeof(scopes)}, resource_value{resource, sizeof(resource)};
     u32 seen = 0;
-    for (u32 node = scratch.nodes[0].child; node != json::kNone; node = scratch.nodes[node].next) {
+    for (i64 node = scratch.nodes[0].child; node != json::kNone; node = scratch.nodes[node].next) {
         json::Writer key{scratch.scratch};
         if (!scratch.string(scratch.nodes[node].key, key)) return false;
         const Str kName{scratch.scratch, key.len};
@@ -301,13 +301,13 @@ bool oauth_introspection_valid(json::Document& doc, Str claims, Str audience, i6
         !doc.raw(kActive).eq(lit_str("true")))
         return false;
     i64 expires = 0;
-    if (!date_value(doc, doc.pointer(lit_str("/exp")), expires) || expires <= unix_seconds)
+    if (!date_value(doc, doc.pointer(lit_str("/exp")), &expires) || expires <= unix_seconds)
         return false;
     constexpr Str kDates[] = {lit_str("/nbf"), lit_str("/iat")};
     for (const Str kName : kDates) {
         const auto kDate = doc.pointer(kName);
         i64 value = 0;
-        if (kDate != json::kNone && (!date_value(doc, kDate, value) || value > unix_seconds))
+        if (kDate != json::kNone && (!date_value(doc, kDate, &value) || value > unix_seconds))
             return false;
     }
     const auto kAudience = doc.pointer(lit_str("/aud"));
@@ -317,7 +317,7 @@ bool oauth_introspection_valid(json::Document& doc, Str claims, Str audience, i6
         json::Writer value{doc.scratch};
         matches = string_value(doc, kAudience, value) && Str{doc.scratch, value.len}.eq(audience);
     } else if (doc.nodes[kAudience].kind == json::Kind::Array) {
-        for (u32 node = doc.nodes[kAudience].child; node != json::kNone;
+        for (i64 node = doc.nodes[kAudience].child; node != json::kNone;
              node = doc.nodes[node].next) {
             json::Writer value{doc.scratch};
             if (!string_value(doc, node, value) || !value.len) return false;
@@ -329,7 +329,7 @@ bool oauth_introspection_valid(json::Document& doc, Str claims, Str audience, i6
     if (kSubject != json::kNone) {
         json::Writer value{doc.scratch};
         if (!string_value(doc, kSubject, value) || !value.len) return false;
-        for (u32 i = 0; i < value.len; ++i) {
+        for (i64 i = 0; i < value.len; ++i) {
             const auto kByte = static_cast<u8>(doc.scratch[i]);
             if (kByte < 0x20 || kByte == 0x7f) return false;
         }

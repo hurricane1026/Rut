@@ -276,7 +276,7 @@ static int print_remote_fixture(bool discovery = false, bool access = false) {
         for (Fixture* fixture : fixtures) {
             json::Document document;
             if (!document.parse(fixture->policy)) return 2;
-            const u32 node = document.pointer(lit_str("/jwks"));
+            const i64 node = document.pointer(lit_str("/jwks"));
             if (node == json::kNone) return 2;
             char keys[4096];
             const Str raw = document.raw(node);
@@ -410,7 +410,7 @@ static Str json_response(Str body, char* output, u32 capacity) {
 template <typename Fixture>
 static Str fixture_jwks(Fixture& fixture, json::Document& document) {
     if (!document.parse(fixture.policy)) return {};
-    for (u32 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
+    for (i64 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
         json::Writer name{document.scratch};
         if (!document.string(document.nodes[n].key, name)) return {};
         if (Str{document.scratch, name.len}.eq(lit_str("jwks"))) return document.raw(n);
@@ -459,7 +459,7 @@ static void remote_rotation(test::TestCase* _tc) {
     const Str a = first.sign(Fixture::header, Fixture::claims, a_bytes);
     const Str b = second.sign(Fixture::header, Fixture::claims, b_bytes);
     REQUIRE(a.len.value() && b.len.value());
-    u32 length = 7;
+    i64 length = 7;
     const auto verify = [&](u32 shard, Str token, u64 now) {
         const bool valid = policies.verify(
             shard, policy, document, token, 100, payload, sizeof(payload), &length, now);
@@ -654,7 +654,7 @@ static void remote_new_kid_admission(test::TestCase* _tc) {
     char stale_bytes[4096];
     const Str stale = rotated.sign(Fixture::header, Fixture::claims, stale_bytes);
     REQUIRE(stale.len.value());
-    u32 length = 9;
+    i64 length = 9;
     CHECK(!policies.verify(
         0, policy_bytes, document, admitted, 100, payload, sizeof(payload), &length, 100));
     CHECK_EQ(length, 0u);
@@ -832,7 +832,7 @@ static void failed_remote_activation(test::TestCase* _tc) {
     char token_bytes[4096], payload[8192];
     const Str token = fixture.sign(Fixture::header, Fixture::claims, token_bytes);
     json::Document document;
-    u32 length = 99;
+    i64 length = 99;
     CHECK(
         !policies.verify(0, policy, document, token, 100, payload, sizeof(payload), &length, 100));
     CHECK_EQ(length, 0u);

@@ -40,7 +40,7 @@ static_assert(kAccessLogDownstreamRequestBytesLineCapacity == sizeof("4294967295
 
 // Use only after validating the complete target. Preserve the encoded path.
 inline Str access_log_target_path_prefix(Str target) {
-    for (u32 i = 0; i < target.len.value(); ++i)
+    for (i64 i = 0; i < target.len.value(); ++i)
         if (target.ptr[i] == '?') return {target.ptr, i};
     return target;
 }

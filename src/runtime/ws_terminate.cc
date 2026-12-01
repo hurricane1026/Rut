@@ -47,19 +47,20 @@ json::Document& ws_json_document() {
            memcmp(actual.ptr + range_int{offset}.index(), suffix.ptr, suffix_len) == 0;
 }
 
-bool ws_json_stringify_to_workspace(
-    json::Document& document, const u8* payload, u64 len, Str path, u32& output_len) {
-    output_len = 0;
+[[nodiscard]] bool ws_json_stringify_to_workspace(
+    json::Document& document, const u8* payload, u64 len, Str path, i64* output_len) {
+    if (!output_len) return false;
+    *output_len = 0;
     Str input;
     if (!ws_json_input(payload, len, path, &input)) {
         document.source = {};
         return false;
     }
     const bool kParsed = document.parse(input);
-    const u32 kId = kParsed ? document.pointer(path) : json::kNone;
+    const i64 kId = kParsed ? document.pointer(path) : json::kNone;
     json::Writer encoded{document.other};
     const bool kSerialized = kId != json::kNone && document.write(kId, encoded) && encoded.ok;
-    if (kSerialized) output_len = encoded.len;
+    if (kSerialized) *output_len = encoded.len;
     // The source and output workspace are thread-local scratch, never callback-owned views.
     document.source = {};
     return kSerialized;
@@ -82,7 +83,7 @@ bool ws_json_string_at_path(const u8* payload, u64 len, Str path) {
     if (!ws_json_input(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
-    const u32 kId = kParsed ? document.pointer(path) : json::kNone;
+    const i64 kId = kParsed ? document.pointer(path) : json::kNone;
     const bool kIsString = kId != json::kNone && document.nodes[kId].kind == json::Kind::String;
     document.source = {};
     return kIsString;
@@ -97,7 +98,7 @@ WsJsonStringScanResult ws_json_scan_string_at_path(
         return WsJsonStringScanResult::Error;
     }
     const bool kParsed = document.parse(input);
-    const u32 kId = kParsed ? document.pointer(path) : json::kNone;
+    const i64 kId = kParsed ? document.pointer(path) : json::kNone;
     json::Writer decoded{document.scratch};
     const bool kDecoded = kId != json::kNone && document.nodes[kId].kind == json::Kind::String &&
                           document.string(kId, decoded) && decoded.ok;
@@ -114,7 +115,7 @@ bool ws_json_number_text_at_path(const u8* payload, u64 len, Str path) {
         return false;
     }
     const bool kParsed = document.parse(input);
-    const u32 kId = kParsed ? document.pointer(path) : json::kNone;
+    const i64 kId = kParsed ? document.pointer(path) : json::kNone;
     const bool kIsNumber = kId != json::kNone && document.nodes[kId].kind == json::Kind::Number;
     document.source = {};
     return kIsNumber;
@@ -129,7 +130,7 @@ bool ws_json_number_text_matches_at_path(
         return false;
     }
     const bool kParsed = document.parse(input);
-    const u32 kId = kParsed ? document.pointer(path) : json::kNone;
+    const i64 kId = kParsed ? document.pointer(path) : json::kNone;
     bool matches = false;
     if (kId != json::kNone && document.nodes[kId].kind == json::Kind::Number) {
         const Str kActual = document.raw(kId);
@@ -165,8 +166,8 @@ bool ws_json_number_text_matches_at_path(
 
 bool ws_json_stringify_at_path(const u8* payload, u64 len, Str path) {
     json::Document& document = ws_json_document();
-    u32 output_len = 0;
-    return ws_json_stringify_to_workspace(document, payload, len, path, output_len);
+    i64 output_len = 0;
+    return ws_json_stringify_to_workspace(document, payload, len, path, &output_len);
 }
 
 bool ws_json_stringify_matches_at_path(
@@ -176,8 +177,8 @@ bool ws_json_stringify_matches_at_path(
         document.source = {};
         return false;
     }
-    u32 output_len = 0;
-    if (!ws_json_stringify_to_workspace(document, payload, len, path, output_len)) return false;
+    i64 output_len = 0;
+    if (!ws_json_stringify_to_workspace(document, payload, len, path, &output_len)) return false;
     const Str kActual{document.other, output_len};
     bool matches = false;
     switch (operation) {
@@ -219,7 +220,7 @@ bool ws_json_string_matches_at_path(
         return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
-    const u32 kId = kParsed ? document.pointer(path) : json::kNone;
+    const i64 kId = kParsed ? document.pointer(path) : json::kNone;
     bool matches = false;
     if (kId != json::kNone && document.nodes[kId].kind == json::Kind::String) {
         json::Writer decoded{document.scratch};
@@ -238,14 +239,17 @@ bool ws_json_string_matches_at_path(
                 case WsJsonStringMatch::Suffix:
                     matches = ws_json_suffix_matches({document.scratch, decoded.len}, expected);
                     break;
-                case WsJsonStringMatch::Contains:
+                case WsJsonStringMatch::Contains: {
+                    StrLength decoded_length;
+                    if (!decoded_length.try_set(decoded.len)) break;
                     matches =
-                        expected.len.value() == 0 ||
-                        (expected.len.value() <= decoded.len &&
-                         memmem(
-                             document.scratch, decoded.len, expected.ptr, expected.len.value()) !=
-                             nullptr);
+                        expected.len.value() == 0 || (expected.len.value() <= decoded.len &&
+                                                      memmem(document.scratch,
+                                                             decoded_length.to_u64(),
+                                                             expected.ptr,
+                                                             expected.len.to_u64()) != nullptr);
                     break;
+                }
             }
         }
     }
@@ -258,7 +262,7 @@ bool ws_json_bool_at_path(const u8* payload, u64 len, Str path) {
     if (!ws_json_input(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
-    const u32 kId = kParsed ? document.pointer(path) : json::kNone;
+    const i64 kId = kParsed ? document.pointer(path) : json::kNone;
     const bool kIsBool = kId != json::kNone && document.nodes[kId].kind == json::Kind::Boolean;
     document.source = {};
     return kIsBool;
@@ -269,7 +273,7 @@ bool ws_json_bool_equals_at_path(const u8* payload, u64 len, Str path, bool expe
     if (!ws_json_input(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
-    const u32 kId = kParsed ? document.pointer(path) : json::kNone;
+    const i64 kId = kParsed ? document.pointer(path) : json::kNone;
     const bool kEqual = kId != json::kNone && document.nodes[kId].kind == json::Kind::Boolean &&
                         document.raw(kId).eq(expected ? lit_str("true") : lit_str("false"));
     document.source = {};
@@ -281,7 +285,7 @@ bool ws_json_int_at_path(const u8* payload, u64 len, Str path) {
     if (!ws_json_input(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
-    const u32 kId = kParsed ? document.pointer(path) : json::kNone;
+    const i64 kId = kParsed ? document.pointer(path) : json::kNone;
     i64 value = 0;
     const bool kIsInt = kId != json::kNone && document.nodes[kId].kind == json::Kind::Number &&
                         json::integer(document.raw(kId), value);
@@ -295,7 +299,7 @@ bool ws_json_int_compare_at_path(
     if (!ws_json_input(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
-    const u32 kId = kParsed ? document.pointer(path) : json::kNone;
+    const i64 kId = kParsed ? document.pointer(path) : json::kNone;
     i64 value = 0;
     bool matches = false;
     if (kId != json::kNone && document.nodes[kId].kind == json::Kind::Number &&
@@ -322,7 +326,7 @@ bool ws_json_kind_equals_at_path(const u8* payload, u64 len, Str path, Str expec
         return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
-    const u32 kId = kParsed ? document.pointer(path) : json::kNone;
+    const i64 kId = kParsed ? document.pointer(path) : json::kNone;
     Str kind{};
     if (kId != json::kNone) {
         switch (document.nodes[kId].kind) {
@@ -356,7 +360,7 @@ bool ws_json_count_at_path(const u8* payload, u64 len, Str path) {
     if (!ws_json_input(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
-    const u32 kId = kParsed ? document.pointer(path) : json::kNone;
+    const i64 kId = kParsed ? document.pointer(path) : json::kNone;
     const bool kIsContainer =
         kId != json::kNone && (document.nodes[kId].kind == json::Kind::Array ||
                                document.nodes[kId].kind == json::Kind::Object);
@@ -370,7 +374,7 @@ bool ws_json_count_compare_at_path(
     if (!ws_json_input(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
-    const u32 kId = kParsed ? document.pointer(path) : json::kNone;
+    const i64 kId = kParsed ? document.pointer(path) : json::kNone;
     bool matches = false;
     if (kId != json::kNone && (document.nodes[kId].kind == json::Kind::Array ||
                                document.nodes[kId].kind == json::Kind::Object)) {
@@ -527,7 +531,7 @@ bool emit_json_string_frame(u8* out,
         return false;
     }
     const bool kParsed = document.parse(input);
-    const u32 kId = kParsed ? document.pointer(path) : json::kNone;
+    const i64 kId = kParsed ? document.pointer(path) : json::kNone;
     bool emitted = false;
     if (kId != json::kNone && document.nodes[kId].kind == json::Kind::String) {
         json::Writer decoded{document.scratch};
@@ -581,7 +585,7 @@ bool emit_json_number_text_frame(u8* out,
         return false;
     }
     const bool kParsed = document.parse(input);
-    const u32 kId = kParsed ? document.pointer(path) : json::kNone;
+    const i64 kId = kParsed ? document.pointer(path) : json::kNone;
     bool emitted = false;
     if (kId != json::kNone && document.nodes[kId].kind == json::Kind::Number) {
         const Str kLexeme = document.raw(kId);
@@ -625,13 +629,17 @@ bool emit_json_stringify_frame(u8* out,
                                bool masked,
                                u64& mask_rng) {
     json::Document& document = ws_json_document();
-    u32 serialized_len = 0;
-    if (!ws_json_stringify_to_workspace(document, payload, len, path, serialized_len)) return false;
+    i64 serialized_len = 0;
+    if (!ws_json_stringify_to_workspace(document, payload, len, path, &serialized_len))
+        return false;
+    u32 physical_serialized_len;
+    if (!range_int{serialized_len}.to(&physical_serialized_len)) return false;
     u32 prefix_len = 0;
     u32 suffix_len = 0;
     if (!ws_str_u32(prefix, &prefix_len) || !ws_str_u32(suffix, &suffix_len)) return false;
     const u64 kOutputSize =
-        (range_int{prefix_len} + range_int{serialized_len} + range_int{suffix_len}).to_u64();
+        (range_int{prefix_len} + range_int{physical_serialized_len} + range_int{suffix_len})
+            .to_u64();
     if (kOutputSize > kWsMaxMessageCapacity || (max_size != 0 && kOutputSize > max_size))
         return false;
     return emit_frame(out,
@@ -639,7 +647,7 @@ bool emit_json_stringify_frame(u8* out,
                       produced,
                       WsOpcode::Text,
                       reinterpret_cast<const u8*>(document.other),
-                      serialized_len,
+                      physical_serialized_len,
                       masked,
                       mask_rng,
                       prefix,
@@ -690,7 +698,7 @@ bool WsClosePayload::assign(u16 status, Str text) {
     if ((!ws_valid_close_code(status) && status != 1005) || (status == 1005 && !text.empty()) ||
         !ws_valid_close_reason(text) || !range_int{text.len.value()}.to(&length))
         return false;
-    for (u32 i = 0; i < text.len.value(); ++i) reason_storage[i] = text.ptr[i];
+    for (i64 i = 0; i < text.len.value(); ++i) reason_storage[i] = text.ptr[i];
     reason_len = length;
     code = status;
     return true;
@@ -850,13 +858,18 @@ WsInspectStatus ws_inspect(WsInspector& st,
                     const u64 size = rewritten_size(st.forward_texts[i]);
                     if (size > data_size) data_size = size;
                 }
-                u32 reason_size = st.close_reason.len.value();
+                i64 reason_size = st.close_reason.len.value();
                 for (u32 i = 0; i < st.close_policy_count; i++)
                     if (st.close_policies[i].reason.len.value() > reason_size)
                         reason_size = st.close_policies[i].reason.len.value();
-                const u64 close_size =
-                    (range_int<2, 3>::constant<2>() + range_int(reason_size)).to_u64();
-                if (reason_size != 0 && close_size > data_size) data_size = close_size;
+                constexpr i64 kCloseCodeSize = 2;
+                i64 close_size = 0;
+                if (add_overflow(reason_size, kCloseCodeSize, &close_size))
+                    return WsInspectStatus::Error;
+                StrLength close_length;
+                if (!close_length.try_set(close_size)) return WsInspectStatus::Error;
+                if (reason_size != 0 && close_length.to_u64() > data_size)
+                    data_size = close_length.to_u64();
                 u64 needed;
                 if (add_overflow(data_size, kWsMaxHeaderSize, &needed))
                     return WsInspectStatus::Error;
@@ -1014,7 +1027,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
             if ((published.opcode != WsOpcode::Text && published.opcode != WsOpcode::Binary) ||
                 (!published.payload.ptr && published.payload.len.value()) ||
                 published.payload.len.value() > kWsMaxMessageCapacity ||
-                (st.max_message_size && published.payload.len.value() > st.max_message_size) ||
+                (st.max_message_size && published.payload.len.to_u64() > st.max_message_size) ||
                 (published.opcode == WsOpcode::Text && !ws_valid_text_payload(published.payload)))
                 return WsInspectStatus::Error;
             if (!emit_frame(out,

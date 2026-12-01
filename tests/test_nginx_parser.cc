@@ -409,6 +409,15 @@ TEST(nginx_parser, rejects_unrepresentable_eof_position) {
     CHECK(server.error().code == FrontendError::TooManyItems);
     CHECK(http.error().code == FrontendError::TooManyItems);
     CHECK(config.error().code == FrontendError::TooManyItems);
+    constexpr bool kLargestAdmittedFits = [] {
+        range_int<0, __int128_t{UINT32_MAX}> position;
+        return position.try_set(UINT32_MAX - 1u) && position.to<u32>() == UINT32_MAX - 1u;
+    }();
+    static_assert(kLargestAdmittedFits);
+    constexpr Str kLarger{"", 4294967296L};
+    CHECK_FALSE(nginx::parse(kLarger));
+    CHECK_FALSE(nginx::parse_http_profile(kLarger));
+    CHECK_FALSE(nginx::parse_nginx_http_config(kLarger));
 }
 
 TEST(nginx_parser, parses_minimal_server_and_spans) {

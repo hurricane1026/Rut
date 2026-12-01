@@ -21,7 +21,7 @@ inline bool valid_proxy_hide_header_name(Str name) {
          lower(name.ptr[4]) == 'c' && lower(name.ptr[5]) == 'e' && lower(name.ptr[6]) == 'l' &&
          name.ptr[7] == '-'))
         return false;
-    for (u32 i = 2u; i < name.len.value(); i++) {
+    for (i64 i = 2; i < name.len.value(); i++) {
         const char c = name.ptr[i];
         const bool alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
         const bool digit = c >= '0' && c <= '9';

@@ -962,7 +962,7 @@ struct AstFile {
 private:
     u16 add_validated_strict_local_response_policy(const StrictLocalResponsePolicySpec& policy) {
         if (strict_local_response_policies.len >= kMaxStrictLocalResponsePolicies) return 0;
-        u32 total = 0;
+        i64 total = 0;
         for (u32 i = 0; i < strict_local_response_policies.len; i++) {
             const auto& p = strict_local_response_policies[i];
             const Str fields[] = {p.reason, p.content_type, p.server, p.body};
@@ -1013,7 +1013,7 @@ public:
             if (redirect_policy_spec_equal(redirect_policies[i], policy))
                 return static_cast<u16>(i + 1);
         }
-        u32 total = 0;
+        i64 total = 0;
         for (u32 i = 0; i < redirect_policies.len; i++) {
             const auto& p = redirect_policies[i];
             const Str fields[] = {

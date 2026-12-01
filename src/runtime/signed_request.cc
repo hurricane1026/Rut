@@ -18,14 +18,16 @@ constexpr u32 kBase64Size = 44;
     return checked.try_set(value) && checked.to(out);
 }
 
-bool equal(Str a, const char* b, u32 length) {
-    return a.ptr && a.len.value() == length && __builtin_memcmp(a.ptr, b, length) == 0;
+[[nodiscard]] bool equal(Str a, const char* b, i64 length) {
+    StrLength size;
+    return a.ptr && b && size.try_set(length) && a.len.value() == length &&
+           __builtin_memcmp(a.ptr, b, size.to_u64()) == 0;
 }
 
 bool valid_key_id(Str id) {
     if (!id.ptr || id.len.value() <= 0 || id.len.value() > 128) return false;
-    for (u32 i = 0; i < id.len.value(); ++i) {
-        const u8 kC = static_cast<u8>(id.ptr[i]);
+    for (i64 i = 0; i < id.len.value(); ++i) {
+        const u8 kC = byte_value(id.ptr[i]);
         if (kC < 0x21 || kC > 0x7e || kC == '"' || kC == '\\' || kC == ',') return false;
     }
     return true;
@@ -41,8 +43,8 @@ bool valid_target(Str target) {
     if (!target.ptr || target.len.value() <= 0 || target.len.value() > kMaxTarget ||
         target.ptr[0] != '/')
         return false;
-    for (u32 i = 0; i < target.len.value(); ++i) {
-        const u8 kC = static_cast<u8>(target.ptr[i]);
+    for (i64 i = 0; i < target.len.value(); ++i) {
+        const u8 kC = byte_value(target.ptr[i]);
         if (kC <= 0x20 || kC == 0x7f || kC == '#') return false;
     }
     return true;
@@ -60,18 +62,18 @@ bool parse_authorization(Str auth, AuthFields& out) {
     if (!auth.ptr || auth.len.value() <= 0 || auth.len.value() > kMaxAuth ||
         auth.len.value() < 10 || !equal({auth.ptr, 10}, "Signature ", 10))
         return false;
-    for (u32 i = 0; i < auth.len.value(); ++i) {
-        const u8 kC = static_cast<u8>(auth.ptr[i]);
+    for (i64 i = 0; i < auth.len.value(); ++i) {
+        const u8 kC = byte_value(auth.ptr[i]);
         if (kC == '\r' || kC == '\n' || kC == 0) return false;
     }
 
-    u32 pos = 10;
-    u32 count = 0;
+    i64 pos = 10;
+    i64 count = 0;
     while (pos < auth.len.value()) {
         if (count != 0) {
             while (pos < auth.len.value() && (auth.ptr[pos] == ' ' || auth.ptr[pos] == '\t')) ++pos;
         }
-        const u32 kNameBegin = pos;
+        const i64 kNameBegin = pos;
         while (pos < auth.len.value() && ((auth.ptr[pos] >= 'a' && auth.ptr[pos] <= 'z') ||
                                           (auth.ptr[pos] >= 'A' && auth.ptr[pos] <= 'Z')))
             ++pos;
@@ -79,19 +81,15 @@ bool parse_authorization(Str auth, AuthFields& out) {
         ++pos;
         if (pos >= auth.len.value() || auth.ptr[pos] != '"') return false;
         ++pos;
-        const Str kName{
-            auth.ptr + range_int{kNameBegin}.template to<i64>(),
-            u32(range_int{pos}.template to<i64>() - range_int{kNameBegin}.template to<i64>() - 2)};
-        const u32 kValueBegin = pos;
+        const Str kName = auth.slice(kNameBegin, pos - 2);
+        const i64 kValueBegin = pos;
         while (pos < auth.len.value() && auth.ptr[pos] != '"') {
-            const u8 kC = static_cast<u8>(auth.ptr[pos]);
+            const u8 kC = byte_value(auth.ptr[pos]);
             if (kC < 0x20 || kC > 0x7e || kC == '\\' || kC == ',') return false;
             ++pos;
         }
         if (pos >= auth.len.value()) return false;
-        const Str kValue{
-            auth.ptr + range_int{kValueBegin}.template to<i64>(),
-            u32(range_int{pos}.template to<i64>() - range_int{kValueBegin}.template to<i64>())};
+        const Str kValue = auth.slice(kValueBegin, pos);
         ++pos;
 
         u8 bit = 0;

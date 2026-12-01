@@ -1827,7 +1827,7 @@ struct ConnectionBase {
                 if (kTarget.len.value() > kAccessLogCompleteTargetMax) {
                     access_log_target_snapshot.target_state = AccessLogTargetState::OverLimit;
                 } else {
-                    for (u32 i = 0; i < kTarget.len.value(); i++)
+                    for (i64 i = 0; i < kTarget.len.value(); i++)
                         access_log_target_snapshot.path[i] = kTarget.ptr[i];
                     access_log_target_snapshot.target_state = AccessLogTargetState::Complete;
                 }

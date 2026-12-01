@@ -24,7 +24,7 @@ bool declared(CapabilitySet declared_set, Capability capability) {
 
 bool str_equal(Str lhs, Str rhs) {
     if (lhs.len.value() != rhs.len.value()) return false;
-    for (u32 i = 0; i < lhs.len.value(); i++) {
+    for (i64 i = 0; i < lhs.len.value(); i++) {
         if (lhs.ptr[i] != rhs.ptr[i]) return false;
     }
     return true;
@@ -287,7 +287,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         return out;
     }
     connection.reset(scenario.peer_addr, scenario.peer_port, scenario.shard_id);
-    for (u32 i = 0; i < routing_path.len.value(); i++)
+    for (i64 i = 0; i < routing_path.len.value(); i++)
         connection.connection.req_path[i] = routing_path.ptr[i];
     connection.connection.req_path[routing_path.len.index()] = '\0';
     connection.connection.req_path_canon =

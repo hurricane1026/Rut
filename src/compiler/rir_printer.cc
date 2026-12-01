@@ -46,8 +46,8 @@ void PrintBuf::put(char c) {
     data[len++] = c;
 }
 
-void PrintBuf::put_str(const char* s, u32 n) {
-    for (u32 i = 0; i < n; i++) put(s[i]);
+void PrintBuf::put_str(const char* s, i64 n) {
+    for (i64 i = 0; i < n; i++) put(s[i]);
 }
 
 void PrintBuf::put_cstr(const char* s) {
@@ -636,8 +636,8 @@ static void print_value_ref(PrintBuf& buf, ValueId vid) {
 
 static void print_quoted_str(PrintBuf& buf, Str s) {
     buf.put('"');
-    for (u32 i = 0; i < s.len.value(); i++) {
-        auto c = static_cast<unsigned char>(s.ptr[i]);
+    for (i64 i = 0; i < s.len.value(); i++) {
+        auto c = byte_value(s.ptr[i]);
         switch (c) {
             case '\\':
                 buf.put_cstr("\\\\");
@@ -669,8 +669,8 @@ static void print_quoted_str(PrintBuf& buf, Str s) {
 
 static void print_redirect_body(PrintBuf& buf, Str body) {
     buf.put_cstr("b\"");
-    for (u32 i = 0; i < body.len.value(); i++) {
-        const u8 c = static_cast<u8>(body.ptr[i]);
+    for (i64 i = 0; i < body.len.value(); i++) {
+        const u8 c = byte_value(body.ptr[i]);
         switch (c) {
             case '\\':
                 buf.put_cstr("\\\\");
@@ -701,7 +701,7 @@ static void print_redirect_body(PrintBuf& buf, Str body) {
         }
     }
     buf.put_cstr("\" (len=");
-    buf.put_u32(body.len.value());
+    buf.put_i64(body.len.value());
     buf.put(')');
 }
 

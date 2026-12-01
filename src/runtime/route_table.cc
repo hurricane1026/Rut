@@ -134,13 +134,15 @@ bool RouteConfig::add_rs256_configuration(Str value) {
     for (u32 i = 0; i < rs256_configuration_count; ++i)
         if (rs256_configurations[i].eq(value)) return true;
     u32 next_used = 0;
+    u32 physical_length = 0;
     if (!value.ptr || value.len.value() == 0 || value.len.value() > Rs256Policy::kMaxText ||
         rs256_configuration_count == Rs256Policies::kMaxPolicies ||
+        !value.len.to(&physical_length) ||
         !bounded_end<sizeof(rs256_configuration_bytes)>(
-            rs256_configuration_bytes_used, value.len.value(), &next_used))
+            rs256_configuration_bytes_used, physical_length, &next_used))
         return false;
     char* out = rs256_configuration_bytes + range_int{rs256_configuration_bytes_used}.index();
-    __builtin_memcpy(out, value.ptr, value.len.value());
+    __builtin_memcpy(out, value.ptr, value.len.to_u64());
     rs256_configurations[rs256_configuration_count++] = {out, value.len.value()};
     rs256_configuration_bytes_used = next_used;
     return true;
@@ -153,13 +155,15 @@ bool RouteConfig::add_es256_configuration(Str value) {
     for (u32 i = 0; i < es256_configuration_count; ++i)
         if (es256_configurations[i].eq(value)) return true;
     u32 next_used = 0;
+    u32 physical_length = 0;
     if (!value.ptr || value.len.value() == 0 || value.len.value() > Es256Policy::kMaxText ||
         es256_configuration_count == Es256Policies::kMaxPolicies ||
+        !value.len.to(&physical_length) ||
         !bounded_end<sizeof(es256_configuration_bytes)>(
-            es256_configuration_bytes_used, value.len.value(), &next_used))
+            es256_configuration_bytes_used, physical_length, &next_used))
         return false;
     char* out = es256_configuration_bytes + range_int{es256_configuration_bytes_used}.index();
-    __builtin_memcpy(out, value.ptr, value.len.value());
+    __builtin_memcpy(out, value.ptr, value.len.to_u64());
     es256_configurations[es256_configuration_count++] = {out, value.len.value()};
     es256_configuration_bytes_used = next_used;
     return true;
@@ -177,26 +181,22 @@ u16 RouteConfig::add_validated_strict_local_response_policy(
             return u16(range_int{i}.template to<i64>() + 1);
     }
     if (strict_local_response_policy_count == kMaxStrictLocalResponsePolicies) return 0;
-    u32 total = 0;
+    i64 total = 0;
+    const i64 available = range_int{kStrictLocalResponseBytesPoolBytes}.to<i64>() -
+                          range_int{strict_local_response_bytes_used}.to<i64>();
     const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
     for (Str field : fields) {
-        if (!bounded_end<range_int{kStrictLocalResponseBytesPoolBytes}.template to<i64>()>(
-                total, field.len.value(), &total))
-            return 0;
+        if (field.len.value() > available - total) return 0;
+        total += field.len.value();
     }
-    u32 next_used = 0;
-    if (!bounded_end<range_int{kStrictLocalResponseBytesPoolBytes}.template to<i64>()>(
-            strict_local_response_bytes_used, total, &next_used))
-        return 0;
-    u32 cursor = strict_local_response_bytes_used;
+    range_int<0, __int128_t{kStrictLocalResponseBytesPoolBytes} + 1> end;
+    if (!end.try_set(range_int{strict_local_response_bytes_used}.to<i64>() + total)) return 0;
+    i64 cursor = range_int{strict_local_response_bytes_used}.to<i64>();
     auto copy = [&](Str src, Str& dst) {
-        u32 src_len = 0;
-        if (!range_int(src.len.value()).to(&src_len)) return false;
-        char* out = strict_local_response_bytes + range_int{cursor}.index();
-        if (src_len != 0) __builtin_memcpy(out, src.ptr, src_len);
-        cursor = u32((range_int{cursor} + range_int{src_len}).template to<i64>());
-        dst = {out, src_len};
-        return true;
+        char* out = strict_local_response_bytes + cursor;
+        if (src.len.value() != 0) __builtin_memcpy(out, src.ptr, src.len.to_u64());
+        cursor += src.len.value();
+        dst = {out, src.len.value()};
     };
     auto& dst = strict_local_response_policies[strict_local_response_policy_count];
     dst.version = policy.version;
@@ -206,10 +206,11 @@ u16 RouteConfig::add_validated_strict_local_response_policy(
     dst.connection = policy.connection;
     dst.head_mode = policy.head_mode;
     dst.header_order = policy.header_order;
-    if (!copy(policy.reason, dst.reason) || !copy(policy.content_type, dst.content_type) ||
-        !copy(policy.server, dst.server) || !copy(policy.body, dst.body))
-        return 0;
-    strict_local_response_bytes_used = next_used;
+    copy(policy.reason, dst.reason);
+    copy(policy.content_type, dst.content_type);
+    copy(policy.server, dst.server);
+    copy(policy.body, dst.body);
+    strict_local_response_bytes_used = end.to<u32>();
     return static_cast<u16>(++strict_local_response_policy_count);
 }
 
@@ -683,13 +684,16 @@ bool RouteConfig::set_upstream_health_check(u32 uid,
                                    unhealthy) ||
         (up.http2 && type != ActiveHealthType::Tcp))
         return false;
+    u32 physical_sni_len = 0;
+    u32 physical_host_len = 0;
+    if (!https_sni.len.to(&physical_sni_len) || !host.len.to(&physical_host_len)) return false;
     up.hc_headers = headers;
-    for (u32 i = 0; i < https_sni.len.value(); ++i) up.hc_https_sni[i] = https_sni.ptr[i];
+    for (i64 i = 0; i < https_sni.len.value(); ++i) up.hc_https_sni[i] = https_sni.ptr[i];
     up.hc_https_sni[https_sni.len.index()] = 0;
-    up.hc_https_sni_len = https_sni.len.value();
-    for (u32 i = 0; i < host.len.value(); ++i) up.hc_host[i] = host.ptr[i];
+    up.hc_https_sni_len = physical_sni_len;
+    for (i64 i = 0; i < host.len.value(); ++i) up.hc_host[i] = host.ptr[i];
     up.hc_host[host.len.index()] = '\0';
-    up.hc_host_len = host.len.value();
+    up.hc_host_len = physical_host_len;
     for (u32 i = 0; i < path_len; i++) up.hc_path[i] = path[i];
     up.hc_path[path_len] = '\0';
     up.hc_path_len = path_len;
@@ -851,7 +855,7 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
     if (host.len.value() != 0 && host.ptr[0] == '[') {
         if (!route_host_from_authority(host, r.host, &r.host_len)) return false;
     } else {
-        for (u32 i = 0; i < host.len.value(); i++) r.host[i] = route_host_lower(host.ptr[i]);
+        for (i64 i = 0; i < host.len.value(); i++) r.host[i] = route_host_lower(host.ptr[i]);
         r.host[host.len.index()] = '\0';
     }
     r.needs_req_body = needs_req_body;
@@ -1003,29 +1007,24 @@ u16 RouteConfig::add_response_policy(const ForwardResponsePolicySpec& policy) {
             return u16(range_int{i}.template to<i64>() + 1);
     }
     if (response_policy_count >= kMaxResponsePolicies) return 0;
-    u32 total = policy.server.len.value();
-    if (range_int{total}.template to<i64>() >
-        range_int{kResponsePolicyBytesPoolBytes}.template to<i64>() -
-            range_int{response_policy_bytes_used}.template to<i64>())
-        return 0;
-    for (u32 i = 0; i < policy.hide_header_count; i++) {
-        if (range_int{policy.hide_headers[i].len.value()}.template to<i64>() >
-            __int128_t{UINT32_MAX} - range_int{total}.template to<i64>())
-            return 0;
-        total = u32(range_int{total}.template to<i64>() +
-                    range_int{policy.hide_headers[i].len.value()}.template to<i64>());
-    }
-    if (range_int{total}.template to<i64>() >
-        range_int{kResponsePolicyBytesPoolBytes}.template to<i64>() -
-            range_int{response_policy_bytes_used}.template to<i64>())
-        return 0;
-
+    i64 total = 0;
+    const i64 available = range_int{kResponsePolicyBytesPoolBytes}.to<i64>() -
+                          range_int{response_policy_bytes_used}.to<i64>();
+    const auto admit = [&](Str field) {
+        if (field.len.value() > available - total) return false;
+        total += field.len.value();
+        return true;
+    };
+    if (!admit(policy.server)) return 0;
+    for (u32 i = 0; i < policy.hide_header_count; i++)
+        if (!admit(policy.hide_headers[i])) return 0;
+    range_int<0, __int128_t{kResponsePolicyBytesPoolBytes} + 1> end;
+    if (!end.try_set(range_int{response_policy_bytes_used}.to<i64>() + total)) return 0;
+    i64 cursor = range_int{response_policy_bytes_used}.to<i64>();
     auto copy = [&](Str src, Str& dst) {
-        char* out =
-            response_policy_bytes + range_int{response_policy_bytes_used}.template to<i64>();
-        for (u32 i = 0; i < src.len.value(); i++) out[i] = src.ptr[i];
-        response_policy_bytes_used = u32(range_int{response_policy_bytes_used}.template to<i64>() +
-                                         range_int{src.len.value()}.template to<i64>());
+        char* out = response_policy_bytes + cursor;
+        for (i64 i = 0; i < src.len.value(); i++) out[i] = src.ptr[i];
+        cursor += src.len.value();
         dst = {out, src.len.value()};
     };
     auto& dst = response_policies[response_policy_count];
@@ -1042,6 +1041,7 @@ u16 RouteConfig::add_response_policy(const ForwardResponsePolicySpec& policy) {
     dst.hide_header_count = policy.hide_header_count;
     for (u32 i = 0; i < policy.hide_header_count; i++)
         copy(policy.hide_headers[i], dst.hide_headers[i]);
+    response_policy_bytes_used = end.to<u32>();
     response_policy_count++;
     return static_cast<u16>(response_policy_count);
 }
@@ -1055,35 +1055,21 @@ u16 RouteConfig::add_failure_policy(const ForwardFailurePolicySpec& policy) {
         if (forward_failure_policy_spec_equal(failure_policies[i], policy))
             return u16(range_int{i}.template to<i64>() + 1);
     if (failure_policy_count >= kMaxForwardFailurePolicies) return 0;
-    u32 total = policy.reason.len.value();
-    if (range_int{total}.template to<i64>() >
-        range_int{kFailurePolicyBytesPoolBytes}.template to<i64>() -
-            range_int{failure_policy_bytes_used}.template to<i64>())
-        return 0;
-    if (range_int{policy.content_type.len.value()}.template to<i64>() >
-        __int128_t{UINT32_MAX} - range_int{total}.template to<i64>())
-        return 0;
-    total = u32(range_int{total}.template to<i64>() +
-                range_int{policy.content_type.len.value()}.template to<i64>());
-    if (range_int{policy.server.len.value()}.template to<i64>() >
-        __int128_t{UINT32_MAX} - range_int{total}.template to<i64>())
-        return 0;
-    total = u32(range_int{total}.template to<i64>() +
-                range_int{policy.server.len.value()}.template to<i64>());
-    if (range_int{policy.body.len.value()}.template to<i64>() >
-        __int128_t{UINT32_MAX} - range_int{total}.template to<i64>())
-        return 0;
-    total = u32(range_int{total}.template to<i64>() +
-                range_int{policy.body.len.value()}.template to<i64>());
-    if (range_int{total}.template to<i64>() >
-        range_int{kFailurePolicyBytesPoolBytes}.template to<i64>() -
-            range_int{failure_policy_bytes_used}.template to<i64>())
-        return 0;
+    i64 total = 0;
+    const i64 available = range_int{kFailurePolicyBytesPoolBytes}.to<i64>() -
+                          range_int{failure_policy_bytes_used}.to<i64>();
+    const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
+    for (const Str field : fields) {
+        if (field.len.value() > available - total) return 0;
+        total += field.len.value();
+    }
+    range_int<0, __int128_t{kFailurePolicyBytesPoolBytes} + 1> end;
+    if (!end.try_set(range_int{failure_policy_bytes_used}.to<i64>() + total)) return 0;
+    i64 cursor = range_int{failure_policy_bytes_used}.to<i64>();
     auto copy = [&](Str src, Str& dst) {
-        char* out = failure_policy_bytes + range_int{failure_policy_bytes_used}.template to<i64>();
-        for (u32 i = 0; i < src.len.value(); i++) out[i] = src.ptr[i];
-        failure_policy_bytes_used = u32(range_int{failure_policy_bytes_used}.template to<i64>() +
-                                        range_int{src.len.value()}.template to<i64>());
+        char* out = failure_policy_bytes + cursor;
+        for (i64 i = 0; i < src.len.value(); i++) out[i] = src.ptr[i];
+        cursor += src.len.value();
         dst = {out, src.len.value()};
     };
     auto& dst = failure_policies[failure_policy_count];
@@ -1097,6 +1083,7 @@ u16 RouteConfig::add_failure_policy(const ForwardFailurePolicySpec& policy) {
     copy(policy.content_type, dst.content_type);
     copy(policy.server, dst.server);
     copy(policy.body, dst.body);
+    failure_policy_bytes_used = end.to<u32>();
     failure_policy_count++;
     return static_cast<u16>(failure_policy_count);
 }
@@ -1224,29 +1211,27 @@ u16 RouteConfig::add_target_transform(const ForwardTargetTransformSpec& spec) {
             return u16(range_int{i}.template to<i64>() + 1);
     }
     if (target_transform_count >= kMaxForwardTargetTransforms) return 0;
-    if (range_int{spec.strip_prefix.len.value()}.template to<i64>() >
-        range_int{kForwardTargetTransformBytes}.template to<i64>() -
-            range_int{target_transform_bytes_used}.template to<i64>())
+    const i64 available = range_int{kForwardTargetTransformBytes}.to<i64>() -
+                          range_int{target_transform_bytes_used}.to<i64>();
+    if (spec.strip_prefix.len.value() > available) return 0;
+    const i64 remaining = available - spec.strip_prefix.len.value();
+    if (spec.replace_prefix.len.value() > remaining) return 0;
+    range_int<0, __int128_t{kForwardTargetTransformBytes} + 1> end;
+    if (!end.try_set(range_int{target_transform_bytes_used}.to<i64>() +
+                     spec.strip_prefix.len.value() + spec.replace_prefix.len.value()))
         return 0;
-    const u32 after_strip = u32(range_int{target_transform_bytes_used}.template to<i64>() +
-                                range_int{spec.strip_prefix.len.value()}.template to<i64>());
-    if (range_int{spec.replace_prefix.len.value()}.template to<i64>() >
-        range_int{kForwardTargetTransformBytes}.template to<i64>() -
-            range_int{after_strip}.template to<i64>())
-        return 0;
+    i64 cursor = range_int{target_transform_bytes_used}.to<i64>();
     auto copy = [&](Str src, Str& dst) {
-        char* out =
-            target_transform_bytes + range_int{target_transform_bytes_used}.template to<i64>();
-        for (u32 i = 0; i < src.len.value(); i++) out[i] = src.ptr[i];
-        target_transform_bytes_used =
-            u32(range_int{target_transform_bytes_used}.template to<i64>() +
-                range_int{src.len.value()}.template to<i64>());
+        char* out = target_transform_bytes + cursor;
+        for (i64 i = 0; i < src.len.value(); i++) out[i] = src.ptr[i];
+        cursor += src.len.value();
         dst = {out, src.len.value()};
     };
     auto& dst = target_transforms[target_transform_count];
     copy(spec.strip_prefix, dst.strip_prefix);
     copy(spec.replace_prefix, dst.replace_prefix);
     dst.mode = spec.mode;
+    target_transform_bytes_used = end.to<u32>();
     target_transform_count++;
     return static_cast<u16>(target_transform_count);
 }
@@ -1268,22 +1253,20 @@ u16 RouteConfig::add_redirect_policy(const RedirectPolicySpec& policy) {
                           policy.static_authority,
                           policy.target_path,
                           policy.body};
-    u32 total = 0;
+    i64 total = 0;
+    const i64 available = range_int{kRedirectPolicyBytesPoolBytes}.to<i64>() -
+                          range_int{redirect_policy_bytes_used}.to<i64>();
     for (const Str field : fields) {
-        if (range_int{field.len.value()}.template to<i64>() >
-            range_int{kRedirectPolicyBytesPoolBytes}.template to<i64>() -
-                range_int{redirect_policy_bytes_used}.template to<i64>() -
-                range_int{total}.template to<i64>())
-            return 0;
-        total = u32(range_int{total}.template to<i64>() +
-                    range_int{field.len.value()}.template to<i64>());
+        if (field.len.value() > available - total) return 0;
+        total += field.len.value();
     }
+    range_int<0, __int128_t{kRedirectPolicyBytesPoolBytes} + 1> end;
+    if (!end.try_set(range_int{redirect_policy_bytes_used}.to<i64>() + total)) return 0;
+    i64 cursor = range_int{redirect_policy_bytes_used}.to<i64>();
     auto copy = [&](Str src, Str& dst) {
-        char* out =
-            redirect_policy_bytes + range_int{redirect_policy_bytes_used}.template to<i64>();
-        for (u32 i = 0; i < src.len.value(); i++) out[i] = src.ptr[i];
-        redirect_policy_bytes_used = u32(range_int{redirect_policy_bytes_used}.template to<i64>() +
-                                         range_int{src.len.value()}.template to<i64>());
+        char* out = redirect_policy_bytes + cursor;
+        for (i64 i = 0; i < src.len.value(); i++) out[i] = src.ptr[i];
+        cursor += src.len.value();
         dst = {out, src.len.value()};
     };
     auto& dst = redirect_policies[redirect_policy_count];
@@ -1302,6 +1285,7 @@ u16 RouteConfig::add_redirect_policy(const RedirectPolicySpec& policy) {
     copy(policy.static_authority, dst.static_authority);
     copy(policy.target_path, dst.target_path);
     copy(policy.body, dst.body);
+    redirect_policy_bytes_used = end.to<u32>();
     redirect_policy_count++;
     return static_cast<u16>(redirect_policy_count);
 }
@@ -1310,7 +1294,7 @@ bool RouteConfig::add_redirect_policy_table(const RedirectPolicySpec* specs, u32
     if (redirect_policy_count != 0 || redirect_policy_bytes_used != 0 ||
         !redirect_policy_table_valid(specs, count))
         return false;
-    u32 total = 0;
+    i64 total = 0;
     for (u32 i = 0; i < count; i++) {
         const Str fields[] = {specs[i].reason,
                               specs[i].server,
@@ -1320,14 +1304,14 @@ bool RouteConfig::add_redirect_policy_table(const RedirectPolicySpec* specs, u32
                               specs[i].body};
         for (const Str field : fields) {
             if (range_int{field.len.value()}.template to<i64>() >
-                range_int{kRedirectPolicyBytesPoolBytes}.template to<i64>() -
-                    range_int{total}.template to<i64>())
+                range_int{kRedirectPolicyBytesPoolBytes}.template to<i64>() - total)
                 return false;
-            total = u32(range_int{total}.template to<i64>() +
-                        range_int{field.len.value()}.template to<i64>());
+            total += field.len.value();
         }
     }
-    u32 used = 0;
+    range_int<0, __int128_t{kRedirectPolicyBytesPoolBytes} + 1> end;
+    if (!end.try_set(total)) return false;
+    i64 used = 0;
     for (u32 i = 0; i < count; i++) {
         const auto& src = specs[i];
         auto& dst = redirect_policies[i];
@@ -1353,14 +1337,13 @@ bool RouteConfig::add_redirect_policy_table(const RedirectPolicySpec* specs, u32
                                &dst.target_path,
                                &dst.body};
         for (u32 field = 0; field < 6; field++) {
-            char* out = redirect_policy_bytes + range_int{used}.template to<i64>();
-            for (u32 j = 0; j < fields[field].len.value(); j++) out[j] = fields[field].ptr[j];
+            char* out = redirect_policy_bytes + used;
+            for (i64 j = 0; j < fields[field].len.value(); j++) out[j] = fields[field].ptr[j];
             *destinations[field] = {out, fields[field].len.value()};
-            used = u32(range_int{used}.template to<i64>() +
-                       range_int{fields[field].len.value()}.template to<i64>());
+            used += fields[field].len.value();
         }
     }
-    redirect_policy_bytes_used = used;
+    redirect_policy_bytes_used = end.to<u32>();
     redirect_policy_count = count;
     return true;
 }
