@@ -238,6 +238,57 @@ TEST(frontend, ip_parse_rejects_wrong_arity_wrapped_values_and_shadowed_names) {
     REQUIRE(ast);
     CHECK_FALSE(analyze_file_heap(ast.value()));
 }
+
+TEST(frontend, ip_in_cidr_lowers_with_literal_and_runtime_cidr) {
+    const char* source = R"rut(
+route GET "/cidr" {
+    let cidr = req.header("X-CIDR").or("")
+    guard let parsed = IP.parse(req.header("X-IP").or("")) else { return 400 }
+    if ipInCidr(parsed, cidr) && ipInCidr(req.remoteAddr, "127.0.0.0/8") {
+        return 200
+    } else {
+        return 403
+    }
+})rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::IpInCidr));
+    rir.destroy();
+}
+
+TEST(frontend, ip_in_cidr_rejects_wrong_arity_types_and_shadowed_names) {
+    for (const auto* expression : {"ipInCidr()",
+                                   "ipInCidr(req.remoteAddr)",
+                                   "ipInCidr(req.remoteAddr, \"10.0.0.0/8\", 1)",
+                                   "ipInCidr(\"10.0.0.1\", \"10.0.0.0/8\")",
+                                   "ipInCidr(req.remoteAddr, 10)",
+                                   "ipInCidr(IP.parse(\"10.0.0.1\"), \"10.0.0.0/8\")",
+                                   "ipInCidr(req.remoteAddr, req.header(\"X-CIDR\"))"}) {
+        const std::string source =
+            std::string("route GET \"/\" { let ok = ") + expression + " return 200 }";
+        auto tokens = lex({source.data(), static_cast<u32>(source.size())});
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        CHECK_FALSE(analyze_file_heap(ast.value()));
+    }
+    auto tokens = lex(
+        lit("route GET \"/\" { let ipInCidr = 1 let ok = ipInCidr(req.remoteAddr, \"10.0.0.0/8\") "
+            "return 200 }"));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    CHECK_FALSE(analyze_file_heap(ast.value()));
+}
 static HeapFrontendResult<MirModule> build_mir_heap_for_internal_propagation(
     const HirModule& module) {
     auto mir = build_mir_for_internal_propagation(module);

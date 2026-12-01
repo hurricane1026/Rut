@@ -1369,6 +1369,17 @@ struct Builder {
         return vid;
     }
 
+    Result<ValueId> emit_ip_in_cidr(ValueId ip, ValueId cidr, SourceLoc loc = {}) {
+        if (!val_has_type(ip, TypeKind::IP) || !val_has_type(cidr, TypeKind::Str))
+            return err(RirError::InvalidState);
+        auto* ty = TRY(make_type(TypeKind::Bool));
+        auto [inst, vid] = TRY(emit(Opcode::IpInCidr, ty, loc));
+        inst->operands[0] = ip;
+        inst->operands[1] = cidr;
+        inst->operand_count = 2;
+        return vid;
+    }
+
     // ── Optional operations ─────────────────────────────────────────
 
     Result<ValueId> emit_opt_nil(const Type* inner_type, SourceLoc loc = {}) {

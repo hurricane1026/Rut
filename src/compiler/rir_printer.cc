@@ -1003,7 +1003,10 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             buf.put(' ');
             print_value_ref(buf, inst.operands[0]);
             buf.put_cstr(", ");
-            print_quoted_str(buf, inst.imm.str_val);
+            if (inst.operand_count >= 2)
+                print_value_ref(buf, inst.operands[1]);
+            else
+                print_quoted_str(buf, inst.imm.str_val);
             break;
         case Opcode::StrTrimAscii:
         case Opcode::OptWrap:

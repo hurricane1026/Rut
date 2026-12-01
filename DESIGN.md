@@ -417,7 +417,7 @@ IPv4 parser and uses the pinned static libmaxminddb C library for MMDB decoding.
 Only the tool links this dependency. The database mapping lives for the lifetime
 of the tool process, and request handlers suspend while awaiting the reply.
 
-**CIDR** — network range
+**CIDR** — network range (planned typed `CIDR` / `.in(CIDR)` surface)
 
 ```swift
 let cidr = 10.0.0.0/8               // CIDR literal
@@ -426,6 +426,16 @@ cidr.prefix                          // i32 — prefix length (8)
 cidr.contains(req.remoteAddr)        // bool
 cidr as string                       // "10.0.0.0/8"
 ```
+
+**Implemented IPv4 CIDR matching:** `ipInCidr(ip, cidr) -> bool` is the
+currently implemented builtin alternative to the planned typed `CIDR` /
+`ip.in(CIDR)` / `cidr.contains(ip)` API above. It takes an unwrapped `IP` and
+an unwrapped `str` (both non-optional; user bindings named `ipInCidr` shadow
+the builtin). The `cidr` string must be a strict dotted-decimal IPv4 address
+(`0–255` octets, no leading zeros except `0`) followed by `/` and a decimal
+prefix length `0–32` (no leading zero on two-digit prefixes, no whitespace);
+malformed CIDR strings return `false`. Typed `CIDR` values, literals,
+`ip.in(CIDR)`, `cidr.contains(...)`, and `CIDR.parse(...)` remain unimplemented.
 
 **Duration** — time interval
 

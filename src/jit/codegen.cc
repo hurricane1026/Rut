@@ -2038,6 +2038,29 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             c.set_value(inst.result, result);
             break;
         }
+        case rir::Opcode::IpInCidr: {
+            const auto kIp = c.get_value(inst.operand(0));
+            LLVMValueRef cidr_ptr = nullptr;
+            LLVMValueRef cidr_len = nullptr;
+            if (inst.operand_count >= 2) {
+                const auto kCidr = c.get_value(inst.operand(1));
+                cidr_ptr = LLVMBuildExtractValue(c.builder, kCidr, 0, "cidr.ptr");
+                cidr_len = LLVMBuildExtractValue(c.builder, kCidr, 1, "cidr.len");
+            } else {
+                cidr_ptr = c.make_global_str(inst.imm.str_val, "cidr");
+                cidr_len = LLVMConstInt(c.i32_ty, inst.imm.str_val.len, 0);
+            }
+            LLVMTypeRef params[] = {c.i32_ty, c.ptr_ty, c.i32_ty};
+            const auto kType = LLVMFunctionType(c.i8_ty, params, 3, 0);
+            auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_ip_in_cidr");
+            if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_ip_in_cidr", kType);
+            LLVMValueRef args[] = {kIp, cidr_ptr, cidr_len};
+            const auto kMatch = LLVMBuildCall2(c.builder, kType, helper, args, 3, "cidr.match");
+            const auto kBool = LLVMBuildICmp(
+                c.builder, LLVMIntNE, kMatch, LLVMConstInt(c.i8_ty, 0, 0), "cidr.bool");
+            c.set_value(inst.result, kBool);
+            break;
+        }
         case rir::Opcode::StrPredicate:
         case rir::Opcode::StrHasPrefix: {
             LLVMValueRef s = c.get_value(inst.operands[0]);

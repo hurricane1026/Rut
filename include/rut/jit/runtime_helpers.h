@@ -21,6 +21,8 @@ inline constexpr u32 kMaxConstantTimeEqualBytes = 16 * 1024;
 extern "C" {
 // Strict IPv4 text -> network-order IP; false initializes output to zero.
 rut::u8 rut_helper_ip_parse(const char* data, rut::u32 length, rut::u32* output);
+// Strict IPv4 CIDR membership test (network-order IP against `a.b.c.d/prefix`).
+rut::u8 rut_helper_ip_in_cidr(rut::u32 ip_net, const char* cidr, rut::u32 cidr_len);
 // Strict signed decimal parsing. Always initializes output, including on failure.
 rut::u8 rut_helper_parse_int(const char* data, rut::u32 length, rut::u32 bits, rut::i64* output);
 // Raw byte search; returns an absolute byte offset, or -1 for missing/invalid input.

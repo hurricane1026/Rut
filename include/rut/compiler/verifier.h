@@ -232,11 +232,11 @@ inline bool valid_string_instruction(const Function& fn, const Instruction& inst
                type->inner->kind == TypeKind::Str && !type->inner->inner &&
                !type->inner->struct_def;
     }
-    if (inst.op != Opcode::IpParse && inst.op != Opcode::StrPredicate &&
-        inst.op != Opcode::StrInterpolate && inst.op != Opcode::StrTrimPrefix &&
-        inst.op != Opcode::StrTrimSuffix && inst.op != Opcode::StrTrimAscii &&
-        inst.op != Opcode::ReqSetPath && inst.op != Opcode::ReqSetBody &&
-        inst.op != Opcode::ReqSetHash)
+    if (inst.op != Opcode::IpParse && inst.op != Opcode::IpInCidr &&
+        inst.op != Opcode::StrPredicate && inst.op != Opcode::StrInterpolate &&
+        inst.op != Opcode::StrTrimPrefix && inst.op != Opcode::StrTrimSuffix &&
+        inst.op != Opcode::StrTrimAscii && inst.op != Opcode::ReqSetPath &&
+        inst.op != Opcode::ReqSetBody && inst.op != Opcode::ReqSetHash)
         return true;
     if (inst.operand_count <= kMaxInlineOperands && inst.extra_operands) return false;
     const auto kExact = [&](ValueId id, TypeKind kind) {
@@ -252,6 +252,13 @@ inline bool valid_string_instruction(const Function& fn, const Instruction& inst
         return result && result->kind == TypeKind::Optional && !result->struct_def &&
                result->inner && result->inner->kind == TypeKind::IP && !result->inner->inner &&
                !result->inner->struct_def;
+    }
+    if (inst.op == Opcode::IpInCidr) {
+        if (!kExact(inst.result, TypeKind::Bool)) return false;
+        if (inst.operand_count == 2)
+            return kExact(inst.operand(0), TypeKind::IP) && kExact(inst.operand(1), TypeKind::Str);
+        return inst.operand_count == 1 && kExact(inst.operand(0), TypeKind::IP) &&
+               inst.imm.str_val.ptr != nullptr;
     }
     if (inst.op == Opcode::ReqSetHash) {
         if (inst.result != kNoValue || inst.operand_count != 2 ||
