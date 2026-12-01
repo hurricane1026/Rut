@@ -167,6 +167,18 @@ void rut_helper_req_header(const rut::u8* req_data,
                                                               const char* name,
                                                               rut::JitLookupNameLength name_len);
 
+// Look up the Nth (0-based) case-insensitive header value in wire order.
+// Returns Optional(Str): *out_has_value = 1 if found, 0 if out of range,
+// negative index, invalid name, or parse failure.
+void rut_helper_req_header_at(const rut::u8* req_data,
+                              rut::JitRequestLength req_len,
+                              const char* name,
+                              rut::JitLookupNameLength name_len,
+                              rut::i64 index,
+                              rut::u8* out_has_value,
+                              const char** out_ptr,
+                              rut::JitStringLength* out_len);
+
 // Collect original field values in wire order into the invocation arena.
 // Returns null on invalid input, parse failure, or allocation/budget failure.
 [[nodiscard]] void* rut_helper_req_header_all(void* conn,
@@ -270,6 +282,25 @@ void rut_helper_req_query(const rut::u8* req_data,
                           rut::u8* out_has_value,
                           const char** out_ptr,
                           rut::JitStringLength* out_len);
+
+// Count exact query parameter occurrences for a valid query parameter name.
+// Returns -1 if request parsing or parameter-name validation fails.
+rut::JitHeaderCount rut_helper_req_query_count(const rut::u8* req_data,
+                                               rut::JitRequestLength req_len,
+                                               const char* name,
+                                               rut::JitLookupNameLength name_len);
+
+// Look up the Nth (0-based) query parameter value for a valid parameter name.
+// Returns Optional(Str): *out_has_value = 1 if found, 0 if out of range,
+// negative index, invalid name, or parse failure.
+void rut_helper_req_query_at(const rut::u8* req_data,
+                             rut::JitRequestLength req_len,
+                             const char* name,
+                             rut::JitLookupNameLength name_len,
+                             rut::i64 index,
+                             rut::u8* out_has_value,
+                             const char** out_ptr,
+                             rut::JitStringLength* out_len);
 
 // Extract the raw query string from request target, excluding '?' and '#fragment'.
 // Returns Optional(Str): *out_has_value = 1 if a query component exists.

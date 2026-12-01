@@ -5286,7 +5286,8 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
     // Compile-time read from a literal Response builder. Mutators are handled
     // in route statement order above; this observes the first live field with
     // the requested name, matching the single-value `header` contract.
-    if (receiver_override == nullptr && expr.lhs->kind == AstExprKind::Ident) {
+    if (receiver_override == nullptr && expr.lhs->kind == AstExprKind::Ident &&
+        !magic_req_receiver(*expr.lhs, mod, locals, local_count, binding)) {
         const HirLocal* response = nullptr;
         for (u32 li = local_count; li > 0; li--) {
             if (!locals[li - 1].name.eq(expr.lhs->name)) continue;
@@ -5499,7 +5500,8 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         route->guards.len = saved_guards;
     }
 
-    if (receiver_override == nullptr && expr.lhs->kind == AstExprKind::Ident) {
+    if (receiver_override == nullptr && expr.lhs->kind == AstExprKind::Ident &&
+        !magic_req_receiver(*expr.lhs, mod, locals, local_count, binding)) {
         const u32 probe_saved_exprs = route->exprs.len;
         const u32 probe_saved_guards = route->guards.len;
         AstExpr variant_expr{};
@@ -5519,11 +5521,47 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
     }
     if (receiver_override == nullptr &&
         magic_req_receiver(*expr.lhs, mod, locals, local_count, binding) &&
+        (expr.name.eq({"headerAt", 8}) || expr.name.eq({"queryAt", 7}))) {
+        if (!route || expr.args.len != 2 || expr.args[0] == nullptr || expr.args[1] == nullptr ||
+            expr.args[0]->kind != AstExprKind::StrLit) {
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
+        }
+        const bool is_query = expr.name.eq({"queryAt", 7});
+        const Str name = expr.args[0]->str_value;
+        if (name.len == 0 || (is_query && !http_query_name_valid(name)))
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
+        if (!is_query) {
+            for (i64 i = 0; i < name.len.value(); ++i)
+                if (!is_http_tchar(static_cast<u8>(name.ptr[i])))
+                    return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
+        }
+        auto idx = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+        if (!idx) return core::make_unexpected(idx.error());
+        if (idx->may_nil || idx->may_error ||
+            (idx->type != HirTypeKind::I32 && idx->type != HirTypeKind::I64)) {
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                expr.args[1]->span,
+                lit_str("indexed request lookup expects non-optional i32 or i64"));
+        }
+        if (!route->exprs.push(idx.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        HirExpr out{};
+        out.kind = is_query ? HirExprKind::ReqQueryAt : HirExprKind::ReqHeaderAt;
+        out.type = HirTypeKind::Str;
+        out.may_nil = true;
+        out.span = expr.span;
+        out.str_value = name;
+        out.lhs = &route->exprs[route->exprs.len - 1];
+        return out;
+    }
+    if (receiver_override == nullptr &&
+        magic_req_receiver(*expr.lhs, mod, locals, local_count, binding) &&
         (expr.name.eq({"getAll", 6}) || expr.name.eq({"queryAll", 8}) ||
          expr.name.eq({"header", 6}) || expr.name.eq({"uniqueHeader", 12}) ||
-         expr.name.eq({"headerCount", 11}) || expr.name.eq({"param", 5}) ||
-         expr.name.eq({"cookie", 6}) || expr.name.eq({"uniqueCookie", 12}) ||
-         expr.name.eq({"query", 5}))) {
+         expr.name.eq({"headerCount", 11}) || expr.name.eq({"queryCount", 10}) ||
+         expr.name.eq({"param", 5}) || expr.name.eq({"cookie", 6}) ||
+         expr.name.eq({"uniqueCookie", 12}) || expr.name.eq({"query", 5}))) {
         if (expr.args.len != 1 || expr.args[0] == nullptr ||
             expr.args[0]->kind != AstExprKind::StrLit) {
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
@@ -5550,6 +5588,12 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
             out.kind = HirExprKind::ReqUniqueCookie;
             out.may_nil = true;
+        } else if (expr.name.eq({"queryCount", 10})) {
+            if (out.str_value.len == 0 || !http_query_name_valid(out.str_value))
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
+            out.kind = HirExprKind::ReqQueryCount;
+            out.type = HirTypeKind::I32;
+            return out;
         } else if (expr.name.eq({"query", 5})) {
             out.kind = HirExprKind::ReqQuery;
             out.may_nil = true;
@@ -21023,6 +21067,7 @@ static bool static_for_init_repeatable(const HirExpr& expr) {
         case HirExprKind::ReqRemoteAddr:
         case HirExprKind::ReqMethod:
         case HirExprKind::ReqHeaderCount:
+        case HirExprKind::ReqQueryCount:
         case HirExprKind::ReqTlsClientCertSha256:
         case HirExprKind::ReqRoutingString:
         case HirExprKind::ReqConnectionScalar:
@@ -23030,6 +23075,7 @@ static bool hir_expr_uses_request(const HirExpr& e) {
         case HirExprKind::RegexReplace:
         case HirExprKind::StringSplit:
         case HirExprKind::ReqHeaderCount:
+        case HirExprKind::ReqQueryCount:
         case HirExprKind::ReqUniqueHeader:
         case HirExprKind::ReqHeader:
         case HirExprKind::ReqParam:

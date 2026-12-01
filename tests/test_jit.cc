@@ -35894,3 +35894,138 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
     }
     rir.destroy();
 }
+TEST(helpers, request_header_at_and_query_count_at_borrow_and_bounds_check) {
+    static constexpr const char kReq[] =
+        "GET /items?tag=first&other=1&tag=&tag=third#frag HTTP/1.1\r\n"
+        "Host: example.com\r\n"
+        "X-Tag: alpha\r\n"
+        "x-tag: \r\n"
+        "X-TAG: gamma\r\n\r\n";
+    const u8* data = reinterpret_cast<const u8*>(kReq);
+    const JitRequestLength len = sizeof(kReq) - 1;
+
+    CHECK_EQ(rut_helper_req_header_count(data, len, "X-Tag", 5), 3);
+    CHECK_EQ(rut_helper_req_query_count(data, len, "tag", 3), 3);
+    CHECK_EQ(rut_helper_req_query_count(data, len, "missing", 7), 0);
+    CHECK_EQ(rut_helper_req_query_count(data, len, "", 0), -1);
+    CHECK_EQ(rut_helper_req_query_count(nullptr, 0, "tag", 3), -1);
+
+    u8 has = 0;
+    const char* ptr = nullptr;
+    JitStringLength out_len = 0;
+
+    rut_helper_req_header_at(data, len, "X-Tag", 5, 0, &has, &ptr, &out_len);
+    CHECK_EQ(has, 1);
+    CHECK(Str(ptr, out_len).eq(lit("alpha")));
+
+    rut_helper_req_header_at(data, len, "X-Tag", 5, 1, &has, &ptr, &out_len);
+    CHECK_EQ(has, 1);
+    CHECK_EQ(out_len, 0u);
+
+    rut_helper_req_header_at(data, len, "X-Tag", 5, 2, &has, &ptr, &out_len);
+    CHECK_EQ(has, 1);
+    CHECK(Str(ptr, out_len).eq(lit("gamma")));
+
+    rut_helper_req_header_at(data, len, "X-Tag", 5, 3, &has, &ptr, &out_len);
+    CHECK_EQ(has, 0);
+    rut_helper_req_header_at(data, len, "X-Tag", 5, -1, &has, &ptr, &out_len);
+    CHECK_EQ(has, 0);
+
+    rut_helper_req_query_at(data, len, "tag", 3, 0, &has, &ptr, &out_len);
+    CHECK_EQ(has, 1);
+    CHECK(Str(ptr, out_len).eq(lit("first")));
+
+    rut_helper_req_query_at(data, len, "tag", 3, 1, &has, &ptr, &out_len);
+    CHECK_EQ(has, 1);
+    CHECK_EQ(out_len, 0u);
+
+    rut_helper_req_query_at(data, len, "tag", 3, 2, &has, &ptr, &out_len);
+    CHECK_EQ(has, 1);
+    CHECK(Str(ptr, out_len).eq(lit("third")));
+
+    rut_helper_req_query_at(data, len, "tag", 3, 3, &has, &ptr, &out_len);
+    CHECK_EQ(has, 0);
+    rut_helper_req_query_at(data, len, "tag", 3, -1, &has, &ptr, &out_len);
+    CHECK_EQ(has, 0);
+
+    static constexpr const char kBadReq[] = "INVALID\r\n\r\n";
+    CHECK_EQ(rut_helper_req_query_count(
+                 reinterpret_cast<const u8*>(kBadReq), sizeof(kBadReq) - 1, "tag", 3),
+             -1);
+    rut_helper_req_query_at(reinterpret_cast<const u8*>(kBadReq),
+                            sizeof(kBadReq) - 1,
+                            "tag",
+                            3,
+                            0,
+                            &has,
+                            &ptr,
+                            &out_len);
+    CHECK_EQ(has, 0);
+}
+
+TEST(jit, request_indexed_header_and_query_reads_execute_at_both_opt_levels) {
+    static constexpr const char* kSource = R"(
+        route GET "/check" {
+            let hc = req.headerCount("X-Tag")
+            let qc = req.queryCount("tag")
+            let h0 = req.headerAt("X-Tag", 0).or("missing")
+            let h1 = req.headerAt("X-Tag", 1).or("missing")
+            let h_oob = req.headerAt("X-Tag", 2).or("oob")
+            let idx = parseInt(req.query("idx").or("0")).or(0)
+            let qv = req.queryAt("tag", idx).or("oob")
+            if hc == 2 && qc == 2 && h0 == "one" && h1 == "two" && h_oob == "oob" && qv == "b" {
+                return 200
+            } else {
+                return 403
+            }
+        }
+    )";
+    auto lexed = lex(lit(kSource));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    for (int opt = 0; opt <= 1; ++opt) {
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt == 0 ? OptLevel::O0 : OptLevel::O2;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+        auto connection = std::make_unique<ConnectionBase>();
+
+        static constexpr const char kOkReq[] =
+            "GET /check?tag=a&idx=1&tag=b HTTP/1.1\r\n"
+            "Host: local\r\n"
+            "X-Tag: one\r\n"
+            "x-tag: two\r\n\r\n";
+        auto ok_res = HandlerResult::unpack(handler(connection.get(),
+                                                    nullptr,
+                                                    reinterpret_cast<const u8*>(kOkReq),
+                                                    sizeof(kOkReq) - 1,
+                                                    nullptr));
+        CHECK_EQ(ok_res.status_code, 200);
+
+        static constexpr const char kOobReq[] =
+            "GET /check?tag=a&idx=5&tag=b HTTP/1.1\r\n"
+            "Host: local\r\n"
+            "X-Tag: one\r\n"
+            "x-tag: two\r\n\r\n";
+        auto oob_res = HandlerResult::unpack(handler(connection.get(),
+                                                     nullptr,
+                                                     reinterpret_cast<const u8*>(kOobReq),
+                                                     sizeof(kOobReq) - 1,
+                                                     nullptr));
+        CHECK_EQ(oob_res.status_code, 403);
+
+        engine.shutdown();
+        rir.destroy();
+    }
+}

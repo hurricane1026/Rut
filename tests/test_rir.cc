@@ -3558,3 +3558,36 @@ TEST(RirVerifier, StringCoreRejectsForgedShapesAndModes) {
         tc.destroy();
     }
 }
+
+TEST(RirBuilder, RequestIndexedReadValidatesNamesAndIndexTypes) {
+    TestContext tc;
+    REQUIRE(tc.init());
+    Builder b;
+    b.init(&tc.mod);
+    auto* fn = V(b.create_function(lit("req_indexed"), lit("/"), 'G'));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    auto idx32 = b.emit_const_i32(0);
+    auto idx64 = b.emit_const_i64(1);
+    auto bad_idx = b.emit_const_bool(true);
+    REQUIRE(idx32.has_value());
+    REQUIRE(idx64.has_value());
+    REQUIRE(bad_idx.has_value());
+
+    CHECK_FALSE(b.emit_req_header_at(lit(""), idx32.value()).has_value());
+    CHECK_FALSE(b.emit_req_header_at(lit("Bad Name"), idx32.value()).has_value());
+    CHECK_FALSE(b.emit_req_header_at(lit("X-Tag"), bad_idx.value()).has_value());
+    CHECK_FALSE(b.emit_req_query_count(lit("")).has_value());
+    CHECK_FALSE(b.emit_req_query_at(lit(""), idx32.value()).has_value());
+    CHECK_FALSE(b.emit_req_query_at(lit("tag"), bad_idx.value()).has_value());
+
+    auto h_at = b.emit_req_header_at(lit("X-Tag"), idx32.value());
+    auto q_cnt = b.emit_req_query_count(lit("tag"));
+    auto q_at = b.emit_req_query_at(lit("tag"), idx64.value());
+    REQUIRE(h_at.has_value());
+    REQUIRE(q_cnt.has_value());
+    REQUIRE(q_at.has_value());
+    CHECK(b.emit_ret_status(200).has_value());
+    CHECK(verify_function(fn).ok);
+    tc.destroy();
+}

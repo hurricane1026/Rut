@@ -110,9 +110,12 @@ struct Ctx {
     LLVMValueRef fn_req_unique_header;
     LLVMValueRef fn_req_header;
     LLVMValueRef fn_req_header_count;
+    LLVMValueRef fn_req_header_at;
     LLVMValueRef fn_req_cookie;
     LLVMValueRef fn_req_unique_cookie;
     LLVMValueRef fn_req_query;
+    LLVMValueRef fn_req_query_count;
+    LLVMValueRef fn_req_query_at;
     LLVMValueRef fn_req_query_string;
     LLVMValueRef fn_req_param;
     LLVMValueRef fn_req_remote_addr;
@@ -358,6 +361,15 @@ struct Ctx {
         return fn_req_header_count;
     }
 
+    LLVMValueRef get_req_header_at() {
+        if (!fn_req_header_at) {
+            LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty, i64_ty, ptr_ty, ptr_ty, ptr_ty};
+            LLVMTypeRef ft = LLVMFunctionType(void_ty, params, 8, 0);
+            fn_req_header_at = LLVMAddFunction(llvm_mod, "rut_helper_req_header_at", ft);
+        }
+        return fn_req_header_at;
+    }
+
     // void rut_helper_req_unique_header(ptr, i32, ptr, i32, ptr, ptr, ptr)
     LLVMValueRef get_req_unique_header() {
         if (!fn_req_unique_header) {
@@ -569,6 +581,26 @@ struct Ctx {
             fn_req_query = LLVMAddFunction(llvm_mod, "rut_helper_req_query", ft);
         }
         return fn_req_query;
+    }
+
+    // i32 rut_helper_req_query_count(ptr, i32, ptr, i32)
+    LLVMValueRef get_req_query_count() {
+        if (!fn_req_query_count) {
+            LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i32_ty, params, 4, 0);
+            fn_req_query_count = LLVMAddFunction(llvm_mod, "rut_helper_req_query_count", ft);
+        }
+        return fn_req_query_count;
+    }
+
+    // void rut_helper_req_query_at(ptr, i32, ptr, i32, i64, ptr, ptr, ptr)
+    LLVMValueRef get_req_query_at() {
+        if (!fn_req_query_at) {
+            LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty, i64_ty, ptr_ty, ptr_ty, ptr_ty};
+            LLVMTypeRef ft = LLVMFunctionType(void_ty, params, 8, 0);
+            fn_req_query_at = LLVMAddFunction(llvm_mod, "rut_helper_req_query_at", ft);
+        }
+        return fn_req_query_at;
     }
 
     // void rut_helper_req_query_string(ptr, i32, ptr, ptr, ptr)
@@ -1518,16 +1550,53 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             c.set_value(inst.result, result);
             break;
         }
-        case rir::Opcode::ReqHeaderCount: {
-            LLVMValueRef name = c.make_global_str(inst.imm.str_val, "hdr.count.name");
+        case rir::Opcode::ReqHeaderCount:
+        case rir::Opcode::ReqQueryCount: {
+            const bool is_query = inst.op == rir::Opcode::ReqQueryCount;
+            LLVMValueRef name =
+                c.make_global_str(inst.imm.str_val, is_query ? "qry.count.name" : "hdr.count.name");
             LLVMValueRef args[] = {c.param_req_data,
                                    c.param_req_len,
                                    name,
                                    LLVMConstInt(c.i32_ty, inst.imm.str_val.len.value(), 0)};
-            LLVMValueRef fn = c.get_req_header_count();
+            LLVMValueRef fn = is_query ? c.get_req_query_count() : c.get_req_header_count();
             c.set_value(
                 inst.result,
                 LLVMBuildCall2(c.builder, LLVMGlobalGetValueType(fn), fn, args, 4, "header.count"));
+            break;
+        }
+        case rir::Opcode::ReqHeaderAt:
+        case rir::Opcode::ReqQueryAt: {
+            const bool is_query = inst.op == rir::Opcode::ReqQueryAt;
+            Str name = inst.imm.str_val;
+            LLVMValueRef name_ptr =
+                c.make_global_str(name, is_query ? "qry.at.name" : "hdr.at.name");
+            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.value(), 0);
+            LLVMValueRef idx = c.get_value(inst.operands[0]);
+            if (c.cur_fn->values[inst.operands[0].id].type->kind == rir::TypeKind::I32)
+                idx = LLVMBuildSExt(c.builder, idx, c.i64_ty, "idx.i64");
+            LLVMValueRef out_has = LLVMBuildAlloca(c.builder, c.i8_ty, "at.has");
+            LLVMValueRef out_ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "at.ptr");
+            LLVMValueRef out_len = LLVMBuildAlloca(c.builder, c.i32_ty, "at.len");
+            LLVMValueRef args[] = {c.param_req_data,
+                                   c.param_req_len,
+                                   name_ptr,
+                                   name_len,
+                                   idx,
+                                   out_has,
+                                   out_ptr,
+                                   out_len};
+            LLVMValueRef fn = is_query ? c.get_req_query_at() : c.get_req_header_at();
+            LLVMBuildCall2(c.builder, LLVMGlobalGetValueType(fn), fn, args, 8, "");
+            LLVMValueRef h = LLVMBuildLoad2(c.builder, c.i8_ty, out_has, "h");
+            LLVMValueRef p = LLVMBuildLoad2(c.builder, c.ptr_ty, out_ptr, "p");
+            LLVMValueRef l32 = LLVMBuildLoad2(c.builder, c.i32_ty, out_len, "l");
+            LLVMValueRef l = LLVMBuildZExt(c.builder, l32, c.i64_ty, "l.wide");
+            LLVMValueRef opt = LLVMGetUndef(c.opt_str_ty);
+            opt = LLVMBuildInsertValue(c.builder, opt, h, 0, "opt.has");
+            opt = LLVMBuildInsertValue(c.builder, opt, p, 1, "opt.ptr");
+            opt = LLVMBuildInsertValue(c.builder, opt, l, 2, "opt.len");
+            c.set_value(inst.result, opt);
             break;
         }
         case rir::Opcode::ReqUniqueHeader:
@@ -4284,8 +4353,11 @@ static bool rir_function_uses_parse(const rir::Function& fn) {
                 case rir::Opcode::ReqHeaderAll:
                 case rir::Opcode::ReqQueryAll:
                 case rir::Opcode::ReqHeaderCount:
+                case rir::Opcode::ReqHeaderAt:
                 case rir::Opcode::ReqUniqueHeader:
                 case rir::Opcode::ReqHeader:
+                case rir::Opcode::ReqQueryCount:
+                case rir::Opcode::ReqQueryAt:
                 case rir::Opcode::ReqQuery:
                 case rir::Opcode::ReqQueryString:
                 case rir::Opcode::ReqMethod:
@@ -4926,9 +4998,12 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
     c.fn_req_unique_header = nullptr;
     c.fn_req_header = nullptr;
     c.fn_req_header_count = nullptr;
+    c.fn_req_header_at = nullptr;
     c.fn_req_cookie = nullptr;
     c.fn_req_unique_cookie = nullptr;
     c.fn_req_query = nullptr;
+    c.fn_req_query_count = nullptr;
+    c.fn_req_query_at = nullptr;
     c.fn_req_query_string = nullptr;
     c.fn_req_param = nullptr;
     c.fn_req_remote_addr = nullptr;

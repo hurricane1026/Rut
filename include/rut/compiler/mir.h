@@ -89,6 +89,7 @@ enum class MirValueKind : u8 {
     ReqHeaderAll,
     ReqQueryAll,     // ordered, owned raw values -> Collected<str>?
     ReqHeaderCount,  // original case-insensitive field count; -1 on parse failure
+    ReqHeaderAt,     // case-insensitive Nth header value (0-based) -> Optional(str)
     ReqUniqueHeader,
     ReqHeader,
     ReqSetHeader,
@@ -101,6 +102,8 @@ enum class MirValueKind : u8 {
     ReqParam,
     ReqCookie,
     ReqUniqueCookie,
+    ReqQueryCount,  // exact query key occurrence count; -1 on parse failure
+    ReqQueryAt,     // Nth query value (0-based) -> Optional(str)
     ReqQuery,
     ReqQueryString,
     ReqTlsClientCertSha256,
