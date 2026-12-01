@@ -1169,6 +1169,12 @@ struct HirForLoopMatchArm {
     HirTerminator then_term{};
     HirTerminator else_term{};
     HirTerminator direct_term{};
+    // The terminal timer body occupies the final guard-storage slot but is
+    // entered only after the real prelude guards succeed.
+    u32 timer_body_index = 0xffffffffu;
+    u32 prelude_guard_count() const {
+        return timer_body_index < guards.len ? timer_body_index : guards.len;
+    }
 };
 
 struct HirForLoopMatch {

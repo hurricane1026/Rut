@@ -21872,7 +21872,46 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     }
                     if (arm_stmt->block_stmts.len == 0)
                         return frontend_error(FrontendError::UnsupportedSyntax, arm_stmt->span);
+                    auto analyze_timer_tail = [&](u32 start) -> FrontendResult<void> {
+                        AstStatement tail{};
+                        tail.kind = AstStmtKind::Block;
+                        tail.span = arm_stmt->block_stmts[start]->span;
+                        for (u32 ti = start; ti < arm_stmt->block_stmts.len; ++ti)
+                            if (!tail.block_stmts.push(arm_stmt->block_stmts[ti]))
+                                return frontend_error(FrontendError::TooManyItems, tail.span);
+                        HirGuard stored{};
+                        stored.span = tail.span;
+                        stored.fail_kind = HirGuard::FailKind::Body;
+                        stored.cond.kind = HirExprKind::BoolLit;
+                        stored.cond.type = HirTypeKind::Bool;
+                        stored.cond.bool_value = true;
+                        auto analyzed = analyze_guard_fail_body(tail,
+                                                                &stored.fail_body,
+                                                                route,
+                                                                mod,
+                                                                arm_scoped_locals.data,
+                                                                arm_scoped_locals.len,
+                                                                arm_binding_ptr);
+                        if (!analyzed) return core::make_unexpected(analyzed.error());
+                        if (!stored.fail_body.iteration_timer_locals)
+                            return frontend_error(FrontendError::UnsupportedSyntax, tail.span);
+                        if (arm.locals.len + stored.fail_body.locals.len >
+                            HirForLoopMatchArm::kMaxLocals)
+                            return frontend_error(FrontendError::TooManyItems, tail.span);
+                        arm.timer_body_index = arm.guards.len;
+                        if (!arm.guards.push(stored))
+                            return frontend_error(
+                                FrontendError::TooManyItems,
+                                tail.span,
+                                lit_str("loop match guards and timer body share two slots"));
+                        return {};
+                    };
                     for (u32 si = 0; si < arm_stmt->block_stmts.len; si++) {
+                        if (arm_stmt->block_stmts[si]->kind == AstStmtKind::Expr) {
+                            auto analyzed = analyze_timer_tail(si);
+                            if (!analyzed) return core::make_unexpected(analyzed.error());
+                            break;
+                        }
                         const auto& inner = *arm_stmt->block_stmts[si];
                         const bool is_last = si + 1 == arm_stmt->block_stmts.len;
                         if (inner.kind == AstStmtKind::Let) {
@@ -21893,13 +21932,25 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                             local.name = inner.name;
                             local.ref_index = next_local_ref_index(
                                 route, arm_scoped_locals.data, arm_scoped_locals.len);
+                            route->timer_operation_expr =
+                                inner.expr.kind == AstExprKind::MethodCall ? &inner.expr : nullptr;
+                            route->timer_loop_stmt_ok = true;
                             auto init = analyze_expr(inner.expr,
                                                      route,
                                                      mod,
                                                      arm_scoped_locals.data,
                                                      arm_scoped_locals.len,
                                                      arm_binding_ptr);
+                            route->timer_operation_expr = nullptr;
+                            route->timer_loop_stmt_ok = false;
                             if (!init) return core::make_unexpected(init.error());
+                            if (init->kind == HirExprKind::TimerSchedule ||
+                                init->kind == HirExprKind::TimerHandleCancel ||
+                                init->kind == HirExprKind::TimerHandleReschedule) {
+                                auto analyzed = analyze_timer_tail(si);
+                                if (!analyzed) return core::make_unexpected(analyzed.error());
+                                break;
+                            }
                             auto typed = apply_declared_type_to_expr(&init.value(), mod, inner);
                             if (!typed) return core::make_unexpected(typed.error());
                             if (!static_for_init_repeatable(init.value()))
@@ -22086,6 +22137,11 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     }
                     arm_locals = arm_scoped_locals.data;
                     arm_local_count = arm_scoped_locals.len;
+                }
+                if (arm.timer_body_index != 0xffffffffu) {
+                    if (!body_match.arms.push(arm))
+                        return frontend_error(FrontendError::TooManyItems, ast_arm.span);
+                    continue;
                 }
                 if (arm_stmt->kind == AstStmtKind::Match && !arm_stmt->is_const) {
                     auto inner_subject = analyze_expr(

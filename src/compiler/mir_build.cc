@@ -3139,14 +3139,21 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             reserve_blocks(&cursor, 1, body_match.arms[ai].span);
                 }
                 for (u32 ai = 0; ai < body_match.arms.len; ai++) {
-                    for (u32 gi = 0; gi < body_match.arms[ai].guards.len; gi++) {
+                    for (u32 gi = 0; gi < body_match.arms[ai].prelude_guard_count(); gi++) {
                         body_match_prelude_guard_index[ai][gi] =
                             reserve_blocks(&cursor, 1, body_match.arms[ai].guards[gi].span);
                     }
                 }
                 for (u32 ai = 0; ai < body_match.arms.len; ai++) {
-                    body_match_case_index[ai] =
-                        reserve_blocks(&cursor, 1, body_match.arms[ai].span);
+                    const auto& arm = body_match.arms[ai];
+                    if (arm.timer_body_index != 0xffffffffu &&
+                        (arm.guards.len == 0 || arm.timer_body_index != arm.guards.len - 1))
+                        return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+                    const u32 case_blocks =
+                        arm.timer_body_index == 0xffffffffu
+                            ? 1
+                            : guard_fail_block_count(arm.guards[arm.timer_body_index]);
+                    body_match_case_index[ai] = reserve_blocks(&cursor, case_blocks, arm.span);
                     if (body_match.arms[ai].body_kind == HirForLoopMatchArm::BodyKind::If) {
                         body_match_then_index[ai] =
                             reserve_blocks(&cursor, 1, body_match.arms[ai].span);
@@ -3155,7 +3162,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     }
                 }
                 for (u32 ai = 0; ai < body_match.arms.len; ai++) {
-                    for (u32 gi = 0; gi < body_match.arms[ai].guards.len; gi++) {
+                    for (u32 gi = 0; gi < body_match.arms[ai].prelude_guard_count(); gi++) {
                         body_match_prelude_guard_fail_index[ai][gi] = cursor;
                         reserve_blocks(&cursor,
                                        guard_fail_block_count(body_match.arms[ai].guards[gi]),
@@ -3256,12 +3263,14 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             auto body_match_arm_entry_index = [&](const HirForLoopMatchArm& arm,
                                                   u32 arm_index) -> u32 {
                 if (arm.has_arm_guard) return body_match_guard_index[arm_index];
-                if (arm.guards.len != 0) return body_match_prelude_guard_index[arm_index][0];
+                if (arm.prelude_guard_count() != 0)
+                    return body_match_prelude_guard_index[arm_index][0];
                 return body_match_case_index[arm_index];
             };
             auto body_match_arm_body_index = [&](const HirForLoopMatchArm& arm,
                                                  u32 arm_index) -> u32 {
-                if (arm.guards.len != 0) return body_match_prelude_guard_index[arm_index][0];
+                if (arm.prelude_guard_count() != 0)
+                    return body_match_prelude_guard_index[arm_index][0];
                 return body_match_case_index[arm_index];
             };
             auto emit_body_match_prelude_guards =
@@ -3272,7 +3281,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     ForLoopCtx scoped_ctx{};
                     auto body_ctx = extend_for_loop_match_arm_ctx(arm, ctx, &scoped_ctx);
                     if (!body_ctx) return core::make_unexpected(body_ctx.error());
-                    for (u32 gi = 0; gi < arm.guards.len; gi++) {
+                    for (u32 gi = 0; gi < arm.prelude_guard_count(); gi++) {
                         MirBlock guard_block{};
                         guard_block.label = cont_label();
                         guard_block.term.kind = MirTerminatorKind::Branch;
@@ -3281,8 +3290,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         if (!cond) return core::make_unexpected(cond.error());
                         guard_block.term.cond = cond.value();
                         guard_block.term.then_block =
-                            gi + 1 < arm.guards.len ? body_match_prelude_guard_index[ai][gi + 1]
-                                                    : body_match_case_index[ai];
+                            gi + 1 < arm.prelude_guard_count()
+                                ? body_match_prelude_guard_index[ai][gi + 1]
+                                : body_match_case_index[ai];
                         guard_block.term.else_block = body_match_prelude_guard_fail_index[ai][gi];
                         if (!fn.blocks.push(guard_block))
                             return frontend_error(FrontendError::TooManyItems, fn.span);
@@ -3298,7 +3308,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     ForLoopCtx scoped_ctx{};
                     auto body_ctx = extend_for_loop_match_arm_ctx(arm, ctx, &scoped_ctx);
                     if (!body_ctx) return core::make_unexpected(body_ctx.error());
-                    for (u32 gi = 0; gi < arm.guards.len; gi++) {
+                    for (u32 gi = 0; gi < arm.prelude_guard_count(); gi++) {
                         auto emitted = emit_guard_fail(arm.guards[gi], body_ctx.value());
                         if (!emitted) return core::make_unexpected(emitted.error());
                     }
@@ -3498,6 +3508,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     auto body_ctx =
                         extend_for_loop_match_arm_ctx(arm, terminating_ctx, &scoped_ctx);
                     if (!body_ctx) return core::make_unexpected(body_ctx.error());
+                    if (arm.timer_body_index != 0xffffffffu) {
+                        auto emitted =
+                            emit_guard_fail(arm.guards[arm.timer_body_index], body_ctx.value());
+                        if (!emitted) return core::make_unexpected(emitted.error());
+                        continue;
+                    }
                     MirBlock case_block{};
                     case_block.label = arm.is_wildcard ? match_default_label() : match_case_label();
                     if (arm.body_kind == HirForLoopMatchArm::BodyKind::If) {

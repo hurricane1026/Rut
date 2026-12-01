@@ -2017,10 +2017,18 @@ when the compound branch ends with a return, or a final `if` whose branches
 return. The same local types and four-local limit apply. A selected branch
 executes its bindings once and then ends the request; the other branch has no
 timer effects. The opposite branch may use a direct `break` or `continue`.
-Compound branches ending with `break`/`continue`, and timer operations in loop
-`match` arms, remain unsupported. Loop guards and compound timer-if branches
+Compound branches ending with `break`/`continue` remain unsupported. Loop guards and compound timer-if branches
 share two body slots per loop; each compound branch uses one slot. Their
 initializer and return blocks count toward the existing unroll budget.
+Loop `match` arms support a terminal sequence of direct timer bindings and
+method statements, followed by a return or a final returning `if`. Patterns,
+arm guards and preceding body guards must pass before timer operations run.
+Pure prefix locals and timer-sequence locals share the four-local arm limit;
+timer-sequence locals use the same nonoptional scalar/string/handle profile
+as loop-if branches. The timer sequence occupies one of the arm's two guard/body
+slots, leaving room for one preceding body guard. Its blocks count toward the
+existing unroll budget. A body guard after timer effects, a nested `match` in
+the timer sequence, or loop control ending that sequence remains unsupported.
 Loops cannot be combined with wait in the same route.
 
 ```swift
@@ -2047,6 +2055,21 @@ for delay in [100, 200, 300] {
         let cancelled = h.cancel()
         if cancelled { return 204 } else { return 503 }
     } else { continue }
+}
+return 404
+```
+
+```swift
+for delay in [100, 200] {
+    match delay {
+        100 => {
+            guard req.header("X-Allow") == "yes" else { return 403 }
+            let h = refresh.schedule(after: delay)
+            let cancelled = h.cancel()
+            if cancelled { return 204 } else { return 503 }
+        }
+        _ => return 404
+    }
 }
 return 404
 ```
