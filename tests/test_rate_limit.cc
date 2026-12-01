@@ -359,6 +359,10 @@ TEST(rate_limit_arithmetic, disabled_interval_is_safe) {
     static_assert(rate_limit_emit_interval_us(UINT32_MAX, 1) == 1);
     CHECK_EQ(rate_limit_emit_interval_us(0, 60), 0ull);
     CHECK_EQ(rate_limit_emit_interval_us(10, 0), 0ull);
+    CHECK_EQ(rate_limit_emit_interval_us(-1, 60), 0ull);
+    CHECK_EQ(rate_limit_emit_interval_us(10, INT64_MIN), 0ull);
+    constexpr auto kOne = PositiveRateLimitValue::constant<1>();
+    static_assert(rate_limit_emit_interval_us(kOne, kOne) == 1'000'000);
     RateLimitRuleSet disabled{};
     REQUIRE_EQ(disabled.add_rule(0, 60, 4), 0);
     CHECK_EQ(disabled.rules[0].emit_interval_us, 0ull);

@@ -96,14 +96,23 @@ struct RateLimitRule {
 // Rate-limit GCRA arithmetic is precomputed during configuration. Keep the
 // interval exact (ceil rather than floor) so a configured window is never
 // shortened, and reject a burst whose tolerance cannot be represented in u64.
-[[nodiscard]] constexpr u64 rate_limit_emit_interval_us(i64 max, i64 window_sec) {
-    if (max <= 0 || window_sec <= 0) return 0;
-    __int128_t numerator = window_sec;
+using PositiveRateLimitValue = range_int<1, kI64ExclusiveEnd>;
+
+[[nodiscard]] constexpr u64 rate_limit_emit_interval_us(PositiveRateLimitValue max,
+                                                        PositiveRateLimitValue window_sec) {
+    __int128_t numerator = window_sec.value();
     numerator *= 1000000;
-    numerator += max - 1;
-    const __int128_t quotient = numerator / max;
+    numerator += max.value() - 1;
+    const __int128_t quotient = numerator / max.value();
     u64 result = 0;
     return rate_limit_u128_to_u64(quotient, &result) ? result : 0;
+}
+
+[[nodiscard]] constexpr u64 rate_limit_emit_interval_us(i64 max, i64 window_sec) {
+    PositiveRateLimitValue checked_max;
+    PositiveRateLimitValue checked_window;
+    if (!checked_max.try_set(max) || !checked_window.try_set(window_sec)) return 0;
+    return rate_limit_emit_interval_us(checked_max, checked_window);
 }
 
 [[nodiscard]] inline bool rate_limit_params_representable(i64 max, i64 window_sec, i64 burst) {
