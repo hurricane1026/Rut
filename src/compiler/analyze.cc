@@ -21370,6 +21370,13 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     *kind = HirForLoopIf::BranchKind::Term;
                     return true;
                 }
+                if (branch.kind == AstStmtKind::Block && branch.block_stmts.len != 0) {
+                    const auto& last = *branch.block_stmts[branch.block_stmts.len - 1];
+                    if (is_ast_hir_terminator(last) || last.kind == AstStmtKind::If) {
+                        *kind = HirForLoopIf::BranchKind::Term;
+                        return true;
+                    }
+                }
                 if (branch.kind == AstStmtKind::Break) {
                     *kind = HirForLoopIf::BranchKind::Break;
                     return true;
@@ -21397,16 +21404,49 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     bstmt.expr.span,
                     lit_str("static for-loop if condition must be a non-fallible bool"));
             body_if.cond = cond.value();
-            if (body_if.then_kind == HirForLoopIf::BranchKind::Term) {
-                auto then_term = analyze_term(*bstmt.then_stmt, mod);
-                if (!then_term) return core::make_unexpected(then_term.error());
-                body_if.then_term = then_term.value();
-            }
-            if (body_if.else_kind == HirForLoopIf::BranchKind::Term) {
-                auto else_term = analyze_term(*bstmt.else_stmt, mod);
-                if (!else_term) return core::make_unexpected(else_term.error());
-                body_if.else_term = else_term.value();
-            }
+            auto analyze_branch = [&](const AstStatement& branch,
+                                      HirForLoopIf::BranchKind kind,
+                                      HirTerminator* term,
+                                      u32* body_index) -> FrontendResult<void> {
+                if (kind != HirForLoopIf::BranchKind::Term) return {};
+                if (is_ast_hir_terminator(branch)) {
+                    auto analyzed = analyze_term(branch, mod);
+                    if (!analyzed) return core::make_unexpected(analyzed.error());
+                    *term = analyzed.value();
+                    return {};
+                }
+                HirGuard stored{};
+                stored.span = branch.span;
+                stored.cond = body_if.cond;
+                stored.fail_kind = HirGuard::FailKind::Body;
+                auto analyzed = analyze_guard_fail_body(branch,
+                                                        &stored.fail_body,
+                                                        route,
+                                                        mod,
+                                                        route->locals.data,
+                                                        route->locals.len,
+                                                        nullptr);
+                if (!analyzed) return core::make_unexpected(analyzed.error());
+                if (!stored.fail_body.iteration_timer_locals)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        branch.span,
+                        lit_str("compound loop if branches require direct timer operations "
+                                "and a returning terminator"));
+                *body_index = loop.body.guards.len;
+                if (!loop.body.guards.push(stored))
+                    return frontend_error(
+                        FrontendError::TooManyItems,
+                        branch.span,
+                        lit_str("static loop guards and timer branch bodies share two slots"));
+                return {};
+            };
+            auto then_branch = analyze_branch(
+                *bstmt.then_stmt, body_if.then_kind, &body_if.then_term, &body_if.then_body_index);
+            if (!then_branch) return core::make_unexpected(then_branch.error());
+            auto else_branch = analyze_branch(
+                *bstmt.else_stmt, body_if.else_kind, &body_if.else_term, &body_if.else_body_index);
+            if (!else_branch) return core::make_unexpected(else_branch.error());
             const u32 if_index = loop.body.ifs.len;
             if (!loop.body.ifs.push(body_if))
                 return frontend_error(FrontendError::TooManyItems, bstmt.span);

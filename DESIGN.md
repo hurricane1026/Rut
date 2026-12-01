@@ -4836,8 +4836,16 @@ result. This profile accepts nonoptional Bool/i32/i64/Str and timer-handle
 locals, rejecting nullable, fallible and composite bindings. Failure bodies
 keep their existing four-local capacity, and their
 binding blocks count toward the checked MIR block budget. Nested static loops
-use the same path. Timer operations in ordinary loop if/match branches and
-loop/wait combinations remain rejected. Instances remain local to the calling shard and reuse
+use the same path. Returning loop-if branches reuse those guarded-body slots
+and the same ordered initializer lowering. Branch indices refer to the owning
+loop's two-slot guard storage; no synthetic Guard step is added. Plain return
+branches retain one block. Compound branches reserve their full initializer
+and return-block count before control targets are assigned, including when the
+opposite branch is a direct break/continue. Only the selected branch runs its
+timer operations. Guards and compound timer-if branches share the two existing
+body slots, preserving the compiler's inline memory bound. Compound branches
+ending in break/continue, timer operations in loop match arms, and loop/wait
+combinations remain rejected. Instances remain local to the calling shard and reuse
 its configured callback without capturing request data. A timer's automatic
 declaration schedule is independent of dynamically created instances.
 
