@@ -59,7 +59,7 @@
 | K027 | API Key、Basic、JWT、HMAC | 部分支持 | Bearer/Basic/HeaderKey、GitHub & Standard Webhooks、`SignedRequestValid`、HS256–512、RS256 & ES256 JWT | 动态注册表（`P4`）、Remote JWKS（`P1`） | S2.4 / S3.1 |
 | K028 | LDAP 企业目录 | 缺失 | 无 | `P3`（动态 `tcp`）+ `.rut` ASN.1/BER 协议模块 | S3.3 |
 | K029 | OIDC 单点登录、OAuth2 Token 内省 | 缺失 | 无 | `P1`（`httpCall`）+ `P4`（精确 Session）+ `P3`（`aesGcm`）+ `.rut` | S2.4 / S3.3 |
-| K030 | 网关 OAuth2 认证端点 | 缺失 | 无 | `P4`（精确状态）+ `P3`（`randomBytes`）+ `.rut` 模块 | S3.3 |
+| K030 | 网关 OAuth2 认证端点 | 缺失 | `randomBytes(n)` PR 已提交（[#1383](https://github.com/hurricane1026/Rut/pull/1383)） | 缺 `P4`（精确状态）+ `.rut` OAuth2 端点模块 | S1.2c (#1383) / S3.3 |
 | K031 | SAML 单点登录 | 缺失 | 无 | `P3`（有界 XML/签名）+ `P4`（防重放）+ `.rut` 模块 | S3.3 |
 | K032 | CAS、Keycloak、Casdoor | 缺失 | 无 | 复用 K029/K031 底座 + `.rut` 适配器 | S3.3 |
 | K033 | 多种认证共存与匿名回退策略 | 部分支持 | `auth.multiAuth`、`auth.apiKeyOrAnonymous`、`auth.headerKeyAndBasic` | 缺动态数量 Consumer 注册表（`P4`） | S3.1 |
@@ -80,7 +80,7 @@
 | K043 | CORS、IP 白/黑名单 | 部分支持 | 统一 CORS 模块已支持；`ipInCidr(ip, cidr)` PR 已提交（[#1380](https://github.com/hurricane1026/Rut/pull/1380)） | 缺 `Set<CIDR>` LPM 高基数表（`P4`） | S1.2a (#1380) / S3.1 |
 | K044 | URI、User-Agent、Referer 规则拦截 | 部分支持 | `re"..."`、`StrPredicate`、`StrHasPrefix`、`StrTransform` | 缺动态规则列表与循环遍历（`P3`） | S1.2 |
 | K045 | Consumer 访问限制与 ACL | 部分支持 | 静态 Consumer/Group 与 `jwtHasGroup` | 同 K034，需动态注册表（`P4`） | S3.1 |
-| K046 | CSRF | 缺失 | 无 | `P3`（`randomBytes`+`hmac`+`constantTimeEqual`）+ `P4` + `.rut` | S1.2 / S3.1 |
+| K046 | CSRF | 缺失 | `randomBytes(n)` PR 已提交（[#1383](https://github.com/hurricane1026/Rut/pull/1383)），`hmac` 与 `constantTimeEqual` 已支持 | 缺 `P4`（精确状态）+ `.rut` CSRF 模块 | S1.2c (#1383) / S3.1 |
 | K047 | 请求体大小限制 | 部分支持 | `req.contentLength` 比较与固定 body 缓冲限制 | 缺按**实际接收字节**限流（含 chunked/H2 DATA，`P2`） | S2.3 |
 | K048 | 请求字段与结构校验 | 部分支持 | `JsonOp`、`StrRegexMatch` | `P3`（有界循环）+ `P4`（放宽 JSON 上限）+ `.rut` 模块 | S1.2 / S2.3 |
 | K049 | OpenAPI 请求校验 | 缺失 | 无 | `P3` + `P4`（解除 JSON 8KB 上限）+ `.rut` 模块 | S1.2 / S2.3 |
