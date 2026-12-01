@@ -2075,7 +2075,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             if (guard.fail_kind == HirGuard::FailKind::Body) {
                 const u32 local_blocks =
                     guard.fail_body.iteration_timer_locals ? guard.fail_body.locals.len : 0;
-                return local_blocks +
+                u32 check_fail_blocks = 0;
+                for (u32 li = 0; li < guard.fail_body.locals.len; ++li)
+                    if (guard.fail_body.locals[li].timer_guard_failure_status != 0)
+                        ++check_fail_blocks;
+                return local_blocks + check_fail_blocks +
                        (guard.fail_body.body_kind == HirGuardBody::BodyKind::If ? 3u : 1u);
             }
             u32 non_wildcard = 0;
@@ -2135,6 +2139,30 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         const auto& local = guard.fail_body.locals[li];
                         auto value = mir_value(local.init, module, &fn, body_ctx);
                         if (!value) return core::make_unexpected(value.error());
+                        if (local.timer_guard_failure_status != 0) {
+                            if (local.timer_guard_failure_status < 100 ||
+                                local.timer_guard_failure_status > 599 ||
+                                value->type != MirTypeKind::Bool || value->may_nil ||
+                                value->may_error)
+                                return frontend_error(FrontendError::UnsupportedSyntax, local.span);
+                            MirBlock check{};
+                            check.label = fail_label();
+                            check.term.kind = MirTerminatorKind::Branch;
+                            check.term.span = local.span;
+                            check.term.cond = value.value();
+                            check.term.then_block = fn.blocks.len + 2;
+                            check.term.else_block = fn.blocks.len + 1;
+                            if (!fn.blocks.push(check))
+                                return frontend_error(FrontendError::TooManyItems, local.span);
+                            MirBlock failure{};
+                            failure.label = fail_label();
+                            failure.term.kind = MirTerminatorKind::ReturnStatus;
+                            failure.term.span = local.span;
+                            failure.term.status_code = local.timer_guard_failure_status;
+                            if (!fn.blocks.push(failure))
+                                return frontend_error(FrontendError::TooManyItems, local.span);
+                            continue;
+                        }
                         if (!fn.values.push(value.value()))
                             return frontend_error(FrontendError::OutOfMemory, local.span);
                         const u32 value_index = fn.values.len - 1;

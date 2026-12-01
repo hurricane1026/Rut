@@ -18090,6 +18090,36 @@ static FrontendResult<void> analyze_guard_fail_body(const AstStatement& stmt,
                 scoped_locals[local.ref_index] = local;
                 continue;
             }
+            if (inner.kind == AstStmtKind::Guard && body->iteration_timer_locals) {
+                if (is_last || inner.bind_value || inner.match_arms.len != 0 ||
+                    inner.else_stmt == nullptr ||
+                    inner.else_stmt->kind != AstStmtKind::ReturnStatus ||
+                    inner.else_stmt->has_response_body ||
+                    inner.else_stmt->response_body_local.len != 0 ||
+                    inner.else_stmt->response_headers.len != 0 ||
+                    inner.else_stmt->workload_body_bytes != 0 ||
+                    inner.else_stmt->returns_response_local)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        inner.span,
+                        lit_str("timer-body guards require a bool and a bare status return"));
+                auto cond = analyze_expr(
+                    inner.expr, route, mod, scoped_locals.data, scoped_locals.len, binding);
+                if (!cond) return core::make_unexpected(cond.error());
+                if (cond->type != HirTypeKind::Bool || cond->may_nil || cond->may_error)
+                    return frontend_error(FrontendError::UnsupportedSyntax, inner.expr.span);
+                auto fail = analyze_term(*inner.else_stmt, mod);
+                if (!fail) return core::make_unexpected(fail.error());
+                HirLocal check{};
+                check.span = inner.span;
+                check.ref_index = 0xffffffffu;
+                check.type = HirTypeKind::Bool;
+                check.init = cond.value();
+                check.timer_guard_failure_status = fail->status_code;
+                if (!body->locals.push(check))
+                    return frontend_error(FrontendError::TooManyItems, inner.span);
+                continue;
+            }
             if (!is_last) return frontend_error(FrontendError::UnsupportedSyntax, inner.span);
             auto result = analyze_guard_fail_body(
                 inner, body, route, mod, scoped_locals.data, scoped_locals.len, binding);

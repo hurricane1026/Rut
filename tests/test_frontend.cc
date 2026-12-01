@@ -1004,6 +1004,80 @@ TEST(frontend, timer_loop_effects_are_bound_once_per_unrolled_iteration) {
     }
 }
 
+TEST(frontend, timer_body_guards_preserve_order_in_loop_branches_and_failure_bodies) {
+    const char* sources[] = {
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { "
+        "1 => { let h = tick.schedule(after: 100) guard h.scheduled else { return 503 } "
+        "h.cancel() return 204 } _ => return 500 } } return 500 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "if n == 2 { let h = tick.schedule(after: n * 10) guard h.scheduled else { return 503 } "
+        "let ok = h.cancel() guard ok else { return 502 } return 204 } else { continue } "
+        "} return 500 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "guard n != 2 else { let h = tick.schedule(after: 100) "
+        "guard h.scheduled else { return 503 } let ok = h.cancel() "
+        "guard ok else { return 502 } return 204 } } return 500 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+}
+
+TEST(frontend, timer_body_guard_failure_blocks_are_reserved_before_lowering) {
+    std::string source = "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { ";
+    for (const char* pattern : {"1", "2", "_"}) {
+        source += pattern;
+        source +=
+            " => { guard n > 0 else { if n == 0 { return 501 } else { return 502 } } "
+            "let h = tick.schedule(after: 100) guard h.scheduled else { return 503 } "
+            "let ok = h.cancel() guard ok else { return 504 } return 204 } ";
+    }
+    source += "} } return 500 }";
+    auto tokens = lex(lit(source.c_str()));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(!mir);
+    CHECK(mir.error().code == FrontendError::TooManyItems);
+    CHECK(mir.error().detail.eq(lit("static for-loop block budget exceeded")));
+}
+
+TEST(frontend, timer_body_guards_reject_effectful_conditions_responses_and_slot_overflow) {
+    const char* sources[] = {
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { if n == 1 { "
+        "let h = tick.schedule(after: 100) guard h.cancel() else { return 503 } return 204 "
+        "} else { return 500 } } return 500 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { if n == 1 { "
+        "let h = tick.schedule(after: 100) guard h.scheduled else { "
+        "return response(503, body: \"busy\") } return 204 } else { return 500 } } return 500 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { if n == 1 { "
+        "let h = tick.schedule(after: 100) guard h.scheduled else { return 503 } "
+        "guard n > 0 else { return 502 } guard n < 2 else { return 501 } h.cancel() return 204 "
+        "} else { return 500 } } return 500 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        CHECK_FALSE(analyze_file_heap(ast.value()));
+    }
+}
+
 TEST(frontend, timer_loop_match_arms_preserve_effect_order_and_bindings) {
     const char* sources[] = {
         "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { match n { "
@@ -1061,11 +1135,8 @@ TEST(frontend, timer_loop_match_timer_blocks_count_toward_unroll_budget) {
     CHECK(mir.error().code == FrontendError::TooManyItems);
 }
 
-TEST(frontend, timer_loop_match_rejects_post_effect_guards_and_capacity_overflow) {
+TEST(frontend, timer_loop_match_rejects_capacity_overflow_and_waits) {
     const char* sources[] = {
-        "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { "
-        "1 => { let h = tick.schedule(after: 100) guard h.scheduled else { return 503 } "
-        "h.cancel() return 204 } _ => return 500 } } return 500 }",
         "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { "
         "1 => { guard n > 0 else { return 500 } guard n < 2 else { return 500 } "
         "let h = tick.schedule(after: 100) h.cancel() return 204 } _ => return 500 } } return 500 "
