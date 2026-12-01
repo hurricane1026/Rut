@@ -1,3 +1,4 @@
+#include "core/placement_new.h"
 #include "rut/runtime/json.h"
 #include "test.h"
 
@@ -473,7 +474,7 @@ TEST(json, signed_offsets_access_mapped_bytes_above_u32) {
         void* ptr;
         ~Mapping() { munmap(ptr, extent); }
     } cleanup{mapping};
-    auto* bytes = static_cast<char*>(mapping);
+    auto* bytes = ::new (mapping) char[extent];
     bytes[offset] = '0';
     bytes[offset + 1] = '0';
     bytes[offset + 2] = '4';

@@ -47,8 +47,8 @@ bool append_positive_integer(json::Writer& output, i64 value) {
 }
 
 [[nodiscard]] bool base64url_encode(
-    const u8* input, i64 input_length, char* output, u32 capacity, u32& length) {
-    length = 0;
+    const u8* input, i64 input_length, char* output, u32 capacity, u32* length) {
+    *length = 0;
     u32 physical_input_length;
     if (!range_int{input_length}.to(&physical_input_length)) return false;
     u32 encoded_length = 0;
@@ -63,7 +63,7 @@ bool append_positive_integer(json::Writer& output, i64 value) {
     }
     while (encoded_length > 0 && output[range_int{encoded_length}.template to<i64>() - 1] == '=')
         --encoded_length;
-    length = encoded_length;
+    *length = encoded_length;
     return true;
 }
 
@@ -152,7 +152,7 @@ bool issue(Str key,
                           claims.len,
                           encoded_payload,
                           sizeof(encoded_payload),
-                          encoded_payload_length))
+                          &encoded_payload_length))
         return false;
 
     if (capacity == 0) return false;
@@ -191,7 +191,7 @@ bool issue(Str key,
 
     char encoded_mac[45];
     u32 encoded_mac_length = 0;
-    if (!base64url_encode(mac, mac_length, encoded_mac, sizeof(encoded_mac), encoded_mac_length) ||
+    if (!base64url_encode(mac, mac_length, encoded_mac, sizeof(encoded_mac), &encoded_mac_length) ||
         encoded_mac_length != kEncodedMacLength)
         return false;
 

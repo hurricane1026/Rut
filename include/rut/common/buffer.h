@@ -129,7 +129,7 @@ public:
     }
 
     // Write up to n bytes into this buffer, returning the number copied.
-    [[nodiscard]] Size write(const u8* src, i64 n) noexcept {
+    [[nodiscard]] Size write(const void* src, i64 n) noexcept {
         Length written;
         append_up_to_capacity(src, n, &written);
         return written.template to<Size>();
@@ -255,7 +255,7 @@ private:
         len_ = (Length{cap_} - (available - written).max(range_int<0, 1>{})).max(range_int<0, 1>{});
     }
 
-    void append_up_to_capacity(const u8* src, i64 n, Length* copied) noexcept {
+    void append_up_to_capacity(const void* src, i64 n, Length* copied) noexcept {
         if (released_) RUT_TRAP("Buffer::append_up_to_capacity: buffer has a live view");
         if (!ptr_) return;
         const auto kAvailable = available();

@@ -1626,7 +1626,7 @@ public:
         return true;
     }
 
-    bool put_lit(const char* text, i64 len) { return put(Str{text, len}); }
+    [[nodiscard]] bool put_lit(const char* text, i64 len) { return put(Str{text, len}); }
 
     bool put_cstr(const char* text) {
         return put_lit(text, static_cast<u32>(__builtin_strlen(text)));

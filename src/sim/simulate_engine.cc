@@ -377,7 +377,7 @@ static const Engine::CompiledRoute* select_route(const Engine& engine,
         engine, method_key, path, path_len, {}, true, out_params, out_param_count, out_param_cap);
 }
 
-static i64 visible_path_len(Str path) {
+[[nodiscard]] static i64 visible_path_len(Str path) {
     i64 n = 0;
     while (n < path.len.value() && path.ptr[n] != '?' && path.ptr[n] != '#') n++;
     return n;

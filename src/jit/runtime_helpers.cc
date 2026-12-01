@@ -3043,8 +3043,9 @@ void rut_helper_regex_free(void* db) {
         storage->space_used() > (range_int<262144, 262145>{} - physical_size).to_u64() ||
         (!storage->current && !storage->init(storage->backend.pool)))
         return 0;
-    auto* result = static_cast<char*>(storage->alloc(physical_size.to<u32>()));
-    if (!result) return 0;
+    void* raw_storage = storage->alloc(physical_size.to<u32>());
+    if (!raw_storage) return 0;
+    auto* result = ::new (raw_storage) char[physical_size.index()];
     i64 offset = 0;
     for (u32 i = 0; i < count; ++i) {
         if (checked_parts[i].len.value())
@@ -3169,7 +3170,9 @@ namespace {
         if (bits >= 8) {
             bits -= 8;
             if (*out_len == cap) return false;
-            out[(*out_len)++] = static_cast<char>((acc >> bits) & 0xff);
+            const u8 byte = bounded_remainder<256>(acc >> bits).to<u8>();
+            __builtin_memcpy(out + *out_len, &byte, 1);
+            ++*out_len;
         }
     }
     // A canonical unpadded base64url tail has its unused low bits cleared.
@@ -3180,13 +3183,13 @@ namespace {
 // Verify an HS256/384/512 JWT and return its claims object. The payload bytes
 // are copied into payload_out so the caller can persist them after this
 // synchronous helper returns.
-bool jwt_decode_claims(Str token,
-                       Str secret,
-                       Str algorithm,
-                       bool pinned,
-                       json::Document& document,
-                       char* payload_out,
-                       i64* payload_len) {
+[[nodiscard]] bool jwt_decode_claims(Str token,
+                                     Str secret,
+                                     Str algorithm,
+                                     bool pinned,
+                                     json::Document& document,
+                                     char* payload_out,
+                                     i64* payload_len) {
     if (!payload_len) return false;
     *payload_len = 0;
     if (pinned && (algorithm.ptr == nullptr ||
@@ -3641,7 +3644,7 @@ extern "C" u8 rut_helper_ws_json_count_compare_at_path(
 
 namespace {
 void oauth_client_basic_result(void* conn,
-                               void* arena,
+                               SliceArena* arena,
                                Str client_id,
                                Str client_secret,
                                u8* has_value,
@@ -3659,12 +3662,13 @@ void oauth_client_basic_result(void* conn,
         arena = &owned;
     }
     if (!arena) return;
-    auto* storage = static_cast<SliceArena*>(arena);
+    auto* storage = arena;
     range_int<0, 262145> output_size;
     if (!output_size.try_set(output.len) || storage->space_used() > 262144 - output_size.to_u64())
         return;
-    auto* bytes = static_cast<char*>(storage->alloc(output_size.to<u32>()));
-    if (!bytes) return;
+    void* raw_storage = storage->alloc(output_size.to<u32>());
+    if (!raw_storage) return;
+    auto* bytes = ::new (raw_storage) char[output_size.index()];
     __builtin_memcpy(bytes, output.data, output_size.to_u64());
     *has_value = 1;
     *out_ptr = bytes;
@@ -3673,7 +3677,7 @@ void oauth_client_basic_result(void* conn,
 }  // namespace
 
 extern "C" void rut_helper_json(void* conn,
-                                void* arena,
+                                SliceArena* arena,
                                 u32 op,
                                 const char* a,
                                 i64 a_len,
@@ -3867,13 +3871,13 @@ extern "C" void rut_helper_json(void* conn,
         if (arena == nullptr) return;
         // A request cannot retain unbounded intermediate JSON results.
         range_int<0, 262145> writer_size;
-        if (!writer_size.try_set(writer.len) ||
-            static_cast<SliceArena*>(arena)->space_used() > 262144 - writer_size.to_u64())
+        if (!writer_size.try_set(writer.len) || arena->space_used() > 262144 - writer_size.to_u64())
             return;
         // Allocate a byte even for empty strings so nullptr remains failure.
-        auto* storage = static_cast<char*>(
-            static_cast<SliceArena*>(arena)->alloc(writer.len ? writer_size.to<u32>() : 1));
-        if (storage == nullptr) return;
+        const u32 allocation_size = writer.len ? writer_size.to<u32>() : 1;
+        void* raw_storage = arena->alloc(allocation_size);
+        if (raw_storage == nullptr) return;
+        auto* storage = ::new (raw_storage) char[allocation_size];
         if (writer.len) __builtin_memcpy(storage, bytes, writer_size.to_u64());
         view = {storage, writer.len};
     }

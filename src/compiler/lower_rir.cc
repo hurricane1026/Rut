@@ -149,7 +149,7 @@ static Str lit(const char* s) {
 }
 
 // The arena accepts a physical u32 allocation size; source strings remain i64.
-static char* alloc_string_bytes(MmapArena& arena, Str src) {
+[[nodiscard]] static char* alloc_string_bytes(MmapArena& arena, Str src) {
     u32 size = 0;
     if (!src.len.to(&size)) return nullptr;
     return arena.alloc_array<char>(size);

@@ -23156,7 +23156,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
     // false on any malformed input (non-digit, octet > 255, missing
     // dot, empty octet). `len` is the number of bytes at `s` to
     // consider (does NOT need to be NUL-terminated).
-    auto parse_ipv4 = [](const char* s, i64 len, u32& out_ip) -> bool {
+    auto parse_ipv4 = [](const char* s, i64 len, u32* out_ip) -> bool {
         u32 octets[4] = {0, 0, 0, 0};
         u32 octet_idx = 0;
         u32 digit_count = 0;
@@ -23178,7 +23178,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         }
         if (digit_count == 0 || octet_idx != 3) return false;
         octets[3] = cur;
-        out_ip = (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3];
+        *out_ip = (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3];
         return true;
     };
 
@@ -23264,7 +23264,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             }
             if (port_value == 0) return false;
             u32 ip = 0;
-            if (!parse_ipv4(host_part.ptr, host_part.len.value(), ip)) return false;
+            if (!parse_ipv4(host_part.ptr, host_part.len.value(), &ip)) return false;
             out_ip = ip;
             out_port = static_cast<u16>(port_value);
             return true;
@@ -23336,7 +23336,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     FrontendError::UnsupportedSyntax, item.upstream.addr_span, port_detail);
             }
             u32 ip = 0;
-            if (!parse_ipv4(host_part.ptr, host_part.len.value(), ip)) {
+            if (!parse_ipv4(host_part.ptr, host_part.len.value(), &ip)) {
                 // Only the explicit host/port form admits a single DNS name.
                 // The compiler validates it but never performs a lookup.
                 char dns_name[254]{};

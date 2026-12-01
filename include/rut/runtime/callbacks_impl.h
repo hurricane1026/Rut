@@ -4669,8 +4669,7 @@ inline bool build_h1_forward_response_headers(Connection& conn,
         range_int<0, __int128_t{UINT32_MAX} + 1> size;
         if (!size.try_set(len)) return false;
         const u32 physical_len = size.to<u32>();
-        return conn.response_header_buf.write(static_cast<const u8*>(src), physical_len) ==
-               physical_len;
+        return conn.response_header_buf.write(src, physical_len) == physical_len;
     };
     auto connection_value_nominates =
         [&](const u8* value, u32 value_len, const char* name, u32 name_len) {

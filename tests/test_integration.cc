@@ -2282,8 +2282,9 @@ static rut::u64 timer_json_fn(void*, rut::jit::HandlerCtx*, const rut::u8*, rut:
     const char* out = nullptr;
     rut::i64 out_len = 0;
     rut::i64 out_number = 0;
+    // HandlerFn erases the SliceArena pointer at the callback ABI boundary.
     rut_helper_json(nullptr,
-                    arena,
+                    reinterpret_cast<rut::SliceArena*>(arena),
                     static_cast<rut::u32>(rut::json::Op::EmptyObject),
                     nullptr,
                     0,

@@ -616,7 +616,7 @@ bool hash_keys(json::Document& doc, json::Writer& output) {
     return output.ok;
 }
 
-bool rotate_key_change(
+[[nodiscard]] bool rotate_key_change(
     json::Document& doc, i64 source, Str replacement_id, Str digest, json::Writer& output) {
     output.text(lit_str("{\"consumers\":[],\"credentials\":["));
     if (!doc.write(source, output, field(doc, source, lit_str("enabled")), lit_str("false")))

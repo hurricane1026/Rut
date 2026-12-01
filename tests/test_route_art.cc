@@ -175,7 +175,7 @@ TEST(route_config, wide_canonical_path_falls_back_to_native_art) {
         void* ptr;
         ~Mapping() { munmap(ptr, kLength); }
     } cleanup{mapping};
-    auto* bytes = static_cast<char*>(mapping);
+    auto* bytes = ::new (mapping) char[kLength];
     bytes[0] = 'x';
     bytes[1] = 'y';
     bytes[2] = 'z';

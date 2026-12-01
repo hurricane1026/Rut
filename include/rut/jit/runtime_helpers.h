@@ -3,6 +3,10 @@
 #include "rut/common/types.h"
 
 namespace rut {
+template <typename Backend>
+struct Arena;
+struct SlicePoolBackend;
+using SliceArena = Arena<SlicePoolBackend>;
 struct CacheLocalState;
 struct CacheNotifyMessage;
 enum class CacheNotifyApplyResult : u8;
@@ -731,7 +735,7 @@ void rut_helper_time_unlatch();
 // request SliceArena, never borrowed from shared workspace. Failure clears all
 // outputs, including allocation/capacity/type failures.
 extern "C" void rut_helper_json(void* conn,
-                                void* arena,
+                                rut::SliceArena* arena,
                                 rut::u32 op,
                                 const char* a,
                                 rut::i64 a_len,

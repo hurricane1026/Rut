@@ -421,8 +421,9 @@ i32 field_hex(char byte) {
         // ASCII profile rejects controls, NUL and alternate raw delimiters.
         else if (byte == ';' || byte == '#')
             return false;
-        if (byte < 32 || byte > 126 || *length == capacity) return false;
-        bytes[(*length)++] = static_cast<char>(byte);
+        range_int<32, 127> printable;
+        if (!printable.try_set(byte) || *length == capacity) return false;
+        bytes[(*length)++] = printable.to<char>();
     }
     return true;
 }
