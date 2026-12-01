@@ -1450,6 +1450,44 @@ TEST(health_probe, iouring_tls_probe_slot_reserve) {
     tls_probe_slot_reserve<IoUringEventLoop>(_tc);
 }
 
+TEST(health_probes, status_indices_preserve_endpoints) {
+    constexpr auto values = [] {
+        ActiveHealthStatuses statuses{};
+        statuses.words[0] = 1;
+        statuses.words[6] = u64{1} << 15;
+        return statuses;
+    }();
+    static_assert(values.contains(200) && values.contains(599));
+    static_assert(!values.contains(199) && !values.contains(600));
+    CHECK(values.contains(200));
+    CHECK(values.contains(599));
+    CHECK_FALSE(values.contains(199));
+    CHECK_FALSE(values.contains(600));
+    CHECK(PassiveHealthPolicy::contains(values.words, 200));
+    CHECK(PassiveHealthPolicy::contains(values.words, 599));
+    CHECK_FALSE(PassiveHealthPolicy::contains(values.words, 199));
+    CHECK_FALSE(PassiveHealthPolicy::contains(values.words, 600));
+}
+
+TEST(health_probes, tls_dns_name_boundaries) {
+    char name[254]{};
+    for (i64 i = 0; i < 63; ++i) name[i] = 'a';
+    CHECK(valid_probe_tls_name({name, 63}));
+    name[63] = 'a';
+    CHECK_FALSE(valid_probe_tls_name({name, 64}));
+    name[63] = '.';
+    for (i64 i = 64; i < 127; ++i) name[i] = 'b';
+    name[127] = '.';
+    for (i64 i = 128; i < 191; ++i) name[i] = 'c';
+    name[191] = '.';
+    for (i64 i = 192; i < 253; ++i) name[i] = 'd';
+    CHECK(valid_probe_tls_name({name, 253}));
+    name[253] = 'd';
+    CHECK_FALSE(valid_probe_tls_name({name, 254}));
+    CHECK_FALSE(valid_probe_tls_name(lit_str("-bad.example")));
+    CHECK_FALSE(valid_probe_tls_name(lit_str("123.456")));
+}
+
 TEST(health_probes, active_status_sets_validate_canonical_bits) {
     ActiveHealthStatuses statuses{};
     statuses.words[(200 - 200) / 64] |= u64{1} << ((200 - 200) % 64);
