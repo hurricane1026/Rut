@@ -133,10 +133,13 @@ TEST(http2_websocket, large_messages_release_input_before_output_and_copy_dynami
     REQUIRE(ws_h2_process(*f.x, true));
     CHECK_EQ(ws_h2_seen.messages, 1u);
     CHECK_EQ(f.x->upload_len, 0u);
-    u32 length = 0;
+    i64 length = 0;
     const u8* output = ws_h2_output(*f.x, true, &length);
     WsFrameHeader frame{};
-    REQUIRE(ws_parse_header(output, length, true, &frame) == ParseStatus::Complete);
+    range_int<0, SlicePool::kBulkSliceSize + 1> physical_length;
+    REQUIRE(physical_length.try_set(length));
+    REQUIRE(ws_parse_header(output, physical_length.to<u32>(), true, &frame) ==
+            ParseStatus::Complete);
     CHECK(frame.opcode == WsOpcode::Text);
     CHECK_EQ(frame.payload_len, 9u);
     u8 decoded[9];
@@ -171,15 +174,18 @@ TEST(http2_websocket, inspected_flow_credit_survives_messages_larger_than_a_stre
     CHECK_EQ(stream->recv_unconsumed, 0u);
     CHECK_EQ(stream->recv_credit, header + 90000);
     CHECK_EQ(h2->conn_recv_credit, header + 90000);
-    u32 length = 0;
+    i64 length = 0;
     const u8* output = ws_h2_output(*f.x, true, &length);
     WsFrameHeader frame{};
-    REQUIRE(ws_parse_header(output, length, true, &frame) == ParseStatus::Complete);
+    range_int<0, SlicePool::kBulkSliceSize + 1> physical_length;
+    REQUIRE(physical_length.try_set(length));
+    REQUIRE(ws_parse_header(output, physical_length.to<u32>(), true, &frame) ==
+            ParseStatus::Complete);
     CHECK_EQ(frame.payload_len, 90000u);
     CHECK_EQ(length, frame.header_len + 90000);
-    const u32 total = length;
+    const i64 total = length;
     while (length) {
-        const u32 amount = length < 4000 ? length : 4000;
+        const i64 amount = length < 4000 ? length : 4000;
         REQUIRE(ws_h2_consume_output(*f.x, true, amount));
         output = ws_h2_output(*f.x, true, &length);
         if (length) CHECK_EQ(output, f.x->ws->callback.ws_c2u_out + total - length);
@@ -199,10 +205,111 @@ TEST(http2_websocket, output_cursor_rejects_out_of_range_lengths) {
     CHECK_EQ(session.output_offset[0], 2u);
 
     session.output_offset[0] = 5;
-    u32 length = 10;
+    i64 length = 10;
     CHECK(ws_h2_output(*f.x, true, &length) == nullptr);
     CHECK_EQ(length, 0u);
     CHECK_NE(f.x->failure, 0);
+}
+
+TEST(http2_websocket, output_before_allocation_allows_only_empty_ledger) {
+    WsH2Fixture f;
+    f.x->ws = ws_h2_create(f.pool, f.route, *f.down);
+    REQUIRE(f.x->ws != nullptr);
+    CHECK_EQ(f.x->ws->output_capacity(), 0u);
+    for (bool from_client : {false, true}) {
+        i64 length = 99;
+        CHECK(ws_h2_output(*f.x, from_client, &length) == nullptr);
+        CHECK_EQ(length, 0);
+        CHECK_EQ(f.x->failure, 0u);
+        CHECK(ws_h2_consume_output(*f.x, from_client, 0));
+        const u32 index = from_client ? 0 : 1;
+        f.x->ws->output_length[index] = 1;
+        CHECK(ws_h2_output(*f.x, from_client, &length) == nullptr);
+        CHECK_EQ(length, 0);
+        CHECK_EQ(f.x->failure, 13u);
+        CHECK_FALSE(ws_h2_consume_output(*f.x, from_client, 0));
+        f.x->ws->output_length[index] = 0;
+        f.x->failure = 0;
+    }
+}
+
+TEST(http2_websocket, accepted_message_limit_cannot_be_enlarged_after_allocation) {
+    for (bool from_client : {false, true}) {
+        WsH2Fixture f;
+        f.route.ws_max_message_size = 128;
+        REQUIRE(f.start());
+        REQUIRE(ws_h2_open(*f.x));
+        CHECK_EQ(f.x->ws->message_capacity(), 128);
+        f.x->ws->callback.ws_max_message_size = kWsMaxMessageCapacity;
+        u8* message = from_client ? f.x->ws->callback.ws_c2u_msg : f.x->ws->callback.ws_u2c_msg;
+        u8* input = from_client ? f.x->upload : f.x->download;
+        u32& input_length = from_client ? f.x->upload_len : f.x->download_len;
+        const u32 index = from_client ? 0 : 1;
+        message[0] = 0xa5;
+        const u8 mask[] = {1, 2, 3, 4};
+        const u32 header = ws_write_header(
+            input, WsOpcode::Binary, true, from_client, from_client ? mask : nullptr, 129);
+        REQUIRE(header != 0);
+        input_length = header;
+        CHECK_FALSE(ws_h2_process(*f.x, from_client));
+        CHECK_EQ(ws_h2_seen.messages, 0u);
+        CHECK_EQ(message[0], 0xa5);
+        CHECK_EQ(f.x->ws->output_length[index], 0);
+        CHECK_EQ(f.x->ws->output_offset[index], 0);
+        CHECK_EQ(f.x->ws->message_capacity(), 128);
+    }
+}
+
+TEST(http2_websocket, output_ledgers_reject_invalid_spans_and_preserve_close_state) {
+    WsH2Fixture f;
+    f.route.ws_max_message_size = 128;
+    REQUIRE(f.start());
+    auto& session = *f.x->ws;
+    REQUIRE_EQ(session.output_capacity(), SlicePool::kSliceSize);
+    // Changing the logical setting cannot enlarge the already allocated slices.
+    session.callback.ws_max_message_size = kWsMaxMessageCapacity;
+    for (bool from_client : {false, true}) {
+        const u32 index = from_client ? 0 : 1;
+        u8*& buffer = from_client ? session.callback.ws_c2u_out : session.callback.ws_u2c_out;
+        u8* const original = buffer;
+        session.output_length[index] = 4;
+        session.output_offset[index] = 2;
+        session.output_close[index] = true;
+        const i64 invalid_lengths[] = {INT64_MIN, -1, 3, INT64_MAX};
+        for (i64 invalid : invalid_lengths) {
+            CHECK_FALSE(ws_h2_consume_output(*f.x, from_client, invalid));
+            CHECK_EQ(session.output_length[index], 4);
+            CHECK_EQ(session.output_offset[index], 2);
+            CHECK(session.output_close[index]);
+            CHECK_FALSE(session.close_staged[index]);
+        }
+        REQUIRE(ws_h2_consume_output(*f.x, from_client, 1));
+        CHECK_EQ(session.output_offset[index], 3);
+        CHECK_FALSE(session.close_staged[index]);
+        REQUIRE(ws_h2_consume_output(*f.x, from_client, 1));
+        CHECK_EQ(session.output_length[index], 0);
+        CHECK_EQ(session.output_offset[index], 0);
+        CHECK(session.close_staged[index]);
+        session.close_staged[index] = false;
+
+        const i64 lengths[] = {-1, 4, 4, SlicePool::kSliceSize + 1, 1};
+        const i64 offsets[] = {0, -1, 5, 0, 0};
+        for (u32 i = 0; i < 5; ++i) {
+            session.output_length[index] = lengths[i];
+            session.output_offset[index] = offsets[i];
+            if (i == 4) buffer = nullptr;
+            i64 length = 99;
+            CHECK(ws_h2_output(*f.x, from_client, &length) == nullptr);
+            CHECK_EQ(length, 0);
+            CHECK_EQ(f.x->failure, 13u);
+            CHECK_FALSE(ws_h2_consume_output(*f.x, from_client, 0));
+            CHECK_EQ(session.output_length[index], lengths[i]);
+            CHECK_EQ(session.output_offset[index], offsets[i]);
+            f.x->failure = 0;
+            buffer = original;
+        }
+        session.output_length[index] = session.output_offset[index] = 0;
+    }
 }
 
 TEST(http2_websocket, close_acknowledgements_wait_for_send_completions_and_close_once) {
@@ -216,7 +323,7 @@ TEST(http2_websocket, close_acknowledgements_wait_for_send_completions_and_close
     CHECK(f.x->ws->callback.ws_close_client_received);
     CHECK(f.x->deadline_us != 0);
     const u64 deadline = f.x->deadline_us;
-    u32 length = 0;
+    i64 length = 0;
     REQUIRE(ws_h2_output(*f.x, true, &length) != nullptr);
     REQUIRE(ws_h2_consume_output(*f.x, true, length));
     CHECK(!f.x->request_end);
@@ -278,10 +385,13 @@ TEST(http2_websocket, compressed_input_is_decoded_before_callback_and_reencoded_
     f.x->upload_len = header + bytes;
     REQUIRE(ws_h2_process(*f.x, true));
     CHECK_EQ(ws_h2_seen.messages, 1u);
-    u32 length = 0;
+    i64 length = 0;
     const u8* output = ws_h2_output(*f.x, true, &length);
     WsFrameHeader frame{};
-    REQUIRE(ws_parse_header(output, length, true, &frame) == ParseStatus::Complete);
+    range_int<0, SlicePool::kBulkSliceSize + 1> physical_length;
+    REQUIRE(physical_length.try_set(length));
+    REQUIRE(ws_parse_header(output, physical_length.to<u32>(), true, &frame) ==
+            ParseStatus::Complete);
     CHECK(!frame.compressed);
     CHECK_EQ(frame.payload_len, 5u);
     u8 plain[5];
@@ -295,7 +405,9 @@ TEST(http2_websocket, compressed_input_is_decoded_before_callback_and_reencoded_
     f.x->download_len = response_header + 100;
     REQUIRE(ws_h2_process(*f.x, false));
     output = ws_h2_output(*f.x, false, &length);
-    REQUIRE(ws_parse_header(output, length, false, &frame, true) == ParseStatus::Complete);
+    REQUIRE(physical_length.try_set(length));
+    REQUIRE(ws_parse_header(output, physical_length.to<u32>(), false, &frame, true) ==
+            ParseStatus::Complete);
     CHECK(frame.compressed);
     CHECK_EQ(ws_h2_seen.messages, 2u);
     ws_deflate_destroy(f.pool, encoder);

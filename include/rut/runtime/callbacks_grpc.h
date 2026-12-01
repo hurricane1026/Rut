@@ -890,29 +890,44 @@ void grpc_response_reset(void* ctx, Http2Conn& h, u32 sid, Http2Error error) {
     }
 }
 
-inline const u8* grpc_output(GrpcExchange& x, bool from_client, u32* length) {
+[[nodiscard]] inline const u8* grpc_output(GrpcExchange& x, bool from_client, i64* length) {
     if (x.ws && x.ws_accepted) {
-        if (!ws_h2_process(x, from_client)) x.failure = 13;
+        if (!ws_h2_process(x, from_client)) {
+            x.failure = 13;
+            *length = 0;
+            return nullptr;
+        }
         return ws_h2_output(x, from_client, length);
     }
     *length = from_client ? x.upload_len : x.download_len;
     return from_client ? x.upload : x.download;
 }
-inline void grpc_consume_output(GrpcExchange& x, bool from_client, u32 length) {
+[[nodiscard]] inline bool grpc_output_bounded_amount(i64 length, u32 capacity, u32* out) {
+    if (!out || length < 0) return false;
+    const i64 bounded = length < capacity ? length : range_int{capacity}.value();
+    range_int<0, __int128_t{UINT32_MAX} + 1> physical;
+    if (!physical.try_set(bounded)) return false;
+    *out = physical.to<u32>();
+    return true;
+}
+inline void grpc_consume_output(GrpcExchange& x, bool from_client, i64 length) {
     if (x.ws && x.ws_accepted) {
         if (!ws_h2_consume_output(x, from_client, length) || !ws_h2_process(x, from_client))
             x.failure = 13;
     } else {
-        if (!grpc_pop(from_client ? x.upload : x.download,
+        range_int<0, __int128_t{UINT32_MAX} + 1> physical_length;
+        if (!physical_length.try_set(length) ||
+            !grpc_pop(from_client ? x.upload : x.download,
                       from_client ? &x.upload_len : &x.download_len,
-                      length)) {
+                      physical_length.to<u32>())) {
             x.failure = 13;
             return;
         }
         Connection* owner = from_client ? x.downstream : x.upstream;
         if (owner && owner->h2 && !owner->h2->grpc.websocket_http1 &&
             !owner->h2->grpc.websocket_http1_downstream &&
-            !owner->h2->consume_data(from_client ? x.downstream_stream : x.upstream_stream, length))
+            !owner->h2->consume_data(from_client ? x.downstream_stream : x.upstream_stream,
+                                     physical_length.to<u32>()))
             x.failure = 13;
     }
 }
@@ -1033,7 +1048,7 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
             if (!x || x->failure || (x->response_end && !x->ws_accepted)) continue;
             auto* stream = h.find_stream(x->upstream_stream);
             if (!stream) continue;
-            u32 output_len = 0;
+            i64 output_len = 0;
             const u8* output = grpc_output(*x, true, &output_len);
             if (x->failure) continue;
             if (!x->request_headers_sent) {
@@ -1052,17 +1067,21 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
                 x->request_headers_sent = true;
             } else if ((!x->websocket || x->ws_accepted) && output_len && stream->send_window > 0 &&
                        h.conn_send_window > 0) {
-                u32 amount = output_len;
-                const i64 cap_wide = range_int{conn.send_buf.write_avail()}.template to<i64>() -
-                                     range_int{kFrameHeaderSize}.template to<i64>();
+                i64 amount_wide = output_len;
+                const i64 cap_wide = range_int{conn.send_buf.write_avail()}.value() -
+                                     range_int{kFrameHeaderSize}.value();
                 if (cap_wide <= 0) continue;
-                const u32 cap = static_cast<u32>(cap_wide);
-                if (amount > cap) amount = cap;
-                if (amount > h.peer_settings.max_frame_size)
-                    amount = h.peer_settings.max_frame_size;
-                if (amount > static_cast<u32>(stream->send_window)) amount = stream->send_window;
-                if (range_int{amount}.template to<i64>() > h.conn_send_window)
-                    amount = static_cast<u32>(h.conn_send_window);
+                if (amount_wide > cap_wide) amount_wide = cap_wide;
+                if (amount_wide > h.peer_settings.max_frame_size)
+                    amount_wide = h.peer_settings.max_frame_size;
+                if (amount_wide > stream->send_window) amount_wide = stream->send_window;
+                if (amount_wide > h.conn_send_window) amount_wide = h.conn_send_window;
+                range_int<0, __int128_t{UINT32_MAX} + 1> admitted_amount;
+                if (!admitted_amount.try_set(amount_wide)) {
+                    x->failure = 13;
+                    continue;
+                }
+                const u32 amount = admitted_amount.to<u32>();
                 n = http2_write_data(out, x->upstream_stream, output, amount, false);
                 grpc_consume_output(*x, true, amount);
                 stream->send_window -= static_cast<i32>(amount);
@@ -1625,7 +1644,7 @@ u32 grpc_pump_downstream(Loop* loop, Connection& down, u8* out, u32 cap) {
                 grpc_release(loop, x, true);
                 continue;
             }
-            u32 output_len = 0;
+            i64 output_len = 0;
             const u8* output = grpc_output(*x, false, &output_len);
             u32 n = 0;
             bool done = false;
@@ -1658,16 +1677,19 @@ u32 grpc_pump_downstream(Loop* loop, Connection& down, u8* out, u32 cap) {
                        h.conn_send_window > 0 &&
                        range_int{room}.template to<i64>() >
                            range_int{kFrameHeaderSize}.template to<i64>()) {
-                u32 amount = output_len;
-                if (range_int{amount}.template to<i64>() >
-                    range_int{room}.template to<i64>() -
-                        range_int{kFrameHeaderSize}.template to<i64>())
-                    amount = wrapping_sub(range_int{room}.template to<u32>(),
-                                          range_int{kFrameHeaderSize}.template to<u32>());
-                if (amount > h.peer_settings.max_frame_size)
-                    amount = h.peer_settings.max_frame_size;
-                if (amount > static_cast<u32>(stream->send_window)) amount = stream->send_window;
-                if (amount > static_cast<u64>(h.conn_send_window)) amount = h.conn_send_window;
+                i64 amount_wide = output_len;
+                const i64 room_wide = range_int{room}.value() - range_int{kFrameHeaderSize}.value();
+                if (amount_wide > room_wide) amount_wide = room_wide;
+                if (amount_wide > h.peer_settings.max_frame_size)
+                    amount_wide = h.peer_settings.max_frame_size;
+                if (amount_wide > stream->send_window) amount_wide = stream->send_window;
+                if (amount_wide > h.conn_send_window) amount_wide = h.conn_send_window;
+                range_int<0, __int128_t{UINT32_MAX} + 1> admitted_amount;
+                if (!admitted_amount.try_set(amount_wide)) {
+                    x->failure = 13;
+                    continue;
+                }
+                const u32 amount = admitted_amount.to<u32>();
                 if (!grpc_count_bytes(&x->staged_response_bytes, amount)) {
                     x->failure = 13;
                     n = write_error();

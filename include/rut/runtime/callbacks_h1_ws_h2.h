@@ -156,10 +156,15 @@ void h1ws_h2_drive(Loop* loop, Connection& c) {
             x->response_headers_sent = true;
         }
     } else {
-        u32 length = 0;
+        i64 length = 0;
         const u8* output = grpc_output(*x, false, &length);
         if (length) {
-            const u32 kAmount = length < c.send_buf.capacity() ? length : c.send_buf.capacity_u32();
+            u32 kAmount = 0;
+            if (!grpc_output_bounded_amount(length, c.send_buf.capacity_u32(), &kAmount)) {
+                g.busy = false;
+                loop->close_conn(c);
+                return;
+            }
             if (!grpc_count_bytes(&x->staged_response_bytes, kAmount)) {
                 g.busy = false;
                 loop->close_conn(c);

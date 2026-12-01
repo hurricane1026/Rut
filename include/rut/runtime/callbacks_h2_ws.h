@@ -93,7 +93,7 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
     g.busy = true;
     u32 n = 0;
     c.send_buf.reset();
-    u32 output_len = 0;
+    i64 output_len = 0;
     const u8* output = grpc_output(*x, true, &output_len);
     if (!x->request_headers_sent) {
         n = x->request_headers_len;
@@ -105,7 +105,11 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
         c.send_buf.append_up_to_capacity(x->request_headers, n);
         x->request_headers_sent = true;
     } else if (x->ws_accepted && output_len) {
-        n = output_len < c.send_buf.capacity() ? output_len : c.send_buf.capacity_u32();
+        if (!grpc_output_bounded_amount(output_len, c.send_buf.capacity_u32(), &n)) {
+            g.busy = false;
+            loop->close_conn(c);
+            return;
+        }
         c.send_buf.append_up_to_capacity(output, n);
         grpc_consume_output(*x, true, n);
     } else if (x->ws_accepted && !x->upload_len && x->request_end && !x->request_end_sent) {
