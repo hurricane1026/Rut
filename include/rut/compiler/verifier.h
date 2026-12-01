@@ -554,6 +554,9 @@ struct VerifyHandlerAutomatonNode {
     u32 yield_payload = 0;
     u8 wait_arm_mask = 0;
     u16 next_state = 0;
+    bool is_bounded_loop_header = false;
+    i64 bounded_loop_latch = 0xffffffffu;
+    i64 bounded_loop_exit = 0xffffffffu;
     VerifyRuntimeProtocolCheck runtime{};
 };
 
@@ -723,6 +726,93 @@ inline u16 verify_yield_timer_next_state(const Instruction& inst) {
     return static_cast<u16>((packed >> 32) & 0xffffu);
 }
 
+inline bool is_bounded_loop_header_block(const Function& fn,
+                                         i64 header_block,
+                                         const Instruction& br_term,
+                                         i64* out_latch,
+                                         i64* out_exit) {
+    if (fn.yield_count != 0 || !fn.values || br_term.op != Opcode::Br || br_term.operand_count != 1)
+        return false;
+    const ValueId cond_id = br_term.operands[0];
+    if (cond_id == kNoValue || cond_id.id >= fn.value_count) return false;
+    const Value& cond_val = fn.values[cond_id.id];
+    if (cond_val.def_block.id != header_block ||
+        cond_val.def_inst >= fn.blocks[header_block].inst_count)
+        return false;
+    const Instruction& cmp = fn.blocks[header_block].insts[cond_val.def_inst];
+    if (cmp.op != Opcode::CmpLt || cmp.operand_count != 2) return false;
+    const ValueId iter_id = cmp.operands[0];
+    const ValueId bound_id = cmp.operands[1];
+    if (iter_id == kNoValue || iter_id.id >= fn.value_count || bound_id == kNoValue ||
+        bound_id.id >= fn.value_count)
+        return false;
+    const Value& bound_val = fn.values[bound_id.id];
+    if (bound_val.def_block.id >= fn.block_count ||
+        bound_val.def_inst >= fn.blocks[bound_val.def_block.id].inst_count)
+        return false;
+    const Instruction& bound_inst = fn.blocks[bound_val.def_block.id].insts[bound_val.def_inst];
+    i64 bound_num = 0;
+    if (bound_inst.op == Opcode::ConstI32) {
+        bound_num = bound_inst.imm.i32_val;
+    } else if (bound_inst.op == Opcode::ConstI64) {
+        bound_num = bound_inst.imm.i64_val;
+    } else {
+        return false;
+    }
+    if (bound_num <= 0 || bound_num > kMaxVerifiedLoopBound) return false;
+
+    const Value& iter_val = fn.values[iter_id.id];
+    if (iter_val.def_block.id != header_block ||
+        iter_val.def_inst >= fn.blocks[header_block].inst_count)
+        return false;
+    const Instruction& phi = fn.blocks[header_block].insts[iter_val.def_inst];
+    if (phi.op != Opcode::Phi || phi.operand_count != 2) return false;
+
+    auto is_zero_const = [&](ValueId vid) -> bool {
+        if (vid == kNoValue || vid.id >= fn.value_count) return false;
+        const Value& v = fn.values[vid.id];
+        if (v.def_block.id >= fn.block_count || v.def_inst >= fn.blocks[v.def_block.id].inst_count)
+            return false;
+        const Instruction& inst = fn.blocks[v.def_block.id].insts[v.def_inst];
+        return (inst.op == Opcode::ConstI32 && inst.imm.i32_val == 0) ||
+               (inst.op == Opcode::ConstI64 && inst.imm.i64_val == 0);
+    };
+    auto is_unit_const = [&](ValueId vid) -> bool {
+        if (vid == kNoValue || vid.id >= fn.value_count) return false;
+        const Value& v = fn.values[vid.id];
+        if (v.def_block.id >= fn.block_count || v.def_inst >= fn.blocks[v.def_block.id].inst_count)
+            return false;
+        const Instruction& inst = fn.blocks[v.def_block.id].insts[v.def_inst];
+        return (inst.op == Opcode::ConstI32 && inst.imm.i32_val == 1) ||
+               (inst.op == Opcode::ConstI64 && inst.imm.i64_val == 1);
+    };
+    auto is_step_add = [&](ValueId vid, i64* add_block) -> bool {
+        if (vid == kNoValue || vid.id >= fn.value_count) return false;
+        const Value& v = fn.values[vid.id];
+        if (v.def_block.id >= fn.block_count || v.def_inst >= fn.blocks[v.def_block.id].inst_count)
+            return false;
+        const Instruction& inst = fn.blocks[v.def_block.id].insts[v.def_inst];
+        if (inst.op != Opcode::Add || inst.operand_count != 2) return false;
+        if (inst.operands[0] != iter_id || !is_unit_const(inst.operands[1])) return false;
+        *add_block = v.def_block.id;
+        return v.def_block.id != header_block;
+    };
+
+    i64 latch = 0xffffffffu;
+    i64 add_block = 0xffffffffu;
+    if (is_zero_const(phi.operands[0]) && is_step_add(phi.operands[1], &add_block)) {
+        latch = phi.imm.block_targets[1].id;
+    } else if (is_zero_const(phi.operands[1]) && is_step_add(phi.operands[0], &add_block)) {
+        latch = phi.imm.block_targets[0].id;
+    } else {
+        return false;
+    }
+    if (latch >= fn.block_count) return false;
+    *out_latch = latch;
+    *out_exit = br_term.imm.block_targets[1].id;
+    return true;
+}
+
 inline bool build_verify_handler_automaton(const Function* fn, VerifyHandlerAutomaton& out) {
     out = VerifyHandlerAutomaton{};
 
@@ -748,6 +838,13 @@ inline bool build_verify_handler_automaton(const Function* fn, VerifyHandlerAuto
             node.target_count = 2;
             node.targets[0] = term.imm.block_targets[0].id;
             node.targets[1] = term.imm.block_targets[1].id;
+            i64 latch = 0xffffffffu;
+            i64 exit_blk = 0xffffffffu;
+            if (is_bounded_loop_header_block(*fn, bi, term, &latch, &exit_blk)) {
+                node.is_bounded_loop_header = true;
+                node.bounded_loop_latch = latch;
+                node.bounded_loop_exit = exit_blk;
+            }
             out.edge_count += 2;
         } else if (term.op == Opcode::Jmp) {
             node.kind = VerifyHandlerNodeKind::Jump;
@@ -853,6 +950,11 @@ inline VerifyHandlerCheckResult verify_handler_automaton(const VerifyHandlerAuto
                 continue;
             }
             if (color[target] == 1) {
+                if (target_node.is_bounded_loop_header && ni == target_node.bounded_loop_latch &&
+                    target_node.bounded_loop_exit < automaton.node_count &&
+                    color[target_node.bounded_loop_exit] != 1) {
+                    continue;
+                }
                 result.ok = false;
                 result.issue.code = VerifyHandlerCheckIssueCode::NonYieldingCycle;
                 result.issue.node_index = ni;

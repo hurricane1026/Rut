@@ -141,6 +141,28 @@ inline constexpr i64 kMaxNodes = 2048;
 inline constexpr i64 kMaxDepth = 64;
 inline constexpr i64 kNone = -1;
 
+struct Limits {
+    i64 max_bytes = kMaxBytes;
+    i64 max_nodes = kMaxNodes;
+    i64 max_depth = kMaxDepth;
+};
+
+inline Limits& mutable_global_limits() {
+    static Limits limits{};
+    return limits;
+}
+
+inline Limits global_limits() {
+    return mutable_global_limits();
+}
+
+inline void set_global_limits(Limits limits) {
+    if (limits.max_bytes == 0) limits.max_bytes = kMaxBytes;
+    if (limits.max_nodes == 0) limits.max_nodes = kMaxNodes;
+    if (limits.max_depth == 0) limits.max_depth = kMaxDepth;
+    mutable_global_limits() = limits;
+}
+
 struct Writer {
     char* data;
     i64 cap = kMaxBytes;
@@ -351,13 +373,42 @@ struct Node {
 
 // Caller owns bounded workspace; no malloc, standard library or global state.
 struct Document {
-    Node nodes[kMaxNodes];
+    Node default_nodes[kMaxNodes];
+    Node* nodes = default_nodes;
     i64 count = 0;
     Str source{};
-    char scratch[kMaxBytes];
-    char other[kMaxBytes];
+    char default_scratch[kMaxBytes];
+    char default_other[kMaxBytes];
+    char* scratch = default_scratch;
+    char* other = default_other;
+    Limits limits{};
     i64 p = 0;
     bool valid = true;
+
+    void configure(Limits custom_limits, Node* nodes_buf, char* scratch_buf, char* other_buf) {
+        if (custom_limits.max_bytes <= 0 || custom_limits.max_nodes <= 0 ||
+            custom_limits.max_depth <= 0) {
+            limits = {};
+            nodes = default_nodes;
+            scratch = default_scratch;
+            other = default_other;
+            return;
+        }
+        limits = custom_limits;
+        if (nodes_buf && scratch_buf && other_buf) {
+            nodes = nodes_buf;
+            scratch = scratch_buf;
+            other = other_buf;
+            return;
+        }
+        nodes = default_nodes;
+        scratch = default_scratch;
+        other = default_other;
+        if (limits.max_bytes > kMaxBytes || limits.max_nodes > kMaxNodes ||
+            limits.max_depth > kMaxDepth) {
+            limits = {};
+        }
+    }
 
     void whitespace() {
         while (p < source.len.value() && (source.ptr[p] == ' ' || source.ptr[p] == '\t' ||
@@ -372,22 +423,22 @@ struct Document {
         return false;
     }
     [[nodiscard]] Str raw(i64 i) const {
-        if (i < 0 || i >= count || i >= kMaxNodes) return {};
+        if (i < 0 || i >= count || i >= limits.max_nodes) return {};
         return source.slice(nodes[i].start, nodes[i].end);
     }
     [[nodiscard]] bool string(i64 i, Writer& w) const {
-        if (i < 0 || i >= count || i >= kMaxNodes) return false;
+        if (i < 0 || i >= count || i >= limits.max_nodes) return false;
         i64 start = nodes[i].start;
         return nodes[i].kind == Kind::String && decode(source, &start, w);
     }
     [[nodiscard]] bool key_equal(i64 a, i64 b) {
-        Writer x{scratch}, y{other};
+        Writer x{scratch, limits.max_bytes}, y{other, limits.max_bytes};
         return string(a, x) && string(b, y) && Str{scratch, x.len}.eq({other, y.len});
     }
     [[nodiscard]] i64 parse_value(i64 depth) {
         whitespace();
-        if (depth < 0 || depth > kMaxDepth || count < 0 || count >= kMaxNodes || p < 0 ||
-            p >= source.len.value()) {
+        if (depth < 0 || depth > limits.max_depth || count < 0 || count >= limits.max_nodes ||
+            p < 0 || p >= source.len.value()) {
             valid = false;
             return kNone;
         }
@@ -397,7 +448,7 @@ struct Document {
         const char c = source.ptr[p];
         if (c == '"') {
             nodes[id].kind = Kind::String;
-            Writer w{scratch};
+            Writer w{scratch, limits.max_bytes};
             if (!decode(source, &p, w)) valid = false;
         } else if (c == '[' || c == '{') {
             nodes[id].kind = c == '[' ? Kind::Array : Kind::Object;
@@ -484,29 +535,29 @@ struct Document {
         source = s;
         count = 0;
         p = 0;
-        valid = s.ptr != nullptr && s.len.value() > 0 && s.len.value() <= kMaxBytes;
+        valid = s.ptr != nullptr && s.len.value() > 0 && s.len.value() <= limits.max_bytes;
         if (!valid || parse_value(0) == kNone) return false;
         whitespace();
         return valid = valid && p == s.len.value();
     }
     [[nodiscard]] i64 size(i64 id) const {
-        if (id < 0 || id >= count || id >= kMaxNodes) return 0;
+        if (id < 0 || id >= count || id >= limits.max_nodes) return 0;
         i64 n = 0;
         for (i64 i = nodes[id].child; i != kNone; i = nodes[i].next) {
-            if (i < 0 || i >= count || i >= kMaxNodes) return 0;
+            if (i < 0 || i >= count || i >= limits.max_nodes) return 0;
             ++n;
         }
         return n;
     }
     [[nodiscard]] i64 at(i64 id, i64 index) const {
-        if (id < 0 || id >= count || id >= kMaxNodes || index < 0) return kNone;
+        if (id < 0 || id >= count || id >= limits.max_nodes || index < 0) return kNone;
         i64 n = nodes[id].child;
         while (n != kNone && index != 0) {
-            if (n < 0 || n >= count || n >= kMaxNodes) return kNone;
+            if (n < 0 || n >= count || n >= limits.max_nodes) return kNone;
             n = nodes[n].next;
             --index;
         }
-        return n >= 0 && n < count && n < kMaxNodes ? n : kNone;
+        return n >= 0 && n < count && n < limits.max_nodes ? n : kNone;
     }
     [[nodiscard]] static bool index(Str s, i64* out) {
         if (!s.ptr || !out || s.len.value() <= 0 || s.ptr[0] < '0' || s.ptr[0] > '9' ||
@@ -516,12 +567,13 @@ struct Document {
     }
     // RFC 6901 string form, not URI-fragment form. Empty pointer selects root.
     [[nodiscard]] i64 pointer(Str path) {
-        if (!valid || count <= 0 || count > kMaxNodes) return kNone;
+        if (!valid || count <= 0 || count > limits.max_nodes) return kNone;
         i64 id = 0, pos = 0;
-        if ((path.len.value() != 0 && !path.ptr) || path.len.value() > kMaxBytes) return kNone;
+        if ((path.len.value() != 0 && !path.ptr) || path.len.value() > limits.max_bytes)
+            return kNone;
         while (pos < path.len.value()) {
             if (path.ptr[pos++] != '/') return kNone;
-            Writer token{other};
+            Writer token{other, limits.max_bytes};
             while (pos < path.len.value() && path.ptr[pos] != '/') {
                 char c = path.ptr[pos++];
                 if (c == '~') {
@@ -545,8 +597,8 @@ struct Document {
             } else if (nodes[id].kind == Kind::Object) {
                 i64 found = kNone;
                 for (i64 n = nodes[id].child; n != kNone; n = nodes[n].next) {
-                    if (n < 0 || n >= count || n >= kMaxNodes) return kNone;
-                    Writer decoded{scratch};
+                    if (n < 0 || n >= count || n >= limits.max_nodes) return kNone;
+                    Writer decoded{scratch, limits.max_bytes};
                     if (!string(nodes[n].key, decoded)) return kNone;
                     if (Str{scratch, decoded.len}.eq(key)) {
                         found = n;
@@ -556,7 +608,7 @@ struct Document {
                 id = found;
             } else
                 return kNone;
-            if (id < 0 || id >= count || id >= kMaxNodes) return kNone;
+            if (id < 0 || id >= count || id >= limits.max_nodes) return kNone;
         }
         return id;
     }
@@ -566,7 +618,7 @@ struct Document {
                              Str value = {},
                              bool remove = false,
                              i64 append = kNone) {
-        if (id < 0 || id >= count || id >= kMaxNodes) return false;
+        if (id < 0 || id >= count || id >= limits.max_nodes) return false;
         if (id == replace) {
             if (!remove) w.text(value);
             return w.ok;
@@ -574,7 +626,7 @@ struct Document {
         const Node& n = nodes[id];
         if (n.kind != Kind::Object && n.kind != Kind::Array) {
             if (n.kind == Kind::String) {
-                Writer decoded{scratch};
+                Writer decoded{scratch, limits.max_bytes};
                 if (!string(id, decoded)) return false;
                 return quote({scratch, decoded.len}, w);
             }
@@ -585,12 +637,12 @@ struct Document {
         w.put(obj ? '{' : '[');
         bool first = true;
         for (i64 child = n.child; child != kNone; child = nodes[child].next) {
-            if (child < 0 || child >= count || child >= kMaxNodes) return false;
+            if (child < 0 || child >= count || child >= limits.max_nodes) return false;
             if (child == replace && remove) continue;
             if (!first) w.put(',');
             first = false;
             if (obj) {
-                Writer key{scratch};
+                Writer key{scratch, limits.max_bytes};
                 if (!string(nodes[child].key, key) || !quote({scratch, key.len}, w)) return false;
                 w.put(':');
             }
@@ -659,7 +711,7 @@ inline bool apply(
         return true;
     }
     if (op == Op::At) {
-        if (kind != Kind::Array || number < 0 || number > kMaxNodes) return false;
+        if (kind != Kind::Array || number < 0 || number > d.limits.max_nodes) return false;
         const i64 id = d.at(0, number);
         if (id == kNone) return false;
         view = d.raw(id);
@@ -728,16 +780,15 @@ inline bool apply(
     if (op == Op::Member) {
         if (kind != Kind::Object) return false;
         for (i64 n = d.nodes[0].child; n != kNone; n = d.nodes[n].next) {
-            Writer key{d.scratch};
+            Writer key{d.scratch, d.limits.max_bytes};
             if (!d.string(d.nodes[n].key, key)) return false;
             if (Str{d.scratch, key.len}.eq(b)) return d.write(0, w, n, c);
         }
-        char extra[kMaxBytes];
-        Writer member{extra};
+        Writer member{d.other, d.limits.max_bytes};
         if (!quote(b, member)) return false;
         member.put(':');
         member.text(c);
-        return member.ok && d.write(0, w, kNone, {extra, member.len}, false, 0);
+        return member.ok && d.write(0, w, kNone, {d.other, member.len}, false, 0);
     }
     if (op == Op::Element) {
         return kind == Kind::Array && d.write(0, w, kNone, b, false, 0);

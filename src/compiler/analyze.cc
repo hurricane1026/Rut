@@ -21046,24 +21046,70 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
     } timer_scope(*route);
     const bool saved_allow_respond_effects = route->allow_respond_effects;
     route->allow_respond_effects = false;
-    auto iter =
-        analyze_array_iter_expr(stmt.expr, route, mod, route->locals.data, route->locals.len);
-    route->allow_respond_effects = saved_allow_respond_effects;
-    if (!iter) return core::make_unexpected(iter.error());
-    if (iter->type != HirTypeKind::Array || iter->shape_index >= mod.type_shapes.len)
-        return frontend_error(FrontendError::UnsupportedSyntax,
-                              stmt.expr.span,
-                              lit_str("static for-loop iterator must be an array"));
-    if (!is_static_for_iter_expr(iter.value(), route->locals.data, route->locals.len, 0))
-        return frontend_error(
-            FrontendError::UnsupportedSyntax,
-            stmt.expr.span,
-            lit_str("static for-loop iterator must be a compile-time array literal or alias"));
+    const bool is_range_loop = stmt.expr.kind == AstExprKind::Range;
+    HirForLoop fl{};
+    fl.span = stmt.span;
+    fl.loop_var_name = stmt.name;
+    HirTypeShape elem_shape_storage{};
+    const HirTypeShape* elem_shape_ptr = &elem_shape_storage;
 
-    const auto& iter_shape = mod.type_shapes[iter->shape_index];
-    if (iter_shape.array_elem_shape_index >= mod.type_shapes.len)
-        return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
-    const auto& elem_shape = mod.type_shapes[iter_shape.array_elem_shape_index];
+    if (is_range_loop) {
+        if (stmt.expr.lhs == nullptr || stmt.expr.rhs == nullptr)
+            return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
+        auto start_expr = analyze_expr(
+            *stmt.expr.lhs, route, mod, route->locals.data, route->locals.len, nullptr);
+        if (!start_expr) return core::make_unexpected(start_expr.error());
+        auto end_expr = analyze_expr(
+            *stmt.expr.rhs, route, mod, route->locals.data, route->locals.len, nullptr);
+        if (!end_expr) return core::make_unexpected(end_expr.error());
+        if (start_expr->may_nil || start_expr->may_error || end_expr->may_nil ||
+            end_expr->may_error)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  stmt.expr.span,
+                                  lit_str("range bounds must be non-fallible integers"));
+        if (start_expr->kind == HirExprKind::IntLit && end_expr->type == HirTypeKind::I64)
+            start_expr->type = HirTypeKind::I64;
+        if (end_expr->kind == HirExprKind::IntLit && start_expr->type == HirTypeKind::I64)
+            end_expr->type = HirTypeKind::I64;
+        if ((start_expr->type != HirTypeKind::I32 && start_expr->type != HirTypeKind::I64) ||
+            start_expr->type != end_expr->type)
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                stmt.expr.span,
+                lit_str("range bounds must have matching integer types (i32 or i64)"));
+        fl.is_range = true;
+        fl.range_inclusive = stmt.expr.bool_value;
+        fl.range_start = start_expr.value();
+        fl.range_end = end_expr.value();
+        fl.loop_var_type = start_expr->type;
+        elem_shape_storage.type = start_expr->type;
+    } else {
+        auto iter =
+            analyze_array_iter_expr(stmt.expr, route, mod, route->locals.data, route->locals.len);
+        route->allow_respond_effects = saved_allow_respond_effects;
+        if (!iter) return core::make_unexpected(iter.error());
+        if (iter->type != HirTypeKind::Array || iter->shape_index >= mod.type_shapes.len)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  stmt.expr.span,
+                                  lit_str("static for-loop iterator must be an array"));
+        if (!is_static_for_iter_expr(iter.value(), route->locals.data, route->locals.len, 0))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                stmt.expr.span,
+                lit_str("static for-loop iterator must be a compile-time array literal or alias"));
+
+        const auto& iter_shape = mod.type_shapes[iter->shape_index];
+        if (iter_shape.array_elem_shape_index >= mod.type_shapes.len)
+            return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
+        elem_shape_ptr = &mod.type_shapes[iter_shape.array_elem_shape_index];
+        fl.iter_expr = iter.value();
+        fl.loop_var_type = elem_shape_ptr->type;
+        fl.loop_var_variant_index = elem_shape_ptr->variant_index;
+        fl.loop_var_struct_index = elem_shape_ptr->struct_index;
+        fl.loop_var_shape_index = iter_shape.array_elem_shape_index;
+    }
+    route->allow_respond_effects = saved_allow_respond_effects;
+    const auto& elem_shape = *elem_shape_ptr;
 
     for (u32 li = 0; li < route->locals.len; li++) {
         if (route->locals[li].name.len.value() != 0 && route->locals[li].name.eq(stmt.name))
@@ -21073,15 +21119,6 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
     }
 
     const u32 locals_saved = route->locals.len;
-
-    HirForLoop fl{};
-    fl.span = stmt.span;
-    fl.iter_expr = iter.value();
-    fl.loop_var_name = stmt.name;
-    fl.loop_var_type = elem_shape.type;
-    fl.loop_var_variant_index = elem_shape.variant_index;
-    fl.loop_var_struct_index = elem_shape.struct_index;
-    fl.loop_var_shape_index = iter_shape.array_elem_shape_index;
 
     HirLocal loop_var{};
     loop_var.span = stmt.span;
@@ -21156,6 +21193,52 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             body_uses_loop_control = true;
             continue;
         }
+        if (bstmt.kind == AstStmtKind::Assign) {
+            if (loop.body.has_term)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    bstmt.span,
+                    lit_str("static for-loop body cannot continue after a route terminator"));
+            const HirLocal* target = nullptr;
+            for (i64 li = 0; li < route->locals.len; li++) {
+                if (route->locals[li].name.len != 0 && route->locals[li].name.eq(bstmt.name)) {
+                    target = &route->locals[li];
+                    break;
+                }
+            }
+            if (target == nullptr)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      bstmt.span,
+                                      lit_str("undefined variable in assignment"));
+            if (!target->is_mutable)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      bstmt.span,
+                                      lit_str("cannot assign to immutable 'let' binding"));
+            auto rhs = analyze_expr(
+                bstmt.expr, route, mod, route->locals.data, route->locals.len, nullptr);
+            if (!rhs) return core::make_unexpected(rhs.error());
+            if (rhs->kind == HirExprKind::IntLit && target->type == HirTypeKind::I64 &&
+                !rhs->may_nil && !rhs->may_error)
+                rhs->type = HirTypeKind::I64;
+            if (rhs->may_error || rhs->type != target->type || (rhs->may_nil && !target->may_nil))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      bstmt.expr.span,
+                                      lit_str("assignment value type does not match var"));
+            const i64 assign_index = loop.body.assigns.len;
+            HirAssign assign{};
+            assign.span = bstmt.span;
+            assign.local_ref_index = target->ref_index;
+            assign.value = rhs.value();
+            if (!loop.body.assigns.push(assign))
+                return frontend_error(FrontendError::TooManyItems, bstmt.span);
+            HirForLoopBody::Step step{};
+            step.kind = HirForLoopBody::Step::Kind::Assign;
+            step.index = assign_index;
+            step.span = bstmt.span;
+            if (!loop.body.steps.push(step))
+                return frontend_error(FrontendError::TooManyItems, bstmt.span);
+            continue;
+        }
         if (bstmt.kind == AstStmtKind::Let || bstmt.kind == AstStmtKind::Expr) {
             if (loop.body.has_term)
                 return frontend_error(
@@ -21189,7 +21272,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                         FrontendError::UnsupportedSyntax,
                         bstmt.span,
                         lit_str("tuple destructuring arity does not match the tuple value"));
-                if (!static_for_init_repeatable(init.value()))
+                if (!is_range_loop && !static_for_init_repeatable(init.value()))
                     return frontend_error(
                         FrontendError::UnsupportedSyntax,
                         bstmt.expr.span,
@@ -21300,7 +21383,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 return frontend_error(FrontendError::UnsupportedSyntax, bstmt.span);
             auto typed = apply_declared_type_to_expr(&init.value(), mod, bstmt);
             if (!typed) return core::make_unexpected(typed.error());
-            if (!timer_effect && !static_for_init_repeatable(init.value()))
+            if (!is_range_loop && !timer_effect && !static_for_init_repeatable(init.value()))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
                     bstmt.expr.span,
@@ -21360,7 +21443,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             auto bound = analyze_expr(
                 bstmt.expr, route, mod, route->locals.data, route->locals.len, nullptr);
             if (!bound) return core::make_unexpected(bound.error());
-            if (bstmt.bind_value && !static_for_init_repeatable(bound.value()))
+            if (!is_range_loop && bstmt.bind_value && !static_for_init_repeatable(bound.value()))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
                     bstmt.expr.span,
@@ -21545,6 +21628,10 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     *kind = HirForLoopIf::BranchKind::Continue;
                     return true;
                 }
+                if (branch.kind == AstStmtKind::Assign) {
+                    *kind = HirForLoopIf::BranchKind::Assign;
+                    return true;
+                }
                 return false;
             };
             if (bstmt.then_stmt == nullptr || bstmt.else_stmt == nullptr)
@@ -21607,15 +21694,61 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             auto else_branch = analyze_branch(
                 *bstmt.else_stmt, body_if.else_kind, &body_if.else_term, &body_if.else_body_index);
             if (!else_branch) return core::make_unexpected(else_branch.error());
+            auto analyze_branch_assign = [&](const AstStatement& branch,
+                                             i64* out_index) -> FrontendResult<void> {
+                const HirLocal* target = nullptr;
+                for (i64 li = 0; li < route->locals.len; li++) {
+                    if (route->locals[li].name.len != 0 && route->locals[li].name.eq(branch.name)) {
+                        target = &route->locals[li];
+                        break;
+                    }
+                }
+                if (target == nullptr)
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          branch.span,
+                                          lit_str("undefined variable in assignment"));
+                if (!target->is_mutable)
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          branch.span,
+                                          lit_str("cannot assign to immutable 'let' binding"));
+                auto rhs = analyze_expr(
+                    branch.expr, route, mod, route->locals.data, route->locals.len, nullptr);
+                if (!rhs) return core::make_unexpected(rhs.error());
+                if (rhs->kind == HirExprKind::IntLit && target->type == HirTypeKind::I64 &&
+                    !rhs->may_nil && !rhs->may_error)
+                    rhs->type = HirTypeKind::I64;
+                if (rhs->may_error || rhs->type != target->type ||
+                    (rhs->may_nil && !target->may_nil))
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          branch.expr.span,
+                                          lit_str("assignment value type does not match var"));
+                *out_index = loop.body.assigns.len;
+                HirAssign assign{};
+                assign.span = branch.span;
+                assign.local_ref_index = target->ref_index;
+                assign.value = rhs.value();
+                if (!loop.body.assigns.push(assign))
+                    return frontend_error(FrontendError::TooManyItems, branch.span);
+                return {};
+            };
+            if (body_if.then_kind == HirForLoopIf::BranchKind::Assign) {
+                auto r = analyze_branch_assign(*bstmt.then_stmt, &body_if.then_assign_index);
+                if (!r) return core::make_unexpected(r.error());
+            }
+            if (body_if.else_kind == HirForLoopIf::BranchKind::Assign) {
+                auto r = analyze_branch_assign(*bstmt.else_stmt, &body_if.else_assign_index);
+                if (!r) return core::make_unexpected(r.error());
+            }
             const u32 if_index = loop.body.ifs.len;
             if (!loop.body.ifs.push(body_if))
                 return frontend_error(FrontendError::TooManyItems, bstmt.span);
             // Only an all-terminator branch pair ends the route; loop control in
-            // either branch still ends this iteration, so nothing may follow it.
+            // both branches ends this iteration; Assign branches fall through.
             if (body_if.then_kind == HirForLoopIf::BranchKind::Term &&
                 body_if.else_kind == HirForLoopIf::BranchKind::Term) {
                 loop.body.has_term = true;
-            } else {
+            } else if (body_if.then_kind != HirForLoopIf::BranchKind::Assign &&
+                       body_if.else_kind != HirForLoopIf::BranchKind::Assign) {
                 body_exited = true;
             }
             HirForLoopBody::Step step{};
@@ -22113,7 +22246,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                             }
                             auto typed = apply_declared_type_to_expr(&init.value(), mod, inner);
                             if (!typed) return core::make_unexpected(typed.error());
-                            if (!static_for_init_repeatable(init.value()))
+                            if (!is_range_loop && !static_for_init_repeatable(init.value()))
                                 return frontend_error(
                                     FrontendError::UnsupportedSyntax,
                                     inner.expr.span,
@@ -22568,6 +22701,11 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             continue;
         }
         if (bstmt.kind == AstStmtKind::For) {
+            if (is_range_loop || bstmt.expr.kind == AstExprKind::Range)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    bstmt.span,
+                    lit_str("nested for loops are supported only for static array loops"));
             if (loop.body.has_term)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
@@ -27717,6 +27855,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     }
                 }
                 local.type = init->type;
+                local.is_mutable = stmt.is_mutable;
+                if (stmt.is_mutable &&
+                    (init->kind == HirExprKind::WaitResult || init->type == HirTypeKind::Array ||
+                     init->type == HirTypeKind::Response))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        stmt.expr.span,
+                        lit_str("var binding does not support wait, array, or Response values"));
                 local.is_wait_result = init->is_wait_result;
                 local.wait_event_kind = init->wait_event_kind;
                 local.wait_payload = init->wait_payload;
@@ -27745,6 +27891,41 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 local.shape_index = init->shape_index;
                 local.init = init.value();
                 if (!route.locals.push(local))
+                    return frontend_error(FrontendError::TooManyItems, stmt.span);
+                continue;
+            }
+            if (stmt.kind == AstStmtKind::Assign) {
+                const HirLocal* target = nullptr;
+                for (i64 li = 0; li < route.locals.len; li++) {
+                    if (route.locals[li].name.len != 0 && route.locals[li].name.eq(stmt.name)) {
+                        target = &route.locals[li];
+                        break;
+                    }
+                }
+                if (target == nullptr)
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          stmt.span,
+                                          lit_str("undefined variable in assignment"));
+                if (!target->is_mutable)
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          stmt.span,
+                                          lit_str("cannot assign to immutable 'let' binding"));
+                auto rhs = analyze_expr(
+                    stmt.expr, &route, mod, route.locals.data, route.locals.len, nullptr);
+                if (!rhs) return core::make_unexpected(rhs.error());
+                if (rhs->kind == HirExprKind::IntLit && target->type == HirTypeKind::I64 &&
+                    !rhs->may_nil && !rhs->may_error)
+                    rhs->type = HirTypeKind::I64;
+                if (rhs->may_error || rhs->type != target->type ||
+                    (rhs->may_nil && !target->may_nil))
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          stmt.expr.span,
+                                          lit_str("assignment value type does not match var"));
+                HirAssign assign{};
+                assign.span = stmt.span;
+                assign.local_ref_index = target->ref_index;
+                assign.value = rhs.value();
+                if (!route.assigns.push(assign))
                     return frontend_error(FrontendError::TooManyItems, stmt.span);
                 continue;
             }

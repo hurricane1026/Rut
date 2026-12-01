@@ -186,7 +186,7 @@ Runnable example: [string-core.rut](../examples/string-core.rut).
 
 ```swift
 let x = 42                    // immutable (default)
-var n = 0                     // ⏳ mutable, handler-local only
+var n = 0                     // mutable, route-handler-local only (reassigned with `n = expr`)
 const key = env("SECRET")     // must be compile-time evaluable
 
 if cond { ... } else { ... }              // bool branch — always braces
@@ -208,6 +208,11 @@ for item in [1, 2, 3] {                   // static array literal or route-local
     guard item > 0 else { return 400 }    // break/continue: body stmt, guard else,
                                           // single-stmt if branch; still no while
 }
+
+for i in 0..<n {                          // bounded runtime integer range (`..<` or `...`,
+                                          // verifier-proven bound <= 1024 iterations)
+    n = n + 1                             // supports `var` reassignment, `break`, `continue`,
+}                                         // `guard`, and `if` branches; still no `while`
 
 defer conn.close()                        // ⏳ runs on every exit path, LIFO (no defer in parser yet)
 ```

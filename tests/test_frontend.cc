@@ -51767,3 +51767,68 @@ TEST(frontend, upstream_health_probe_tls_identity) {
         CHECK_FALSE(analyze_file_heap(parsed.value()));
     }
 }
+
+TEST(frontend, configurable_ast_limits_and_var_range_loops) {
+    // Route with 25 statements fails under default AstLimits (20) and succeeds at 32.
+    std::string many_stmts = "route GET \"/many\" {\n";
+    for (int i = 0; i < 24; ++i) {
+        many_stmts += "    let v" + std::to_string(i) + " = " + std::to_string(i) + "\n";
+    }
+    many_stmts += "    return 200\n}\n";
+    auto many_lexed = lex(lit(many_stmts.c_str()));
+    REQUIRE(many_lexed);
+    auto default_parsed = parse_file(many_lexed.value());
+    CHECK_FALSE(default_parsed);
+    AstLimits custom_limits{};
+    custom_limits.max_route_statements = 32;
+    auto custom_parsed = parse_file(many_lexed.value(), custom_limits);
+    REQUIRE(custom_parsed);
+    delete custom_parsed.value();
+
+    // Top-level var is rejected.
+    auto top_var = lex(lit("var g = 0\nroute GET \"/\" { return 200 }\n"));
+    REQUIRE(top_var);
+    CHECK_FALSE(parse_file(top_var.value()));
+
+    // Assigning to immutable let is rejected.
+    auto assign_let = lex(lit("route GET \"/\" { let x = 1\nx = 2\nreturn 200 }\n"));
+    REQUIRE(assign_let);
+    auto assign_let_ast = parse_file_heap(assign_let.value());
+    REQUIRE(assign_let_ast);
+    CHECK_FALSE(analyze_file_heap(assign_let_ast.value()));
+
+    // Nested range loop is rejected.
+    auto nested =
+        lex(lit("route GET \"/\" {\n"
+                "    for i in 0..<3 {\n"
+                "        for j in 0..<2 { return 200 }\n"
+                "    }\n"
+                "    return 200\n"
+                "}\n"));
+    REQUIRE(nested);
+    auto nested_ast = parse_file_heap(nested.value());
+    REQUIRE(nested_ast);
+    CHECK_FALSE(analyze_file_heap(nested_ast.value()));
+
+    // Valid var + bounded range loop compiles and verifies.
+    auto valid =
+        lex(lit("route GET \"/\" {\n"
+                "    var total = 0\n"
+                "    for i in 0..<5 {\n"
+                "        total = total + i\n"
+                "    }\n"
+                "    if total == 10 { return 200 } else { return 400 }\n"
+                "}\n"));
+    REQUIRE(valid);
+    auto valid_ast = parse_file_heap(valid.value());
+    REQUIRE(valid_ast);
+    auto hir = analyze_file_heap(valid_ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto verification = rir::verify_module(rir.module);
+    CHECK(verification.ok);
+    rir.destroy();
+}

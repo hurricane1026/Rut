@@ -558,20 +558,37 @@ struct Parser {
         return owned;
     }
 
+    bool push_block_stmt(AstStatement& block, AstStatement* stmt) {
+        if (block.block_stmts.len >= file->limits.max_block_statements) return false;
+        return block.block_stmts.push(stmt);
+    }
+
+    bool push_route_stmt(FixedVec<AstStatement*, AstRouteDecl::kMaxStatementsCap>& stmts,
+                         AstStatement* stmt) {
+        if (stmts.len >= file->limits.max_route_statements) return false;
+        return stmts.push(stmt);
+    }
+
+    bool push_file_item(const AstItem& item) {
+        if (file->items.len >= file->limits.max_items) return false;
+        return file->items.push(item);
+    }
+
     FrontendResult<AstExpr*> alloc_expr(const AstExpr& expr) {
-        if (!file->expr_pool.push(expr))
+        if (file->expr_pool.len >= file->limits.max_expr_pool || !file->expr_pool.push(expr))
             return frontend_error(FrontendError::TooManyItems, expr.span);
         return &file->expr_pool[file->expr_pool.len - 1];
     }
 
     FrontendResult<AstStatement*> alloc_stmt(const AstStatement& stmt) {
-        if (!file->stmt_pool.push(stmt))
+        if (file->stmt_pool.len >= file->limits.max_stmt_pool || !file->stmt_pool.push(stmt))
             return frontend_error(FrontendError::TooManyItems, stmt.span);
         return &file->stmt_pool[file->stmt_pool.len - 1];
     }
 
     FrontendResult<AstTypeRef*> alloc_type(const AstTypeRef& type) {
-        if (!file->type_pool.push(type)) return frontend_error(FrontendError::TooManyItems, Span{});
+        if (file->type_pool.len >= file->limits.max_type_pool || !file->type_pool.push(type))
+            return frontend_error(FrontendError::TooManyItems, Span{});
         return &file->type_pool[file->type_pool.len - 1];
     }
 
@@ -595,7 +612,7 @@ struct Parser {
                 arm_body_stops_cross_line_dot = saved_dot_stop;
                 return core::make_unexpected(inner_ptr.error());
             }
-            if (!block.block_stmts.push(inner_ptr.value())) {
+            if (!push_block_stmt(block, inner_ptr.value())) {
                 arm_body_stops_cross_line_dot = saved_dot_stop;
                 return frontend_error(FrontendError::TooManyItems, inner->span);
             }
@@ -653,7 +670,7 @@ struct Parser {
             }
             auto ptr = alloc_stmt(st);
             if (!ptr) return core::make_unexpected(ptr.error());
-            if (!block.block_stmts.push(ptr.value()))
+            if (!push_block_stmt(block, ptr.value()))
                 return frontend_error(FrontendError::TooManyItems, st.span);
         }
         auto rbrace = expect(TokenType::RBrace);
@@ -1751,8 +1768,30 @@ struct Parser {
         return lhs.value();
     }
 
-    FrontendResult<AstExpr> parse_eq_expr() {
+    FrontendResult<AstExpr> parse_range_expr() {
         auto lhs = parse_add_expr();
+        if (!lhs) return core::make_unexpected(lhs.error());
+        if (cur().type != TokenType::DotDotLt && cur().type != TokenType::DotDotDot)
+            return lhs.value();
+        const bool inclusive = take(TokenType::DotDotDot);
+        if (!inclusive) take(TokenType::DotDotLt);
+        auto rhs = parse_add_expr();
+        if (!rhs) return core::make_unexpected(rhs.error());
+        auto lhs_ptr = alloc_expr(lhs.value());
+        if (!lhs_ptr) return core::make_unexpected(lhs_ptr.error());
+        auto rhs_ptr = alloc_expr(rhs.value());
+        if (!rhs_ptr) return core::make_unexpected(rhs_ptr.error());
+        AstExpr expr{};
+        expr.kind = AstExprKind::Range;
+        expr.bool_value = inclusive;
+        expr.lhs = lhs_ptr.value();
+        expr.rhs = rhs_ptr.value();
+        expr.span = Span{lhs->span.start, rhs->span.end, lhs->span.line, lhs->span.col};
+        return expr;
+    }
+
+    FrontendResult<AstExpr> parse_eq_expr() {
+        auto lhs = parse_range_expr();
         if (!lhs) return core::make_unexpected(lhs.error());
         TokenType op = TokenType::Error;
         if (take(TokenType::EqEq))
@@ -1769,7 +1808,7 @@ struct Parser {
             op = TokenType::Gt;
         else
             return lhs.value();
-        auto rhs = parse_add_expr();
+        auto rhs = parse_range_expr();
         if (!rhs) return core::make_unexpected(rhs.error());
         auto lhs_ptr = alloc_expr(lhs.value());
         if (!lhs_ptr) return core::make_unexpected(lhs_ptr.error());
@@ -1938,7 +1977,20 @@ struct Parser {
             stmt.span = Span{start.start, init->span.end, start.line, start.col};
             return stmt;
         }
-        if (take(TokenType::KwLet)) {
+        if (cur().type == TokenType::Ident && peek().type == TokenType::Eq) {
+            const Token ident = cur();
+            pos += 2;  // consume ident and '='
+            auto rhs = parse_expr();
+            if (!rhs) return core::make_unexpected(rhs.error());
+            AstStatement stmt{};
+            stmt.kind = AstStmtKind::Assign;
+            stmt.name = ident.text;
+            stmt.expr = rhs.value();
+            stmt.span = Span{start.start, rhs->span.end, start.line, start.col};
+            return stmt;
+        }
+        if (take(TokenType::KwLet) || take(TokenType::KwVar)) {
+            const bool is_mutable = prev().type == TokenType::KwVar;
             auto name = expect(TokenType::Ident);
             if (!name) return core::make_unexpected(name.error());
             AstTypeRef type_ref{};
@@ -1955,6 +2007,7 @@ struct Parser {
             if (!init) return core::make_unexpected(init.error());
             AstStatement stmt{};
             stmt.kind = AstStmtKind::Let;
+            stmt.is_mutable = is_mutable;
             stmt.name = name.value()->text;
             stmt.has_type = has_type;
             stmt.type = type_ref;
@@ -4136,7 +4189,7 @@ struct Parser {
                     while (true) {
                         auto endpoint = expect(TokenType::StringLit);
                         if (!endpoint) return core::make_unexpected(endpoint.error());
-                        if (item.upstream.failover_count >= AstUpstreamDecl::kMaxBackends)
+                        if (item.upstream.failover_count >= file->limits.max_upstream_backends)
                             return frontend_error(FrontendError::TooManyItems,
                                                   span_from(*endpoint.value()));
                         item.upstream.failover_lits[item.upstream.failover_count++] =
@@ -4160,7 +4213,7 @@ struct Parser {
                         auto endpoint = expect(TokenType::StringLit);
                         if (!endpoint) return core::make_unexpected(endpoint.error());
                         const u32 index = item.upstream.backend_count;
-                        if (index >= AstUpstreamDecl::kMaxBackends)
+                        if (index >= file->limits.max_upstream_backends)
                             return frontend_error(FrontendError::TooManyItems,
                                                   span_from(*endpoint.value()));
                         const bool has_weight = take(TokenType::Colon);
@@ -4980,7 +5033,7 @@ struct Parser {
                     if (!inner) return core::make_unexpected(inner.error());
                     auto inner_ptr = alloc_stmt(inner.value());
                     if (!inner_ptr) return core::make_unexpected(inner_ptr.error());
-                    if (!block.block_stmts.push(inner_ptr.value()))
+                    if (!push_block_stmt(block, inner_ptr.value()))
                         return frontend_error(FrontendError::TooManyItems, inner->span);
                     continue;
                 }
@@ -4990,7 +5043,7 @@ struct Parser {
                     if (!inner) return core::make_unexpected(inner.error());
                     auto inner_ptr = alloc_stmt(inner.value());
                     if (!inner_ptr) return core::make_unexpected(inner_ptr.error());
-                    if (!block.block_stmts.push(inner_ptr.value()))
+                    if (!push_block_stmt(block, inner_ptr.value()))
                         return frontend_error(FrontendError::TooManyItems, inner->span);
                     continue;
                 }
@@ -4999,7 +5052,7 @@ struct Parser {
                     if (!inner) return core::make_unexpected(inner.error());
                     auto inner_ptr = alloc_stmt(inner.value());
                     if (!inner_ptr) return core::make_unexpected(inner_ptr.error());
-                    if (!block.block_stmts.push(inner_ptr.value()))
+                    if (!push_block_stmt(block, inner_ptr.value()))
                         return frontend_error(FrontendError::TooManyItems, inner->span);
                     break;
                 }
@@ -5008,7 +5061,7 @@ struct Parser {
                     if (!inner) return core::make_unexpected(inner.error());
                     auto inner_ptr = alloc_stmt(inner.value());
                     if (!inner_ptr) return core::make_unexpected(inner_ptr.error());
-                    if (!block.block_stmts.push(inner_ptr.value()))
+                    if (!push_block_stmt(block, inner_ptr.value()))
                         return frontend_error(FrontendError::TooManyItems, inner->span);
                     break;
                 }
@@ -5712,7 +5765,8 @@ struct Parser {
             AstStructDecl::FieldDecl field{};
             field.name = field_name.value()->text;
             field.type = field_type.value();
-            if (!item.struct_decl.fields.push(field))
+            if (item.struct_decl.fields.len >= file->limits.max_struct_fields ||
+                !item.struct_decl.fields.push(field))
                 return frontend_error(FrontendError::TooManyItems, span_from(*field_name.value()));
             take(TokenType::Comma);
         }
@@ -6255,7 +6309,7 @@ struct Parser {
             if (!stmt) return core::make_unexpected(stmt.error());
             auto stmt_ptr = alloc_stmt(stmt.value());
             if (!stmt_ptr) return core::make_unexpected(stmt_ptr.error());
-            if (!item.route.statements.push(stmt_ptr.value()))
+            if (!push_route_stmt(item.route.statements, stmt_ptr.value()))
                 return frontend_error(FrontendError::TooManyItems, stmt.value().span);
             // Break/continue parse here so analyze can report the dedicated
             // "only inside a static for-loop body" diagnostic instead of a
@@ -6263,7 +6317,8 @@ struct Parser {
             if (stmt->kind != AstStmtKind::Let && stmt->kind != AstStmtKind::Guard &&
                 stmt->kind != AstStmtKind::Wait && stmt->kind != AstStmtKind::For &&
                 stmt->kind != AstStmtKind::Expr && stmt->kind != AstStmtKind::Notify &&
-                stmt->kind != AstStmtKind::Break && stmt->kind != AstStmtKind::Continue)
+                stmt->kind != AstStmtKind::Break && stmt->kind != AstStmtKind::Continue &&
+                stmt->kind != AstStmtKind::Assign)
                 break;
         }
         auto rbrace = expect(TokenType::RBrace);
@@ -6833,7 +6888,7 @@ struct Parser {
             if (!stmt) return core::make_unexpected(stmt.error());
             auto stmt_ptr = alloc_stmt(stmt.value());
             if (!stmt_ptr) return core::make_unexpected(stmt_ptr.error());
-            if (!item.timer.statements.push(stmt_ptr.value()))
+            if (!push_route_stmt(item.timer.statements, stmt_ptr.value()))
                 return frontend_error(FrontendError::TooManyItems, span_from(cur()));
         }
         auto rbrace = expect(TokenType::RBrace);
@@ -6928,7 +6983,7 @@ struct Parser {
                 if (!entry->route.decorators.push(entry_decorators[i]))
                     return frontend_error(FrontendError::TooManyItems, entry_decorators[i].span);
             }
-            if (!file->items.push(entry.value()))
+            if (!push_file_item(entry.value()))
                 return frontend_error(FrontendError::TooManyItems, entry->span);
             emitted++;
         }
@@ -6942,8 +6997,28 @@ struct Parser {
 
 }  // namespace
 
-FrontendResult<AstFile*> parse_file(const LexedTokens& tokens) {
+FrontendResult<AstFile*> parse_file(const LexedTokens& tokens, AstLimits limits) {
     auto file = std::make_unique<AstFile>();
+    if (limits.max_items == 0 || limits.max_items > AstFile::kMaxItemsCap)
+        limits.max_items = AstFile::kMaxItemsCap;
+    if (limits.max_expr_pool == 0 || limits.max_expr_pool > AstFile::kMaxExprPoolCap)
+        limits.max_expr_pool = AstFile::kMaxExprPoolCap;
+    if (limits.max_stmt_pool == 0 || limits.max_stmt_pool > AstFile::kMaxStmtPoolCap)
+        limits.max_stmt_pool = AstFile::kMaxStmtPoolCap;
+    if (limits.max_type_pool == 0 || limits.max_type_pool > AstFile::kMaxTypePoolCap)
+        limits.max_type_pool = AstFile::kMaxTypePoolCap;
+    if (limits.max_route_statements == 0 ||
+        limits.max_route_statements > AstRouteDecl::kMaxStatementsCap)
+        limits.max_route_statements = AstRouteDecl::kMaxStatementsCap;
+    if (limits.max_block_statements == 0 ||
+        limits.max_block_statements > AstStatement::kMaxBlockStatementsCap)
+        limits.max_block_statements = AstStatement::kMaxBlockStatementsCap;
+    if (limits.max_upstream_backends == 0 ||
+        limits.max_upstream_backends > AstUpstreamDecl::kMaxBackendsCap)
+        limits.max_upstream_backends = AstUpstreamDecl::kMaxBackendsCap;
+    if (limits.max_struct_fields == 0 || limits.max_struct_fields > AstStructDecl::kMaxFieldsCap)
+        limits.max_struct_fields = AstStructDecl::kMaxFieldsCap;
+    file->limits = limits;
     Parser p{};
     p.toks = &tokens;
     p.file = file.get();
@@ -7057,13 +7132,18 @@ FrontendResult<AstFile*> parse_file(const LexedTokens& tokens) {
                     item = p.parse_impl();
                     break;
                 }
+                if (p.cur().type == TokenType::KwVar)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        Parser::span_from(p.cur()),
+                        lit_str("var is allowed only inside func/handler bodies"));
                 if (p.cur().type == TokenType::Eof)
                     return frontend_error(FrontendError::UnexpectedEof, Parser::span_from(p.cur()));
                 return frontend_error(
                     FrontendError::UnexpectedToken, Parser::span_from(p.cur()), p.cur().text);
         }
         if (!item) return core::make_unexpected(item.error());
-        if (!file->items.push(item.value()))
+        if (!p.push_file_item(item.value()))
             return frontend_error(FrontendError::TooManyItems, item.value().span);
     }
     return file.release();

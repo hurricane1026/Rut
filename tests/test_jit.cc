@@ -35293,3 +35293,146 @@ TEST(jit, string_length_i32_boundary_traps_invalid_carriers) {
     engine.shutdown();
 }
 #endif
+
+TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels) {
+    static constexpr const char* kSource = R"(
+        route GET "/sum" {
+            let n = parseInt(req.query("n").or("0")).or(0)
+            var acc = 0
+            for i in 0..<n {
+                guard i != 2 else { continue }
+                acc = acc + i
+                guard acc <= 20 else { break }
+            }
+            if acc == 13 { return 200 } else { return 400 }
+        }
+        route GET "/closed" {
+            let n = parseInt(req.query("n").or("0")).or(0)
+            var acc = 0
+            for i in 1...n {
+                acc = acc + i
+            }
+            if acc == 15 { return 200 } else { return 400 }
+        }
+        route GET "/rules" {
+            let raw = req.header("X-Rules").or("[]")
+            guard let doc = json.parse(raw) else { return 400 }
+            let count = json.count(doc).or(0)
+            var blocked = 0
+            for i in 0..<count {
+                guard let elem = json.at(doc, i) else { continue }
+                let text = json.string(elem).or("")
+                if text == "deny" { blocked = blocked + 1 } else { blocked = blocked }
+            }
+            if blocked > 0 { return 403 } else { return 200 }
+        }
+        route GET "/range_cap" {
+            var count = 0
+            for i in -9000000000000000000..<9000000000000000000 {
+                count = count + 1
+            }
+            if count == 1024 { return 200 } else { return 400 }
+        }
+    )";
+
+    auto lexed = lex(lit(kSource));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto verification = rir::verify_module(rir.module);
+    REQUIRE(verification.ok);
+
+    for (int opt = 0; opt <= 1; ++opt) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt == 0 ? OptLevel::O0 : OptLevel::O2;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+        auto sum_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        auto closed_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+        auto rules_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
+        auto range_cap_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_3"));
+        REQUIRE(sum_fn);
+        REQUIRE(closed_fn);
+        REQUIRE(rules_fn);
+        REQUIRE(range_cap_fn);
+
+        auto conn = std::make_unique<ConnectionBase>();
+        SlicePool pool;
+        REQUIRE(pool.init(64));
+        conn->json_arena.backend.pool = &pool;
+
+        // 0..<6 skipping 2: 0 + 1 + 3 + 4 + 5 = 13 -> 200
+        const char* req_sum_ok = "GET /sum?n=6 HTTP/1.1\r\nHost: local\r\n\r\n";
+        auto r1 = HandlerResult::unpack(sum_fn(conn.get(),
+                                               nullptr,
+                                               reinterpret_cast<const u8*>(req_sum_ok),
+                                               strlen(req_sum_ok),
+                                               nullptr));
+        CHECK_EQ(r1.status_code, 200u);
+
+        // 0..<4 skipping 2: 0 + 1 + 3 = 4 != 13 -> 400
+        const char* req_sum_other = "GET /sum?n=4 HTTP/1.1\r\nHost: local\r\n\r\n";
+        auto r2 = HandlerResult::unpack(sum_fn(conn.get(),
+                                               nullptr,
+                                               reinterpret_cast<const u8*>(req_sum_other),
+                                               strlen(req_sum_other),
+                                               nullptr));
+        CHECK_EQ(r2.status_code, 400u);
+
+        // 1...5: 1 + 2 + 3 + 4 + 5 = 15 -> 200
+        const char* req_closed = "GET /closed?n=5 HTTP/1.1\r\nHost: local\r\n\r\n";
+        auto r3 = HandlerResult::unpack(closed_fn(conn.get(),
+                                                  nullptr,
+                                                  reinterpret_cast<const u8*>(req_closed),
+                                                  strlen(req_closed),
+                                                  nullptr));
+        CHECK_EQ(r3.status_code, 200u);
+
+        // A mathematically valid span larger than i64 saturates at the verified loop cap.
+        const char* req_range_cap = "GET /range_cap HTTP/1.1\r\nHost: local\r\n\r\n";
+        auto range_cap_result =
+            HandlerResult::unpack(range_cap_fn(conn.get(),
+                                               nullptr,
+                                               reinterpret_cast<const u8*>(req_range_cap),
+                                               strlen(req_range_cap),
+                                               nullptr));
+        CHECK_EQ(range_cap_result.status_code, 200u);
+
+        // Empty range 1...0: acc = 0 != 15 -> 400
+        const char* req_empty = "GET /closed?n=0 HTTP/1.1\r\nHost: local\r\n\r\n";
+        auto r4 = HandlerResult::unpack(closed_fn(conn.get(),
+                                                  nullptr,
+                                                  reinterpret_cast<const u8*>(req_empty),
+                                                  strlen(req_empty),
+                                                  nullptr));
+        CHECK_EQ(r4.status_code, 400u);
+
+        // Dynamic rule list validation in pure .rut: ["allow","deny","allow"] -> 403
+        const char* req_deny =
+            "GET /rules HTTP/1.1\r\nHost: local\r\nX-Rules: [\"allow\",\"deny\",\"allow\"]\r\n\r\n";
+        auto r5 = HandlerResult::unpack(rules_fn(
+            conn.get(), nullptr, reinterpret_cast<const u8*>(req_deny), strlen(req_deny), nullptr));
+        CHECK_EQ(r5.status_code, 403u);
+
+        const char* req_allow =
+            "GET /rules HTTP/1.1\r\nHost: local\r\nX-Rules: [\"allow\",\"ok\"]\r\n\r\n";
+        auto r6 = HandlerResult::unpack(rules_fn(conn.get(),
+                                                 nullptr,
+                                                 reinterpret_cast<const u8*>(req_allow),
+                                                 strlen(req_allow),
+                                                 nullptr));
+        CHECK_EQ(r6.status_code, 200u);
+
+        engine.shutdown();
+    }
+    rir.destroy();
+}
