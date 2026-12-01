@@ -49,27 +49,26 @@ inline bool access_log_sink_path_valid(Str path) {
 
     constexpr auto kOne = range_int<1, 2>{};
     range_int<1, __int128_t{kAccessLogSinkPathMax} + 2> segment_start;
-    for (i64 i = 1; i <= path.len.value(); i++) {
-        if (i != path.len.value()) {
-            const char c = path.ptr[i];
-            const bool allowed = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                                 (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' ||
-                                 c == '/';
-            if (!allowed) return false;
-            if (c != '/') continue;
-        }
-
+    const auto finish_segment = [&](i64 end) {
         range_int<1, __int128_t{kAccessLogSinkPathMax} + 1> position;
-        if (!position.try_set(i)) return false;
+        if (!position.try_set(end)) return false;
         const auto kSegmentLength = (position - segment_start).value();
-        if (kSegmentLength == 0 ||
+        if (kSegmentLength <= 0 ||
             (kSegmentLength == 1 && path.ptr[segment_start.index()] == '.') ||
             (kSegmentLength == 2 && path.ptr[segment_start.index()] == '.' &&
              path.ptr[(segment_start + kOne).index()] == '.'))
             return false;
         segment_start = position + kOne;
+        return true;
+    };
+    for (i64 i = 1; i < path.len.value(); i++) {
+        const char c = path.ptr[i];
+        const bool allowed = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                             (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '/';
+        if (!allowed) return false;
+        if (c == '/' && !finish_segment(i)) return false;
     }
-    return true;
+    return finish_segment(path.len.value());
 }
 
 inline bool access_log_sink_spec_valid(const AccessLogSinkSpec& spec) {

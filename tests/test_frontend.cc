@@ -1363,6 +1363,10 @@ TEST(frontend, access_log_path_boundaries_and_invalid_inventory_fail_closed) {
         "/",
         "/dev/stderr",
         "/a//b",
+        "/.",
+        "/..",
+        "/a/.",
+        "/a/..",
         "/a/./b",
         "/a/../b",
         "/a/",
@@ -1390,6 +1394,18 @@ TEST(frontend, access_log_path_boundaries_and_invalid_inventory_fail_closed) {
     CHECK_FALSE(access_log_sink_path_valid({"", 0}));
     CHECK_FALSE(access_log_sink_path_valid({"/", 1}));
     CHECK(access_log_sink_path_valid({"/a", 2}));
+    for (const char* path : {"/.hidden", "/a/.hidden", "/a/..hidden"}) {
+        std::string source = make_source(path);
+        range_int<0, __int128_t{UINT32_MAX} + 1> source_length;
+        REQUIRE(source_length.try_set(source.size()));
+        auto tokens = lex({source.data(), source_length.to<u32>()});
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        CHECK(hir->has_access_log);
+    }
     const char embedded_nul[] = {'/', 'a', '\0', 'b'};
     CHECK_FALSE(access_log_sink_path_valid({embedded_nul, sizeof(embedded_nul)}));
 }
