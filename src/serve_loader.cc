@@ -174,9 +174,9 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
     candidate.present = true;
     candidate.format = decl.format;
     candidate.publication = decl.publication;
-    candidate.path_len = static_cast<u16>(decl.path.len.value());
+    if (!decl.path.len.to(&candidate.path_len)) return false;
     for (u32 i = 0; i < decl.path.len.value(); i++) candidate.path[i] = decl.path.ptr[i];
-    candidate.path[decl.path.len.value()] = '\0';
+    candidate.path[decl.path.len.index()] = '\0';
     if (!access_log_sink_spec_valid(candidate)) return false;
     out = candidate;
     return true;
@@ -496,7 +496,7 @@ bool load_rut_program(const char* path,
             if (route.path.len.value() >= RouteEntry::kMaxPathLen) return false;
             char path[RouteEntry::kMaxPathLen];
             for (u32 j = 0; j < route.path.len.value(); j++) path[j] = route.path.ptr[j];
-            path[route.path.len.value()] = '\0';
+            path[route.path.len.index()] = '\0';
             const u32 max_msg = route.ws_handler.max_message_size != 0
                                     ? route.ws_handler.max_message_size
                                     : kWsDefaultMaxMessageSize;
@@ -513,7 +513,7 @@ bool load_rut_program(const char* path,
                 if (!bytes) return false;
                 for (u32 j = 0; j < expr.str_value.len.value(); j++)
                     bytes[j] = expr.str_value.ptr[j];
-                bytes[expr.str_value.len.value()] = '\0';
+                bytes[expr.str_value.len.index()] = '\0';
                 result = {bytes, expr.str_value.len.value()};
                 return true;
             };
@@ -558,7 +558,7 @@ bool load_rut_program(const char* path,
                         if (!bytes) return false;
                         for (u32 j = 0; j < source.source_path.len.value(); j++)
                             bytes[j] = source.source_path.ptr[j];
-                        bytes[source.source_path.len.value()] = '\0';
+                        bytes[source.source_path.len.index()] = '\0';
                         result.source_path = {bytes, source.source_path.len.value()};
                         break;
                     }
@@ -572,7 +572,7 @@ bool load_rut_program(const char* path,
                         if (!bytes) return false;
                         for (u32 j = 0; j < source.source_path.len.value(); j++)
                             bytes[j] = source.source_path.ptr[j];
-                        bytes[source.source_path.len.value()] = '\0';
+                        bytes[source.source_path.len.index()] = '\0';
                         result.source_path = {bytes, source.source_path.len.value()};
                         break;
                     }
@@ -609,7 +609,7 @@ bool load_rut_program(const char* path,
                 if (!bytes) return false;
                 for (u32 j = 0; j < expr.str_value.len.value(); j++)
                     bytes[j] = expr.str_value.ptr[j];
-                bytes[expr.str_value.len.value()] = '\0';
+                bytes[expr.str_value.len.index()] = '\0';
                 result = {bytes, expr.str_value.len.value()};
                 return true;
             };
@@ -621,7 +621,7 @@ bool load_rut_program(const char* path,
                 char* bytes = out.rir.arena.alloc_array<char>(kSource.len.value() + 1);
                 if (bytes == nullptr) return false;
                 __builtin_memcpy(bytes, kSource.ptr, kSource.len.value());
-                bytes[kSource.len.value()] = '\0';
+                bytes[kSource.len.index()] = '\0';
                 subprotocol = {bytes, kSource.len.value()};
             }
             Str close_reason{};

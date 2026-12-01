@@ -685,10 +685,10 @@ bool RouteConfig::set_upstream_health_check(u32 uid,
         return false;
     up.hc_headers = headers;
     for (u32 i = 0; i < https_sni.len.value(); ++i) up.hc_https_sni[i] = https_sni.ptr[i];
-    up.hc_https_sni[https_sni.len.value()] = 0;
+    up.hc_https_sni[https_sni.len.index()] = 0;
     up.hc_https_sni_len = https_sni.len.value();
     for (u32 i = 0; i < host.len.value(); ++i) up.hc_host[i] = host.ptr[i];
-    up.hc_host[host.len.value()] = '\0';
+    up.hc_host[host.len.index()] = '\0';
     up.hc_host_len = host.len.value();
     for (u32 i = 0; i < path_len; i++) up.hc_path[i] = path[i];
     up.hc_path[path_len] = '\0';
@@ -847,12 +847,12 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
     r.status_code = 0;
     r.fn = fn;
     if (host.len.value() != 0 && !route_host_pattern_valid(host)) return false;
-    r.host_len = static_cast<u16>(host.len.value());
+    if (!host.len.to(&r.host_len)) return false;
     if (host.len.value() != 0 && host.ptr[0] == '[') {
         if (!route_host_from_authority(host, r.host, &r.host_len)) return false;
     } else {
         for (u32 i = 0; i < host.len.value(); i++) r.host[i] = route_host_lower(host.ptr[i]);
-        r.host[host.len.value()] = '\0';
+        r.host[host.len.index()] = '\0';
     }
     r.needs_req_body = needs_req_body;
     r.needs_password_gateway = 0;

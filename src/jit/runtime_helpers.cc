@@ -607,8 +607,9 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(void* connection,
     if (!arena.backend.pool || (!arena.current && !arena.init(arena.backend.pool)) ||
         arena.space_used() > 262144 - result.len.value())
         return 0;
-    auto* storage = static_cast<char*>(arena.alloc(result.len.value()));
-    if (!storage) return 0;
+    void* raw_storage = arena.alloc(result.len.value());
+    if (!raw_storage) return 0;
+    auto* storage = ::new (raw_storage) char[result.len.index()];
     __builtin_memcpy(storage, result.ptr, result.len.value());
     *has = 1;
     *out = storage;
@@ -1708,13 +1709,13 @@ void rut_helper_cache_get(u32 instance, u32 key_ip, u8* out_has, i64* out_val) {
     *out_val = 0;
 }
 
-i64 rut_helper_timer_schedule(const char* name, i64 length, i64 delay) {
+[[nodiscard]] i64 rut_helper_timer_schedule(const char* name, i64 length, i64 delay) {
     u32 physical_length = 0;
     if (!valid_helper_span(name, length) || !range_int{length}.to(&physical_length))
-        return std::to_underlying(TimerScheduleFailure::Unavailable);
+        return timer_schedule_failure_code(TimerScheduleFailure::Unavailable);
     const auto control = rut::active_timer_control;
     return control.schedule ? control.schedule(control.context, name, physical_length, delay)
-                            : static_cast<i64>(TimerScheduleFailure::Unavailable);
+                            : timer_schedule_failure_code(TimerScheduleFailure::Unavailable);
 }
 
 i64 rut_helper_timer_change(i64 handle, i64 delay, u32 cancel) {
@@ -1722,7 +1723,7 @@ i64 rut_helper_timer_change(i64 handle, i64 delay, u32 cancel) {
     return control.change && control.change(control.context, handle, delay, cancel != 0) ? 1 : 0;
 }
 
-i64 rut_helper_timer_cancel(const char* name, i64 length) {
+[[nodiscard]] i64 rut_helper_timer_cancel(const char* name, i64 length) {
     u32 physical_length = 0;
     if (!valid_helper_span(name, length) || !range_int{length}.to(&physical_length)) return 0;
     const auto control = rut::active_timer_control;
@@ -3190,9 +3191,19 @@ bool jwt_decode_claims(Str token,
             return false;
     }
     if (first == nullptr || second == nullptr) return false;
-    const u32 header_b64_len = static_cast<u32>(first - token.ptr);
-    const u32 payload_b64_len = static_cast<u32>(second - first - 1);
-    const u32 signature_b64_len = token.len.value() - static_cast<u32>(second - token.ptr) - 1;
+    range_int<0, __int128_t{kMaxEncodedBytes} + 1> token_length;
+    range_int<0, __int128_t{kMaxEncodedBytes} + 1> first_offset;
+    range_int<0, __int128_t{kMaxEncodedBytes} + 1> second_offset;
+    if (!token_length.try_set(token.len.value()) || !first_offset.try_set(first - token.ptr) ||
+        !second_offset.try_set(second - token.ptr) ||
+        second_offset.value() <= first_offset.value() ||
+        second_offset.value() >= token_length.value())
+        return false;
+    const u32 header_b64_len = first_offset.to<u32>();
+    const u32 payload_b64_len =
+        (second_offset - first_offset - range_int<1, 2>{}).max(range_int<0, 1>{}).to<u32>();
+    const u32 signature_b64_len =
+        (token_length - second_offset - range_int<1, 2>{}).max(range_int<0, 1>{}).to<u32>();
     if (header_b64_len == 0 || payload_b64_len == 0 || signature_b64_len == 0) return false;
 
     char header_bytes[json::kMaxBytes];
@@ -3254,7 +3265,7 @@ bool jwt_decode_claims(Str token,
     unsigned char expected[kMaxHashDigestBytes];
     u32 expected_len = 0;
     if (secret.len.value() > 0x7fffffffu || token.len.value() > 0x7fffffffu) return false;
-    const u32 signing_len = static_cast<u32>(second - token.ptr);
+    const u32 signing_len = second_offset.to<u32>();
     if (!rut_crypto_hmac_long_key_v1(static_cast<u32>(digest_kind),
                                      reinterpret_cast<const u8*>(token.ptr),
                                      signing_len,

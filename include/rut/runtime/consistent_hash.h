@@ -32,10 +32,10 @@ inline bool consistent_hash_digest(Str key, u8 type, Str seed_text, u8 (&digest)
     u8 seed[16];
     if (!consistent_hash_seed(seed_text, seed)) return false;
     const u8 prefix[5] = {type,
-                          static_cast<u8>(key.len.value() >> 24),
-                          static_cast<u8>(key.len.value() >> 16),
-                          static_cast<u8>(key.len.value() >> 8),
-                          static_cast<u8>(key.len.value())};
+                          bounded_remainder<256>(key.len.to_u64() >> 24).to<u8>(),
+                          bounded_remainder<256>(key.len.to_u64() >> 16).to<u8>(),
+                          bounded_remainder<256>(key.len.to_u64() >> 8).to<u8>(),
+                          bounded_remainder<256>(key.len.to_u64()).to<u8>()};
     const Str parts[] = {{"rut-lb-key-v1", 13}, {reinterpret_cast<const char*>(prefix), 5}, key};
     u32 length = 0;
     const bool ok = hash_digest_parts(HashAlgorithm::Sha256,

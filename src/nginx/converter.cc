@@ -197,7 +197,8 @@ constexpr bool proxy_pass_uri_segment_byte_is_clean(char value) {
 bool proxy_location_path_is_clean(Str path) {
     if (path.ptr == nullptr || path.len.value() == 0 ||
         path.len.value() > kMaxProxyLocationPathLen || path.ptr[0] != '/' ||
-        (path.len.value() > 1 && path.ptr[path.len.value() - 1] != '/'))
+        (path.len.value() > 1 &&
+         path.ptr[(path.len.max(range_int<1, 2>{}) - range_int<1, 2>{}).index()] != '/'))
         return false;
     if (path.len.value() == 1) return true;
 

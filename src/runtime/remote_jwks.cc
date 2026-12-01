@@ -1134,7 +1134,7 @@ bool JwksFetch::accept_discovery(u64 now) {
     if (configuration_.discovery_cache_seconds) {
         const Str kAddress = discovery_selected_address();
         __builtin_memcpy(discovery_address_, kAddress.ptr, kAddress.len.value());
-        discovery_address_[kAddress.len.value()] = 0;
+        discovery_address_[kAddress.len.index()] = 0;
     }
     if (configuration_.conditional_discovery || configuration_.discovery_cache_seconds)
         discovery_accepted_at_ = now;

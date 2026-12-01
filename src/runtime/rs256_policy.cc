@@ -1,12 +1,12 @@
 #include "rut/runtime/rs256_policy.h"
 
+#include "core/placement_new.h"
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/shard_limits.h"
 #include "rut/common/types.h"
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_rs256.h"
-#include <new>
 
 namespace rut {
 namespace {
@@ -255,11 +255,12 @@ bool Rs256Policies::load(const Str* configurations, u32 count) {
             destroy();
             return false;
         }
-        auto* bytes = static_cast<char*>(arena_.alloc(configurations[i].len.value()));
-        if (!bytes) {
+        void* storage = arena_.alloc(configurations[i].len.value());
+        if (!storage) {
             destroy();
             return false;
         }
+        auto* bytes = ::new (storage) char[configurations[i].len.index()];
         __builtin_memcpy(bytes, configurations[i].ptr, configurations[i].len.value());
         configurations_[i] = {bytes, configurations[i].len.value()};
     }

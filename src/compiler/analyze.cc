@@ -14253,7 +14253,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                                       lit_str("invalid environment name"));
             key[i] = name.ptr[i];
         }
-        key[name.len.value()] = '\0';
+        key[name.len.index()] = '\0';
         const char* value = getenv(key);
         if (value == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax,
@@ -23398,8 +23398,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                       item.span,
                                       lit_str("invalid active health header value"));
             auto& entry = up.hc_headers.entries[h];
-            entry.name_len = static_cast<u16>(name.len.value());
-            entry.value_len = static_cast<u16>(value.len.value());
+            if (!name.len.to(&entry.name_len) || !value.len.to(&entry.value_len))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      item.span,
+                                      lit_str("invalid active health header value"));
             for (u32 j = 0; j < name.len.value(); ++j) entry.name[j] = name.ptr[j];
             for (u32 j = 0; j < value.len.value(); ++j) entry.value[j] = value.ptr[j];
         }

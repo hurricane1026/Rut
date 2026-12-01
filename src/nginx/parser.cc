@@ -174,7 +174,9 @@ constexpr bool clean_path_segment_byte_is_unreserved(char value) {
 
 bool proxy_pass_uri_is_clean(Str uri) {
     if (uri.ptr == nullptr || uri.len.value() == 0 || uri.len.value() > kMaxProxyPassUriLen ||
-        uri.ptr[0] != '/' || (uri.len.value() > 1 && uri.ptr[uri.len.value() - 1] != '/'))
+        uri.ptr[0] != '/' ||
+        (uri.len.value() > 1 &&
+         uri.ptr[(uri.len.max(range_int<1, 2>{}) - range_int<1, 2>{}).index()] != '/'))
         return false;
     if (uri.len.value() == 1) return true;
 
@@ -198,7 +200,8 @@ bool proxy_pass_uri_is_clean(Str uri) {
 bool proxy_location_path_is_clean(Str path) {
     if (path.ptr == nullptr || path.len.value() == 0 ||
         path.len.value() > kMaxProxyLocationPathLen || path.ptr[0] != '/' ||
-        (path.len.value() > 1 && path.ptr[path.len.value() - 1] != '/'))
+        (path.len.value() > 1 &&
+         path.ptr[(path.len.max(range_int<1, 2>{}) - range_int<1, 2>{}).index()] != '/'))
         return false;
     if (path.len.value() == 1) return true;
 
@@ -250,7 +253,9 @@ bool exact_local_return_path_is_clean(Str path) {
 
 bool access_log_path_is_clean(Str path) {
     if (path.ptr == nullptr || path.len.value() < 2u || path.len.value() > kMaxAccessLogPathLen ||
-        path.ptr[0] != '/' || path.ptr[path.len.value() - 1u] == '/' || eq(path, "/dev/stderr", 11))
+        path.ptr[0] != '/' ||
+        path.ptr[(path.len.max(range_int<1, 2>{}) - range_int<1, 2>{}).index()] == '/' ||
+        eq(path, "/dev/stderr", 11))
         return false;
 
     u32 segment_start = 1u;
@@ -1041,7 +1046,8 @@ private:
     }
 
     static bool local_return_body_valid(Str text) {
-        if (text.len.value() < 3 || text.ptr[0] != '"' || text.ptr[text.len.value() - 1] != '"')
+        if (text.len.value() < 3 || text.ptr[0] != '"' ||
+            text.ptr[(text.len.max(range_int<1, 2>{}) - range_int<1, 2>{}).index()] != '"')
             return false;
         const u32 body_len = text.len.value() - 2;
         if (body_len == 0 || body_len > kMaxLocalReturnBodyLen) return false;

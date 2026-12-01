@@ -131,7 +131,7 @@ inline bool grpc_timeout(Str value, u64* micros) {
         if (value.ptr[i] < '0' || value.ptr[i] > '9') return false;
         n = n * 10 + range_int{value.ptr[i]}.template to<i64>() - range_int{'0'}.template to<i64>();
     }
-    switch (value.ptr[static_cast<i64>(value.len.value()) - 1]) {
+    switch (value.ptr[(value.len.max(range_int<1, 2>{}) - range_int<1, 2>{}).index()]) {
         case 'H':
             n *= 3600000000ll;
             break;
@@ -185,11 +185,15 @@ inline void grpc_log_target(AccessLogEntry& entry, Str path, bool path_only = fa
     }
     if (!valid) {
         entry.target_state = AccessLogTargetState::Invalid;
-        entry.target_length = path_only ? 0u : static_cast<u16>(path.len.value());
+        entry.target_length =
+            path_only ? 0u : bounded_remainder<65536>(path.len.to_u64()).to<u16>();
         return;
     }
     if (path_only) path = access_log_target_path_prefix(path);
-    entry.target_length = static_cast<u16>(path.len.value());
+    if (!path.len.to(&entry.target_length)) {
+        entry.target_state = AccessLogTargetState::Invalid;
+        return;
+    }
     entry.target_state = path.len.value() > kAccessLogCompleteTargetMax
                              ? AccessLogTargetState::OverLimit
                              : AccessLogTargetState::Complete;

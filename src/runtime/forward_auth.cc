@@ -205,6 +205,13 @@ ForwardAuthReply ForwardAuthWorker::authorize(u32 connection,
                 header.ptr, header.len.value(), credential.ptr, credential.len.value()) !=
                 HttpHeaderValidation::Ok)
             return {};
+        i32 header_length = 0;
+        i32 credential_length = 0;
+        i32 method_length = 0;
+        i32 target_length = 0;
+        if (!header.len.to(&header_length) || !credential.len.to(&credential_length) ||
+            !method.len.to(&method_length) || !target.len.to(&target_length))
+            return {};
         for (auto& slot : slots) {
             if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != Empty) continue;
             const int kLength =
@@ -216,13 +223,13 @@ ForwardAuthReply ForwardAuthWorker::authorize(u32 connection,
                          policy.endpoint.path,
                          policy.endpoint.tls.server_name,
                          policy.endpoint.port,
-                         static_cast<int>(header.len.value()),
+                         header_length,
                          header.ptr,
-                         static_cast<int>(credential.len.value()),
+                         credential_length,
                          credential.ptr,
-                         static_cast<int>(method.len.value()),
+                         method_length,
                          method.ptr,
-                         static_cast<int>(target.len.value()),
+                         target_length,
                          target.ptr);
             if (kLength <= 0 || static_cast<u32>(kLength) >= sizeof(slot.request)) {
                 OPENSSL_cleanse(slot.request, sizeof(slot.request));

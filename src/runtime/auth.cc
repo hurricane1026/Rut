@@ -15,7 +15,7 @@ Str auth_payload(Str authorization, Str scheme) {
     if (authorization.ptr == nullptr || authorization.len.value() <= scheme.len.value() ||
         !http_header_name_eq_ci(
             authorization.ptr, scheme.len.value(), scheme.ptr, scheme.len.value()) ||
-        authorization.ptr[scheme.len.value()] != ' ')
+        authorization.ptr[scheme.len.index()] != ' ')
         return {nullptr, 0};
     i64 begin = scheme.len.value() + 1;
     while (begin < authorization.len.value() && authorization.ptr[begin] == ' ') ++begin;
@@ -77,8 +77,10 @@ bool basic_credentials_valid(Str credentials) {
 bool basic_matches(Str authorization, Str credentials) {
     if (!basic_credentials_valid(credentials)) return false;
     const Str kToken = auth_payload(authorization, lit_str("Basic"));
+    range_int<0, __int128_t{kMaxBasicCredentialBytes} + 1> credential_length;
+    if (!credential_length.try_set(credentials.len.value())) return false;
     const u32 kExpectedLen =
-        static_cast<u32>(((static_cast<i64>(credentials.len.value()) + 2) / 3) * 4);
+        ((credential_length + range_int<2, 3>{}).divided_by<3>() * range_int<4, 5>{}).to<u32>();
     if (kToken.ptr == nullptr || kToken.len.value() != kExpectedLen) return false;
     // Encode the trusted credential instead of decoding attacker-controlled data.
     // Exact comparison also rejects malformed/noncanonical padding and pad bits.

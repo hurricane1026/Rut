@@ -4012,7 +4012,7 @@ struct Parser {
                                                       span_from(*value.value()));
                             dst[i] = kText.ptr[i];
                         }
-                        dst[kText.len.value()] = 0;
+                        dst[kText.len.index()] = 0;
                         seen |= bit;
                         if (cur().type == TokenType::RBrace) break;
                         if (cur().type == TokenType::Comma) ++pos;
@@ -4342,7 +4342,10 @@ struct Parser {
                                                           span_from(*name.value()),
                                                           hc_key);
                                 auto& entry = headers.entries[headers.count++];
-                                entry.name_len = static_cast<u16>(name.value()->text.len.value());
+                                if (!name.value()->text.len.to(&entry.name_len))
+                                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                                          span_from(*name.value()),
+                                                          hc_key);
                                 for (u32 i = 0; i < entry.name_len; ++i)
                                     entry.name[i] = name.value()->text.ptr[i];
                                 if (!headers.valid())

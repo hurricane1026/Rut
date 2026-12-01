@@ -38,7 +38,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         auto addr = reinterpret_cast<uintptr_t>(ptr);
         return addr >= begin && addr - begin <= sizeof(c) && len <= sizeof(c) - (addr - begin);
     };
-    if (!native::visit_views(c, [&](const char*& ptr, i64 length) {
+    if (!native::visit_views(c, [&](const char* ptr, i64 length) {
             range_int<0, __int128_t{UINT32_MAX} + 1> checked;
             if (!checked.try_set(length)) return false;
             const u32 len = checked.to<u32>();
@@ -133,7 +133,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
             memset(metadata + offset - native::metadata_offset(c), 0, sizeof(void*));
     };
     u32 r = 0;
-    if (!native::visit_views(c, [&](const char*& ptr, i64 length) {
+    if (!native::visit_views(c, [&](const char* const& ptr, i64 length) {
             range_int<0, __int128_t{UINT32_MAX} + 1> checked;
             if (!checked.try_set(length)) return false;
             const u32 len = checked.to<u32>();

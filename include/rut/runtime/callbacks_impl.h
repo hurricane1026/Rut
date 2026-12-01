@@ -9075,8 +9075,7 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     const u8* line_end = data;
     while (line_end + 1 < end && !(line_end[0] == '\r' && line_end[1] == '\n')) line_end++;
     const u8* path_ptr = reinterpret_cast<const u8*>(req.path.ptr);
-    if (line_end + 1 >= end || path_ptr < data ||
-        path_ptr + static_cast<i64>(req.path.len.value()) > line_end)
+    if (line_end + 1 >= end || path_ptr < data || path_ptr + req.path.len.value() > line_end)
         return false;
     const u8* header_end = end - 2;
 
@@ -9637,7 +9636,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
     while (line_end + 1 < end && !(line_end[0] == '\r' && line_end[1] == '\n')) line_end++;
     const u8* path_ptr = reinterpret_cast<const u8*>(req.path.ptr);
     if ((line_end - data) + 1 >= range_int{parser.header_end}.template to<i64>() ||
-        path_ptr < data || path_ptr + static_cast<i64>(req.path.len.value()) > line_end)
+        path_ptr < data || path_ptr + req.path.len.value() > line_end)
         return false;
     const bool trim_sp_preserve_htab = request_policy_trims_sp_preserves_htab(policy_id);
     u64 measured_id3_length = 0;
@@ -9665,8 +9664,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
                               static_cast<u8>(ip >> 16),
                               static_cast<u8>(ip >> 8),
                               static_cast<u8>(ip)};
-        i64 measured =
-            static_cast<i64>(path_ptr - data) + static_cast<i64>(req.path.len.value()) + 1 + 8 + 2;
+        i64 measured = (path_ptr - data) + req.path.len.value() + 1 + 8 + 2;
         measured += 6 + 2;
         for (u8 oi = 0; oi < 4; ++oi) {
             if (oi != 0) ++measured;
@@ -13916,7 +13914,7 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
                 // physical field, so e.g. `Connection: TE` followed by a
                 // separate `Connection: X-Foo` is the union of both.
                 const char* value_start = header.value.ptr;
-                const char* value_end = value_start + static_cast<i64>(header.value.len.value());
+                const char* value_end = value_start + header.value.len.value();
                 const char* tok = value_start;
                 while (tok <= value_end) {
                     const char* tok_end = tok;

@@ -1,11 +1,11 @@
 #include "rut/runtime/es256_policy.h"
 
+#include "core/placement_new.h"
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/shard_limits.h"
 #include "rut/common/types.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_es256.h"
-#include <new>
 
 namespace rut {
 bool Es256Policy::load_jwks(
@@ -232,11 +232,12 @@ bool Es256Policies::load(const Str* configuration_values, u32 configuration_coun
             destroy();
             return false;
         }
-        auto* bytes = static_cast<char*>(arena.alloc(configuration_values[i].len.value()));
-        if (!bytes) {
+        void* storage = arena.alloc(configuration_values[i].len.value());
+        if (!storage) {
             destroy();
             return false;
         }
+        auto* bytes = ::new (storage) char[configuration_values[i].len.index()];
         __builtin_memcpy(bytes, configuration_values[i].ptr, configuration_values[i].len.value());
         configurations[i] = {bytes, configuration_values[i].len.value()};
     }

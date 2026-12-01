@@ -301,7 +301,7 @@ static bool copy_str(MmapArena& arena, Str src, Str* out) {
     char* mem = arena.alloc_array<char>(src.len.value() + 1);
     if (!mem) return false;
     for (u32 i = 0; i < src.len.value(); i++) mem[i] = src.ptr[i];
-    mem[src.len.value()] = '\0';
+    mem[src.len.index()] = '\0';
     out->ptr = mem;
     out->len = src.len;
     return true;
@@ -2236,7 +2236,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                 TimerScheduleFailure::Capacity,
                                                 TimerScheduleFailure::SequenceExhausted};
         for (auto reason : reasons) {
-            auto code = b.emit_const_i64(static_cast<i64>(reason), location);
+            auto code = b.emit_const_i64(timer_schedule_failure_code(reason), location);
             auto text = b.emit_const_str(timer_schedule_failure_name(reason), location);
             if (!code || !text) return frontend_error(FrontendError::OutOfMemory, span);
             auto match = b.emit_cmp(rir::Opcode::CmpEq, token.value(), code.value(), location);

@@ -289,7 +289,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
     connection.reset(scenario.peer_addr, scenario.peer_port, scenario.shard_id);
     for (u32 i = 0; i < routing_path.len.value(); i++)
         connection.connection.req_path[i] = routing_path.ptr[i];
-    connection.connection.req_path[routing_path.len.value()] = '\0';
+    connection.connection.req_path[routing_path.len.index()] = '\0';
     connection.connection.req_path_canon =
         canonicalize_request({connection.connection.req_path, routing_path.len.value()});
     connection.connection.req_method =

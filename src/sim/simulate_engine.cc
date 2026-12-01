@@ -988,7 +988,7 @@ bool Engine::init(const rir::Module& module,
         route.pattern_len = fn.route_pattern.len.value();
         for (u32 j = 0; j < route.pattern_len; j++) route.pattern[j] = fn.route_pattern.ptr[j];
         route.pattern[route.pattern_len] = '\0';
-        route.host_len = static_cast<u16>(fn.route_host.len.value());
+        if (!fn.route_host.len.to(&route.host_len)) return fail();
         for (u32 j = 0; j < route.host_len; j++) route.host[j] = fn.route_host.ptr[j];
         route.host[route.host_len] = '\0';
         route.fn = reinterpret_cast<jit::HandlerFn>(addr);

@@ -20,8 +20,8 @@ inline bool grpc_content_type(Str value) {
         if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
         if (c != prefix.ptr[i]) return false;
     }
-    return value.len.value() == prefix.len.value() || value.ptr[prefix.len.value()] == '+' ||
-           value.ptr[prefix.len.value()] == ';';
+    return value.len.value() == prefix.len.value() || value.ptr[prefix.len.index()] == '+' ||
+           value.ptr[prefix.len.index()] == ';';
 }
 inline bool grpc_request(const ParsedRequest& req) {
     for (u32 i = 0; i < req.header_count; i++)

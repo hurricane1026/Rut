@@ -324,7 +324,7 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
             char path[RouteEntry::kMaxPathLen];
             for (u32 j = 0; j < fn.route_pattern.len.value(); j++)
                 path[j] = fn.route_pattern.ptr[j];
-            path[fn.route_pattern.len.value()] = '\0';
+            path[fn.route_pattern.len.index()] = '\0';
 
             if (!target.add_verified_jit_handler(path,
                                                  fn.http_method,
@@ -635,7 +635,7 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
                 auto& target = cfg.upstreams[i];
                 for (u32 j = 0; j < up.dns_host.len.value(); ++j)
                     target.dns_host[j] = up.dns_host.ptr[j];
-                target.dns_host[up.dns_host.len.value()] = 0;
+                target.dns_host[up.dns_host.len.index()] = 0;
                 if (!dns_hostname(target.dns_host)) return false;
                 target.dns_port = up.port;
                 target.addr_count = 0;

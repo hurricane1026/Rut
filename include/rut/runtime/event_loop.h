@@ -832,7 +832,9 @@ public:
             }};
         result.schedule = [](void* context, const char* name, u32 length, i64 delay) -> i64 {
             auto& loop = *static_cast<Derived*>(context);
-            const auto fail = [](TimerScheduleFailure reason) { return static_cast<i64>(reason); };
+            const auto fail = [](TimerScheduleFailure reason) {
+                return timer_schedule_failure_code(reason);
+            };
             if (delay <= 0 || delay > UINT32_MAX) return fail(TimerScheduleFailure::InvalidDelay);
             loop.sync_timer_control();
             const auto* cfg = loop.config_ptr ? *loop.config_ptr : nullptr;
@@ -848,7 +850,7 @@ public:
                     return fail(TimerScheduleFailure::ShardMismatch);
                 const auto handle = loop.schedule_dynamic_timer(i, static_cast<u32>(delay));
                 if (handle.sequence != 0)
-                    return handle.sequence * 64 + static_cast<i64>(handle.shard);
+                    return handle.sequence * 64 + range_int{handle.shard}.template to<i64>();
                 return fail(loop.dynamic_timers.sequence_exhausted()
                                 ? TimerScheduleFailure::SequenceExhausted
                                 : TimerScheduleFailure::Capacity);

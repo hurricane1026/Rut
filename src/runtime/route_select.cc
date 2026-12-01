@@ -33,7 +33,7 @@ bool is_strict_byte_prefix(Str a, Str b) {
 // boundary-sensitive.
 bool boundary_sensitive_after_prefix(Str shorter, Str longer) {
     if (shorter.len.value() == 0) return false;
-    return longer.ptr[shorter.len.value()] != '/';
+    return longer.ptr[shorter.len.index()] != '/';
 }
 
 }  // namespace

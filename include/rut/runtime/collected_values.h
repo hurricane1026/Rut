@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/placement_new.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/slice_pool.h"
 
@@ -61,8 +62,9 @@ struct CollectedValues {
                 !length.try_set(raw.len) || arena->space_used() > kArenaBudget - length.to_u64())
                 return false;
             if (text.len.value()) {
-                auto* owned = static_cast<char*>(arena->alloc(text.len.value()));
-                if (!owned) return false;
+                void* storage = arena->alloc(text.len.value());
+                if (!storage) return false;
+                auto* owned = ::new (storage) char[length.index()];
                 __builtin_memcpy(owned, text.ptr, text.len.value());
                 text.ptr = owned;
             } else {

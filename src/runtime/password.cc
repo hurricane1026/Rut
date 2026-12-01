@@ -18,8 +18,11 @@ namespace rut {
 namespace {
 constexpr auto kPrefix = lit_str("$rut-pbkdf2-sha256$600000$");
 constexpr char kHex[] = "0123456789abcdef";
-static_assert(kPasswordRecordBytes ==
-              static_cast<u32>(static_cast<i64>(kPrefix.len.value()) + 32 + 1 + 64));
+constexpr auto kPrefixBytes = range_int<26, 27>{};
+static_assert(kPrefix.len.value() == kPrefixBytes.value());
+static_assert(
+    kPasswordRecordBytes ==
+    (kPrefixBytes + range_int<32, 33>{} + range_int<1, 2>{} + range_int<64, 65>{}).value());
 
 bool valid_password(Str password) {
     return password.ptr && password.len.value() > 0 && password.len.value() <= kPasswordMaxBytes;
@@ -94,9 +97,9 @@ bool password_hash(Str password, Str salt, char* output, u32 capacity, u32& outp
         for (u32 i = 0; i < kPrefix.len.value(); ++i) record[i] = kPrefix.ptr[i];
         hex(reinterpret_cast<const u8*>(salt.ptr),
             kPasswordSaltBytes,
-            record + static_cast<i64>(kPrefix.len.value()));
-        record[static_cast<i64>(kPrefix.len.value()) + 32] = '$';
-        hex(key, 32, record + static_cast<i64>(kPrefix.len.value()) + 33);
+            record + kPrefixBytes.index());
+        record[(kPrefixBytes + range_int<32, 33>{}).index()] = '$';
+        hex(key, 32, record + (kPrefixBytes + range_int<33, 34>{}).index());
         for (u32 i = 0; i < kPasswordRecordBytes; ++i) output[i] = record[i];
         output_len = kPasswordRecordBytes;
     }
@@ -118,12 +121,12 @@ bool password_hash(Str password, char* output, u32 capacity, u32& output_len) {
 bool password_verify(Str password, Str record) {
     if (!valid_password(password) || !record.ptr || record.len.value() != kPasswordRecordBytes ||
         !Str{record.ptr, kPrefix.len.value()}.eq(kPrefix) ||
-        record.ptr[static_cast<i64>(kPrefix.len.value()) + 32] != '$')
+        record.ptr[(kPrefixBytes + range_int<32, 33>{}).index()] != '$')
         return false;
     u8 salt[kPasswordSaltBytes]{};
     u8 expected[32]{};
-    if (!unhex(record.ptr + static_cast<i64>(kPrefix.len.value()), kPasswordSaltBytes, salt) ||
-        !unhex(record.ptr + static_cast<i64>(kPrefix.len.value()) + 33, 32, expected))
+    if (!unhex(record.ptr + kPrefixBytes.index(), kPasswordSaltBytes, salt) ||
+        !unhex(record.ptr + (kPrefixBytes + range_int<33, 34>{}).index(), 32, expected))
         return false;
     u8 key[32]{};
     const bool kOk = derive(password, {reinterpret_cast<const char*>(salt), sizeof(salt)}, key) &&

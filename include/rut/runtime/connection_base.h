@@ -1820,7 +1820,10 @@ struct ConnectionBase {
             } else {
                 const Str kTarget =
                     path_only ? access_log_target_path_prefix(witness.target) : witness.target;
-                access_log_target_snapshot.target_length = static_cast<u16>(kTarget.len.value());
+                if (!kTarget.len.to(&access_log_target_snapshot.target_length)) {
+                    access_log_target_snapshot.target_state = AccessLogTargetState::Invalid;
+                    return;
+                }
                 if (kTarget.len.value() > kAccessLogCompleteTargetMax) {
                     access_log_target_snapshot.target_state = AccessLogTargetState::OverLimit;
                 } else {
