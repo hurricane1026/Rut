@@ -25,7 +25,7 @@ TEST(hir_generated_names, arena_owns_many_generated_names_until_final_release) {
         node->text = static_cast<char*>(names->arena.alloc(12));
         REQUIRE(node->text != nullptr);
         std::memset(node->text, 'a' + (i % 26), 12);
-        node->len = 12;
+        REQUIRE(node->len.try_set(12));
         node->next = names->head;
         names->head = node;
         first = node->text;

@@ -60,14 +60,11 @@ namespace {
 // single-threaded per shard.
 static thread_local HirGeneratedNames** g_analyze_owned_buffers = nullptr;
 
-struct GeneratedNameSegment {
-    const char* ptr;
-    u32 len;
-};
+using GeneratedNameSegment = Str;
 
-static FrontendResult<Str> store_generated_name(HirGeneratedNames*& store,
-                                                const GeneratedNameSegment* segments,
-                                                u32 segment_count);
+[[nodiscard]] static FrontendResult<Str> store_generated_name(HirGeneratedNames** store_ptr,
+                                                              const GeneratedNameSegment* segments,
+                                                              i64 segment_count);
 
 struct ScopedAnalyzeOwnedBuffers {
     HirGeneratedNames** previous;
@@ -82,32 +79,30 @@ struct ScopedAnalyzeOwnedBuffers {
 // outlives the source AstFile and any HirModule copy.
 static FrontendResult<Str> intern_owned_response_body(Str body) {
     if (g_analyze_owned_buffers == nullptr || body.ptr == nullptr) return body;
-    u32 body_len = 0;
-    if (!range_int(body.len.value()).to(&body_len))
-        return frontend_error(
-            FrontendError::TooManyItems, {}, lit_str("generated response body exceeds 32 bits"));
-    const GeneratedNameSegment segment{body.ptr, body_len};
-    return store_generated_name(*g_analyze_owned_buffers, &segment, 1);
+    const GeneratedNameSegment segment = body;
+    return store_generated_name(g_analyze_owned_buffers, &segment, 1);
 }
 
 // Store analyzer-generated string bytes in the shared, refcounted HIR store.
 // A plain HirModule::owned_strings entry is destroyed with an imported module
 // before the copied HIR is lowered, leaving any Str view dangling.
 static FrontendResult<Str> intern_analysis_string(const HirModule& mod, std::string value) {
+    Str value_view;
+    if (!Str::try_make(value.data(), value.size(), &value_view))
+        return frontend_error(FrontendError::OutOfMemory, {});
     if (g_analyze_owned_buffers == nullptr) {
         auto& storage = const_cast<HirModule&>(mod).owned_strings;
         storage.push_back(std::move(value));
         const auto& owned = storage.back();
-        return Str{owned.data(), static_cast<u32>(owned.size())};
+        return Str{owned.data(), value_view.len};
     }
-    const GeneratedNameSegment segment{value.data(), static_cast<u32>(value.size())};
-    return store_generated_name(*g_analyze_owned_buffers, &segment, 1);
+    return store_generated_name(g_analyze_owned_buffers, &value_view, 1);
 }
 
 static Str intern_generated_name(const std::string& value) {
     g_stable_generated_names.push_back(value);
     const auto& kept = g_stable_generated_names.back();
-    return {kept.c_str(), static_cast<u32>(kept.size())};
+    return {kept.c_str(), kept.size()};
 }
 
 // Fix-it detail for bare guards on non-bool values (DESIGN.md §3.6).
@@ -251,7 +246,7 @@ static std::string str_to_std_string(Str s) {
 static Str stash_owned_string(std::deque<std::string>& store, const std::string& value) {
     store.push_back(value);
     const auto& kept = store.back();
-    return {kept.c_str(), static_cast<u32>(kept.size())};
+    return {kept.c_str(), kept.size()};
 }
 
 #if RUT_VALIDATE_REGEX_WITH_VECTORSCAN
@@ -1884,19 +1879,22 @@ static const HirImplMethod* find_impl_method(const HirImpl& impl, Str name) {
 // Concatenate segments into one HIR-owned, nothrow-allocated name. Allocation
 // failure returns FrontendError::OutOfMemory so the -fno-exceptions build never
 // terminates. The buffer is freed with the owning HirModule::generated_names.
-static FrontendResult<Str> store_generated_name(HirGeneratedNames*& store,
-                                                const GeneratedNameSegment* segments,
-                                                u32 segment_count) {
-    u32 len = 0;
-    for (u32 i = 0; i < segment_count; i++) {
-        if (segments[i].len > 0xffffffffu - len)
+[[nodiscard]] static FrontendResult<Str> store_generated_name(HirGeneratedNames** store_ptr,
+                                                              const GeneratedNameSegment* segments,
+                                                              i64 segment_count) {
+    HirGeneratedNames*& store = *store_ptr;
+    StrLength len;
+    for (i64 i = 0; i < segment_count; i++) {
+        if (segments[i].len.value() != 0 && segments[i].ptr == nullptr)
             return frontend_error(FrontendError::OutOfMemory, {});
-        len += segments[i].len;
+        i64 next = 0;
+        if (add_overflow(len.value(), segments[i].len.value(), &next) || !len.try_set(next))
+            return frontend_error(FrontendError::OutOfMemory, {});
     }
     // Preserve the non-null sentinel used for an explicitly empty response
     // body without asking mmap for a zero-length mapping.
     static char empty_generated_name = '\0';
-    if (len == 0) return Str{&empty_generated_name, 0};
+    if (len.value() == 0) return Str{&empty_generated_name, 0};
     if (store == nullptr) {
         void* owner_region = mmap(nullptr,
                                   sizeof(HirGeneratedNames),
@@ -1916,9 +1914,13 @@ static FrontendResult<Str> store_generated_name(HirGeneratedNames*& store,
     char* buf = static_cast<char*>(store->arena.alloc(len));
     auto* node = store->arena.alloc_t<HirGeneratedName>();
     if (buf == nullptr || node == nullptr) return frontend_error(FrontendError::OutOfMemory, {});
-    u32 off = 0;
-    for (u32 i = 0; i < segment_count; i++) {
-        for (u32 j = 0; j < segments[i].len; j++) buf[off++] = segments[i].ptr[j];
+    StrLength off;
+    for (i64 i = 0; i < segment_count; i++) {
+        if (segments[i].len.value() == 0) continue;
+        __builtin_memcpy(buf + off.index(), segments[i].ptr, segments[i].len.to_u64());
+        i64 next = 0;
+        if (add_overflow(off.value(), segments[i].len.value(), &next) || !off.try_set(next))
+            return frontend_error(FrontendError::OutOfMemory, {});
     }
     node->text = buf;
     node->len = len;
@@ -1930,18 +1932,9 @@ static FrontendResult<Str> store_generated_name(HirGeneratedNames*& store,
 static FrontendResult<Str> make_protocol_default_function_name(HirGeneratedNames*& store,
                                                                Str protocol_name,
                                                                Str method_name) {
-    static constexpr char kPrefix[] = "__proto_";
-    u32 protocol_len = 0;
-    u32 method_len = 0;
-    if (!range_int(protocol_name.len.value()).to(&protocol_len) ||
-        !range_int(method_name.len.value()).to(&method_len))
-        return frontend_error(
-            FrontendError::TooManyItems, {}, lit_str("generated function name exceeds 32 bits"));
-    const GeneratedNameSegment segments[] = {{kPrefix, sizeof(kPrefix) - 1u},
-                                             {protocol_name.ptr, protocol_len},
-                                             {"_", 1u},
-                                             {method_name.ptr, method_len}};
-    return store_generated_name(store, segments, sizeof(segments) / sizeof(segments[0]));
+    const GeneratedNameSegment segments[] = {
+        lit_str("__proto_"), protocol_name, lit_str("_"), method_name};
+    return store_generated_name(&store, segments, 4);
 }
 
 static bool impl_targets_overlap(const HirModule& mod,
@@ -1973,22 +1966,9 @@ static FrontendResult<Str> make_impl_function_name(HirGeneratedNames*& store,
                                                    Str protocol_name,
                                                    Str type_name,
                                                    Str method_name) {
-    static constexpr char kPrefix[] = "__impl_";
-    u32 protocol_len = 0;
-    u32 type_len = 0;
-    u32 method_len = 0;
-    if (!range_int(protocol_name.len.value()).to(&protocol_len) ||
-        !range_int(type_name.len.value()).to(&type_len) ||
-        !range_int(method_name.len.value()).to(&method_len))
-        return frontend_error(
-            FrontendError::TooManyItems, {}, lit_str("generated function name exceeds 32 bits"));
-    const GeneratedNameSegment segments[] = {{kPrefix, sizeof(kPrefix) - 1u},
-                                             {protocol_name.ptr, protocol_len},
-                                             {"_", 1u},
-                                             {type_name.ptr, type_len},
-                                             {"_", 1u},
-                                             {method_name.ptr, method_len}};
-    return store_generated_name(store, segments, sizeof(segments) / sizeof(segments[0]));
+    const GeneratedNameSegment segments[] = {
+        lit_str("__impl_"), protocol_name, lit_str("_"), type_name, lit_str("_"), method_name};
+    return store_generated_name(&store, segments, 6);
 }
 
 static FrontendResult<Str> make_impl_target_name(const AstTypeRef& ref) {
@@ -20549,7 +20529,7 @@ static FrontendResult<void> load_imported_modules(
         ImportedModuleInfo* existing_info = nullptr;
         for (u32 ii = 0; ii < out.len; ii++) {
             if (out[ii].is_system_crypto == kSystemCrypto &&
-                out[ii].path.eq({normalized.c_str(), static_cast<u32>(normalized.size())}) &&
+                out[ii].path.eq({normalized.c_str(), normalized.size()}) &&
                 out[ii].has_namespace_alias == item.import_decl.has_namespace_alias &&
                 (!out[ii].has_namespace_alias ||
                  out[ii].namespace_alias.eq(item.import_decl.namespace_alias))) {
@@ -23569,8 +23549,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     continue;
                 if (!normalized_import_path.empty() &&
                     !imported_modules[ii].path.eq(
-                        {normalized_import_path.c_str(),
-                         static_cast<u32>(normalized_import_path.size())}))
+                        {normalized_import_path.c_str(), normalized_import_path.size()}))
                     continue;
                 imp.has_package_decl = imported_modules[ii].module->has_package_decl;
                 imp.package_name = imported_modules[ii].module->package_name;

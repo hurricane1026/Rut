@@ -5592,9 +5592,10 @@ TEST(frontend, analyze_default_protocol_method_receiver_does_not_duplicate_respo
     const auto src = R"rut(
 protocol Access {
     func id() -> i32 => 7
+    func code() -> i32
 }
 struct Box { value: i32 }
-Box impl Access {}
+Box impl Access { func code(self: Box) -> i32 => self.value }
 func make(ok: bool) -> Box { guard ok else { respond 401 } Box(value: 7) }
 route GET "/x" {
     let code = make(req.http11).id()
@@ -5611,6 +5612,16 @@ route GET "/x" {
     REQUIRE_EQ(hir->routes[0].locals.len, 1u);
     CHECK_EQ(hir->routes[0].locals[0].type, HirTypeKind::I32);
     CHECK_EQ(hir->routes[0].guards.len, 1u);
+    REQUIRE(hir->generated_names != nullptr);
+    bool found_protocol_name = false;
+    bool found_impl_name = false;
+    for (const auto* node = hir->generated_names->head; node; node = node->next) {
+        const Str name{node->text, node->len};
+        if (name.eq(lit_str("__proto_Access_id"))) found_protocol_name = true;
+        if (name.eq(lit_str("__impl_Access_Box_code"))) found_impl_name = true;
+    }
+    CHECK(found_protocol_name);
+    CHECK(found_impl_name);
 }
 
 TEST(frontend, analyze_helper_wrapper_propagates_respond_guard) {

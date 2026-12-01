@@ -1771,7 +1771,7 @@ struct HirCacheDecl {
 struct HirGeneratedName {
     HirGeneratedName* next = nullptr;
     char* text = nullptr;
-    u32 len = 0;
+    StrLength len{};
 };
 
 // Owns generated function names shared by an analysis tree and its HIR copies.
