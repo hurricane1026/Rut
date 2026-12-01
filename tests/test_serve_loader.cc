@@ -8077,8 +8077,8 @@ TEST(serve_loader, add_ws_terminate_rejects_invalid_message_limits_without_route
     WsMessageHandlerFn handler = [](void*, WsOpcode, const u8*, u64, bool) {
         return WsFrameAction::Forward;
     };
-    const u32 invalid[] = {0, kWsMaxMessageCapacity + 1u, 0xffffffffu};
-    for (u32 size : invalid) {
+    const i64 invalid[] = {INT64_MIN, -1, 0, kWsMaxMessageCapacity + 1, INT64_MAX};
+    for (i64 size : invalid) {
         CHECK_FALSE(cfg.add_ws_terminate("/ws", 0, uid, handler, size));
         CHECK_EQ(cfg.route_count, 0u);
         CHECK_FALSE(cfg.routes[0].ws_terminate);
@@ -8086,6 +8086,8 @@ TEST(serve_loader, add_ws_terminate_rejects_invalid_message_limits_without_route
     CHECK(cfg.add_ws_terminate("/ws", 0, uid, handler, kWsTerminateMessageCapacity));
     CHECK_EQ(cfg.route_count, 1u);
     CHECK_EQ(cfg.routes[0].ws_max_message_size, kWsTerminateMessageCapacity);
+    CHECK(cfg.add_ws_terminate("/ws-max", 0, uid, handler, kWsMaxMessageCapacity));
+    CHECK_EQ(cfg.routes[1].ws_max_message_size, kWsMaxMessageCapacity);
 }
 
 TEST(serve_loader, add_ws_terminate_rejects_invalid_close_code) {

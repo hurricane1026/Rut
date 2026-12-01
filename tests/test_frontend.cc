@@ -9419,7 +9419,7 @@ TEST(frontend, analyze_accepts_websocket_max_message_size_kwarg) {
 
 TEST(frontend, websocket_max_message_size_accepts_slice_and_bulk_boundaries) {
     const char* values[] = {"1b", "16370b", "16kb", "64kb", "262130b"};
-    const u32 expected_sizes[] = {
+    const i64 expected_sizes[] = {
         1, kWsTerminateMessageCapacity, 16384, 65536, kWsMaxMessageCapacity};
     for (u32 i = 0; i < 5; i++) {
         std::string source = "upstream ws\nroute GET \"/ws\" { return websocket(ws, ";
@@ -9438,7 +9438,7 @@ TEST(frontend, websocket_max_message_size_accepts_slice_and_bulk_boundaries) {
 
 TEST(frontend, websocket_max_message_size_rejects_values_over_bulk_capacity) {
     constexpr Str kExpectedDetail = lit_str("maximum WebSocket message size is 262130 bytes");
-    for (const char* value : {"262131b", "256kb", "1mb"}) {
+    for (const char* value : {"262131b", "256kb", "1mb", "4294967296b"}) {
         std::string source = "upstream ws\nroute GET \"/ws\" { return websocket(ws, ";
         source += "maxMessageSize: ";
         source += value;
@@ -9461,6 +9461,18 @@ TEST(frontend, websocket_max_message_size_rejects_values_over_bulk_capacity) {
     auto zero_tokens = lex(lit(zero_source));
     REQUIRE(zero_tokens);
     CHECK_FALSE(parse_file_heap(zero_tokens.value()));
+}
+
+TEST(frontend, websocket_max_message_size_rejects_unit_multiplication_overflow) {
+    const auto src = R"rut(
+upstream ws
+route GET "/ws" { return websocket(ws, maxMessageSize: 9223372036854775807gb) { message in message.forward() } }
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE_FALSE(ast);
+    CHECK_EQ(ast.error().code, FrontendError::UnsupportedSyntax);
 }
 
 TEST(frontend, analyze_websocket_max_message_size_omitted_is_zero) {

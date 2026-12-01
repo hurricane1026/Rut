@@ -1868,7 +1868,7 @@ struct Parser {
         return lhs.value();
     }
 
-    FrontendResult<AstStatement> parse_stmt(bool allow_tuple_let = false) {
+    [[nodiscard]] FrontendResult<AstStatement> parse_stmt(bool allow_tuple_let = false) {
         const Token start = cur();
         if (take(TokenType::LBrace)) {
             AstStatement stmt{};
@@ -3223,7 +3223,7 @@ struct Parser {
                 // cap for terminate mode. ByteSize lexes as IntLit + a separate unit Ident
                 // (mirrors @throttle's bandwidth parse). Only meaningful with a message-handler
                 // block (terminate); rejected on the bare passthrough form below.
-                u32 ws_max_size = 0;
+                i64 ws_max_size = 0;
                 bool ws_has_subprotocol = false;
                 while (cur().type == TokenType::Comma) {
                     pos++;  // consume `,`
@@ -3248,7 +3248,7 @@ struct Parser {
                         return frontend_error(FrontendError::UnexpectedToken, span_from(start));
                     auto num = expect(TokenType::IntLit);
                     if (!num) return core::make_unexpected(num.error());
-                    auto parsed_amount = parse_integer_literal<UINT32_MAX>(*num.value());
+                    auto parsed_amount = parse_integer_literal<INT64_MAX>(*num.value());
                     if (!parsed_amount) return core::make_unexpected(parsed_amount.error());
                     const u64 kAmount = parsed_amount.value().to_u64();
                     auto unit = expect(TokenType::Ident);
@@ -3266,8 +3266,8 @@ struct Parser {
                     else
                         return frontend_error(
                             FrontendError::UnsupportedSyntax, span_from(start), u);
-                    const u64 bytes = kAmount * mult;
-                    if (bytes == 0 || bytes > 0xffffffffull)
+                    u64 bytes = 0;
+                    if (mul_overflow(kAmount, mult, &bytes) || bytes == 0)
                         return frontend_error(FrontendError::UnsupportedSyntax, span_from(start));
                     if (bytes > kWsMaxMessageCapacity) {
                         const Span kValueSpan{num.value()->start,
@@ -3280,7 +3280,7 @@ struct Parser {
                     range_int<1, kWsMaxMessageCapacity + 1> size;
                     if (!size.try_set(bytes))
                         return frontend_error(FrontendError::UnsupportedSyntax, span_from(start));
-                    ws_max_size = size.to<u32>();
+                    ws_max_size = size.value();
                 }
                 auto rparen = expect(TokenType::RParen);
                 if (!rparen) return core::make_unexpected(rparen.error());

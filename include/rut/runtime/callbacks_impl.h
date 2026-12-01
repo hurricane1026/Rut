@@ -12716,8 +12716,9 @@ void on_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
 template <typename Loop>
 bool ws_arm_terminate(Loop* loop, Connection& conn) {
     if constexpr (requires(Loop* lp, Connection& c) { lp->alloc_ws_terminate_bufs(c); }) {
-        const u32 kCap = conn.ws_max_message_size;
-        if (!ws_valid_message_capacity(kCap)) return false;
+        range_int<1, kWsMaxMessageCapacity + 1> cap;
+        if (!cap.try_set(conn.ws_max_message_size)) return false;
+        const u64 kCap = cap.to_u64();
         if (!loop->alloc_ws_terminate_bufs(conn)) return false;
         conn.ws_c2u.reset();
         conn.ws_c2u.masked = true;       // client->upstream is client-role on both ends → masked
@@ -13079,6 +13080,8 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
     if (conn.is_ws_terminate) {
         // Reassemble and inspect frames into a separate output slice. Keep the input
         // until the send drains, then consume the parsed prefix and retain any tail.
+        range_int<1, kWsMaxMessageCapacity + 1> message_cap;
+        if (!message_cap.try_set(conn.ws_max_message_size)) return false;
         u32 consumed = 0, produced = 0;
         const WsInspectStatus st = ws_inspect(conn.ws_c2u,
                                               conn.recv_buf.data(),
@@ -13086,7 +13089,7 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
                                               conn.ws_c2u_out,
                                               conn.ws_buffer_capacity(),
                                               conn.ws_c2u_msg,
-                                              conn.ws_max_message_size,
+                                              message_cap.to<u32>(),
                                               conn.ws_handler,
                                               &conn,
                                               &consumed,
@@ -13171,6 +13174,8 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
         // terminate mode: a throttle park would re-enter this function and re-inspect the
         // same (already advanced) reassembler state — terminate + @throttle is a later
         // combination.
+        range_int<1, kWsMaxMessageCapacity + 1> message_cap;
+        if (!message_cap.try_set(conn.ws_max_message_size)) return false;
         u32 consumed = 0, produced = 0;
         const WsInspectStatus st = ws_inspect(conn.ws_u2c,
                                               conn.upstream_recv_buf.data(),
@@ -13178,7 +13183,7 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
                                               conn.ws_u2c_out,
                                               conn.ws_buffer_capacity(),
                                               conn.ws_u2c_msg,
-                                              conn.ws_max_message_size,
+                                              message_cap.to<u32>(),
                                               conn.ws_handler,
                                               &conn,
                                               &consumed,

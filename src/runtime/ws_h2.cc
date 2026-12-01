@@ -156,6 +156,8 @@ bool ws_h2_accept(WsH2Session& session, SlicePool& pool, const Header* headers, 
     auto& c = session.callback;
     if (session.ready || !ws_accept_deflate_response(headers, count, &c.ws_upstream_deflate))
         return false;
+    range_int<1, kWsMaxMessageCapacity + 1> message_cap;
+    if (!message_cap.try_set(c.ws_max_message_size)) return false;
     Str selected{};
     for (u32 i = 0; i < count; ++i)
         if (header_is(headers[i].name, lit_str("sec-websocket-protocol")))
@@ -175,7 +177,7 @@ bool ws_h2_accept(WsH2Session& session, SlicePool& pool, const Header* headers, 
         inspector.masked = inspector.from_client = from_client;
         inspector.decoder = from_client ? c.ws_downstream_codec : c.ws_upstream_codec;
         inspector.encoder = from_client ? c.ws_upstream_codec : c.ws_downstream_codec;
-        inspector.max_message_size = c.ws_max_message_size;
+        inspector.max_message_size = message_cap.to_u64();
         inspector.dynamic_output = &c.ws_handler_output;
         inspector.forward_text = c.ws_forward_text;
         inspector.forward_texts = c.ws_forward_texts;
@@ -241,6 +243,8 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client) {
     u32 consumed = 0;
     if (!c.ws_closing) {
         if (session.output_length[kIndex]) return true;
+        range_int<1, kWsMaxMessageCapacity + 1> message_cap;
+        if (!message_cap.try_set(c.ws_max_message_size)) return false;
         u32 produced = 0;
         const auto kStatus = ws_inspect(inspector,
                                         input,
@@ -248,7 +252,7 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client) {
                                         from_client ? c.ws_c2u_out : c.ws_u2c_out,
                                         c.ws_buffer_capacity(),
                                         from_client ? c.ws_c2u_msg : c.ws_u2c_msg,
-                                        c.ws_max_message_size,
+                                        message_cap.to<u32>(),
                                         c.ws_handler,
                                         &c,
                                         &consumed,

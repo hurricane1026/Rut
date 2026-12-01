@@ -450,7 +450,7 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
     [[maybe_unused]] u8 method,
     [[maybe_unused]] u16 upstream_id,
     [[maybe_unused]] WsMessageHandlerFn handler,
-    [[maybe_unused]] u32 max_message_size,
+    [[maybe_unused]] i64 max_message_size,
     [[maybe_unused]] u16 close_code,
     [[maybe_unused]] WsTextRewrite forward_text,
     [[maybe_unused]] Str close_reason,
@@ -475,11 +475,13 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
                                      forward_text_count,
                                      subprotocol))
         return false;
+    range_int<1, kWsMaxMessageCapacity + 1> size;
+    if (!size.try_set(max_message_size)) return false;
     if (!add_proxy(path, method, upstream_id)) return false;
     auto& r = routes[range_int{route_count}.template to<i64>() - 1];
     set_ws_terminate_metadata(r,
                               handler,
-                              max_message_size,
+                              size.to<u32>(),
                               close_code,
                               forward_text,
                               close_reason,
@@ -498,7 +500,7 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
     [[maybe_unused]] u8 method,
     [[maybe_unused]] u16 upstream_id,
     [[maybe_unused]] WsMessageHandlerFn handler,
-    [[maybe_unused]] u32 max_message_size,
+    [[maybe_unused]] i64 max_message_size,
     [[maybe_unused]] u16 close_code,
     [[maybe_unused]] WsTextRewrite forward_text,
     [[maybe_unused]] Str close_reason,
@@ -533,10 +535,12 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
         return false;
     for (u32 i = 0; i < path_len; i++)
         if (route.path[i] != path[i]) return false;
+    range_int<1, kWsMaxMessageCapacity + 1> size;
+    if (!size.try_set(max_message_size)) return false;
     route.upstream_id = upstream_id;
     set_ws_terminate_metadata(route,
                               handler,
-                              max_message_size,
+                              size.to<u32>(),
                               close_code,
                               forward_text,
                               close_reason,
@@ -741,23 +745,23 @@ bool RouteConfig::add_static(const char* path, u8 method, u16 status) {
     return true;
 }
 
-bool RouteConfig::ws_terminate_metadata_valid(WsMessageHandlerFn handler,
-                                              u32 max_message_size,
-                                              u16 close_code,
-                                              WsTextRewrite forward_text,
-                                              Str close_reason,
-                                              const WsClosePolicy* close_policies,
-                                              u32 close_policy_count,
-                                              const WsTextRewrite* forward_texts,
-                                              u32 forward_text_count,
-                                              Str subprotocol) {
+[[nodiscard]] bool RouteConfig::ws_terminate_metadata_valid(WsMessageHandlerFn handler,
+                                                            i64 max_message_size,
+                                                            u16 close_code,
+                                                            WsTextRewrite forward_text,
+                                                            Str close_reason,
+                                                            const WsClosePolicy* close_policies,
+                                                            u32 close_policy_count,
+                                                            const WsTextRewrite* forward_texts,
+                                                            u32 forward_text_count,
+                                                            Str subprotocol) {
     if (subprotocol.len.value() > SlicePool::kSliceSize ||
         (subprotocol.len.value() != 0 && !ws_valid_subprotocol(subprotocol)))
         return false;
-    if (handler == nullptr || !ws_valid_message_capacity(max_message_size) ||
-        !ws_valid_text_rewrite(forward_text, max_message_size) ||
-        !ws_valid_close_code(close_code) || !ws_valid_close_reason(close_reason) ||
-        close_policy_count > kWsMaxClosePolicies ||
+    range_int<1, kWsMaxMessageCapacity + 1> size;
+    if (handler == nullptr || !size.try_set(max_message_size) ||
+        !ws_valid_text_rewrite(forward_text, size.to_u64()) || !ws_valid_close_code(close_code) ||
+        !ws_valid_close_reason(close_reason) || close_policy_count > kWsMaxClosePolicies ||
         (close_policy_count != 0 && close_policies == nullptr) ||
         forward_text_count > kWsMaxForwardTexts ||
         (forward_text_count != 0 && forward_texts == nullptr))
@@ -767,7 +771,7 @@ bool RouteConfig::ws_terminate_metadata_valid(WsMessageHandlerFn handler,
             !ws_valid_close_reason(close_policies[i].reason))
             return false;
     for (u32 i = 0; i < forward_text_count; i++)
-        if (!ws_valid_text_rewrite(forward_texts[i], max_message_size)) return false;
+        if (!ws_valid_text_rewrite(forward_texts[i], size.to_u64())) return false;
     return true;
 }
 

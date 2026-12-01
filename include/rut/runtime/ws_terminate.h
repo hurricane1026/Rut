@@ -26,17 +26,17 @@ inline constexpr u32 kWsMaxCloseReasonBytes =
 
 // Default remains the ordinary-slice payload budget. Explicit larger limits
 // use existing bulk storage; reserve the worst-case masked frame header.
-inline constexpr u32 kWsTerminateMessageCapacity =
+inline constexpr i64 kWsTerminateMessageCapacity =
     (range_int<SlicePool::kSliceSize, __int128_t{SlicePool::kSliceSize} + 1>{} -
      range_int<kWsMaxHeaderSize, __int128_t{kWsMaxHeaderSize} + 1>{})
-        .to<u32>();
-inline constexpr u32 kWsMaxMessageCapacity =
+        .value();
+inline constexpr i64 kWsMaxMessageCapacity =
     (range_int<SlicePool::kBulkSliceSize, __int128_t{SlicePool::kBulkSliceSize} + 1>{} -
      range_int<kWsMaxHeaderSize, __int128_t{kWsMaxHeaderSize} + 1>{})
-        .to<u32>();
+        .value();
 
-constexpr bool ws_valid_message_capacity(u32 size) {
-    return size != 0 && size <= kWsMaxMessageCapacity;
+[[nodiscard]] constexpr bool ws_valid_message_capacity(i64 size) {
+    return size > 0 && size <= kWsMaxMessageCapacity;
 }
 
 enum class WsJsonStringMatch : u8 { Equal, Prefix, Suffix, Contains };

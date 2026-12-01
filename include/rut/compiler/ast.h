@@ -288,7 +288,7 @@ struct AstStatement {
     Str ws_open_parameter{};
     Str ws_close_parameter{};
     Str ws_parameter_name{};  // callback-scoped parameter, WsTerminate only
-    u32 ws_max_message_size = 0;
+    i64 ws_max_message_size = 0;
     Str ws_subprotocol{};  // raw literal; null means omitted
     Span ws_subprotocol_span{};
     bool is_const = false;

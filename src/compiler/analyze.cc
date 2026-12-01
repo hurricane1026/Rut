@@ -7948,7 +7948,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                         ws_output_literal_bounds(value.value(), locals, local_count, visits);
                     if (!kBounds.complete)
                         return frontend_error(FrontendError::TooManyItems, call.args[i]->span);
-                    const u32 kMaximum = kForward ? (scratch->ws_handler.max_message_size
+                    const i64 kMaximum = kForward ? (scratch->ws_handler.max_message_size
                                                          ? scratch->ws_handler.max_message_size
                                                          : kWsTerminateMessageCapacity)
                                                   : 123u;

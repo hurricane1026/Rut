@@ -3423,7 +3423,7 @@ extern "C" void rut_helper_ws_connection_subprotocol(void* conn,
     }
     if (!conn) return std::to_underlying(WsFrameAction::Close);
     auto& connection = *static_cast<ConnectionBase*>(conn);
-    const u32 kCap = connection.ws_max_message_size ? connection.ws_max_message_size
+    const i64 kCap = connection.ws_max_message_size ? connection.ws_max_message_size
                                                     : kWsTerminateMessageCapacity;
     range_int<0, kI64ExclusiveEnd> cap;
     range_int<0, kI64ExclusiveEnd> max_cap;

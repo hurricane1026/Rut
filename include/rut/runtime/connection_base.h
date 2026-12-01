@@ -735,7 +735,7 @@ struct ConnectionBase {
     bool ws_session_started = false;
     bool ws_session_close_notified = false;
     WsMessageHandlerFn ws_handler;  // per-message decision callback (route-supplied)
-    u32 ws_max_message_size;        // configured bounded payload size
+    i64 ws_max_message_size;        // configured bounded payload size
     const WsTextRewrite* ws_forward_texts = nullptr;
     u32 ws_forward_text_count = 0;
     WsHandlerOutput ws_handler_output{};
@@ -775,7 +775,7 @@ struct ConnectionBase {
                                                                  : SlicePool::kSliceSize;
     }
     bool alloc_ws_buffers(SlicePool& pool) {
-        if (ws_max_message_size > kWsMaxMessageCapacity) return false;
+        if (ws_max_message_size < 0 || ws_max_message_size > kWsMaxMessageCapacity) return false;
         const u32 kCapacity = ws_buffer_capacity();
         const WsDeflateOptions kDownstream{ws_downstream_deflate.client_window,
                                            ws_downstream_deflate.server_window,

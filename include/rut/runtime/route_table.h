@@ -1394,7 +1394,7 @@ public:
                                         u8 method,
                                         u16 upstream_id,
                                         WsMessageHandlerFn handler,
-                                        u32 max_message_size,
+                                        i64 max_message_size,
                                         u16 close_code = 1000,
                                         WsTextRewrite forward_text = {},
                                         Str close_reason = {},
@@ -1412,7 +1412,7 @@ public:
                                                   u8 method,
                                                   u16 upstream_id,
                                                   WsMessageHandlerFn handler,
-                                                  u32 max_message_size,
+                                                  i64 max_message_size,
                                                   u16 close_code = 1000,
                                                   WsTextRewrite forward_text = {},
                                                   Str close_reason = {},
@@ -1527,16 +1527,16 @@ public:
     bool add_static(const char* path, u8 method, u16 status);
 
 private:
-    static bool ws_terminate_metadata_valid(WsMessageHandlerFn handler,
-                                            u32 max_message_size,
-                                            u16 close_code,
-                                            WsTextRewrite forward_text,
-                                            Str close_reason,
-                                            const WsClosePolicy* close_policies,
-                                            u32 close_policy_count,
-                                            const WsTextRewrite* forward_texts,
-                                            u32 forward_text_count,
-                                            Str subprotocol);
+    [[nodiscard]] static bool ws_terminate_metadata_valid(WsMessageHandlerFn handler,
+                                                          i64 max_message_size,
+                                                          u16 close_code,
+                                                          WsTextRewrite forward_text,
+                                                          Str close_reason,
+                                                          const WsClosePolicy* close_policies,
+                                                          u32 close_policy_count,
+                                                          const WsTextRewrite* forward_texts,
+                                                          u32 forward_text_count,
+                                                          Str subprotocol);
 
     static void set_ws_terminate_metadata(RouteEntry& route,
                                           WsMessageHandlerFn handler,

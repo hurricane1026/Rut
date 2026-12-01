@@ -490,7 +490,7 @@ bool load_rut_program(const char* path,
     // declaration order after timer routes are filtered, so this ordinal names the same route
     // slot created by register_jit_routes.
     {
-        constexpr u32 kWsDefaultMaxMessageSize = kWsTerminateMessageCapacity;
+        constexpr i64 kWsDefaultMaxMessageSize = kWsTerminateMessageCapacity;
         u32 ws_n = 0;
         u32 http_route_ordinal = 0;
         for (u32 i = 0; i < ir.hir->routes.len; i++) {
@@ -510,7 +510,7 @@ bool load_rut_program(const char* path,
             char path[RouteEntry::kMaxPathLen];
             for (i64 j = 0; j < route.path.len.value(); j++) path[j] = route.path.ptr[j];
             path[route.path.len.index()] = '\0';
-            const u32 max_msg = route.ws_handler.max_message_size != 0
+            const i64 max_msg = route.ws_handler.max_message_size != 0
                                     ? route.ws_handler.max_message_size
                                     : kWsDefaultMaxMessageSize;
             if (!ws_valid_message_capacity(max_msg)) return false;
