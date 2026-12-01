@@ -329,7 +329,7 @@ static const Engine::CompiledRoute* select_route(const Engine& engine,
     if (out_param_count) *out_param_count = 0;
     if (request_host.len.value() != 0) {
         const Engine::CompiledRoute* best = nullptr;
-        u32 best_host_score = 0;
+        i64 best_host_score = 0;
         RouteParam best_params[kMaxRouteParams]{};
         u32 best_param_count = 0;
         for (u32 i = 0; i < engine.route_count; i++) {
@@ -346,7 +346,7 @@ static const Engine::CompiledRoute* select_route(const Engine& engine,
                 }
             }
             if (previously_seen) continue;
-            const u32 host_score = route_host_match_score(scope, request_host);
+            const i64 host_score = route_host_match_score(scope, request_host);
             if (host_score == 0 || host_score <= best_host_score) continue;
             RouteParam scope_params[kMaxRouteParams]{};
             u32 scope_param_count = 0;

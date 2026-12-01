@@ -2393,10 +2393,10 @@ public:
         if (canon.ptr == nullptr) return nullptr;
         if (host_scope_count != 0 && host.len.value() != 0) {
             u32 winner = kMaxHostScopes;
-            u32 score = 0;
+            i64 score = 0;
             for (u32 i = 0; i < host_scope_count; i++) {
                 const auto& scope = host_scopes[i];
-                const u32 kScore = route_host_match_score({scope.name, scope.length}, host);
+                const i64 kScore = route_host_match_score({scope.name, scope.length}, host);
                 if (kScore <= score) continue;
                 const u16 kIndex = dispatch_kind_ == DispatchKind::ArtJit
                                        ? scope.art[0].match_canonical_key(canon, method)
