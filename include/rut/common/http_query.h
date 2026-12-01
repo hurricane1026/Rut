@@ -8,7 +8,7 @@ namespace rut {
 inline bool http_query_name_valid(Str name) {
     if (!name.ptr || name.len.value() <= 0) return false;
     for (i64 i = 0; i < name.len.value(); ++i) {
-        const auto kByte = static_cast<u8>(name.ptr[i]);
+        const auto kByte = byte_value(name.ptr[i]);
         if (kByte <= 0x20 || kByte == 0x7f || kByte == '&' || kByte == '=' || kByte == '#')
             return false;
     }
