@@ -547,16 +547,12 @@ bool load_native_program(const char* source,
     // Every serialized slot is checked, including unused fixed-capacity slots;
     // pointer relocation and ownership remain validated by the normal loader.
     const u64 routes_size = sizeof(RouteEntry) * h.route_count;
-    if (!native::validate_raw_string_slots(c.routes,
-                                           routes_size,
-                                           routes,
-                                           [&](auto visit) {
-                                               for (u32 i = 0; i < h.route_count; ++i)
-                                                   if (!native::visit_all_route_string_slots(
-                                                           c.routes[i], visit))
-                                                       return false;
-                                               return true;
-                                           }) ||
+    const auto visit_route_slots = [&](auto visit) {
+        for (u32 i = 0; i < h.route_count; ++i)
+            if (!native::visit_all_route_string_slots(c.routes[i], visit)) return false;
+        return true;
+    };
+    if (!native::validate_raw_string_slots(c.routes, routes_size, routes, visit_route_slots) ||
         !native::validate_raw_string_slots(
             reinterpret_cast<u8*>(&c) + native::metadata_offset(c),
             h.metadata_size,
