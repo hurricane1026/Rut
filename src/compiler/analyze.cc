@@ -28739,7 +28739,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             }
             if (ast_deco.name.eq({"rateLimit", 9})) {
                 // Every configured rule must fit; dropping one weakens the policy.
-                const i32 kRuleIdx = route.rate_limit.add_rule(ast_deco.rate_limit_max,
+                const i64 kRuleIdx = route.rate_limit.add_rule(ast_deco.rate_limit_max,
                                                                ast_deco.rate_limit_window_sec,
                                                                ast_deco.rate_limit_burst,
                                                                ast_deco.rate_limit_scope);

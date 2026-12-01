@@ -136,7 +136,7 @@ struct RateLimitRuleSet {
     // Append a rule; returns its index, or -1 if full. `burst == 0` defaults the
     // bucket capacity to `max`. Precomputes the GCRA params so the hot path is
     // division-free: emit = ceil(window/max) (µs per token), tau = (burst-1)·emit.
-    [[nodiscard]] i32 add_rule(i64 max,
+    [[nodiscard]] i64 add_rule(i64 max,
                                i64 window_sec,
                                i64 burst = 0,
                                RateLimitScope scope = RateLimitScope::Shard) {

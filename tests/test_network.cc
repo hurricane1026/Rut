@@ -9580,7 +9580,7 @@ TEST(throttle, pause_resume_gate_branches) {
 // limit:0, but the programmatic setter accepts it (defensive).
 TEST(rate_limit, disabled_rule_zero_max) {
     rut::RateLimitRuleSet rs{};
-    const i32 idx =
+    const i64 idx =
         rs.add_rule(/*max=*/0, /*window_sec=*/60, /*burst=*/0, rut::RateLimitScope::Shard);
     REQUIRE_EQ(idx, 0);
     CHECK_EQ(rs.count, 1u);
