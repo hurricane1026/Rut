@@ -2715,7 +2715,7 @@ TEST(response_policy, upstream_header_order_canonical_reason_covers_admitted_dom
     for (const auto& s : kSpots) {
         Str out{};
         REQUIRE(canonical_status_reason(s.code, &out));
-        CHECK_EQ(out.len.value(), static_cast<u32>(__builtin_strlen(s.reason)));
+        CHECK_EQ(out.len.to_u64(), __builtin_strlen(s.reason));
         CHECK(__builtin_memcmp(out.ptr, s.reason, out.len.value()) == 0);
 
         std::string line;
@@ -2845,7 +2845,7 @@ TEST(response_policy, upstream_header_order_canonical_reason_matches_full_envoy_
     for (const auto& e : kFullEnvoyCodeEnum) {
         Str out{};
         REQUIRE(canonical_status_reason(e.code, &out));
-        CHECK_EQ(out.len.value(), static_cast<u32>(__builtin_strlen(e.reason)));
+        CHECK_EQ(out.len.to_u64(), __builtin_strlen(e.reason));
         CHECK(__builtin_memcmp(out.ptr, e.reason, out.len.value()) == 0);
     }
 
@@ -2858,7 +2858,7 @@ TEST(response_policy, upstream_header_order_canonical_reason_matches_full_envoy_
         const std::string expected = expected_reason_for(static_cast<u16>(code));
         Str out{};
         REQUIRE(canonical_status_reason(static_cast<u16>(code), &out));
-        CHECK_EQ(out.len.value(), static_cast<u32>(expected.size()));
+        CHECK_EQ(out.len.to_u64(), expected.size());
         CHECK(__builtin_memcmp(out.ptr, expected.data(), out.len.value()) == 0);
     }
     for (u16 code : {418, 451}) {
@@ -67581,8 +67581,7 @@ TEST(response_buffering_explicit_close,
                                             static_cast<u32>(__builtin_strlen(name))))
                     continue;
                 ++count;
-                CHECK_EQ(parsed.headers[i].value.len.value(),
-                         static_cast<u32>(__builtin_strlen(value)));
+                CHECK_EQ(parsed.headers[i].value.len.to_u64(), __builtin_strlen(value));
                 CHECK_EQ(
                     __builtin_memcmp(
                         parsed.headers[i].value.ptr, value, parsed.headers[i].value.len.value()),

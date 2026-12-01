@@ -49,6 +49,11 @@
 #include <unistd.h>
 using namespace rut;
 
+static i32 diagnostic_length(Str text) {
+    i32 length = 0;
+    return text.len.to(&length) ? length : 0;
+}
+
 TEST(hir, function_moves_preserve_non_response_statement_effect) {
     HirFunction source;
     source.has_non_response_statement_effect = true;
@@ -11777,7 +11782,7 @@ route GET "/" {
                 "mTLS frontend analysis failed at %u:%u (%.*s) code=%u\n",
                 hir.error().span.line,
                 hir.error().span.col,
-                static_cast<int>(hir.error().detail.len.value()),
+                diagnostic_length(hir.error().detail),
                 hir.error().detail.ptr ? hir.error().detail.ptr : "",
                 static_cast<unsigned>(hir.error().code));
     REQUIRE(hir);
@@ -14334,7 +14339,7 @@ route GET "/users" {
         std::fprintf(stderr,
                      "hir error code=%d detail=%.*s span=(%u,%u)\n",
                      static_cast<int>(hir.error().code),
-                     static_cast<int>(hir.error().detail.len.value()),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -14364,7 +14369,7 @@ route GET "/users" {
         std::fprintf(stderr,
                      "hir error code=%d detail=%.*s span=(%u,%u)\n",
                      static_cast<int>(hir.error().code),
-                     static_cast<int>(hir.error().detail.len.value()),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -17345,7 +17350,7 @@ TEST(frontend, variant_match_all_cases_without_wildcard_is_exhaustive) {
         std::fprintf(stderr,
                      "imported_optional_default lowered err=%d detail=%.*s span=(%u,%u)\n",
                      static_cast<int>(lowered.error().code),
-                     static_cast<int>(lowered.error().detail.len.value()),
+                     diagnostic_length(lowered.error().detail),
                      lowered.error().detail.ptr,
                      lowered.error().span.line,
                      lowered.error().span.col);
@@ -17427,7 +17432,7 @@ TEST(frontend, variant_payload_binding_flows_into_match_arm_if) {
         std::fprintf(stderr,
                      "imported_error_default lowered err=%d detail=%.*s span=(%u,%u)\n",
                      static_cast<int>(lowered.error().code),
-                     static_cast<int>(lowered.error().detail.len.value()),
+                     diagnostic_length(lowered.error().detail),
                      lowered.error().detail.ptr,
                      lowered.error().span.line,
                      lowered.error().span.col);

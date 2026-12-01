@@ -63,12 +63,12 @@ static bool serve(int fd, u16 port, const MMDB_s& database) {
             return false;
         }
         const auto result = country(database, {request, static_cast<u32>(length)});
-        (void)sendto(fd,
-                     result.ptr ? result.ptr : "",
-                     result.len.to_u64(),
-                     0,
-                     reinterpret_cast<const sockaddr*>(&peer),
-                     peer_size);
+        sendto(fd,
+               result.ptr ? result.ptr : "",
+               result.len.to_u64(),
+               0,
+               reinterpret_cast<const sockaddr*>(&peer),
+               peer_size);
     }
 }
 

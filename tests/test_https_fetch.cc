@@ -392,16 +392,19 @@ int main(int argc, char** argv) {
 }
 
 static Str json_response(Str body, char* output, u32 capacity) {
+    u32 body_length = 0;
+    if (!body.len.to(&body_length)) return {};
     const int size = snprintf(
         output,
         capacity,
         "HTTP/1.1 200 OK\r\nContent-Type: application/jwk-set+json\r\nContent-Length: %u\r\n\r\n",
-        body.len.value());
-    if (size <= 0 || static_cast<u32>(size) > capacity ||
-        body.len.value() > capacity - static_cast<u32>(size))
+        body_length);
+    u32 header_length = 0;
+    if (size <= 0 || !range_int{size}.to(&header_length) || header_length > capacity ||
+        body_length > capacity - header_length)
         return {};
-    memcpy(output + size, body.ptr, body.len.value());
-    return {output, static_cast<u32>(size) + body.len.value()};
+    memcpy(output + header_length, body.ptr, body_length);
+    return {output, (range_int{header_length} + range_int{body_length}).to<i64>()};
 }
 
 template <typename Fixture>

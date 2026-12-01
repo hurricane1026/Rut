@@ -1147,8 +1147,7 @@ route POST "/validate" {
         }
     }
     REQUIRE(h1_body_start != nullptr);
-    const Str h1_token{h1_body_start,
-                       static_cast<u32>(h1_wire.ptr + h1_wire.len.value() - h1_body_start)};
+    const Str h1_token{h1_body_start, h1_wire.ptr + h1_wire.len.index() - h1_body_start};
     CHECK_EQ(h1_token.ptr[0], 'e');
     CHECK(h1_token.len.value() > 100u);
     SliceArena verify_arena;

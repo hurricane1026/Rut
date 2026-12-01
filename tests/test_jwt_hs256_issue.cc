@@ -342,10 +342,10 @@ TEST(jwt_hs256_issue, issues_jti_with_bounded_validation_and_verified_signature)
                                    token,
                                    sizeof(token),
                                    length));
-    const u32 fixed_payload = static_cast<u32>(
-        lit_str(
-            "{\"sub\":\"s\",\"iss\":\"i\",\"aud\":\"a\",\"jti\":\"\",\"iat\":1000,\"exp\":1001}")
-            .len.value());
+    const Str fixed_text = lit_str(
+        "{\"sub\":\"s\",\"iss\":\"i\",\"aud\":\"a\",\"jti\":\"\",\"iat\":1000,\"exp\":1001}");
+    u32 fixed_payload = 0;
+    REQUIRE(fixed_text.len.to(&fixed_payload));
     char boundary[kMaxJwtHs256PayloadBytes];
     for (char& byte : boundary) byte = 'x';
     const u32 exact_id_length = kMaxJwtHs256PayloadBytes - fixed_payload;

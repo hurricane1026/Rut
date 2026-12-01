@@ -61,6 +61,11 @@
 #include <unistd.h>
 
 using namespace rut;
+
+static i32 diagnostic_length(Str text) {
+    i32 length = 0;
+    return text.len.to(&length) ? length : 0;
+}
 using namespace rut::rir;
 
 TEST(jit, crypto_c_abi_symbol_resolves_in_jit) {
@@ -5024,7 +5029,7 @@ route GET "/users" { if jwtAuth() == 200 { return 200 } else { return 500 } }
         std::fprintf(stderr,
                      "hir error code=%d detail=%.*s span=(%u,%u)\n",
                      static_cast<int>(hir.error().code),
-                     static_cast<int>(hir.error().detail.len.value()),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -25484,7 +25489,7 @@ route GET "/basic-missing-id" {
         std::fprintf(stderr,
                      "auth matrix: %d %.*s at %u:%u\n",
                      static_cast<int>(hir.error().code),
-                     static_cast<int>(hir.error().detail.len.value()),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -25646,7 +25651,7 @@ route GET "/deny-before-allow" {
         std::fprintf(stderr,
                      "multi-auth: code=%d %.*s at %u:%u\n",
                      static_cast<int>(hir.error().code),
-                     static_cast<int>(hir.error().detail.len.value()),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -25656,7 +25661,7 @@ route GET "/deny-before-allow" {
         std::fprintf(stderr,
                      "multi-auth MIR: code=%d %.*s at %u:%u\n",
                      static_cast<int>(mir.error().code),
-                     static_cast<int>(mir.error().detail.len.value()),
+                     diagnostic_length(mir.error().detail),
                      mir.error().detail.ptr,
                      mir.error().span.line,
                      mir.error().span.col);
@@ -26690,7 +26695,7 @@ route GET "/branch" {
     if (!ast)
         std::fprintf(stderr,
                      "credential removal parse: %.*s at %u:%u\n",
-                     static_cast<int>(ast.error().detail.len.value()),
+                     diagnostic_length(ast.error().detail),
                      ast.error().detail.ptr,
                      ast.error().span.line,
                      ast.error().span.col);
@@ -26699,7 +26704,7 @@ route GET "/branch" {
     if (!hir)
         std::fprintf(stderr,
                      "credential removal: %.*s at %u:%u\n",
-                     static_cast<int>(hir.error().detail.len.value()),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);

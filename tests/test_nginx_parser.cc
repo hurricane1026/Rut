@@ -6850,7 +6850,12 @@ TEST(nginx_converter, rejects_forged_exact_local_return_model_inconsistencies) {
         kSource + original_body_offset + original_body.len.value(),
         sizeof(kSource) - 1u - original_body_offset - original_body.len.value());
     auto long_body = parsed.value();
-    const u32 growth = static_cast<u32>(oversized_body.size()) - original_body.len.value();
+    range_int<0, __int128_t{UINT32_MAX} + 1> oversized_length;
+    range_int<0, __int128_t{UINT32_MAX} + 1> original_length;
+    REQUIRE(oversized_length.try_set(oversized_body.size()));
+    REQUIRE(original_length.try_set(original_body.len.value()));
+    REQUIRE(oversized_length.value() >= original_length.value());
+    const u32 growth = (oversized_length - original_length).max(range_int<0, 1>{}).to<u32>();
     const auto rebase = [&](Str& borrowed) {
         if (borrowed.ptr != nullptr)
             borrowed.ptr = oversized_source.data() + static_cast<size_t>(borrowed.ptr - kSource);
@@ -10502,7 +10507,7 @@ TEST(nginx_converter, emitted_source_reaches_rir_with_source_metadata) {
         "</body>\r\n"
         "</html>\r\n";
     CHECK_EQ(failure_policy.body.len.value(), 157u);
-    CHECK_EQ(failure_policy.body.len.value(), static_cast<u32>(sizeof(kFailureBody) - 1));
+    CHECK_EQ(failure_policy.body.len.to_u64(), sizeof(kFailureBody) - 1);
     CHECK(failure_policy.body.eq({kFailureBody, sizeof(kFailureBody) - 1}));
     CHECK(rir.module.failure_policies[1].head_mode == FailurePolicyHeadMode::Reject);
     CHECK_EQ(rir.module.failure_policies[2].status_code, 504u);

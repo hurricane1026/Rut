@@ -155,8 +155,7 @@ TEST(str, invalid_trusted_construction_traps) {
         close(diagnostics[1]);
         volatile i64 invalid = -1;
         Str value{"x", invalid};
-        (void)value;
-        _exit(0);
+        _exit(value.ptr == nullptr ? 3 : 0);
     }
     close(diagnostics[1]);
     int status = 0;

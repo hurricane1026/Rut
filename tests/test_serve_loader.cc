@@ -8467,7 +8467,7 @@ TEST(serve_loader, exact_strict_local_response_metadata_installs_atomically) {
     auto& binding = mod.exact_strict_local_response_bindings[0];
     const Str path{"/static", 7};
     for (u32 i = 0; i < path.len.value(); i++) binding.path[i] = path.ptr[i];
-    binding.path_len = static_cast<u8>(path.len.value());
+    REQUIRE(path.len.to(&binding.path_len));
     binding.method = kRouteMethodGet;
     binding.policy_id = 1;
     mod.exact_strict_local_response_binding_count = 1;

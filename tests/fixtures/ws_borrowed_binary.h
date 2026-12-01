@@ -64,8 +64,13 @@ void check(TestCase* _tc, const Config& config) {
                     st.forward_text = route.ws_forward_text;
                     st.forward_texts = route.ws_forward_texts;
                     st.forward_text_count = route.ws_forward_text_count;
-                    u8 in[16] = {static_cast<u8>(0x80u | static_cast<u8>(op)),
-                                 static_cast<u8>(bytes.len.value())};
+                    u8 payload_length = 0;
+                    REQUIRE(bytes.len.to(&payload_length));
+                    const u8 first_byte =
+                        bounded_remainder<256>(u64{0x80} |
+                                               range_int{std::to_underlying(op)}.to_u64())
+                            .to<u8>();
+                    u8 in[16] = {first_byte, payload_length};
                     if (bytes.len.value()) memcpy(in + 2, bytes.ptr, bytes.len.value());
                     u8 out[32], msg[16];
                     u32 used = 0, produced = 0;

@@ -98,7 +98,13 @@ TEST(string_split, rejects_bounds_before_allocating_and_exposes_no_partial_resul
     memset(text, 'a', sizeof(text));
     auto* values = split_string(&arena, {text, 8192}, lit_str("|"));
     REQUIRE(values);
-    CHECK_EQ(static_cast<const Str*>(values->get(0, sizeof(Str)))->len.value(), 8192u);
+    RawStr raw{};
+    const void* first_bytes = values->get(0, sizeof(Str));
+    REQUIRE(first_bytes);
+    __builtin_memcpy(&raw, first_bytes, sizeof(raw));
+    Str first{};
+    REQUIRE(Str::try_make(raw.ptr, raw.len, &first));
+    CHECK_EQ(first.len.value(), 8192u);
     char delimiter[257];
     memset(delimiter, 'x', sizeof(delimiter));
     arena.reset();

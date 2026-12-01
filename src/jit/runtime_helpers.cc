@@ -2960,17 +2960,17 @@ void rut_helper_regex_free(void* db) {
     free(handle);
 }
 
-[[nodiscard]] static u8 regex_match_result(const char* s, i64 s_len, void* db) {
+[[nodiscard]] static WsJsonStringScanResult regex_match_result(const char* s, i64 s_len, void* db) {
     u32 subject_size = 0;
-    if (!narrow_external_span(s, s_len, &subject_size) || !db) return 2;
+    if (!narrow_external_span(s, s_len, &subject_size) || !db) return WsJsonStringScanResult::Error;
     auto* handle = static_cast<RegexHandle*>(db);
     hs_database_t* regex_db = nullptr;
-    if (!begin_regex_scan(handle, &regex_db)) return 2;
+    if (!begin_regex_scan(handle, &regex_db)) return WsJsonStringScanResult::Error;
     RegexScratchCache* cache = get_regex_scratch_cache();
     if (cache == nullptr) {
         end_regex_scan(handle);
         regex_runtime_error("unable to create thread-local scratch cache");
-        return 2;
+        return WsJsonStringScanResult::Error;
     }
     pthread_mutex_lock(&cache->mutex);
     hs_scratch_t* scratch = cache->get(handle);
@@ -2978,7 +2978,7 @@ void rut_helper_regex_free(void* db) {
         pthread_mutex_unlock(&cache->mutex);
         end_regex_scan(handle);
         regex_runtime_error("scratch allocation failed");
-        return 2;
+        return WsJsonStringScanResult::Error;
     }
 
     RegexMatchCtx ctx{};
@@ -2986,8 +2986,8 @@ void rut_helper_regex_free(void* db) {
     hs_error_t rc = hs_scan(regex_db, s, subject_size, 0, scratch, on_full_regex_match, &ctx);
     pthread_mutex_unlock(&cache->mutex);
     end_regex_scan(handle);
-    if (rc != HS_SUCCESS && rc != HS_SCAN_TERMINATED) return 2;
-    return ctx.matched ? 1 : 0;
+    if (rc != HS_SUCCESS && rc != HS_SCAN_TERMINATED) return WsJsonStringScanResult::Error;
+    return ctx.matched ? WsJsonStringScanResult::Match : WsJsonStringScanResult::NoMatch;
 }
 
 [[nodiscard]] u8 rut_helper_str_has_suffix(const char* text,
@@ -3042,11 +3042,11 @@ void rut_helper_regex_free(void* db) {
 }
 
 [[nodiscard]] u8 rut_helper_str_regex_result(const char* s, i64 s_len, void* db) {
-    return regex_match_result(s, s_len, db);
+    return std::to_underlying(regex_match_result(s, s_len, db));
 }
 
 [[nodiscard]] u8 rut_helper_str_regex_match(const char* s, i64 s_len, void* db) {
-    return regex_match_result(s, s_len, db) == 1 ? 1u : 0u;
+    return regex_match_result(s, s_len, db) == WsJsonStringScanResult::Match ? 1u : 0u;
 }
 
 u8 rut_helper_regex_backend_available() {
@@ -3453,13 +3453,12 @@ extern "C" void rut_helper_ws_connection_subprotocol(void* conn,
 
 extern "C" u8 rut_helper_ws_json_string_regex_at_path(
     const char* payload, u64 len, const char* path, u32 path_len, void* database) {
-    return static_cast<u8>(ws_json_scan_string_at_path(
+    return std::to_underlying(ws_json_scan_string_at_path(
         reinterpret_cast<const u8*>(payload),
         len,
         {path, path_len},
         [](void* context, Str decoded) {
-            return static_cast<WsJsonStringScanResult>(
-                regex_match_result(decoded.ptr, decoded.len.value(), context));
+            return regex_match_result(decoded.ptr, decoded.len.value(), context);
         },
         database));
 }

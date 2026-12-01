@@ -15811,7 +15811,7 @@ TEST(shard, serves_http2_async_wait_head_then_get) {
     REQUIRE_GT(rir.module.response_body_count, 0u);
     for (u32 i = 0; i < rir.module.response_body_count; i++) {
         const auto& body = rir.module.response_bodies[i];
-        REQUIRE_EQ(cfg.add_response_body(body.ptr, body.len.value()), static_cast<u16>(i + 1));
+        REQUIRE_EQ(cfg.add_response_body(body.ptr, body.len.value()), i + 1);
     }
     REQUIRE(cfg.add_jit_handler("/sleep", 'H', head_handler_fn));
     REQUIRE(cfg.add_jit_handler("/sleep", 'G', get_handler_fn));
@@ -34819,7 +34819,7 @@ TEST(route, forward_request_policy_rebuilds_nginx_h11_headers) {
                                       upstream.port);
     REQUIRE_GT(expected_len, 0);
     REQUIRE_LT(expected_len, static_cast<int>(sizeof(expected)));
-    CHECK_EQ(forwarded.len.value(), static_cast<u32>(expected_len));
+    CHECK_EQ(forwarded.len.value(), expected_len);
     CHECK(memcmp(forwarded.ptr, expected, static_cast<size_t>(expected_len)) == 0);
 
     // Header-only policy rejects framing, upgrade, and non-origin targets before
@@ -37274,10 +37274,11 @@ TEST(route, response_policy_request_connection_preserves_client_intent) {
         CHECK_EQ(backend.request_count.load(std::memory_order_acquire), 2u);
         for (u32 i = 0; i < 2; i++) {
             const Str request{backend.request_history[i], backend.request_history_len[i]};
-            CHECK(!buf_contains(request.ptr,
-                                request.len.value(),
-                                "Connection:",
-                                static_cast<u32>(strlen("Connection:"))));
+            CHECK(!buf_contains(
+                request.ptr,
+                request.len.value(),
+                "Connection:",
+                range_int<sizeof("Connection:") - 1, sizeof("Connection:")>{}.to<u32>()));
         }
     }
 
