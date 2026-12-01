@@ -517,7 +517,7 @@ bool load_rut_program(const char* path,
             auto alloc_terminated = [&](Str value) -> char* {
                 range_int<0, __int128_t{UINT32_MAX}> length;
                 if (!length.try_set(value.len.value())) return nullptr;
-                return out.rir.arena.alloc_array<char>((length + range_int<1, 2>{}).to<u32>());
+                return out.rir.arena.alloc_array<char>(length + range_int<1, 2>{});
             };
             auto retain_forward_text = [&](u32 index, Str& result, bool binary) {
                 if (index >= route.exprs.len) return false;

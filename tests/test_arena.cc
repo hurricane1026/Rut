@@ -48,13 +48,81 @@ struct UndersizedArenaBackend {
     void release(u8*, u64) { ++release_count; }
 };
 
+struct RecordingArenaBackend {
+    alignas(16) u8 storage[128]{};
+    u64 requested = 0;
+    u32 calls = 0;
+    core::Expected<void, Error> init() { return {}; }
+    u8* acquire(u64 needed, u64* out_size) {
+        requested = needed;
+        if (++calls != 1) return nullptr;
+        *out_size = sizeof(storage);
+        return storage;
+    }
+    void release(u8*, u64) {}
+};
+
+TEST(arena, array_count_is_checked_and_wide_before_backend) {
+    Arena<RecordingArenaBackend> arena;
+    REQUIRE(arena.init().has_value());
+    const auto* original = arena.current;
+    const u64 total = arena.space_allocated();
+    CHECK_EQ(arena.alloc_array<u8>(i64{-1}), nullptr);
+    CHECK_EQ(arena.alloc_array<u8>(UINT64_MAX), nullptr);
+    CHECK_EQ(arena.alloc_array<u64>(INT64_MAX), nullptr);
+    CHECK_EQ(arena.backend.calls, 1u);
+    CHECK_EQ(arena.alloc_array<u8>((u64{1} << 32) + 1), nullptr);
+    CHECK_GT(arena.backend.requested, u64{1} << 32);
+    CHECK_EQ(arena.current, original);
+    CHECK_EQ(arena.space_allocated(), total);
+    arena.destroy();
+}
+
+struct TotalOverflowBackend {
+    alignas(16) u8 storage[2][128]{};
+    u32 calls = 0;
+    u32 releases = 0;
+    core::Expected<void, Error> init() { return {}; }
+    u8* acquire(u64, u64* out_size) {
+        *out_size = sizeof(storage[0]);
+        return storage[calls++];
+    }
+    void release(u8*, u64) { ++releases; }
+};
+
+TEST(arena, total_overflow_releases_block_without_publication) {
+    Arena<TotalOverflowBackend> arena;
+    REQUIRE(arena.init().has_value());
+    auto* original = arena.current;
+    REQUIRE(arena.total_allocated.try_set(INT64_MAX - 32));
+    CHECK_EQ(arena.alloc(128), nullptr);
+    CHECK_EQ(arena.current, original);
+    CHECK_EQ(arena.total_allocated.value(), INT64_MAX - 32);
+    CHECK_EQ(arena.backend.releases, 1u);
+    for (u8 byte : arena.backend.storage[1]) CHECK_EQ(byte, 0);
+    arena.destroy();
+    CHECK_EQ(arena.backend.releases, 2u);
+    CHECK_EQ(arena.space_allocated(), 0u);
+}
+
+TEST(arena, mmap_default_rejects_out_of_signed_range) {
+    MmapBackend backend;
+    CHECK(!backend.init(UINT64_MAX).has_value());
+    CHECK_EQ(backend.default_block_size.value(), 4096);
+    u64 reported = 42;
+    errno = 0;
+    CHECK_EQ(backend.acquire(INT64_MAX, &reported), nullptr);
+    CHECK_EQ(errno, EOVERFLOW);
+    CHECK_EQ(reported, 42u);
+}
+
 TEST(block, short_backend_block_is_rejected_before_header_write) {
     Arena<ShortArenaBackend> arena;
     CHECK(!arena.init().has_value());
     CHECK_EQ(arena.backend.acquire_count, 1u);
     CHECK_EQ(arena.backend.release_count, 1u);
     CHECK_EQ(arena.current, nullptr);
-    CHECK_EQ(arena.total_allocated, 0u);
+    CHECK_EQ(arena.total_allocated.value(), 0);
     for (u8 byte : arena.backend.storage) CHECK_EQ(byte, 0xa5);
 }
 
@@ -64,7 +132,7 @@ TEST(block, backend_block_outside_signed_offset_range_is_rejected) {
     CHECK(!arena.init().has_value());
     CHECK_EQ(arena.backend.release_count, 1u);
     CHECK_EQ(arena.current, nullptr);
-    CHECK_EQ(arena.total_allocated, 0u);
+    CHECK_EQ(arena.total_allocated.value(), 0);
     for (u8 byte : arena.backend.storage) CHECK_EQ(byte, 0xa5);
 }
 
@@ -346,7 +414,7 @@ TEST(arena, reset_single_block_only) {
     CHECK_GT(a.space_used(), 0u);
     a.reset();
     CHECK_EQ(a.current, first);
-    CHECK_EQ(a.current->used, 0u);
+    CHECK_EQ(a.current->used.value(), 0);
     CHECK_EQ(a.space_used(), 0u);
     a.destroy();
 }
@@ -503,7 +571,7 @@ TEST(arena, destroy_frees_all) {
     for (int i = 0; i < 20; i++) a.alloc(200);
     a.destroy();
     CHECK(a.current == nullptr);
-    CHECK_EQ(a.total_allocated, 0u);
+    CHECK_EQ(a.total_allocated.value(), 0);
 }
 
 TEST(arena, double_destroy_safe) {
@@ -521,7 +589,7 @@ TEST(arena, destroy_single_block) {
     a.alloc(64);
     a.destroy();
     CHECK(a.current == nullptr);
-    CHECK_EQ(a.total_allocated, 0u);
+    CHECK_EQ(a.total_allocated.value(), 0);
 }
 
 // ============================================================
@@ -561,14 +629,27 @@ TEST(arena, space_allocated_grows_with_blocks) {
 
 TEST(arena, space_used_reports_invalid_accounting) {
     MmapArena arena;
-    MmapArena::Block oldest{nullptr, {}, 2};
-    MmapArena::Block middle{&oldest, {}, INT64_MAX};
-    MmapArena::Block newest{&middle, {}, INT64_MAX};
-    arena.current = &newest;
+    MmapArena::Block block{};
+    REQUIRE(block.size.try_set(MmapArena::Block::kHeaderSize));
+    REQUIRE(block.used.try_set(1));
+    arena.current = &block;
     CHECK_EQ(arena.space_used(), MmapArena::kInvalidSpaceUsed);
-
-    // A negative counter must fail even if earlier usage could absorb it.
-    middle.used = -1;
+    CHECK(!block.used.try_set(-1));
+    CHECK_EQ(block.used.value(), 1);
+    const i64 corrupted = -1;
+    __builtin_memcpy(&block.used, &corrupted, sizeof(corrupted));
+    CHECK_EQ(arena.space_used(), MmapArena::kInvalidSpaceUsed);
+}
+TEST(arena, space_used_sum_overflow_is_rejected) {
+    MmapArena arena;
+    MmapArena::Block first{};
+    MmapArena::Block second{};
+    REQUIRE(first.size.try_set(INT64_MAX));
+    REQUIRE(first.used.try_set(INT64_MAX - MmapArena::Block::kHeaderSize));
+    REQUIRE(second.size.try_set(128));
+    REQUIRE(second.used.try_set(64));
+    second.prev = &first;
+    arena.current = &second;
     CHECK_EQ(arena.space_used(), MmapArena::kInvalidSpaceUsed);
 }
 TEST(arena, space_used_zero_after_reset) {
@@ -898,7 +979,7 @@ TEST(slice_arena, reset_returns_slices_to_pool) {
     CHECK_EQ(pc.pool.available(), free_before - 1);
     CHECK(a.current != nullptr);
     CHECK(a.current->prev == nullptr);
-    CHECK_EQ(a.current->used, 0ull);
+    CHECK_EQ(a.current->used.value(), 0ll);
 
     void* p = a.alloc(32);
     CHECK(p != nullptr);

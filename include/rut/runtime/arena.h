@@ -22,21 +22,41 @@ struct SlicePool;
 //   SlicePoolBackend — borrows 16KB slices from SlicePool. For runtime hot path.
 
 struct MmapBackend {
-    u64 default_block_size = 4096;
+    range_int<0> default_block_size = range_int{u32{4096}};
+    static_assert(sizeof(decltype(default_block_size)) == sizeof(i64));
+    static_assert(alignof(decltype(default_block_size)) == alignof(i64));
 
     core::Expected<void, Error> init(u64 block_size) {
-        default_block_size = block_size < 256 ? 256 : block_size;
+        range_int<0> admitted;
+        if (!admitted.try_set(block_size < 256 ? u64{256} : block_size)) {
+            errno = EOVERFLOW;
+            return core::make_unexpected(Error::from_errno(Error::Source::Arena));
+        }
+        default_block_size = admitted;
         return {};
     }
 
     // Acquire a block of at least `needed` bytes. Returns raw ptr + actual size.
     // The caller embeds a Block header at the start.
     [[nodiscard]] u8* acquire(u64 needed, u64* out_size) {
-        u64 size = default_block_size > needed ? default_block_size : needed;
+        range_int<0> admitted_needed;
+        if (!admitted_needed.try_set(needed)) {
+            errno = EOVERFLOW;
+            return nullptr;
+        }
+        u64 size = default_block_size.to_u64() > needed ? default_block_size.to_u64() : needed;
         // Page-align
         u64 aligned = 0;
-        if (add_overflow(size, u64{4095}, &aligned)) return nullptr;
+        if (add_overflow(size, u64{4095}, &aligned)) {
+            errno = EOVERFLOW;
+            return nullptr;
+        }
         size = aligned & ~u64{4095};
+        range_int<0> admitted_aligned;
+        if (!admitted_aligned.try_set(size)) {
+            errno = EOVERFLOW;
+            return nullptr;
+        }
         void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p == MAP_FAILED) return nullptr;
         *out_size = size;
@@ -86,10 +106,12 @@ struct Arena {
         Block* prev;
         // Published blocks satisfy kHeaderSize <= size and 0 <= used <= size - kHeaderSize.
         range_int<0> size;  // total block size (including this header)
-        i64 used;           // payload bytes reserved so far, also the next allocation offset
+        range_int<0> used;  // payload bytes reserved so far, also the next allocation offset
 
         static_assert(sizeof(decltype(size)) == sizeof(i64));
         static_assert(alignof(decltype(size)) == alignof(i64));
+        static_assert(sizeof(decltype(used)) == sizeof(i64));
+        static_assert(alignof(decltype(used)) == alignof(i64));
 
         static constexpr i64 kHeaderSize = [] {
             constexpr i64 kBlockSize = sizeof(Block);
@@ -98,17 +120,19 @@ struct Arena {
         }();
         u8* data() { return reinterpret_cast<u8*>(this) + kHeaderSize; }
         [[nodiscard]] i64 capacity() const { return size.value() - kHeaderSize; }
-        i64 remaining() const { return capacity() - used; }
+        [[nodiscard]] i64 remaining() const { return capacity() - used.value(); }
     };
 
     Block* current = nullptr;
     Backend backend{};
-    u64 total_allocated = 0;
+    range_int<0> total_allocated;
+    static_assert(sizeof(decltype(total_allocated)) == sizeof(i64));
+    static_assert(alignof(decltype(total_allocated)) == alignof(i64));
 
     // Initialize with backend-specific args (forwarded to Backend::init).
     template <typename... Args>
     core::Expected<void, Error> init(Args&&... args) {
-        total_allocated = 0;
+        total_allocated = {};
         current = nullptr;
         auto r = backend.init(std::forward<Args>(args)...);
         if (!r) return r;
@@ -119,6 +143,12 @@ struct Arena {
     }
 
     // Bump allocate, 8-byte aligned.
+    [[nodiscard]] void* alloc(range_int<0> requested_size) {
+        AllocationSize size;
+        if (!current || !size.try_set(requested_size.value())) return nullptr;
+        return alloc_aligned(size);
+    }
+
     [[nodiscard]] void* alloc(i64 requested_size) {
         AllocationSize size;
         if (!current || !size.try_set(requested_size)) return nullptr;
@@ -137,25 +167,34 @@ struct Arena {
     template <typename T, typename... Args>
     [[nodiscard]] T* alloc_t(Args&&... args) {
         constexpr auto kBytes = range_int<sizeof(T), sizeof(T) + 1>{};
-        void* p = alloc(kBytes.template to<i64>());
+        void* p = alloc(kBytes);
         if (!p) return nullptr;
         return ::new (p) T(std::forward<Args>(args)...);
     }
 
     // Array bump alloc, value-initialized via placement new.
     template <typename T>
-    [[nodiscard]] T* alloc_array(u32 count) {
-        const auto elements = range_int{count};
-        if (elements.to_u64() > u64{INT64_MAX} / sizeof(T)) return nullptr;
-        const u64 bytes = elements.to_u64() * sizeof(T);
+    [[nodiscard]] T* alloc_array(range_int<0> count) {
+        if (count.to_u64() > u64{INT64_MAX} / sizeof(T)) return nullptr;
+        i64 bytes = 0;
+        constexpr auto kElementSize = range_int<sizeof(T), __int128_t{sizeof(T)} + 1>{};
+        if (mul_overflow(count.value(), kElementSize.value(), &bytes)) return nullptr;
         auto* a = reinterpret_cast<T*>(alloc(bytes));
         if (!a) return nullptr;
-        for (u32 i = 0; i < count; i++) {
+        T* end = a + count.index();
+        for (T* p = a; p != end; ++p) {
             // NOLINTNEXTLINE(bugprone-multi-level-implicit-pointer-conversion)
-            void* slot = a + range_int{i}.index();
+            void* slot = p;
             ::new (slot) T{};
         }
         return a;
+    }
+
+    template <typename T, detail::RangeSetSource Count>
+    [[nodiscard]] T* alloc_array(Count count) {
+        range_int<0> admitted;
+        if (!admitted.try_set(count)) return nullptr;
+        return alloc_array<T>(admitted);
     }
 
     // Free all blocks except first, reset pointer. O(blocks).
@@ -166,9 +205,9 @@ struct Arena {
             backend.release(reinterpret_cast<u8*>(current), current->size.to_u64());
             current = prev;
         }
-        current->used = 0;
+        current->used = {};
         // Only the original block remains. Its validated size is the total.
-        total_allocated = current->size.to_u64();
+        total_allocated = current->size;
     }
 
     // Free everything.
@@ -179,7 +218,7 @@ struct Arena {
             current = prev;
         }
         current = nullptr;
-        total_allocated = 0;
+        total_allocated = {};
     }
 
     // Valid usage is below the allocated total because each block includes a header.
@@ -187,17 +226,19 @@ struct Arena {
     static constexpr u64 kInvalidSpaceUsed = UINT64_MAX;
 
     [[nodiscard]] u64 space_used() const {
-        u64 used = 0;
+        range_int<0> used;
         for (const Block* b = current; b; b = b->prev) {
-            range_int<0> block_used;
-            if (!block_used.try_set(b->used)) return kInvalidSpaceUsed;
-            const u64 bytes = block_used.to_u64();
-            if (add_overflow(used, bytes, &used)) return kInvalidSpaceUsed;
+            if (b->size.value() < Block::kHeaderSize || b->used.value() < 0 ||
+                b->used.value() > b->capacity())
+                return kInvalidSpaceUsed;
+            i64 next_used = 0;
+            if (add_overflow(used.value(), b->used.value(), &next_used) || !used.try_set(next_used))
+                return kInvalidSpaceUsed;
         }
-        return used;
+        return used.to_u64();
     }
 
-    u64 space_allocated() const { return total_allocated; }
+    [[nodiscard]] u64 space_allocated() const { return total_allocated.to_u64(); }
 
 private:
     static constexpr i64 kAllocationAlignment = 8;
@@ -211,8 +252,13 @@ private:
         const auto kAlignedSize = padded.template divided_by<kAllocationAlignment>()
                                       .template scaled_by<kAllocationAlignment>();
         if (kAlignedSize.value() <= current->remaining()) {
-            void* p = current->data() + current->used;
-            current->used += kAlignedSize.value();
+            i64 next_used = 0;
+            if (add_overflow(current->used.value(), kAlignedSize.value(), &next_used))
+                return nullptr;
+            range_int<0> admitted_used;
+            if (!admitted_used.try_set(next_used)) return nullptr;
+            void* p = current->data() + current->used.index();
+            current->used = admitted_used;
             return p;
         }
         i64 needed;
@@ -223,7 +269,7 @@ private:
         // has at least kAlignedSize bytes of payload.
         Block* b = alloc_block(block_bytes, current);
         if (!b) return nullptr;
-        b->used = kAlignedSize.value();
+        b->used = kAlignedSize;
         current = b;
         return b->data();
     }
@@ -240,16 +286,18 @@ private:
             backend.release(mem, actual_size);
             return nullptr;
         }
-        auto* b = reinterpret_cast<Block*>(mem);
-        b->prev = prev;
-        b->size = block_size;
-        b->used = 0;
-        u64 next_total = 0;
-        if (add_overflow(total_allocated, actual_size, &next_total)) {
+        i64 next_total = 0;
+        range_int<0> admitted_total;
+        if (add_overflow(total_allocated.value(), block_size.value(), &next_total) ||
+            !admitted_total.try_set(next_total)) {
             backend.release(mem, actual_size);
             return nullptr;
         }
-        total_allocated = next_total;
+        auto* b = reinterpret_cast<Block*>(mem);
+        b->prev = prev;
+        b->size = block_size;
+        b->used = {};
+        total_allocated = admitted_total;
         return b;
     }
 };
