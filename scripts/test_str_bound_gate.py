@@ -87,6 +87,37 @@ def main():
         positive = run(driver, cwd=root)
         if positive.returncode != 0:
             raise RuntimeError('signed-bound fixture failed:\n' + positive.stdout + positive.stderr)
+        # A test TU must be checked too, even when its bad source is already in HEAD.
+        (root / 'tests').mkdir()
+        test_source = root / 'tests' / 'format_probe.cc'
+        test_source.write_text('#include "rut/common/types.h"\n'
+                               'extern "C" { [[nodiscard]] int printf(const char*, ...); }\n'
+                               'int probe_test(rut::Str s) { return printf("%.*s %u", '
+                               's.len.value(), s.ptr, s.len.value()); }\n')
+        commands.append({'directory': str(root), 'file': str(test_source),
+                         'arguments': [args.clang, '-std=c++23', '-I' + str(root / 'include'),
+                                       '-c', str(test_source), '-o',
+                                       str(root / 'build' / 'format_probe.o')]})
+        (root / 'build' / 'compile_commands.json').write_text(json.dumps(commands))
+        for command in (['git', 'add', 'tests/format_probe.cc'],
+                        ['git', '-c', 'user.name=Gate Probe', '-c', 'user.email=gate@invalid',
+                         'commit', '-qm', 'unchanged test format baseline']):
+            result = run(command, cwd=root)
+            if result.returncode:
+                raise RuntimeError(result.stderr)
+        bad_test_format = run(driver, cwd=root)
+        if bad_test_format.returncode == 0 or 'format' not in bad_test_format.stderr:
+            raise RuntimeError('test format mismatch did not fail the driver:\n' +
+                               bad_test_format.stdout + bad_test_format.stderr)
+        test_source.write_text('#include "rut/common/types.h"\n'
+                               'extern "C" { [[nodiscard]] int printf(const char*, ...); }\n'
+                               'int probe_test(rut::Str s) { int n = 0; '
+                               'if (!s.len.to(&n)) return 0; '
+                               'return printf("%.*s %zu", n, s.ptr, __builtin_strlen(s.ptr)); }\n')
+        good_test_format = run(driver, cwd=root)
+        if good_test_format.returncode != 0:
+            raise RuntimeError('checked test format fixture failed:\n' +
+                               good_test_format.stdout + good_test_format.stderr)
         source.write_text('#include "rut/common/types.h"\n'
                           'extern "C" { [[nodiscard]] int printf(const char*, ...); }\n'
                           '[[nodiscard]] int probe(rut::i64 value) { return printf("%u", value); }\n')

@@ -1,4 +1,5 @@
 #include "es256_fixture.h"
+#include "format_precision.h"
 #include "posix.h"
 #include "rs256_fixture.h"
 #include "rut/runtime/es256_policy.h"
@@ -287,7 +288,7 @@ static int print_remote_fixture(bool discovery = false, bool access = false) {
                 sizeof(fixture->policy_bytes),
                 "{\"issuer\":\"https://"
                 "localhost\",\"audience\":\"gateway\",\"kids\":[\"current\"],\"jwks\":%.*s}",
-                raw.len.value(),
+                test::format_precision(raw.len.value()),
                 keys);
             if (size <= 0 || static_cast<u32>(size) >= sizeof(fixture->policy_bytes)) return 2;
             fixture->policy = {fixture->policy_bytes, static_cast<u32>(size)};
@@ -299,13 +300,13 @@ static int print_remote_fixture(bool discovery = false, bool access = false) {
     const Str b = second.sign(header, claims, b_bytes);
     if (!a.len.value() || !b.len.value()) return 2;
     printf("{\"first\":%.*s,\"second\":%.*s,\"a\":\"%.*s\",\"b\":\"%.*s\"",
-           first.policy.len,
+           test::format_precision(first.policy.len.value()),
            first.policy.ptr,
-           second.policy.len,
+           test::format_precision(second.policy.len.value()),
            second.policy.ptr,
-           a.len.value(),
+           test::format_precision(a.len.value()),
            a.ptr,
-           b.len.value(),
+           test::format_precision(b.len.value()),
            b.ptr);
     if (access) {
         char altered[512];
@@ -353,17 +354,17 @@ static int print_remote_fixture(bool discovery = false, bool access = false) {
         printf(
             ",\"badClient\":\"%.*s\",\"badScope\":\"%.*s\",\"badIat\":\"%.*s\",\"badJti\":\"%.*s\","
             "\"badKid\":\"%.*s\",\"badType\":\"%.*s\"",
-            bad_client.len.value(),
+            test::format_precision(bad_client.len.value()),
             bad_client.ptr,
-            bad_scope.len.value(),
+            test::format_precision(bad_scope.len.value()),
             bad_scope.ptr,
-            bad_iat.len.value(),
+            test::format_precision(bad_iat.len.value()),
             bad_iat.ptr,
-            bad_jti.len.value(),
+            test::format_precision(bad_jti.len.value()),
             bad_jti.ptr,
-            bad_kid.len.value(),
+            test::format_precision(bad_kid.len.value()),
             bad_kid.ptr,
-            bad_type.len.value(),
+            test::format_precision(bad_type.len.value()),
             bad_type.ptr);
     }
     puts("}");
@@ -445,7 +446,7 @@ static void remote_rotation(test::TestCase* _tc) {
         "%.*s,\"remoteJwks\":{\"address\":\"127.0.0.1\",\"port\":%u,\"serverName\":\"localhost\","
         "\"ca\":\"%s\",\"path\":\"/"
         "keys\",\"refreshSeconds\":1,\"maxAgeSeconds\":2,\"timeoutSeconds\":5}}",
-        first.policy.len.value() - 1,
+        test::format_precision(first.policy.len.value() - 1),
         first.policy.ptr,
         origin.port,
         RUT_TESTDATA_DIR "/localhost_cert.pem");
@@ -746,8 +747,12 @@ TEST(https_fetch, es256_refresh_rejects_invalid_selected_key_material) {
     // would otherwise make the selected key appear usable.
     for (const char* field : fields) {
         char bytes[4096];
-        const int size =
-            snprintf(bytes, sizeof(bytes), "%.*s,%s}]}", jwks.len.value() - 3, jwks.ptr, field);
+        const int size = snprintf(bytes,
+                                  sizeof(bytes),
+                                  "%.*s,%s}]}",
+                                  test::format_precision(jwks.len.value() - 3),
+                                  jwks.ptr,
+                                  field);
         REQUIRE(size > 0 && static_cast<u32>(size) < sizeof(bytes));
         Es256KeySet keys;
         CHECK_EQ(policy.prepare_refresh({bytes, static_cast<u32>(size)}, keys),
@@ -793,7 +798,7 @@ static void remote_configuration(test::TestCase* _tc) {
         const int length = snprintf(bytes,
                                     sizeof(bytes),
                                     "%.*s,\"remoteJwks\":%s}",
-                                    fixture.policy.len.value() - 1,
+                                    test::format_precision(fixture.policy.len.value() - 1),
                                     fixture.policy.ptr,
                                     options[i]);
         REQUIRE(length > 0 && static_cast<u32>(length) < sizeof(bytes));
@@ -821,7 +826,7 @@ static void failed_remote_activation(test::TestCase* _tc) {
         "%.*s,\"remoteJwks\":{\"address\":\"127.0.0.1\",\"port\":443,\"serverName\":\"localhost\","
         "\"ca\":\"/missing/rut-test-ca.pem\",\"path\":\"/"
         "keys\",\"refreshSeconds\":1,\"maxAgeSeconds\":2,\"timeoutSeconds\":5}}",
-        fixture.policy.len.value() - 1,
+        test::format_precision(fixture.policy.len.value() - 1),
         fixture.policy.ptr);
     REQUIRE(size > 0 && static_cast<u32>(size) < sizeof(bytes));
     const Str policy{bytes, static_cast<u32>(size)};
@@ -866,7 +871,7 @@ static void failed_dns_tls_activation(test::TestCase* _tc) {
                  "\"dnsTransport\":\"tls\",\"dnsAddress\":\"127.0.0.1\","
                  "\"allowedAddresses\":[\"127.0.0.1\"],\"dnsTlsPort\":853,"
                  "\"dnsTlsServerName\":\"localhost\",\"dnsTlsCa\":\"/missing/rut-test-ca.pem\"}}",
-                 fixture.policy.len.value() - 1,
+                 test::format_precision(fixture.policy.len.value() - 1),
                  fixture.policy.ptr);
     REQUIRE(size > 0 && static_cast<u32>(size) < sizeof(bytes));
     const Str policy{bytes, static_cast<u32>(size)};

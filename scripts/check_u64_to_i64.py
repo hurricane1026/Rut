@@ -263,11 +263,11 @@ def main():
 
     def inspect(command):
         cwd, flags, production = command
-        compiler = [args.clang, *flags, '-Wno-error', '-fno-color-diagnostics',
+        compiler = [args.clang, *flags, '-Wno-error', '-Werror=format',
+                    '-Wno-error=format-security', '-fno-color-diagnostics',
                     '-fdiagnostics-print-source-range-info']
         if production:
-            compiler += ['-Werror=format', '-Wno-error=format-security',
-                         *check, *str_bound_check, *overflow_check, *arithmetic_check, *nodiscard_check, *address_check]
+            compiler += [*check, *str_bound_check, *overflow_check, *arithmetic_check, *nodiscard_check, *address_check]
         else:
             compiler += load_plugin
         run = subprocess.run([*compiler, *cast_check], cwd=cwd,

@@ -43,6 +43,7 @@
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/ws_terminate.h"
 #endif
+#include "format_precision.h"
 #include "test.h"
 #include <filesystem>
 #include <fstream>
@@ -63,8 +64,7 @@
 using namespace rut;
 
 static i32 diagnostic_length(Str text) {
-    i32 length = 0;
-    return text.len.to(&length) ? length : 0;
+    return test::format_precision(text.len.value());
 }
 using namespace rut::rir;
 
@@ -1417,7 +1417,7 @@ TEST(jit, static_multi_consumer_authentication_maps_credentials_and_rejects_ambi
     if (!hir)
         std::fprintf(stderr,
                      "multi-consumer: %.*s at %u:%u\n",
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -2525,7 +2525,7 @@ route GET "/math" {
                 "math analysis failed at %u:%u: %.*s\n",
                 hir.error().span.line,
                 hir.error().span.col,
-                hir.error().detail.len.value(),
+                diagnostic_length(hir.error().detail),
                 hir.error().detail.ptr);
     REQUIRE(hir);
     auto mir = build_mir_heap(hir.value());
@@ -24690,7 +24690,7 @@ route POST "/body" {
         fprintf(stderr,
                 "JSON lowering error %u: %.*s\n",
                 static_cast<u32>(lowered.error().code),
-                lowered.error().detail.len.value(),
+                diagnostic_length(lowered.error().detail),
                 lowered.error().detail.ptr);
     REQUIRE(lowered);
     auto cg = codegen(rir.module);
@@ -24743,8 +24743,8 @@ route POST "/body" {
             char request[512];
             const int len = snprintf(request,
                                      sizeof(request),
-                                     "POST / HTTP/1.1\r\nContent-Length: %u\r\n\r\n%s",
-                                     lit(c.body).len.value(),
+                                     "POST / HTTP/1.1\r\nContent-Length: %zu\r\n\r\n%s",
+                                     __builtin_strlen(c.body),
                                      c.body);
             REQUIRE(len > 0 && static_cast<u32>(len) < sizeof(request));
             const auto result = HandlerResult::unpack(handler(nullptr,
@@ -25145,7 +25145,7 @@ TEST(jit, gateway_access_module_import_and_policy_order) {
                     "access analyze failed at %u:%u: %.*s\n",
                     hir.inner.error().span.line,
                     hir.inner.error().span.col,
-                    hir.inner.error().detail.len.value(),
+                    diagnostic_length(hir.inner.error().detail),
                     hir.inner.error().detail.ptr);
         REQUIRE(hir);
         auto mir = build_mir_heap(hir.value());
@@ -26064,7 +26064,7 @@ route POST "/misconfigured" {
     if (!hir)
         std::fprintf(stderr,
                      "hmac analysis %.*s at %u:%u\n",
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -26493,7 +26493,7 @@ route POST "/nested" {
     if (!hir)
         std::fprintf(stderr,
                      "hash analysis %.*s at %u:%u\n",
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -27292,7 +27292,7 @@ route GET "/denied-before-allow" {
     if (!hir)
         std::fprintf(stderr,
                      "required auth: %.*s at %u:%u\n",
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -27465,7 +27465,7 @@ TEST(jit, consumer_groups_bind_verified_identity_and_default_deny) {
     if (!hir)
         std::fprintf(stderr,
                      "consumer-groups: %.*s at %u:%u\n",
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -27652,14 +27652,14 @@ route GET "/deny-first" {
                      static_cast<unsigned>(ast.error().code),
                      ast.error().span.line,
                      ast.error().span.col,
-                     ast.error().detail.len.value(),
+                     diagnostic_length(ast.error().detail),
                      ast.error().detail.ptr);
     REQUIRE(ast);
     auto hir = analyze_file_heap_with_path(ast.value(), source_path.string());
     if (!hir)
         std::fprintf(stderr,
                      "require-all-groups: %.*s at %u:%u\n",
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -27742,14 +27742,14 @@ TEST(jit, consumer_group_all_example_compiles) {
                      static_cast<unsigned>(ast.error().code),
                      ast.error().span.line,
                      ast.error().span.col,
-                     ast.error().detail.len.value(),
+                     diagnostic_length(ast.error().detail),
                      ast.error().detail.ptr);
     REQUIRE(ast);
     auto hir = analyze_file_heap_with_path(ast.value(), source_path.string());
     if (!hir)
         std::fprintf(stderr,
                      "consumer-group-all example: %.*s at %u:%u\n",
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -27877,15 +27877,17 @@ TEST(jit, consumer_group_denials_preserve_identity_and_take_precedence) {
     REQUIRE(ast);
     auto hir = analyze_file_heap_with_path(ast.value(), source_path.string());
     if (!hir)
-        std::fprintf(
-            stderr, "group deny: %.*s\n", hir.error().detail.len.value(), hir.error().detail.ptr);
+        std::fprintf(stderr,
+                     "group deny: %.*s\n",
+                     diagnostic_length(hir.error().detail),
+                     hir.error().detail.ptr);
     REQUIRE(hir);
     auto mir = build_mir_heap(hir.value());
     if (!mir)
         std::fprintf(stderr,
                      "group deny MIR code %d: %.*s at %u:%u\n",
                      static_cast<int>(mir.error().code),
-                     mir.error().detail.len.value(),
+                     diagnostic_length(mir.error().detail),
                      mir.error().detail.ptr,
                      mir.error().span.line,
                      mir.error().span.col);
@@ -28420,7 +28422,7 @@ TEST(jit, rotating_jwt_secrets_preserve_claims_and_pin_algorithms) {
     if (!hir)
         std::fprintf(stderr,
                      "rotating JWT HIR: %.*s at %u:%u\n",
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -28429,7 +28431,7 @@ TEST(jit, rotating_jwt_secrets_preserve_claims_and_pin_algorithms) {
     if (!mir)
         std::fprintf(stderr,
                      "rotating JWT MIR: %.*s at %u:%u\n",
-                     mir.error().detail.len.value(),
+                     diagnostic_length(mir.error().detail),
                      mir.error().detail.ptr,
                      mir.error().span.line,
                      mir.error().span.col);
@@ -28654,7 +28656,7 @@ TEST(jit, custom_header_keys_rotate_and_never_downgrade_presented_credentials) {
     if (!hir)
         std::fprintf(stderr,
                      "header key HIR: %.*s\n",
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr);
     REQUIRE(hir);
     auto mir = build_mir_heap(hir.value());
@@ -28841,7 +28843,7 @@ route GET "/strip" {
                      static_cast<unsigned>(ast.error().code),
                      ast.error().span.line,
                      ast.error().span.col,
-                     ast.error().detail.len.value(),
+                     diagnostic_length(ast.error().detail),
                      ast.error().detail.ptr);
     REQUIRE(ast);
     auto hir = analyze_file_heap_with_path(ast.value(), source_path.string());
@@ -28849,7 +28851,7 @@ route GET "/strip" {
         std::fprintf(stderr,
                      "multi-header-key HIR: code %u, %.*s at %u:%u\n",
                      static_cast<unsigned>(hir.error().code),
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -28956,7 +28958,7 @@ TEST(jit, multi_header_key_example_compiles) {
         std::fprintf(stderr,
                      "multi-header-key example HIR: code %u, %.*s at %u:%u\n",
                      static_cast<unsigned>(hir.error().code),
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -29057,7 +29059,7 @@ route POST "/same" {
     if (!hir)
         std::fprintf(stderr,
                      "standard webhook middleware analysis %.*s at %u:%u\n",
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -29409,7 +29411,7 @@ route GET "/inconsistent-absent" {
     if (!hir)
         std::fprintf(stderr,
                      "anonymous auth: %.*s at %u:%u\n",
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -29583,7 +29585,7 @@ route GET "/disabled-alice" {
     if (!hir)
         fprintf(stderr,
                 "optional multi-auth: %.*s at %u:%u\n",
-                hir.error().detail.len.value(),
+                diagnostic_length(hir.error().detail),
                 hir.error().detail.ptr,
                 hir.error().span.line,
                 hir.error().span.col);
@@ -29891,7 +29893,7 @@ route GET "/build" {
                 static_cast<u32>(ast.error().code),
                 ast.error().span.line,
                 ast.error().span.col,
-                ast.error().detail.len.value(),
+                diagnostic_length(ast.error().detail),
                 ast.error().detail.ptr);
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
@@ -29901,7 +29903,7 @@ route GET "/build" {
                 static_cast<u32>(hir.error().code),
                 hir.error().span.line,
                 hir.error().span.col,
-                hir.error().detail.len.value(),
+                diagnostic_length(hir.error().detail),
                 hir.error().detail.ptr);
     REQUIRE(hir);
     auto mir = build_mir_heap(hir.value());
@@ -29971,7 +29973,7 @@ route POST "/codec" {
                 static_cast<u32>(hir.error().code),
                 hir.error().span.line,
                 hir.error().span.col,
-                hir.error().detail.len.value(),
+                diagnostic_length(hir.error().detail),
                 hir.error().detail.ptr);
     REQUIRE(hir);
     auto mir = build_mir_heap(hir.value());
@@ -32660,7 +32662,7 @@ TEST(jit, basic_and_header_key_rotation_revoke_slots_and_preserve_identity) {
         if (!hir)
             std::fprintf(stderr,
                          "credential rotation: %.*s at %u:%u\n",
-                         hir.error().detail.len.value(),
+                         diagnostic_length(hir.error().detail),
                          hir.error().detail.ptr,
                          hir.error().span.line,
                          hir.error().span.col);
@@ -32832,7 +32834,7 @@ TEST(jit, consumer_group_union_and_deny_policies_fail_closed) {
     if (!hir)
         std::fprintf(stderr,
                      "group policies: %.*s at %u:%u\n",
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -32841,7 +32843,7 @@ TEST(jit, consumer_group_union_and_deny_policies_fail_closed) {
     if (!mir)
         std::fprintf(stderr,
                      "group policy MIR: %.*s at %u:%u\n",
-                     mir.error().detail.len.value(),
+                     diagnostic_length(mir.error().detail),
                      mir.error().detail.ptr,
                      mir.error().span.line,
                      mir.error().span.col);
@@ -32996,7 +32998,7 @@ TEST(jit, optional_multi_header_key_requires_absence_and_unambiguous_ownership) 
     if (!hir)
         std::fprintf(stderr,
                      "optional header auth: %.*s at %u:%u\n",
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -33329,7 +33331,7 @@ TEST(jit, required_header_keys_reject_partial_duplicate_and_mixed_credentials) {
     if (!hir)
         std::fprintf(stderr,
                      "required header keys: %.*s at %u:%u\n",
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -33452,7 +33454,7 @@ TEST(jit, required_header_keys_example_compiles) {
         std::fprintf(stderr,
                      "required-header-keys example HIR: code %u, %.*s at %u:%u\n",
                      static_cast<unsigned>(hir.error().code),
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -33730,7 +33732,7 @@ TEST(jit, bound_credentials_example_compiles) {
         std::fprintf(stderr,
                      "bound-credentials example HIR: code %u, %.*s at %u:%u\n",
                      static_cast<unsigned>(hir.error().code),
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -33816,7 +33818,7 @@ route GET "/key" {
     if (!hir)
         std::fprintf(stderr,
                      "JWT sessions HIR: %.*s at %u:%u\n",
-                     hir.error().detail.len.value(),
+                     diagnostic_length(hir.error().detail),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);

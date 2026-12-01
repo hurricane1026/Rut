@@ -6,6 +6,7 @@
 #ifdef __linux__
 #include "rut/runtime/iouring_event_loop.h"
 #endif
+#include "format_precision.h"
 #include "rut/runtime/shard.h"
 #include "rut/runtime/shard_control.h"
 #include "rut/runtime/socket.h"
@@ -1862,7 +1863,7 @@ void es256_reload_cancels_retired_refresh(rut::test::TestCase* _tc) {
                               "%.*s,\"remoteJwks\":{\"address\":\"127.0.0.1\",\"port\":%u,"
                               "\"serverName\":\"localhost\",\"ca\":\"%s\",\"path\":\"/keys\","
                               "\"refreshSeconds\":1,\"maxAgeSeconds\":2,\"timeoutSeconds\":60}}",
-                              old_key.policy.len.value() - 1,
+                              test::format_precision(old_key.policy.len.value() - 1),
                               old_key.policy.ptr,
                               get_port(listener.fd),
                               RUT_TESTDATA_DIR "/localhost_cert.pem");
