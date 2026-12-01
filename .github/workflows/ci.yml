@@ -275,8 +275,8 @@ jobs:
         env:
           OVERFLOW_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           # Inventory legacy casts and declarations from before their enforcement began.
-          CAST_MIGRATION_BASE: 0c2c6df319c9f15f30da4b4b9508a44b34588487
-          NODISCARD_MIGRATION_BASE: baea463a975c2e0a36454c9eb534a6f81280aacd
+          CAST_MIGRATION_BASE: d108897aacb66c8b24a63bef9da5436e07fd792d
+          NODISCARD_MIGRATION_BASE: 5a802afc2a541951a9b729b9fda5b48904799382
         run: |
           clang++-22 $(llvm-config-22 --cxxflags) -std=c++17 -fPIC -shared scripts/clang/check_u64_to_i64.cc \
             -lclang-cpp $(llvm-config-22 --ldflags --libs --system-libs) -o build/check_u64_to_i64.so
