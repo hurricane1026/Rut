@@ -96,6 +96,21 @@ def main():
             'route POST "/loop_nested" { for n in [1, 2] { for m in [1, 2] { '
             'let h = callback.schedule(after: n * m * 100) guard h.scheduled else { return 503 } '
             'let ok = h.cancel() guard ok else { return 503 } } } return 204 }\n'
+            'route POST "/loop_fail" { for n in [1, 2, 3] { '
+            'guard n != 2 || req.header("X-Allow") == "yes" else { '
+            'let h = callback.schedule(after: n * 100) let alias = h let ok = alias.cancel() '
+            'if ok && h.scheduled && alias.scheduled { return 204 } else { return 503 } } '
+            '} return 204 }\n'
+            'route POST "/loop_fail_skip" { for n in [1, 2, 3] { '
+            'guard n > 0 else { let h = callback.schedule(after: 100) return 500 } '
+            '} return 204 }\n'
+            'route POST "/loop_fail_nested" { for n in [1, 2] { for m in [1, 2] { '
+            'guard n * m != 4 else { let h = callback.schedule(after: n * m * 100) '
+            'h.reschedule(after: 100) h.cancel() return 204 } } } return 500 }\n'
+            'route POST "/loop_fail_outer" { let h = callback.schedule(after: 1000) '
+            'for n in [1, 2] { guard n != 2 else { '
+            'let changed = h.reschedule(after: n * 100) let cancelled = h.cancel() '
+            'if changed && cancelled { return 204 } else { return 503 } } } return 500 }\n'
             'route POST "/loop_fire" { for n in [1, 2, 3] { '
             'let h = callback.schedule(after: 20) guard h.scheduled && h.error == "" '
             'else { return 503 } } return 204 }\n'
@@ -209,11 +224,16 @@ def main():
                     stopped = starts()
                     time.sleep(0.3)
                     assert starts() == stopped
-                    for route in ("/loop_cancel", "/loop_control", "/loop_outer", "/loop_nested"):
+                    for route in ("/loop_cancel", "/loop_control", "/loop_outer", "/loop_nested",
+                                  "/loop_fail", "/loop_fail_skip", "/loop_fail_nested", "/loop_fail_outer"):
                         connection.request("POST", route)
                         response = connection.getresponse()
                         response.read()
                         assert response.status == 204, (route, response.status, log_path.read_text())
+                    connection.request("POST", "/loop_fail", headers={"X-Allow": "yes"})
+                    response = connection.getresponse()
+                    response.read()
+                    assert response.status == 204
                     time.sleep(0.3)
                     assert starts() == stopped
                     connection.request("POST", "/loop_fire")

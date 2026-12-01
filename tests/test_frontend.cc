@@ -669,12 +669,66 @@ TEST(frontend, timer_loop_effects_are_bound_once_per_unrolled_iteration) {
     }
 }
 
+TEST(frontend, timer_loop_guard_failure_effects_verify) {
+    const char* sources[] = {
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "guard n != 2 else { let h = tick.schedule(after: n * 10) let alias = h "
+        "let ok = alias.cancel() if ok && h.scheduled { return 204 } else { return 503 } } "
+        "} return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "for m in [1, 2] { guard n * m != 4 else { "
+        "let h = tick.schedule(after: n * m * 10) "
+        "h.reschedule(after: 100) h.cancel() return 204 } } } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "guard n != 2 else { let h = tick.schedule(after: -n) let reason = h.error "
+        "let ok = h.cancel() if !ok && !h.scheduled && reason == \"invalid_delay\" "
+        "{ return 204 } else { return 503 } } } return 204 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+}
+
+TEST(frontend, timer_loop_failure_bindings_count_toward_block_budget) {
+    const char* source =
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2, 3, 4, 5, 6, 7, 8] { "
+        "guard n != 2 else { let h = tick.schedule(after: n * 10) let alias = h "
+        "let ok = alias.cancel() let admitted = h.scheduled "
+        "if ok && admitted { return 204 } else { return 503 } } } return 204 }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(!mir);
+    CHECK(mir.error().code == FrontendError::TooManyItems);
+}
+
 TEST(frontend, timer_loop_rejects_nested_effect_expressions_and_waits) {
     const char* sources[] = {
         "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
         "let h = tick.schedule(after: 100) guard h.cancel() else { return 503 } } return 204 }",
         "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
         "let h = tick.schedule(after: 100) wait(1) } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "guard n != 2 else { let h = tick.schedule(after: 100) let p = parseInt(\"1\") "
+        "h.cancel() return 204 } } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "guard n != 2 else { let h = tick.schedule(after: 100) let a = h let b = a "
+        "let c = b c.cancel() return 204 } } return 204 }",
     };
     for (const char* source : sources) {
         auto tokens = lex(lit(source));
