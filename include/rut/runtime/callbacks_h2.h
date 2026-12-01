@@ -609,7 +609,7 @@ inline u32 h2_synth_h1_request(const hpack::Header* hs, u32 n, u8* out, u32 cap)
         return 0;
     for (u32 i = 0; i < n; i++) {
         if (hs[i].name.len.value() > 0 && hs[i].name.ptr[0] == ':') continue;  // pseudo-headers
-        if (hs[i].name.eq(Str{"cookie", 6})) continue;                 // combined below
+        if (hs[i].name.eq(Str{"cookie", 6})) continue;                         // combined below
         // When :authority is present it already produced the Host line above; drop
         // a regular `host` field so the synthesized request (and any upstream we
         // proxy it to) doesn't carry two conflicting Host headers (:authority is
