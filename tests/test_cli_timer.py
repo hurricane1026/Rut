@@ -111,6 +111,24 @@ def main():
             'for n in [1, 2] { guard n != 2 else { '
             'let changed = h.reschedule(after: n * 100) let cancelled = h.cancel() '
             'if changed && cancelled { return 204 } else { return 503 } } } return 500 }\n'
+            'route POST "/loop_if" { for n in [1, 2] { '
+            'if req.header("X-Allow") == "yes" { let h = callback.schedule(after: n * 100) '
+            'let alias = h let ok = alias.cancel() '
+            'if ok && h.scheduled && alias.scheduled { return 204 } else { return 503 } '
+            '} else { let h = callback.schedule(after: 100) '
+            'let ok = h.cancel() if ok { return 403 } else { return 503 } } } return 500 }\n'
+            'route POST "/loop_if_continue" { for n in [0, 1, 2, 3] { '
+            'guard n > 0 else { continue } '
+            'if n == 2 { let h = callback.schedule(after: n * 100) h.cancel() return 204 } '
+            'else { continue } } return 500 }\n'
+            'route POST "/loop_if_break" { for n in [0, 1, 2] { '
+            'guard n > 0 else { continue } '
+            'if req.header("X-Allow") == "yes" { break } '
+            'else { let h = callback.schedule(after: n * 100) h.cancel() return 403 } '
+            '} return 204 }\n'
+            'route POST "/loop_if_nested" { for n in [1, 2] { for m in [1, 2] { '
+            'if n * m == 4 { let h = callback.schedule(after: n * m * 100) '
+            'h.reschedule(after: 100) h.cancel() return 204 } else { continue } } } return 500 }\n'
             'route POST "/loop_fire" { for n in [1, 2, 3] { '
             'let h = callback.schedule(after: 20) guard h.scheduled && h.error == "" '
             'else { return 503 } } return 204 }\n'
@@ -162,7 +180,7 @@ def main():
                         response = connection.getresponse()
                         response.read()
                         assert response.status == 204, (route, response.status, log_path.read_text())
-                    for route in ("/guarded", "/branch", "/guard_else", "/match", "/wait_branch"):
+                    for route in ("/guarded", "/branch", "/guard_else", "/match", "/wait_branch", "/loop_if", "/loop_if_break"):
                         for headers, expected in (({}, 403), ({"X-Allow": "yes"}, 204)):
                             connection.request("POST", route, headers=headers)
                             response = connection.getresponse()
@@ -225,7 +243,8 @@ def main():
                     time.sleep(0.3)
                     assert starts() == stopped
                     for route in ("/loop_cancel", "/loop_control", "/loop_outer", "/loop_nested",
-                                  "/loop_fail", "/loop_fail_skip", "/loop_fail_nested", "/loop_fail_outer"):
+                                  "/loop_fail", "/loop_fail_skip", "/loop_fail_nested", "/loop_fail_outer",
+                                  "/loop_if_continue", "/loop_if_nested"):
                         connection.request("POST", route)
                         response = connection.getresponse()
                         response.read()

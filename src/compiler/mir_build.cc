@@ -2674,6 +2674,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 Kind kind = Kind::Guard;
                 const HirGuard* guard = nullptr;
                 const HirForLoopIf* body_if = nullptr;
+                const HirGuard* then_body = nullptr;
+                const HirGuard* else_body = nullptr;
                 const HirForLoopMatch* body_match = nullptr;
                 const HirTerminator* term = nullptr;
                 u32 effect_value_index = 0xffffffffu;
@@ -2884,6 +2886,18 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             RouteStep step{};
                             step.kind = RouteStep::Kind::If;
                             step.body_if = &fl.body.ifs[body_step.index];
+                            if (step.body_if->then_body_index != 0xffffffffu) {
+                                if (step.body_if->then_body_index >= fl.body.guards.len)
+                                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                                          body_step.span);
+                                step.then_body = &fl.body.guards[step.body_if->then_body_index];
+                            }
+                            if (step.body_if->else_body_index != 0xffffffffu) {
+                                if (step.body_if->else_body_index >= fl.body.guards.len)
+                                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                                          body_step.span);
+                                step.else_body = &fl.body.guards[step.body_if->else_body_index];
+                            }
                             step.span = fl.body.ifs[body_step.index].span;
                             step.order_start = order_start;
                             step.order_seq = route_step_seq++;
@@ -3085,10 +3099,26 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 }
                 match_end_index = next_index;
             }
+            auto if_branch_blocks = [&](const HirGuard* body) -> u32 {
+                return body == nullptr ? 1 : guard_fail_block_count(*body);
+            };
+            auto emit_if_branch = [&](const HirGuard* body,
+                                      const HirTerminator& term,
+                                      const ForLoopCtx* ctx) -> FrontendResult<void> {
+                if (body != nullptr) return emit_guard_fail(*body, ctx);
+                MirBlock block{};
+                block.label = cont_label();
+                set_term_from_hir(&block.term, term, ctx);
+                if (!fn.blocks.push(block))
+                    return frontend_error(FrontendError::TooManyItems, term.span);
+                return {};
+            };
             u32 guard_fail_index[kMaxForRouteSteps]{};
             u32 fail_cursor = terminal_index;
             if (has_terminating_step && steps[terminating_step_index].kind == RouteStep::Kind::If) {
-                fail_cursor = terminal_index + 2;
+                const auto& step = steps[terminating_step_index];
+                fail_cursor += if_branch_blocks(step.then_body) + if_branch_blocks(step.else_body);
+                note_block_budget(fail_cursor, step.span);
             } else if (has_terminating_step &&
                        steps[terminating_step_index].kind == RouteStep::Kind::Match) {
                 const auto& body_match = *steps[terminating_step_index].body_match;
@@ -3182,9 +3212,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                       body_if.else_kind == HirForLoopIf::BranchKind::Term;
                 if (all_term) continue;
                 if (body_if.then_kind == HirForLoopIf::BranchKind::Term)
-                    cond_if_then_block[si] = reserve_blocks(&fail_cursor, 1, steps[si].span);
+                    cond_if_then_block[si] = reserve_blocks(
+                        &fail_cursor, if_branch_blocks(steps[si].then_body), steps[si].span);
                 if (body_if.else_kind == HirForLoopIf::BranchKind::Term)
-                    cond_if_else_block[si] = reserve_blocks(&fail_cursor, 1, steps[si].span);
+                    cond_if_else_block[si] = reserve_blocks(
+                        &fail_cursor, if_branch_blocks(steps[si].else_body), steps[si].span);
             }
             for (u32 si = 0; si < step_count; si++) {
                 if (steps[si].kind != RouteStep::Kind::Guard) continue;
@@ -3310,7 +3342,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                           body_if.else_kind == HirForLoopIf::BranchKind::Term;
                     if (all_term) {
                         block.term.then_block = terminal_index;
-                        block.term.else_block = terminal_index + 1;
+                        block.term.else_block =
+                            terminal_index + if_branch_blocks(steps[si].then_body);
                     } else {
                         block.term.then_block =
                             body_if.then_kind == HirForLoopIf::BranchKind::Term
@@ -3398,17 +3431,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 has_terminating_step ? route_step_ctx(steps[terminating_step_index]) : nullptr;
             if (has_terminating_step && steps[terminating_step_index].kind == RouteStep::Kind::If) {
                 const auto& body_if = *steps[terminating_step_index].body_if;
-                MirBlock then_block{};
-                then_block.label = then_label();
-                set_term_from_hir(&then_block.term, body_if.then_term, terminating_ctx);
-                if (!fn.blocks.push(then_block))
-                    return frontend_error(FrontendError::TooManyItems, fn.span);
-
-                MirBlock else_block{};
-                else_block.label = else_label();
-                set_term_from_hir(&else_block.term, body_if.else_term, terminating_ctx);
-                if (!fn.blocks.push(else_block))
-                    return frontend_error(FrontendError::TooManyItems, fn.span);
+                auto then_branch = emit_if_branch(
+                    steps[terminating_step_index].then_body, body_if.then_term, terminating_ctx);
+                if (!then_branch) return core::make_unexpected(then_branch.error());
+                auto else_branch = emit_if_branch(
+                    steps[terminating_step_index].else_body, body_if.else_term, terminating_ctx);
+                if (!else_branch) return core::make_unexpected(else_branch.error());
             } else if (has_terminating_step &&
                        steps[terminating_step_index].kind == RouteStep::Kind::Match) {
                 const auto& body_match = *steps[terminating_step_index].body_match;
@@ -3729,18 +3757,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 if (all_term) continue;
                 const ForLoopCtx* step_ctx = route_step_ctx(steps[si]);
                 if (body_if.then_kind == HirForLoopIf::BranchKind::Term) {
-                    MirBlock then_block{};
-                    then_block.label = then_label();
-                    set_term_from_hir(&then_block.term, body_if.then_term, step_ctx);
-                    if (!fn.blocks.push(then_block))
-                        return frontend_error(FrontendError::TooManyItems, fn.span);
+                    auto branch = emit_if_branch(steps[si].then_body, body_if.then_term, step_ctx);
+                    if (!branch) return core::make_unexpected(branch.error());
                 }
                 if (body_if.else_kind == HirForLoopIf::BranchKind::Term) {
-                    MirBlock else_block{};
-                    else_block.label = else_label();
-                    set_term_from_hir(&else_block.term, body_if.else_term, step_ctx);
-                    if (!fn.blocks.push(else_block))
-                        return frontend_error(FrontendError::TooManyItems, fn.span);
+                    auto branch = emit_if_branch(steps[si].else_body, body_if.else_term, step_ctx);
+                    if (!branch) return core::make_unexpected(branch.error());
                 }
             }
 

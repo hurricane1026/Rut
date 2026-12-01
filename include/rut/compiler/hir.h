@@ -1120,7 +1120,7 @@ struct HirForLoopIf {
     // How a branch leaves the loop body: a route terminator, or static loop
     // control (`break` / `continue`). Every branch must be one of these, so the
     // step always ends its iteration; only `Term` branches lower to their own
-    // block, while loop control jumps to the unrolled loop-exit or
+    // block sequence, while loop control jumps to the unrolled loop-exit or
     // next-iteration block.
     enum class BranchKind : u8 {
         Term,
@@ -1134,6 +1134,10 @@ struct HirForLoopIf {
     BranchKind else_kind = BranchKind::Term;
     HirTerminator then_term{};
     HirTerminator else_term{};
+    // Compound returning timer branches reuse the owning loop's bounded
+    // guard-body storage; these entries have no Guard step of their own.
+    u32 then_body_index = 0xffffffffu;
+    u32 else_body_index = 0xffffffffu;
 };
 
 struct HirForLoopMatchArm {
@@ -1207,7 +1211,8 @@ struct HirForLoopBody {
     static constexpr u32 kMaxLocals = 4;
     // 2 guards cover the canonical DESIGN.md examples (1 guard short-circuits
     // the request, rarely 2 for compound checks). Each HirGuard is ~4.5 KB
-    // inline, so raising this directly grows HirRoute on the stack — see
+    // inline. Returning timer-if branches reuse these slots without adding
+    // guard steps. Raising this directly grows HirRoute on the stack — see
     // HirExpr::kMaxArgs comment for the recursive-analyze stack budget.
     static constexpr u32 kMaxGuards = 2;
     static constexpr u32 kMaxIfs = 1;

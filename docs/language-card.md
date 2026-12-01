@@ -2012,8 +2012,16 @@ fields reuse the evaluated handle. These timer failure bodies accept
 nonoptional Bool/i32/i64/Str and timer-handle locals; recover optional/fallible
 initializers before binding. The existing four-local failure-body and
 unrolled-block limits apply. This includes guards inside nested static loops.
-Timer operations inside a loop's ordinary `if`/`match` branches remain
-unsupported. Loops cannot be combined with wait in the same route.
+Loop `if` branches also support direct timer bindings and method statements
+when the compound branch ends with a return, or a final `if` whose branches
+return. The same local types and four-local limit apply. A selected branch
+executes its bindings once and then ends the request; the other branch has no
+timer effects. The opposite branch may use a direct `break` or `continue`.
+Compound branches ending with `break`/`continue`, and timer operations in loop
+`match` arms, remain unsupported. Loop guards and compound timer-if branches
+share two body slots per loop; each compound branch uses one slot. Their
+initializer and return blocks count toward the existing unroll budget.
+Loops cannot be combined with wait in the same route.
 
 ```swift
 for delay in [100, 200, 300] {
@@ -2030,6 +2038,17 @@ for delay in [100, 200, 300] {
         if cancelled && h.scheduled { return 403 } else { return 503 }
     }
 }
+```
+
+```swift
+for delay in [100, 200, 300] {
+    if delay == 200 {
+        let h = refresh.schedule(after: delay)
+        let cancelled = h.cancel()
+        if cancelled { return 204 } else { return 503 }
+    } else { continue }
+}
+return 404
 ```
 
 Operations nested inside other expressions and WebSocket callbacks remain rejected. Any fallible locals must be explicitly recovered. Handles cannot
