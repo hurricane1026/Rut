@@ -268,6 +268,7 @@ enum class HirExprKind : u8 {
     HashDigest,
     ConstantTimeEqual,
     Uuid,
+    RandomBytes,
     JsonOp,
     JsonDecode,
     // `max(a, b)` / `min(a, b)` builtins — same-width {I32,I64} binary,

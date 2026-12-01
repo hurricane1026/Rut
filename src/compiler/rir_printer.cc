@@ -424,6 +424,9 @@ void print_opcode(PrintBuf& buf, Opcode op) {
         case Opcode::Uuid:
             buf.put_cstr("uuid");
             break;
+        case Opcode::RandomBytes:
+            buf.put_cstr("random_bytes");
+            break;
         case Opcode::TimeNowMicros:
             buf.put_cstr("time.now_micros");
             break;
@@ -1037,6 +1040,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
                 print_quoted_str(buf, inst.imm.str_val);
             break;
         case Opcode::StrTrimAscii:
+        case Opcode::RandomBytes:
         case Opcode::OptWrap:
         case Opcode::OptIsNil:
         case Opcode::OptUnwrap:

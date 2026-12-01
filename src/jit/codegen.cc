@@ -3582,6 +3582,40 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                         LLVMBuildCall2(c.builder, type, helper, args, 2, "timer.cancel"));
             break;
         }
+        case rir::Opcode::RandomBytes: {
+            LLVMValueRef count =
+                LLVMBuildSExt(c.builder, c.get_value(inst.operand(0)), c.i64_ty, "rand.count");
+            LLVMTypeRef params[] = {c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.ptr_ty, c.ptr_ty};
+            LLVMTypeRef ft = LLVMFunctionType(c.void_ty, params, 6, 0);
+            LLVMValueRef fn = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_random_bytes");
+            if (!fn) fn = LLVMAddFunction(c.llvm_mod, "rut_helper_random_bytes", ft);
+            LLVMValueRef has = LLVMBuildAlloca(c.builder, c.i8_ty, "rand.has");
+            LLVMValueRef ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "rand.ptr");
+            LLVMValueRef len = LLVMBuildAlloca(c.builder, c.i64_ty, "rand.len");
+            LLVMValueRef args[] = {c.param_conn, c.param_arena, count, has, ptr, len};
+            LLVMBuildCall2(c.builder, ft, fn, args, 6, "");
+            LLVMValueRef result = LLVMGetUndef(c.map_type(c.cur_fn->values[inst.result.id].type));
+            result =
+                LLVMBuildInsertValue(c.builder,
+                                     result,
+                                     LLVMBuildLoad2(c.builder, c.i8_ty, has, "rand.result.has"),
+                                     0,
+                                     "");
+            result =
+                LLVMBuildInsertValue(c.builder,
+                                     result,
+                                     LLVMBuildLoad2(c.builder, c.ptr_ty, ptr, "rand.result.ptr"),
+                                     1,
+                                     "");
+            result =
+                LLVMBuildInsertValue(c.builder,
+                                     result,
+                                     LLVMBuildLoad2(c.builder, c.i64_ty, len, "rand.result.len"),
+                                     2,
+                                     "");
+            c.set_value(inst.result, result);
+            break;
+        }
         case rir::Opcode::TimeNowMicros: {
             LLVMValueRef v = LLVMBuildCall2(c.builder,
                                             LLVMGlobalGetValueType(c.get_time_now_micros()),

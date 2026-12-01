@@ -2342,7 +2342,9 @@ jwt:     jwtDecode(tok, secret) -> Json? (HS256/384/512 verified claims;
          jwtIssueHs256WithIdAndScope(subject, issuer, audience, tokenId, scope,
          key, ttl:i32) -> str?; Crypto.issueJwtHs256WithIdAndScope wrapper;
          ⏳ other RS/ES algorithms and arbitrary-claims DSL jwtEncode
-crypto:  aesGcmEncrypt/Decrypt randomBytes(n) uuid()
+crypto:  aesGcmEncrypt/Decrypt uuid()
+         randomBytes(n) -> str? (CSPRNG bytes, 1..4096 bytes, request-arena
+         owned; direct route-let initializer only, rejected in wait/timer)
 encode:  base64 base64url hex urlEncode urlDecode htmlDecode unicodeNormalize
 time:    time.nowMicros() -> i64 (monotonic µs; latched per invocation — all
          uses in one request or message callback see the same value)

@@ -379,6 +379,12 @@ void rut_helper_jwt_issue_hs256_with_id_and_scope(void* conn,
                                                   rut::i64* out_len);
 void rut_helper_uuid(
     void* conn, void* arena, rut::u8* has_value, const char** out_ptr, rut::i64* out_len);
+void rut_helper_random_bytes(void* conn,
+                             void* arena,
+                             rut::i64 count,
+                             rut::u8* has_value,
+                             const char** out_ptr,
+                             rut::i64* out_len);
 
 // ── String Operations ──────────────────────────────────────────────
 
