@@ -1,5 +1,6 @@
 #pragma once
 
+#if defined(__STDC_HOSTED__) && __STDC_HOSTED__
 #include <stdarg.h>
 #include <stdio.h>
 #include <syslog.h>
@@ -27,5 +28,11 @@ inline void log_and_trap(const char* file, int line, const char* format, ...) no
 }
 
 }  // namespace rut::detail
+#else
+namespace rut::detail {
+[[noreturn, gnu::cold, gnu::noinline, gnu::format(printf, 3, 4)]]
+void log_and_trap(const char* file, int line, const char* format, ...) noexcept;
+}  // namespace rut::detail
+#endif
 
 #define RUT_TRAP(...) ::rut::detail::log_and_trap(__FILE__, __LINE__, __VA_ARGS__)
