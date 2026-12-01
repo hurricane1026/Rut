@@ -965,7 +965,8 @@ static void record_req_owned_header(
     const u32 remaining = ConnectionBase::kMaxReqHeaderOwnedBytes - c.req_header_owned_bytes;
     if (c.req_header_override_count >= ConnectionBase::kMaxReqHeaderOverrides || name == nullptr ||
         (val == nullptr && vlen != 0) || nlen > remaining || vlen > remaining - nlen ||
-        validate_response_header(name, nlen, val, vlen) != HttpHeaderValidation::Ok) {
+        validate_response_header(name, range_int{nlen}, val, range_int{vlen}) !=
+            HttpHeaderValidation::Ok) {
         c.req_header_override_overflow = true;
         return;
     }

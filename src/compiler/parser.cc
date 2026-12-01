@@ -3134,10 +3134,8 @@ struct Parser {
                             // value, and the framing names (Content-Length /
                             // Transfer-Encoding / Connection) reserved — those are
                             // runtime-managed for requests too.
-                            const auto vr = validate_response_header(pair.key.ptr,
-                                                                     pair.key.len.value(),
-                                                                     pair.value.ptr,
-                                                                     pair.value.len.value());
+                            const auto vr = validate_response_header(
+                                pair.key.ptr, pair.key.len, pair.value.ptr, pair.value.len);
                             if (vr != HttpHeaderValidation::Ok) {
                                 const bool is_value_err =
                                     vr == HttpHeaderValidation::InvalidValueChar;
@@ -3467,10 +3465,8 @@ struct Parser {
                             // rules (HTTP tchar grammar on keys,
                             // control-char reject on values,
                             // framing/hop-by-hop names reserved).
-                            const auto result = validate_response_header(pair.key.ptr,
-                                                                         pair.key.len.value(),
-                                                                         pair.value.ptr,
-                                                                         pair.value.len.value());
+                            const auto result = validate_response_header(
+                                pair.key.ptr, pair.key.len, pair.value.ptr, pair.value.len);
                             if (result != HttpHeaderValidation::Ok) {
                                 // Point the span at the offending
                                 // token: value-specific failures go

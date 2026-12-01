@@ -1045,8 +1045,19 @@ TEST(header_validation, casefold_comparison_keeps_signed_length) {
     CHECK_FALSE(http_header_name_eq_ci("x", 4294967296L, "", 0));
     CHECK_FALSE(http_header_name_eq_ci("x", -1, "x", -1));
     CHECK(http_header_name_eq_ci("HeAdEr", 6, "header", 6));
-    CHECK(validate_response_header(nullptr, -1, "", 0) == HttpHeaderValidation::InvalidKeyChar);
-    CHECK(validate_response_header("x", 1, nullptr, 1) == HttpHeaderValidation::InvalidValueChar);
+    StrLength length = StrLength::constant<3>();
+    CHECK_FALSE(length.try_set(-1));
+    CHECK_FALSE(length.try_set(INT64_MIN));
+    CHECK_EQ(length.value(), 3);
+    CHECK(validate_response_header(nullptr, StrLength{}, "", StrLength{}) ==
+          HttpHeaderValidation::EmptyKey);
+    CHECK(validate_response_header(nullptr, StrLength::constant<1>(), "", StrLength{}) ==
+          HttpHeaderValidation::InvalidKeyChar);
+    CHECK(validate_response_header("x", StrLength::constant<1>(), nullptr, StrLength{}) ==
+          HttpHeaderValidation::Ok);
+    CHECK(validate_response_header(
+              "x", StrLength::constant<1>(), nullptr, StrLength::constant<1>()) ==
+          HttpHeaderValidation::InvalidValueChar);
 }
 
 TEST(header_validation, token_bitmap_matches_rfc_for_every_byte) {
@@ -1075,7 +1086,10 @@ TEST(header_validation, failure_content_type_preserves_stricter_value_validation
         value[sizeof(value) - 2] = static_cast<char>(byte);
         const bool old_result =
             failure_policy_safe_text(policy.content_type, kMaxFailurePolicyContentTypeLen) &&
-            validate_response_header("Content-Type", 12, value, sizeof(value) - 1) ==
+            validate_response_header("Content-Type",
+                                     StrLength::constant<12>(),
+                                     value,
+                                     StrLength::constant<sizeof(value) - 1>()) ==
                 HttpHeaderValidation::Ok;
         CHECK_EQ(forward_failure_policy_spec_shape_valid(policy), old_result);
         CHECK_EQ(old_result, byte >= 0x20 && byte != 0x7f);

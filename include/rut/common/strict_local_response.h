@@ -176,7 +176,8 @@ inline bool strict_local_response_body_valid(Str value) {
 inline bool strict_local_response_content_type_valid(Str value) {
     return value.ptr != nullptr && value.len.value() >= 1 &&
            value.len.value() <= kMaxStrictLocalResponseContentTypeLen &&
-           validate_response_header("Content-Type", 12, value.ptr, value.len.value()) ==
+           validate_response_header(
+               "Content-Type", StrLength::constant<12>(), value.ptr, value.len) ==
                HttpHeaderValidation::Ok;
 }
 

@@ -26,7 +26,7 @@ bool same(Str a, Str b) {
 }
 bool header_allowed(Str name) {
     if (!name.ptr || name.len.value() <= 0 || name.len.value() > 128 ||
-        validate_response_header(name.ptr, name.len.value(), "", 0) != HttpHeaderValidation::Ok)
+        validate_response_header(name.ptr, name.len, "", StrLength{}) != HttpHeaderValidation::Ok)
         return false;
     constexpr Str forbidden[] = {lit_str("Host"),
                                  lit_str("Content-Length"),
@@ -218,13 +218,15 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
                 if (same(name, {names[i], sizes[i]})) return false;
             char value[2048];
             i64 size = 0;
+            StrLength checked_value_length;
             if (!decoded(doc, n, value, sizeof(value), &size) ||
-                validate_response_header(name.ptr, name.len.value(), value, size) !=
+                !checked_value_length.try_set(size) ||
+                validate_response_header(name.ptr, name.len, value, checked_value_length) !=
                     HttpHeaderValidation::Ok)
                 return false;
             wire.text(name);
             wire.text(lit_str(": "));
-            wire.text({value, size});
+            wire.text(Str{value, checked_value_length});
             wire.text(lit_str("\r\n"));
             ++count;
         }

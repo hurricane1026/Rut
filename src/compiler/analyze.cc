@@ -5213,10 +5213,9 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 FrontendError::UnsupportedSyntax, expr.span, kReqHeaderMutationDetail);
         const Str header_value =
             value->kind == HirExprKind::StrLit ? value->str_value : lit_str("");
-        if (validate_response_header(header_name.ptr,
-                                     header_name.len.value(),
-                                     header_value.ptr,
-                                     header_value.len.value()) != HttpHeaderValidation::Ok)
+        if (validate_response_header(
+                header_name.ptr, header_name.len, header_value.ptr, header_value.len) !=
+            HttpHeaderValidation::Ok)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.args[0]->span,
                                   is_remove ? kReqHeaderRemoveDetail : kReqHeaderMutationDetail);
@@ -8663,10 +8662,8 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                     }
                     const Str literal_value =
                         !is_remove && value.kind == HirExprKind::StrLit ? value.str_value : Str{};
-                    if (validate_response_header(name.ptr,
-                                                 name.len.value(),
-                                                 literal_value.ptr,
-                                                 literal_value.len.value()) !=
+                    if (validate_response_header(
+                            name.ptr, name.len, literal_value.ptr, literal_value.len) !=
                         HttpHeaderValidation::Ok)
                         return frontend_error(FrontendError::UnsupportedSyntax,
                                               inner.span,
@@ -16618,8 +16615,7 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
             const auto& p = stmt.response_headers[i];
             auto value = decoded_expression_string(p.value, mod, stmt.span);
             if (!value) return core::make_unexpected(value.error());
-            if (validate_response_header(
-                    p.key.ptr, p.key.len.value(), value->ptr, value->len.value()) !=
+            if (validate_response_header(p.key.ptr, p.key.len, value->ptr, value->len) !=
                 HttpHeaderValidation::Ok)
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       stmt.span,
@@ -23398,8 +23394,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             if (!decoded) return core::make_unexpected(decoded.error());
             const Str value = decoded.value();
             if (value.len.value() > ActiveHealthHeaders::kMaxValue ||
-                validate_response_header(
-                    name.ptr, name.len.value(), value.ptr, value.len.value()) !=
+                validate_response_header(name.ptr, name.len, value.ptr, value.len) !=
                     HttpHeaderValidation::Ok)
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       item.span,
@@ -27157,7 +27152,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                 stmt.span,
                                 lit_str("response header names must be string literals"));
                         const Str name = stmt.expr.args[0]->str_value;
-                        if (validate_response_header(name.ptr, name.len.value(), "", 0) !=
+                        if (validate_response_header(name.ptr, name.len, "", StrLength{}) !=
                             HttpHeaderValidation::Ok)
                             return frontend_error(FrontendError::UnsupportedSyntax,
                                                   stmt.expr.args[0]->span,
@@ -27186,10 +27181,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                     lit_str("response header values must be plain strings"));
                             value = analyzed.value();
                             if (value.kind == HirExprKind::StrLit &&
-                                validate_response_header(name.ptr,
-                                                         name.len.value(),
-                                                         value.str_value.ptr,
-                                                         value.str_value.len.value()) !=
+                                validate_response_header(
+                                    name.ptr, name.len, value.str_value.ptr, value.str_value.len) !=
                                     HttpHeaderValidation::Ok)
                                 return frontend_error(FrontendError::UnsupportedSyntax,
                                                       stmt.expr.args[1]->span,

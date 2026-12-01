@@ -21,7 +21,7 @@ namespace rut {
 namespace {
 bool safe_field(Str name) {
     if (!name.ptr || name.len.value() <= 0 || name.len.value() > 128 ||
-        validate_response_header(name.ptr, name.len.value(), "", 0) != HttpHeaderValidation::Ok)
+        validate_response_header(name.ptr, name.len, "", StrLength{}) != HttpHeaderValidation::Ok)
         return false;
     // Neither credentials nor identities may control transport/routing or the
     // trusted context emitted by this callout. Identity fields must be X-*.
@@ -202,8 +202,7 @@ ForwardAuthReply ForwardAuthWorker::authorize(u32 connection,
                                    static_cast<u32>(__builtin_strlen(policy.identity_header))) ||
             !wire_value(method, 16) || !wire_value(target, 2048) || target.ptr[0] != '/' ||
             !credential.ptr || credential.len.value() <= 0 || credential.len.value() > 2048 ||
-            validate_response_header(
-                header.ptr, header.len.value(), credential.ptr, credential.len.value()) !=
+            validate_response_header(header.ptr, header.len, credential.ptr, credential.len) !=
                 HttpHeaderValidation::Ok)
             return {};
         i32 header_length = 0;
@@ -321,7 +320,7 @@ void ForwardAuthWorker::run() {
                     if (kIdentity.ptr && kIdentity.len.value() &&
                         kIdentity.len.value() <= sizeof(slot.reply.identity) &&
                         validate_response_header(
-                            kName.ptr, kName.len.value(), kIdentity.ptr, kIdentity.len.value()) ==
+                            kName.ptr, kName.len, kIdentity.ptr, kIdentity.len) ==
                             HttpHeaderValidation::Ok) {
                         u32 identity_length = 0;
                         if (kIdentity.len.to(&identity_length)) {

@@ -159,9 +159,10 @@ inline bool redirect_policy_spec_valid(const RedirectPolicySpec& policy) {
         !redirect_policy_safe_target_path(policy.target_path) ||
         !redirect_policy_safe_body(policy.body))
         return false;
-    return validate_response_header(
-               "Content-Type", 12, policy.content_type.ptr, policy.content_type.len.value()) ==
-           HttpHeaderValidation::Ok;
+    return validate_response_header("Content-Type",
+                                    StrLength::constant<12>(),
+                                    policy.content_type.ptr,
+                                    policy.content_type.len) == HttpHeaderValidation::Ok;
 }
 
 inline bool redirect_policy_spec_equal(const RedirectPolicySpec& a, const RedirectPolicySpec& b) {

@@ -1115,9 +1115,9 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
         const auto& mutation = d.conn->resp_header_mutations[mi];
         const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
         if (validate_response_header(mutation.name.ptr,
-                                     mutation.name.len.value(),
+                                     mutation.name.len,
                                      remove ? "" : mutation.value.ptr,
-                                     remove ? 0 : mutation.value.len.value()) !=
+                                     remove ? StrLength{} : mutation.value.len) !=
             HttpHeaderValidation::Ok) {
             h2_emit_status(d, stream_id, 500);
             return;

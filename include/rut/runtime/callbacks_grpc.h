@@ -404,7 +404,10 @@ inline bool grpc_apply_response_mutations(GrpcExchange& x,
         const bool remove =
             mutation.mode == static_cast<u8>(Connection::RespHeaderMutationMode::Remove);
         if (validate_response_header(
-                name, mutation.name_len, remove ? "" : value, remove ? 0 : mutation.value_len) !=
+                name,
+                range_int{mutation.name_len},
+                remove ? "" : value,
+                remove ? StrLength{} : StrLength{range_int{mutation.value_len}}) !=
             HttpHeaderValidation::Ok)
             return false;
         if (mutation.mode != static_cast<u8>(Connection::RespHeaderMutationMode::Add)) {

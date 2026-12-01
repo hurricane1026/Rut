@@ -106,7 +106,8 @@ inline bool response_policy_safe_content_type(Str value) {
     if (value.ptr == nullptr || value.len.value() <= 0 ||
         value.len.value() > kMaxForwardResponseContentTypeLen)
         return false;
-    return validate_response_header(kName, sizeof(kName) - 1u, value.ptr, value.len.value()) ==
+    return validate_response_header(
+               kName, StrLength::constant<sizeof(kName) - 1u>(), value.ptr, value.len) ==
            HttpHeaderValidation::Ok;
 }
 

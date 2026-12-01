@@ -2697,9 +2697,10 @@ inline bool http_cache_cors_mutations_admitted(const Connection& conn) {
         if ((!cors || (m.mode != Mode::Set && !remove)) && !(vary && m.mode == Mode::Add))
             return false;
         if (validate_response_header(m.name.ptr,
-                                     m.name.len.value(),
+                                     m.name.len,
                                      remove ? "" : m.value.ptr,
-                                     remove ? 0 : m.value.len.value()) != HttpHeaderValidation::Ok)
+                                     remove ? StrLength{} : m.value.len) !=
+            HttpHeaderValidation::Ok)
             return false;
     }
     return true;
@@ -4549,9 +4550,9 @@ inline bool collect_effective_response_headers(const Connection& conn,
         const auto& mutation = conn.resp_header_mutations[mi];
         const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
         if (validate_response_header(mutation.name.ptr,
-                                     mutation.name.len.value(),
+                                     mutation.name.len,
                                      remove ? "" : mutation.value.ptr,
-                                     remove ? 0 : mutation.value.len.value()) !=
+                                     remove ? StrLength{} : mutation.value.len) !=
             HttpHeaderValidation::Ok)
             return false;
         if (out_suppress_default_content_type != nullptr &&
@@ -4657,9 +4658,9 @@ inline bool build_h1_forward_response_headers(Connection& conn,
                  mutation.name.ptr, mutation.name.len.value(), "sec-websocket-accept", 20)))
             return false;
         if (validate_response_header(mutation.name.ptr,
-                                     mutation.name.len.value(),
+                                     mutation.name.len,
                                      remove ? "" : mutation.value.ptr,
-                                     remove ? 0 : mutation.value.len.value()) !=
+                                     remove ? StrLength{} : mutation.value.len) !=
             HttpHeaderValidation::Ok)
             return false;
     }
@@ -7899,7 +7900,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
         // reserved framing name (Content-Length/Transfer-Encoding/Connection) must
         // fail the request closed, never be forwarded.
         if (name.ptr == nullptr || (val.len.value() != 0 && val.ptr == nullptr)) return false;
-        if (validate_response_header(name.ptr, name.len.value(), val.ptr, val.len.value()) !=
+        if (validate_response_header(name.ptr, name.len, val.ptr, val.len) !=
             HttpHeaderValidation::Ok)
             return false;
         if (aliases_recv_buf(name) || aliases_recv_buf(val)) return false;
@@ -10740,9 +10741,9 @@ void h2_proxy_fail(
                 continue;
             const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
             if (validate_response_header(mutation.name.ptr,
-                                         mutation.name.len.value(),
+                                         mutation.name.len,
                                          remove ? "" : mutation.value.ptr,
-                                         remove ? 0 : mutation.value.len.value()) !=
+                                         remove ? StrLength{} : mutation.value.len) !=
                 HttpHeaderValidation::Ok)
                 valid = false;
             if (remove ||
@@ -10854,9 +10855,9 @@ void h2_proxy_finish(Loop* loop,
             continue;
         const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
         if (validate_response_header(mutation.name.ptr,
-                                     mutation.name.len.value(),
+                                     mutation.name.len,
                                      remove ? "" : mutation.value.ptr,
-                                     remove ? 0 : mutation.value.len.value()) !=
+                                     remove ? StrLength{} : mutation.value.len) !=
             HttpHeaderValidation::Ok) {
             h2_proxy_fail(loop, conn, 500);
             return;

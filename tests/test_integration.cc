@@ -23648,7 +23648,8 @@ TEST(http_header_validation, validate_response_header_accepts_tab_in_value) {
     // "c == '\t' continue" line stays uncovered.
     const char* key = "X-Traced";
     const char* val = "a\tb";
-    CHECK_EQ(validate_response_header(key, 8, val, 3), HttpHeaderValidation::Ok);
+    CHECK_EQ(validate_response_header(key, StrLength::constant<8>(), val, StrLength::constant<3>()),
+             HttpHeaderValidation::Ok);
 }
 
 TEST(http_header_validation, http_header_name_eq_ci_length_mismatch) {

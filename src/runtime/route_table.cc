@@ -958,7 +958,8 @@ u16 RouteConfig::add_response_header_set(const char* const* keys,
             (value_lens[i] > 0 && values[i] == nullptr)) {
             return 0;
         }
-        if (validate_response_header(keys[i], key_lens[i], values[i], value_lens[i]) !=
+        if (validate_response_header(
+                keys[i], range_int{key_lens[i]}, values[i], range_int{value_lens[i]}) !=
             HttpHeaderValidation::Ok) {
             return 0;
         }

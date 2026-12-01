@@ -80,21 +80,21 @@ inline bool is_http_tchar(u8 c) {
 // response-header entry. Returns Ok if acceptable, or a categorical
 // error code the caller maps to its own diagnostic.
 [[nodiscard]] inline HttpHeaderValidation validate_response_header(const char* key,
-                                                                   i64 key_len,
+                                                                   StrLength key_len,
                                                                    const char* value,
-                                                                   i64 value_len) {
-    if (key_len == 0) return HttpHeaderValidation::EmptyKey;
-    if (key_len < 0 || !key) return HttpHeaderValidation::InvalidKeyChar;
-    for (i64 i = 0; i < key_len; i++) {
+                                                                   StrLength value_len) {
+    if (key_len.value() == 0) return HttpHeaderValidation::EmptyKey;
+    if (!key) return HttpHeaderValidation::InvalidKeyChar;
+    for (i64 i = 0; i < key_len.value(); i++) {
         if (!is_http_tchar(byte_value(key[i]))) {
             return HttpHeaderValidation::InvalidKeyChar;
         }
     }
-    if (is_reserved_response_header_name(key, key_len)) {
+    if (is_reserved_response_header_name(key, key_len.value())) {
         return HttpHeaderValidation::ReservedKey;
     }
-    if (value_len < 0 || (value_len && !value)) return HttpHeaderValidation::InvalidValueChar;
-    for (i64 i = 0; i < value_len; i++) {
+    if (value_len.value() != 0 && !value) return HttpHeaderValidation::InvalidValueChar;
+    for (i64 i = 0; i < value_len.value(); i++) {
         const u8 c = byte_value(value[i]);
         // Horizontal tab is permitted in values (RFC 7230 field-vchar
         // actually allows obs-fold historically, but modern parsers

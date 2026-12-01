@@ -44,7 +44,8 @@ struct ActiveHealthHeaders {
         for (u32 i = 0; i < count; ++i) {
             const auto& e = entries[i];
             if (e.name_len > kMaxName || e.value_len > kMaxValue ||
-                validate_response_header(e.name, e.name_len, e.value, e.value_len) !=
+                validate_response_header(
+                    e.name, range_int{e.name_len}, e.value, range_int{e.value_len}) !=
                     HttpHeaderValidation::Ok ||
                 http_header_name_eq_ci(e.name, e.name_len, "Host", 4) ||
                 http_header_name_eq_ci(e.name, e.name_len, "User-Agent", 10) ||
