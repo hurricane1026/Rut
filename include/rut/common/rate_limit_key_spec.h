@@ -159,7 +159,7 @@ struct RateLimitRuleSet {
         r.key = RateLimitKeySpec{};
         r.emit_interval_us = emit;
         r.tau_us = tolerance;
-        return static_cast<i32>(count++);
+        return count++;
     }
 };
 
