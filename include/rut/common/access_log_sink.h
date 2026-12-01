@@ -41,15 +41,16 @@ static_assert(sizeof(AccessLogSinkSpec::path) == 256u);
 
 inline bool access_log_sink_path_valid(Str path) {
     range_int<2, __int128_t{kAccessLogSinkPathMax} + 1> length;
-    if (path.ptr == nullptr || !length.try_set(path.len) || path.ptr[0] != '/') return false;
+    if (path.ptr == nullptr || !length.try_set(path.len.value()) || path.ptr[0] != '/')
+        return false;
     const range_int<1, kAccessLogSinkPathMax> kLast = length - range_int<1, 2>{};
     if (path.ptr[kLast.index()] == '/') return false;
     if (path.eq({"/dev/stderr", 11u})) return false;
 
     constexpr auto kOne = range_int<1, 2>{};
     range_int<1, __int128_t{UINT32_MAX} + 2> segment_start;
-    for (u32 i = 1u; i <= path.len; i++) {
-        if (i != path.len) {
+    for (u32 i = 1u; i <= path.len.value(); i++) {
+        if (i != path.len.value()) {
             const char c = path.ptr[i];
             const bool allowed = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
                                  (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' ||

@@ -25,7 +25,8 @@ using Port = range_int<1, UINT16_MAX + 1>;
 
 bool net_endpoint(Str configuration, bool datagram, NetEndpoint& endpoint) {
     endpoint = {};
-    if (!configuration.ptr || configuration.len <= 0 || configuration.len > 2048) return false;
+    if (!configuration.ptr || configuration.len.value() <= 0 || configuration.len.value() > 2048)
+        return false;
     thread_local json::Document doc;
     if (!doc.parse(configuration) || doc.nodes[0].kind != json::Kind::Object) return false;
     u32 seen = 0;
@@ -245,8 +246,8 @@ NetReply NetClientWorker::call(u32 owner,
     auto& s = *found;
     IoCount requested;
     IoCount pending_length;
-    if (!requested.try_set(amount) || !pending_length.try_set(bytes.len) ||
-        (bytes.len && !bytes.ptr) ||
+    if (!requested.try_set(amount) || !pending_length.try_set(bytes.len.value()) ||
+        (bytes.len.value() && !bytes.ptr) ||
         ((operation == NetOp::Receive || operation == NetOp::ReadLine) && !amount) ||
         (s.datagram && (operation == NetOp::ReadLine || operation == NetOp::ReadExactly))) {
         reply.status = -4;
@@ -260,7 +261,7 @@ NetReply NetClientWorker::call(u32 owner,
     s.timeout = timeout;
     s.amount = requested;
     s.pending_length = pending_length;
-    if (bytes.len) __builtin_memcpy(s.pending, bytes.ptr, bytes.len);
+    if (bytes.len.value()) __builtin_memcpy(s.pending, bytes.ptr, bytes.len.value());
     s.reply = {};
     __atomic_store_n(&s.phase, u32{Queued}, __ATOMIC_RELEASE);
     reply.status = NetReply::kPending;

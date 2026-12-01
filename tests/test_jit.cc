@@ -1398,7 +1398,7 @@ TEST(jit, static_multi_consumer_authentication_maps_credentials_and_rejects_ambi
     if (!hir)
         std::fprintf(stderr,
                      "multi-consumer: %.*s at %u:%u\n",
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -2506,7 +2506,7 @@ route GET "/math" {
                 "math analysis failed at %u:%u: %.*s\n",
                 hir.error().span.line,
                 hir.error().span.col,
-                hir.error().detail.len,
+                hir.error().detail.len.value(),
                 hir.error().detail.ptr);
     REQUIRE(hir);
     auto mir = build_mir_heap(hir.value());
@@ -5010,7 +5010,7 @@ route GET "/users" { if jwtAuth() == 200 { return 200 } else { return 500 } }
         std::fprintf(stderr,
                      "hir error code=%d detail=%.*s span=(%u,%u)\n",
                      static_cast<int>(hir.error().code),
-                     static_cast<int>(hir.error().detail.len),
+                     static_cast<int>(hir.error().detail.len.value()),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -24472,10 +24472,10 @@ route GET "/id" {
         CHECK_EQ(result.status_code, 200u);
         REQUIRE(connection->jit_response_body_valid);
         auto id = connection->jit_response_body;
-        REQUIRE_EQ(id.len, kUuidTextLength);
+        REQUIRE_EQ(id.len.value(), kUuidTextLength);
         CHECK_EQ(id.ptr[14], '4');
         CHECK(id.ptr[19] == '8' || id.ptr[19] == '9' || id.ptr[19] == 'a' || id.ptr[19] == 'b');
-        for (u32 j = 0; j < id.len; ++j) {
+        for (u32 j = 0; j < id.len.value(); ++j) {
             if (j == 8 || j == 13 || j == 18 || j == 23)
                 CHECK_EQ(id.ptr[j], '-');
             else
@@ -24523,7 +24523,7 @@ TEST(jit, art_segment_prefix_terminal_boundaries) {
         Str path = lit(c.path);
         u8 key = static_cast<u8>(method_slot(c.method));
         CHECK_EQ(trie.match_canonical_key(path, key), c.expected);
-        CHECK_EQ(fn(path.ptr, path.len, key), c.expected);
+        CHECK_EQ(fn(path.ptr, path.len.value(), key), c.expected);
     }
     engine.shutdown();
 }
@@ -24671,7 +24671,7 @@ route POST "/body" {
         fprintf(stderr,
                 "JSON lowering error %u: %.*s\n",
                 static_cast<u32>(lowered.error().code),
-                lowered.error().detail.len,
+                lowered.error().detail.len.value(),
                 lowered.error().detail.ptr);
     REQUIRE(lowered);
     auto cg = codegen(rir.module);
@@ -24725,7 +24725,7 @@ route POST "/body" {
             const int len = snprintf(request,
                                      sizeof(request),
                                      "POST / HTTP/1.1\r\nContent-Length: %u\r\n\r\n%s",
-                                     lit(c.body).len,
+                                     lit(c.body).len.value(),
                                      c.body);
             REQUIRE(len > 0 && static_cast<u32>(len) < sizeof(request));
             const auto result = HandlerResult::unpack(handler(nullptr,
@@ -24760,7 +24760,7 @@ TEST(jit, json_helper_owned_strings_survive_workspace_reuse) {
                         &arena,
                         static_cast<u32>(op),
                         input.ptr,
-                        input.len,
+                        input.len.value(),
                         nullptr,
                         0,
                         nullptr,
@@ -24903,7 +24903,7 @@ route GET "/x" { guard let encoded = json(make()) else { return 500 } return res
     u32 producers = 0;
     for (u32 i = 0; i < function.locals.len; ++i) {
         const auto& local = function.locals[i];
-        if (local.name.len == 0 && local.init.kind == MirValueKind::StructInit &&
+        if (local.name.len.value() == 0 && local.init.kind == MirValueKind::StructInit &&
             local.init.struct_index < mir.value().structs.len &&
             mir.value().structs[local.init.struct_index].name.eq(lit_str("Outer")))
             ++producers;
@@ -25126,7 +25126,7 @@ TEST(jit, gateway_access_module_import_and_policy_order) {
                     "access analyze failed at %u:%u: %.*s\n",
                     hir.inner.error().span.line,
                     hir.inner.error().span.col,
-                    hir.inner.error().detail.len,
+                    hir.inner.error().detail.len.value(),
                     hir.inner.error().detail.ptr);
         REQUIRE(hir);
         auto mir = build_mir_heap(hir.value());
@@ -25470,7 +25470,7 @@ route GET "/basic-missing-id" {
         std::fprintf(stderr,
                      "auth matrix: %d %.*s at %u:%u\n",
                      static_cast<int>(hir.error().code),
-                     static_cast<int>(hir.error().detail.len),
+                     static_cast<int>(hir.error().detail.len.value()),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -25632,7 +25632,7 @@ route GET "/deny-before-allow" {
         std::fprintf(stderr,
                      "multi-auth: code=%d %.*s at %u:%u\n",
                      static_cast<int>(hir.error().code),
-                     static_cast<int>(hir.error().detail.len),
+                     static_cast<int>(hir.error().detail.len.value()),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -25642,7 +25642,7 @@ route GET "/deny-before-allow" {
         std::fprintf(stderr,
                      "multi-auth MIR: code=%d %.*s at %u:%u\n",
                      static_cast<int>(mir.error().code),
-                     static_cast<int>(mir.error().detail.len),
+                     static_cast<int>(mir.error().detail.len.value()),
                      mir.error().detail.ptr,
                      mir.error().span.line,
                      mir.error().span.col);
@@ -26045,7 +26045,7 @@ route POST "/misconfigured" {
     if (!hir)
         std::fprintf(stderr,
                      "hmac analysis %.*s at %u:%u\n",
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -26474,7 +26474,7 @@ route POST "/nested" {
     if (!hir)
         std::fprintf(stderr,
                      "hash analysis %.*s at %u:%u\n",
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -26676,7 +26676,7 @@ route GET "/branch" {
     if (!ast)
         std::fprintf(stderr,
                      "credential removal parse: %.*s at %u:%u\n",
-                     static_cast<int>(ast.error().detail.len),
+                     static_cast<int>(ast.error().detail.len.value()),
                      ast.error().detail.ptr,
                      ast.error().span.line,
                      ast.error().span.col);
@@ -26685,7 +26685,7 @@ route GET "/branch" {
     if (!hir)
         std::fprintf(stderr,
                      "credential removal: %.*s at %u:%u\n",
-                     static_cast<int>(hir.error().detail.len),
+                     static_cast<int>(hir.error().detail.len.value()),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -26763,8 +26763,12 @@ route GET "/branch" {
                                       "yes\r\nAuthorization: secret\r\n\r\n"
                                     : "GET / HTTP/1.1\r\nHost: localhost\r\nX-Strip: "
                                       "no\r\nAuthorization: secret\r\n\r\n";
-        const auto result = HandlerResult::unpack(branch_handler(
-            &conn, nullptr, reinterpret_cast<const u8*>(request), lit(request).len, nullptr));
+        const auto result =
+            HandlerResult::unpack(branch_handler(&conn,
+                                                 nullptr,
+                                                 reinterpret_cast<const u8*>(request),
+                                                 lit(request).len.value(),
+                                                 nullptr));
         CHECK(result.status_code == 200);
         CHECK(conn.req_header_override_count == (strip ? 1 : 0));
         CHECK(conn.req_header_remove_mask == (strip ? 1 : 0));
@@ -26859,7 +26863,7 @@ route GET "/fault" use chain headers {
         const auto result = HandlerResult::unpack(handler(&conn,
                                                           nullptr,
                                                           reinterpret_cast<const u8*>(item.request),
-                                                          lit(item.request).len,
+                                                          lit(item.request).len.value(),
                                                           nullptr));
         CHECK(result.status_code == item.status);
         CHECK(conn.resp_header_mutation_count == 1);
@@ -26875,7 +26879,7 @@ route GET "/fault" use chain headers {
         HandlerResult::unpack(fault_handler(&conn,
                                             nullptr,
                                             reinterpret_cast<const u8*>(fault_request),
-                                            lit(fault_request).len,
+                                            lit(fault_request).len.value(),
                                             nullptr));
     CHECK(fault_result.status_code == 500);
     REQUIRE(conn.resp_header_mutation_pending_count == 1);
@@ -27269,7 +27273,7 @@ route GET "/denied-before-allow" {
     if (!hir)
         std::fprintf(stderr,
                      "required auth: %.*s at %u:%u\n",
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -27442,7 +27446,7 @@ TEST(jit, consumer_groups_bind_verified_identity_and_default_deny) {
     if (!hir)
         std::fprintf(stderr,
                      "consumer-groups: %.*s at %u:%u\n",
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -27629,14 +27633,14 @@ route GET "/deny-first" {
                      static_cast<unsigned>(ast.error().code),
                      ast.error().span.line,
                      ast.error().span.col,
-                     ast.error().detail.len,
+                     ast.error().detail.len.value(),
                      ast.error().detail.ptr);
     REQUIRE(ast);
     auto hir = analyze_file_heap_with_path(ast.value(), source_path.string());
     if (!hir)
         std::fprintf(stderr,
                      "require-all-groups: %.*s at %u:%u\n",
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -27719,14 +27723,14 @@ TEST(jit, consumer_group_all_example_compiles) {
                      static_cast<unsigned>(ast.error().code),
                      ast.error().span.line,
                      ast.error().span.col,
-                     ast.error().detail.len,
+                     ast.error().detail.len.value(),
                      ast.error().detail.ptr);
     REQUIRE(ast);
     auto hir = analyze_file_heap_with_path(ast.value(), source_path.string());
     if (!hir)
         std::fprintf(stderr,
                      "consumer-group-all example: %.*s at %u:%u\n",
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -27854,14 +27858,15 @@ TEST(jit, consumer_group_denials_preserve_identity_and_take_precedence) {
     REQUIRE(ast);
     auto hir = analyze_file_heap_with_path(ast.value(), source_path.string());
     if (!hir)
-        std::fprintf(stderr, "group deny: %.*s\n", hir.error().detail.len, hir.error().detail.ptr);
+        std::fprintf(
+            stderr, "group deny: %.*s\n", hir.error().detail.len.value(), hir.error().detail.ptr);
     REQUIRE(hir);
     auto mir = build_mir_heap(hir.value());
     if (!mir)
         std::fprintf(stderr,
                      "group deny MIR code %d: %.*s at %u:%u\n",
                      static_cast<int>(mir.error().code),
-                     mir.error().detail.len,
+                     mir.error().detail.len.value(),
                      mir.error().detail.ptr,
                      mir.error().span.line,
                      mir.error().span.col);
@@ -28396,7 +28401,7 @@ TEST(jit, rotating_jwt_secrets_preserve_claims_and_pin_algorithms) {
     if (!hir)
         std::fprintf(stderr,
                      "rotating JWT HIR: %.*s at %u:%u\n",
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -28405,7 +28410,7 @@ TEST(jit, rotating_jwt_secrets_preserve_claims_and_pin_algorithms) {
     if (!mir)
         std::fprintf(stderr,
                      "rotating JWT MIR: %.*s at %u:%u\n",
-                     mir.error().detail.len,
+                     mir.error().detail.len.value(),
                      mir.error().detail.ptr,
                      mir.error().span.line,
                      mir.error().span.col);
@@ -28628,8 +28633,10 @@ TEST(jit, custom_header_keys_rotate_and_never_downgrade_presented_credentials) {
     REQUIRE(ast);
     auto hir = analyze_file_heap_with_path(ast.value(), source_path.string());
     if (!hir)
-        std::fprintf(
-            stderr, "header key HIR: %.*s\n", hir.error().detail.len, hir.error().detail.ptr);
+        std::fprintf(stderr,
+                     "header key HIR: %.*s\n",
+                     hir.error().detail.len.value(),
+                     hir.error().detail.ptr);
     REQUIRE(hir);
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
@@ -28815,7 +28822,7 @@ route GET "/strip" {
                      static_cast<unsigned>(ast.error().code),
                      ast.error().span.line,
                      ast.error().span.col,
-                     ast.error().detail.len,
+                     ast.error().detail.len.value(),
                      ast.error().detail.ptr);
     REQUIRE(ast);
     auto hir = analyze_file_heap_with_path(ast.value(), source_path.string());
@@ -28823,7 +28830,7 @@ route GET "/strip" {
         std::fprintf(stderr,
                      "multi-header-key HIR: code %u, %.*s at %u:%u\n",
                      static_cast<unsigned>(hir.error().code),
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -28930,7 +28937,7 @@ TEST(jit, multi_header_key_example_compiles) {
         std::fprintf(stderr,
                      "multi-header-key example HIR: code %u, %.*s at %u:%u\n",
                      static_cast<unsigned>(hir.error().code),
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -29031,7 +29038,7 @@ route POST "/same" {
     if (!hir)
         std::fprintf(stderr,
                      "standard webhook middleware analysis %.*s at %u:%u\n",
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -29279,13 +29286,17 @@ route GET "/removed" {
         REQUIRE(handler != nullptr);
         conn.reset();
         const auto request = lit(tc.request);
-        const auto result = HandlerResult::unpack(handler(
-            &conn, nullptr, reinterpret_cast<const u8*>(request.ptr), request.len, nullptr));
+        const auto result = HandlerResult::unpack(handler(&conn,
+                                                          nullptr,
+                                                          reinterpret_cast<const u8*>(request.ptr),
+                                                          request.len.value(),
+                                                          nullptr));
         CHECK(result.action == HandlerAction::ReturnStatus);
         CHECK_EQ(result.status_code, tc.status);
-        CHECK_EQ(rut_helper_req_header_count(
-                     reinterpret_cast<const u8*>(request.ptr), request.len, "Authorization", 13),
-                 tc.count);
+        CHECK_EQ(
+            rut_helper_req_header_count(
+                reinterpret_cast<const u8*>(request.ptr), request.len.value(), "Authorization", 13),
+            tc.count);
     }
     // Reusing the same storage for different requests must not reuse stale counts.
     char request[] = "GET / HTTP/1.1\r\nAuthorization: x\r\n\r\n";
@@ -29379,7 +29390,7 @@ route GET "/inconsistent-absent" {
     if (!hir)
         std::fprintf(stderr,
                      "anonymous auth: %.*s at %u:%u\n",
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -29553,7 +29564,7 @@ route GET "/disabled-alice" {
     if (!hir)
         fprintf(stderr,
                 "optional multi-auth: %.*s at %u:%u\n",
-                hir.error().detail.len,
+                hir.error().detail.len.value(),
                 hir.error().detail.ptr,
                 hir.error().span.line,
                 hir.error().span.col);
@@ -29714,7 +29725,8 @@ TEST(jit, owned_request_headers_copy_borrowed_inputs_and_fail_closed) {
     const char* invalid_values[] = {"a\r\nb", "a\nb", "a\x7f"};
     for (const char* invalid : invalid_values) {
         conn.reset();
-        rut_helper_req_add_owned_header(&conn, &arena, "X-Test", 6, invalid, lit(invalid).len);
+        rut_helper_req_add_owned_header(
+            &conn, &arena, "X-Test", 6, invalid, lit(invalid).len.value());
         CHECK(conn.req_header_override_overflow);
         CHECK_EQ(conn.req_header_override_count, 0u);
     }
@@ -29797,8 +29809,11 @@ route GET "/" {
                                       "secret\r\nX-Consumer-ID: attacker\r\n\r\n"
                                     : "GET / HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer "
                                       "wrong\r\nX-Consumer-ID: attacker\r\n\r\n";
-        const auto result = HandlerResult::unpack(handler(
-            &conn, nullptr, reinterpret_cast<const u8*>(request), lit(request).len, nullptr));
+        const auto result = HandlerResult::unpack(handler(&conn,
+                                                          nullptr,
+                                                          reinterpret_cast<const u8*>(request),
+                                                          lit(request).len.value(),
+                                                          nullptr));
         if (!valid) {
             CHECK_EQ(result.status_code, 401);
             CHECK_EQ(conn.req_header_override_count, 1u);
@@ -29810,7 +29825,7 @@ route GET "/" {
             u32 wire_len = 0;
             REQUIRE(h2_prepare_forward_request(conn,
                                                reinterpret_cast<const u8*>(request),
-                                               lit(request).len,
+                                               lit(request).len.value(),
                                                wire,
                                                sizeof(wire),
                                                &wire_len));
@@ -29857,7 +29872,7 @@ route GET "/build" {
                 static_cast<u32>(ast.error().code),
                 ast.error().span.line,
                 ast.error().span.col,
-                ast.error().detail.len,
+                ast.error().detail.len.value(),
                 ast.error().detail.ptr);
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
@@ -29867,7 +29882,7 @@ route GET "/build" {
                 static_cast<u32>(hir.error().code),
                 hir.error().span.line,
                 hir.error().span.col,
-                hir.error().detail.len,
+                hir.error().detail.len.value(),
                 hir.error().detail.ptr);
     REQUIRE(hir);
     auto mir = build_mir_heap(hir.value());
@@ -29937,7 +29952,7 @@ route POST "/codec" {
                 static_cast<u32>(hir.error().code),
                 hir.error().span.line,
                 hir.error().span.col,
-                hir.error().detail.len,
+                hir.error().detail.len.value(),
                 hir.error().detail.ptr);
     REQUIRE(hir);
     auto mir = build_mir_heap(hir.value());
@@ -31183,7 +31198,7 @@ TEST(helpers, string_concat_retains_bytes_and_never_turns_failure_into_empty_tex
     auto conn = std::make_unique<ConnectionBase>();
     REQUIRE(conn->json_arena.init(&pool));
     char first[] = {'a', 0, 'b'};
-    Str parts[] = {{first, sizeof(first)}, lit("!")};
+    RawStr parts[] = {{first, sizeof(first)}, {"!", 1}};
     const char* output = nullptr;
     i64 size = 0;
     CHECK_EQ(rut_helper_str_concat(conn.get(), nullptr, parts, 2, nullptr, &size), 0u);
@@ -31192,15 +31207,19 @@ TEST(helpers, string_concat_retains_bytes_and_never_turns_failure_into_empty_tex
     CHECK((Str{output, size}.eq({"a\0b!", 4})));
     first[0] = 'z';
     const Str retained{output, size};
-    parts[0] = lit("second");
+    parts[0] = {"second", 6};
     REQUIRE(rut_helper_str_concat(conn.get(), nullptr, parts, 2, &output, &size));
     CHECK((Str{output, size}.eq(lit("second!"))));
     CHECK(retained.eq({"a\0b!", 4}));
-    CHECK_EQ(rut_helper_str_has_suffix(retained.ptr, retained.len, "b!", 2), 1u);
-    CHECK_EQ(rut_helper_str_has_suffix(retained.ptr, retained.len, "a!", 2), 0u);
+    CHECK_EQ(rut_helper_str_has_suffix(retained.ptr, retained.len.value(), "b!", 2), 1u);
+    CHECK_EQ(rut_helper_str_has_suffix(retained.ptr, retained.len.value(), "a!", 2), 0u);
     CHECK_EQ(rut_helper_str_has_suffix(nullptr, 0, nullptr, 0), 1u);
     CHECK_EQ(rut_helper_str_has_suffix(nullptr, 1, nullptr, 0), 0u);
     parts[0] = {nullptr, 1};
+    CHECK_EQ(rut_helper_str_concat(conn.get(), nullptr, parts, 2, &output, &size), 0u);
+    CHECK(output == nullptr);
+    CHECK_EQ(size, 0u);
+    parts[0] = {"x", -1};
     CHECK_EQ(rut_helper_str_concat(conn.get(), nullptr, parts, 2, &output, &size), 0u);
     CHECK(output == nullptr);
     CHECK_EQ(size, 0u);
@@ -31213,13 +31232,13 @@ TEST(helpers, string_concat_retains_bytes_and_never_turns_failure_into_empty_tex
         slice = pool.alloc();
         REQUIRE(slice);
     }
-    parts[0] = lit("x");
+    parts[0] = {"x", 1};
     CHECK_EQ(rut_helper_str_concat(conn.get(), nullptr, parts, 2, &output, &size), 0u);
     CHECK_EQ(pool.in_use(), 8u);
     CHECK(output == nullptr);
     CHECK_EQ(size, 0u);
-    parts[0] = lit("");
-    parts[1] = lit("");
+    parts[0] = {"", 0};
+    parts[1] = {"", 0};
     CHECK_EQ(rut_helper_str_concat(conn.get(), nullptr, parts, 2, &output, &size), 1u);
     CHECK(output != nullptr);
     CHECK_EQ(size, 0u);
@@ -31372,14 +31391,17 @@ TEST(jit, frontend_string_helpers_preserve_lazy_branches_and_actual_argument_eva
             const Str request = chosen ? lit("GET /one HTTP/1.1\r\nHost: x\r\n\r\n")
                                        : lit("GET /one HTTP/1.0\r\nHost: x\r\n\r\n");
             const bool evaluates = chosen || !scenario.chosen_only;
-            auto result = HandlerResult::unpack(handler(
-                nullptr, nullptr, reinterpret_cast<const u8*>(request.ptr), request.len, nullptr));
+            auto result = HandlerResult::unpack(handler(nullptr,
+                                                        nullptr,
+                                                        reinterpret_cast<const u8*>(request.ptr),
+                                                        request.len.value(),
+                                                        nullptr));
             CHECK_EQ(result.status_code, evaluates ? 500u : 200u);
             conn->json_arena.reset();
             result = HandlerResult::unpack(handler(conn.get(),
                                                    nullptr,
                                                    reinterpret_cast<const u8*>(request.ptr),
-                                                   request.len,
+                                                   request.len.value(),
                                                    nullptr));
             CHECK_EQ(result.status_code, 200u);
             CHECK_EQ(conn->json_arena.space_used(), evaluates ? scenario.bytes : 0u);
@@ -31550,8 +31572,11 @@ route GET "/" {
     for (bool first : {false, true}) {
         const Str request = first ? lit("GET / HTTP/1.1\r\nHost: x\r\n\r\n")
                                   : lit("GET / HTTP/1.0\r\nHost: x\r\n\r\n");
-        const auto result = HandlerResult::unpack(handler(
-            nullptr, nullptr, reinterpret_cast<const u8*>(request.ptr), request.len, nullptr));
+        const auto result = HandlerResult::unpack(handler(nullptr,
+                                                          nullptr,
+                                                          reinterpret_cast<const u8*>(request.ptr),
+                                                          request.len.value(),
+                                                          nullptr));
         CHECK_EQ(result.status_code, first ? 210u : 211u);
     }
     engine.shutdown();
@@ -31663,8 +31688,11 @@ route GET "/" { let result = value(req.http11) return 200 }
     for (bool first : {false, true}) {
         const Str request = first ? lit("GET / HTTP/1.1\r\nHost: x\r\n\r\n")
                                   : lit("GET / HTTP/1.0\r\nHost: x\r\n\r\n");
-        const auto result = HandlerResult::unpack(handler(
-            nullptr, nullptr, reinterpret_cast<const u8*>(request.ptr), request.len, nullptr));
+        const auto result = HandlerResult::unpack(handler(nullptr,
+                                                          nullptr,
+                                                          reinterpret_cast<const u8*>(request.ptr),
+                                                          request.len.value(),
+                                                          nullptr));
         CHECK_EQ(result.status_code, 200u);
     }
     engine.shutdown();
@@ -31701,8 +31729,11 @@ route GET "/" {
     for (bool first : {false, true}) {
         const Str request = first ? lit("GET / HTTP/1.1\r\nHost: x\r\n\r\n")
                                   : lit("GET / HTTP/1.0\r\nHost: x\r\n\r\n");
-        const auto result = HandlerResult::unpack(handler(
-            nullptr, nullptr, reinterpret_cast<const u8*>(request.ptr), request.len, nullptr));
+        const auto result = HandlerResult::unpack(handler(nullptr,
+                                                          nullptr,
+                                                          reinterpret_cast<const u8*>(request.ptr),
+                                                          request.len.value(),
+                                                          nullptr));
         CHECK_EQ(result.status_code, first ? 409u : 200u);
     }
     engine.shutdown();
@@ -31830,13 +31861,13 @@ route GET "/call" {
     conn->json_arena.backend.pool = &pool;
     auto* ctx = conn->reset_jit_ctx();
     const auto request = lit_str("GET /call HTTP/1.1\r\nHost: test\r\n\r\n");
-    auto result = HandlerResult::unpack(
-        handler(conn.get(), ctx, reinterpret_cast<const u8*>(request.ptr), request.len, nullptr));
+    auto result = HandlerResult::unpack(handler(
+        conn.get(), ctx, reinterpret_cast<const u8*>(request.ptr), request.len.value(), nullptr));
     CHECK_EQ(result.status_code, 204u);
     REQUIRE(ctx->load_slot<u64>(0) != 0);
     auto* frame = reinterpret_cast<HttpCallFrameHeader*>(ctx->load_slot<u64>(0));
     CHECK(frame->request != reinterpret_cast<const u8*>(request.ptr));
-    CHECK_EQ(frame->length, request.len);
+    CHECK_EQ(frame->length, request.len.value());
     conn->json_arena.destroy();
     engine.shutdown();
     rir.destroy();
@@ -31877,7 +31908,7 @@ TEST(jit, http_call_frame_excludes_block_local_values_after_last_call) {
     auto* ctx = conn->reset_jit_ctx();
     const auto wire = lit("GET /call HTTP/1.1\r\nHost: test\r\n\r\n");
     const auto result = HandlerResult::unpack(
-        handler(conn.get(), ctx, reinterpret_cast<const u8*>(wire.ptr), wire.len, nullptr));
+        handler(conn.get(), ctx, reinterpret_cast<const u8*>(wire.ptr), wire.len.value(), nullptr));
     CHECK_EQ(result.status_code, 204u);
     CHECK(ctx->load_slot<u64>(0) != 0);
     conn->json_arena.destroy();
@@ -31921,7 +31952,7 @@ TEST(jit, http_call_frame_excludes_dead_values_before_and_after_call) {
     auto* ctx = conn->reset_jit_ctx();
     const auto wire = lit("GET /call HTTP/1.1\r\nHost: test\r\n\r\n");
     const auto result = HandlerResult::unpack(
-        handler(conn.get(), ctx, reinterpret_cast<const u8*>(wire.ptr), wire.len, nullptr));
+        handler(conn.get(), ctx, reinterpret_cast<const u8*>(wire.ptr), wire.len.value(), nullptr));
     CHECK_EQ(result.status_code, 204u);
     CHECK(ctx->load_slot<u64>(0) != 0);
     conn->json_arena.destroy();
@@ -31977,11 +32008,11 @@ TEST(jit, oauth_introspection_builtins_execute_and_reject_malformed_rir) {
     auto conn = std::make_unique<Connection>();
     conn->json_arena.backend.pool = &pool;
     const auto wire = lit("GET / HTTP/1.1\r\nHost: test\r\n\r\n");
-    auto result = HandlerResult::unpack(
-        handler(conn.get(), nullptr, reinterpret_cast<const u8*>(wire.ptr), wire.len, nullptr));
+    auto result = HandlerResult::unpack(handler(
+        conn.get(), nullptr, reinterpret_cast<const u8*>(wire.ptr), wire.len.value(), nullptr));
     CHECK_EQ(result.status_code, 200u);
     CHECK(conn->jit_response_body_valid);
-    CHECK(std::string(conn->jit_response_body.ptr, conn->jit_response_body.len)
+    CHECK(std::string(conn->jit_response_body.ptr, conn->jit_response_body.len.value())
               .find("token=opaque%2B%2F%3D%3D&token_type_hint=access_token") != std::string::npos);
     auto& malformed = fn->blocks[entry.id].insts[2];
     malformed.operand_count = 1;
@@ -32033,7 +32064,7 @@ TEST(jit, scoped_oauth_request_executes_and_validates_shapes) {
     conn->json_arena.backend.pool = &pool;
     const auto kWire = lit("GET / HTTP/1.1\r\nHost: test\r\n\r\n");
     const auto kResult = HandlerResult::unpack(
-        handler(conn, nullptr, reinterpret_cast<const u8*>(kWire.ptr), kWire.len, nullptr));
+        handler(conn, nullptr, reinterpret_cast<const u8*>(kWire.ptr), kWire.len.value(), nullptr));
     CHECK_EQ(kResult.status_code, 200u);
     REQUIRE(conn->jit_response_body_valid);
     json::Document document;
@@ -32114,7 +32145,7 @@ TEST(jit, resource_oauth_request_executes_and_validates_shapes) {
     conn->json_arena.backend.pool = &pool;
     const auto kWire = lit("GET / HTTP/1.1\r\nHost: test\r\n\r\n");
     const auto kResult = HandlerResult::unpack(
-        handler(conn, nullptr, reinterpret_cast<const u8*>(kWire.ptr), kWire.len, nullptr));
+        handler(conn, nullptr, reinterpret_cast<const u8*>(kWire.ptr), kWire.len.value(), nullptr));
     CHECK_EQ(kResult.status_code, 200u);
     REQUIRE(conn->jit_response_body_valid);
     json::Document document;
@@ -32198,7 +32229,7 @@ TEST(jit, exchange_oauth_request_executes_and_validates_shapes) {
     conn->json_arena.backend.pool = &pool;
     const auto kWire = lit("GET / HTTP/1.1\r\nHost: test\r\n\r\n");
     const auto kResult = HandlerResult::unpack(
-        handler(conn, nullptr, reinterpret_cast<const u8*>(kWire.ptr), kWire.len, nullptr));
+        handler(conn, nullptr, reinterpret_cast<const u8*>(kWire.ptr), kWire.len.value(), nullptr));
     CHECK_EQ(kResult.status_code, 200u);
     REQUIRE(conn->jit_response_body_valid);
     json::Document document;
@@ -32610,7 +32641,7 @@ TEST(jit, basic_and_header_key_rotation_revoke_slots_and_preserve_identity) {
         if (!hir)
             std::fprintf(stderr,
                          "credential rotation: %.*s at %u:%u\n",
-                         hir.error().detail.len,
+                         hir.error().detail.len.value(),
                          hir.error().detail.ptr,
                          hir.error().span.line,
                          hir.error().span.col);
@@ -32782,7 +32813,7 @@ TEST(jit, consumer_group_union_and_deny_policies_fail_closed) {
     if (!hir)
         std::fprintf(stderr,
                      "group policies: %.*s at %u:%u\n",
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -32791,7 +32822,7 @@ TEST(jit, consumer_group_union_and_deny_policies_fail_closed) {
     if (!mir)
         std::fprintf(stderr,
                      "group policy MIR: %.*s at %u:%u\n",
-                     mir.error().detail.len,
+                     mir.error().detail.len.value(),
                      mir.error().detail.ptr,
                      mir.error().span.line,
                      mir.error().span.col);
@@ -32946,7 +32977,7 @@ TEST(jit, optional_multi_header_key_requires_absence_and_unambiguous_ownership) 
     if (!hir)
         std::fprintf(stderr,
                      "optional header auth: %.*s at %u:%u\n",
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -33279,7 +33310,7 @@ TEST(jit, required_header_keys_reject_partial_duplicate_and_mixed_credentials) {
     if (!hir)
         std::fprintf(stderr,
                      "required header keys: %.*s at %u:%u\n",
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -33402,7 +33433,7 @@ TEST(jit, required_header_keys_example_compiles) {
         std::fprintf(stderr,
                      "required-header-keys example HIR: code %u, %.*s at %u:%u\n",
                      static_cast<unsigned>(hir.error().code),
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -33680,7 +33711,7 @@ TEST(jit, bound_credentials_example_compiles) {
         std::fprintf(stderr,
                      "bound-credentials example HIR: code %u, %.*s at %u:%u\n",
                      static_cast<unsigned>(hir.error().code),
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -33766,7 +33797,7 @@ route GET "/key" {
     if (!hir)
         std::fprintf(stderr,
                      "JWT sessions HIR: %.*s at %u:%u\n",
-                     hir.error().detail.len,
+                     hir.error().detail.len.value(),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -34293,7 +34324,7 @@ TEST(jit, oauth_client_basic_authorization_owned_results_and_rir_shapes) {
     conn->json_arena.backend.pool = &pool;
     const auto kWire = lit("GET / HTTP/1.1\r\nHost: test\r\n\r\n");
     const auto kResult = HandlerResult::unpack(
-        handler(conn, nullptr, reinterpret_cast<const u8*>(kWire.ptr), kWire.len, nullptr));
+        handler(conn, nullptr, reinterpret_cast<const u8*>(kWire.ptr), kWire.len.value(), nullptr));
     CHECK_EQ(kResult.status_code, 200u);
     REQUIRE(conn->jit_response_body_valid);
     CHECK(conn->jit_response_body.eq(
@@ -34530,21 +34561,22 @@ TEST(helpers, request_query_all_enforces_capacity_and_storage_failures) {
     }
     const auto request = lit("GET /?tag=x HTTP/1.1\r\nHost: local\r\n\r\n");
     const auto* bytes = reinterpret_cast<const u8*>(request.ptr);
-    CHECK(!rut_helper_req_query_all(nullptr, nullptr, bytes, request.len, "tag", 3));
+    CHECK(!rut_helper_req_query_all(nullptr, nullptr, bytes, request.len.value(), "tag", 3));
     CHECK(!rut_helper_req_query_all(nullptr, &arena, nullptr, 0, "tag", 3));
-    CHECK(!rut_helper_req_query_all(nullptr, &arena, bytes, request.len - 2, "tag", 3));
+    CHECK(!rut_helper_req_query_all(nullptr, &arena, bytes, request.len.value() - 2, "tag", 3));
     for (const char* key : {"", "a&b", "a=b", "a#b", "a b", "a\n"})
-        CHECK(!rut_helper_req_query_all(nullptr, &arena, bytes, request.len, key, strlen(key)));
+        CHECK(!rut_helper_req_query_all(
+            nullptr, &arena, bytes, request.len.value(), key, strlen(key)));
     arena.reset();
     for (u32 i = 0; i < 32; ++i) REQUIRE(arena.alloc(8192));
-    CHECK(!rut_helper_req_query_all(nullptr, &arena, bytes, request.len, "tag", 3));
+    CHECK(!rut_helper_req_query_all(nullptr, &arena, bytes, request.len.value(), "tag", 3));
     arena.destroy();
     u8* held[40]{};
     for (auto& slice : held) {
         slice = pool.alloc();
         REQUIRE(slice);
     }
-    CHECK(!rut_helper_req_query_all(nullptr, &arena, bytes, request.len, "tag", 3));
+    CHECK(!rut_helper_req_query_all(nullptr, &arena, bytes, request.len.value(), "tag", 3));
     for (auto* slice : held) pool.free(slice);
     arena.destroy();
     CHECK_EQ(pool.in_use(), 0u);
@@ -34595,8 +34627,11 @@ TEST(jit, request_query_all_executes_dynamic_matrix_at_both_optimization_levels)
             CHECK(arena.space_used() <= minimum + request.size() + 7u * item.count);
         }
         const auto request = lit("GET /?tag=x HTTP/1.1\r\nHost: local\r\n\r\n");
-        const auto failed = HandlerResult::unpack(handler(
-            nullptr, nullptr, reinterpret_cast<const u8*>(request.ptr), request.len, nullptr));
+        const auto failed = HandlerResult::unpack(handler(nullptr,
+                                                          nullptr,
+                                                          reinterpret_cast<const u8*>(request.ptr),
+                                                          request.len.value(),
+                                                          nullptr));
         CHECK_EQ(failed.status_code, 503u);
         arena.destroy();
         CHECK_EQ(pool.in_use(), 0u);
@@ -34630,9 +34665,9 @@ TEST(jit, string_slice_returns_checked_borrowed_text_without_arena_storage) {
             std::string request =
                 "POST / HTTP/1.1\r\nHost: local\r\nX-Start: " + std::to_string(item.start) +
                 "\r\nX-End: " + std::to_string(item.end) +
-                "\r\nContent-Length: " + std::to_string(item.input.len) + "\r\n\r\n";
+                "\r\nContent-Length: " + std::to_string(item.input.len.value()) + "\r\n\r\n";
             const auto body_offset = request.size();
-            request.append(item.input.ptr, item.input.len);
+            request.append(item.input.ptr, item.input.len.value());
             connection->jit_response_body_valid = false;
             const auto result =
                 HandlerResult::unpack(handler(connection.get(),
@@ -34644,7 +34679,7 @@ TEST(jit, string_slice_returns_checked_borrowed_text_without_arena_storage) {
             if (item.status == 200) {
                 REQUIRE(connection->jit_response_body_valid);
                 CHECK(connection->jit_response_body.eq(item.expected));
-                if (item.expected.len)
+                if (item.expected.len.value())
                     CHECK(connection->jit_response_body.ptr ==
                           request.data() + body_offset + item.start);
             } else {
@@ -34680,14 +34715,14 @@ TEST(jit, string_find_returns_absolute_optional_offsets_without_arena_storage) {
         auto connection = std::make_unique<ConnectionBase>();
         for (const auto& item : test::string_find::kCases) {
             std::string request =
-                "POST / HTTP/1.1\r\nHost: local\r\nX-Width: " + std::to_string(item.delimiter.len) +
+                "POST / HTTP/1.1\r\nHost: local\r\nX-Width: " +
+                std::to_string(item.delimiter.len.value()) +
                 "\r\nX-Start: " + std::to_string(item.start) +
-                "\r\nX-Expected: " + std::to_string(item.expected) +
-                "\r\nContent-Length: " + std::to_string(item.delimiter.len + item.input.len) +
-                "\r\n\r\n";
-            request.append(item.delimiter.ptr, item.delimiter.len);
+                "\r\nX-Expected: " + std::to_string(item.expected) + "\r\nContent-Length: " +
+                std::to_string(item.delimiter.len.value() + item.input.len.value()) + "\r\n\r\n";
+            request.append(item.delimiter.ptr, item.delimiter.len.value());
             const auto text_offset = request.size();
-            request.append(item.input.ptr, item.input.len);
+            request.append(item.input.ptr, item.input.len.value());
             connection->jit_response_body_valid = false;
             const auto result =
                 HandlerResult::unpack(handler(connection.get(),
@@ -34700,8 +34735,8 @@ TEST(jit, string_find_returns_absolute_optional_offsets_without_arena_storage) {
                 REQUIRE(connection->jit_response_body_valid);
                 const u32 index = static_cast<u32>(item.expected);
                 CHECK(connection->jit_response_body.eq(
-                    {item.input.ptr + index, item.input.len - index}));
-                if (index < item.input.len)
+                    {item.input.ptr + index, item.input.len.value() - index}));
+                if (index < item.input.len.value())
                     CHECK(connection->jit_response_body.ptr ==
                           request.data() + text_offset + index);
             } else {
@@ -34740,13 +34775,13 @@ TEST(jit, string_split_executes_owned_dynamic_fields_at_both_optimization_levels
         for (const auto& item : test::string_split::kCases) {
             arena.reset();
             std::string request = "POST / HTTP/1.1\r\nHost: local\r\nX-Separator: ";
-            request.append(item.separator.ptr, item.separator.len);
+            request.append(item.separator.ptr, item.separator.len.value());
             request += "\r\nX-Count: " + std::to_string(item.count) + "\r\nX-First: ";
-            request.append(item.first.ptr, item.first.len);
+            request.append(item.first.ptr, item.first.len.value());
             request += "\r\nX-Last: ";
-            request.append(item.last.ptr, item.last.len);
-            request += "\r\nContent-Length: " + std::to_string(item.input.len) + "\r\n\r\n";
-            request.append(item.input.ptr, item.input.len);
+            request.append(item.last.ptr, item.last.len.value());
+            request += "\r\nContent-Length: " + std::to_string(item.input.len.value()) + "\r\n\r\n";
+            request.append(item.input.ptr, item.input.len.value());
             const auto result =
                 HandlerResult::unpack(handler(nullptr,
                                               nullptr,
@@ -34757,14 +34792,17 @@ TEST(jit, string_split_executes_owned_dynamic_fields_at_both_optimization_levels
             if (item.status == 204) {
                 const u64 minimum = sizeof(CollectedValues) + item.count * sizeof(Str);
                 CHECK(arena.space_used() >= minimum);
-                CHECK(arena.space_used() <= minimum + item.input.len + 7u * item.count);
+                CHECK(arena.space_used() <= minimum + item.input.len.value() + 7u * item.count);
             } else {
                 CHECK_EQ(arena.space_used(), 0u);
             }
         }
         const auto request = lit("POST / HTTP/1.1\r\nHost: local\r\nContent-Length: 3\r\n\r\na,b");
-        const auto failed = HandlerResult::unpack(handler(
-            nullptr, nullptr, reinterpret_cast<const u8*>(request.ptr), request.len, nullptr));
+        const auto failed = HandlerResult::unpack(handler(nullptr,
+                                                          nullptr,
+                                                          reinterpret_cast<const u8*>(request.ptr),
+                                                          request.len.value(),
+                                                          nullptr));
         CHECK_EQ(failed.status_code, 503u);
         arena.destroy();
         CHECK_EQ(pool.in_use(), 0u);
@@ -34807,8 +34845,8 @@ TEST(jit, string_core_executes_owned_and_borrowed_results_at_both_optimization_l
         for (const auto& item : test::string_ops::kCases) {
             arena.reset();
             std::string request = "POST / HTTP/1.1\r\nHost: local\r\nContent-Length: " +
-                                  std::to_string(item.input.len) + "\r\n\r\n";
-            request.append(item.input.ptr, item.input.len);
+                                  std::to_string(item.input.len.value()) + "\r\n\r\n";
+            request.append(item.input.ptr, item.input.len.value());
             connection->jit_response_body_valid = false;
             const auto handler = handlers[item.route];
             const auto result =
@@ -34820,11 +34858,11 @@ TEST(jit, string_core_executes_owned_and_borrowed_results_at_both_optimization_l
             REQUIRE_EQ(result.status_code, 200u);
             REQUIRE(connection->jit_response_body_valid);
             CHECK(connection->jit_response_body.eq(item.output));
-            if (item.route != 4 && item.output.len) {
+            if (item.route != 4 && item.output.len.value()) {
                 memset(request.data(), 'z', request.size());
                 CHECK(connection->jit_response_body.eq(item.output));
                 range_int<1, kI64ExclusiveEnd> storage_len;
-                REQUIRE(storage_len.try_set(item.output.len));
+                REQUIRE(storage_len.try_set(item.output.len.value()));
                 const u64 storage_size = storage_len.to_u64();
                 const u64 expected_storage = (storage_size + u64{7}) & ~u64{7};
                 CHECK_EQ(arena.space_used(), expected_storage);

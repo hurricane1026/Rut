@@ -263,10 +263,12 @@ namespace {
         // direct inputs are rejected before any pointer arithmetic.
         range_int<0, UINT32_MAX + 1LL> name_len;
         range_int<0, UINT32_MAX + 1LL> value_len;
-        if (!name_len.try_set(hs[i].name.len) || !value_len.try_set(hs[i].value.len)) return 0;
+        if (!name_len.try_set(hs[i].name.len.value()) ||
+            !value_len.try_set(hs[i].value.len.value()))
+            return 0;
         const auto field_size = name_len + value_len;
         const i64 kWorst = o + field_size.template to<i64>() +
-                           hpack_field_overhead(hs[i].name.len, hs[i].value.len);
+                           hpack_field_overhead(hs[i].name.len.value(), hs[i].value.len.value());
         if (kWorst > output_capacity || kWorst - kFrameHeader.value() > kMaxAllowedFrameSize)
             return 0;
         const i64 kEncoded = hpack::encode_header(out + o, hs[i].name, hs[i].value);
@@ -384,18 +386,21 @@ namespace {
     for (u32 i = 0; i < nhdrs; i++) {
         range_int<0, UINT32_MAX + 1LL> name_len;
         range_int<0, UINT32_MAX + 1LL> value_len;
-        if (!name_len.try_set(hdrs[i].name.len) || !value_len.try_set(hdrs[i].value.len)) return 0;
+        if (!name_len.try_set(hdrs[i].name.len.value()) ||
+            !value_len.try_set(hdrs[i].value.len.value()))
+            return 0;
         const auto field_size = name_len + value_len;
-        const i64 kWorst = hb + field_size.template to<i64>() +
-                           hpack_field_overhead(hdrs[i].name.len, hdrs[i].value.len) + kClReserve;
+        const i64 kWorst =
+            hb + field_size.template to<i64>() +
+            hpack_field_overhead(hdrs[i].name.len.value(), hdrs[i].value.len.value()) + kClReserve;
         if (kWorst > kCapacity.value()) return 0;
         // HTTP/2 header names MUST be lowercase (RFC 7540 §8.1.2); the route
         // config (or a proxied upstream) may hold mixed case (HTTP/1 tolerates it).
         // Lowercase into a small buffer before encoding.
         u8 lname[256];
         Str name = hdrs[i].name;
-        if (name.len <= sizeof(lname)) {
-            for (u32 j = 0; j < name.len; j++) {
+        if (name.len.value() <= sizeof(lname)) {
+            for (u32 j = 0; j < name.len.value(); j++) {
                 const u8 ch = byte_value(name.ptr[j]);
                 if (ch >= 'A' && ch <= 'Z') {
                     lname[j] = bounded_remainder<256>(ch | 0x20).to<u8>();
@@ -403,13 +408,13 @@ namespace {
                     lname[j] = ch;
                 }
             }
-            name = Str{reinterpret_cast<const char*>(lname), name.len};
+            name = Str{reinterpret_cast<const char*>(lname), name.len.value()};
         } else {
             // Too long to lowercase in our buffer. Forwarding it verbatim would emit
             // an uppercase (invalid) HTTP/2 name, so reject the response (→ 502)
             // unless it's already all-lowercase. A >256-byte field name is
             // pathological regardless.
-            for (u32 j = 0; j < name.len; j++) {
+            for (u32 j = 0; j < name.len.value(); j++) {
                 const char kC = name.ptr[j];
                 if (kC >= 'A' && kC <= 'Z') return 0;
             }
@@ -521,7 +526,7 @@ namespace {
 [[nodiscard]] bool h2_str_eq(Str a, const char* b) {
     u32 bl = 0;
     while (b[bl]) bl++;
-    if (a.len != bl) return false;
+    if (a.len.value() != bl) return false;
     for (u32 i = 0; i < bl; i++)
         if (a.ptr[i] != b[i]) return false;
     return true;
@@ -545,7 +550,7 @@ namespace {
 [[nodiscard]] Str h2_canon_path(Str path) {
     const char* p = path.ptr;
     u32 end = 0;
-    while (end < path.len && p[end] != '?' && p[end] != '#') end++;
+    while (end < path.len.value() && p[end] != '?' && p[end] != '#') end++;
     u32 start = 0;
     if (start < end && p[start] == '/') ++start;
     while (end > start && *(p + range_int{end}.index() - 1) == '/') --end;
@@ -553,9 +558,9 @@ namespace {
 }
 
 [[nodiscard]] bool h2_value_to_i64(Str v, i64* out) {
-    if (v.len == 0) return false;
+    if (v.len.value() == 0) return false;
     i64 acc = 0;
-    for (u32 i = 0; i < v.len; i++) {
+    for (u32 i = 0; i < v.len.value(); i++) {
         range_int<0, 10> digit;
         if (!digit.try_set(v.ptr[i] - '0')) return false;
         const i64 kDigit = digit.value();
@@ -570,8 +575,8 @@ namespace {
 // let a crafted h2 header inject extra headers / split the request once it is
 // serialized back into HTTP/1 syntax to prime the handler's parse cache.
 [[nodiscard]] bool h2_value_ok(Str v) {
-    if (v.len < 0 || (v.len != 0 && v.ptr == nullptr)) return false;
-    for (i64 i = 0; i < v.len; i++) {
+    if ((v.len.value() != 0 && v.ptr == nullptr)) return false;
+    for (i64 i = 0; i < v.len.value(); i++) {
         const char kCh = v.ptr[i];
         if (kCh == '\0' || kCh == '\r' || kCh == '\n') return false;
     }
@@ -582,8 +587,8 @@ namespace {
 // uppercase, no control chars / space / DEL, and no ':' (which would split the
 // HTTP/1 line). Pseudo-headers (leading ':') are validated separately.
 [[nodiscard]] bool h2_name_ok(Str n) {
-    if (n.len <= 0 || n.ptr == nullptr) return false;
-    for (i64 i = 0; i < n.len; i++) {
+    if (n.len.value() <= 0 || n.ptr == nullptr) return false;
+    for (i64 i = 0; i < n.len.value(); i++) {
         const auto kCh = byte_value(n.ptr[i]);
         if ((kCh >= 'a' && kCh <= 'z') || (kCh >= '0' && kCh <= '9')) continue;
         switch (kCh) {
@@ -644,17 +649,18 @@ namespace {
     // must still see a fragment in any supplied :path value before a 400 can be
     // staged. The values are HPACK-decoded bounded views owned by this block.
     for (u32 i = 0; i < n; i++) {
-        if (hs[i].name.ptr == nullptr || hs[i].name.len <= 0 || !h2_str_eq(hs[i].name, ":path"))
+        if (hs[i].name.ptr == nullptr || hs[i].name.len.value() <= 0 ||
+            !h2_str_eq(hs[i].name, ":path"))
             continue;
         const Str value = hs[i].value;
-        if (value.len < 0 || (value.len != 0 && value.ptr == nullptr)) continue;
-        for (i64 byte = 0; byte < value.len; byte++)
+        if ((value.len.value() != 0 && value.ptr == nullptr)) continue;
+        for (i64 byte = 0; byte < value.len.value(); byte++)
             req->target_has_fragment |= value.ptr[byte] == '#';
     }
     for (u32 i = 0; i < n; i++) {
         const Str kName = hs[i].name;
         const Str kValue = hs[i].value;
-        if (kName.len <= 0 || kName.ptr == nullptr) return false;
+        if (kName.len.value() <= 0 || kName.ptr == nullptr) return false;
         if (kName.ptr[0] == ':') {
             // Pseudo-header: MUST precede all regular headers (§8.1.2.1), must be
             // a recognized request pseudo-header, and its value must be
@@ -668,13 +674,13 @@ namespace {
                 have_method = true;
             } else if (h2_str_eq(kName, ":path")) {
                 if (have_path) return false;
-                if (kValue.len == 0) return false;
+                if (kValue.len.value() == 0) return false;
                 req->path = kValue;
                 req->path_canon = h2_canon_path(kValue);
                 have_path = true;
             } else if (h2_str_eq(kName, ":authority")) {
                 if (have_authority) return false;
-                if (kValue.len != 0) {
+                if (kValue.len.value() != 0) {
                     if (req->header_count >= kMaxHeaders) return false;
                     req->headers[req->header_count++] = {Str{"host", 4}, kValue};
                     have_nonempty_authority = true;
@@ -722,8 +728,8 @@ namespace {
         // RFC 8441 requires all four request pseudo-headers. This is a
         // WebSocket gateway, not an arbitrary authority CONNECT proxy.
         if (req->method != HttpMethod::CONNECT || !protocol->eq({"websocket", 9}) ||
-            !have_authority || !have_scheme || authority.len == 0 ||
-            (!scheme.eq({"http", 4}) && !scheme.eq({"https", 5})) || req->path.len == 0 ||
+            !have_authority || !have_scheme || authority.len.value() == 0 ||
+            (!scheme.eq({"http", 4}) && !scheme.eq({"https", 5})) || req->path.len.value() == 0 ||
             req->path.ptr[0] != '/' || req->target_has_fragment)
             return false;
         for (u32 i = 0; i < req->header_count; i++) {
@@ -796,7 +802,7 @@ struct OutWriter {
             if (hs[i].name.eq({":status", 7})) {
                 if (regular) return Http2Error::ProtocolError;
                 statuses++;
-                if (hs[i].value.len != 3 || hs[i].value.ptr[0] < '1')
+                if (hs[i].value.len.value() != 3 || hs[i].value.ptr[0] < '1')
                     return Http2Error::ProtocolError;
                 for (u32 j = 0; j < 3; j++)
                     if (hs[i].value.ptr[j] < '0' || hs[i].value.ptr[j] > '9')

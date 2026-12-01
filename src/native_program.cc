@@ -1,3 +1,4 @@
+#include "rut/common/byte_span.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/common/upstream_health.h"
@@ -542,6 +543,26 @@ bool load_native_program(const char* source,
     const u8* ebpf_data = take(h.ebpf_plan_size);
     if (!routes || !metadata || !reloc_data || !symbol_data || !regex_data || !ebpf_data)
         return fail("truncated native configuration");
+    // Validate raw signed lengths before copying bytes into live Str objects.
+    // Every serialized slot is checked, including unused fixed-capacity slots;
+    // pointer relocation and ownership remain validated by the normal loader.
+    const u64 routes_size = sizeof(RouteEntry) * h.route_count;
+    if (!native::validate_raw_string_slots(c.routes,
+                                           routes_size,
+                                           routes,
+                                           [&](auto visit) {
+                                               for (u32 i = 0; i < h.route_count; ++i)
+                                                   if (!native::visit_all_route_string_slots(
+                                                           c.routes[i], visit))
+                                                       return false;
+                                               return true;
+                                           }) ||
+        !native::validate_raw_string_slots(
+            reinterpret_cast<u8*>(&c) + native::metadata_offset(c),
+            h.metadata_size,
+            metadata,
+            [&](auto visit) { return native::visit_all_metadata_string_slots(c, visit); }))
+        return fail("invalid native string length");
     memcpy(static_cast<void*>(c.routes),
            static_cast<const void*>(routes),
            sizeof(RouteEntry) * h.route_count);
@@ -677,8 +698,8 @@ bool load_native_program(const char* source,
                 return fail("invalid native WebSocket lifecycle route");
             continue;
         }
-        if (route.ws_subprotocol.len > SlicePool::kSliceSize ||
-            (route.ws_subprotocol.len != 0 && !ws_valid_subprotocol(route.ws_subprotocol)))
+        if (route.ws_subprotocol.len.value() > SlicePool::kSliceSize ||
+            (route.ws_subprotocol.len.value() != 0 && !ws_valid_subprotocol(route.ws_subprotocol)))
             return fail("invalid native WebSocket subprotocol");
         if (route.ws_frame_handler == nullptr ||
             (route.action != RouteAction::Proxy && route.action != RouteAction::JitHandler) ||
@@ -733,7 +754,7 @@ bool load_native_program(const char* source,
         const uintptr_t base = reinterpret_cast<uintptr_t>(c.rs256_configuration_bytes);
         const uintptr_t address = reinterpret_cast<uintptr_t>(text.ptr);
         if (address < base || address - base > c.rs256_configuration_bytes_used ||
-            text.len > c.rs256_configuration_bytes_used - (address - base))
+            text.len.value() > c.rs256_configuration_bytes_used - (address - base))
             return fail("invalid native RS256 configuration view");
     }
     if (!out.rs256.load(c.rs256_configurations, c.rs256_configuration_count))
@@ -748,7 +769,7 @@ bool load_native_program(const char* source,
         const uintptr_t base = reinterpret_cast<uintptr_t>(c.es256_configuration_bytes);
         const uintptr_t address = reinterpret_cast<uintptr_t>(text.ptr);
         if (address < base || address - base > c.es256_configuration_bytes_used ||
-            text.len > c.es256_configuration_bytes_used - (address - base))
+            text.len.value() > c.es256_configuration_bytes_used - (address - base))
             return fail("invalid native ES256 configuration view");
     }
     if (!out.es256.load(c.es256_configurations, c.es256_configuration_count))

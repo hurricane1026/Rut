@@ -385,8 +385,8 @@ unmatched POST { return local_response({
                  StrictLocalResponseProfile::NoContent204);
         CHECK(loaded.content_type.ptr != nullptr);
         CHECK(loaded.body.ptr != nullptr);
-        CHECK_EQ(loaded.content_type.len, 0u);
-        CHECK_EQ(loaded.body.len, 0u);
+        CHECK_EQ(loaded.content_type.len.value(), 0u);
+        CHECK_EQ(loaded.body.len.value(), 0u);
         CHECK(program.config.strict_local_response_bytes_owned(loaded.content_type));
         CHECK(program.config.strict_local_response_bytes_owned(loaded.body));
     }
@@ -426,8 +426,8 @@ unmatched POST { return local_response({
     CHECK_EQ(strict_local_response_policy_profile(owned), StrictLocalResponseProfile::NoContent204);
     CHECK(owned.content_type.ptr != nullptr);
     CHECK(owned.body.ptr != nullptr);
-    CHECK_EQ(owned.content_type.len, 0u);
-    CHECK_EQ(owned.body.len, 0u);
+    CHECK_EQ(owned.content_type.len.value(), 0u);
+    CHECK_EQ(owned.body.len.value(), 0u);
     CHECK_EQ(internal_cfg->strict_local_response_bytes_used, 22u);
 
     jit::JitEngine engine;
@@ -969,8 +969,8 @@ TEST(serve_loader, nginx_retained_header_lowering_executes_owned_framing_selecti
     CHECK(timeout.reason.eq({"Gateway Time-out", 16u}));
     CHECK(failure.server.eq({"nginx/1.29.7", 12u}));
     CHECK(timeout.server.eq({"nginx/1.29.7", 12u}));
-    CHECK_GT(failure.body.len, 0u);
-    CHECK_GT(timeout.body.len, 0u);
+    CHECK_GT(failure.body.len.value(), 0u);
+    CHECK_GT(timeout.body.len.value(), 0u);
 
     // RIR, mapped source, and the converter/parser owners can all disappear
     // after publication; the JIT function and copied RouteConfig remain live.
@@ -1293,8 +1293,8 @@ TEST(serve_loader, nginx_exact_loopback_no_content_output_is_owned_and_reuses_cl
     CHECK_EQ(policy.status_code, 204u);
     CHECK(policy.reason.eq(lit_str("No Content")));
     CHECK(policy.server.eq(lit_str("nginx/1.29.7")));
-    CHECK_EQ(policy.content_type.len, 0u);
-    CHECK_EQ(policy.body.len, 0u);
+    CHECK_EQ(policy.content_type.len.value(), 0u);
+    CHECK_EQ(policy.body.len.value(), 0u);
     CHECK(program.config.strict_local_response_bytes_owned(policy.content_type));
     CHECK(program.config.strict_local_response_bytes_owned(policy.body));
 
@@ -1445,11 +1445,11 @@ TEST(serve_loader, nginx_exact_loopback_max_body_output_is_owned_and_reuses_clea
         CHECK(policy.content_type.eq(lit_str("text/plain")));
         CHECK(policy.connection == StrictLocalResponseConnection::Request);
         CHECK(policy.head_mode == StrictLocalResponseHeadMode::SuppressBody);
-        REQUIRE_EQ(policy.body.len, kBodyLen);
+        REQUIRE_EQ(policy.body.len.value(), kBodyLen);
         REQUIRE(program.config.strict_local_response_bytes_owned(policy.body));
-        CHECK(std::all_of(policy.body.ptr, policy.body.ptr + policy.body.len, [](char byte) {
-            return byte == 'a';
-        }));
+        CHECK(std::all_of(policy.body.ptr,
+                          policy.body.ptr + policy.body.len.value(),
+                          [](char byte) { return byte == 'a'; }));
         CHECK(program.config.strict_local_response_bytes_owned(policy.reason));
         CHECK(program.config.strict_local_response_bytes_owned(policy.server));
         CHECK(program.config.strict_local_response_bytes_owned(policy.content_type));
@@ -1726,17 +1726,17 @@ TEST(serve_loader, nginx_exact_loopback_fixed_302_output_is_owned_and_reuses_cle
         CHECK(stale.header_order == RedirectPolicyHeaderOrder::Invalid);
         CHECK_EQ(stale.status_code, 0u);
         CHECK(stale.reason.ptr == nullptr);
-        CHECK_EQ(stale.reason.len, 0u);
+        CHECK_EQ(stale.reason.len.value(), 0u);
         CHECK(stale.server.ptr == nullptr);
-        CHECK_EQ(stale.server.len, 0u);
+        CHECK_EQ(stale.server.len.value(), 0u);
         CHECK(stale.content_type.ptr == nullptr);
-        CHECK_EQ(stale.content_type.len, 0u);
+        CHECK_EQ(stale.content_type.len.value(), 0u);
         CHECK(stale.static_authority.ptr == nullptr);
-        CHECK_EQ(stale.static_authority.len, 0u);
+        CHECK_EQ(stale.static_authority.len.value(), 0u);
         CHECK(stale.target_path.ptr == nullptr);
-        CHECK_EQ(stale.target_path.len, 0u);
+        CHECK_EQ(stale.target_path.len.value(), 0u);
         CHECK(stale.body.ptr == nullptr);
-        CHECK_EQ(stale.body.len, 0u);
+        CHECK_EQ(stale.body.len.value(), 0u);
     }
     check_root_inventory(9001u);
     program.destroy();
@@ -1911,7 +1911,7 @@ TEST(serve_loader, issue351_exact_5945_byte_redirect_output_is_owned_and_reuses_
                           stale.target_path,
                           stale.body}) {
             CHECK(value.ptr == nullptr);
-            CHECK_EQ(value.len, 0u);
+            CHECK_EQ(value.len.value(), 0u);
         }
     }
     check_root_inventory(0x7f000001u, 9001u);
@@ -1977,7 +1977,7 @@ TEST(serve_loader,
             const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
             CHECK_GE(address, pool);
             CHECK_LE(address, pool_end);
-            CHECK_LE(value.len, pool_end - address);
+            CHECK_LE(value.len.value(), pool_end - address);
         }
     };
     const auto check_redirect = [&](u16 policy_id) {
@@ -1996,9 +1996,9 @@ TEST(serve_loader,
         CHECK(policy.reason.eq(lit_str("Moved Permanently")));
         CHECK(policy.server.eq(lit_str("nginx/1.29.7")));
         CHECK(policy.content_type.eq(lit_str("text/html")));
-        CHECK_EQ(policy.static_authority.len, 0u);
+        CHECK_EQ(policy.static_authority.len.value(), 0u);
         CHECK(policy.target_path.eq(lit_str("/service/")));
-        CHECK_EQ(policy.body.len, 169u);
+        CHECK_EQ(policy.body.len.value(), 169u);
     };
     REQUIRE(load_rut_program(path.c_str(), program, error));
     CHECK(program.has_listener);
@@ -2105,9 +2105,9 @@ TEST(serve_loader,
     CHECK_EQ(program.config.target_transform_bytes_used, 0u);
     for (const auto& stale : program.config.target_transforms) {
         CHECK(stale.strip_prefix.ptr == nullptr);
-        CHECK_EQ(stale.strip_prefix.len, 0u);
+        CHECK_EQ(stale.strip_prefix.len.value(), 0u);
         CHECK(stale.replace_prefix.ptr == nullptr);
-        CHECK_EQ(stale.replace_prefix.len, 0u);
+        CHECK_EQ(stale.replace_prefix.len.value(), 0u);
     }
     CHECK_EQ(program.rir.module.redirect_policy_count, 0u);
     CHECK_EQ(program.config.redirect_policy_count, 0u);
@@ -2129,7 +2129,7 @@ TEST(serve_loader,
                           stale.target_path,
                           stale.body}) {
             CHECK(value.ptr == nullptr);
-            CHECK_EQ(value.len, 0u);
+            CHECK_EQ(value.len.value(), 0u);
         }
     }
     program.destroy();
@@ -2190,7 +2190,7 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
             const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
             CHECK_GE(address, pool);
             CHECK_LE(address, pool_end);
-            CHECK_LE(value.len, pool_end - address);
+            CHECK_LE(value.len.value(), pool_end - address);
         }
     };
     const auto check_redirect = [&](u16 policy_id) {
@@ -2209,15 +2209,17 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
         CHECK(policy.reason.eq(lit_str("Moved Permanently")));
         CHECK(policy.server.eq(lit_str("nginx/1.29.7")));
         CHECK(policy.content_type.eq(lit_str("text/html")));
-        CHECK_EQ(policy.static_authority.len, 0u);
+        CHECK_EQ(policy.static_authority.len.value(), 0u);
         CHECK(policy.target_path.eq(lit_str("/api/")));
-        CHECK_EQ(policy.body.len, 169u);
+        CHECK_EQ(policy.body.len.value(), 169u);
     };
     const auto str_is_owned_by = [](Str value, const char* pool, u32 used) {
-        if (value.ptr == nullptr || value.len == 0u || value.len > used) return false;
+        if (value.ptr == nullptr || value.len.value() == 0u || value.len.value() > used)
+            return false;
         const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
         const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
-        return address >= begin && address - begin < used && value.len <= used - (address - begin);
+        return address >= begin && address - begin < used &&
+               value.len.value() <= used - (address - begin);
     };
     const auto check_forward_policies = [&](u16 request_policy_id, u16 bundle_id) {
         CHECK_EQ(request_policy_id, static_cast<u16>(RequestPolicyId::Http11FixedStrip));
@@ -2252,7 +2254,7 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
         }
         for (u32 i = response.hide_header_count; i < kMaxResponsePolicyHideHeaders; i++) {
             CHECK(response.hide_headers[i].ptr == nullptr);
-            CHECK_EQ(response.hide_headers[i].len, 0u);
+            CHECK_EQ(response.hide_headers[i].len.value(), 0u);
         }
 
         const auto& failure = program.config.failure_policies[bundle.failure_policy_id - 1u];
@@ -2418,9 +2420,9 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
     CHECK_EQ(program.config.target_transform_bytes_used, 0u);
     for (const auto& stale : program.config.target_transforms) {
         CHECK(stale.strip_prefix.ptr == nullptr);
-        CHECK_EQ(stale.strip_prefix.len, 0u);
+        CHECK_EQ(stale.strip_prefix.len.value(), 0u);
         CHECK(stale.replace_prefix.ptr == nullptr);
-        CHECK_EQ(stale.replace_prefix.len, 0u);
+        CHECK_EQ(stale.replace_prefix.len.value(), 0u);
     }
     CHECK_EQ(program.rir.module.redirect_policy_count, 0u);
     CHECK_EQ(program.config.redirect_policy_count, 0u);
@@ -2442,7 +2444,7 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
                           stale.target_path,
                           stale.body}) {
             CHECK(value.ptr == nullptr);
-            CHECK_EQ(value.len, 0u);
+            CHECK_EQ(value.len.value(), 0u);
         }
     }
     program.destroy();
@@ -2510,7 +2512,7 @@ TEST(serve_loader, issue372_root_empty_query_transform_is_owned_and_reload_clear
             const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
             REQUIRE_GE(address, pool);
             REQUIRE_LE(address, pool_end);
-            CHECK_LE(value.len, pool_end - address);
+            CHECK_LE(value.len.value(), pool_end - address);
         }
     };
     check_owned_transform();
@@ -2528,9 +2530,9 @@ TEST(serve_loader, issue372_root_empty_query_transform_is_owned_and_reload_clear
     CHECK_EQ(program.config.target_transform_bytes_used, 0u);
     for (const auto& stale : program.config.target_transforms) {
         CHECK(stale.strip_prefix.ptr == nullptr);
-        CHECK_EQ(stale.strip_prefix.len, 0u);
+        CHECK_EQ(stale.strip_prefix.len.value(), 0u);
         CHECK(stale.replace_prefix.ptr == nullptr);
-        CHECK_EQ(stale.replace_prefix.len, 0u);
+        CHECK_EQ(stale.replace_prefix.len.value(), 0u);
     }
 
     {
@@ -2552,9 +2554,9 @@ TEST(serve_loader, issue372_root_empty_query_transform_is_owned_and_reload_clear
     CHECK_EQ(program.config.target_transform_bytes_used, 0u);
     for (const auto& stale : program.config.target_transforms) {
         CHECK(stale.strip_prefix.ptr == nullptr);
-        CHECK_EQ(stale.strip_prefix.len, 0u);
+        CHECK_EQ(stale.strip_prefix.len.value(), 0u);
         CHECK(stale.replace_prefix.ptr == nullptr);
-        CHECK_EQ(stale.replace_prefix.len, 0u);
+        CHECK_EQ(stale.replace_prefix.len.value(), 0u);
     }
     program.destroy();
     std::filesystem::remove(path);
@@ -2583,10 +2585,12 @@ TEST(serve_loader, issue373_hide_headers_are_owned_and_same_owner_reload_clears_
     LoadedProgram program;
     LoadError error;
     const auto str_is_owned_by = [](Str value, const char* pool, u32 used) {
-        if (value.ptr == nullptr || value.len == 0u || value.len > used) return false;
+        if (value.ptr == nullptr || value.len.value() == 0u || value.len.value() > used)
+            return false;
         const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
         const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
-        return address >= begin && address - begin < used && value.len <= used - (address - begin);
+        return address >= begin && address - begin < used &&
+               value.len.value() <= used - (address - begin);
     };
     REQUIRE(load_rut_program(path.c_str(), program, error));
     const auto check_owned_response_policies = [&](u32 expected_count, u32 expected_bytes) {
@@ -2610,7 +2614,7 @@ TEST(serve_loader, issue373_hide_headers_are_owned_and_same_owner_reload_clears_
             }
             for (u32 header = expected_count; header < kMaxResponsePolicyHideHeaders; header++) {
                 CHECK(policy.hide_headers[header].ptr == nullptr);
-                CHECK_EQ(policy.hide_headers[header].len, 0u);
+                CHECK_EQ(policy.hide_headers[header].len.value(), 0u);
             }
         }
     };
@@ -2823,9 +2827,9 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
         CHECK_EQ(program.config.target_transform_bytes_used, 0u);
         for (const auto& stale : program.config.target_transforms) {
             CHECK(stale.strip_prefix.ptr == nullptr);
-            CHECK_EQ(stale.strip_prefix.len, 0u);
+            CHECK_EQ(stale.strip_prefix.len.value(), 0u);
             CHECK(stale.replace_prefix.ptr == nullptr);
-            CHECK_EQ(stale.replace_prefix.len, 0u);
+            CHECK_EQ(stale.replace_prefix.len.value(), 0u);
         }
     };
     const auto check_redirect = [&](u16 policy_id) {
@@ -2844,15 +2848,17 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
         CHECK(policy.reason.eq(lit_str("Moved Permanently")));
         CHECK(policy.server.eq(lit_str("nginx/1.29.7")));
         CHECK(policy.content_type.eq(lit_str("text/html")));
-        CHECK_EQ(policy.static_authority.len, 0u);
+        CHECK_EQ(policy.static_authority.len.value(), 0u);
         CHECK(policy.target_path.eq(lit_str("/api/")));
-        CHECK_EQ(policy.body.len, 169u);
+        CHECK_EQ(policy.body.len.value(), 169u);
     };
     const auto str_is_owned_by = [](Str value, const char* pool, u32 used) {
-        if (value.ptr == nullptr || value.len == 0u || value.len > used) return false;
+        if (value.ptr == nullptr || value.len.value() == 0u || value.len.value() > used)
+            return false;
         const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
         const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
-        return address >= begin && address - begin < used && value.len <= used - (address - begin);
+        return address >= begin && address - begin < used &&
+               value.len.value() <= used - (address - begin);
     };
     const auto check_forward_policies = [&](u16 request_policy_id, u16 bundle_id) {
         CHECK_EQ(request_policy_id, static_cast<u16>(RequestPolicyId::Http11FixedStrip));
@@ -2914,16 +2920,17 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
         u32 expected_response_bytes = 0u;
         for (u32 policy = 0u; policy < program.config.response_policy_count; policy++) {
             const auto& active_response = program.config.response_policies[policy];
-            expected_response_bytes += active_response.server.len;
+            expected_response_bytes += active_response.server.len.value();
             for (u32 i = 0u; i < active_response.hide_header_count; i++)
-                expected_response_bytes += active_response.hide_headers[i].len;
+                expected_response_bytes += active_response.hide_headers[i].len.value();
         }
         CHECK_EQ(program.config.response_policy_bytes_used, expected_response_bytes);
         u32 expected_failure_bytes = 0u;
         for (u32 policy = 0u; policy < program.config.failure_policy_count; policy++) {
             const auto& active_failure = program.config.failure_policies[policy];
-            expected_failure_bytes += active_failure.reason.len + active_failure.content_type.len +
-                                      active_failure.server.len + active_failure.body.len;
+            expected_failure_bytes +=
+                active_failure.reason.len.value() + active_failure.content_type.len.value() +
+                active_failure.server.len.value() + active_failure.body.len.value();
         }
         CHECK_EQ(program.config.failure_policy_bytes_used, expected_failure_bytes);
 
@@ -2935,11 +2942,11 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
             CHECK(stale.date == ResponsePolicyDate::Invalid);
             CHECK(stale.head_mode == ResponsePolicyHeadMode::Reject);
             CHECK(stale.server.ptr == nullptr);
-            CHECK_EQ(stale.server.len, 0u);
+            CHECK_EQ(stale.server.len.value(), 0u);
             CHECK_EQ(stale.hide_header_count, 0u);
             for (const Str value : stale.hide_headers) {
                 CHECK(value.ptr == nullptr);
-                CHECK_EQ(value.len, 0u);
+                CHECK_EQ(value.len.value(), 0u);
             }
         }
         for (u32 i = program.config.failure_policy_count; i < kMaxForwardFailurePolicies; i++) {
@@ -2951,7 +2958,7 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
             CHECK(stale.head_mode == FailurePolicyHeadMode::Reject);
             for (const Str value : {stale.reason, stale.content_type, stale.server, stale.body}) {
                 CHECK(value.ptr == nullptr);
-                CHECK_EQ(value.len, 0u);
+                CHECK_EQ(value.len.value(), 0u);
             }
         }
         for (u32 i = program.config.policy_bundle_count; i < RouteConfig::kMaxForwardPolicyBundles;
@@ -3189,7 +3196,7 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
                           stale.target_path,
                           stale.body}) {
             CHECK(value.ptr == nullptr);
-            CHECK_EQ(value.len, 0u);
+            CHECK_EQ(value.len.value(), 0u);
         }
     }
     for (u32 i = program.config.route_count; i < RouteConfig::kMaxRoutes; i++) {
@@ -3334,10 +3341,11 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
     LoadedProgram program;
     LoadError error;
     const auto owned_by = [](Str value, const char* pool, u32 used) {
-        if (value.ptr == nullptr || value.len == 0u || value.len > used) return false;
+        if (value.ptr == nullptr || value.len.value() == 0u || value.len.value() > used)
+            return false;
         const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
         const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
-        return address >= begin && address - begin <= used - value.len;
+        return address >= begin && address - begin <= used - value.len.value();
     };
     REQUIRE(load_rut_program(path.c_str(), program, error));
     REQUIRE(program.has_listener);
@@ -3455,9 +3463,9 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
         CHECK(redirect.reason.eq(lit_str("Moved Permanently")));
         CHECK(redirect.server.eq(lit_str("nginx/1.29.7")));
         CHECK(redirect.content_type.eq(lit_str("text/html")));
-        CHECK_EQ(redirect.static_authority.len, 0u);
+        CHECK_EQ(redirect.static_authority.len.value(), 0u);
         CHECK(redirect.target_path.eq({prefix.data(), static_cast<u32>(prefix.size())}));
-        CHECK_EQ(redirect.body.len, 169u);
+        CHECK_EQ(redirect.body.len.value(), 169u);
         for (Str value : {redirect.reason,
                           redirect.server,
                           redirect.content_type,
@@ -3588,16 +3596,16 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
                           stale.target_path,
                           stale.body}) {
             CHECK_EQ(value.ptr, nullptr);
-            CHECK_EQ(value.len, 0u);
+            CHECK_EQ(value.len.value(), 0u);
         }
     }
     CHECK_EQ(program.config.target_transform_count, 0u);
     CHECK_EQ(program.config.target_transform_bytes_used, 0u);
     for (const auto& stale : program.config.target_transforms) {
         CHECK_EQ(stale.strip_prefix.ptr, nullptr);
-        CHECK_EQ(stale.strip_prefix.len, 0u);
+        CHECK_EQ(stale.strip_prefix.len.value(), 0u);
         CHECK_EQ(stale.replace_prefix.ptr, nullptr);
-        CHECK_EQ(stale.replace_prefix.len, 0u);
+        CHECK_EQ(stale.replace_prefix.len.value(), 0u);
     }
     REQUIRE_EQ(program.rir.module.func_count, 3u);
     REQUIRE_EQ(program.rir.module.target_transform_count, 0u);
@@ -3754,16 +3762,16 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
     u32 expected_response_bytes = 0u;
     for (u32 policy = 0u; policy < program.config.response_policy_count; policy++) {
         const auto& active = program.config.response_policies[policy];
-        expected_response_bytes += active.server.len;
+        expected_response_bytes += active.server.len.value();
         for (u32 i = 0u; i < active.hide_header_count; i++)
-            expected_response_bytes += active.hide_headers[i].len;
+            expected_response_bytes += active.hide_headers[i].len.value();
     }
     CHECK_EQ(program.config.response_policy_bytes_used, expected_response_bytes);
     u32 expected_failure_bytes = 0u;
     for (u32 policy = 0u; policy < program.config.failure_policy_count; policy++) {
         const auto& active = program.config.failure_policies[policy];
-        expected_failure_bytes +=
-            active.reason.len + active.content_type.len + active.server.len + active.body.len;
+        expected_failure_bytes += active.reason.len.value() + active.content_type.len.value() +
+                                  active.server.len.value() + active.body.len.value();
     }
     CHECK_EQ(program.config.failure_policy_bytes_used, expected_failure_bytes);
     for (u32 i = program.config.response_policy_count; i < kMaxResponsePolicies; i++) {
@@ -3774,11 +3782,11 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
         CHECK(stale.date == ResponsePolicyDate::Invalid);
         CHECK(stale.head_mode == ResponsePolicyHeadMode::Reject);
         CHECK_EQ(stale.server.ptr, nullptr);
-        CHECK_EQ(stale.server.len, 0u);
+        CHECK_EQ(stale.server.len.value(), 0u);
         CHECK_EQ(stale.hide_header_count, 0u);
         for (Str value : stale.hide_headers) {
             CHECK_EQ(value.ptr, nullptr);
-            CHECK_EQ(value.len, 0u);
+            CHECK_EQ(value.len.value(), 0u);
         }
     }
     for (u32 i = program.config.failure_policy_count; i < kMaxForwardFailurePolicies; i++) {
@@ -3790,7 +3798,7 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
         CHECK(stale.head_mode == FailurePolicyHeadMode::Reject);
         for (Str value : {stale.reason, stale.content_type, stale.server, stale.body}) {
             CHECK_EQ(value.ptr, nullptr);
-            CHECK_EQ(value.len, 0u);
+            CHECK_EQ(value.len.value(), 0u);
         }
     }
     for (u32 i = program.config.policy_bundle_count; i < RouteConfig::kMaxForwardPolicyBundles;
@@ -3943,10 +3951,11 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
     REQUIRE_NE(bundle_id, 0u);
 
     const auto owned_by = [](Str value, const char* pool, u32 used) {
-        if (value.ptr == nullptr || value.len == 0u || value.len > used) return false;
+        if (value.ptr == nullptr || value.len.value() == 0u || value.len.value() > used)
+            return false;
         const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
         const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
-        return address >= begin && address - begin <= used - value.len;
+        return address >= begin && address - begin <= used - value.len.value();
     };
     const auto check_owned = [&]() {
         REQUIRE(program.has_listener);
@@ -3988,9 +3997,9 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
         CHECK(redirect.reason.eq(lit_str("Moved Permanently")));
         CHECK(redirect.server.eq(lit_str("nginx/1.29.7")));
         CHECK(redirect.content_type.eq(lit_str("text/html")));
-        CHECK_EQ(redirect.static_authority.len, 0u);
+        CHECK_EQ(redirect.static_authority.len.value(), 0u);
         CHECK(redirect.target_path.eq({prefix.data(), static_cast<u32>(prefix.size())}));
-        CHECK_EQ(redirect.body.len, 169u);
+        CHECK_EQ(redirect.body.len.value(), 169u);
         for (Str value : {redirect.reason,
                           redirect.server,
                           redirect.content_type,
@@ -4116,16 +4125,16 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
                           stale.target_path,
                           stale.body}) {
             CHECK_EQ(value.ptr, nullptr);
-            CHECK_EQ(value.len, 0u);
+            CHECK_EQ(value.len.value(), 0u);
         }
     }
     CHECK_EQ(program.config.target_transform_count, 0u);
     CHECK_EQ(program.config.target_transform_bytes_used, 0u);
     for (const auto& stale : program.config.target_transforms) {
         CHECK_EQ(stale.strip_prefix.ptr, nullptr);
-        CHECK_EQ(stale.strip_prefix.len, 0u);
+        CHECK_EQ(stale.strip_prefix.len.value(), 0u);
         CHECK_EQ(stale.replace_prefix.ptr, nullptr);
-        CHECK_EQ(stale.replace_prefix.len, 0u);
+        CHECK_EQ(stale.replace_prefix.len.value(), 0u);
     }
     REQUIRE_EQ(program.rir.module.func_count, 3u);
     REQUIRE_EQ(program.rir.module.target_transform_count, 0u);
@@ -4296,16 +4305,16 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
     u32 expected_response_bytes = 0u;
     for (u32 policy = 0u; policy < program.config.response_policy_count; policy++) {
         const auto& active = program.config.response_policies[policy];
-        expected_response_bytes += active.server.len;
+        expected_response_bytes += active.server.len.value();
         for (u32 i = 0u; i < active.hide_header_count; i++)
-            expected_response_bytes += active.hide_headers[i].len;
+            expected_response_bytes += active.hide_headers[i].len.value();
     }
     CHECK_EQ(program.config.response_policy_bytes_used, expected_response_bytes);
     u32 expected_failure_bytes = 0u;
     for (u32 policy = 0u; policy < program.config.failure_policy_count; policy++) {
         const auto& active = program.config.failure_policies[policy];
-        expected_failure_bytes +=
-            active.reason.len + active.content_type.len + active.server.len + active.body.len;
+        expected_failure_bytes += active.reason.len.value() + active.content_type.len.value() +
+                                  active.server.len.value() + active.body.len.value();
     }
     CHECK_EQ(program.config.failure_policy_bytes_used, expected_failure_bytes);
     for (u32 i = program.config.response_policy_count; i < kMaxResponsePolicies; i++) {
@@ -4316,11 +4325,11 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
         CHECK(stale.date == ResponsePolicyDate::Invalid);
         CHECK(stale.head_mode == ResponsePolicyHeadMode::Reject);
         CHECK_EQ(stale.server.ptr, nullptr);
-        CHECK_EQ(stale.server.len, 0u);
+        CHECK_EQ(stale.server.len.value(), 0u);
         CHECK_EQ(stale.hide_header_count, 0u);
         for (Str value : stale.hide_headers) {
             CHECK_EQ(value.ptr, nullptr);
-            CHECK_EQ(value.len, 0u);
+            CHECK_EQ(value.len.value(), 0u);
         }
     }
     for (u32 i = program.config.failure_policy_count; i < kMaxForwardFailurePolicies; i++) {
@@ -4332,7 +4341,7 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
         CHECK(stale.head_mode == FailurePolicyHeadMode::Reject);
         for (Str value : {stale.reason, stale.content_type, stale.server, stale.body}) {
             CHECK_EQ(value.ptr, nullptr);
-            CHECK_EQ(value.len, 0u);
+            CHECK_EQ(value.len.value(), 0u);
         }
     }
     for (u32 i = program.config.policy_bundle_count; i < RouteConfig::kMaxForwardPolicyBundles;
@@ -4728,7 +4737,7 @@ TEST(serve_loader, websocket_terminate_rewrites_fixed_text) {
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), *program, err));
     const auto& route = program->config.routes[0];
-    REQUIRE_EQ(route.ws_forward_text.prefix.len, 14u);
+    REQUIRE_EQ(route.ws_forward_text.prefix.len.value(), 14u);
     CHECK(memcmp(route.ws_forward_text.prefix.ptr, "rewritten\0text", 14) == 0);
     const auto handler = route.ws_frame_handler;
     REQUIRE(handler != nullptr);
@@ -4818,9 +4827,10 @@ route GET "/ws" { return websocket(backend, maxMessageSize: 5b) { message in
                            &used,
                            &produced) == WsInspectStatus::Ok);
         CHECK_EQ(used, sizeof(input));
-        REQUIRE_EQ(produced, 2u + expected[i].len);
+        REQUIRE_EQ(produced, 2u + expected[i].len.value());
         CHECK_EQ(out[0], i == 1 || i == 2 ? 0x81u : 0x82u);
-        if (expected[i].len) CHECK(memcmp(out + 2, expected[i].ptr, expected[i].len) == 0);
+        if (expected[i].len.value())
+            CHECK(memcmp(out + 2, expected[i].ptr, expected[i].len.value()) == 0);
     }
     program->destroy();
 }
@@ -4867,9 +4877,9 @@ TEST(serve_loader, websocket_affix_rewrites_retain_independent_branch_and_defaul
                            nullptr,
                            &used,
                            &produced) == WsInspectStatus::Ok);
-        REQUIRE_EQ(produced, 2u + expected[i].len);
+        REQUIRE_EQ(produced, 2u + expected[i].len.value());
         CHECK_EQ(out[0], 0x81u);
-        CHECK(memcmp(out + 2, expected[i].ptr, expected[i].len) == 0);
+        CHECK(memcmp(out + 2, expected[i].ptr, expected[i].len.value()) == 0);
     }
 
     RouteConfig config;
@@ -4909,19 +4919,19 @@ TEST(serve_loader, websocket_terminate_empty_rewrite_and_invalid_config) {
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), *program, err));
     const auto& route = program->config.routes[0];
-    CHECK_EQ(route.ws_forward_text.prefix.len, 0u);
+    CHECK_EQ(route.ws_forward_text.prefix.len.value(), 0u);
     CHECK(route.ws_frame_handler(nullptr, WsOpcode::Text, nullptr, 0, true) ==
           WsFrameAction::ForwardText);
     RouteConfig config;
     const auto id = config.add_upstream("b", 0x7f000001, 9999);
     REQUIRE(id.has_value());
     CHECK_FALSE(config.add_ws_terminate(
-        "/a", 0, id.value(), route.ws_frame_handler, 4, 1000, {"too long", 8}));
+        "/a", 0, id.value(), route.ws_frame_handler, 4, 1000, {{"too long", 8}}));
     const char invalid[] = {static_cast<char>(0xff)};
     CHECK_FALSE(config.add_ws_terminate(
-        "/b", 0, id.value(), route.ws_frame_handler, 4, 1000, {invalid, 1}));
+        "/b", 0, id.value(), route.ws_frame_handler, 4, 1000, {{invalid, 1}}));
     CHECK_FALSE(config.add_ws_terminate(
-        "/c", 0, id.value(), route.ws_frame_handler, 4, 1000, {nullptr, 1}));
+        "/c", 0, id.value(), route.ws_frame_handler, 4, 1000, {{nullptr, 1}}));
     CHECK_EQ(config.route_count, 0u);
     program->destroy();
 }
@@ -5316,10 +5326,10 @@ route GET "/ws" { return websocket(ws) { message in
                              &used,
                              &produced) == WsInspectStatus::Ok);
             CHECK_EQ(used, len + 2);
-            REQUIRE_EQ(produced, expected[i].len + 2);
+            REQUIRE_EQ(produced, expected[i].len.value() + 2);
             CHECK_EQ(output[0], 0x81u);
-            CHECK_EQ(output[1], expected[i].len);
-            CHECK(memcmp(output + 2, expected[i].ptr, expected[i].len) == 0);
+            CHECK_EQ(output[1], expected[i].len.value());
+            CHECK(memcmp(output + 2, expected[i].ptr, expected[i].len.value()) == 0);
         }
         program.destroy();
     }
@@ -6115,7 +6125,7 @@ route GET "/ws" { return websocket(backend) { message in
                 CHECK(handler(nullptr,
                               op,
                               reinterpret_cast<const u8*>(payload.ptr),
-                              payload.len,
+                              payload.len.value(),
                               client) == (pass ? WsFrameAction::Forward : WsFrameAction::Drop));
             }
         }
@@ -7164,7 +7174,7 @@ route GET "/optional" { return websocket(backend) { msg in
             const auto action = branches(nullptr,
                                          WsOpcode::Binary,
                                          reinterpret_cast<const u8*>(payloads[i].ptr),
-                                         payloads[i].len,
+                                         payloads[i].len.value(),
                                          client);
             CHECK(action == (i == 0   ? WsFrameAction::ForwardTextPolicy1
                              : client ? WsFrameAction::Drop
@@ -7250,7 +7260,7 @@ route GET "/json" { return websocket(backend) { event in
             CHECK(binary(nullptr,
                          WsOpcode::Binary,
                          reinterpret_cast<const u8*>(payloads[i].ptr),
-                         payloads[i].len,
+                         payloads[i].len.value(),
                          client) ==
                   (!client || i == 0 ? WsFrameAction::Forward : WsFrameAction::Drop));
         const char* documents[] = {
@@ -7339,7 +7349,7 @@ route GET "/ws" { return websocket(backend) { message in
             CHECK(handler(nullptr,
                           test.op,
                           reinterpret_cast<const u8*>(test.payload.ptr),
-                          test.payload.len,
+                          test.payload.len.value(),
                           client) ==
                   (!client || test.pass ? WsFrameAction::Forward : WsFrameAction::Drop));
         }
@@ -7374,7 +7384,7 @@ TEST(serve_loader, websocket_payload_bytes_count_and_equality_cover_empty_and_la
             CHECK(handler(nullptr,
                           WsOpcode::Binary,
                           reinterpret_cast<const u8*>(payload.ptr),
-                          payload.len,
+                          payload.len.value(),
                           true) == (pass ? WsFrameAction::Forward : WsFrameAction::Drop));
         }
         program.destroy();
@@ -7777,7 +7787,7 @@ TEST(serve_loader, websocket_close_reason_is_owned_and_validated) {
     REQUIRE(load_rut_program(path.c_str(), *program, err));
     const auto& route = program->config.routes[0];
     const char expected[] = "policy\0\xe2\x82\xac";
-    REQUIRE_EQ(route.ws_close_reason.len, sizeof(expected) - 1);
+    REQUIRE_EQ(route.ws_close_reason.len.value(), sizeof(expected) - 1);
     CHECK(memcmp(route.ws_close_reason.ptr, expected, sizeof(expected) - 1) == 0);
     CHECK_EQ(route.ws_close_code, 1008u);
     WsInspector st;
@@ -7797,7 +7807,7 @@ TEST(serve_loader, websocket_close_reason_is_owned_and_validated) {
                        nullptr,
                        &used,
                        &produced) == WsInspectStatus::Close);
-    CHECK_EQ(produced, 4u + route.ws_close_reason.len);
+    CHECK_EQ(produced, 4u + route.ws_close_reason.len.value());
     CHECK(memcmp(out + 4, expected, sizeof(expected) - 1) == 0);
     RouteConfig cfg;
     const auto id = cfg.add_upstream("b", 0x7f000001, 9999);
@@ -7860,10 +7870,10 @@ TEST(serve_loader, websocket_guard_close_policies_reach_wire) {
             const u32 policy = from_client ? i : 4;
             CHECK_EQ(st.echo_close_code, codes[policy]);
             CHECK(st.echo_close_reason().eq(reasons[policy]));
-            CHECK_EQ(produced, 4u + reasons[policy].len);
+            CHECK_EQ(produced, 4u + reasons[policy].len.value());
             CHECK_EQ((static_cast<u16>(out[2]) << 8) | out[3], codes[policy]);
             if (!reasons[policy].empty())
-                CHECK(memcmp(out + 4, reasons[policy].ptr, reasons[policy].len) == 0);
+                CHECK(memcmp(out + 4, reasons[policy].ptr, reasons[policy].len.value()) == 0);
         }
     }
     RouteConfig cfg;
@@ -8456,8 +8466,8 @@ TEST(serve_loader, exact_strict_local_response_metadata_installs_atomically) {
     mod.strict_local_response_policy_count = 1;
     auto& binding = mod.exact_strict_local_response_bindings[0];
     const Str path{"/static", 7};
-    for (u32 i = 0; i < path.len; i++) binding.path[i] = path.ptr[i];
-    binding.path_len = static_cast<u8>(path.len);
+    for (u32 i = 0; i < path.len.value(); i++) binding.path[i] = path.ptr[i];
+    binding.path_len = static_cast<u8>(path.len.value());
     binding.method = kRouteMethodGet;
     binding.policy_id = 1;
     mod.exact_strict_local_response_binding_count = 1;
@@ -9553,9 +9563,9 @@ TEST(serve_loader, websocket_guard_text_policies_reach_wire) {
                            &used,
                            &produced) == WsInspectStatus::Ok);
         CHECK_EQ(used, sizeof(input));
-        REQUIRE_EQ(produced, 2u + texts[i].len);
+        REQUIRE_EQ(produced, 2u + texts[i].len.value());
         CHECK_EQ(out[0], 0x81u);
-        if (texts[i].len) CHECK(memcmp(out + 2, texts[i].ptr, texts[i].len) == 0);
+        if (texts[i].len.value()) CHECK(memcmp(out + 2, texts[i].ptr, texts[i].len.value()) == 0);
     }
 
     RouteConfig cfg;

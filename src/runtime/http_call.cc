@@ -16,8 +16,8 @@ namespace rut {
 namespace {
 bool same(Str a, Str b) {
     range_int<0, __int128_t{UINT32_MAX} + 1> a_length, b_length;
-    if ((a.len != 0 && !a.ptr) || (b.len != 0 && !b.ptr) || !a_length.try_set(a.len) ||
-        !b_length.try_set(b.len))
+    if ((a.len.value() != 0 && !a.ptr) || (b.len.value() != 0 && !b.ptr) ||
+        !a_length.try_set(a.len.value()) || !b_length.try_set(b.len.value()))
         return false;
     return http_header_name_eq_ci(a.ptr, a_length.to<u32>(), b.ptr, b_length.to<u32>());
 }
@@ -28,8 +28,8 @@ bool decoded(json::Document& doc, u32 node, char* out, u32 cap, u32& length) {
     return true;
 }
 bool header_allowed(Str name) {
-    if (!name.ptr || name.len <= 0 || name.len > 128 ||
-        validate_response_header(name.ptr, name.len, "", 0) != HttpHeaderValidation::Ok)
+    if (!name.ptr || name.len.value() <= 0 || name.len.value() > 128 ||
+        validate_response_header(name.ptr, name.len.value(), "", 0) != HttpHeaderValidation::Ok)
         return false;
     constexpr Str forbidden[] = {lit_str("Host"),
                                  lit_str("Content-Length"),
@@ -65,8 +65,8 @@ bool response_document(HttpsFetch& fetch, HttpCallReply& reply) {
         if (!first) out.put(',');
         first = false;
         u8 lower[128];
-        if (name.len > sizeof(lower)) return false;
-        for (u32 j = 0; j < name.len; ++j) {
+        if (name.len.value() > sizeof(lower)) return false;
+        for (u32 j = 0; j < name.len.value(); ++j) {
             const u8 byte = byte_value(name.ptr[j]);
             using Uppercase = range_int<'A', 'Z' + 1>;
             Uppercase upper;
@@ -74,7 +74,8 @@ bool response_document(HttpsFetch& fetch, HttpCallReply& reply) {
                            ? (upper + range_int<'a' - 'A', 'a' - 'A' + 1>{}).to<u8>()
                            : byte;
         }
-        if (!json::quote({reinterpret_cast<const char*>(lower), name.len}, out)) return false;
+        if (!json::quote({reinterpret_cast<const char*>(lower), name.len.value()}, out))
+            return false;
         out.text(lit_str(":["));
         bool value_first = true;
         for (u32 j = i; j < response.header_count; ++j) {
@@ -98,7 +99,8 @@ bool response_document(HttpsFetch& fetch, HttpCallReply& reply) {
 bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
     endpoint = {};
     endpoint.tls.enabled = true;
-    if (!configuration.ptr || configuration.len <= 0 || configuration.len > 2048) return false;
+    if (!configuration.ptr || configuration.len.value() <= 0 || configuration.len.value() > 2048)
+        return false;
     thread_local json::Document doc;
     if (!doc.parse(configuration) || doc.nodes[0].kind != json::Kind::Object) return false;
     u32 seen = 0;
@@ -149,8 +151,8 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
 
 bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 cap, u32& length) {
     length = 0;
-    if (!endpoint.valid() || !input.ptr || input.len <= 0 || !out || !cap ||
-        input.len > json::kMaxBytes)
+    if (!endpoint.valid() || !input.ptr || input.len.value() <= 0 || !out || !cap ||
+        input.len.value() > json::kMaxBytes)
         return false;
     thread_local json::Document doc;
     if (!doc.parse(input) || doc.nodes[0].kind != json::Kind::Object) return false;
@@ -217,7 +219,7 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
             char value[2048];
             u32 size = 0;
             if (!decoded(doc, n, value, sizeof(value), size) ||
-                validate_response_header(name.ptr, name.len, value, size) !=
+                validate_response_header(name.ptr, name.len.value(), value, size) !=
                     HttpHeaderValidation::Ok)
                 return false;
             wire.text(name);

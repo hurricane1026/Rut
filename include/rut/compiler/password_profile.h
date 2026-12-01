@@ -26,7 +26,8 @@ inline bool function_uses_password(const Function& fn) {
 // Used independently by the RIR verifier and JIT/native codegen boundary.
 inline bool password_prefix_valid(const Function& fn) {
     if (!function_uses_password(fn)) return true;
-    if (fn.is_timer || fn.yield_count || fn.route_pattern.len == 0 || !fn.values) return false;
+    if (fn.is_timer || fn.yield_count || fn.route_pattern.len.value() == 0 || !fn.values)
+        return false;
     u32 found = 0;
     for (u32 b = 0; b < fn.block_count; ++b) {
         const auto& block = fn.blocks[b];

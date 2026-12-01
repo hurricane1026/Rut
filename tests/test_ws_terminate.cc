@@ -102,7 +102,8 @@ TEST(ws_terminate, json_payload_validation_bounds_and_recovery) {
 
 TEST(ws_terminate, json_field_presence_is_bounded_and_message_scoped) {
     auto present = [](Str payload, Str path) {
-        return ws_json_has_path(reinterpret_cast<const u8*>(payload.ptr), payload.len, path);
+        return ws_json_has_path(
+            reinterpret_cast<const u8*>(payload.ptr), payload.len.value(), path);
     };
     const Str payload = lit_str(R"({"name":null,"a/b":{"~":[false,0,""]},"":{}})");
     const Str present_paths[] = {lit_str(""),
@@ -134,8 +135,9 @@ TEST(ws_terminate, json_field_presence_is_bounded_and_message_scoped) {
     CHECK(present(reused_view, lit_str("/gone")));
     CHECK(present(lit_str("{\"\\u0000\":1}"), Str{"/\0", 2}));
     CHECK_FALSE(ws_json_has_path(nullptr, 0x100000000ULL, lit_str("")));
-    CHECK_FALSE(ws_json_has_path(
-        reinterpret_cast<const u8*>(payload.ptr), payload.len, {nullptr, json::kMaxBytes + 1}));
+    CHECK_FALSE(ws_json_has_path(reinterpret_cast<const u8*>(payload.ptr),
+                                 payload.len.value(),
+                                 {nullptr, json::kMaxBytes + 1}));
     char boundary[json::kMaxBytes + 1];
     memset(boundary, ' ', sizeof(boundary));
     memcpy(boundary, "{\"name\":0}", 10);
@@ -147,7 +149,7 @@ TEST(ws_terminate, json_field_presence_is_bounded_and_message_scoped) {
 TEST(ws_terminate, json_kind_names_are_bounded_and_reparsed) {
     auto matches = [](Str payload, Str path, Str expected) {
         return ws_json_kind_equals_at_path(
-            reinterpret_cast<const u8*>(payload.ptr), payload.len, path, expected);
+            reinterpret_cast<const u8*>(payload.ptr), payload.len.value(), path, expected);
     };
     const char* const kPayloads[] = {"null", "true", "1.0", "\"x\"", "[]", "{}"};
     const char* const kKinds[] = {"null", "boolean", "number", "string", "array", "object"};
@@ -198,11 +200,12 @@ TEST(ws_terminate, json_kind_names_are_bounded_and_reparsed) {
 
 TEST(ws_terminate, json_count_is_direct_container_size_and_reparsed) {
     auto valid = [](Str payload, Str path) {
-        return ws_json_count_at_path(reinterpret_cast<const u8*>(payload.ptr), payload.len, path);
+        return ws_json_count_at_path(
+            reinterpret_cast<const u8*>(payload.ptr), payload.len.value(), path);
     };
     auto compare = [](Str payload, Str path, i32 expected, WsJsonIntComparison op) {
         return ws_json_count_compare_at_path(
-            reinterpret_cast<const u8*>(payload.ptr), payload.len, path, expected, op);
+            reinterpret_cast<const u8*>(payload.ptr), payload.len.value(), path, expected, op);
     };
     CHECK(valid(lit_str("[]"), {}));
     CHECK(valid(lit_str("{}"), {}));
@@ -657,8 +660,8 @@ TEST(ws_terminate, json_string_rewrite_decodes_copies_and_supports_both_roles) {
         WsFrameHeader h{};
         REQUIRE_EQ(parse_one(out, produced, masked, &h, decoded), produced);
         CHECK(h.opcode == WsOpcode::Text);
-        CHECK_EQ(h.payload_len, expected.len);
-        CHECK(memcmp(decoded, expected.ptr, expected.len) == 0);
+        CHECK_EQ(h.payload_len, expected.len.value());
+        CHECK(memcmp(decoded, expected.ptr, expected.len.value()) == 0);
         u8 original_output[128];
         memcpy(original_output, out, produced);
         const char overwrite[] = R"("overwrite the thread-local decoder scratch")";
@@ -954,14 +957,14 @@ TEST(ws_terminate, json_number_text_binding_and_rewrite_fail_closed) {
         CHECK(ws_json_number_text_matches_at_path(reinterpret_cast<const u8*>(payload),
                                                   static_cast<u32>(payload_len),
                                                   lit_str("/n"),
-                                                  {kToken.ptr + kToken.len - 1, 1},
+                                                  {kToken.ptr + kToken.len.value() - 1, 1},
                                                   WsJsonStringMatch::Suffix));
         CHECK(ws_json_number_text_matches_at_path(reinterpret_cast<const u8*>(payload),
                                                   static_cast<u32>(payload_len),
                                                   lit_str("/n"),
                                                   lit_str("."),
                                                   WsJsonStringMatch::Contains) ==
-              (memchr(number, '.', kToken.len) != nullptr));
+              (memchr(number, '.', kToken.len.value()) != nullptr));
     }
     const char* non_numbers[] = {
         "{", "{}", R"({"n":null})", R"({"n":"1"})", R"({"n":true})", R"({"n":[]})", R"({"n":{}})"};
@@ -1236,8 +1239,8 @@ TEST(ws_terminate, fixed_replacement_reassembles_and_preserves_control_frames) {
                 REQUIRE(parse_one(out + prefix, produced - prefix, masked, &h, decoded) != 0);
                 CHECK(h.opcode ==
                       (source == WsTextSource::LiteralBinary ? WsOpcode::Binary : WsOpcode::Text));
-                CHECK_EQ(h.payload_len, replacement.len);
-                CHECK(memcmp(decoded, replacement.ptr, replacement.len) == 0);
+                CHECK_EQ(h.payload_len, replacement.len.value());
+                CHECK(memcmp(decoded, replacement.ptr, replacement.len.value()) == 0);
             }
         }
     }
@@ -1325,8 +1328,12 @@ TEST(ws_terminate, borrowed_binary_copies_payload_for_default_and_branch_recipes
                     Recorder r;
                     r.verdict = action;
                     u8 in[32], out[32], msg[32], decoded[32];
-                    const u32 n = build(
-                        in, op, true, masked, reinterpret_cast<const u8*>(bytes.ptr), bytes.len);
+                    const u32 n = build(in,
+                                        op,
+                                        true,
+                                        masked,
+                                        reinterpret_cast<const u8*>(bytes.ptr),
+                                        bytes.len.value());
                     u32 used = 0, produced = 0;
                     const auto status = ws_inspect(st,
                                                    in,
@@ -1348,7 +1355,7 @@ TEST(ws_terminate, borrowed_binary_copies_payload_for_default_and_branch_recipes
                     REQUIRE(status == WsInspectStatus::Ok);
                     CHECK_EQ(used, n);
                     CHECK_EQ(r.calls, 1);
-                    CHECK_EQ(r.last_len, bytes.len);
+                    CHECK_EQ(r.last_len, bytes.len.value());
                     CHECK_EQ(r.last_from_client, masked);
                     memset(in, 0xee, sizeof(in));
                     memset(msg, 0xee, sizeof(msg));
@@ -1356,8 +1363,9 @@ TEST(ws_terminate, borrowed_binary_copies_payload_for_default_and_branch_recipes
                     REQUIRE_EQ(parse_one(out, produced, masked, &h, decoded), produced);
                     CHECK(h.opcode == WsOpcode::Binary);
                     CHECK(h.fin);
-                    CHECK_EQ(h.payload_len, bytes.len);
-                    if (bytes.len) CHECK(memcmp(decoded, bytes.ptr, bytes.len) == 0);
+                    CHECK_EQ(h.payload_len, bytes.len.value());
+                    if (bytes.len.value())
+                        CHECK(memcmp(decoded, bytes.ptr, bytes.len.value()) == 0);
                 }
             }
         }
@@ -2357,11 +2365,12 @@ TEST(ws_terminate, branch_close_policies_select_code_reason_and_echo) {
                                &produced) == WsInspectStatus::Close);
             WsFrameHeader h;
             REQUIRE_EQ(parse_one(out, produced, masked, &h, payload), produced);
-            CHECK_EQ(h.payload_len, 2u + policies[index].reason.len);
+            CHECK_EQ(h.payload_len, 2u + policies[index].reason.len.value());
             CHECK_EQ((static_cast<u16>(payload[0]) << 8) | payload[1], policies[index].code);
             if (!policies[index].reason.empty())
-                CHECK(memcmp(payload + 2, policies[index].reason.ptr, policies[index].reason.len) ==
-                      0);
+                CHECK(memcmp(payload + 2,
+                             policies[index].reason.ptr,
+                             policies[index].reason.len.value()) == 0);
             CHECK_EQ(st.echo_close_code, policies[index].code);
             CHECK(st.echo_close_reason().eq(policies[index].reason));
         }
@@ -2967,11 +2976,12 @@ int main(int argc, char** argv) {
 }
 
 TEST(ws_terminate, branch_text_policies_select_independent_payloads) {
-    const WsTextRewrite texts[] = {{"", 0}, {"one\0two", 7}, {"\xe2\x82\xac", 3}, {"fourth", 6}};
+    const WsTextRewrite texts[] = {
+        {{"", 0}}, {{"one\0two", 7}}, {{"\xe2\x82\xac", 3}}, {{"fourth", 6}}};
     for (bool masked : kMaskDirections) {
         for (u32 i = 0; i < kWsMaxForwardTexts; i++) {
             auto st = make_state(masked);
-            st.forward_text = {"default", 7};
+            st.forward_text = {{"default", 7}};
             st.forward_texts = texts;
             st.forward_text_count = kWsMaxForwardTexts;
             Recorder r;
@@ -2988,9 +2998,9 @@ TEST(ws_terminate, branch_text_policies_select_independent_payloads) {
             WsFrameHeader h;
             REQUIRE_EQ(parse_one(out, produced, masked, &h, payload), produced);
             CHECK(h.opcode == WsOpcode::Text);
-            CHECK_EQ(h.payload_len, texts[i].prefix.len);
-            if (texts[i].prefix.len)
-                CHECK(memcmp(payload, texts[i].prefix.ptr, texts[i].prefix.len) == 0);
+            CHECK_EQ(h.payload_len, texts[i].prefix.len.value());
+            if (texts[i].prefix.len.value())
+                CHECK(memcmp(payload, texts[i].prefix.ptr, texts[i].prefix.len.value()) == 0);
         }
     }
 }
@@ -2998,7 +3008,7 @@ TEST(ws_terminate, branch_text_policies_select_independent_payloads) {
 TEST(ws_terminate, invalid_branch_text_policy_fails_without_output) {
     const char bad[] = {static_cast<char>(0xff)};
     for (u32 invalid = 0; invalid < 7; invalid++) {
-        WsTextRewrite texts[] = {{"replacement", 11}};
+        WsTextRewrite texts[] = {{{"replacement", 11}}};
         auto st = make_state(false);
         st.forward_texts = texts;
         st.forward_text_count = 1;
@@ -3008,8 +3018,8 @@ TEST(ws_terminate, invalid_branch_text_policy_fails_without_output) {
         if (invalid == 0) r.verdict = WsFrameAction::ForwardTextPolicy1;
         if (invalid == 1) st.forward_texts = nullptr;
         if (invalid == 2) st.forward_text_count = kWsMaxForwardTexts + 1;
-        if (invalid == 3) texts[0] = {bad, 1};
-        if (invalid == 4) texts[0] = {nullptr, 1};
+        if (invalid == 3) texts[0] = {{bad, 1}};
+        if (invalid == 4) texts[0] = {{nullptr, 1}};
         if (invalid == 5) st.max_message_size = 4;
         if (invalid == 6) capacity = 4;
         const u8 data[] = {'x'};
@@ -3027,7 +3037,7 @@ TEST(ws_terminate, branch_text_waits_for_prior_output_drain) {
     auto st = make_state(false);
     char replacement[80];
     memset(replacement, 'r', sizeof(replacement));
-    const WsTextRewrite texts[] = {{replacement, sizeof(replacement)}};
+    const WsTextRewrite texts[] = {{{replacement, sizeof(replacement)}}};
     st.forward_texts = texts;
     st.forward_text_count = 1;
     auto handler = +[](void*, WsOpcode, const u8* p, u64, bool) {
@@ -3096,14 +3106,14 @@ TEST(ws_terminate, affix_rewrite_reassembles_preserves_control_and_masks_both_ro
                        produced - ping);
             CHECK(h.opcode == WsOpcode::Text);
             const auto& recipe = recipes[i];
-            REQUIRE_EQ(h.payload_len, recipe.prefix.len + 3u + recipe.suffix.len);
-            if (recipe.prefix.len)
-                CHECK(memcmp(payload, recipe.prefix.ptr, recipe.prefix.len) == 0);
-            CHECK(memcmp(payload + recipe.prefix.len, "a\0b", 3) == 0);
-            if (recipe.suffix.len)
-                CHECK(memcmp(payload + recipe.prefix.len + 3,
+            REQUIRE_EQ(h.payload_len, recipe.prefix.len.value() + 3u + recipe.suffix.len.value());
+            if (recipe.prefix.len.value())
+                CHECK(memcmp(payload, recipe.prefix.ptr, recipe.prefix.len.value()) == 0);
+            CHECK(memcmp(payload + recipe.prefix.len.value(), "a\0b", 3) == 0);
+            if (recipe.suffix.len.value())
+                CHECK(memcmp(payload + recipe.prefix.len.value() + 3,
                              recipe.suffix.ptr,
-                             recipe.suffix.len) == 0);
+                             recipe.suffix.len.value()) == 0);
             CHECK_EQ(r.calls, 1);
         }
     }
@@ -3359,10 +3369,12 @@ TEST(ws_terminate, dynamic_output_rejects_missing_stale_or_invalid_publications)
             output.value = {{"x", 1}, 1000, WsOpcode::Text, true};
             if (output.mode == 1) output.value.payload = {"\xff", 1};
             if (output.mode == 2) output.value.payload = {nullptr, 1};
-            if (output.mode == 3) output.value.payload.len = 33;
+            if (output.mode == 3 && !output.value.payload.try_set_len(33))
+                return WsFrameAction::Close;
             if (output.mode == 4) output.value.opcode = WsOpcode::Ping;
             if (output.mode == 5) output.value.close_code = 1005;
-            if (output.mode == 6) output.value.payload.len = 124;
+            if (output.mode == 6 && !output.value.payload.try_set_len(124))
+                return WsFrameAction::Close;
             return output.mode >= 5 ? WsFrameAction::CloseDynamic : WsFrameAction::ForwardDynamic;
         };
         u8 in[32], out[160], msg[32];

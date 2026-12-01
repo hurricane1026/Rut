@@ -183,7 +183,7 @@ struct LinearTable {
         count = n;
         for (u32 i = 0; i < n; i++) {
             routes[i] = kSaasRoutes[i].ptr;
-            lens[i] = kSaasRoutes[i].len;
+            lens[i] = kSaasRoutes[i].len.value();
         }
     }
 
@@ -295,10 +295,10 @@ int main() {
                 const u32 idx = (sk == 3) ? 0 : (sk == 0 ? 0 : (sk == 1 ? n / 2 : n - 1));
                 if (sk == 3) {
                     constexpr Str miss = lit_str("/notregistered");
-                    return lin.match(miss.ptr, miss.len);
+                    return lin.match(miss.ptr, miss.len.value());
                 }
                 const Str p = kSaasRoutes[idx];
-                return lin.match(p.ptr, p.len);
+                return lin.match(p.ptr, p.len.value());
             };
             // Scalar ART: feeds raw probe (canonicalized inside).
             auto m_art = [&](u32) -> u16 {
@@ -315,10 +315,10 @@ int main() {
                 const u32 idx = (sk == 3) ? 0 : (sk == 0 ? 0 : (sk == 1 ? n / 2 : n - 1));
                 if (sk == 3) {
                     constexpr Str miss_canon = lit_str("notregistered");
-                    return jit_fn(miss_canon.ptr, miss_canon.len, 0);
+                    return jit_fn(miss_canon.ptr, miss_canon.len.value(), 0);
                 }
                 const Str& c = cp.canon[idx];
-                return jit_fn(c.ptr, c.len, 0);
+                return jit_fn(c.ptr, c.len.value(), 0);
             };
 
             const double t_lin = run_bench(m_lin, n, sk, kIters);

@@ -378,7 +378,7 @@ TEST(target_transform, adjacent_aggregate_overflow_is_rejected_atomically) {
     // prefixes. The complete table is exactly 2049 bytes, adjacent to the
     // accepted 2048-byte boundary.
     strips[0][126] = '/';
-    specs[0].strip_prefix.len = 127;
+    REQUIRE(specs[0].strip_prefix.try_set_len(127));
     strips[8][0] = '/';
     replaces[8][0] = '/';
     specs[8] = transform({strips[8], 1}, {replaces[8], 1});
@@ -517,8 +517,9 @@ TEST(forward_target, normalized_path_and_query_vectors_are_idempotent_and_inplac
         u32 again = 0;
         REQUIRE(normalize_forward_target({output, length}, output, sizeof(output), &again));
         CHECK((Str{output, again}.eq(kExpected)));
-        memcpy(output, kInput.ptr, kInput.len);
-        REQUIRE(normalize_forward_target({output, kInput.len}, output, sizeof(output), &length));
+        memcpy(output, kInput.ptr, kInput.len.value());
+        REQUIRE(normalize_forward_target(
+            {output, kInput.len.value()}, output, sizeof(output), &length));
         CHECK((Str{output, length}.eq(kExpected)));
     }
 }

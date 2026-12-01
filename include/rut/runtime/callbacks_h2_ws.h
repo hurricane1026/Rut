@@ -168,17 +168,18 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
     u32 used = 3;
     for (u32 i = 0; i < response.header_count; ++i) {
         const auto& h = response.headers[i];
-        if (h2_is_prohibited_response_header(h.name.ptr, h.name.len) ||
-            http_header_name_eq_ci(h.name.ptr, h.name.len, "sec-websocket-accept", 20) ||
-            http_header_name_eq_ci(h.name.ptr, h.name.len, "content-length", 14))
+        if (h2_is_prohibited_response_header(h.name.ptr, h.name.len.value()) ||
+            http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "sec-websocket-accept", 20) ||
+            http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "content-length", 14))
             continue;
         bool nominated = false;
         for (u32 j = 0; j < response.header_count; ++j) {
             const auto& connection = response.headers[j];
-            if (!http_header_name_eq_ci(connection.name.ptr, connection.name.len, "connection", 10))
+            if (!http_header_name_eq_ci(
+                    connection.name.ptr, connection.name.len.value(), "connection", 10))
                 continue;
             u32 connection_len = 0;
-            if (!range_int(connection.value.len).to(&connection_len)) return false;
+            if (!range_int(connection.value.len.value()).to(&connection_len)) return false;
             u32 start = 0;
             while (start < connection_len) {
                 while (start < connection_len &&
@@ -196,7 +197,7 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
                     (range_int(last) - range_int(start)).max(range_int<0, 1>{}).to<u32>();
                 nominated |= http_header_name_eq_ci(
                     h.name.ptr,
-                    h.name.len,
+                    h.name.len.value(),
                     connection.value.ptr + range_int{start}.template to<i64>(),
                     token_len);
                 if (end == connection_len) break;
@@ -205,12 +206,13 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
             }
         }
         if (nominated && kUpgraded &&
-            (http_header_name_eq_ci(h.name.ptr, h.name.len, "sec-websocket-protocol", 22) ||
-             http_header_name_eq_ci(h.name.ptr, h.name.len, "sec-websocket-extensions", 24)))
+            (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "sec-websocket-protocol", 22) ||
+             http_header_name_eq_ci(
+                 h.name.ptr, h.name.len.value(), "sec-websocket-extensions", 24)))
             return false;
         if (nominated) continue;
         u32 name_len = 0;
-        if (!range_int(h.name.len).to(&name_len)) return false;
+        if (!range_int(h.name.len.value()).to(&name_len)) return false;
         u32 available = 0;
         if (*count >= Http2Conn::kMaxHeadersPerReq || sub_overflow(capacity, used, &available) ||
             name_len > available)

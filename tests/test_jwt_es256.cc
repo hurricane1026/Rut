@@ -39,12 +39,16 @@ TEST(jwt_es256, published_rfc_decode_and_failure_publication) {
     CHECK(document.valid);
     CHECK(document.source.ptr == payload);
     char token[1024];
-    __builtin_memcpy(token, kEs256Token.ptr, kEs256Token.len);
-    for (u32 i = 0; i < kEs256Token.len; ++i) {
+    __builtin_memcpy(token, kEs256Token.ptr, kEs256Token.len.value());
+    for (u32 i = 0; i < kEs256Token.len.value(); ++i) {
         const char original = token[i];
         token[i] = original == 'A' ? 'B' : 'A';
-        CHECK(!jwt_es256_decode(
-            verifier, document, {token, kEs256Token.len}, payload, sizeof(payload), length));
+        CHECK(!jwt_es256_decode(verifier,
+                                document,
+                                {token, kEs256Token.len.value()},
+                                payload,
+                                sizeof(payload),
+                                length));
         CHECK_EQ(length, 0u);
         CHECK(!document.valid);
         CHECK_EQ(document.count, 0u);
@@ -54,36 +58,8 @@ TEST(jwt_es256, published_rfc_decode_and_failure_publication) {
     CHECK(!jwt_es256_decode(verifier, document, kEs256Token, payload, 1, length));
     CHECK(!jwt_es256_decode(verifier, document, {nullptr, 1}, payload, sizeof(payload), length));
     length = 42;
-    CHECK(!jwt_es256_decode(verifier, document, {"x", -1}, payload, sizeof(payload), length));
-    CHECK_EQ(length, 0u);
-    CHECK_FALSE(document.valid);
-    length = 42;
     CHECK(
         !jwt_es256_decode(verifier, document, {"x", INT64_MAX}, payload, sizeof(payload), length));
-    CHECK_EQ(length, 0u);
-    CHECK_FALSE(document.valid);
-    length = 42;
-    CHECK(!jwt_es256_validate(verifier,
-                              document,
-                              kEs256Token,
-                              {"x", -1},
-                              lit_str("aud"),
-                              1,
-                              payload,
-                              sizeof(payload),
-                              length));
-    CHECK_EQ(length, 0u);
-    CHECK_FALSE(document.valid);
-    length = 42;
-    CHECK(!jwt_es256_validate(verifier,
-                              document,
-                              kEs256Token,
-                              lit_str("iss"),
-                              {"x", INT64_MIN},
-                              1,
-                              payload,
-                              sizeof(payload),
-                              length));
     CHECK_EQ(length, 0u);
     CHECK_FALSE(document.valid);
 
@@ -166,7 +142,7 @@ TEST(jwt_es256, shard_activation_configuration_ownership_and_revocation) {
     REQUIRE(fixture.init());
     char policy_bytes[4096];
     json::Writer text{policy_bytes};
-    text.text({fixture.policy.ptr, fixture.policy.len - 1});
+    text.text({fixture.policy.ptr, fixture.policy.len.value() - 1});
     text.text(lit_str(R"(,"revokedJtis":["revoked"],"issuedAfter":100})"));
     REQUIRE(text.ok);
     const Str policy{policy_bytes, text.len};
@@ -190,7 +166,7 @@ TEST(jwt_es256, shard_activation_configuration_ownership_and_revocation) {
     for (u32 i = 0; i < sizeof(tails) / sizeof(tails[0]); ++i) {
         char claim_bytes[1024];
         json::Writer claims{claim_bytes, sizeof(claim_bytes)};
-        claims.text({test::Es256Fixture::claims.ptr, test::Es256Fixture::claims.len - 1});
+        claims.text({test::Es256Fixture::claims.ptr, test::Es256Fixture::claims.len.value() - 1});
         claims.text(tails[i]);
         REQUIRE(claims.ok);
         signed_token = fixture.sign(test::Es256Fixture::header, {claim_bytes, claims.len}, token);
@@ -210,7 +186,7 @@ TEST(jwt_es256, shard_activation_configuration_ownership_and_revocation) {
         2, policy, document, signed_token, 1700000000, payload, sizeof(payload), &length));
     Es256Policy invalid;
     json::Writer remote{policy_bytes};
-    remote.text({fixture.policy.ptr, fixture.policy.len - 1});
+    remote.text({fixture.policy.ptr, fixture.policy.len.value() - 1});
     remote.text(lit_str(R"(,"remoteJwks":{}})"));
     CHECK(!invalid.load({policy_bytes, remote.len}));
 }
@@ -222,7 +198,7 @@ int main(int argc, char** argv) {
         if (!fixture.init()) return 1;
         char output[16384], policy[4096], token[4096];
         json::Writer trust{policy, sizeof(policy)};
-        trust.text({fixture.policy.ptr, fixture.policy.len - 1});
+        trust.text({fixture.policy.ptr, fixture.policy.len.value() - 1});
         trust.text(
             lit_str(R"(,"revokedJtis":["revoked"],"issuedAfter":100,"requiredType":"at+jwt"})"));
         json::Writer result{output, sizeof(output)};
@@ -276,7 +252,7 @@ int main(int argc, char** argv) {
 
 static Str policy_with_type_options(test::Es256Fixture& fixture, Str options, char* bytes) {
     json::Writer writer{bytes, Es256Policy::kMaxText};
-    writer.text({fixture.policy.ptr, fixture.policy.len - 1});
+    writer.text({fixture.policy.ptr, fixture.policy.len.value() - 1});
     writer.text(options);
     writer.put('}');
     return writer.ok ? Str{bytes, writer.len} : Str{};
@@ -327,7 +303,7 @@ TEST(jwt_es256, explicit_type_binds_protected_header_before_identity_publication
             item.header,
             lit_str(R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200,"typ":"at+jwt"})"),
             token);
-        REQUIRE(value.len);
+        REQUIRE(value.len.value());
         for (u32 shard = 0; shard < 2; ++shard) {
             for (u32 policy = 0; policy < 2; ++policy) {
                 json::Document document;
@@ -350,7 +326,7 @@ TEST(jwt_es256, explicit_type_binds_protected_header_before_identity_publication
                 if (!accepted) {
                     CHECK_EQ(length, 0u);
                     CHECK_EQ(document.count, 0u);
-                    CHECK_EQ(document.source.len, 0u);
+                    CHECK_EQ(document.source.len.value(), 0u);
                 }
             }
         }
@@ -361,7 +337,7 @@ TEST(jwt_es256, explicit_type_binds_protected_header_before_identity_publication
     Str value = other.sign(lit_str(R"({"alg":"ES256","kid":"current","typ":"at+jwt"})"),
                            lit_str(R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200})"),
                            token);
-    REQUIRE(value.len);
+    REQUIRE(value.len.value());
     json::Document document;
     u32 length = 99;
     CHECK(!policies.verify(0, typed, document, value, 100, payload, sizeof(payload), &length));
@@ -404,8 +380,8 @@ TEST(jwt_es256, explicit_type_configuration_is_bounded_owned_and_strict) {
         Es256Policy policy;
         CHECK_EQ(policy.load(text), size == 128);
         if (size != 128) continue;
-        __builtin_memset(bytes, '!', text.len);
-        CHECK_EQ(policy.required_type().len, 128u);
+        __builtin_memset(bytes, '!', text.len.value());
+        CHECK_EQ(policy.required_type().len.value(), 128u);
         for (u32 i = 0; i < 128; ++i) CHECK_EQ(policy.required_type().ptr[i], 'a');
         // The bound applies to decoded bytes; actual token verification must agree.
         char header[512], token[4096], payload[8192];
@@ -418,7 +394,7 @@ TEST(jwt_es256, explicit_type_configuration_is_bounded_owned_and_strict) {
             fixture.sign({header, head.len},
                          lit_str(R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200})"),
                          token);
-        REQUIRE(value.len);
+        REQUIRE(value.len.value());
         Es256VerifierSet keys;
         REQUIRE(keys.init(policy.keys()));
         json::Document document;
@@ -436,7 +412,7 @@ TEST(jwt_es256, explicit_type_configuration_is_bounded_owned_and_strict) {
                                      selected,
                                      policy.required_type()));
         CHECK(selected.eq(lit_str("current")));
-        for (Str bad : {Str{"x", -1}, Str{"x", INT64_MIN}, Str{nullptr, 1}}) {
+        for (Str bad : {Str{nullptr, 1}}) {
             selected = lit_str("stale");
             length = 42;
             CHECK(!jwt_es256_validate_set(keys,
@@ -450,7 +426,7 @@ TEST(jwt_es256, explicit_type_configuration_is_bounded_owned_and_strict) {
                                           length,
                                           selected,
                                           bad));
-            CHECK_EQ(selected.len, 0u);
+            CHECK_EQ(selected.len.value(), 0u);
             CHECK_EQ(length, 0u);
             CHECK(!document.valid);
         }
@@ -466,7 +442,7 @@ TEST(jwt_es256, explicit_type_configuration_is_bounded_owned_and_strict) {
                                       length,
                                       selected,
                                       {nullptr, 1}));
-        CHECK_EQ(selected.len, 0u);
+        CHECK_EQ(selected.len.value(), 0u);
         CHECK_EQ(length, 0u);
         CHECK(!document.valid);
     }
@@ -490,15 +466,15 @@ TEST(jwt_es256, failed_type_policy_does_not_leak_into_separately_trusted_jwks_im
         REQUIRE(document.string(document.nodes[node].key, name));
         if (Str{document.scratch, name.len}.eq(lit_str("jwks"))) jwks = document.raw(node);
     }
-    REQUIRE(jwks.len);
+    REQUIRE(jwks.len.value());
     const Str ids[] = {lit_str("current")};
     REQUIRE(policy.load_jwks(jwks, lit_str("issuer"), lit_str("gateway"), ids, 1));
-    CHECK_EQ(policy.required_type().len, 0u);
+    CHECK_EQ(policy.required_type().len.value(), 0u);
     Es256VerifierSet keys;
     REQUIRE(keys.init(policy.keys()));
     char token[4096], payload[8192];
     const Str value = fixture.sign(test::Es256Fixture::header, test::Es256Fixture::claims, token);
-    REQUIRE(value.len);
+    REQUIRE(value.len.value());
     Str selected;
     u32 length = 0;
     CHECK(jwt_es256_validate_set(keys,

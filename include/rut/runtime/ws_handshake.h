@@ -13,8 +13,8 @@ inline constexpr u32 kWsHandshakeAcceptLength = 28;
 
 // RFC 6455 subprotocol identifiers are nonempty, case-sensitive HTTP tokens.
 inline bool ws_valid_subprotocol(Str value) {
-    if (value.ptr == nullptr || value.len == 0) return false;
-    for (u32 i = 0; i < value.len; i++)
+    if (value.ptr == nullptr || value.len.value() == 0) return false;
+    for (u32 i = 0; i < value.len.value(); i++)
         if (!is_http_tchar(static_cast<u8>(value.ptr[i]))) return false;
     return true;
 }

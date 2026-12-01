@@ -967,14 +967,14 @@ private:
             const auto& p = strict_local_response_policies[i];
             const Str fields[] = {p.reason, p.content_type, p.server, p.body};
             for (const Str field : fields) {
-                if (field.len > kMaxStrictLocalResponsePolicyBytes - total) return 0;
-                total += field.len;
+                if (field.len.value() > kMaxStrictLocalResponsePolicyBytes - total) return 0;
+                total += field.len.value();
             }
         }
         const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
         for (const Str field : fields) {
-            if (field.len > kMaxStrictLocalResponsePolicyBytes - total) return 0;
-            total += field.len;
+            if (field.len.value() > kMaxStrictLocalResponsePolicyBytes - total) return 0;
+            total += field.len.value();
         }
         if (!strict_local_response_policies.push(policy)) return 0;
         return static_cast<u16>(strict_local_response_policies.len);
@@ -1019,8 +1019,8 @@ public:
             const Str fields[] = {
                 p.reason, p.server, p.content_type, p.static_authority, p.target_path, p.body};
             for (const Str field : fields) {
-                if (field.len > kRedirectPolicyBytes - total) return 0;
-                total += field.len;
+                if (field.len.value() > kRedirectPolicyBytes - total) return 0;
+                total += field.len.value();
             }
         }
         const Str fields[] = {policy.reason,
@@ -1030,8 +1030,8 @@ public:
                               policy.target_path,
                               policy.body};
         for (const Str field : fields) {
-            if (field.len > kRedirectPolicyBytes - total) return 0;
-            total += field.len;
+            if (field.len.value() > kRedirectPolicyBytes - total) return 0;
+            total += field.len.value();
         }
         if (!redirect_policies.push(policy)) return 0;
         return static_cast<u16>(redirect_policies.len);

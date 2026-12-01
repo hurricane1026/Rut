@@ -159,8 +159,8 @@ static_assert(offsetof(StrictLocalResponsePolicySpec, server) == 40);
 static_assert(offsetof(StrictLocalResponsePolicySpec, body) == 56);
 
 inline bool strict_local_response_safe_text(Str value, u32 cap) {
-    if (value.ptr == nullptr || value.len <= 0 || value.len > cap) return false;
-    for (u32 i = 0; i < value.len; i++) {
+    if (value.ptr == nullptr || value.len.value() <= 0 || value.len.value() > cap) return false;
+    for (u32 i = 0; i < value.len.value(); i++) {
         const u8 c = static_cast<u8>(value.ptr[i]);
         if (c < 0x20 || c == 0x7f) return false;
     }
@@ -168,14 +168,14 @@ inline bool strict_local_response_safe_text(Str value, u32 cap) {
 }
 
 inline bool strict_local_response_body_valid(Str value) {
-    return value.len >= 0 && (value.ptr != nullptr || value.len == 0) &&
-           value.len <= kMaxStrictLocalResponseBodyLen;
+    return (value.ptr != nullptr || value.len.value() == 0) &&
+           value.len.value() <= kMaxStrictLocalResponseBodyLen;
 }
 
 inline bool strict_local_response_content_type_valid(Str value) {
-    return value.ptr != nullptr && value.len >= 1 &&
-           value.len <= kMaxStrictLocalResponseContentTypeLen &&
-           validate_response_header("Content-Type", 12, value.ptr, value.len) ==
+    return value.ptr != nullptr && value.len.value() >= 1 &&
+           value.len.value() <= kMaxStrictLocalResponseContentTypeLen &&
+           validate_response_header("Content-Type", 12, value.ptr, value.len.value()) ==
                HttpHeaderValidation::Ok;
 }
 
@@ -208,7 +208,7 @@ inline StrictLocalResponseProfile strict_local_response_policy_profile(
         if (policy.header_order != StrictLocalResponseHeaderOrder::Synthesized ||
             !policy.reason.eq(lit_str("No Content")) ||
             policy.head_mode != StrictLocalResponseHeadMode::SuppressBody ||
-            policy.content_type.len != 0 || policy.body.len != 0)
+            policy.content_type.len.value() != 0 || policy.body.len.value() != 0)
             return StrictLocalResponseProfile::Invalid;
         return StrictLocalResponseProfile::NoContent204;
     }
@@ -216,8 +216,8 @@ inline StrictLocalResponseProfile strict_local_response_policy_profile(
     // Envoy H1 no-route 404: closed to the LegacyError (4xx/5xx) base profile,
     // empty body, no content-type at all.
     if (policy.header_order == StrictLocalResponseHeaderOrder::DateServerLength) {
-        if (profile != StrictLocalResponseProfile::LegacyError || policy.content_type.len != 0 ||
-            policy.body.len != 0)
+        if (profile != StrictLocalResponseProfile::LegacyError ||
+            policy.content_type.len.value() != 0 || policy.body.len.value() != 0)
             return StrictLocalResponseProfile::Invalid;
         return StrictLocalResponseProfile::EmptyError;
     }
@@ -227,7 +227,8 @@ inline StrictLocalResponseProfile strict_local_response_policy_profile(
     if (profile == StrictLocalResponseProfile::Representation200) {
         if (policy.header_order != StrictLocalResponseHeaderOrder::Synthesized ||
             !policy.reason.eq(lit_str("OK")) || !policy.content_type.eq(lit_str("text/plain")) ||
-            policy.head_mode != StrictLocalResponseHeadMode::SuppressBody || policy.body.len == 0)
+            policy.head_mode != StrictLocalResponseHeadMode::SuppressBody ||
+            policy.body.len.value() == 0)
             return StrictLocalResponseProfile::Invalid;
         return StrictLocalResponseProfile::Representation200;
     }
@@ -289,7 +290,7 @@ inline bool strict_local_response_policy_table_valid_impl(
         const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
         for (const Str field : fields) {
             range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> field_len;
-            if (!field_len.try_set(field.len)) return false;
+            if (!field_len.try_set(field.len.value())) return false;
             const auto kFieldEnd = total_bytes + field_len;
             if (kFieldEnd > kMaxStrictLocalResponsePolicyBytes) return false;
             if (!total_bytes.try_set(kFieldEnd.value())) return false;
@@ -366,7 +367,7 @@ inline bool strict_local_response_source_table_valid_impl(
         const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
         for (const Str field : fields) {
             range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> field_len;
-            if (!field_len.try_set(field.len)) return false;
+            if (!field_len.try_set(field.len.value())) return false;
             const auto kFieldEnd = total_bytes + field_len;
             if (kFieldEnd > kMaxStrictLocalResponsePolicyBytes) return false;
             if (!total_bytes.try_set(kFieldEnd.value())) return false;

@@ -191,14 +191,15 @@ inline bool valid_string_instruction(const Function& fn, const Instruction& inst
         const Type* t = fn.values[inst.result.id].type;
         return t && t->kind == TypeKind::Optional && !t->struct_def && t->inner &&
                t->inner->kind == TypeKind::Str && !t->inner->inner && !t->inner->struct_def &&
-               (regex ? inst.imm.str_val.ptr && inst.imm.str_val.len > 0 &&
-                            inst.imm.str_val.len <= 1024
+               (regex ? inst.imm.str_val.ptr && inst.imm.str_val.len.value() > 0 &&
+                            inst.imm.str_val.len.value() <= 1024
                       : inst.imm.i32_val >= 0 && inst.imm.i32_val <= 2);
     }
     if (inst.op == Opcode::StrRegexCapture) {
         if (inst.operand_count != 2 || inst.extra_operands || !fn.values || !fn.blocks ||
-            !inst.imm.str_val.ptr || inst.imm.str_val.len == 0 || inst.imm.str_val.len > 1024 ||
-            inst.result == kNoValue || inst.result.id >= fn.value_count)
+            !inst.imm.str_val.ptr || inst.imm.str_val.len.value() == 0 ||
+            inst.imm.str_val.len.value() > 1024 || inst.result == kNoValue ||
+            inst.result.id >= fn.value_count)
             return false;
         const auto exact = [&](ValueId id, TypeKind kind) {
             if (id == kNoValue || id.id >= fn.value_count) return false;
@@ -1057,10 +1058,10 @@ inline bool valid_collected_instruction(const Function& fn, const Instruction& i
     }
     if (header_all || kQueryAll) {
         if (result->kind != TypeKind::Optional || array->inner->kind != TypeKind::Str ||
-            !inst.imm.str_val.ptr || !inst.imm.str_val.len)
+            !inst.imm.str_val.ptr || !inst.imm.str_val.len.value())
             return false;
         if (kQueryAll) return http_query_name_valid(inst.imm.str_val);
-        for (u32 i = 0; i < inst.imm.str_val.len; ++i)
+        for (u32 i = 0; i < inst.imm.str_val.len.value(); ++i)
             if (!is_http_tchar(static_cast<u8>(inst.imm.str_val.ptr[i]))) return false;
         return true;
     }

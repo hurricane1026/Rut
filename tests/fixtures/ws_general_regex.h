@@ -101,7 +101,7 @@ void check(const Config& config, TestCase* _tc) {
         auto result = handler(conn.get(),
                               WsOpcode::Binary,
                               reinterpret_cast<const u8*>(item.input.ptr),
-                              item.input.len,
+                              item.input.len.value(),
                               item.client);
         CHECK(result == item.action);
         if (item.action == WsFrameAction::ForwardDynamic) {

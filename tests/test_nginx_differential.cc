@@ -3414,7 +3414,7 @@ static bool child_exit_readiness_diagnostic_self_check() {
         if (length < 0 || static_cast<size_t>(length) >= sizeof(source)) return false;
         const auto parsed =
             rut::nginx::parse_http_profile({source, static_cast<u32>(static_cast<size_t>(length))});
-        return parsed && parsed.value().access_log.path.len ==
+        return parsed && parsed.value().access_log.path.len.value() ==
                              strlen(temporary_path) + sizeof("/nginx-access.log") - 1u;
     };
     const auto check_root = [&](const char* configured, const char* expected) {
@@ -14192,7 +14192,7 @@ static bool capture_generated_exact_local_return204_order(
     const uintptr_t source_base = reinterpret_cast<uintptr_t>(fragment.data());
     const auto same_source_base = [&](rut::Str value, rut::Span span) {
         return value.ptr != nullptr && span.end >= span.start &&
-               span.end - span.start == value.len &&
+               span.end - span.start == value.len.value() &&
                reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
     };
     if (root_location_offset == std::string::npos || root_path_offset == std::string::npos ||
@@ -14227,7 +14227,7 @@ static bool capture_generated_exact_local_return204_order(
         return false;
     }
     const rut::Str generated = lowered.value().view();
-    generated_source.assign(generated.ptr, generated.len);
+    generated_source.assign(generated.ptr, generated.len.value());
     const auto count_literal = [&](const std::string& literal) {
         size_t count = 0;
         for (size_t offset = 0;;) {
@@ -14264,7 +14264,7 @@ static bool capture_generated_exact_local_return204_order(
         generated_source.find("nginx_compat") != std::string::npos ||
         !generated_exact_return204_source_is_query_free(generated_source) ||
         !generated_exact_return204_source_has_normalized_static_selector(generated_source) ||
-        !write_file(temp.source, generated.ptr, generated.len)) {
+        !write_file(temp.source, generated.ptr, generated.len.value())) {
         error =
             "#324 output was not exactly one public strict /static selector plus the canonical "
             "ordinary root-forward route set";
@@ -14942,7 +14942,7 @@ static bool run_bounded_no_content_differential_parser_self_checks(std::string& 
         return false;
     }
     const rut::Str view = lowered.value().view();
-    const std::string canonical(view.ptr, view.len);
+    const std::string canonical(view.ptr, view.len.value());
     const auto rejects_source = [&](std::string value) {
         std::string detail;
         return !validate_bounded_no_content_generated_source(value, 54320u, 54321u, detail);
@@ -15014,7 +15014,7 @@ static bool capture_generated_bounded_no_content_path_order(
     const uintptr_t source_base = reinterpret_cast<uintptr_t>(fragment.data());
     const auto same_source = [&](rut::Str value, rut::Span span) {
         return value.ptr != nullptr && span.end >= span.start &&
-               span.end - span.start == value.len &&
+               span.end - span.start == value.len.value() &&
                reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
     };
     if (root_location == std::string::npos || root_path == std::string::npos ||
@@ -15046,10 +15046,10 @@ static bool capture_generated_bounded_no_content_path_order(
         return false;
     }
     const rut::Str output = lowered.value().view();
-    generated_source.assign(output.ptr, output.len);
+    generated_source.assign(output.ptr, output.len.value());
     if (!validate_bounded_no_content_generated_source(
             generated_source, frontend_port, backend_port, error) ||
-        !write_file(temp.source, output.ptr, output.len))
+        !write_file(temp.source, output.ptr, output.len.value()))
         return false;
     std::fill(fragment.begin(), fragment.end(), '\0');
     if (!std::all_of(fragment.begin(), fragment.end(), [](char byte) { return byte == '\0'; })) {
@@ -15480,7 +15480,7 @@ static bool run_bounded_no_content_four_way_self_checks(std::string& error) {
         const auto lowered = rut::nginx::lower_to_rut(parsed.value());
         if (!lowered) return false;
         const rut::Str view = lowered.value().view();
-        sources[i].assign(view.ptr, view.len);
+        sources[i].assign(view.ptr, view.len.value());
     }
     if (!validate_bounded_no_content_four_way(values, sources, ports, error)) return false;
     const auto rejects = [&](BoundedExactLocalPathOracleObservation mutated[4],
@@ -18272,7 +18272,7 @@ static bool run_trailing_slash_no_content_differential_parser_self_checks(std::s
         return false;
     }
     const rut::Str view = lowered.value().view();
-    const std::string canonical(view.ptr, view.len);
+    const std::string canonical(view.ptr, view.len.value());
     const auto rejects_source = [&](std::string value) {
         std::string detail;
         return !validate_trailing_slash_no_content_generated_source(value, 54320u, 54321u, detail);
@@ -18343,7 +18343,7 @@ static bool capture_generated_trailing_slash_no_content_order(
     const uintptr_t source_base = reinterpret_cast<uintptr_t>(fragment.data());
     const auto same_source = [&](rut::Str value, rut::Span span) {
         return value.ptr != nullptr && span.end >= span.start &&
-               span.end - span.start == value.len &&
+               span.end - span.start == value.len.value() &&
                reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
     };
     if (root_location == std::string::npos || root_path == std::string::npos ||
@@ -18376,10 +18376,10 @@ static bool capture_generated_trailing_slash_no_content_order(
         return false;
     }
     const rut::Str output = lowered.value().view();
-    generated_source.assign(output.ptr, output.len);
+    generated_source.assign(output.ptr, output.len.value());
     if (!validate_trailing_slash_no_content_generated_source(
             generated_source, frontend_port, backend_port, error) ||
-        !write_file(temp.source, output.ptr, output.len))
+        !write_file(temp.source, output.ptr, output.len.value()))
         return false;
     std::fill(fragment.begin(), fragment.end(), '\0');
     if (!std::all_of(fragment.begin(), fragment.end(), [](char byte) { return byte == '\0'; })) {
@@ -18844,7 +18844,7 @@ static bool run_trailing_slash_no_content_four_way_self_checks(std::string& erro
         const auto lowered = rut::nginx::lower_to_rut(parsed.value());
         if (!lowered) return false;
         const rut::Str view = lowered.value().view();
-        sources[i].assign(view.ptr, view.len);
+        sources[i].assign(view.ptr, view.len.value());
     }
     if (!validate_trailing_slash_no_content_four_way(values, sources, ports, error)) return false;
     const auto rejects = [&](NormalizedExactTrailingSlashOracleObservation mutated[4],
@@ -19205,7 +19205,7 @@ static bool run_max_boundary_generated_parser_self_checks(std::string& error) {
             return false;
         }
         const rut::Str view = lowered.value().view();
-        const std::string canonical(view.ptr, view.len);
+        const std::string canonical(view.ptr, view.len.value());
         const auto rejects_source = [&](std::string value) {
             std::string detail;
             return !validate_max_boundary_generated_source(value, 54330u, 54331u, trailing, detail);
@@ -19289,7 +19289,7 @@ static bool capture_generated_max_boundary_side(u16 frontend_port,
     const uintptr_t source_base = reinterpret_cast<uintptr_t>(fragment.data());
     const auto same_source = [&](rut::Str value, rut::Span span) {
         return value.ptr != nullptr && span.end >= span.start &&
-               span.end - span.start == value.len &&
+               span.end - span.start == value.len.value() &&
                reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
     };
     const rut::Str expected_path{key.data(), static_cast<u32>(key.size())};
@@ -19322,10 +19322,10 @@ static bool capture_generated_max_boundary_side(u16 frontend_port,
         return false;
     }
     const rut::Str output = lowered.value().view();
-    generated_source.assign(output.ptr, output.len);
+    generated_source.assign(output.ptr, output.len.value());
     if (!validate_max_boundary_generated_source(
             generated_source, frontend_port, backend_port, trailing, error) ||
-        !write_file(temp.source, output.ptr, output.len))
+        !write_file(temp.source, output.ptr, output.len.value()))
         return false;
     std::fill(fragment.begin(), fragment.end(), '\0');
     if (!std::all_of(fragment.begin(), fragment.end(), [](char byte) { return byte == '\0'; })) {
@@ -19752,7 +19752,7 @@ static bool run_max_boundary_four_way_self_checks(std::string& error) {
             return false;
         }
         const rut::Str view = lowered.value().view();
-        sources[i].assign(view.ptr, view.len);
+        sources[i].assign(view.ptr, view.len.value());
     }
     if (!validate_max_boundary_four_way(values, sources, ports, error)) return false;
     const auto rejects = [&](MaxBoundaryNoContentObservation mutated[4],
@@ -20693,7 +20693,7 @@ static bool run_bodyful_normalized_generated_self_checks(std::string& error) {
         return false;
     }
     const rut::Str view = lowered.value().view();
-    const std::string canonical(view.ptr, view.len);
+    const std::string canonical(view.ptr, view.len.value());
     const auto replace_once =
         [](std::string value, const std::string& from, const std::string& to) {
             const size_t offset = value.find(from);
@@ -20949,7 +20949,7 @@ static bool capture_generated_bodyful_normalized_exact_side(
     const uintptr_t source_base = reinterpret_cast<uintptr_t>(fragment.data());
     const auto same_source = [&](rut::Str value, rut::Span span) {
         return value.ptr != nullptr && span.end >= span.start &&
-               span.end - span.start == value.len &&
+               span.end - span.start == value.len.value() &&
                reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
     };
     if (root_location == std::string::npos || root_path == std::string::npos ||
@@ -20984,10 +20984,10 @@ static bool capture_generated_bodyful_normalized_exact_side(
         return false;
     }
     const rut::Str output = lowered.value().view();
-    generated_source.assign(output.ptr, output.len);
+    generated_source.assign(output.ptr, output.len.value());
     if (!validate_bodyful_normalized_generated_source(
             generated_source, frontend_port, backend_port, error) ||
-        !write_file(temp.source, output.ptr, output.len))
+        !write_file(temp.source, output.ptr, output.len.value()))
         return false;
     std::fill(fragment.begin(), fragment.end(), '\0');
     if (!std::all_of(fragment.begin(), fragment.end(), [](char byte) { return byte == '\0'; })) {
@@ -21466,7 +21466,7 @@ static bool run_bodyful_normalized_four_way_self_checks(std::string& error) {
         const auto lowered = rut::nginx::lower_to_rut(parsed.value());
         if (!lowered) return false;
         const rut::Str view = lowered.value().view();
-        sources[i].assign(view.ptr, view.len);
+        sources[i].assign(view.ptr, view.len.value());
     }
     if (!validate_bodyful_normalized_four_way(values, sources, ports, error)) return false;
     const auto rejects = [&](BodyfulNormalizedExactObservation changed[4],
@@ -21683,11 +21683,11 @@ static bool capture_generated_exact_local_body_space_order(
         proxy.address[0] != 127 || proxy.address[1] != 0 || proxy.address[2] != 0 ||
         proxy.address[3] != 1 || proxy.port != backend_port || !exact.present ||
         !exact.path.eq(rut::lit_str("/static")) || exact.path.ptr != exact_path ||
-        exact.path_span.end - exact.path_span.start != exact.path.len ||
+        exact.path_span.end - exact.path_span.start != exact.path.len.value() ||
         exact.span.start >= exact.path_span.start || exact.span.end <= response.span.end ||
         response.status != 200 || !response.body.eq(rut::lit_str("hello world")) ||
         response.body.ptr != body ||
-        response.body_span.end - response.body_span.start != response.body.len ||
+        response.body_span.end - response.body_span.start != response.body.len.value() ||
         response.span.start >= response.body_span.start ||
         response.span.end <= response.body_span.end || response.body_span.start == 0 ||
         response.body_span.end >= fragment.size() ||
@@ -21703,7 +21703,7 @@ static bool capture_generated_exact_local_body_space_order(
         return false;
     }
     const rut::Str generated = lowered.value().view();
-    generated_source.assign(generated.ptr, generated.len);
+    generated_source.assign(generated.ptr, generated.len.value());
     const auto count_literal = [&](const std::string& literal) {
         size_t count = 0;
         for (size_t offset = 0;;) {
@@ -21730,7 +21730,7 @@ static bool capture_generated_exact_local_body_space_order(
         generated_source.find("nginx::") != std::string::npos ||
         generated_source.find("nginx_compat") != std::string::npos ||
         generated_source.find("workaround") != std::string::npos ||
-        !write_file(temp.source, generated.ptr, generated.len)) {
+        !write_file(temp.source, generated.ptr, generated.len.value())) {
         error =
             "#321 converter output was not one normalized /static local route plus unchanged root";
         return false;
@@ -22083,16 +22083,16 @@ static bool capture_generated_exact_local_body_multiple_space_order(
     if (strlen(spec.body) != spec.content_length || server.span.start != 0 ||
         server.span.end != fragment.size() - 1u || server.listen.port != frontend_port ||
         !root.path.eq(rut::lit_str("/")) || root.path.ptr != root_path ||
-        root.path_span.end - root.path_span.start != root.path.len || proxy.has_uri ||
+        root.path_span.end - root.path_span.start != root.path.len.value() || proxy.has_uri ||
         proxy.address[0] != 127 || proxy.address[1] != 0 || proxy.address[2] != 0 ||
         proxy.address[3] != 1 || proxy.port != backend_port || !exact.present ||
         !exact.path.eq(rut::lit_str("/static")) || exact.path.ptr != exact_path ||
-        exact.path_span.end - exact.path_span.start != exact.path.len ||
+        exact.path_span.end - exact.path_span.start != exact.path.len.value() ||
         exact.span.start >= exact.path_span.start || exact.span.end <= response.span.end ||
-        response.status != 200 || response.body.len != spec.content_length ||
+        response.status != 200 || response.body.len.value() != spec.content_length ||
         memcmp(response.body.ptr, spec.body, spec.content_length) != 0 ||
         response.body.ptr != body ||
-        response.body_span.end - response.body_span.start != response.body.len ||
+        response.body_span.end - response.body_span.start != response.body.len.value() ||
         response.span.start >= response.body_span.start ||
         response.span.end <= response.body_span.end || response.body_span.start == 0 ||
         response.body_span.end >= fragment.size() ||
@@ -22108,7 +22108,7 @@ static bool capture_generated_exact_local_body_multiple_space_order(
         return false;
     }
     const rut::Str generated = lowered.value().view();
-    generated_source.assign(generated.ptr, generated.len);
+    generated_source.assign(generated.ptr, generated.len.value());
     const auto count_literal = [&](const std::string& literal) {
         size_t count = 0;
         for (size_t offset = 0;;) {
@@ -22139,7 +22139,7 @@ static bool capture_generated_exact_local_body_multiple_space_order(
         generated_source.find("nginx::") != std::string::npos ||
         generated_source.find("nginx_compat") != std::string::npos ||
         generated_source.find("workaround") != std::string::npos ||
-        !write_file(temp.source, generated.ptr, generated.len)) {
+        !write_file(temp.source, generated.ptr, generated.len.value())) {
         error =
             "#322 output was not one ordinary normalized /static body plus unchanged root forward";
         return false;
@@ -22541,10 +22541,11 @@ static bool capture_generated_bounded_exact_local_path_order(
         proxy.address[3] != 1 || proxy.port != backend_port || !exact.present ||
         !exact.path.eq(rut::lit_str("/healthz")) ||
         exact.path.ptr != fragment.data() + exact.path_span.start ||
-        exact.path_span.end - exact.path_span.start != exact.path.len ||
+        exact.path_span.end - exact.path_span.start != exact.path.len.value() ||
         exact.response.status != 200 || !exact.response.body.eq(rut::lit_str("successor-static")) ||
         exact.response.body.ptr != fragment.data() + exact.response.body_span.start ||
-        exact.response.body_span.end - exact.response.body_span.start != exact.response.body.len ||
+        exact.response.body_span.end - exact.response.body_span.start !=
+            exact.response.body.len.value() ||
         server.exact_absolute_redirect.present) {
         error = "#318 shared fragment did not reach the genuine bounded /healthz semantic model";
         return false;
@@ -22555,7 +22556,7 @@ static bool capture_generated_bounded_exact_local_path_order(
         return false;
     }
     const rut::Str generated = lowered.value().view();
-    generated_source.assign(generated.ptr, generated.len);
+    generated_source.assign(generated.ptr, generated.len.value());
     const auto count_literal = [&](const std::string& literal) {
         size_t count = 0;
         for (size_t offset = 0;;) {
@@ -22579,7 +22580,7 @@ static bool capture_generated_bounded_exact_local_path_order(
         generated_source.find("nginx::") != std::string::npos ||
         generated_source.find("nginx_compat") != std::string::npos ||
         generated_source.find("workaround") != std::string::npos ||
-        !write_file(temp.source, generated.ptr, generated.len)) {
+        !write_file(temp.source, generated.ptr, generated.len.value())) {
         error = "#318 converter output lost its single exact-local/root-forward ordinary-RUT shape";
         return false;
     }
@@ -23291,10 +23292,10 @@ static bool run_converter_api_non_root_proxy_uri_differential(
         server.location.path.ptr != fragment.data() + server.location.path_span.start ||
         !proxy.has_uri || !proxy.uri.eq(rut::lit_str("/v1/")) ||
         proxy.uri.ptr != fragment.data() + proxy.uri_span.start ||
-        proxy.uri_span.end - proxy.uri_span.start != proxy.uri.len || proxy.uri_span.line != 4u ||
-        proxy.uri_span.start < proxy.span.start || proxy.uri_span.end >= proxy.span.end ||
-        proxy.port != backend_port || server.exact_local_return.present ||
-        server.exact_absolute_redirect.present) {
+        proxy.uri_span.end - proxy.uri_span.start != proxy.uri.len.value() ||
+        proxy.uri_span.line != 4u || proxy.uri_span.start < proxy.span.start ||
+        proxy.uri_span.end >= proxy.span.end || proxy.port != backend_port ||
+        server.exact_local_return.present || server.exact_absolute_redirect.present) {
         error = "#316 shared fragment did not reach the genuine bounded /api/ -> /v1/ model";
         return false;
     }
@@ -23304,7 +23305,7 @@ static bool run_converter_api_non_root_proxy_uri_differential(
         return false;
     }
     const rut::Str generated = lowered.value().view();
-    const std::string rut_source(generated.ptr, generated.len);
+    const std::string rut_source(generated.ptr, generated.len.value());
     const auto count_literal = [&](const char* literal) {
         size_t count = 0;
         for (size_t offset = 0;;) {
@@ -23328,7 +23329,7 @@ static bool run_converter_api_non_root_proxy_uri_differential(
             "transform and automatic slash redirect";
         return false;
     }
-    if (!write_file(temp.source, generated.ptr, generated.len)) {
+    if (!write_file(temp.source, generated.ptr, generated.len.value())) {
         error = "failed to write #316 converter-generated ordinary RUT source verbatim";
         return false;
     }
@@ -23391,16 +23392,16 @@ static bool run_converter_service_root_proxy_uri_differential(
     const auto& proxy = location.proxy_pass;
     if (server.listen.port != frontend_port || !location.path.eq(rut::lit_str("/service/")) ||
         location.path.ptr != fragment.data() + location.path_span.start ||
-        location.path_span.end - location.path_span.start != location.path.len ||
+        location.path_span.end - location.path_span.start != location.path.len.value() ||
         location.path_span.line != 3u || location.path_span.col != 12u ||
         location.span.start >= location.path_span.start ||
         location.path_span.end >= proxy.span.start || !proxy.has_uri ||
         !proxy.uri.eq(rut::lit_str("/")) ||
         proxy.uri.ptr != fragment.data() + proxy.uri_span.start ||
-        proxy.uri_span.end - proxy.uri_span.start != proxy.uri.len || proxy.uri_span.line != 4u ||
-        proxy.uri_span.start < proxy.span.start || proxy.uri_span.end >= proxy.span.end ||
-        proxy.port != backend_port || server.exact_local_return.present ||
-        server.exact_absolute_redirect.present) {
+        proxy.uri_span.end - proxy.uri_span.start != proxy.uri.len.value() ||
+        proxy.uri_span.line != 4u || proxy.uri_span.start < proxy.span.start ||
+        proxy.uri_span.end >= proxy.span.end || proxy.port != backend_port ||
+        server.exact_local_return.present || server.exact_absolute_redirect.present) {
         error = "#317 shared fragment did not reach the genuine bounded /service/ -> / model";
         return false;
     }
@@ -23410,7 +23411,7 @@ static bool run_converter_service_root_proxy_uri_differential(
         return false;
     }
     const rut::Str generated = lowered.value().view();
-    const std::string rut_source(generated.ptr, generated.len);
+    const std::string rut_source(generated.ptr, generated.len.value());
     const auto count_literal = [&](const char* literal) {
         size_t count = 0;
         for (size_t offset = 0;;) {
@@ -23434,7 +23435,7 @@ static bool run_converter_service_root_proxy_uri_differential(
             "transform and automatic slash redirect";
         return false;
     }
-    if (!write_file(temp.source, generated.ptr, generated.len)) {
+    if (!write_file(temp.source, generated.ptr, generated.len.value())) {
         error = "failed to write #317 converter-generated ordinary RUT source verbatim";
         return false;
     }
@@ -23626,7 +23627,7 @@ static bool prepare_wildcard_service_no_uri_generated_side(
         const uintptr_t base = reinterpret_cast<uintptr_t>(fragment.data());
         const auto borrowed = [&](rut::Str value, rut::Span span) {
             return value.ptr != nullptr && span.end >= span.start &&
-                   span.end - span.start == value.len &&
+                   span.end - span.start == value.len.value() &&
                    reinterpret_cast<uintptr_t>(value.ptr) - span.start == base;
         };
         const u32 listen_line = listen_first ? 2u : 5u;
@@ -23651,7 +23652,7 @@ static bool prepare_wildcard_service_no_uri_generated_side(
             server.location.path_span.col != 12u || proxy.span.start != proxy_offset ||
             proxy.span.end != proxy_offset + proxy_directive.size() ||
             proxy.span.line != proxy_line || proxy.span.col != 5u || proxy.has_uri ||
-            proxy.uri.ptr != nullptr || proxy.uri.len != 0u || proxy.uri_span.start != 0u ||
+            proxy.uri.ptr != nullptr || proxy.uri.len.value() != 0u || proxy.uri_span.start != 0u ||
             proxy.uri_span.end != 0u || proxy.port != backend_port || proxy.address[0] != 127u ||
             proxy.address[1] != 0u || proxy.address[2] != 0u || proxy.address[3] != 1u ||
             server.exact_local_return.present || server.exact_no_content_return.present ||
@@ -23746,10 +23747,11 @@ static bool prepare_wildcard_service_no_uri_generated_side(
             return false;
         }
         const auto owned_by = [](rut::Str value, const char* pool, u32 used) {
-            if (value.ptr == nullptr || value.len == 0u || value.len > used) return false;
+            if (value.ptr == nullptr || value.len.value() == 0u || value.len.value() > used)
+                return false;
             const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
             const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
-            return address >= begin && address - begin <= used - value.len;
+            return address >= begin && address - begin <= used - value.len.value();
         };
         const auto owned_program_state_is_canonical = [&]() {
             if (!program.has_listener || !program.listener.valid() ||
@@ -23795,8 +23797,9 @@ static bool prepare_wildcard_service_no_uri_generated_side(
                 !redirect.reason.eq(rut::lit_str("Moved Permanently")) ||
                 !redirect.server.eq(rut::lit_str("nginx/1.29.7")) ||
                 !redirect.content_type.eq(rut::lit_str("text/html")) ||
-                redirect.static_authority.len != 0u ||
-                !redirect.target_path.eq(rut::lit_str("/service/")) || redirect.body.len != 169u)
+                redirect.static_authority.len.value() != 0u ||
+                !redirect.target_path.eq(rut::lit_str("/service/")) ||
+                redirect.body.len.value() != 169u)
                 return false;
             for (rut::Str value : {redirect.reason,
                                    redirect.server,
@@ -25343,10 +25346,11 @@ static bool prove_wildcard_max_no_uri_public_ownership(const std::string& source
             bundle_id = static_cast<u16>(bundle);
         }
     const auto owned_by = [](rut::Str value, const char* pool, u32 used) {
-        if (value.ptr == nullptr || value.len == 0u || value.len > used) return false;
+        if (value.ptr == nullptr || value.len.value() == 0u || value.len.value() > used)
+            return false;
         const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
         const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
-        return address >= begin && address - begin <= used - value.len;
+        return address >= begin && address - begin <= used - value.len.value();
     };
     const auto owned_state_is_canonical = [&]() {
         if (!program.has_listener || !program.listener.valid() ||
@@ -25533,7 +25537,7 @@ static bool capture_max_proxy_prefix_side(
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(borrowed_fragment.data());
         const auto same_source = [&](rut::Str value, rut::Span span) {
             return value.ptr != nullptr && span.end >= span.start &&
-                   span.end - span.start == value.len &&
+                   span.end - span.start == value.len.value() &&
                    reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
         };
         if (location_offset == std::string::npos || path_offset == std::string::npos ||
@@ -25555,7 +25559,8 @@ static bool capture_max_proxy_prefix_side(
                 !server.listen.value.eq({borrowed_fragment.data() + listener_value_offset,
                                          static_cast<u32>(listener_value.size())}) ||
                 !same_source(server.listen.value, server.listen.value_span))))) ||
-            location.path.len != 63u || !location.path.eq({max_proxy_prefix().data(), 63u}) ||
+            location.path.len.value() != 63u ||
+            !location.path.eq({max_proxy_prefix().data(), 63u}) ||
             location.path.ptr != borrowed_fragment.data() + path_offset ||
             !same_source(location.path, location.path_span) ||
             (profile.uses_target_transform &&
@@ -25563,7 +25568,7 @@ static bool capture_max_proxy_prefix_side(
               !same_source(proxy.uri, proxy.uri_span) ||
               proxy.uri.ptr != borrowed_fragment.data() + uri_offset)) ||
             (!profile.uses_target_transform &&
-             (proxy.has_uri || proxy.uri.ptr != nullptr || proxy.uri.len != 0u ||
+             (proxy.has_uri || proxy.uri.ptr != nullptr || proxy.uri.len.value() != 0u ||
               proxy.uri_span.start != 0u || proxy.uri_span.end != 0u || proxy.uri_span.line != 1u ||
               proxy.uri_span.col != 1u)) ||
             proxy.address[0] != 127u || proxy.address[1] != 0u || proxy.address[2] != 0u ||
@@ -25580,7 +25585,7 @@ static bool capture_max_proxy_prefix_side(
             return false;
         }
         const rut::Str output = lowered.value().view();
-        generated_source.assign(output.ptr, output.len);
+        generated_source.assign(output.ptr, output.len.value());
         if ((strict_boundary &&
              generated_source.size() !=
                  max_proxy_expected_source_size(frontend_port, backend_port, profile)) ||
@@ -25591,7 +25596,7 @@ static bool capture_max_proxy_prefix_side(
                                                         error,
                                                         exact_address_profile,
                                                         profile) ||
-            !write_file(temp.source, output.ptr, output.len))
+            !write_file(temp.source, output.ptr, output.len.value()))
             return false;
         if (strict_boundary) {
             rut::LoadedProgram loaded{};
@@ -26118,7 +26123,7 @@ static bool run_max_proxy_prefix_self_checks(std::string& error) {
         return false;
     }
     const rut::Str source_view = lowered.value().view();
-    const std::string source(source_view.ptr, source_view.len);
+    const std::string source(source_view.ptr, source_view.len.value());
     if (!validate_max_proxy_prefix_pair(values, source, kPorts, error)) return false;
     const auto rejects_pair = [&](MaxProxyPrefixObservation mutated[2],
                                   const std::string& changed_source,
@@ -26323,7 +26328,7 @@ static bool run_max_proxy_prefix_self_checks(std::string& error) {
         return false;
     }
     const rut::Str maximum_source_view = maximum_lowered.value().view();
-    const std::string maximum_source(maximum_source_view.ptr, maximum_source_view.len);
+    const std::string maximum_source(maximum_source_view.ptr, maximum_source_view.len.value());
     if (!validate_max_proxy_prefix_generated_source(
             maximum_source, 65535u, "255.255.255.255", 65535u, error))
         return false;
@@ -26749,16 +26754,17 @@ static bool capture_max_proxy_replacement_side(u16 frontend_port,
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(borrowed_fragment.data());
         const auto same_source = [&](rut::Str value, rut::Span span) {
             return value.ptr != nullptr && span.end >= span.start &&
-                   span.end - span.start == value.len &&
+                   span.end - span.start == value.len.value() &&
                    reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
         };
         if (location_offset == std::string::npos || path_offset == std::string::npos ||
             proxy_offset == std::string::npos || uri_offset == std::string::npos ||
-            server.listen.port != frontend_port || location.path.len != 5u ||
+            server.listen.port != frontend_port || location.path.len.value() != 5u ||
             !location.path.eq(rut::lit_str("/api/")) ||
             location.path.ptr != borrowed_fragment.data() + path_offset ||
             !same_source(location.path, location.path_span) || !proxy.has_uri ||
-            proxy.uri.len != 128u || !proxy.uri.eq({max_proxy_replacement().data(), 128u}) ||
+            proxy.uri.len.value() != 128u ||
+            !proxy.uri.eq({max_proxy_replacement().data(), 128u}) ||
             !same_source(proxy.uri, proxy.uri_span) ||
             proxy.uri.ptr != borrowed_fragment.data() + uri_offset || proxy.address[0] != 127u ||
             proxy.address[1] != 0u || proxy.address[2] != 0u || proxy.address[3] != 1u ||
@@ -26773,10 +26779,10 @@ static bool capture_max_proxy_replacement_side(u16 frontend_port,
             return false;
         }
         const rut::Str output = lowered.value().view();
-        generated_source.assign(output.ptr, output.len);
+        generated_source.assign(output.ptr, output.len.value());
         if (!validate_max_proxy_replacement_generated_source(
                 generated_source, frontend_port, "127.0.0.1", backend_port, error) ||
-            !write_file(temp.source, output.ptr, output.len))
+            !write_file(temp.source, output.ptr, output.len.value()))
             return false;
     }
     std::fill(borrowed_fragment.begin(), borrowed_fragment.end(), '\0');
@@ -27172,7 +27178,7 @@ static bool run_max_proxy_replacement_self_checks(std::string& error) {
         return false;
     }
     const rut::Str source_view = lowered.value().view();
-    const std::string source(source_view.ptr, source_view.len);
+    const std::string source(source_view.ptr, source_view.len.value());
     if (!validate_max_proxy_replacement_pair(values, source, kPorts, error)) return false;
     const auto rejects_pair = [&](MaxProxyReplacementObservation mutated[2],
                                   const std::string& changed_source,
@@ -27401,7 +27407,7 @@ static bool run_max_proxy_replacement_self_checks(std::string& error) {
         return false;
     }
     const rut::Str maximum_source_view = maximum_lowered.value().view();
-    const std::string maximum_source(maximum_source_view.ptr, maximum_source_view.len);
+    const std::string maximum_source(maximum_source_view.ptr, maximum_source_view.len.value());
     if (!validate_max_proxy_replacement_generated_source(
             maximum_source, 65535u, "255.255.255.255", 65535u, error))
         return false;
@@ -29706,7 +29712,7 @@ static bool run_rut_coalesced_ingress_gate_evidence(u16 frontend_port,
         return false;
     }
     const rut::Str generated = lowered.value().view();
-    const std::string source(generated.ptr, generated.len);
+    const std::string source(generated.ptr, generated.len.value());
     if (!validate_converter_coalesced_source(source) ||
         !write_file(temp.source, source.data(), source.size())) {
         error = "converter output lost the exact-ANY/root-forward ordinary-RUT shape";
@@ -31964,7 +31970,7 @@ static bool build_converter_exact_absolute_redirect_artifacts(u16 frontend_port,
         return false;
     }
     const rut::Str generated = lowered.value().view();
-    rut_source.assign(generated.ptr, generated.len);
+    rut_source.assign(generated.ptr, generated.len.value());
     if (rut_source.find("route GET \"/\" {\n    if req.pathOnly == \"/old\" {") ==
             std::string::npos ||
         rut_source.find("authority: .static, static_authority: \"redirect.example\"") ==
@@ -32557,7 +32563,7 @@ static bool run_converter_root_proxy_trace_differential(u16 frontend_port,
         return false;
     }
     const rut::Str generated = lowered.value().view();
-    const std::string rut_source(generated.ptr, generated.len);
+    const std::string rut_source(generated.ptr, generated.len.value());
     const auto count_literal = [&](const char* literal) {
         size_t count = 0;
         for (size_t offset = 0;;) {
@@ -32871,7 +32877,7 @@ static bool run_converter_api_proxy_trace_differential(u16 frontend_port,
         return false;
     }
     const rut::Str generated = lowered.value().view();
-    const std::string rut_source(generated.ptr, generated.len);
+    const std::string rut_source(generated.ptr, generated.len.value());
     const auto count_literal = [&](const char* literal) {
         size_t count = 0;
         for (size_t offset = 0;;) {
@@ -33438,7 +33444,7 @@ static bool run_converter_exact_local_differential(
         return false;
     }
     const rut::Str generated = lowered.value().view();
-    const std::string rut_source(generated.ptr, generated.len);
+    const std::string rut_source(generated.ptr, generated.len.value());
     const auto count_source_literal = [&](const char* literal) {
         size_t count = 0;
         for (size_t offset = 0;;) {
@@ -35489,10 +35495,11 @@ static bool capture_generated_normalized_exact_trailing_slash_order(
         proxy.address[3] != 1 || proxy.port != backend_port || !exact.present ||
         !exact.path.eq(rut::lit_str("/health/check/")) ||
         exact.path.ptr != fragment.data() + exact.path_span.start ||
-        exact.path_span.end - exact.path_span.start != exact.path.len ||
+        exact.path_span.end - exact.path_span.start != exact.path.len.value() ||
         exact.response.status != 200 || !exact.response.body.eq(rut::lit_str("successor-static")) ||
         exact.response.body.ptr != fragment.data() + exact.response.body_span.start ||
-        exact.response.body_span.end - exact.response.body_span.start != exact.response.body.len ||
+        exact.response.body_span.end - exact.response.body_span.start !=
+            exact.response.body.len.value() ||
         server.exact_absolute_redirect.present) {
         error = "#320 nginx text did not reach the genuine normalized exact semantic model";
         return false;
@@ -35503,7 +35510,7 @@ static bool capture_generated_normalized_exact_trailing_slash_order(
         return false;
     }
     const rut::Str generated = lowered.value().view();
-    generated_source.assign(generated.ptr, generated.len);
+    generated_source.assign(generated.ptr, generated.len.value());
     const auto count_literal = [&](const char* literal) {
         size_t count = 0;
         for (size_t offset = 0;;) {
@@ -38255,7 +38262,7 @@ static bool capture_generated_static_query_proxy_side(
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(borrowed_fragment.data());
         const auto same_source = [&](rut::Str value, rut::Span span) {
             return value.ptr != nullptr && span.end >= span.start &&
-                   span.end - span.start == value.len &&
+                   span.end - span.start == value.len.value() &&
                    reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
         };
         const std::string expected_listener_value = "127.0.0.1:" + std::to_string(frontend_port);
@@ -38289,10 +38296,10 @@ static bool capture_generated_static_query_proxy_side(
             return false;
         }
         const rut::Str output = lowered.value().view();
-        generated_source.assign(output.ptr, output.len);
+        generated_source.assign(output.ptr, output.len.value());
         if (!validate_static_query_proxy_generated_source(
                 generated_source, frontend_port, backend_port, error, profile) ||
-            !write_file(temp.source, output.ptr, output.len))
+            !write_file(temp.source, output.ptr, output.len.value()))
             return false;
     }
     std::fill(borrowed_fragment.begin(), borrowed_fragment.end(), '\0');
@@ -38349,14 +38356,15 @@ static bool capture_generated_static_query_proxy_side(
             }
         }
         const auto str_is_owned_by_transform_pool = [&](rut::Str value) {
-            if (value.ptr == nullptr || value.len == 0u ||
-                value.len > program.config.target_transform_bytes_used)
+            if (value.ptr == nullptr || value.len.value() == 0u ||
+                value.len.value() > program.config.target_transform_bytes_used)
                 return false;
             const uintptr_t pool =
                 reinterpret_cast<uintptr_t>(program.config.target_transform_bytes);
             const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
             return address >= pool && address - pool < program.config.target_transform_bytes_used &&
-                   value.len <= program.config.target_transform_bytes_used - (address - pool);
+                   value.len.value() <=
+                       program.config.target_transform_bytes_used - (address - pool);
         };
         const auto& owned_transform = program.config.target_transforms[0];
         const bool loaded_listener_exact =
@@ -38823,7 +38831,7 @@ static bool run_static_query_proxy_differential_self_checks(std::string& error) 
             return false;
         }
         const rut::Str output = lowered.value().view();
-        sources[side].assign(output.ptr, output.len);
+        sources[side].assign(output.ptr, output.len.value());
     }
     if (!validate_static_query_proxy_four_way(values, sources, error)) return false;
 
@@ -38947,8 +38955,8 @@ static bool run_static_query_proxy_differential_self_checks(std::string& error) 
         error = "#339 complete OPTIONS pre_route mutation failed in-memory RUT parsing at " +
                 std::to_string(diagnostic.span.line) + ":" + std::to_string(diagnostic.span.col) +
                 " code=" + std::to_string(static_cast<u32>(diagnostic.code));
-        if (diagnostic.detail.ptr != nullptr && diagnostic.detail.len != 0u)
-            error += " detail=" + std::string(diagnostic.detail.ptr, diagnostic.detail.len);
+        if (diagnostic.detail.ptr != nullptr && diagnostic.detail.len.value() != 0u)
+            error += " detail=" + std::string(diagnostic.detail.ptr, diagnostic.detail.len.value());
         return false;
     }
     std::unique_ptr<rut::AstFile> pre_route_ast_owned(pre_route_ast.value());
@@ -39076,7 +39084,7 @@ static bool run_zero_suffix_static_query_proxy_differential_self_checks(std::str
             return false;
         }
         const rut::Str output = lowered.value().view();
-        sources[side].assign(output.ptr, output.len);
+        sources[side].assign(output.ptr, output.len.value());
     }
     if (!validate_static_query_proxy_four_way(values, sources, error, profile)) return false;
 
@@ -39226,7 +39234,7 @@ static bool run_empty_query_proxy_differential_self_checks(std::string& error) {
         const auto lowered = rut::nginx::lower_to_rut(parsed.value());
         if (!lowered) return false;
         const rut::Str source = lowered.value().view();
-        output.assign(source.ptr, source.len);
+        output.assign(source.ptr, source.len.value());
         return true;
     };
     std::string sources[2];
@@ -39420,7 +39428,7 @@ static bool run_root_empty_query_proxy_differential_self_checks(std::string& err
         const auto lowered = rut::nginx::lower_to_rut(parsed.value());
         if (!lowered) return false;
         const rut::Str source = lowered.value().view();
-        output.assign(source.ptr, source.len);
+        output.assign(source.ptr, source.len.value());
         return true;
     };
     std::string sources[2];
@@ -44550,7 +44558,7 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
         };
         const auto same_source = [&](rut::Str text, rut::Span span) {
             return text.ptr != nullptr && span.end >= span.start &&
-                   span.end - span.start == text.len &&
+                   span.end - span.start == text.len.value() &&
                    reinterpret_cast<uintptr_t>(text.ptr) - span.start == source_base;
         };
         const u32 exact_line = exact_first ? 3u : 4u;
@@ -44638,10 +44646,10 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
             return false;
         }
         const rut::Str output = lowered.value().view();
-        generated_source.assign(output.ptr, output.len);
+        generated_source.assign(output.ptr, output.len.value());
         if (!validate_exact_loopback_fixed_redirect_generated_source(
                 generated_source, frontend_port, backend_port, error, redirect_status) ||
-            !write_file(temp.source, output.ptr, output.len)) {
+            !write_file(temp.source, output.ptr, output.len.value())) {
             if (error.empty()) error = "#350 failed to persist generated ordinary RUT";
             return false;
         }
@@ -48058,7 +48066,7 @@ static bool capture_generated_exact_loopback_prefix_root_side(
         const uintptr_t base = reinterpret_cast<uintptr_t>(borrowed_fragment.data());
         const auto owned_borrow = [&](rut::Str text, rut::Span span) {
             return text.ptr != nullptr && span.end >= span.start &&
-                   span.end - span.start == text.len &&
+                   span.end - span.start == text.len.value() &&
                    reinterpret_cast<uintptr_t>(text.ptr) - span.start == base;
         };
         const auto col_of = [&](size_t offset) {
@@ -48106,7 +48114,7 @@ static bool capture_generated_exact_loopback_prefix_root_side(
                              static_cast<u32>(strlen(profile.semantics->proxy_uri))}) ||
               proxy.uri_span.line != proxy_line || proxy.uri_span.col != col_of(uri_offset))) ||
             (!profile.uses_target_transform &&
-             (proxy.has_uri || proxy.uri.ptr != nullptr || proxy.uri.len != 0u ||
+             (proxy.has_uri || proxy.uri.ptr != nullptr || proxy.uri.len.value() != 0u ||
               proxy.uri_span.start != 0u || proxy.uri_span.end != 0u || proxy.uri_span.line != 1u ||
               proxy.uri_span.col != 1u)) ||
             proxy.address[0] != 127u || proxy.address[1] != 0u || proxy.address[2] != 0u ||
@@ -48128,12 +48136,12 @@ static bool capture_generated_exact_loopback_prefix_root_side(
             return false;
         }
         const rut::Str output = lowered.value().view();
-        generated_source.assign(output.ptr, output.len);
-        if (output.len !=
+        generated_source.assign(output.ptr, output.len.value());
+        if (output.len.value() !=
                 exact_loopback_prefix_expected_source_size(frontend_port, backend_port, profile) ||
             !validate_exact_loopback_prefix_root_generated_source(
                 generated_source, frontend_port, backend_port, error, profile) ||
-            !write_file(temp.source, output.ptr, output.len)) {
+            !write_file(temp.source, output.ptr, output.len.value())) {
             if (error.empty())
                 error = std::string(profile.issue) + " failed to persist generated ordinary RUT";
             return false;
@@ -48330,11 +48338,12 @@ static bool capture_generated_exact_loopback_prefix_root_side(
             return false;
         }
         const auto str_is_owned_by = [](rut::Str value, const char* pool, u32 used) {
-            if (value.ptr == nullptr || value.len == 0u || value.len > used) return false;
+            if (value.ptr == nullptr || value.len.value() == 0u || value.len.value() > used)
+                return false;
             const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
             const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
             return address >= begin && address - begin < used &&
-                   value.len <= used - (address - begin);
+                   value.len.value() <= used - (address - begin);
         };
         const auto forward_policies_are_owned_and_canonical = [&]() {
             if (request_policy_id != static_cast<u16>(rut::RequestPolicyId::Http11FixedStrip) ||
@@ -49253,12 +49262,14 @@ static bool run_exact_max_proxy_prefix_self_checks(
         make_exact_max_proxy_prefix_fragment(kPorts[2], "127.0.0.1", kPorts[3], profile);
     const auto parsed = rut::nginx::parse({fragment.data(), static_cast<u32>(fragment.size())});
     if (!parsed || parsed.value().listen.address != rut::ListenerAddress::IPv4Exact ||
-        parsed.value().listen.ipv4_host != 0x7f000001u || parsed.value().location.path.len != 63u ||
+        parsed.value().listen.ipv4_host != 0x7f000001u ||
+        parsed.value().location.path.len.value() != 63u ||
         parsed.value().location.proxy_pass.has_uri != profile.uses_target_transform ||
         (profile.uses_target_transform &&
          !parsed.value().location.proxy_pass.uri.eq(rut::lit_str("/"))) ||
-        (!profile.uses_target_transform && (parsed.value().location.proxy_pass.uri.ptr != nullptr ||
-                                            parsed.value().location.proxy_pass.uri.len != 0u))) {
+        (!profile.uses_target_transform &&
+         (parsed.value().location.proxy_pass.uri.ptr != nullptr ||
+          parsed.value().location.proxy_pass.uri.len.value() != 0u))) {
         error = std::string(profile.issue) +
                 " P63 self-check exact fragment did not retain the bounded semantic model";
         return false;
@@ -49705,7 +49716,7 @@ static bool run_wildcard_max_no_uri_prefix_self_checks(std::string& error) {
             const uintptr_t base = reinterpret_cast<uintptr_t>(fragment.data());
             const auto borrowed = [&](rut::Str value, rut::Span span) {
                 return value.ptr != nullptr && span.end >= span.start &&
-                       span.end - span.start == value.len &&
+                       span.end - span.start == value.len.value() &&
                        reinterpret_cast<uintptr_t>(value.ptr) - span.start == base;
             };
             if (endpoint_offset == std::string::npos || path_offset == std::string::npos ||
@@ -49721,10 +49732,11 @@ static bool run_wildcard_max_no_uri_prefix_self_checks(std::string& error) {
                 server.location.path_span.start != path_offset ||
                 proxy.span.start != proxy_offset ||
                 proxy.span.end != fragment.find(';', proxy_offset) + 1u || proxy.has_uri ||
-                proxy.uri.ptr != nullptr || proxy.uri.len != 0u || proxy.uri_span.start != 0u ||
-                proxy.uri_span.end != 0u || proxy.uri_span.line != 1u || proxy.uri_span.col != 1u ||
-                proxy.port != kPorts[3] || proxy.address[0] != 127u || proxy.address[1] != 0u ||
-                proxy.address[2] != 0u || proxy.address[3] != 1u) {
+                proxy.uri.ptr != nullptr || proxy.uri.len.value() != 0u ||
+                proxy.uri_span.start != 0u || proxy.uri_span.end != 0u ||
+                proxy.uri_span.line != 1u || proxy.uri_span.col != 1u || proxy.port != kPorts[3] ||
+                proxy.address[0] != 127u || proxy.address[1] != 0u || proxy.address[2] != 0u ||
+                proxy.address[3] != 1u) {
                 error = "#357 P63 spelling/order lost complete endpoint/path/proxy provenance";
                 return false;
             }
@@ -50232,7 +50244,7 @@ static bool capture_generated_exact_loopback_action_side(
         };
         const auto same_source = [&](rut::Str value, rut::Span span) {
             return value.ptr != nullptr && span.end >= span.start &&
-                   span.end - span.start == value.len &&
+                   span.end - span.start == value.len.value() &&
                    reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
         };
         bool action_model_ok = false;
@@ -50337,10 +50349,10 @@ static bool capture_generated_exact_loopback_action_side(
             return false;
         }
         const rut::Str output = lowered.value().view();
-        generated_source.assign(output.ptr, output.len);
+        generated_source.assign(output.ptr, output.len.value());
         if (!validate_exact_loopback_action_generated_source(
                 generated_source, frontend_port, backend_port, profile, error) ||
-            !write_file(temp.source, output.ptr, output.len)) {
+            !write_file(temp.source, output.ptr, output.len.value())) {
             if (error.empty())
                 error = std::string(profile.issue) + " failed to persist generated ordinary RUT";
             return false;
@@ -50414,7 +50426,7 @@ static bool capture_generated_exact_loopback_action_side(
                           rut::StrictLocalResponseProfile::NoContent204 &&
                       policy.status_code == 204u && policy.reason.eq(rut::lit_str("No Content")) &&
                       policy.server.eq(rut::lit_str("nginx/1.29.7")) &&
-                      policy.content_type.len == 0u && policy.body.len == 0u
+                      policy.content_type.len.value() == 0u && policy.body.len.value() == 0u
                 : rut::strict_local_response_policy_profile(policy) ==
                           rut::StrictLocalResponseProfile::Representation200 &&
                       policy.status_code == 200u && policy.reason.eq(rut::lit_str("OK")) &&
@@ -51234,7 +51246,7 @@ static bool capture_generated_wildcard_listen_side(
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(borrowed_fragment.data());
         const auto same_source = [&](rut::Str value, rut::Span span) {
             return value.ptr != nullptr && span.end >= span.start &&
-                   span.end - span.start == value.len &&
+                   span.end - span.start == value.len.value() &&
                    reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
         };
         const rut::ListenerAddress expected_listener_address =
@@ -51264,7 +51276,7 @@ static bool capture_generated_wildcard_listen_side(
             server.location.proxy_pass.span.end != proxy_offset + proxy_directive.size() ||
             server.location.proxy_pass.span.line != (listen_first ? 3u : 2u) ||
             server.location.proxy_pass.span.col != 16u || server.location.proxy_pass.has_uri ||
-            server.location.proxy_pass.uri.len != 0u ||
+            server.location.proxy_pass.uri.len.value() != 0u ||
             server.location.proxy_pass.address[0] != 127u ||
             server.location.proxy_pass.address[1] != 0u ||
             server.location.proxy_pass.address[2] != 0u ||
@@ -51282,7 +51294,7 @@ static bool capture_generated_wildcard_listen_side(
             return false;
         }
         const rut::Str output = lowered.value().view();
-        generated_source.assign(output.ptr, output.len);
+        generated_source.assign(output.ptr, output.len.value());
         if (!validate_wildcard_listen_generated_source(
                 generated_source, frontend_port, backend_port, error, profile))
             return false;
@@ -51315,8 +51327,8 @@ static bool capture_generated_wildcard_listen_side(
                 return false;
             }
             const auto lowered = rut::nginx::lower_to_rut(parsed.value());
-            if (!lowered || lowered.value().view().len != output.len ||
-                memcmp(lowered.value().view().ptr, output.ptr, output.len) != 0) {
+            if (!lowered || lowered.value().view().len.value() != output.len.value() ||
+                memcmp(lowered.value().view().ptr, output.ptr, output.len.value()) != 0) {
                 error = std::string(profile.issue) +
                         " exact wildcard spelling did not lower "
                         "byte-identically to " +
@@ -51331,7 +51343,7 @@ static bool capture_generated_wildcard_listen_side(
              (profile.listen_prefix == std::string("*:") &&
               !require_identical_lowering("listen 0.0.0.0:", "explicit IPv4 wildcard"))))
             return false;
-        if (!write_file(temp.source, output.ptr, output.len)) {
+        if (!write_file(temp.source, output.ptr, output.len.value())) {
             error =
                 std::string(profile.issue) + " failed to persist converter-generated ordinary RUT";
             return false;
@@ -51801,7 +51813,7 @@ static bool run_wildcard_listen_differential_self_checks(
             return false;
         }
         const rut::Str output = lowered.value().view();
-        sources[side].assign(output.ptr, output.len);
+        sources[side].assign(output.ptr, output.len.value());
     }
     if (!validate_wildcard_listen_four_way(values, sources, error, profile)) return false;
 
@@ -56186,10 +56198,11 @@ static bool validate_custom_hide_timeout_loaded_program(
         return false;
     }
     const auto owned = [&](rut::Str value, const char* pool, u32 used) {
-        if (value.ptr == nullptr || value.len == 0u || value.len > used) return false;
+        if (value.ptr == nullptr || value.len.value() == 0u || value.len.value() > used)
+            return false;
         const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
         const uintptr_t ptr = reinterpret_cast<uintptr_t>(value.ptr);
-        return ptr >= begin && ptr - begin <= used - value.len;
+        return ptr >= begin && ptr - begin <= used - value.len.value();
     };
     const auto policy_ok = [&](const rut::RouteConfig& config,
                                const rut::ForwardResponsePolicySpec& policy,
@@ -56540,8 +56553,8 @@ static bool validate_custom_hide_timeout_loaded_program(
         error = "#616 same-length custom-name mutant did not load successfully (stage=" +
                 std::to_string(static_cast<u32>(mutant_error.stage));
         if (mutant_error.diag.detail.ptr != nullptr)
-            error += ", detail=" +
-                     std::string(mutant_error.diag.detail.ptr, mutant_error.diag.detail.len);
+            error += ", detail=" + std::string(mutant_error.diag.detail.ptr,
+                                               mutant_error.diag.detail.len.value());
         error += ")";
         return false;
     }
@@ -56812,7 +56825,8 @@ static bool run_converter_request_length_rut_side(
                     reinterpret_cast<uintptr_t>(loaded.value->config.response_policy_bytes);
                 const uintptr_t end = begin + loaded.value->config.response_policy_bytes_used;
                 const uintptr_t ptr = reinterpret_cast<uintptr_t>(value.ptr);
-                return value.ptr != nullptr && ptr >= begin && ptr <= end && value.len <= end - ptr;
+                return value.ptr != nullptr && ptr >= begin && ptr <= end &&
+                       value.len.value() <= end - ptr;
             };
             const auto exact_policy = [&](const rut::ForwardResponsePolicySpec& policy) {
                 if (policy.hide_header_count != 4u) return false;
@@ -58790,7 +58804,7 @@ static bool validate_proxy_hide_header_generated_model(const std::string& fragme
     const uintptr_t base = reinterpret_cast<uintptr_t>(fragment.data());
     const auto borrowed = [&](rut::Str value, rut::Span span) {
         return value.ptr != nullptr && span.end >= span.start &&
-               span.end - span.start == value.len &&
+               span.end - span.start == value.len.value() &&
                reinterpret_cast<uintptr_t>(value.ptr) == base + span.start;
     };
     const std::string listen_value = "127.0.0.1:" + std::to_string(frontend_port);
@@ -58800,7 +58814,7 @@ static bool validate_proxy_hide_header_generated_model(const std::string& fragme
         !server.listen.value.eq({listen_value.data(), static_cast<u32>(listen_value.size())}) ||
         !borrowed(server.listen.value, server.listen.value_span) ||
         !location.path.eq(rut::lit_str("/")) || !borrowed(location.path, location.path_span) ||
-        proxy.has_uri || proxy.uri.ptr != nullptr || proxy.uri.len != 0u ||
+        proxy.has_uri || proxy.uri.ptr != nullptr || proxy.uri.len.value() != 0u ||
         proxy.uri_span.start != 0u || proxy.uri_span.end != 0u || proxy.port != backend_port ||
         proxy.address[0] != 127u || proxy.address[1] != 0u || proxy.address[2] != 0u ||
         proxy.address[3] != 1u || location.proxy_read_timeout.present ||
@@ -58825,12 +58839,13 @@ static bool validate_proxy_hide_header_generated_model(const std::string& fragme
         return false;
     }
     const rut::Str output = lowered.value().view();
-    if (output.ptr == nullptr || output.len == 0u ||
-        output.len >= rut::nginx::RutSource::kCapacity || output.ptr[output.len] != '\0') {
+    if (output.ptr == nullptr || output.len.value() == 0u ||
+        output.len.value() >= rut::nginx::RutSource::kCapacity ||
+        output.ptr[output.len.value()] != '\0') {
         error = "#373 lower result lacked a safe terminal NUL and usable length";
         return false;
     }
-    source.assign(output.ptr, output.len);
+    source.assign(output.ptr, output.len.value());
     return validate_proxy_hide_header_generated_source(source, frontend_port, backend_port, error);
 }
 
@@ -61074,7 +61089,7 @@ static bool validate_explicit_timeout_head_generated_source(const std::string& s
         const auto& item = ast->items[index];
         if (item.kind != rut::AstItemKind::Route || item.route.method_is_any ||
             item.route.method != static_cast<rut::u8>(rut::TokenType::KwGet) ||
-            item.route.path.len != 1u || item.route.path.ptr[0] != '/')
+            item.route.path.len.value() != 1u || item.route.path.ptr[0] != '/')
             continue;
         exact_get_forwards++;
         if (item.route.statements.len != 1u || item.route.statements[0] == nullptr) {
@@ -68610,10 +68625,11 @@ static bool validate_explicit_off_loaded_program(const std::string& source_path,
         return false;
     }
     const auto owned = [](rut::Str value, const char* pool, u32 used) {
-        if (value.ptr == nullptr || value.len == 0u || value.len > used) return false;
+        if (value.ptr == nullptr || value.len.value() == 0u || value.len.value() > used)
+            return false;
         const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
         const uintptr_t ptr = reinterpret_cast<uintptr_t>(value.ptr);
-        return ptr >= begin && ptr - begin <= used - value.len;
+        return ptr >= begin && ptr - begin <= used - value.len.value();
     };
     const auto policy_ok = [&](const rut::ForwardResponsePolicySpec& policy) {
         static constexpr rut::Str hidden[] = {

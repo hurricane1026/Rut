@@ -154,12 +154,12 @@ struct Writer {
         data[len++] = c;
     }
     void text(Str s) {
-        if (s.len < 0 || (s.len != 0 && !s.ptr) || len > cap ||
-            s.len > range_int{cap}.template to<i64>() - range_int{len}.template to<i64>()) {
+        if ((s.len.value() != 0 && !s.ptr) || len > cap ||
+            s.len.value() > range_int{cap}.template to<i64>() - range_int{len}.template to<i64>()) {
             ok = false;
             return;
         }
-        for (u32 i = 0; i < s.len; ++i) data[len++] = s.ptr[i];
+        for (u32 i = 0; i < s.len.value(); ++i) data[len++] = s.ptr[i];
     }
     void utf8(u32 cp) {
         if (cp < 0x80)
@@ -181,10 +181,10 @@ struct Writer {
 };
 
 inline bool hex4(Str s, u32& p, u32& cp) {
-    if (!s.ptr || s.len < 0 || s.len > UINT32_MAX || p > s.len) return false;
+    if (!s.ptr || s.len.value() > UINT32_MAX || p > s.len.value()) return false;
     cp = 0;
     for (u32 i = 0; i < 4; ++i) {
-        if (p == s.len) return false;
+        if (p == s.len.value()) return false;
         const char c = s.ptr[p++];
         u32 d;
         if (c >= '0' && c <= '9')
@@ -203,7 +203,7 @@ inline bool hex4(Str s, u32& p, u32& cp) {
 // Consume one Unicode scalar from a raw UTF-8 string. Reject overlong forms,
 // surrogates, truncated sequences, stray continuations and values above U+10FFFF.
 inline bool scalar(Str s, u32& p, u32& cp) {
-    if (!s.ptr || s.len < 0 || s.len > UINT32_MAX || p >= s.len) return false;
+    if (!s.ptr || s.len.value() > UINT32_MAX || p >= s.len.value()) return false;
     const u8 c = static_cast<u8>(s.ptr[p++]);
     if (c < 128) {
         cp = c;
@@ -226,7 +226,7 @@ inline bool scalar(Str s, u32& p, u32& cp) {
     } else
         return false;
     for (u32 i = 0; i < n; ++i) {
-        if (p >= s.len) return false;
+        if (p >= s.len.value()) return false;
         const u8 d = static_cast<u8>(s.ptr[p++]);
         if ((d & 0xc0) != 0x80) return false;
         cp = (cp << 6) | (d & 63);
@@ -235,9 +235,9 @@ inline bool scalar(Str s, u32& p, u32& cp) {
 }
 
 inline bool decode(Str s, u32& p, Writer& out) {
-    if (!s.ptr || s.len < 0 || s.len > UINT32_MAX || p >= s.len || s.ptr[p] != '"') return false;
+    if (!s.ptr || s.len.value() > UINT32_MAX || p >= s.len.value() || s.ptr[p] != '"') return false;
     ++p;
-    while (p < s.len) {
+    while (p < s.len.value()) {
         if (s.ptr[p] == '"') {
             ++p;
             return out.ok;
@@ -245,7 +245,7 @@ inline bool decode(Str s, u32& p, Writer& out) {
         u32 cp;
         if (s.ptr[p] == '\\') {
             ++p;
-            if (p == s.len) return false;
+            if (p == s.len.value()) return false;
             const char e = s.ptr[p++];
             switch (e) {
                 case '"':
@@ -275,8 +275,8 @@ inline bool decode(Str s, u32& p, Writer& out) {
                 case 'u': {
                     if (!hex4(s, p, cp)) return false;
                     if (cp >= 0xd800 && cp <= 0xdbff) {
-                        if ((s.len) - range_int{p}.template to<i64>() < 2 || s.ptr[p] != '\\' ||
-                            s.ptr[range_int{p}.template to<i64>() + 1] != 'u')
+                        if (s.len.value() - range_int{p}.template to<i64>() < 2 ||
+                            s.ptr[p] != '\\' || s.ptr[range_int{p}.template to<i64>() + 1] != 'u')
                             return false;
                         p = wrapping_add(range_int{p}.template to<u32>(), u32{2});
                         u32 lo;
@@ -304,10 +304,10 @@ inline bool decode(Str s, u32& p, Writer& out) {
 }
 
 inline bool quote(Str s, Writer& out) {
-    if (s.len < 0 || (s.len != 0 && !s.ptr) || s.len > out.cap) return false;
+    if ((s.len.value() != 0 && !s.ptr) || s.len.value() > out.cap) return false;
     out.put('"');
     u32 p = 0;
-    while (p < s.len) {
+    while (p < s.len.value()) {
         u32 cp;
         if (!scalar(s, p, cp)) return false;
         if (cp == '"' || cp == '\\') {
@@ -345,12 +345,12 @@ struct Document {
     bool valid = true;
 
     void whitespace() {
-        while (p < source.len && (source.ptr[p] == ' ' || source.ptr[p] == '\t' ||
-                                  source.ptr[p] == '\r' || source.ptr[p] == '\n'))
+        while (p < source.len.value() && (source.ptr[p] == ' ' || source.ptr[p] == '\t' ||
+                                          source.ptr[p] == '\r' || source.ptr[p] == '\n'))
             ++p;
     }
     bool take(char c) {
-        if (p < source.len && source.ptr[p] == c) {
+        if (p < source.len.value() && source.ptr[p] == c) {
             ++p;
             return true;
         }
@@ -368,7 +368,7 @@ struct Document {
     }
     u32 parse_value(u32 depth) {
         whitespace();
-        if (depth > kMaxDepth || count == kMaxNodes || p == source.len) {
+        if (depth > kMaxDepth || count == kMaxNodes || p == source.len.value()) {
             valid = false;
             return kNone;
         }
@@ -391,7 +391,7 @@ struct Document {
                     u32 key = kNone;
                     if (c == '{') {
                         whitespace();
-                        if (p == source.len || source.ptr[p] != '"') {
+                        if (p == source.len.value() || source.ptr[p] != '"') {
                             valid = false;
                             break;
                         }
@@ -434,9 +434,9 @@ struct Document {
                                          : lit_str("false");
             range_int<0, __int128_t{UINT32_MAX} + 1> token_len;
             u32 token_end = 0;
-            if ((source.len) - range_int{p}.template to<i64>() < token.len ||
-                !token_len.try_set(token.len) || !(range_int{p} + token_len).to(&token_end) ||
-                !source.slice(p, token_end).eq(token))
+            if (source.len.value() - range_int{p}.template to<i64>() < token.len.value() ||
+                !token_len.try_set(token.len.value()) ||
+                !(range_int{p} + token_len).to(&token_end) || !source.slice(p, token_end).eq(token))
                 valid = false;
             else
                 p = token_end;
@@ -445,20 +445,21 @@ struct Document {
             nodes[id].kind = Kind::Number;
             take('-');
             if (!take('0')) {
-                if (p == source.len || source.ptr[p] < '1' || source.ptr[p] > '9')
+                if (p == source.len.value() || source.ptr[p] < '1' || source.ptr[p] > '9')
                     valid = false;
                 else
-                    while (p < source.len && source.ptr[p] >= '0' && source.ptr[p] <= '9') ++p;
+                    while (p < source.len.value() && source.ptr[p] >= '0' && source.ptr[p] <= '9')
+                        ++p;
             }
             if (valid && take('.')) {
                 const u32 start = p;
-                while (p < source.len && source.ptr[p] >= '0' && source.ptr[p] <= '9') ++p;
+                while (p < source.len.value() && source.ptr[p] >= '0' && source.ptr[p] <= '9') ++p;
                 if (p == start) valid = false;
             }
             if (valid && (take('e') || take('E'))) {
                 if (!take('+')) take('-');
                 const u32 start = p;
-                while (p < source.len && source.ptr[p] >= '0' && source.ptr[p] <= '9') ++p;
+                while (p < source.len.value() && source.ptr[p] >= '0' && source.ptr[p] <= '9') ++p;
                 if (p == start) valid = false;
             }
         }
@@ -469,10 +470,10 @@ struct Document {
         source = s;
         count = 0;
         p = 0;
-        valid = s.ptr != nullptr && s.len > 0 && s.len <= kMaxBytes;
+        valid = s.ptr != nullptr && s.len.value() > 0 && s.len.value() <= kMaxBytes;
         if (!valid || parse_value(0) == kNone) return false;
         whitespace();
-        return valid = valid && p == s.len;
+        return valid = valid && p == s.len.value();
     }
     u32 size(u32 id) const {
         u32 n = 0;
@@ -488,9 +489,10 @@ struct Document {
         return n;
     }
     [[nodiscard]] static bool index(Str s, u32* out) {
-        if (!s.ptr || !out || s.len <= 0 || (s.len > 1 && s.ptr[0] == '0')) return false;
+        if (!s.ptr || !out || s.len.value() <= 0 || (s.len.value() > 1 && s.ptr[0] == '0'))
+            return false;
         u32 result = 0;
-        for (u32 i = 0; i < s.len; ++i) {
+        for (u32 i = 0; i < s.len.value(); ++i) {
             const u8 byte = byte_value(s.ptr[i]);
             if (byte < '0' || byte > '9') return false;
             static_assert('0' == 0x30 && '9' == 0x39);
@@ -503,14 +505,14 @@ struct Document {
     // RFC 6901 string form, not URI-fragment form. Empty pointer selects root.
     u32 pointer(Str path) {
         u32 id = 0, pos = 0;
-        if (path.len < 0 || (path.len != 0 && !path.ptr) || path.len > kMaxBytes) return kNone;
-        while (pos < path.len) {
+        if ((path.len.value() != 0 && !path.ptr) || path.len.value() > kMaxBytes) return kNone;
+        while (pos < path.len.value()) {
             if (path.ptr[pos++] != '/') return kNone;
             Writer token{other};
-            while (pos < path.len && path.ptr[pos] != '/') {
+            while (pos < path.len.value() && path.ptr[pos] != '/') {
                 char c = path.ptr[pos++];
                 if (c == '~') {
-                    if (pos == path.len) return kNone;
+                    if (pos == path.len.value()) return kNone;
                     c = path.ptr[pos++];
                     if (c == '0')
                         c = '~';
@@ -588,7 +590,7 @@ struct Document {
 };
 
 inline bool integer(Str s, i64& out) {
-    return s.ptr && s.len > 0 && s.ptr[0] != '+' && parse_integer<true>(s, &out);
+    return s.ptr && s.len.value() > 0 && s.ptr[0] != '+' && parse_integer<true>(s, &out);
 }
 
 // All updates are immutable. Set/remove require an existing RFC 6901 target;

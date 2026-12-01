@@ -172,7 +172,7 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
     const RequestTargetStatus target_status = try_request_target(in, &kTarget);
     if (target_status == RequestTargetStatus::Invalid) return {nullptr, 0};
     const char* p = kTarget.ptr;
-    const i64 plen = kTarget.len;
+    const i64 plen = kTarget.len.value();
     if (!p) return {nullptr, 0};
     i64 i = 0;
     while (i < plen && p[i] != '?') i++;
@@ -357,7 +357,7 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
             }
             // A missing value hashes as an empty field — all requests lacking it
             // share one bucket, which is the sensible "unattributed" group.
-            if (!try_mix(h, v.ptr, v.len, &h)) return false;
+            if (!try_mix(h, v.ptr, v.len.value(), &h)) return false;
         }
     }
     *out = h == 0 ? 1 : h;

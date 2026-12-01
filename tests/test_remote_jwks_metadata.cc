@@ -921,17 +921,17 @@ TEST(remote_jwks_metadata, owned_strong_etag_address_binding_and_hard_expiry) {
     limit[128] = '"';
     CHECK(!strong_etag_valid({limit, 129}));
     JwksValidator validator;
-    CHECK(!validator.matching(lit_str("192.0.2.1")).len);
+    CHECK(!validator.matching(lit_str("192.0.2.1")).len.value());
     char tag[] = "\"owned\"";
     char address[] = "192.0.2.1";
     CHECK(validator.bind({tag, 7}, {address, 9}));
     tag[1] = 'x';
     address[8] = '2';
     CHECK(validator.matching(lit_str("192.0.2.1")).eq(lit_str("\"owned\"")));
-    CHECK(!validator.matching(lit_str("192.0.2.2")).len);
+    CHECK(!validator.matching(lit_str("192.0.2.2")).len.value());
     JwksValidator attempt = validator;
     validator.clear();
-    CHECK(!validator.matching(lit_str("192.0.2.1")).len);
+    CHECK(!validator.matching(lit_str("192.0.2.1")).len.value());
     CHECK(attempt.matching(lit_str("192.0.2.1")).eq(lit_str("\"owned\"")));
     CHECK(!attempt.bind(lit_str("W/\"bad\""), lit_str("192.0.2.1")));
     CHECK(!attempt.tag[0]);
@@ -981,7 +981,7 @@ TEST(remote_jwks_metadata, conditional_response_etag_is_unique_and_strong) {
           BoundedJsonResponse::Result::Complete);
     CHECK(response.headers(headers));
     CHECK(jwks_response_etag(headers, tag));
-    CHECK(!tag.len);
+    CHECK(!tag.len.value());
 }
 
 TEST(remote_jwks_metadata, ipv6_configuration_is_bounded_to_one_family) {

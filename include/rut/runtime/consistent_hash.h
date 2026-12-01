@@ -8,7 +8,7 @@
 
 namespace rut {
 inline bool consistent_hash_seed(Str text, u8 (&seed)[16]) {
-    if (text.len != 32 || !text.ptr) return false;
+    if (text.len.value() != 32 || !text.ptr) return false;
     u8 nonzero = 0;
     for (u32 i = 0; i < 16; ++i) {
         u8 value = 0;
@@ -26,16 +26,16 @@ inline bool consistent_hash_seed(Str text, u8 (&seed)[16]) {
 }
 
 inline bool consistent_hash_digest(Str key, u8 type, Str seed_text, u8 (&digest)[32]) {
-    if (!key.ptr || key.len == 0 || key.len > 4096 || (type != 1 && type != 2) ||
-        (type == 2 && key.len != 4))
+    if (!key.ptr || key.len.value() == 0 || key.len.value() > 4096 || (type != 1 && type != 2) ||
+        (type == 2 && key.len.value() != 4))
         return false;
     u8 seed[16];
     if (!consistent_hash_seed(seed_text, seed)) return false;
     const u8 prefix[5] = {type,
-                          static_cast<u8>(key.len >> 24),
-                          static_cast<u8>(key.len >> 16),
-                          static_cast<u8>(key.len >> 8),
-                          static_cast<u8>(key.len)};
+                          static_cast<u8>(key.len.value() >> 24),
+                          static_cast<u8>(key.len.value() >> 16),
+                          static_cast<u8>(key.len.value() >> 8),
+                          static_cast<u8>(key.len.value())};
     const Str parts[] = {{"rut-lb-key-v1", 13}, {reinterpret_cast<const char*>(prefix), 5}, key};
     u32 length = 0;
     const bool ok = hash_digest_parts(HashAlgorithm::Sha256,

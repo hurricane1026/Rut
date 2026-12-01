@@ -869,7 +869,7 @@ public:
     // True when `value` lies inside the first `used` bytes of `pool` (an empty
     // value may point one past the end, as the builders' copies do).
     static bool pool_bytes_owned(const char* pool, u32 used, Str value) {
-        return byte_span_within(pool, used, value.ptr, value.len);
+        return byte_span_within(pool, used, value.ptr, value.len.value());
     }
 
     bool strict_local_response_bytes_owned(Str value) const {
@@ -1032,7 +1032,7 @@ public:
 
 private:
     u16 match_exact_strict_local_response_validated(Str raw_target, u8 method_key) const {
-        if (raw_target.ptr == nullptr || raw_target.len == 0 || raw_target.ptr[0] != '/' ||
+        if (raw_target.ptr == nullptr || raw_target.len.value() == 0 || raw_target.ptr[0] != '/' ||
             method_key == kRouteMethodInvalid || method_key == kRouteMethodAny ||
             route_method_slot_from_key(method_key) == kRouteMethodSlotInvalid)
             return 0;
@@ -1040,13 +1040,14 @@ private:
             for (u32 i = 0; i < exact_strict_local_response_binding_count; i++) {
                 const auto& binding = exact_strict_local_response_bindings[i];
                 if (binding.path_view != ExactPathView::Raw || binding.method != wanted ||
-                    raw_target.len < binding.path_len)
+                    raw_target.len.value() < binding.path_len)
                     continue;
                 bool equal = true;
                 for (u32 byte = 0; byte < binding.path_len; byte++)
                     equal &= raw_target.ptr[byte] == binding.path[byte];
                 if (!equal) continue;
-                if (raw_target.len == binding.path_len || raw_target.ptr[binding.path_len] == '?')
+                if (raw_target.len.value() == binding.path_len ||
+                    raw_target.ptr[binding.path_len] == '?')
                     return binding.policy_id;
             }
             return 0;
@@ -1076,20 +1077,20 @@ private:
         Str raw_target, Str slash_normalized_path, u8 method_key) const {
         const ExactStrictLocalResponseMatchResult invalid{
             ExactStrictLocalResponseMatchState::InvalidInput, 0};
-        if (raw_target.ptr == nullptr || raw_target.len == 0 ||
-            slash_normalized_path.ptr == nullptr || slash_normalized_path.len == 0 ||
-            slash_normalized_path.len > kMaxExactStrictLocalResponsePathLen ||
+        if (raw_target.ptr == nullptr || raw_target.len.value() == 0 ||
+            slash_normalized_path.ptr == nullptr || slash_normalized_path.len.value() == 0 ||
+            slash_normalized_path.len.value() > kMaxExactStrictLocalResponsePathLen ||
             method_key == kRouteMethodInvalid || method_key == kRouteMethodAny ||
             route_method_slot_from_key(method_key) == kRouteMethodSlotInvalid)
             return invalid;
         uintptr_t raw_end, normalized_end;
-        if (!raw_byte_span_address_end(raw_target.ptr, raw_target.len, &raw_end) ||
+        if (!raw_byte_span_address_end(raw_target.ptr, raw_target.len.value(), &raw_end) ||
             !raw_byte_span_address_end(
-                slash_normalized_path.ptr, slash_normalized_path.len, &normalized_end))
+                slash_normalized_path.ptr, slash_normalized_path.len.value(), &normalized_end))
             return invalid;
         if (raw_target.ptr[0] != '/' || slash_normalized_path.ptr[0] != '/') return invalid;
         bool previous_slash = false;
-        for (u32 i = 0; i < slash_normalized_path.len; i++) {
+        for (u32 i = 0; i < slash_normalized_path.len.value(); i++) {
             const char byte = slash_normalized_path.ptr[i];
             const u8 unsigned_byte = static_cast<u8>(byte);
             if (byte == '?' || byte == '#' || unsigned_byte < 0x20 || unsigned_byte == 0x7f ||
@@ -1103,15 +1104,16 @@ private:
             for (u32 i = 0; i < exact_strict_local_response_binding_count; i++) {
                 const auto& binding = exact_strict_local_response_bindings[i];
                 if (binding.path_view != view || binding.method != wanted ||
-                    target.len < binding.path_len)
+                    target.len.value() < binding.path_len)
                     continue;
                 bool equal = true;
                 for (u32 byte = 0; byte < binding.path_len; byte++)
                     equal &= target.ptr[byte] == binding.path[byte];
                 if (!equal) continue;
                 if (view == ExactPathView::SlashNormalized) {
-                    if (target.len == binding.path_len) return binding.policy_id;
-                } else if (target.len == binding.path_len || target.ptr[binding.path_len] == '?') {
+                    if (target.len.value() == binding.path_len) return binding.policy_id;
+                } else if (target.len.value() == binding.path_len ||
+                           target.ptr[binding.path_len] == '?') {
                     return binding.policy_id;
                 }
             }
@@ -1761,10 +1763,10 @@ public:
     // Register foundation-only redirect metadata. Strings are copied into
     // RouteConfig-owned storage; no compiler/RIR pointer escapes here.
     [[nodiscard]] bool redirect_policy_string_is_owned(Str value) const {
-        if (value.len == 0) return true;
+        if (value.len.value() == 0) return true;
         return redirect_policy_bytes_used <= kRedirectPolicyBytesPoolBytes &&
                byte_span_within(
-                   redirect_policy_bytes, redirect_policy_bytes_used, value.ptr, value.len);
+                   redirect_policy_bytes, redirect_policy_bytes_used, value.ptr, value.len.value());
     }
 
     bool redirect_policy_strings_are_owned(const RedirectPolicySpec& policy) const {
@@ -2274,7 +2276,7 @@ private:
         u32 octet_idx = 0;
         u32 digit_count = 0;
         u32 cur = 0;
-        for (u32 i = 0; i < s.len; i++) {
+        for (u32 i = 0; i < s.len.value(); i++) {
             const char c = s.ptr[i];
             if (c == '.') {
                 if (digit_count == 0 || octet_idx >= 3) return false;
@@ -2296,18 +2298,19 @@ private:
 
     static bool parse_ipv4_cidr(Str s, u32& out_ip, u8& out_prefix_len) {
         u32 slash_idx = 0xffffffffu;
-        for (u32 i = 0; i < s.len; i++) {
+        for (u32 i = 0; i < s.len.value(); i++) {
             if (s.ptr[i] == '/') {
                 if (slash_idx != 0xffffffffu) return false;
                 slash_idx = i;
             }
         }
         if (slash_idx == 0xffffffffu || slash_idx == 0 ||
-            range_int{slash_idx}.template to<i64>() + 1 >= range_int{s.len}.template to<i64>())
+            range_int{slash_idx}.template to<i64>() + 1 >=
+                range_int{s.len.value()}.template to<i64>())
             return false;
         if (!parse_ipv4_dotted({s.ptr, slash_idx}, out_ip)) return false;
         u32 prefix = 0;
-        for (u32 i = range_int{slash_idx}.template to<i64>() + 1; i < s.len; i++) {
+        for (u32 i = range_int{slash_idx}.template to<i64>() + 1; i < s.len.value(); i++) {
             const char c = s.ptr[i];
             if (c < '0' || c > '9') return false;
             prefix = u32(range_int{prefix}.template to<i64>() * 10 +
@@ -2319,18 +2322,19 @@ private:
     }
     static bool parse_ipv4_range(Str s, u32& out_start_ip, u32& out_end_ip) {
         u32 dash_idx = 0xffffffffu;
-        for (u32 i = 0; i < s.len; i++) {
+        for (u32 i = 0; i < s.len.value(); i++) {
             if (s.ptr[i] == '-') {
                 if (dash_idx != 0xffffffffu) return false;
                 dash_idx = i;
             }
         }
         if (dash_idx == 0xffffffffu || dash_idx == 0 ||
-            range_int{dash_idx}.template to<i64>() + 1 >= range_int{s.len}.template to<i64>())
+            range_int{dash_idx}.template to<i64>() + 1 >=
+                range_int{s.len.value()}.template to<i64>())
             return false;
         if (!parse_ipv4_dotted({s.ptr, dash_idx}, out_start_ip)) return false;
         if (!parse_ipv4_dotted({s.ptr + range_int{dash_idx}.template to<i64>() + 1,
-                                u32(range_int{s.len}.template to<i64>() -
+                                u32(range_int{s.len.value()}.template to<i64>() -
                                     range_int{dash_idx}.template to<i64>() - 1)},
                                out_end_ip))
             return false;
@@ -2397,7 +2401,7 @@ public:
                                       Str host = {}) const {
         if (out_param_count) *out_param_count = 0;
         if (canon.ptr == nullptr) return nullptr;
-        if (host_scope_count != 0 && host.len != 0) {
+        if (host_scope_count != 0 && host.len.value() != 0) {
             u32 winner = kMaxHostScopes;
             u32 score = 0;
             for (u32 i = 0; i < host_scope_count; i++) {
@@ -2425,7 +2429,7 @@ public:
         u16 idx;
         switch (dispatch_kind_) {
             case DispatchKind::ArtJit:
-                idx = art_jit_fn_ ? art_jit_fn_(canon.ptr, canon.len, method)
+                idx = art_jit_fn_ ? art_jit_fn_(canon.ptr, canon.len.value(), method)
                                   : art_state.match_canonical_key(canon, method);
                 break;
             case DispatchKind::SegmentTrie:

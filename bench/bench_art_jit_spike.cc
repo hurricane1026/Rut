@@ -90,12 +90,12 @@ double bench_jit_direct(jit::ArtJitMatchFn fn, const Str* canon_probes, u32 npro
     volatile u16 sink = 0;
     for (u32 i = 0; i < 50000; i++) {
         const Str& p = canon_probes[i % nprobes];
-        sink ^= fn(p.ptr, p.len, 0);
+        sink ^= fn(p.ptr, p.len.value(), 0);
     }
     auto start = std::chrono::high_resolution_clock::now();
     for (u32 i = 0; i < kIters; i++) {
         const Str& p = canon_probes[i % nprobes];
-        sink ^= fn(p.ptr, p.len, 0);
+        sink ^= fn(p.ptr, p.len.value(), 0);
     }
     auto end = std::chrono::high_resolution_clock::now();
     [[maybe_unused]] const auto result = sink;
@@ -106,13 +106,13 @@ double bench_jit_via_cfg(const RouteConfig& cfg, const Str* probes, u32 nprobes)
     volatile u16 sink = 0;
     for (u32 i = 0; i < 50000; i++) {
         const Str p = probes[i % nprobes];
-        const RouteEntry* r = cfg.match(reinterpret_cast<const u8*>(p.ptr), p.len, 0);
+        const RouteEntry* r = cfg.match(reinterpret_cast<const u8*>(p.ptr), p.len.value(), 0);
         sink ^= reinterpret_cast<uintptr_t>(r);
     }
     auto start = std::chrono::high_resolution_clock::now();
     for (u32 i = 0; i < kIters; i++) {
         const Str p = probes[i % nprobes];
-        const RouteEntry* r = cfg.match(reinterpret_cast<const u8*>(p.ptr), p.len, 0);
+        const RouteEntry* r = cfg.match(reinterpret_cast<const u8*>(p.ptr), p.len.value(), 0);
         sink ^= reinterpret_cast<uintptr_t>(r);
     }
     auto end = std::chrono::high_resolution_clock::now();
@@ -163,7 +163,7 @@ bool verify_parity(const ArtTrie& art, jit::ArtJitMatchFn jit_fn, const Str* pro
         for (u8 m : kMethods) {
             const u16 art_result = art.match(raw, m);
             const u16 jit_result =
-                reject ? TrieNode::kInvalidRoute : jit_fn(canon.ptr, canon.len, m);
+                reject ? TrieNode::kInvalidRoute : jit_fn(canon.ptr, canon.len.value(), m);
             if (art_result != jit_result) {
                 std::printf("PARITY FAIL on '%s' method=%u: ART=%u, JIT=%u\n",
                             raw.ptr,

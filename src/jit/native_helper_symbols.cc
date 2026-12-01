@@ -18,7 +18,7 @@ const NativeHelperSymbol* native_helper_symbols(u32& count) {
 }
 
 void* find_native_helper(Str name) {
-    if (!name.ptr || !name.len || name.len > 128) return nullptr;
+    if (!name.ptr || !name.len.value() || name.len.value() > 128) return nullptr;
     u32 count = 0;
     const auto* symbols = native_helper_symbols(count);
     for (u32 i = 0; i < count; ++i) {

@@ -27,9 +27,9 @@ char g_max_secret[4096];
 char g_max_auth[512];
 
 bool append(char* output, u32 capacity, u32& length, Str value) {
-    if (!value.ptr || value.len > capacity - length) return false;
-    __builtin_memcpy(output + length, value.ptr, value.len);
-    length += value.len;
+    if (!value.ptr || value.len.value() > capacity - length) return false;
+    __builtin_memcpy(output + length, value.ptr, value.len.value());
+    length += value.len.value();
     return true;
 }
 
@@ -347,26 +347,4 @@ TEST(signed_request, successful_verification_has_no_crypto_allocations) {
 int main(int argc, char** argv) {
     if (!CRYPTO_set_mem_functions(counted_malloc, counted_realloc, counted_free)) return 2;
     return rut::test::run_all(argc, argv);
-}
-
-TEST(signed_request, rejects_negative_signed_spans) {
-    CHECK_FALSE(get_valid(lit_str("GET"), {"/", -1}));
-    CHECK_FALSE(get_valid(lit_str("GET"), lit_str("/"), {"x", INT64_MIN}));
-    CHECK_FALSE(get_valid(
-        lit_str("GET"), lit_str("/v1/items?x=a%2Fb"), kGetAuth, kGetDate, kGetDigest, {"x", -1}));
-    CHECK_FALSE(get_valid(lit_str("GET"),
-                          lit_str("/v1/items?x=a%2Fb"),
-                          kGetAuth,
-                          kGetDate,
-                          kGetDigest,
-                          {},
-                          {"x", -1}));
-    CHECK_FALSE(get_valid(lit_str("GET"),
-                          lit_str("/v1/items?x=a%2Fb"),
-                          kGetAuth,
-                          kGetDate,
-                          kGetDigest,
-                          {},
-                          lit_str("key-1"),
-                          {"x", INT64_MIN}));
 }

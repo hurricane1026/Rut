@@ -787,8 +787,6 @@ TEST(hpack_encoder, malformed_carrier_does_not_mutate_dynamic_table) {
 
     CHECK_EQ(enc.encode(block, Str{nullptr, 1}, cstr("value")), -1);
     CHECK(bytes_eq(before, reinterpret_cast<const u8*>(&enc.dyn), sizeof(before)));
-    CHECK_EQ(enc.encode(block, Str{"negative", -1}, cstr("value")), -1);
-    CHECK(bytes_eq(before, reinterpret_cast<const u8*>(&enc.dyn), sizeof(before)));
     CHECK_EQ(hpack::encode_header(block, Str{nullptr, 1}, cstr("value")), -1);
 }
 

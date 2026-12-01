@@ -104,8 +104,9 @@ bool credential_fields_valid(json::Document& doc, u32 object) {
     return count >= 5;
 }
 bool unix_seconds(json::Document& doc, u32 node, i64& output) {
-    if (node >= doc.count || doc.nodes[node].kind != json::Kind::Number || doc.raw(node).len == 0 ||
-        doc.raw(node).ptr[0] == '-' || !json::integer(doc.raw(node), output) || output < 0)
+    if (node >= doc.count || doc.nodes[node].kind != json::Kind::Number ||
+        doc.raw(node).len.value() == 0 || doc.raw(node).ptr[0] == '-' ||
+        !json::integer(doc.raw(node), output) || output < 0)
         return false;
     return true;
 }
@@ -115,8 +116,8 @@ Str text(json::Document& doc, u32 node, char* bytes, u32 capacity) {
 }
 bool label(json::Document& doc, u32 node, u32 limit) {
     const Str kText = text(doc, node, doc.scratch, limit);
-    if (!kText.len) return false;
-    for (u32 i = 0; i < kText.len; ++i)
+    if (!kText.len.value()) return false;
+    for (u32 i = 0; i < kText.len.value(); ++i)
         if (static_cast<u8>(kText.ptr[i]) < 0x21 || static_cast<u8>(kText.ptr[i]) > 0x7e)
             return false;
     return true;
@@ -223,7 +224,7 @@ bool load(json::Document& doc, Str configuration, Registry& result) {
         const bool hashed = credential.secret_sha256 < doc.count;
         const Str kSecret = hashed ? text(doc, credential.secret_sha256, doc.scratch, 64)
                                    : text(doc, credential.secret, doc.scratch, kMaxBearerKeyBytes);
-        if (!kSecret.len ||
+        if (!kSecret.len.value() ||
             (hashed ? (!(kMethod.eq(lit_str("bearer")) || kMethod.eq(lit_str("header"))) ||
                        !sha256_hex_format_valid(kSecret))
                     : (kMethod.eq(lit_str("basic")) ? !basic_credentials_valid(kSecret)
@@ -286,7 +287,7 @@ static bool authenticate(json::Document& document,
         now_seconds = static_cast<i64>(now.tv_sec);
     }
     if (registry.has_windows && now_seconds <= 0) return false;
-    if (!presented.ptr || presented.len <= 0) return false;
+    if (!presented.ptr || presented.len.value() <= 0) return false;
     SensitiveDigest presented_digest;
     bool has_presented_digest = false;
     if ((method.eq(lit_str("bearer")) && registry.has_hashed_bearer) ||
@@ -318,10 +319,10 @@ static bool authenticate(json::Document& document,
         } else if (method.eq(lit_str("bearer"))) {
             kMatch = bearer_matches(presented, kSecret);
         } else if (method.eq(lit_str("mtls")) || method.eq(lit_str("header"))) {
-            kMatch = presented.len == kSecret.len &&
+            kMatch = presented.len.value() == kSecret.len.value() &&
                      rut_crypto_equal_v1(reinterpret_cast<const u8*>(presented.ptr),
                                          reinterpret_cast<const u8*>(kSecret.ptr),
-                                         kSecret.len);
+                                         kSecret.len.value());
         }
         // Evaluate every configured credential. Disabled entries never grant.
         const bool time_active = (!credential.not_before || now_seconds >= credential.not_before) &&
@@ -392,10 +393,10 @@ i32 field_hex(char byte) {
 }
 bool decode_field(Str raw, char* bytes, u32 capacity, u32& length) {
     length = 0;
-    for (u32 i = 0; i < raw.len; ++i) {
+    for (u32 i = 0; i < raw.len.value(); ++i) {
         u32 byte = static_cast<u8>(raw.ptr[i]);
         if (byte == '%') {
-            if (raw.len - range_int{i}.template to<i64>() < 3) return false;
+            if (raw.len.value() - range_int{i}.template to<i64>() < 3) return false;
             const i32 high = field_hex(raw.ptr[range_int{i}.template to<i64>() + 1]),
                       low = field_hex(raw.ptr[range_int{i}.template to<i64>() + 2]);
             if (high < 0 || low < 0) return false;
@@ -413,8 +414,8 @@ bool decode_field(Str raw, char* bytes, u32 capacity, u32& length) {
 }
 }  // namespace
 bool consumer_credential_name_valid(Str name) {
-    if (!name.ptr || name.len <= 0 || name.len > 64) return false;
-    for (u32 i = 0; i < name.len; ++i) {
+    if (!name.ptr || name.len.value() <= 0 || name.len.value() > 64) return false;
+    for (u32 i = 0; i < name.len.value(); ++i) {
         const char byte = name.ptr[i];
         if (!((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
               (byte >= '0' && byte <= '9') || byte == '_' || byte == '-' || byte == '.'))
@@ -430,19 +431,20 @@ static bool authenticate_fields(json::Document& document,
                                 json::Writer& output,
                                 bool injected_time,
                                 i64 injected_seconds) {
-    if (!consumer_credential_name_valid(name) || !input.ptr || input.len <= 0 || input.len > 4096)
+    if (!consumer_credential_name_valid(name) || !input.ptr || input.len.value() <= 0 ||
+        input.len.value() > 4096)
         return false;
     if (query) {
         if (input.ptr[0] != '/') return false;
-        u32 separator = input.len;
-        for (u32 i = 0; i < input.len; ++i) {
+        u32 separator = input.len.value();
+        for (u32 i = 0; i < input.len.value(); ++i) {
             const auto byte = static_cast<u8>(input.ptr[i]);
             if (byte <= 32 || byte >= 127 || byte == '#') return false;
-            if (byte == '?' && separator == input.len) separator = i;
+            if (byte == '?' && separator == input.len.value()) separator = i;
         }
-        if (separator == input.len) return false;
+        if (separator == input.len.value()) return false;
         input = {input.ptr + range_int{separator}.template to<i64>() + 1,
-                 input.len - range_int{separator}.template to<i64>() - 1};
+                 input.len.value() - range_int{separator}.template to<i64>() - 1};
     }
     char names[64][64]{};
     u32 lengths[64]{};
@@ -451,11 +453,11 @@ static bool authenticate_fields(json::Document& document,
     u32 credential_length = 0;
     char remaining[4096]{};
     u32 remaining_length = 0;
-    for (u32 begin = 0; begin < input.len;) {
+    for (u32 begin = 0; begin < input.len.value();) {
         if (count == 64) return false;
-        u32 end = begin, equals = input.len;
-        while (end < input.len && input.ptr[end] != '&') {
-            if (input.ptr[end] == '=' && equals == input.len) equals = end;
+        u32 end = begin, equals = input.len.value();
+        while (end < input.len.value() && input.ptr[end] != '&') {
+            if (input.ptr[end] == '=' && equals == input.len.value()) equals = end;
             ++end;
         }
         if (equals >= end || equals == begin || end == begin ||
@@ -503,7 +505,7 @@ static bool authenticate_fields(json::Document& document,
             remaining_length = next_length;
         }
         ++count;
-        if (range_int{end}.template to<i64>() + 1 == input.len ||
+        if (range_int{end}.template to<i64>() + 1 == input.len.value() ||
             !(range_int{end} + range_int<1, 2>{}).to(&begin))
             return false;
     }

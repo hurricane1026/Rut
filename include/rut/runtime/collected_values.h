@@ -53,16 +53,17 @@ struct CollectedValues {
         // A returned record must not retain an input/scratch view. Copy string
         // leaves before publishing count; failure never publishes half a record.
         for (u32 i = 0; i < string_count; ++i) {
+            RawStr raw{};
+            __builtin_memcpy(&raw, destination + string_offsets[i], sizeof(raw));
             Str text{};
-            __builtin_memcpy(&text, destination + string_offsets[i], sizeof(text));
             range_int<0, __int128_t{kArenaBudget} + 1> length;
-            if (text.len < 0 || (!text.ptr && text.len != 0) || !length.try_set(text.len) ||
-                arena->space_used() > kArenaBudget - length.to_u64())
+            if (!Str::try_make(raw.ptr, raw.len, &text) || (!raw.ptr && raw.len != 0) ||
+                !length.try_set(raw.len) || arena->space_used() > kArenaBudget - length.to_u64())
                 return false;
-            if (text.len) {
-                auto* owned = static_cast<char*>(arena->alloc(text.len));
+            if (text.len.value()) {
+                auto* owned = static_cast<char*>(arena->alloc(text.len.value()));
                 if (!owned) return false;
-                __builtin_memcpy(owned, text.ptr, text.len);
+                __builtin_memcpy(owned, text.ptr, text.len.value());
                 text.ptr = owned;
             } else {
                 text.ptr = "";

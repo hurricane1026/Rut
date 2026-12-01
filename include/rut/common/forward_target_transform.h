@@ -23,14 +23,14 @@ struct ForwardTargetTransformSpec {
 };
 
 inline bool forward_target_transform_clean_prefix(Str value) {
-    if (value.ptr == nullptr || value.len == 0 || value.len > kMaxForwardTargetTransformPrefixLen ||
-        value.ptr[0] != '/')
+    if (value.ptr == nullptr || value.len.value() == 0 ||
+        value.len.value() > kMaxForwardTargetTransformPrefixLen || value.ptr[0] != '/')
         return false;
     range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> length;
-    if (!length.try_set(value.len)) return false;
+    if (!length.try_set(value.len.value())) return false;
     constexpr auto kOne = range_int<1, 2>{};
-    if (value.len > 1 && value.ptr[(length - kOne).index()] != '/') return false;
-    for (u32 i = 0; i < value.len; i++) {
+    if (value.len.value() > 1 && value.ptr[(length - kOne).index()] != '/') return false;
+    for (u32 i = 0; i < value.len.value(); i++) {
         const u8 c = static_cast<u8>(value.ptr[i]);
         if (c < 0x21 || c == 0x7f || c == '%' || c == '?' || c == '#') return false;
         if (i > 0 && value.ptr[i] == '/') {
@@ -39,8 +39,8 @@ inline bool forward_target_transform_clean_prefix(Str value) {
         }
     }
     u32 segment_start = 1;
-    for (u32 i = 1; i <= value.len; i++) {
-        if (i != value.len && value.ptr[i] != '/') continue;
+    for (u32 i = 1; i <= value.len.value(); i++) {
+        if (i != value.len.value() && value.ptr[i] != '/') continue;
         const auto segment_len = range_int{i} - range_int{segment_start};
         if (segment_len == 1 && value.ptr[segment_start] == '.') return false;
         if (segment_len == 2 && value.ptr[segment_start] == '.' &&
@@ -53,22 +53,23 @@ inline bool forward_target_transform_clean_prefix(Str value) {
 
 inline bool forward_target_transform_replacement_prefix(Str value) {
     if (forward_target_transform_clean_prefix(value)) return true;
-    if (value.ptr == nullptr || value.len < 2 || value.len > kMaxForwardTargetTransformPrefixLen)
+    if (value.ptr == nullptr || value.len.value() < 2 ||
+        value.len.value() > kMaxForwardTargetTransformPrefixLen)
         return false;
 
-    u32 query_delimiter = value.len;
-    for (u32 i = 0; i < value.len; i++) {
+    u32 query_delimiter = value.len.value();
+    for (u32 i = 0; i < value.len.value(); i++) {
         if (value.ptr[i] != '?') continue;
-        if (query_delimiter != value.len) return false;
+        if (query_delimiter != value.len.value()) return false;
         query_delimiter = i;
     }
-    if (query_delimiter == value.len ||
+    if (query_delimiter == value.len.value() ||
         !forward_target_transform_clean_prefix({value.ptr, query_delimiter}))
         return false;
 
     u32 query_begin = 0;
     if (!(range_int{query_delimiter} + range_int<1, 2>{}).to(&query_begin)) return false;
-    for (u32 i = query_begin; i < value.len; i++) {
+    for (u32 i = query_begin; i < value.len.value(); i++) {
         const u8 c = static_cast<u8>(value.ptr[i]);
         const bool alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
         const bool digit = c >= '0' && c <= '9';
@@ -84,11 +85,11 @@ inline bool forward_target_transform_spec_valid(const ForwardTargetTransformSpec
         if (spec.mode != ForwardTargetTransformMode::RawPrefix &&
             spec.mode != ForwardTargetTransformMode::NormalizedPrefix)
             return false;
-        if (spec.strip_prefix.len > kMaxForwardTargetTransformPrefixLen ||
-            spec.replace_prefix.len > kMaxForwardTargetTransformPrefixLen ||
+        if (spec.strip_prefix.len.value() > kMaxForwardTargetTransformPrefixLen ||
+            spec.replace_prefix.len.value() > kMaxForwardTargetTransformPrefixLen ||
             !forward_target_valid(spec.strip_prefix) || !forward_target_valid(spec.replace_prefix))
             return false;
-        for (u32 i = 0; i < spec.strip_prefix.len; i++)
+        for (u32 i = 0; i < spec.strip_prefix.len.value(); i++)
             if (spec.strip_prefix.ptr[i] == '?') return false;
         if (spec.mode == ForwardTargetTransformMode::NormalizedPrefix) {
             char normalized[kMaxForwardTargetTransformPrefixLen];
@@ -128,8 +129,8 @@ inline bool forward_target_transform_table_valid(const ForwardTargetTransformSpe
         if (!forward_target_transform_spec_valid(specs[i])) return false;
         range_int<0, __int128_t{kForwardTargetTransformBytes} + 1> strip_len;
         range_int<0, __int128_t{kForwardTargetTransformBytes} + 1> replacement_len;
-        if (!strip_len.try_set(specs[i].strip_prefix.len) ||
-            !replacement_len.try_set(specs[i].replace_prefix.len))
+        if (!strip_len.try_set(specs[i].strip_prefix.len.value()) ||
+            !replacement_len.try_set(specs[i].replace_prefix.len.value()))
             return false;
         const auto kAfterStrip = total + strip_len;
         if (!total.try_set(kAfterStrip.to<i64>())) return false;

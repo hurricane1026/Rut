@@ -197,8 +197,7 @@ static bool copy_str_into_arena(MmapArena& arena, const char* src, u32 len, Str*
     for (u32 i = 0; i < len; i++) mem[i] = src[i];
     mem[len] = '\0';
     out->ptr = mem;
-    out->len = len;
-    return true;
+    return out->try_set_len(len);
 }
 
 static bool route_matches(const Engine::CompiledRoute& route,
@@ -328,7 +327,7 @@ static const Engine::CompiledRoute* select_route(const Engine& engine,
                                                  u32* out_param_count = nullptr,
                                                  u32 out_param_cap = 0) {
     if (out_param_count) *out_param_count = 0;
-    if (request_host.len != 0) {
+    if (request_host.len.value() != 0) {
         const Engine::CompiledRoute* best = nullptr;
         u32 best_host_score = 0;
         RouteParam best_params[kMaxRouteParams]{};
@@ -380,7 +379,7 @@ static const Engine::CompiledRoute* select_route(const Engine& engine,
 
 static u32 visible_path_len(Str path) {
     u32 n = 0;
-    while (n < path.len && path.ptr[n] != '?' && path.ptr[n] != '#') n++;
+    while (n < path.len.value() && path.ptr[n] != '?' && path.ptr[n] != '#') n++;
     return n;
 }
 
@@ -771,7 +770,7 @@ static Str copy_req_path_canon(const Connection& src, Connection& dst) {
     if (src.req_path_canon.ptr >= src_begin && src.req_path_canon.ptr < src_end) {
         const auto offset = static_cast<u32>(src.req_path_canon.ptr - src_begin);
         if (offset < Connection::kMaxReqPathLen) {
-            return {dst.req_path + offset, src.req_path_canon.len};
+            return {dst.req_path + offset, src.req_path_canon.len.value()};
         }
     }
     return src.req_path_canon;
@@ -979,17 +978,17 @@ bool Engine::init(const rir::Module& module,
         void* addr = jit.lookup(symbol);
         if (!addr) return fail();
 
-        if (fn.route_pattern.len >= sizeof(next_routes[0].pattern) ||
-            fn.route_host.len >= sizeof(next_routes[0].host) ||
-            (fn.route_host.len != 0 && !route_host_pattern_valid(fn.route_host)))
+        if (fn.route_pattern.len.value() >= sizeof(next_routes[0].pattern) ||
+            fn.route_host.len.value() >= sizeof(next_routes[0].host) ||
+            (fn.route_host.len.value() != 0 && !route_host_pattern_valid(fn.route_host)))
             return fail();
 
         auto& route = next_routes[next_route_count++];
         route.method = route_method_key_from_legacy_char(fn.http_method);
-        route.pattern_len = fn.route_pattern.len;
+        route.pattern_len = fn.route_pattern.len.value();
         for (u32 j = 0; j < route.pattern_len; j++) route.pattern[j] = fn.route_pattern.ptr[j];
         route.pattern[route.pattern_len] = '\0';
-        route.host_len = static_cast<u16>(fn.route_host.len);
+        route.host_len = static_cast<u16>(fn.route_host.len.value());
         for (u32 j = 0; j < route.host_len; j++) route.host[j] = fn.route_host.ptr[j];
         route.host[route.host_len] = '\0';
         route.fn = reinterpret_cast<jit::HandlerFn>(addr);

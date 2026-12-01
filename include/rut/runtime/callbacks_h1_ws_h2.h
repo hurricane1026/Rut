@@ -21,18 +21,18 @@ void h1ws_h2_drive(Loop*, Connection&);
     u32 used = 0;
     auto put = [&](Str value) {
         range_int<0, UINT32_MAX + 1LL> value_len;
-        if (!value_len.try_set(value.len)) return false;
+        if (!value_len.try_set(value.len.value())) return false;
         const auto offset = range_int(used);
         const auto end = offset + value_len;
         if (end.value() > capacity) return false;
-        __builtin_memcpy(output + offset.index(), value.ptr, value.len);
+        __builtin_memcpy(output + offset.index(), value.ptr, value.len.value());
         used = end.min(range_int(capacity)).to<u32>();
         return true;
     };
     Str status{};
     for (u32 i = 0; i < count; ++i)
         if (headers[i].name.eq(lit_str(":status"))) status = headers[i].value;
-    if (status.len == 3)
+    if (status.len.value() == 3)
         c.resp_status = static_cast<u16>((status.ptr[0] - '0') * 100 + (status.ptr[1] - '0') * 10 +
                                          status.ptr[2] - '0');
     if (accepted) {
@@ -42,14 +42,14 @@ void h1ws_h2_drive(Loop*, Connection&);
             !put({reinterpret_cast<const char*>(c.ws_handshake_slice), kWsHandshakeAcceptLength}) ||
             !put(lit_str("\r\n")))
             return 0;
-    } else if (!status.len || !put(lit_str("HTTP/1.1 ")) || !put(status) ||
+    } else if (!status.len.value() || !put(lit_str("HTTP/1.1 ")) || !put(status) ||
                !put(lit_str(" Upstream Response\r\nConnection: close\r\n")))
         return 0;
     for (u32 i = 0; i < count; ++i) {
         const auto& h = headers[i];
-        if (!h.name.len || h.name.ptr[0] == ':' ||
-            h2_is_prohibited_response_header(h.name.ptr, h.name.len) ||
-            http_header_name_eq_ci(h.name.ptr, h.name.len, "content-length", 14))
+        if (!h.name.len.value() || h.name.ptr[0] == ':' ||
+            h2_is_prohibited_response_header(h.name.ptr, h.name.len.value()) ||
+            http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "content-length", 14))
             continue;
         if (!put(h.name) || !put(lit_str(": ")) || !put(h.value) || !put(lit_str("\r\n"))) return 0;
     }
@@ -272,38 +272,40 @@ void h1ws_h2_received(void* lp, Connection& c, IoEvent ev) {
 }
 
 inline bool h1ws_h2_hop_header(const ParsedRequest& req, Str name) {
-    if (h2_is_prohibited_response_header(name.ptr, name.len) ||
-        http_header_name_eq_ci(name.ptr, name.len, "host", 4) ||
-        http_header_name_eq_ci(name.ptr, name.len, "te", 2) ||
-        http_header_name_eq_ci(name.ptr, name.len, "content-length", 14) ||
-        http_header_name_eq_ci(name.ptr, name.len, "sec-websocket-key", 17) ||
-        http_header_name_eq_ci(name.ptr, name.len, "sec-websocket-accept", 20))
+    if (h2_is_prohibited_response_header(name.ptr, name.len.value()) ||
+        http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4) ||
+        http_header_name_eq_ci(name.ptr, name.len.value(), "te", 2) ||
+        http_header_name_eq_ci(name.ptr, name.len.value(), "content-length", 14) ||
+        http_header_name_eq_ci(name.ptr, name.len.value(), "sec-websocket-key", 17) ||
+        http_header_name_eq_ci(name.ptr, name.len.value(), "sec-websocket-accept", 20))
         return true;
     for (u32 i = 0; i < req.header_count; ++i) {
         const auto& header = req.headers[i];
-        if (!http_header_name_eq_ci(header.name.ptr, header.name.len, "connection", 10)) continue;
+        if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "connection", 10))
+            continue;
         u32 start = 0;
-        while (start < header.value.len) {
+        while (start < header.value.len.value()) {
             u32 end = start;
-            while (end < header.value.len && header.value.ptr[end] != ',') ++end;
+            while (end < header.value.len.value() && header.value.ptr[end] != ',') ++end;
             const u32 token_len =
                 (range_int(end) - range_int(start)).max(range_int<0, 1>{}).to<u32>();
             Str token{header.value.ptr + range_int{start}.template to<i64>(), token_len};
-            while (token.len && (token.ptr[0] == ' ' || token.ptr[0] == '\t')) {
+            while (token.len.value() && (token.ptr[0] == ' ' || token.ptr[0] == '\t')) {
                 ++token.ptr;
-                --token.len;
+                if (!token.try_set_len(token.len.value() - 1)) return false;
             }
-            while (token.len) {
+            while (token.len.value()) {
                 range_int<1, UINT32_MAX + 1LL> token_len;
-                if (!token_len.try_set(token.len)) return false;
+                if (!token_len.try_set(token.len.value())) return false;
                 const char last = token.ptr[token_len.index() - 1];
                 if (last != ' ' && last != '\t') break;
-                --token.len;
+                if (!token.try_set_len(token.len.value() - 1)) return false;
             }
-            if (http_header_name_eq_ci(name.ptr, name.len, token.ptr, token.len)) return true;
-            if (end == header.value.len) break;
+            if (http_header_name_eq_ci(name.ptr, name.len.value(), token.ptr, token.len.value()))
+                return true;
+            if (end == header.value.len.value()) break;
             range_int<0, UINT32_MAX + 1LL> header_len;
-            if (!header_len.try_set(header.value.len)) return false;
+            if (!header_len.try_set(header.value.len.value())) return false;
             start = (range_int(end) + range_int<1, 2>{}).min(header_len).to<u32>();
         }
     }
@@ -369,7 +371,7 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         Str host{};
         for (u32 i = 0; i < request.header_count; ++i)
             if (http_header_name_eq_ci(
-                    request.headers[i].name.ptr, request.headers[i].name.len, "host", 4))
+                    request.headers[i].name.ptr, request.headers[i].name.len.value(), "host", 4))
                 host = request.headers[i].value;
         hpack::Header hs[Http2Conn::kMaxHeadersPerReq];
         char names[Http2Conn::kHeaderScratchCap];
@@ -386,17 +388,17 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
             u32 available = 0;
             if (n == Http2Conn::kMaxHeadersPerReq ||
                 sub_overflow(static_cast<u32>(sizeof(names)), used, &available) ||
-                h.name.len > available) {
+                h.name.len.value() > available) {
                 reject(400);
                 return true;
             }
-            for (u32 j = 0; j < h.name.len; ++j) {
+            for (u32 j = 0; j < h.name.len.value(); ++j) {
                 const char kCh = h.name.ptr[j];
                 names[range_int{used}.template to<i64>() + range_int{j}.template to<i64>()] =
                     kCh >= 'A' && kCh <= 'Z' ? static_cast<char>(kCh + 'a' - 'A') : kCh;
             }
             range_int<0, UINT32_MAX + 1LL> name_len;
-            if (!name_len.try_set(h.name.len)) return false;
+            if (!name_len.try_set(h.name.len.value())) return false;
             hs[n++] = {{names + range_int{used}.template to<i64>(), name_len.to<u32>()}, h.value};
             used = (range_int(used) + name_len)
                        .min(range_int<sizeof(names),
@@ -407,7 +409,7 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         }
         ParsedRequest translated{};
         Str protocol{};
-        if (!host.len || !h2_headers_to_request(hs, n, &translated, &protocol) || c.h2) {
+        if (!host.len.value() || !h2_headers_to_request(hs, n, &translated, &protocol) || c.h2) {
             reject(400);
             return true;
         }

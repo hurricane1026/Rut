@@ -13,12 +13,13 @@ namespace rut {
 inline CollectedValues* split_string(SliceArena* arena, Str input, Str separator) {
     constexpr u32 kMaxInput = 8192;
     constexpr u32 kMaxSeparator = 256;
-    if (input.len < 0 || separator.len < 0 || (!input.ptr && input.len) || input.len > kMaxInput ||
-        !separator.ptr || !separator.len || separator.len > kMaxSeparator)
+    if ((!input.ptr && input.len.value()) || input.len.value() > kMaxInput || !separator.ptr ||
+        !separator.len.value() || separator.len.value() > kMaxSeparator)
         return nullptr;
     range_int<0, kMaxInput + 1> input_size;
     range_int<1, kMaxSeparator + 1> separator_size;
-    if (!input_size.try_set(input.len) || !separator_size.try_set(separator.len)) return nullptr;
+    if (!input_size.try_set(input.len.value()) || !separator_size.try_set(separator.len.value()))
+        return nullptr;
     const u32 input_len = input_size.to<u32>();
     const u32 separator_len = separator_size.to<u32>();
     const char* data = input.ptr ? input.ptr : "";

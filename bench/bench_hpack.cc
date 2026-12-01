@@ -53,7 +53,7 @@ constexpr u32 kRespHeaderCount = sizeof(kRespHeaders) / sizeof(kRespHeaders[0]);
 
 u32 header_bytes(const hpack::Header* hs, u32 n) {
     u32 t = 0;
-    for (u32 i = 0; i < n; i++) t += hs[i].name.len + hs[i].value.len;
+    for (u32 i = 0; i < n; i++) t += hs[i].name.len.value() + hs[i].value.len.value();
     return t;
 }
 
@@ -212,8 +212,8 @@ int main() {
         for (u32 i = 0; i < kRespHeaderCount; i++) {
             nva[i].name = const_cast<u8*>(reinterpret_cast<const u8*>(kRespHeaders[i].name.ptr));
             nva[i].value = const_cast<u8*>(reinterpret_cast<const u8*>(kRespHeaders[i].value.ptr));
-            nva[i].namelen = kRespHeaders[i].name.len;
-            nva[i].valuelen = kRespHeaders[i].value.len;
+            nva[i].namelen = kRespHeaders[i].name.len.value();
+            nva[i].valuelen = kRespHeaders[i].value.len.value();
             nva[i].flags = NGHTTP2_NV_FLAG_NONE;
         }
         nghttp2_hd_deflater* def = nullptr;

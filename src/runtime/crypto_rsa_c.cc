@@ -171,7 +171,7 @@ extern "C" rut_crypto_rsa_verifier_v1* rut_crypto_rsa_verifier_set_select_id_v1(
     auto selected = reinterpret_cast<rut::Rs256VerifierSet*>(verifiers)->select(
         {reinterpret_cast<const char*>(kid), kid_len});
     if (!selected.verifier) return nullptr;
+    if (!selected.kid.len.to(canonical_id_len)) return nullptr;
     *canonical_id = reinterpret_cast<const uint8_t*>(selected.kid.ptr);
-    *canonical_id_len = selected.kid.len;
     return reinterpret_cast<rut_crypto_rsa_verifier_v1*>(selected.verifier);
 }

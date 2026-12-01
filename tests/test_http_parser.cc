@@ -43,7 +43,7 @@ static bool find_header(const ParsedRequest& req, const char* name, Str* out_val
     u32 name_len = 0;
     while (name[name_len]) name_len++;
     for (u32 i = 0; i < req.header_count; i++) {
-        if (req.headers[i].name.len == name_len) {
+        if (req.headers[i].name.len.value() == name_len) {
             bool match = true;
             for (u32 j = 0; j < name_len; j++) {
                 if (req.headers[i].name.ptr[j] != name[j]) {
@@ -1534,7 +1534,7 @@ TEST(Edge, LongUri) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.path.len, 1001u);
+    CHECK_EQ(req.path.len.value(), 1001u);
 }
 
 TEST(Edge, MaxHeaders) {
@@ -1623,7 +1623,7 @@ TEST(Edge, LongHeaderValue) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.headers[0].value.len, 500u);
+    CHECK_EQ(req.headers[0].value.len.value(), 500u);
 }
 
 TEST(Edge, LongHeaderName) {
@@ -1648,7 +1648,7 @@ TEST(Edge, LongHeaderName) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.headers[0].name.len, 200u);
+    CHECK_EQ(req.headers[0].name.len.value(), 200u);
 }
 
 // ============================================================================
@@ -1845,7 +1845,7 @@ TEST(HeaderParsing, LongUserAgent) {
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
     Str ua_val;
     CHECK(find_header(req, "User-Agent", &ua_val));
-    CHECK_EQ(ua_val.len, 85u);
+    CHECK_EQ(ua_val.len.value(), 85u);
 }
 
 TEST(HeaderParsing, QuotesInValue) {
@@ -2609,7 +2609,7 @@ TEST(NginxLong, RequestLine200Chars) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.path.len, 207u);  // /foo + 200x + bar
+    CHECK_EQ(req.path.len.value(), 207u);  // /foo + 200x + bar
 }
 
 TEST(NginxLong, HeaderValue200Chars) {
@@ -2628,7 +2628,7 @@ TEST(NginxLong, HeaderValue200Chars) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.headers[0].value.len, 206u);  // foo + 200x + bar
+    CHECK_EQ(req.headers[0].value.len.value(), 206u);  // foo + 200x + bar
 }
 
 TEST(NginxLong, RequestLine2000Chars) {
@@ -2646,7 +2646,7 @@ TEST(NginxLong, RequestLine2000Chars) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.path.len, 2001u);
+    CHECK_EQ(req.path.len.value(), 2001u);
 }
 
 // ============================================================================
@@ -3410,7 +3410,7 @@ TEST(HeaderValueEdge, VeryLongValue) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.headers[0].value.len, 1000u);
+    CHECK_EQ(req.headers[0].value.len.value(), 1000u);
 }
 
 // ============================================================================
@@ -3569,7 +3569,7 @@ TEST(URIChars, LongQueryString) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.path.len, 217u);  // /search?q= (10) + 200 + &page=1 (7)
+    CHECK_EQ(req.path.len.value(), 217u);  // /search?q= (10) + 200 + &page=1 (7)
 }
 
 // ============================================================================
@@ -3674,7 +3674,7 @@ static bool find_resp_header(const ParsedResponse& resp, const char* name, Str* 
     u32 name_len = 0;
     while (name[name_len]) name_len++;
     for (u32 i = 0; i < resp.header_count; i++) {
-        if (resp.headers[i].name.len == name_len) {
+        if (resp.headers[i].name.len.value() == name_len) {
             bool match = true;
             for (u32 j = 0; j < name_len; j++) {
                 if (resp.headers[i].name.ptr[j] != name[j]) {
@@ -3717,7 +3717,7 @@ TEST(response_parser, basic_200) {
     // header_end should point to first body byte
     Str val;
     CHECK(find_resp_header(resp, "Content-Length", &val));
-    CHECK_EQ(val.len, 1u);  // "5"
+    CHECK_EQ(val.len.value(), 1u);  // "5"
 
     // Verify body starts at header_end
     const char* raw =
@@ -3754,10 +3754,10 @@ TEST(response_parser, preserves_version_reason_raw_ows_and_cl_count) {
         &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
     CHECK_EQ(static_cast<u8>(resp.version), static_cast<u8>(HttpVersion::Http11));
-    CHECK_EQ(resp.reason.len, 13u);
+    CHECK_EQ(resp.reason.len.value(), 13u);
     CHECK(memcmp(resp.reason.ptr, "Custom Reason", 13) == 0);
     CHECK_EQ(resp.content_length_count, 2u);
-    CHECK_EQ(resp.headers[0].raw_value.len, 7u);
+    CHECK_EQ(resp.headers[0].raw_value.len.value(), 7u);
     CHECK(memcmp(resp.headers[0].raw_value.ptr, "  one \t", 7) == 0);
 }
 
@@ -4011,7 +4011,7 @@ TEST(response_parser, trims_trailing_ows_in_header_value) {
 
     Str val;
     CHECK(find_resp_header(resp, "Content-Length", &val));
-    CHECK_EQ(val.len, 1u);
+    CHECK_EQ(val.len.value(), 1u);
     CHECK_EQ(val.ptr[0], '5');
 }
 
@@ -4130,9 +4130,9 @@ TEST(PathCanon, canon_view_lives_inside_recv_buffer) {
     // offset 1 (skip leading '/') with len 7 (stop before '?'), and
     // the bytes must match the corresponding slice of path.
     CHECK_EQ(req.path_canon.ptr, req.path.ptr + 1);
-    CHECK_EQ(req.path_canon.len, 7u);
+    CHECK_EQ(req.path_canon.len.value(), 7u);
     CHECK(req.path_canon.eq(Str{"admin/x", 7}));
-    for (u32 i = 0; i < req.path_canon.len; i++) {
+    for (u32 i = 0; i < req.path_canon.len.value(); i++) {
         CHECK_EQ(req.path_canon.ptr[i], req.path.ptr[i + 1]);
     }
 }
@@ -4173,19 +4173,19 @@ TEST(PathCanon, non_origin_form_leaves_canon_null) {
     CHECK_EQ(static_cast<u8>(s1), static_cast<u8>(ParseStatus::Complete));
     CHECK(req.path.eq(Str{"*", 1}));
     CHECK(req.path_canon.ptr == nullptr);
-    CHECK_EQ(req.path_canon.len, 0u);
+    CHECK_EQ(req.path_canon.len.value(), 0u);
 
     // authority-form (CONNECT)
     auto s2 = parse_one("CONNECT example.com:443 HTTP/1.1\r\n\r\n", &req, &parser);
     CHECK_EQ(static_cast<u8>(s2), static_cast<u8>(ParseStatus::Complete));
     CHECK(req.path_canon.ptr == nullptr);
-    CHECK_EQ(req.path_canon.len, 0u);
+    CHECK_EQ(req.path_canon.len.value(), 0u);
 
     // origin-form root "/" — canon is non-null but len 0 (legitimate)
     auto s3 = parse_one("GET / HTTP/1.1\r\n\r\n", &req, &parser);
     CHECK_EQ(static_cast<u8>(s3), static_cast<u8>(ParseStatus::Complete));
     CHECK(req.path_canon.ptr != nullptr);
-    CHECK_EQ(req.path_canon.len, 0u);
+    CHECK_EQ(req.path_canon.len.value(), 0u);
 }
 
 TEST(request_parser, full_target_fragment_witness_survives_long_query_and_resets) {

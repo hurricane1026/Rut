@@ -559,7 +559,7 @@ struct ConnectionBase {
             if (value.ptr == nullptr) return;
             const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
             if (ptr < old_base ||
-                ptr + (value.len) > old_base + range_int{old_len}.template to<i64>())
+                ptr + (value.len.value()) > old_base + range_int{old_len}.template to<i64>())
                 return;
             value.ptr = reinterpret_cast<const char*>(new_base + (ptr - old_base));
         };
@@ -576,7 +576,7 @@ struct ConnectionBase {
             if (value.ptr == nullptr) continue;
             const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
             if (ptr < old_base ||
-                ptr + (value.len) > old_base + range_int{old_len}.template to<i64>())
+                ptr + (value.len.value()) > old_base + range_int{old_len}.template to<i64>())
                 continue;
             value.ptr = reinterpret_cast<const char*>(new_base + (ptr - old_base));
         }
@@ -617,8 +617,10 @@ struct ConnectionBase {
             for (u32 later_index = next.to<u32>(); later_index < count; later_index++) {
                 const auto& later = resp_header_mutations[later_index];
                 if (later.mode != RespHeaderMutationMode::Add &&
-                    http_header_name_eq_ci(
-                        current.name.ptr, current.name.len, later.name.ptr, later.name.len))
+                    http_header_name_eq_ci(current.name.ptr,
+                                           current.name.len.value(),
+                                           later.name.ptr,
+                                           later.name.len.value()))
                     return false;
             }
             return true;
@@ -629,11 +631,12 @@ struct ConnectionBase {
         for (u8 i = 0; i < count; i++) {
             if (!survives_folding(i)) continue;
             const auto& value = resp_header_mutations[i].value;
-            if (!byte_span_within(source_chars, source_len, value.ptr, value.len)) continue;
+            if (!byte_span_within(source_chars, source_len, value.ptr, value.len.value())) continue;
             // Both operands fit in u32. Their i64 difference fits in u32 only
             // when this value fits in the remaining space.
             range_int<0, UINT32_MAX + 1LL> value_len;
-            if (!value_len.try_set(value.len) || !(range_int(remaining) - value_len).to(&remaining))
+            if (!value_len.try_set(value.len.value()) ||
+                !(range_int(remaining) - value_len).to(&remaining))
                 return false;
         }
 
@@ -641,10 +644,11 @@ struct ConnectionBase {
         for (u8 i = 0; i < count; i++) {
             if (!survives_folding(i)) continue;
             auto& value = resp_header_mutations[i].value;
-            if (!byte_span_within(source_chars, source_len, value.ptr, value.len)) continue;
+            if (!byte_span_within(source_chars, source_len, value.ptr, value.len.value())) continue;
             const auto offset = range_int(response_header_buf.len());
             const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
-            if (response_header_buf.write(ptr, value.len) != value.len) return false;
+            if (response_header_buf.write(ptr, value.len.value()) != value.len.value())
+                return false;
             value.ptr = reinterpret_cast<const char*>(response_header_buf.data() + offset.index());
         }
         return true;
@@ -737,14 +741,15 @@ struct ConnectionBase {
     WsHandlerOutput ws_handler_output{};
     WsTextRewrite ws_forward_text{};  // route-owned replacement view, pinned with the route config
     bool ws_has_nonempty_rewrite() const {
-        if (ws_forward_text.source == WsTextSource::Dynamic || ws_forward_text.prefix.len != 0 ||
-            ws_forward_text.suffix.len != 0)
+        if (ws_forward_text.source == WsTextSource::Dynamic ||
+            ws_forward_text.prefix.len.value() != 0 || ws_forward_text.suffix.len.value() != 0)
             return true;
         if (ws_forward_text_count > kWsMaxForwardTexts ||
             (ws_forward_text_count != 0 && !ws_forward_texts))
             return true;
         for (u32 i = 0; i < ws_forward_text_count; i++)
-            if (ws_forward_texts[i].prefix.len != 0 || ws_forward_texts[i].suffix.len != 0)
+            if (ws_forward_texts[i].prefix.len.value() != 0 ||
+                ws_forward_texts[i].suffix.len.value() != 0)
                 return true;
         return false;
     }
@@ -1809,17 +1814,17 @@ struct ConnectionBase {
         const u32 episode = req_metadata_episode;
         const RawRequestTargetWitnessResult witness = checked_raw_request_target();
         if (witness.state == RawRequestTargetWitnessState::Valid) {
-            if (witness.target.len == 0 ||
-                witness.target.len > kAccessLogObservedStrictH1TargetMax) {
+            if (witness.target.len.value() == 0 ||
+                witness.target.len.value() > kAccessLogObservedStrictH1TargetMax) {
                 access_log_target_snapshot.target_state = AccessLogTargetState::Invalid;
             } else {
                 const Str kTarget =
                     path_only ? access_log_target_path_prefix(witness.target) : witness.target;
-                access_log_target_snapshot.target_length = static_cast<u16>(kTarget.len);
-                if (kTarget.len > kAccessLogCompleteTargetMax) {
+                access_log_target_snapshot.target_length = static_cast<u16>(kTarget.len.value());
+                if (kTarget.len.value() > kAccessLogCompleteTargetMax) {
                     access_log_target_snapshot.target_state = AccessLogTargetState::OverLimit;
                 } else {
-                    for (u32 i = 0; i < kTarget.len; i++)
+                    for (u32 i = 0; i < kTarget.len.value(); i++)
                         access_log_target_snapshot.path[i] = kTarget.ptr[i];
                     access_log_target_snapshot.target_state = AccessLogTargetState::Complete;
                 }

@@ -588,7 +588,7 @@ inline u32 h2_synth_h1_request(const hpack::Header* hs, u32 n, u8* out, u32 cap)
         else if (hs[i].name.eq(Str{":authority", 10}))
             authority = hs[i].value;
     }
-    if (method.len == 0 || path.len == 0) return 0;
+    if (method.len.value() == 0 || path.len.value() == 0) return 0;
 
     u32 o = 0;
     auto put = [&](const char* s, u32 len) -> bool {
@@ -601,22 +601,22 @@ inline u32 h2_synth_h1_request(const hpack::Header* hs, u32 n, u8* out, u32 cap)
         }
         return true;
     };
-    if (!put(method.ptr, method.len) || !put(" ", 1) || !put(path.ptr, path.len) ||
+    if (!put(method.ptr, method.len.value()) || !put(" ", 1) || !put(path.ptr, path.len.value()) ||
         !put(" HTTP/1.1\r\n", 11))
         return 0;
-    if (authority.len > 0 &&
-        (!put("host: ", 6) || !put(authority.ptr, authority.len) || !put("\r\n", 2)))
+    if (authority.len.value() > 0 &&
+        (!put("host: ", 6) || !put(authority.ptr, authority.len.value()) || !put("\r\n", 2)))
         return 0;
     for (u32 i = 0; i < n; i++) {
-        if (hs[i].name.len > 0 && hs[i].name.ptr[0] == ':') continue;  // pseudo-headers
+        if (hs[i].name.len.value() > 0 && hs[i].name.ptr[0] == ':') continue;  // pseudo-headers
         if (hs[i].name.eq(Str{"cookie", 6})) continue;                 // combined below
         // When :authority is present it already produced the Host line above; drop
         // a regular `host` field so the synthesized request (and any upstream we
         // proxy it to) doesn't carry two conflicting Host headers (:authority is
         // authoritative — it's what Rut routed/authorized against). RFC 7540 §8.1.2.3.
-        if (authority.len > 0 && hs[i].name.eq(Str{"host", 4})) continue;
-        if (!put(hs[i].name.ptr, hs[i].name.len) || !put(": ", 2) ||
-            !put(hs[i].value.ptr, hs[i].value.len) || !put("\r\n", 2))
+        if (authority.len.value() > 0 && hs[i].name.eq(Str{"host", 4})) continue;
+        if (!put(hs[i].name.ptr, hs[i].name.len.value()) || !put(": ", 2) ||
+            !put(hs[i].value.ptr, hs[i].value.len.value()) || !put("\r\n", 2))
             return 0;
     }
     // HTTP/2 may split Cookie into multiple `cookie` fields (RFC 7540 §8.1.2.5).
@@ -628,7 +628,7 @@ inline u32 h2_synth_h1_request(const hpack::Header* hs, u32 n, u8* out, u32 cap)
     for (u32 i = 0; i < n; i++) {
         if (!hs[i].name.eq(Str{"cookie", 6})) continue;
         if (!put(cookie_open ? "; " : "cookie: ", cookie_open ? 2 : 8) ||
-            !put(hs[i].value.ptr, hs[i].value.len))
+            !put(hs[i].value.ptr, hs[i].value.len.value()))
             return 0;
         cookie_open = true;
     }
@@ -658,13 +658,14 @@ inline u32 h2_reanchor_route_params(const hpack::Header* headers,
     const u32 kCapped = param_count > kMaxRouteParams ? kMaxRouteParams : param_count;
     range_int<0, __int128_t{UINT32_MAX} + 1> method_length;
     u32 path_start = 0;
-    if (!method_length.try_set(method.len) || !(method_length + range_int<1, 2>{}).to(&path_start))
+    if (!method_length.try_set(method.len.value()) ||
+        !(method_length + range_int<1, 2>{}).to(&path_start))
         return 0;
     u32 stored = 0;
     for (u32 i = 0; i < kCapped; i++) {
         const RouteParam& p = params[i];
         if (path.ptr == nullptr || p.value < path.ptr ||
-            p.value + range_int{p.value_len}.template to<i64>() > path.ptr + (path.len))
+            p.value + range_int{p.value_len}.template to<i64>() > path.ptr + (path.len.value()))
             continue;
         range_int<0, __int128_t{UINT32_MAX} + 1> value_offset;
         u32 offset = 0;
@@ -700,12 +701,13 @@ inline bool h2_proxy_request_forwardable(const hpack::Header* hs, u32 n) {
     bool have_usable_host = false;
     for (u32 i = 0; i < n; i++) {
         if (hs[i].name.eq(Str{":scheme", 7}))
-            have_scheme = hs[i].value.len != 0;
+            have_scheme = hs[i].value.len.value() != 0;
         else if (hs[i].name.eq(Str{":authority", 10}))
-            have_authority = hs[i].value.len != 0;
-        else if (hs[i].name.len > 0 && hs[i].name.ptr[0] != ':' && hs[i].name.eq(Str{"host", 4})) {
+            have_authority = hs[i].value.len.value() != 0;
+        else if (hs[i].name.len.value() > 0 && hs[i].name.ptr[0] != ':' &&
+                 hs[i].name.eq(Str{"host", 4})) {
             host_fields++;
-            have_usable_host = hs[i].value.len != 0;
+            have_usable_host = hs[i].value.len.value() != 0;
         }
     }
     if (!have_scheme) return false;
@@ -808,7 +810,7 @@ template <typename Loop>
             range_int{h2.pending_local_mutation_bytes};
         range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1> nlen;
         range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1> vlen;
-        if (!nlen.try_set(src.name.len) || !vlen.try_set(src.value.len)) {
+        if (!nlen.try_set(src.name.len.value()) || !vlen.try_set(src.value.len.value())) {
             h2.pending_local_mutation_overflow = true;
             break;
         }
@@ -962,7 +964,7 @@ bool h2_defer_until_data_end(H2Dispatch<Loop>& d,
         const u32 kCapped = param_count > kMaxRouteParams ? kMaxRouteParams : param_count;
         range_int<0, __int128_t{UINT32_MAX} + 1> method_length;
         u32 path_start = 0;
-        if (!method_length.try_set(method.len) ||
+        if (!method_length.try_set(method.len.value()) ||
             !(method_length + range_int<1, 2>{}).to(&path_start))
             return false;
         for (u32 i = 0; i < kCapped; i++) {
@@ -970,7 +972,7 @@ bool h2_defer_until_data_end(H2Dispatch<Loop>& d,
             // Defensive: a trie-matched value is always within the raw path, so
             // this skip is unreachable in practice (no silent truncation).
             if (path.ptr == nullptr || p.value < path.ptr ||
-                p.value + range_int{p.value_len}.template to<i64>() > path.ptr + (path.len))
+                p.value + range_int{p.value_len}.template to<i64>() > path.ptr + (path.len.value()))
                 continue;
             range_int<0, __int128_t{UINT32_MAX} + 1> value_offset;
             u32 offset = 0;
@@ -1067,7 +1069,10 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
             return;
         }
         body = reinterpret_cast<const u8*>(d.conn->jit_response_body.ptr);
-        body_len = d.conn->jit_response_body.len;
+        if (!d.conn->jit_response_body.len.to(&body_len)) {
+            h2_emit_status(d, stream_id, 500);
+            return;
+        }
     }
     if (o.response_body_idx != 0 && cfg != nullptr &&
         o.response_body_idx <= cfg->response_body_count) {
@@ -1110,16 +1115,19 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
         const auto& mutation = d.conn->resp_header_mutations[mi];
         const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
         if (validate_response_header(mutation.name.ptr,
-                                     mutation.name.len,
+                                     mutation.name.len.value(),
                                      remove ? "" : mutation.value.ptr,
-                                     remove ? 0 : mutation.value.len) != HttpHeaderValidation::Ok) {
+                                     remove ? 0 : mutation.value.len.value()) !=
+            HttpHeaderValidation::Ok) {
             h2_emit_status(d, stream_id, 500);
             return;
         }
         if (mutation.mode != Connection::RespHeaderMutationMode::Add) {
             for (u32 i = 0; i < nhdrs;) {
-                if (!http_header_name_eq_ci(
-                        hdrs[i].name.ptr, hdrs[i].name.len, mutation.name.ptr, mutation.name.len)) {
+                if (!http_header_name_eq_ci(hdrs[i].name.ptr,
+                                            hdrs[i].name.len.value(),
+                                            mutation.name.ptr,
+                                            mutation.name.len.value())) {
                     i++;
                     continue;
                 }
@@ -1129,7 +1137,8 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
                 nhdrs = wrapping_sub(range_int{nhdrs}.template to<u32>(), u32{1});
             }
         }
-        if (!remove && !h2_is_prohibited_response_header(mutation.name.ptr, mutation.name.len)) {
+        if (!remove &&
+            !h2_is_prohibited_response_header(mutation.name.ptr, mutation.name.len.value())) {
             if (nhdrs >= kMaxEffectiveHeaders) {
                 h2_emit_status(d, stream_id, 500);
                 return;
@@ -1825,7 +1834,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
             return;
         }
         if (pending_req.target_has_fragment ||
-            (pending_req.method == HttpMethod::CONNECT && pending_req.path.len != 0 &&
+            (pending_req.method == HttpMethod::CONNECT && pending_req.path.len.value() != 0 &&
              pending_req.path.ptr[0] == '/')) {
             h2_emit_status(d, stream_id, 400);
             return;
@@ -1849,7 +1858,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
         h2_emit_status(d, stream_id, 400);
         return;
     }
-    const bool kWebsocket = protocol.len != 0;
+    const bool kWebsocket = protocol.len.value() != 0;
     if (kWebsocket) {
         auto& h2 = *d.conn->h2;
         if (!RUT_ENABLE_WEBSOCKET || !h2.our_settings.enable_connect_protocol || end_stream) {
@@ -1873,7 +1882,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     const u8 kMethodKey = route_method_key(req.method);
     const u16 pre_route_policy_id = strict_view.pre_route_policy_id(kMethodKey);
     const bool kOriginFormConnect = !kWebsocket && req.method == HttpMethod::CONNECT &&
-                                    req.path.len != 0 && req.path.ptr[0] == '/';
+                                    req.path.len.value() != 0 && req.path.ptr[0] == '/';
     if ((has_exact_inventory || pre_route_policy_id != 0) &&
         (req.target_has_fragment || kOriginFormConnect)) {
         d.close_after_process = true;
@@ -2020,7 +2029,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
         key_in.req_buf = kRlLen ? rl_synth : nullptr;
         key_in.req_header_end = range_int{kRlLen}.template to<i64>();
         key_in.path = req.path.ptr;  // :path fallback for query keys on overflow
-        key_in.path_len = range_int{req.path.len}.template to<i64>();
+        key_in.path_len = range_int{req.path.len.value()}.template to<i64>();
         key_in.path_is_trusted = true;  // decoded and validated HTTP/2 :path
         key_in.params = params;
         key_in.param_count = range_int{param_count}.template to<i64>();

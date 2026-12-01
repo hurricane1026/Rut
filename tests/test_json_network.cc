@@ -438,7 +438,7 @@ TEST(json_network, dynamic_response_helper_rejects_body_over_one_slice) {
     CHECK_FALSE(conn->jit_response_body_valid);
     CHECK_FALSE(conn->jit_response_head);
     CHECK_EQ(conn->jit_response_body.ptr, nullptr);
-    CHECK_EQ(conn->jit_response_body.len, 0);
+    CHECK_EQ(conn->jit_response_body.len.value(), 0);
     loop.free_conn(*conn);
 }
 
@@ -454,28 +454,28 @@ TEST(json_network, dynamic_response_helper_clears_invalid_metadata) {
     CHECK_FALSE(conn->jit_response_body_valid);
     CHECK_FALSE(conn->jit_response_head);
     CHECK_EQ(conn->jit_response_body.ptr, nullptr);
-    CHECK_EQ(conn->jit_response_body.len, 0);
+    CHECK_EQ(conn->jit_response_body.len.value(), 0);
 
     rut_helper_resp_body(conn, nullptr, 1, request, sizeof(request) - 1);
     CHECK_FALSE(conn->jit_response_body_valid);
     CHECK_FALSE(conn->jit_response_head);
     CHECK_EQ(conn->jit_response_body.ptr, nullptr);
-    CHECK_EQ(conn->jit_response_body.len, 0);
+    CHECK_EQ(conn->jit_response_body.len.value(), 0);
 
     rut_helper_resp_body(conn, body, sizeof(body) - 1, nullptr, 1);
     CHECK_FALSE(conn->jit_response_body_valid);
     CHECK_FALSE(conn->jit_response_head);
     CHECK_EQ(conn->jit_response_body.ptr, nullptr);
-    CHECK_EQ(conn->jit_response_body.len, 0);
+    CHECK_EQ(conn->jit_response_body.len.value(), 0);
 
     rut_helper_resp_body(conn, body, sizeof(body) - 1, reinterpret_cast<const u8*>("bad"), 3);
     CHECK_FALSE(conn->jit_response_body_valid);
     CHECK_EQ(conn->jit_response_body.ptr, nullptr);
-    CHECK_EQ(conn->jit_response_body.len, 0);
+    CHECK_EQ(conn->jit_response_body.len.value(), 0);
     rut_helper_resp_body(conn, body, 0, request, sizeof(request) - 1);
     CHECK(conn->jit_response_body_valid);
     CHECK_EQ(conn->jit_response_body.ptr, body);
-    CHECK_EQ(conn->jit_response_body.len, 0);
+    CHECK_EQ(conn->jit_response_body.len.value(), 0);
     rut_helper_resp_body(conn, nullptr, 0, request, sizeof(request) - 1);
     CHECK_FALSE(conn->jit_response_body_valid);
     CHECK_EQ(conn->jit_response_body.ptr, nullptr);
@@ -678,8 +678,8 @@ TEST(json_network, uuid_response_serialization_and_h2_request_arena_retirement) 
         auto outcome = invoke_jit_handler(
             program.handler(), conn, *ctx, conn->recv_buf.data(), conn->recv_buf.len(), nullptr);
         REQUIRE_EQ(outcome.status_code, 200u);
-        REQUIRE_EQ(conn->jit_response_body.len, 36u);
-        const std::string body(conn->jit_response_body.ptr, conn->jit_response_body.len);
+        REQUIRE_EQ(conn->jit_response_body.len.value(), 36u);
+        const std::string body(conn->jit_response_body.ptr, conn->jit_response_body.len.value());
         handle_jit_outcome(loop.get(), *conn, outcome, program.handler(), true);
         const std::string wire(reinterpret_cast<const char*>(conn->send_buf.data()),
                                conn->send_buf.len());
@@ -1108,8 +1108,8 @@ route POST "/validate" {
     const auto verify_token = [&](Str token, SliceArena& arena, u16 expected_status) {
         arena.reset();
         const std::string request = std::string("POST /validate HTTP/1.1\r\nHost: test\r\n") +
-                                    "Authorization: Bearer " + std::string(token.ptr, token.len) +
-                                    "\r\n\r\n";
+                                    "Authorization: Bearer " +
+                                    std::string(token.ptr, token.len.value()) + "\r\n\r\n";
         const auto result = jit::HandlerResult::unpack(
             validation_program.handler()(nullptr,
                                          nullptr,
@@ -1140,24 +1140,25 @@ route POST "/validate" {
     conn->json_arena.destroy();
     Str h1_wire{reinterpret_cast<const char*>(conn->send_buf.data()), conn->send_buf.len()};
     const char* h1_body_start = nullptr;
-    for (u32 i = 3; i < h1_wire.len; ++i) {
+    for (u32 i = 3; i < h1_wire.len.value(); ++i) {
         if (__builtin_memcmp(h1_wire.ptr + i - 3, "\r\n\r\n", 4) == 0) {
             h1_body_start = h1_wire.ptr + i + 1;
             break;
         }
     }
     REQUIRE(h1_body_start != nullptr);
-    const Str h1_token{h1_body_start, static_cast<u32>(h1_wire.ptr + h1_wire.len - h1_body_start)};
+    const Str h1_token{h1_body_start,
+                       static_cast<u32>(h1_wire.ptr + h1_wire.len.value() - h1_body_start)};
     CHECK_EQ(h1_token.ptr[0], 'e');
-    CHECK(h1_token.len > 100u);
+    CHECK(h1_token.len.value() > 100u);
     SliceArena verify_arena;
     REQUIRE(verify_arena.init(&pool));
     verify_token(h1_token, verify_arena, 204);
 
     char tampered[kMaxJwtHs256TokenBytes];
-    __builtin_memcpy(tampered, h1_token.ptr, h1_token.len);
-    tampered[h1_token.len - 1] = tampered[h1_token.len - 1] == 'A' ? 'B' : 'A';
-    verify_token({tampered, h1_token.len}, verify_arena, 401);
+    __builtin_memcpy(tampered, h1_token.ptr, h1_token.len.value());
+    tampered[h1_token.len.value() - 1] = tampered[h1_token.len.value() - 1] == 'A' ? 'B' : 'A';
+    verify_token({tampered, h1_token.len.value()}, verify_arena, 401);
 
     char signing_key[32];
     const char kSigningKey[] = "01234567890123456789012345678901";
@@ -1960,7 +1961,7 @@ TEST(json_network, rs256_http_identity_requires_static_trust_signature_claims_an
     REQUIRE(fixture.init());
     Rs256Policy checked;
     REQUIRE(checked.load(fixture.policy));
-    const std::string policy(fixture.policy.ptr, fixture.policy.len);
+    const std::string policy(fixture.policy.ptr, fixture.policy.len.value());
     REQUIRE_EQ(setenv("RUT_TEST_RS256_POLICY", policy.c_str(), 1), 0);
     struct Environment {
         ~Environment() { unsetenv("RUT_TEST_RS256_POLICY"); }
@@ -1989,7 +1990,7 @@ route GET "/rs256" {
     REQUIRE(pool.init(64));
     conn->json_arena.backend.pool = &pool;
     auto run = [&](Str token, u32 status, bool duplicate = false) {
-        const std::string auth(token.ptr ? token.ptr : "", token.len);
+        const std::string auth(token.ptr ? token.ptr : "", token.len.value());
         const std::string request = "GET /rs256 HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer " +
                                     auth + (duplicate ? "\r\nAuthorization: Bearer " + auth : "") +
                                     "\r\n\r\n";
@@ -2016,7 +2017,7 @@ route GET "/rs256" {
     };
     char token[4096];
     Str good = fixture.sign(test::Rs256Fixture::header, test::Rs256Fixture::claims, token);
-    REQUIRE(good.len);
+    REQUIRE(good.len.value());
     // No lazy initialization on the first request, and each shard needs its own activation.
     run(good, 401);
     REQUIRE(program.config->activate_rs256(0));
@@ -2061,7 +2062,7 @@ route GET "/rs256" {
         run(fixture.sign(header, claims, token), item.status);
     }
     good = fixture.sign(test::Rs256Fixture::header, test::Rs256Fixture::claims, token);
-    token[good.len - 4] = token[good.len - 4] == 'a' ? 'b' : 'a';
+    token[good.len.value() - 4] = token[good.len.value() - 4] == 'a' ? 'b' : 'a';
     run(good, 401);
     run(lit_str("not-a-jwt"), 401);
     good = fixture.sign(test::Rs256Fixture::header, test::Rs256Fixture::claims, token);
@@ -2092,10 +2093,10 @@ route GET "/rs256-lifetime" {
     REQUIRE(lifetime_program.config->activate_rs256(0));
     const auto run_lifetime = [&](const char* claims, u32 status) {
         const Str signed_token = fixture.sign(test::Rs256Fixture::header, cstr(claims), token);
-        REQUIRE(signed_token.len > 0);
+        REQUIRE(signed_token.len.value() > 0);
         const std::string request =
             "GET /rs256-lifetime HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer " +
-            std::string(signed_token.ptr, signed_token.len) + "\r\n\r\n";
+            std::string(signed_token.ptr, signed_token.len.value()) + "\r\n\r\n";
         release_completed_jit_json(*conn);
         conn->recv_buf.reset();
         conn->send_buf.reset();
@@ -2155,7 +2156,8 @@ static u16 signed_request_h2_status(const u8* data, u32 len, u32 stream_id) {
                                             &count))
                 return 0;
             for (u32 i = 0; i < count; i++) {
-                if (!headers[i].name.eq(lit_str(":status")) || headers[i].value.len != 3) continue;
+                if (!headers[i].name.eq(lit_str(":status")) || headers[i].value.len.value() != 3)
+                    continue;
                 return static_cast<u16>((headers[i].value.ptr[0] - '0') * 100 +
                                         (headers[i].value.ptr[1] - '0') * 10 +
                                         headers[i].value.ptr[2] - '0');
@@ -2682,7 +2684,7 @@ route "/partial" {
 TEST(json_network, rs256_revocation_rejects_before_identity_publication) {
     test::Rs256Fixture fixture;
     REQUIRE(fixture.init());
-    std::string policy(fixture.policy.ptr, fixture.policy.len - 1);
+    std::string policy(fixture.policy.ptr, fixture.policy.len.value() - 1);
     policy += R"(,"revokedJtis":["revoked"],"issuedAfter":50})";
     char source[8192];
     json::Writer writer{source, sizeof(source) - 1};
@@ -2725,17 +2727,18 @@ route GET "/" {
         {R"(,"jti":"Revoked","iat":51)", 200},
     };
     for (const auto& item : cases) {
-        std::string claims(test::Rs256Fixture::claims.ptr, test::Rs256Fixture::claims.len - 1);
+        std::string claims(test::Rs256Fixture::claims.ptr,
+                           test::Rs256Fixture::claims.len.value() - 1);
         claims += item.extra;
         claims += '}';
         char token[4096];
         const Str signed_token = fixture.sign(
             test::Rs256Fixture::header, {claims.data(), static_cast<u32>(claims.size())}, token);
-        REQUIRE(signed_token.len);
+        REQUIRE(signed_token.len.value());
         const std::string request =
             "GET / HTTP/1.1\r\nHost: test\r\nX-Consumer-ID: attacker\r\n"
             "Authorization: Bearer " +
-            std::string(signed_token.ptr, signed_token.len) + "\r\n\r\n";
+            std::string(signed_token.ptr, signed_token.len.value()) + "\r\n\r\n";
         release_completed_jit_json(*conn);
         conn->recv_buf.reset();
         conn->send_buf.reset();
@@ -2768,7 +2771,7 @@ route GET "/" {
 TEST(json_network, es256_explicit_type_rejects_cross_purpose_tokens) {
     test::Es256Fixture fixture;
     REQUIRE(fixture.init());
-    std::string policy(fixture.policy.ptr, fixture.policy.len - 1);
+    std::string policy(fixture.policy.ptr, fixture.policy.len.value() - 1);
     policy += R"(,"requiredType":"at+jwt"})";
     char source[8192];
     json::Writer writer{source, sizeof(source) - 1};
@@ -2816,11 +2819,11 @@ route GET "/" {
         const Str claims = lit_str(
             R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200,"scope":"read","typ":"at+jwt"})");
         const Str signed_token = fixture.sign(cstr(item.header), claims, token);
-        REQUIRE(signed_token.len);
+        REQUIRE(signed_token.len.value());
         const std::string request =
             "GET / HTTP/1.1\r\nHost: test\r\nX-Consumer-ID: attacker\r\ntyp: at+jwt\r\n"
             "Authorization: Bearer " +
-            std::string(signed_token.ptr, signed_token.len) + "\r\n\r\n";
+            std::string(signed_token.ptr, signed_token.len.value()) + "\r\n\r\n";
         release_completed_jit_json(*conn);
         conn->recv_buf.reset();
         conn->send_buf.reset();
@@ -2853,7 +2856,7 @@ route GET "/" {
 TEST(json_network, rs256_explicit_type_rejects_cross_purpose_tokens) {
     test::Rs256Fixture fixture;
     REQUIRE(fixture.init());
-    std::string policy(fixture.policy.ptr, fixture.policy.len - 1);
+    std::string policy(fixture.policy.ptr, fixture.policy.len.value() - 1);
     policy += R"(,"requiredType":"at+jwt"})";
     char source[8192];
     json::Writer writer{source, sizeof(source) - 1};
@@ -2901,11 +2904,11 @@ route GET "/" {
         const Str claims = lit_str(
             R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200,"scope":"read","typ":"at+jwt"})");
         const Str signed_token = fixture.sign(cstr(item.header), claims, token);
-        REQUIRE(signed_token.len);
+        REQUIRE(signed_token.len.value());
         const std::string request =
             "GET / HTTP/1.1\r\nHost: test\r\nX-Consumer-ID: attacker\r\ntyp: at+jwt\r\n"
             "Authorization: Bearer " +
-            std::string(signed_token.ptr, signed_token.len) + "\r\n\r\n";
+            std::string(signed_token.ptr, signed_token.len.value()) + "\r\n\r\n";
         release_completed_jit_json(*conn);
         conn->recv_buf.reset();
         conn->send_buf.reset();

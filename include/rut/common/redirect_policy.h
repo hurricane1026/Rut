@@ -80,8 +80,8 @@ struct RedirectPolicySpec {
 };
 
 inline bool redirect_policy_safe_text(Str value, u32 cap) {
-    if (value.ptr == nullptr || value.len <= 0 || value.len > cap) return false;
-    for (u32 i = 0; i < value.len; i++) {
+    if (value.ptr == nullptr || value.len.value() <= 0 || value.len.value() > cap) return false;
+    for (u32 i = 0; i < value.len.value(); i++) {
         const u8 c = static_cast<u8>(value.ptr[i]);
         if (c < 0x20 || c == 0x7f) return false;
     }
@@ -89,10 +89,10 @@ inline bool redirect_policy_safe_text(Str value, u32 cap) {
 }
 
 inline bool redirect_policy_safe_target_path(Str value) {
-    if (value.ptr == nullptr || value.len <= 0 || value.len > kMaxRedirectTargetPathLen ||
-        value.ptr[0] != '/')
+    if (value.ptr == nullptr || value.len.value() <= 0 ||
+        value.len.value() > kMaxRedirectTargetPathLen || value.ptr[0] != '/')
         return false;
-    for (u32 i = 0; i < value.len; i++) {
+    for (u32 i = 0; i < value.len.value(); i++) {
         const u8 c = static_cast<u8>(value.ptr[i]);
         // Query and fragment are separate policy dimensions.  Keeping them
         // out of this field makes raw-query preservation unambiguous.
@@ -102,11 +102,12 @@ inline bool redirect_policy_safe_target_path(Str value) {
 }
 
 inline bool redirect_policy_safe_static_authority(Str value) {
-    if (value.ptr == nullptr || value.len <= 0 || value.len > kMaxRedirectStaticAuthorityLen)
+    if (value.ptr == nullptr || value.len.value() <= 0 ||
+        value.len.value() > kMaxRedirectStaticAuthorityLen)
         return false;
     u32 label_len = 0;
     bool previous_hyphen = false;
-    for (u32 i = 0; i < value.len; i++) {
+    for (u32 i = 0; i < value.len.value(); i++) {
         const u8 c = static_cast<u8>(value.ptr[i]);
         if (c == '.') {
             if (label_len == 0 || previous_hyphen) return false;
@@ -125,8 +126,8 @@ inline bool redirect_policy_safe_static_authority(Str value) {
 }
 
 inline bool redirect_policy_safe_body(Str value) {
-    return value.len >= 0 && (value.ptr != nullptr || value.len == 0) &&
-           value.len <= kMaxRedirectBodyLen;
+    return (value.ptr != nullptr || value.len.value() == 0) &&
+           value.len.value() <= kMaxRedirectBodyLen;
 }
 
 inline bool redirect_policy_fixed_status_supported(u16 status_code) {
@@ -139,7 +140,8 @@ inline bool redirect_policy_spec_valid(const RedirectPolicySpec& policy) {
         policy.port == RedirectPolicyPort::ActualListener &&
         policy.query == RedirectPolicyQuery::PreserveRaw &&
         policy.header_order == RedirectPolicyHeaderOrder::LocationThenConnection &&
-        policy.static_authority.len == 0 && policy.status_code >= 300 && policy.status_code <= 399;
+        policy.static_authority.len.value() == 0 && policy.status_code >= 300 &&
+        policy.status_code <= 399;
     const bool fixed_profile =
         policy.authority == RedirectPolicyAuthority::Static &&
         policy.port == RedirectPolicyPort::Omit && policy.query == RedirectPolicyQuery::Discard &&
@@ -157,7 +159,7 @@ inline bool redirect_policy_spec_valid(const RedirectPolicySpec& policy) {
         !redirect_policy_safe_body(policy.body))
         return false;
     return validate_response_header(
-               "Content-Type", 12, policy.content_type.ptr, policy.content_type.len) ==
+               "Content-Type", 12, policy.content_type.ptr, policy.content_type.len.value()) ==
            HttpHeaderValidation::Ok;
 }
 
@@ -183,7 +185,7 @@ inline bool redirect_policy_table_valid(const RedirectPolicySpec* specs, u32 cou
                               specs[i].body};
         for (const Str field : fields) {
             range_int<0, __int128_t{kRedirectPolicyBytes} + 1> field_len;
-            if (!field_len.try_set(field.len)) return false;
+            if (!field_len.try_set(field.len.value())) return false;
             const auto kNext = total + field_len;
             if (!total.try_set(kNext.to<i64>())) return false;
         }

@@ -25,41 +25,40 @@ constexpr i64 kMaxBufferedResponse =
 }
 
 [[nodiscard]] bool valid_name(Str name) {
-    if (!name.len) return false;
-    for (u32 i = 0; i < name.len; ++i)
+    if (!name.len.value()) return false;
+    for (u32 i = 0; i < name.len.value(); ++i)
         if (!is_http_tchar(byte_value(name.ptr[i]))) return false;
     return true;
 }
 [[nodiscard]] bool eq(Str value, const char* text, u32 length) {
-    return http_header_name_eq_ci(value.ptr, value.len, text, length);
+    return http_header_name_eq_ci(value.ptr, value.len.value(), text, length);
 }
 [[nodiscard]] Str trim(Str text) {
-    while (text.len && (*text.ptr == ' ' || *text.ptr == '\t')) {
+    while (text.len.value() && (*text.ptr == ' ' || *text.ptr == '\t')) {
         ++text.ptr;
-        --text.len;
+        if (!text.try_set_len(text.len.value() - 1)) return text;
     }
-    while (text.len) {
+    while (text.len.value()) {
         range_int<1, __int128_t{INT64_MAX} + 1> text_len;
-        if (!text_len.try_set(text.len)) return text;
+        if (!text_len.try_set(text.len.value())) return text;
         const char last = *(text.ptr + text_len.index() - 1);
         if (last != ' ' && last != '\t') break;
-        --text.len;
+        if (!text.try_set_len(text.len.value() - 1)) return text;
     }
     return text;
 }
 [[nodiscard]] bool decimal(Str text, u32* value) {
     text = trim(text);
     range_int<2, __int128_t{INT64_MAX} + 1> text_len;
-    if (text.len >= 2 && text.ptr[0] == '"' && text_len.try_set(text.len) &&
+    if (text.len.value() >= 2 && text.ptr[0] == '"' && text_len.try_set(text.len.value()) &&
         *(text.ptr + text_len.index() - 1) == '"') {
         ++text.ptr;
-        --text.len;
-        --text.len;
+        if (!text.try_set_len(text.len.value() - 2)) return false;
     }
-    if (!text.len) return false;
+    if (!text.len.value()) return false;
     u32 result = 0;
     constexpr range_int<UINT32_MAX, UINT32_MAX + 1LL> kMax{};
-    for (u32 i = 0; i < text.len; ++i) {
+    for (u32 i = 0; i < text.len.value(); ++i) {
         const char byte = text.ptr[i];
         if (byte < '0' || byte > '9') return false;
         static_assert('0' == 0x30 && '9' == 0x39);
@@ -81,24 +80,24 @@ struct Controls {
 };
 [[nodiscard]] bool controls(Str text, Controls& out, bool response) {
     u32 begin = 0;
-    while (begin < text.len) {
+    while (begin < text.len.value()) {
         u32 end = begin;
         bool quoted = false;
-        for (; end < text.len; ++end) {
+        for (; end < text.len.value(); ++end) {
             if (text.ptr[end] == '"') quoted = !quoted;
             if (!quoted && text.ptr[end] == ',') break;
             if (text.ptr[end] == '\\') return false;  // conservative on escaped extension values
         }
         if (quoted) return false;
         const Str item = trim(text.slice(begin, end));
-        if (!item.len) return false;
+        if (!item.len.value()) return false;
         u32 separator = 0;
-        while (separator < item.len && item.ptr[separator] != '=') ++separator;
+        while (separator < item.len.value() && item.ptr[separator] != '=') ++separator;
         const Str name = trim({item.ptr, separator});
         if (!valid_name(name)) return false;
-        const bool valued = separator < item.len;
+        const bool valued = separator < item.len.value();
         if (valued) ++separator;
-        const Str value = valued ? trim(item.slice(separator, item.len)) : Str{};
+        const Str value = valued ? trim(item.slice(separator, item.len.value())) : Str{};
         if (eq(name, "no-store", 8) || eq(name, "no-cache", 8) ||
             (response && eq(name, "private", 7)))
             out.blocked = true;
@@ -122,10 +121,10 @@ struct Controls {
             if (!valued || *seen || !decimal(value, target)) return false;
             *seen = true;
         }
-        if (end == text.len) break;
+        if (end == text.len.value()) break;
         begin = end;
         ++begin;
-        if (begin == text.len) return false;
+        if (begin == text.len.value()) return false;
     }
     return true;
 }
@@ -140,16 +139,16 @@ bool hop_header(Str name) {
 }
 [[nodiscard]] bool token_list(Str text, bool vary) {
     u32 begin = 0;
-    while (begin < text.len) {
+    while (begin < text.len.value()) {
         u32 end = begin;
-        while (end < text.len && text.ptr[end] != ',') ++end;
+        while (end < text.len.value() && text.ptr[end] != ',') ++end;
         const Str name = trim(text.slice(begin, end));
         if (!valid_name(name)) return false;
         if (vary) {
             if (eq(name, "*", 1) || ignored_key_header(name) || hop_header(name)) return false;
         } else if (!eq(name, "close", 5) && !eq(name, "keep-alive", 10))
             return false;
-        if (end == text.len) return true;
+        if (end == text.len.value()) return true;
         begin = end;
         ++begin;
     }
@@ -185,9 +184,10 @@ using HttpDateSeconds = range_int<0, 1LL << 40>;
 // IMF-fixdate only. Unsupported/invalid date syntax is a cache bypass, never a
 // guess at freshness. No locale, timezone configuration or wall-clock mutation.
 [[nodiscard]] bool http_date(Str value, HttpDateSeconds* seconds) {
-    if (value.len != 29 || value.ptr[3] != ',' || value.ptr[4] != ' ' || value.ptr[7] != ' ' ||
-        value.ptr[11] != ' ' || value.ptr[16] != ' ' || value.ptr[19] != ':' ||
-        value.ptr[22] != ':' || value.ptr[25] != ' ' || !Str{value.ptr + 26, 3}.eq(lit_str("GMT")))
+    if (value.len.value() != 29 || value.ptr[3] != ',' || value.ptr[4] != ' ' ||
+        value.ptr[7] != ' ' || value.ptr[11] != ' ' || value.ptr[16] != ' ' ||
+        value.ptr[19] != ':' || value.ptr[22] != ':' || value.ptr[25] != ' ' ||
+        !Str{value.ptr + 26, 3}.eq(lit_str("GMT")))
         return false;
     const char* p = value.ptr;
     range_int<0, 100> day, century, year_suffix, hour, minute, second;
@@ -257,7 +257,7 @@ struct ResponseInfo {
         const auto& header = response.headers[i];
         const Str name = header.name;
         if (!valid_name(name)) return false;
-        for (u32 j = 0; j < header.value.len; ++j) {
+        for (u32 j = 0; j < header.value.len.value(); ++j) {
             const u8 c = byte_value(header.value.ptr[j]);
             if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
         }
@@ -342,8 +342,8 @@ struct ResponseInfo {
     for (u32 i = 0; i < response.header_count; ++i) {
         const auto& header = response.headers[i];
         if (hop_header(header.name) || eq(header.name, "age", 3)) continue;
-        if (!add(header.name.ptr, header.name.len) || !add(": ", 2) ||
-            !add(header.value.ptr, header.value.len) || !add("\r\n", 2))
+        if (!add(header.name.ptr, header.name.len.value()) || !add(": ", 2) ||
+            !add(header.value.ptr, header.value.len.value()) || !add("\r\n", 2))
             return false;
     }
     u64 elapsed = 0;
@@ -365,7 +365,7 @@ struct ResponseInfo {
     }
     const Str connection = keep_alive ? lit_str("\r\nConnection: keep-alive\r\n\r\n")
                                       : lit_str("\r\nConnection: close\r\n\r\n");
-    return add(connection.ptr, connection.len) &&
+    return add(connection.ptr, connection.len.value()) &&
            add(entry.response + range_int(parser.header_end).index(), response.content_length);
 }
 }  // namespace
@@ -399,7 +399,7 @@ bool HttpCachePolicy::make_key(
         if (eq(name, "authorization", 13) || eq(name, "proxy-authorization", 19) ||
             eq(name, "x-api-key", 9) || eq(name, "cookie", 6) || eq(name, "cookie2", 7) ||
             eq(name, "range", 5) || eq(name, "upgrade", 7) || eq(name, "transfer-encoding", 17) ||
-            (name.len >= 3 && eq({name.ptr, 3}, "if-", 3)))
+            (name.len.value() >= 3 && eq({name.ptr, 3}, "if-", 3)))
             blocked = true;
         if (eq(name, "pragma", 6)) blocked = true;
         if (eq(name, "cache-control", 13) && !controls(header.value, policy, false)) blocked = true;
@@ -407,9 +407,10 @@ bool HttpCachePolicy::make_key(
     key.only_cached = policy.only_cached;
     key.max_age = policy.max_age;
     key.min_fresh = policy.min_fresh;
-    if (hosts != 1 || host.len == 0 || req.path.len == 0 || req.path.ptr[0] != '/') return false;
+    if (hosts != 1 || host.len.value() == 0 || req.path.len.value() == 0 || req.path.ptr[0] != '/')
+        return false;
     u64 host_hash = hash_bytes(1469598103934665603ull, &tls, sizeof(tls));
-    for (u32 i = 0; i < host.len; ++i) {
+    for (u32 i = 0; i < host.len.value(); ++i) {
         const u8 c = ascii_lower(host.ptr[i]);
         host_hash = hash_bytes(host_hash, &c, 1);
     }
@@ -417,16 +418,16 @@ bool HttpCachePolicy::make_key(
     if (blocked || policy.blocked) return true;
     if (!append(key, &route, sizeof(route)) || !append(key, &req.version, sizeof(req.version)) ||
         !append(key, &tls, sizeof(tls)) || !append(key, &peer, sizeof(peer)) ||
-        !append(key, req.path.ptr, req.path.len) || !append(key, "\n", 1))
+        !append(key, req.path.ptr, req.path.len.value()) || !append(key, "\n", 1))
         return true;
     for (u32 i = 0; i < req.header_count; ++i) {
         const auto& header = req.headers[i];
         if (ignored_key_header(header.name)) continue;
-        for (u32 j = 0; j < header.name.len; ++j) {
+        for (u32 j = 0; j < header.name.len.value(); ++j) {
             const u8 c = ascii_lower(header.name.ptr[j]);
             if (!append(key, &c, 1)) return true;
         }
-        if (!append(key, ":", 1) || !append(key, header.value.ptr, header.value.len) ||
+        if (!append(key, ":", 1) || !append(key, header.value.ptr, header.value.len.value()) ||
             !append(key, "\n", 1))
             return true;
     }

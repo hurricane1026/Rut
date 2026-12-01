@@ -19,7 +19,7 @@ struct Rs256Fixture {
         constexpr char alphabet[] =
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         u32 accumulator = 0, bits = 0, length = 0;
-        for (u32 i = 0; i < input.len; ++i) {
+        for (u32 i = 0; i < input.len.value(); ++i) {
             accumulator = (accumulator << 8) | static_cast<u8>(input.ptr[i]);
             bits += 8;
             while (bits >= 6) {

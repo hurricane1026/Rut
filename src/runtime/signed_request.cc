@@ -19,12 +19,12 @@ constexpr u32 kBase64Size = 44;
 }
 
 bool equal(Str a, const char* b, u32 length) {
-    return a.ptr && a.len == length && __builtin_memcmp(a.ptr, b, length) == 0;
+    return a.ptr && a.len.value() == length && __builtin_memcmp(a.ptr, b, length) == 0;
 }
 
 bool valid_key_id(Str id) {
-    if (!id.ptr || id.len <= 0 || id.len > 128) return false;
-    for (u32 i = 0; i < id.len; ++i) {
+    if (!id.ptr || id.len.value() <= 0 || id.len.value() > 128) return false;
+    for (u32 i = 0; i < id.len.value(); ++i) {
         const u8 kC = static_cast<u8>(id.ptr[i]);
         if (kC < 0x21 || kC > 0x7e || kC == '"' || kC == '\\' || kC == ',') return false;
     }
@@ -38,9 +38,10 @@ bool supported_method(Str method) {
 }
 
 bool valid_target(Str target) {
-    if (!target.ptr || target.len <= 0 || target.len > kMaxTarget || target.ptr[0] != '/')
+    if (!target.ptr || target.len.value() <= 0 || target.len.value() > kMaxTarget ||
+        target.ptr[0] != '/')
         return false;
-    for (u32 i = 0; i < target.len; ++i) {
+    for (u32 i = 0; i < target.len.value(); ++i) {
         const u8 kC = static_cast<u8>(target.ptr[i]);
         if (kC <= 0x20 || kC == 0x7f || kC == '#') return false;
     }
@@ -56,38 +57,38 @@ struct AuthFields {
 };
 
 bool parse_authorization(Str auth, AuthFields& out) {
-    if (!auth.ptr || auth.len <= 0 || auth.len > kMaxAuth || auth.len < 10 ||
-        !equal({auth.ptr, 10}, "Signature ", 10))
+    if (!auth.ptr || auth.len.value() <= 0 || auth.len.value() > kMaxAuth ||
+        auth.len.value() < 10 || !equal({auth.ptr, 10}, "Signature ", 10))
         return false;
-    for (u32 i = 0; i < auth.len; ++i) {
+    for (u32 i = 0; i < auth.len.value(); ++i) {
         const u8 kC = static_cast<u8>(auth.ptr[i]);
         if (kC == '\r' || kC == '\n' || kC == 0) return false;
     }
 
     u32 pos = 10;
     u32 count = 0;
-    while (pos < auth.len) {
+    while (pos < auth.len.value()) {
         if (count != 0) {
-            while (pos < auth.len && (auth.ptr[pos] == ' ' || auth.ptr[pos] == '\t')) ++pos;
+            while (pos < auth.len.value() && (auth.ptr[pos] == ' ' || auth.ptr[pos] == '\t')) ++pos;
         }
         const u32 kNameBegin = pos;
-        while (pos < auth.len && ((auth.ptr[pos] >= 'a' && auth.ptr[pos] <= 'z') ||
-                                  (auth.ptr[pos] >= 'A' && auth.ptr[pos] <= 'Z')))
+        while (pos < auth.len.value() && ((auth.ptr[pos] >= 'a' && auth.ptr[pos] <= 'z') ||
+                                          (auth.ptr[pos] >= 'A' && auth.ptr[pos] <= 'Z')))
             ++pos;
-        if (kNameBegin == pos || pos >= auth.len || auth.ptr[pos] != '=') return false;
+        if (kNameBegin == pos || pos >= auth.len.value() || auth.ptr[pos] != '=') return false;
         ++pos;
-        if (pos >= auth.len || auth.ptr[pos] != '"') return false;
+        if (pos >= auth.len.value() || auth.ptr[pos] != '"') return false;
         ++pos;
         const Str kName{
             auth.ptr + range_int{kNameBegin}.template to<i64>(),
             u32(range_int{pos}.template to<i64>() - range_int{kNameBegin}.template to<i64>() - 2)};
         const u32 kValueBegin = pos;
-        while (pos < auth.len && auth.ptr[pos] != '"') {
+        while (pos < auth.len.value() && auth.ptr[pos] != '"') {
             const u8 kC = static_cast<u8>(auth.ptr[pos]);
             if (kC < 0x20 || kC > 0x7e || kC == '\\' || kC == ',') return false;
             ++pos;
         }
-        if (pos >= auth.len) return false;
+        if (pos >= auth.len.value()) return false;
         const Str kValue{
             auth.ptr + range_int{kValueBegin}.template to<i64>(),
             u32(range_int{pos}.template to<i64>() - range_int{kValueBegin}.template to<i64>())};
@@ -115,16 +116,16 @@ bool parse_authorization(Str auth, AuthFields& out) {
         *target = kValue;
         ++count;
 
-        if (pos == auth.len) break;
+        if (pos == auth.len.value()) break;
         if (auth.ptr[pos] != ',') return false;
         ++pos;
-        if (pos == auth.len) return false;
+        if (pos == auth.len.value()) return false;
     }
     return count == 4 && out.seen == 15;
 }
 
 bool parse_http_date(Str value, u64& seconds) {
-    if (!value.ptr || value.len != 29 || value.ptr[3] != ',' || value.ptr[4] != ' ' ||
+    if (!value.ptr || value.len.value() != 29 || value.ptr[3] != ',' || value.ptr[4] != ' ' ||
         value.ptr[7] != ' ' || value.ptr[11] != ' ' || value.ptr[16] != ' ' ||
         value.ptr[19] != ':' || value.ptr[22] != ':' || value.ptr[25] != ' ' ||
         !equal({value.ptr + 26, 3}, "GMT", 3))
@@ -190,7 +191,7 @@ bool matches_canonical_base64(Str value, const u8* bytes, u32 length) {
     const bool kEncoded =
         rut_crypto_base64_encode_v1(bytes, length, expected, sizeof(expected), &expected_len) != 0;
     const bool kMatches =
-        kEncoded && expected_len == value.len &&
+        kEncoded && expected_len == value.len.value() &&
         rut_crypto_equal_v1(reinterpret_cast<const u8*>(value.ptr), expected, expected_len) != 0;
     rut_crypto_clear_v1(expected, sizeof(expected));
     return kMatches;
@@ -208,14 +209,15 @@ bool signed_request_hmac_sha256_valid(Str method,
                                       Str trusted_secret,
                                       i64 unix_seconds) {
     if (!supported_method(method) || !valid_target(request_target) || !trusted_key_id.ptr ||
-        !valid_key_id(trusted_key_id) || !trusted_secret.ptr || trusted_secret.len <= 0 ||
-        trusted_secret.len > 4096 || (!raw_body.ptr && raw_body.len) || raw_body.len < 0 ||
-        raw_body.len > kMaxBody)
+        !valid_key_id(trusted_key_id) || !trusted_secret.ptr || trusted_secret.len.value() <= 0 ||
+        trusted_secret.len.value() > 4096 || (!raw_body.ptr && raw_body.len.value()) ||
+        raw_body.len.value() > kMaxBody)
         return false;
 
     u32 body_len = 0;
     u32 secret_len = 0;
-    if (!crypto_len(raw_body.len, &body_len) || !crypto_len(trusted_secret.len, &secret_len))
+    if (!crypto_len(raw_body.len.value(), &body_len) ||
+        !crypto_len(trusted_secret.len.value(), &secret_len))
         return false;
 
     AuthFields fields{};
@@ -223,7 +225,7 @@ bool signed_request_hmac_sha256_valid(Str method,
         !fields.key_id.eq(trusted_key_id) || !equal(fields.algorithm, "hmac-sha256", 11) ||
         !equal(fields.headers, "@request-target date digest", 27))
         return false;
-    if (!fields.signature.ptr || fields.signature.len != kBase64Size) return false;
+    if (!fields.signature.ptr || fields.signature.len.value() != kBase64Size) return false;
 
     u64 date_seconds = 0;
     if (!parse_http_date(date, date_seconds) || !fresh_enough(date_seconds, unix_seconds))
@@ -252,10 +254,10 @@ bool signed_request_hmac_sha256_valid(Str method,
     static constexpr char kDigestPrefix[] = "SHA-256=";
     const bool kDigestMatches =
         digest.ptr && kDigestEncoded && expected_digest_len == kBase64Size &&
-        digest.len == u32(range_int<(sizeof(kDigestPrefix) - 1),
-                                    __int128_t{(sizeof(kDigestPrefix) - 1)} + 1>{}
-                              .template to<i64>() +
-                          range_int{kBase64Size}.template to<i64>()) &&
+        digest.len.value() == u32(range_int<(sizeof(kDigestPrefix) - 1),
+                                            __int128_t{(sizeof(kDigestPrefix) - 1)} + 1>{}
+                                      .template to<i64>() +
+                                  range_int{kBase64Size}.template to<i64>()) &&
         __builtin_memcmp(digest.ptr, kDigestPrefix, sizeof(kDigestPrefix) - 1) == 0 &&
         rut_crypto_equal_v1(
             reinterpret_cast<const u8*>(digest.ptr +
@@ -277,8 +279,10 @@ bool signed_request_hmac_sha256_valid(Str method,
     u32 method_len = 0;
     u32 target_len = 0;
     u32 date_len = 0;
-    if (!crypto_len(trusted_key_id.len, &key_id_len) || !crypto_len(method.len, &method_len) ||
-        !crypto_len(request_target.len, &target_len) || !crypto_len(date.len, &date_len))
+    if (!crypto_len(trusted_key_id.len.value(), &key_id_len) ||
+        !crypto_len(method.len.value(), &method_len) ||
+        !crypto_len(request_target.len.value(), &target_len) ||
+        !crypto_len(date.len.value(), &date_len))
         return false;
     const rut_crypto_span_v1 kParts[] = {
         {reinterpret_cast<const u8*>(trusted_key_id.ptr), key_id_len},

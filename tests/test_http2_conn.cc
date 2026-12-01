@@ -347,10 +347,10 @@ TEST(http2_websocket, h1_response_translation_owns_accept_and_excludes_hop_field
     bool accept = false, protocol = false;
     for (u32 i = 0; i < response.header_count; ++i) {
         const auto& h = response.headers[i];
-        CHECK(!http_header_name_eq_ci(h.name.ptr, h.name.len, "content-length", 14));
-        if (http_header_name_eq_ci(h.name.ptr, h.name.len, "sec-websocket-accept", 20))
+        CHECK(!http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "content-length", 14));
+        if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "sec-websocket-accept", 20))
             accept = h.value.eq(lit_str("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
-        if (http_header_name_eq_ci(h.name.ptr, h.name.len, "sec-websocket-protocol", 22))
+        if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "sec-websocket-protocol", 22))
             protocol = h.value.eq(lit_str("chat"));
     }
     CHECK(accept);
@@ -484,10 +484,12 @@ void on_headers(void* ctx, Http2Conn&, u32 sid, const hpack::Header* hs, u32 n, 
     cap->nh = n;
     cap->end_stream = end_stream;
     for (u32 i = 0; i < n && i < 16; i++) {
-        cap->nlen[i] = hs[i].name.len;
-        for (u32 j = 0; j < hs[i].name.len && j < 64; j++) cap->names[i][j] = hs[i].name.ptr[j];
-        cap->vlen[i] = hs[i].value.len;
-        for (u32 j = 0; j < hs[i].value.len && j < 256; j++) cap->vals[i][j] = hs[i].value.ptr[j];
+        cap->nlen[i] = hs[i].name.len.value();
+        for (u32 j = 0; j < hs[i].name.len.value() && j < 64; j++)
+            cap->names[i][j] = hs[i].name.ptr[j];
+        cap->vlen[i] = hs[i].value.len.value();
+        for (u32 j = 0; j < hs[i].value.len.value() && j < 256; j++)
+            cap->vals[i][j] = hs[i].value.ptr[j];
     }
 }
 
@@ -1123,7 +1125,7 @@ TEST(h2_request, basic_get_maps_method_path_authority) {
     CHECK(req.keep_alive);
     CHECK(req.transfer_encoding == RequestTransferEncoding::None);
     CHECK(req.path.eq(Str{"/", 1}));
-    CHECK_EQ(req.path_canon.len, 0u);  // "/" canonicalizes to empty, non-null
+    CHECK_EQ(req.path_canon.len.value(), 0u);  // "/" canonicalizes to empty, non-null
     CHECK(req.path_canon.ptr != nullptr);
     // :authority became a host header; :scheme dropped; accept kept.
     CHECK(req_has_header(req, "host", "example.com"));
@@ -1212,17 +1214,6 @@ TEST(h2_request, rejects_malformed_signed_header_carriers) {
         {{":method", 7}, {"GET", 3}}, {{":path", 5}, {"/", 1}}, {{"x-test", 6}, {"v", 1}}};
     ParsedRequest request;
     REQUIRE(h2_headers_to_request(headers, 3, &request));
-    for (const i64 invalid : {-1L, INT64_MIN}) {
-        headers[2].name = {"x", invalid};
-        CHECK_FALSE(h2_headers_to_request(headers, 3, &request));
-        headers[2].name = {"x-test", 6};
-        headers[2].value = {"x", invalid};
-        CHECK_FALSE(h2_headers_to_request(headers, 3, &request));
-        headers[2].value = {"v", 1};
-        headers[1].value = {"/", invalid};
-        CHECK_FALSE(h2_headers_to_request(headers, 3, &request));
-        headers[1].value = {"/", 1};
-    }
     headers[2].name = {nullptr, 5};
     CHECK_FALSE(h2_headers_to_request(headers, 3, &request));
     headers[2].name = {"x-test", 6};
@@ -3080,7 +3071,7 @@ TEST(h2_serving, grpc_parked_dynamic_json_body_survives_until_end_stream) {
     CHECK(h2.pending_local_outcome);
     CHECK(conn.jit_response_body_valid);
     CHECK(conn.json_arena.current != nullptr);
-    CHECK_EQ(conn.jit_response_body.len, sizeof("{\"ok\":true}") - 1);
+    CHECK_EQ(conn.jit_response_body.len.value(), sizeof("{\"ok\":true}") - 1);
     CHECK(conn.epoch_held);
     CHECK(h2.find_stream(1) != nullptr);
 

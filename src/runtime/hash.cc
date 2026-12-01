@@ -37,11 +37,11 @@ bool hash_digest_parts(HashAlgorithm algorithm,
     rut_crypto_span_v1 spans[16]{};
     for (u32 i = 0; i < count; ++i) {
         u32 length = 0;
-        if (!try_legacy_len(parts[i].len, &length)) return false;
+        if (!try_legacy_len(parts[i].len.value(), &length)) return false;
         spans[i] = {reinterpret_cast<const u8*>(parts[i].ptr), length};
     }
     u32 key_len = 0;
-    if (!try_legacy_len(key.len, &key_len)) return false;
+    if (!try_legacy_len(key.len.value(), &key_len)) return false;
     return rut_crypto_digest_unbounded_internal(static_cast<u32>(algorithm),
                                                 spans,
                                                 count,
@@ -61,7 +61,8 @@ bool hash_hex(HashAlgorithm algorithm,
               u32& output_len) {
     u32 data_len = 0;
     u32 key_len = 0;
-    if (!try_legacy_len(data.len, &data_len) || !try_legacy_len(key.len, &key_len)) return false;
+    if (!try_legacy_len(data.len.value(), &data_len) || !try_legacy_len(key.len.value(), &key_len))
+        return false;
     return rut_crypto_digest_hex_v1(static_cast<u32>(algorithm),
                                     reinterpret_cast<const u8*>(data.ptr),
                                     data_len,

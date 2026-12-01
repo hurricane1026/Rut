@@ -119,7 +119,7 @@ TEST(routing_properties, host_authority_is_unambiguous_and_connection_owned) {
     request.headers[1] = {{"host", 4}, {"other.example", 13}, {}};
     request.header_count = 2;
     CHECK_FALSE(connection.capture_routing_host(request));
-    CHECK_EQ(connection.routing_host().len, 0u);
+    CHECK_EQ(connection.routing_host().len.value(), 0u);
     char output[254];
     u16 length = 0;
     CHECK_FALSE(route_host_from_authority({"evil@example", 12}, output, &length));
@@ -141,6 +141,19 @@ TEST(routing_properties, regex_captures_are_bounded_and_preserve_participation) 
     connection.json_arena.backend.pool = &pool;
     const char* value = nullptr;
     i64 length = 0;
+    for (i64 invalid : {-1L, INT64_MIN}) {
+        value = "stale";
+        length = 42;
+        CHECK_EQ(rut_helper_regex_capture(&connection, "x", invalid, program, 1, &value, &length),
+                 2);
+        CHECK(value == nullptr);
+        CHECK_EQ(length, 0);
+    }
+    value = "stale";
+    length = 42;
+    CHECK_EQ(rut_helper_regex_capture(&connection, nullptr, 1, program, 1, &value, &length), 2);
+    CHECK(value == nullptr);
+    CHECK_EQ(length, 0);
     CHECK_EQ(rut_helper_regex_capture(&connection, "aaa", 3, program, 1, &value, &length), 1);
     CHECK((Str{value, length}.eq({"aaa", 3})));
     CHECK_EQ(rut_helper_regex_capture(&connection, "aaa", 3, program, 2, &value, &length), 0);
@@ -221,9 +234,28 @@ TEST(routing_properties, host_scopes_accept_ipv6_and_missing_host_global_fallbac
     ParsedRequest request{};
     request.reset();
     REQUIRE(connection.capture_routing_host(request));
-    CHECK_EQ(connection.routing_host().len, 0u);
+    CHECK_EQ(connection.routing_host().len.value(), 0u);
     request.header_count = 1;
     request.headers[0] = {{"Host", 4}, {"service~name", 12}, {}};
     CHECK(connection.capture_routing_host(request));
-    CHECK_EQ(connection.routing_host().len, 0u);
+    CHECK_EQ(connection.routing_host().len.value(), 0u);
+}
+
+TEST(routing_properties, string_transform_rejects_invalid_raw_views) {
+    for (i64 invalid : {-1L, INT64_MIN}) {
+        const char* output = "stale";
+        i64 length = 42;
+        CHECK_EQ(rut_helper_str_transform(
+                     nullptr, nullptr, 0, "x", invalid, "", 0, "", 0, &output, &length),
+                 0);
+        CHECK(output == nullptr);
+        CHECK_EQ(length, 0);
+    }
+    const char* output = "stale";
+    i64 length = 42;
+    CHECK_EQ(
+        rut_helper_str_transform(nullptr, nullptr, 0, nullptr, 1, "", 0, "", 0, &output, &length),
+        0);
+    CHECK(output == nullptr);
+    CHECK_EQ(length, 0);
 }

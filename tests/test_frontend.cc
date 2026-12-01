@@ -1068,7 +1068,7 @@ TEST(frontend, listen_rejects_invalid_shape_and_multiple_declarations) {
             CHECK_EQ(ast.error().code, tc.code);
             CHECK_EQ(ast.error().span.line, tc.line);
             CHECK_EQ(ast.error().span.col, tc.col);
-            CHECK_EQ(std::string(ast.error().detail.ptr, ast.error().detail.len),
+            CHECK_EQ(std::string(ast.error().detail.ptr, ast.error().detail.len.value()),
                      std::string(tc.detail));
         }
     }
@@ -1083,7 +1083,7 @@ TEST(frontend, listen_rejects_invalid_shape_and_multiple_declarations) {
     CHECK_EQ(wildcard_ast.error().span.end, 14u);
     CHECK_EQ(wildcard_ast.error().span.line, 1u);
     CHECK_EQ(wildcard_ast.error().span.col, 8u);
-    CHECK_EQ(std::string(wildcard_ast.error().detail.ptr, wildcard_ast.error().detail.len),
+    CHECK_EQ(std::string(wildcard_ast.error().detail.ptr, wildcard_ast.error().detail.len.value()),
              std::string("use `listen :PORT` for the IPv4 wildcard address"));
 
     const char duplicate_source[] = "listen 127.0.0.1:8080\nlisten :8081\n";
@@ -1097,7 +1097,7 @@ TEST(frontend, listen_rejects_invalid_shape_and_multiple_declarations) {
         CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
         CHECK_EQ(hir.error().span.line, 2u);
         CHECK_EQ(hir.error().span.col, 1u);
-        CHECK_EQ(std::string(hir.error().detail.ptr, hir.error().detail.len),
+        CHECK_EQ(std::string(hir.error().detail.ptr, hir.error().detail.len.value()),
                  std::string("only one listen declaration is supported"));
     }
 }
@@ -1147,7 +1147,7 @@ TEST(frontend, rate_limit_key_policy_diagnostics_are_token_local) {
         CHECK_EQ(ast.error().span.start, token_start);
         CHECK_EQ(ast.error().span.end, token_start + static_cast<u32>(strlen(tc.token)));
         CHECK_EQ(ast.error().span.col, token_start + 1u);
-        CHECK_EQ(std::string(ast.error().detail.ptr, ast.error().detail.len),
+        CHECK_EQ(std::string(ast.error().detail.ptr, ast.error().detail.len.value()),
                  std::string(tc.detail));
     }
 
@@ -1189,7 +1189,7 @@ TEST(frontend, listener_analyzer_revalidates_forged_ast_metadata_before_narrowin
         CHECK_EQ(hir.error().span.end, 61u);
         CHECK_EQ(hir.error().span.line, 3u);
         CHECK_EQ(hir.error().span.col, 5u);
-        CHECK_EQ(std::string(hir.error().detail.ptr, hir.error().detail.len),
+        CHECK_EQ(std::string(hir.error().detail.ptr, hir.error().detail.len.value()),
                  std::string("invalid listener endpoint metadata"));
     }
 }
@@ -1224,8 +1224,8 @@ TEST(frontend, access_log_declaration_preserves_exact_ast_and_hir_provenance) {
     CHECK_EQ(decl.span.line, 1u);
     CHECK_EQ(decl.span.col, 1u);
     CHECK_EQ(decl.path.ptr, source.data() + path_start);
-    CHECK_EQ(decl.path.len, path_len);
-    CHECK_EQ(std::string(decl.path.ptr, decl.path.len), "/var/log/rut/request-length.log");
+    CHECK_EQ(decl.path.len.value(), path_len);
+    CHECK_EQ(std::string(decl.path.ptr, decl.path.len.value()), "/var/log/rut/request-length.log");
     CHECK_EQ(decl.path_span.start, path_start);
     CHECK_EQ(decl.path_span.end, path_start + path_len);
     CHECK_EQ(decl.path_span.line, 2u);
@@ -1249,7 +1249,7 @@ TEST(frontend, access_log_declaration_preserves_exact_ast_and_hir_provenance) {
     REQUIRE(hir);
     REQUIRE(hir->has_access_log);
     CHECK_EQ(hir->access_log.path.ptr, decl.path.ptr);
-    CHECK_EQ(hir->access_log.path.len, decl.path.len);
+    CHECK_EQ(hir->access_log.path.len.value(), decl.path.len.value());
     CHECK_EQ(hir->access_log.path_span.start, decl.path_span.start);
     CHECK_EQ(hir->access_log.path_token_span.start, decl.path_token_span.start);
     CHECK_EQ(hir->access_log.format_value_span.start, decl.format_value_span.start);
@@ -1327,7 +1327,7 @@ TEST(frontend, access_log_path_boundaries_and_invalid_inventory_fail_closed) {
     auto hir255 = analyze_file_heap(ast255.value());
     REQUIRE(hir255);
     REQUIRE(hir255->has_access_log);
-    CHECK_EQ(hir255->access_log.path.len, kAccessLogSinkPathMax);
+    CHECK_EQ(hir255->access_log.path.len.value(), kAccessLogSinkPathMax);
 
     const char with_comments[] =
         "accessLog // process metadata\n"
@@ -1481,7 +1481,7 @@ TEST(frontend, imported_access_log_declaration_is_rejected_at_main_import) {
     CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
     CHECK_EQ(hir.error().span.line, 1u);
     CHECK_EQ(hir.error().span.col, 1u);
-    CHECK_EQ(std::string(hir.error().detail.ptr, hir.error().detail.len),
+    CHECK_EQ(std::string(hir.error().detail.ptr, hir.error().detail.len.value()),
              "accessLog declarations must be in the main source");
     std::filesystem::remove_all(dir);
 }
@@ -2200,7 +2200,7 @@ static void* run_import_chain(void* arg) {
     if (!hir) {
         run.error = hir.error();
         if (run.copy_detail)
-            run.error_detail.assign(hir.error().detail.ptr, hir.error().detail.len);
+            run.error_detail.assign(hir.error().detail.ptr, hir.error().detail.len.value());
         return nullptr;
     }
     run.route_count = hir.value()->routes.len;
@@ -3192,7 +3192,7 @@ TEST(frontend, analyze_rejects_unknown_bitwise_member_with_fixit) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 }
 
 TEST(frontend, analyze_rejects_bitwise_wrong_arity) {
@@ -3510,7 +3510,7 @@ TEST(frontend, analyze_rejects_mixed_width_arith_and_cmp) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 
     const char* cmp =
         "route GET \"/x\" { let a = 5 let w = i64(9) if a < w { return 200 } "
@@ -3521,7 +3521,7 @@ TEST(frontend, analyze_rejects_mixed_width_arith_and_cmp) {
     REQUIRE(ast);
     hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 }
 
 TEST(frontend, const_eval_i64_in_if_const) {
@@ -3553,7 +3553,7 @@ TEST(frontend, analyze_rejects_match_on_i64_subject) {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 
     // Function-body match.
     const char* func_match =
@@ -3694,7 +3694,7 @@ TEST(frontend, cache_decl_validation_errors) {
         REQUIRE(ast);
         auto hir = analyze_file_heap(ast.value());
         REQUIRE_FALSE(hir.has_value());
-        CHECK(hir.error().detail.len != 0);
+        CHECK(hir.error().detail.len.value() != 0);
     }
 }
 
@@ -3763,7 +3763,7 @@ TEST(frontend, cache_bare_set_statement_rules) {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 
     // A bare get (no side effect) is not a statement.
     const char* bare_get =
@@ -3871,7 +3871,7 @@ TEST(frontend, cache_set_is_statement_only_no_expression_escape) {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 
     // .or() lowers its fallback eagerly — a set inside would run on hits too.
     const char* or_escape =
@@ -3911,7 +3911,7 @@ TEST(frontend, cache_ops_rejected_in_wait_routes) {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 
     const char* branch_set_after_wait =
         "let b = Cache<IP, i64>(capacity: 64)\n"
@@ -3923,7 +3923,7 @@ TEST(frontend, cache_ops_rejected_in_wait_routes) {
     REQUIRE(ast);
     hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 
     const char* set_before_wait =
         "let b = Cache<IP, i64>(capacity: 64)\n"
@@ -3976,7 +3976,7 @@ TEST(frontend, cache_ops_rejected_in_wait_routes) {
     REQUIRE(ast);
     hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 }
 
 TEST(frontend, cache_bare_set_rejected_on_pre_guarded_routes) {
@@ -3997,7 +3997,7 @@ TEST(frontend, cache_bare_set_rejected_on_pre_guarded_routes) {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 
     // (@rateLimit/@throttle routes are NOT treated as guarded — the runtime
     // enforces them outside the handler; see
@@ -4018,7 +4018,7 @@ TEST(frontend, cache_bare_set_rejected_after_fallible_local) {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 }
 
 TEST(frontend, cache_decl_name_collisions_rejected) {
@@ -4033,7 +4033,7 @@ TEST(frontend, cache_decl_name_collisions_rejected) {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 
     // Collides with a builtin receiver — the cache would be unreachable
     // (bitwise namespace resolution runs before cache lookup).
@@ -4343,7 +4343,7 @@ TEST(frontend, cache_decl_rejects_overlong_name) {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 }
 
 TEST(frontend, cache_decl_rejects_qualified_constructor) {
@@ -4416,7 +4416,7 @@ TEST(frontend, analyze_rejects_bitwise_mixed_width) {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 }
 
 TEST(frontend, analyze_time_now_micros_and_minmax) {
@@ -4465,7 +4465,7 @@ TEST(frontend, analyze_time_and_minmax_gates_and_shadowing) {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 
     // Mixed non-literal widths rejected.
     const char* mixed =
@@ -4476,7 +4476,7 @@ TEST(frontend, analyze_time_and_minmax_gates_and_shadowing) {
     REQUIRE(ast);
     hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 
     // A user func named max shadows the builtin (arity 1 — the builtin
     // would reject it; the user function resolves instead).
@@ -4515,7 +4515,7 @@ TEST(frontend, analyze_time_rejected_in_wait_routes) {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 
     const char* post_wait =
         "route GET \"/x\" { wait(1000) if time.nowMicros() > 0 { return 200 } else { "
@@ -4564,7 +4564,7 @@ TEST(frontend, analyze_time_rejected_in_wait_routes) {
     REQUIRE(ast);
     hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 }
 
 TEST(frontend, analyze_minmax_pipe_stage_requires_placeholder) {
@@ -4577,7 +4577,7 @@ TEST(frontend, analyze_minmax_pipe_stage_requires_placeholder) {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 
     // With the placeholder the piped value participates normally.
     const char* piped =
@@ -4648,7 +4648,7 @@ TEST(frontend, analyze_rejects_literal_zero_divisor_with_fixit) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 
     const char* mod = "route GET \"/x\" { let v = 7 % 0 return 200 }\n";
     lexed = lex(lit(mod));
@@ -4702,7 +4702,7 @@ TEST(frontend, analyze_rejects_arith_non_i32_operand) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 }
 
 TEST(frontend, analyze_rejects_arith_optional_operand) {
@@ -4995,7 +4995,7 @@ TEST(frontend, nil_presence_test_rejects_never_nil_value) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 }
 
 TEST(frontend, analyze_preserves_optional_any_as_or_value) {
@@ -5084,7 +5084,7 @@ TEST(frontend, parse_return_response_status_only) {
     CHECK_EQ(static_cast<u8>(route.statements[0]->kind),
              static_cast<u8>(AstStmtKind::ReturnStatus));
     CHECK_EQ(route.statements[0]->status_code, 200u);
-    CHECK_EQ(route.statements[0]->response_body.len, 0u);
+    CHECK_EQ(route.statements[0]->response_body.len.value(), 0u);
     CHECK(!route.statements[0]->has_response_body);
     // Analyze accepts; HIR terminator matches the plain `return 200`
     // shape (Direct control flow, ReturnStatus with status 200).
@@ -5904,7 +5904,7 @@ TEST(frontend, parse_return_response_with_body) {
     REQUIRE_EQ(ast->items[0].route.statements.len, 1u);
     const AstStatement& stmt = *ast->items[0].route.statements[0];
     CHECK_EQ(stmt.status_code, 200u);
-    REQUIRE_EQ(stmt.response_body.len, 5u);
+    REQUIRE_EQ(stmt.response_body.len.value(), 5u);
     CHECK(stmt.response_body.eq(lit("Hello")));
     CHECK(stmt.has_response_body);
     auto hir = analyze_file_heap(ast.value());
@@ -5913,7 +5913,7 @@ TEST(frontend, parse_return_response_with_body) {
     const auto& term = hir->routes[0].control.direct_term;
     CHECK_EQ(static_cast<u8>(term.kind), static_cast<u8>(HirTerminatorKind::ReturnStatus));
     CHECK_EQ(term.status_code, 200);
-    REQUIRE_EQ(term.response_body.len, 5u);
+    REQUIRE_EQ(term.response_body.len.value(), 5u);
     CHECK(term.response_body.eq(lit("Hello")));
     // Lower through MIR → RIR and verify a single body was interned at
     // slot 0 (body_idx 1) with the exact bytes.
@@ -5923,7 +5923,7 @@ TEST(frontend, parse_return_response_with_body) {
     auto lowered = lower_to_rir(mir.value(), rir);
     REQUIRE(lowered);
     REQUIRE_EQ(rir.module.response_body_count, 1u);
-    REQUIRE_EQ(rir.module.response_bodies[0].len, 5u);
+    REQUIRE_EQ(rir.module.response_bodies[0].len.value(), 5u);
     CHECK(rir.module.response_bodies[0].eq(lit("Hello")));
     rir.destroy();
 }
@@ -5943,13 +5943,13 @@ TEST(frontend, parse_return_response_byte_body_decodes_exact_bytes) {
     CHECK_EQ(stmt.status_code, 200u);
     CHECK(stmt.has_response_body);
     static const unsigned char kExpected[] = {'A', '\n', 'B', '\\', 'C', '"', 'D', 0x00, 'E', 0xff};
-    REQUIRE_EQ(stmt.response_body.len, sizeof(kExpected));
+    REQUIRE_EQ(stmt.response_body.len.value(), sizeof(kExpected));
     CHECK(memcmp(stmt.response_body.ptr, kExpected, sizeof(kExpected)) == 0);
 
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     const auto& term = hir->routes[0].control.direct_term;
-    REQUIRE_EQ(term.response_body.len, sizeof(kExpected));
+    REQUIRE_EQ(term.response_body.len.value(), sizeof(kExpected));
     CHECK(memcmp(term.response_body.ptr, kExpected, sizeof(kExpected)) == 0);
 
     auto mir = build_mir_heap(hir.value());
@@ -5958,7 +5958,7 @@ TEST(frontend, parse_return_response_byte_body_decodes_exact_bytes) {
     auto lowered = lower_to_rir(mir.value(), rir);
     REQUIRE(lowered);
     REQUIRE_EQ(rir.module.response_body_count, 1u);
-    REQUIRE_EQ(rir.module.response_bodies[0].len, sizeof(kExpected));
+    REQUIRE_EQ(rir.module.response_bodies[0].len.value(), sizeof(kExpected));
     CHECK(memcmp(rir.module.response_bodies[0].ptr, kExpected, sizeof(kExpected)) == 0);
     rir.destroy();
 }
@@ -6005,8 +6005,8 @@ TEST(frontend, ordinary_byte_body_decoded_capacity_boundary) {
         CHECK_EQ(rir.module.response_body_count, 1u);
         if (rir.module.response_body_count == 1u) {
             const auto body = rir.module.response_bodies[0];
-            CHECK_EQ(body.len, 4096u);
-            for (u32 i = 0; i < body.len; ++i)
+            CHECK_EQ(body.len.value(), 4096u);
+            for (u32 i = 0; i < body.len.value(); ++i)
                 CHECK_EQ(static_cast<u8>(body.ptr[i]), i % 2 == 0 ? 0u : 255u);
         }
         rir.destroy();
@@ -6058,7 +6058,7 @@ route GET "/x" { let code = require(req.http11) if code == 7 { return 200 } else
     static const unsigned char kExpected[] = {'a', 0x00, 'b'};
     bool found = false;
     for (u32 i = 0; i < rir.module.response_body_count; i++) {
-        if (rir.module.response_bodies[i].len == sizeof(kExpected) &&
+        if (rir.module.response_bodies[i].len.value() == sizeof(kExpected) &&
             memcmp(rir.module.response_bodies[i].ptr, kExpected, sizeof(kExpected)) == 0)
             found = true;
     }
@@ -6134,7 +6134,7 @@ TEST(frontend, copied_hir_keeps_byte_body_after_original_destroyed) {
     static const unsigned char kExpected[] = {'a', 0x00, 'b'};
     bool found = false;
     for (u32 i = 0; i < rir.module.response_body_count; i++) {
-        if (rir.module.response_bodies[i].len == sizeof(kExpected) &&
+        if (rir.module.response_bodies[i].len.value() == sizeof(kExpected) &&
             memcmp(rir.module.response_bodies[i].ptr, kExpected, sizeof(kExpected)) == 0)
             found = true;
     }
@@ -6177,7 +6177,7 @@ TEST(frontend, parse_return_response_empty_body_is_noop) {
     // regressions that would silently drop the kwarg.
     const auto& term = hir->routes[0].control.direct_term;
     CHECK(term.response_body.ptr != nullptr);
-    CHECK_EQ(term.response_body.len, 0u);
+    CHECK_EQ(term.response_body.len.value(), 0u);
     // Lower through MIR → RIR and verify the module table stays empty:
     // zero-length bodies should not produce an intern entry.
     auto mir = build_mir_heap(hir.value());
@@ -6702,8 +6702,10 @@ TEST(frontend, websocket_borrowed_binary_uses_message_values_and_owned_recipes) 
         const auto& route = hir->routes[i];
         CHECK_EQ(route.locals.len, 0u);
         CHECK(route.ws_handler.forward_payload.source == HirWsTextSource::MessageBytes);
-        CHECK_EQ(route.exprs[route.ws_handler.forward_payload.prefix_expr].str_value.len, 0u);
-        CHECK_EQ(route.exprs[route.ws_handler.forward_payload.suffix_expr].str_value.len, 0u);
+        CHECK_EQ(route.exprs[route.ws_handler.forward_payload.prefix_expr].str_value.len.value(),
+                 0u);
+        CHECK_EQ(route.exprs[route.ws_handler.forward_payload.suffix_expr].str_value.len.value(),
+                 0u);
     }
     CHECK(hir->routes[4].ws_handler.forward_payloads[0].source == HirWsTextSource::MessageBytes);
     auto mir = build_mir_heap(hir.value());
@@ -8079,7 +8081,7 @@ route GET "/ws" { return websocket(ws) { message in
         CHECK(found);
         if (strstr(condition, "u{540d}")) {
             const char expected[] = {'/', char(0xe5), char(0x90), char(0x8d), '\0'};
-            CHECK(nodes[1].pattern.len == sizeof(expected));
+            CHECK(nodes[1].pattern.len.value() == sizeof(expected));
             CHECK(memcmp(nodes[1].pattern.ptr, expected, sizeof(expected)) == 0);
         }
     }
@@ -8845,10 +8847,10 @@ route GET "/ws" { return websocket(ws) { message in
     REQUIRE_EQ(nodes.len, 10u);
     CHECK(nodes[3].accessor == WsLenGuard::Accessor::JsonStringPrefix);
     CHECK(nodes[3].pattern.eq(lit("/type")));
-    CHECK(nodes[3].value.len == 0);
+    CHECK(nodes[3].value.len.value() == 0);
     CHECK(nodes[4].accessor == WsLenGuard::Accessor::JsonStringEqual);  // isEmpty
     CHECK(nodes[4].pattern.eq(lit("/type")));
-    CHECK(nodes[4].value.len == 0);
+    CHECK(nodes[4].value.len.value() == 0);
     CHECK(nodes[5].accessor == WsLenGuard::Accessor::JsonStringSuffix);
     CHECK(nodes[5].value.eq(lit(":end")));
     CHECK(nodes[7].accessor == WsLenGuard::Accessor::JsonStringContains);
@@ -9504,7 +9506,7 @@ TEST(frontend, analyze_websocket_close_reason_literal_and_byte_limit) {
         REQUIRE(hir);
         const auto& route = hir->routes[0];
         REQUIRE(route.ws_handler.close_reason_expr < route.exprs.len);
-        CHECK_EQ(route.exprs[route.ws_handler.close_reason_expr].str_value.len, length);
+        CHECK_EQ(route.exprs[route.ws_handler.close_reason_expr].str_value.len.value(), length);
         CHECK_EQ(route.ws_handler.close_code, 1008u);
     }
     for (u32 count : {41u, 42u}) {
@@ -9552,7 +9554,7 @@ TEST(frontend, analyze_websocket_close_reason_literal_and_byte_limit) {
         }
         REQUIRE(hir);
         const auto& route = hir->routes[0];
-        REQUIRE_EQ(route.exprs[route.ws_handler.close_reason_expr].str_value.len, 5u);
+        REQUIRE_EQ(route.exprs[route.ws_handler.close_reason_expr].str_value.len.value(), 5u);
     }
 }
 
@@ -9578,7 +9580,8 @@ TEST(frontend, analyze_websocket_guard_close_policies) {
     CHECK_EQ(route.ws_handler.close_policies[0].code, 1008u);
     CHECK_EQ(route.ws_handler.close_policies[1].code, 1009u);
     CHECK_EQ(route.ws_handler.close_policies[1].reason_expr, 0xffffffffu);
-    REQUIRE_EQ(route.exprs[route.ws_handler.close_policies[0].reason_expr].str_value.len, 4u);
+    REQUIRE_EQ(route.exprs[route.ws_handler.close_policies[0].reason_expr].str_value.len.value(),
+               4u);
     CHECK_EQ(route.ws_handler.close_code, 1000u);
 }
 
@@ -10285,7 +10288,7 @@ route GET "/" { guard marker().count == 3 else { return 403 } return 200 })rut";
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE_EQ(hir->functions.len, 1u);
-    REQUIRE_EQ(hir->functions[0].body.str_value.len, 3u);
+    REQUIRE_EQ(hir->functions[0].body.str_value.len.value(), 3u);
     const char expected[] = {'\0', static_cast<char>(0xff), static_cast<char>(0x80)};
     REQUIRE(ast->response_body_pool.len >= 3u);
     memset(ast->response_body_pool.data, 'x', ast->response_body_pool.len);
@@ -10410,7 +10413,7 @@ TEST(frontend, analyze_websocket_text_literal_conditions) {
         } else {
             REQUIRE_EQ(nodes.len, 3u);
             CHECK(nodes[1].accessor == WsLenGuard::Accessor::TextEqual);
-            REQUIRE_EQ(nodes[1].pattern.len, 4u);
+            REQUIRE_EQ(nodes[1].pattern.len.value(), 4u);
             CHECK_EQ(nodes[1].pattern.ptr[1], '\0');
             CHECK_EQ(nodes[1].pattern.ptr[3], '\n');
         }
@@ -10464,7 +10467,7 @@ TEST(frontend, analyze_websocket_text_prefix_suffix_conditions) {
                                             : method[3] == 'P' ? WsLenGuard::Accessor::TextPrefix
                                                                : WsLenGuard::Accessor::TextSuffix));
                 CHECK(nodes[0].negate);
-                REQUIRE_EQ(nodes[0].pattern.len, 3u);
+                REQUIRE_EQ(nodes[0].pattern.len.value(), 3u);
                 CHECK_EQ(nodes[0].pattern.ptr[1], '\0');
             } else if (strcmp(argument, "message.text") == 0) {
                 REQUIRE(hir);
@@ -10664,7 +10667,7 @@ route GET "/ws" { return websocket(ws, maxMessageSize: 8b) { message in
     CHECK_EQ(handler.forward_payload.source, HirWsTextSource::LiteralBinary);
     const Str expected{"\0\xff\x80\n\r\t\\\"", 8};
     CHECK(route.exprs[handler.forward_payload.prefix_expr].str_value.eq(expected));
-    CHECK_EQ(route.exprs[handler.forward_payload.suffix_expr].str_value.len, 0u);
+    CHECK_EQ(route.exprs[handler.forward_payload.suffix_expr].str_value.len.value(), 0u);
 }
 
 TEST(frontend, websocket_binary_ast_copy_move_owns_nonempty_and_empty_literals) {
@@ -10693,8 +10696,8 @@ route GET "/ws" { return websocket(ws) { message in
         const Str nonempty = guard_stmt.else_stmt->expr.args[0]->str_value;
         const AstStatement& trailing_stmt = *handler_stmt.block_stmts[1];
         const Str empty = trailing_stmt.expr.args[0]->str_value;
-        REQUIRE_EQ(nonempty.len, 2u);
-        REQUIRE_EQ(empty.len, 0u);
+        REQUIRE_EQ(nonempty.len.value(), 2u);
+        REQUIRE_EQ(empty.len.value(), 0u);
         CHECK(nonempty.ptr == reinterpret_cast<const char*>(&file.response_body_pool.data[0]));
         CHECK(empty.ptr == reinterpret_cast<const char*>(&file.response_body_pool.data[2]));
         const AstStatement& stale_block = *stale_source.items[1].route.statements[0]->then_stmt;
@@ -10738,7 +10741,7 @@ route GET "/ws" { return websocket(ws) { message in
     }
     const AstStatement& surviving_route = *surviving_copy->items[1].route.statements[0];
     const Str surviving_body = surviving_route.then_stmt->expr.args[0]->str_value;
-    REQUIRE_EQ(surviving_body.len, 2u);
+    REQUIRE_EQ(surviving_body.len.value(), 2u);
     CHECK(static_cast<u8>(surviving_body.ptr[0]) == 0);
     CHECK(static_cast<u8>(surviving_body.ptr[1]) == 0xff);
 }
@@ -10795,8 +10798,9 @@ TEST(frontend, websocket_binary_replacement_enforces_decoded_literal_and_route_l
         CHECK_EQ(hir.has_value(), length != 5);
         if (hir) {
             const auto& route = hir->routes[0];
-            CHECK_EQ(route.exprs[route.ws_handler.forward_payload.prefix_expr].str_value.len,
-                     length);
+            CHECK_EQ(
+                route.exprs[route.ws_handler.forward_payload.prefix_expr].str_value.len.value(),
+                length);
         }
     }
 }
@@ -11270,7 +11274,7 @@ TEST(frontend, parse_upstream_health_check_only_name_only) {
     CHECK(up.hc_enabled);
     CHECK_EQ(up.hc_interval_ms, 2000u);
     CHECK_EQ(static_cast<unsigned>(up.hc_expected_status), 204u);
-    REQUIRE_EQ(up.hc_path_lit.len, 8u);
+    REQUIRE_EQ(up.hc_path_lit.len.value(), 8u);
     CHECK((up.hc_path_lit.eq({"/healthz", 8})));
     // analyze accepts it too, leaving has_address false for runtime binding.
     auto hir = analyze_file_heap(ast.value());
@@ -11341,7 +11345,7 @@ TEST(frontend, parse_upstream_health_check_accepts_optional_commas) {
     CHECK(up.hc_enabled);
     CHECK_EQ(up.hc_interval_ms, 2000u);
     CHECK_EQ(static_cast<unsigned>(up.hc_expected_status), 204u);
-    REQUIRE_EQ(up.hc_path_lit.len, 8u);
+    REQUIRE_EQ(up.hc_path_lit.len.value(), 8u);
     CHECK((up.hc_path_lit.eq({"/healthz", 8})));
 }
 
@@ -11741,7 +11745,7 @@ TEST(frontend, invalid_regex_literal_is_rejected_during_analysis) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(!hir);
     CHECK_EQ(hir.error().code, FrontendError::InvalidRegex);
-    CHECK(hir.error().detail.len > 0);
+    CHECK(hir.error().detail.len.value() > 0);
 }
 #endif
 
@@ -11773,7 +11777,7 @@ route GET "/" {
                 "mTLS frontend analysis failed at %u:%u (%.*s) code=%u\n",
                 hir.error().span.line,
                 hir.error().span.col,
-                static_cast<int>(hir.error().detail.len),
+                static_cast<int>(hir.error().detail.len.value()),
                 hir.error().detail.ptr ? hir.error().detail.ptr : "",
                 static_cast<unsigned>(hir.error().code));
     REQUIRE(hir);
@@ -13973,7 +13977,7 @@ route GET "/users" use chain access { return 200 }
     REQUIRE_FALSE(hir.has_value());
     CHECK(
         hir.error().detail.eq(lit("non-response statement effects are not supported in helpers")));
-    REQUIRE(hir.error().span.start + 5 <= lit(src).len);
+    REQUIRE(hir.error().span.start + 5 <= lit(src).len.value());
     CHECK((Str{src + hir.error().span.start, 5}.eq(lit("flags"))));
 }
 
@@ -14330,7 +14334,7 @@ route GET "/users" {
         std::fprintf(stderr,
                      "hir error code=%d detail=%.*s span=(%u,%u)\n",
                      static_cast<int>(hir.error().code),
-                     static_cast<int>(hir.error().detail.len),
+                     static_cast<int>(hir.error().detail.len.value()),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -14360,7 +14364,7 @@ route GET "/users" {
         std::fprintf(stderr,
                      "hir error code=%d detail=%.*s span=(%u,%u)\n",
                      static_cast<int>(hir.error().code),
-                     static_cast<int>(hir.error().detail.len),
+                     static_cast<int>(hir.error().detail.len.value()),
                      hir.error().detail.ptr,
                      hir.error().span.line,
                      hir.error().span.col);
@@ -17341,7 +17345,7 @@ TEST(frontend, variant_match_all_cases_without_wildcard_is_exhaustive) {
         std::fprintf(stderr,
                      "imported_optional_default lowered err=%d detail=%.*s span=(%u,%u)\n",
                      static_cast<int>(lowered.error().code),
-                     static_cast<int>(lowered.error().detail.len),
+                     static_cast<int>(lowered.error().detail.len.value()),
                      lowered.error().detail.ptr,
                      lowered.error().span.line,
                      lowered.error().span.col);
@@ -17423,7 +17427,7 @@ TEST(frontend, variant_payload_binding_flows_into_match_arm_if) {
         std::fprintf(stderr,
                      "imported_error_default lowered err=%d detail=%.*s span=(%u,%u)\n",
                      static_cast<int>(lowered.error().code),
-                     static_cast<int>(lowered.error().detail.len),
+                     static_cast<int>(lowered.error().detail.len.value()),
                      lowered.error().detail.ptr,
                      lowered.error().span.line,
                      lowered.error().span.col);
@@ -39888,7 +39892,7 @@ route GET "/" { return forward(b, load_balance: .roundRobin, response_policy: {
         for (u32 i = 0; i + 1 < tokens.len; ++i) {
             if (tokens[i].type != TokenType::Dot) continue;
             const auto& member = tokens[i + 1];
-            const std::string name(member.text.ptr, member.text.len);
+            const std::string name(member.text.ptr, member.text.len.value());
             const std::string legacy = name == "http11" ? "HTTP/1.1" : name;
             for (const std::string& replacement : {
                      "\"" + legacy + "\"",
@@ -39906,7 +39910,7 @@ route GET "/" { return forward(b, load_balance: .roundRobin, response_policy: {
                 REQUIRE_FALSE(parsed.has_value());
                 CHECK_EQ(parsed.error().code, FrontendError::UnsupportedSyntax);
                 // The diagnostic names the enum cases allowed for this field.
-                CHECK_GT(parsed.error().detail.len, 0u);
+                CHECK_GT(parsed.error().detail.len.value(), 0u);
                 CHECK_EQ(parsed.error().detail.ptr[0], '.');
                 CHECK_GE(parsed.error().span.start, tokens[i].start);
             }
@@ -42351,7 +42355,7 @@ TEST(frontend, failure_policy_rejects_invalid_fields_and_caps) {
     REQUIRE(bytes_lexed);
     auto bytes_ast = parse_file_heap(bytes_lexed.value());
     REQUIRE(bytes_ast);
-    REQUIRE_EQ(bytes_ast->failure_policies[0].body.len, 3u);
+    REQUIRE_EQ(bytes_ast->failure_policies[0].body.len.value(), 3u);
     CHECK(static_cast<u8>(bytes_ast->failure_policies[0].body.ptr[0]) == 0);
     CHECK(bytes_ast->failure_policies[0].body.ptr[1] == '\n');
     CHECK(static_cast<u8>(bytes_ast->failure_policies[0].body.ptr[2]) == 0xff);
@@ -42365,10 +42369,10 @@ TEST(frontend, failure_policy_rejects_invalid_fields_and_caps) {
     REQUIRE(empty_lexed);
     auto empty_ast = parse_file_heap(empty_lexed.value());
     REQUIRE(empty_ast);
-    CHECK_EQ(empty_ast->failure_policies[0].body.len, 0u);
+    CHECK_EQ(empty_ast->failure_policies[0].body.len.value(), 0u);
     auto empty_copy = std::make_unique<AstFile>(empty_ast.value());
     CHECK(empty_copy->failure_policies[0].body.ptr != empty_ast->failure_policies[0].body.ptr);
-    CHECK_EQ(empty_copy->failure_policies[0].body.len, 0u);
+    CHECK_EQ(empty_copy->failure_policies[0].body.len.value(), 0u);
 
     std::string oversized =
         "upstream b\nroute GET \"/\" { return forward(b, load_balance: .roundRobin, "
@@ -42534,7 +42538,7 @@ TEST(frontend, failure_policy_byte_body_reaches_rir_and_keeps_nul_lf) {
     CHECK_EQ(rir.module.policy_bundles[0].failure_policy_id, 1u);
     CHECK_EQ(rir.module.failure_policies[0].head_mode, FailurePolicyHeadMode::SuppressBody);
     const Str body = rir.module.failure_policies[0].body;
-    REQUIRE_EQ(body.len, 4u);
+    REQUIRE_EQ(body.len.value(), 4u);
     CHECK(static_cast<u8>(body.ptr[0]) == 'A');
     CHECK(static_cast<u8>(body.ptr[1]) == 0);
     CHECK(static_cast<u8>(body.ptr[2]) == '\n');
@@ -42776,7 +42780,7 @@ TEST(frontend, query_prefix_variants_reach_owned_config_after_source_destruction
                           config->target_transforms[0].replace_prefix}) {
             const uintptr_t ptr = reinterpret_cast<uintptr_t>(value.ptr);
             CHECK(ptr >= pool_begin);
-            CHECK(ptr + value.len <= pool_end);
+            CHECK(ptr + value.len.value() <= pool_end);
         }
     }
 }
@@ -43106,8 +43110,8 @@ TEST(frontend, target_transform_count_and_aggregate_boundaries_are_atomic) {
         REQUIRE_EQ(exact.module.target_transform_count, 8u);
         u32 exact_bytes = 0;
         for (u32 i = 0; i < exact.module.target_transform_count; i++) {
-            exact_bytes += exact.module.target_transforms[i].strip_prefix.len;
-            exact_bytes += exact.module.target_transforms[i].replace_prefix.len;
+            exact_bytes += exact.module.target_transforms[i].strip_prefix.len.value();
+            exact_bytes += exact.module.target_transforms[i].replace_prefix.len.value();
         }
         CHECK_EQ(exact_bytes, kForwardTargetTransformBytes);
         exact.destroy();
@@ -43236,7 +43240,7 @@ TEST(frontend, inline_redirect_source_reaches_rir_and_owned_config) {
     REQUIRE(ast);
     REQUIRE_EQ(ast->redirect_policies.len, 1u);
     CHECK_EQ(ast->redirect_policies[0].status_code, 301u);
-    CHECK_EQ(ast->redirect_policies[0].body.len, 4u);
+    CHECK_EQ(ast->redirect_policies[0].body.len.value(), 4u);
     CHECK_EQ(static_cast<unsigned char>(ast->redirect_policies[0].body.ptr[3]), 0u);
     auto* ast_copy = new AstFile(ast.value());
     CHECK(ast_copy->redirect_policies[0].body.ptr != ast->redirect_policies[0].body.ptr);
@@ -43264,7 +43268,7 @@ TEST(frontend, inline_redirect_source_reaches_rir_and_owned_config) {
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
     REQUIRE_EQ(rir.module.redirect_policy_count, 1u);
-    CHECK_EQ(rir.module.redirect_policies[0].body.len, 4u);
+    CHECK_EQ(rir.module.redirect_policies[0].body.len.value(), 4u);
     auto* ret = find_first_op(rir.module.functions[0], rir::Opcode::RetRedirect);
     REQUIRE(ret != nullptr);
     CHECK_EQ(ret->operand_count, 0u);
@@ -43351,7 +43355,7 @@ TEST(frontend, build_mir_releases_provisional_module_on_post_allocation_errors) 
         CHECK_EQ(rejected.error().span.line, 1u);
         CHECK_EQ(rejected.error().span.col, 1u);
         CHECK_EQ(rejected.error().detail.ptr, nullptr);
-        CHECK_EQ(rejected.error().detail.len, 0u);
+        CHECK_EQ(rejected.error().detail.len.value(), 0u);
     }
 
     {
@@ -43367,7 +43371,7 @@ TEST(frontend, build_mir_releases_provisional_module_on_post_allocation_errors) 
         CHECK_EQ(rejected.error().span.line, init_span.line);
         CHECK_EQ(rejected.error().span.col, init_span.col);
         CHECK_EQ(rejected.error().detail.ptr, nullptr);
-        CHECK_EQ(rejected.error().detail.len, 0u);
+        CHECK_EQ(rejected.error().detail.len.value(), 0u);
     }
 
     auto mir = build_mir_heap(hir.value());
@@ -43795,7 +43799,7 @@ unmatched { return local_response({
     CHECK_EQ(ast->unmatched_policy_ids[kRouteMethodTrace], 3u);
 
     auto ast_copy = std::make_unique<AstFile>(ast.value());
-    REQUIRE_EQ(ast_copy->strict_local_response_policies[3].body.len, 4u);
+    REQUIRE_EQ(ast_copy->strict_local_response_policies[3].body.len.value(), 4u);
     CHECK(ast_copy->strict_local_response_policies[3].body.ptr !=
           ast->strict_local_response_policies[3].body.ptr);
     CHECK(static_cast<u8>(ast_copy->strict_local_response_policies[3].body.ptr[1]) == 0);
@@ -43817,7 +43821,7 @@ unmatched { return local_response({
     CHECK_EQ(lowered.module.unmatched_policy_ids[kRouteMethodConnect], 2u);
     CHECK(lowered.module.strict_local_response_policies[0].reason.eq(lit("Bad Request")));
     const Str body = lowered.module.strict_local_response_policies[3].body;
-    REQUIRE_EQ(body.len, 4u);
+    REQUIRE_EQ(body.len.value(), 4u);
     CHECK(static_cast<u8>(body.ptr[0]) == 'A');
     CHECK(static_cast<u8>(body.ptr[1]) == 0);
     CHECK(body.ptr[2] == '\n');
@@ -44660,9 +44664,9 @@ TEST(frontend, strict_local_response_no_content_public_source_reaches_normal_own
     CHECK(policy.reason.eq({"No Content", 10}));
     CHECK(policy.server.eq({"nginx/1.29.7", 12}));
     CHECK_EQ(policy.content_type.ptr, nullptr);
-    CHECK_EQ(policy.content_type.len, 0u);
+    CHECK_EQ(policy.content_type.len.value(), 0u);
     CHECK_EQ(policy.body.ptr, nullptr);
-    CHECK_EQ(policy.body.len, 0u);
+    CHECK_EQ(policy.body.len.value(), 0u);
 
     ast.reset();
     hir.reset();
@@ -44791,9 +44795,9 @@ TEST(frontend, strict_local_response_no_content_synthetic_pipeline_is_explicit_a
     CHECK_EQ(strict_local_response_policy_profile(rir_policy),
              StrictLocalResponseProfile::NoContent204);
     CHECK_EQ(rir_policy.content_type.ptr, nullptr);
-    CHECK_EQ(rir_policy.content_type.len, 0u);
+    CHECK_EQ(rir_policy.content_type.len.value(), 0u);
     CHECK_EQ(rir_policy.body.ptr, nullptr);
-    CHECK_EQ(rir_policy.body.len, 0u);
+    CHECK_EQ(rir_policy.body.len.value(), 0u);
     CHECK(rir::verify_module(lowered.module).ok);
     REQUIRE(rir::verify_module_for_internal_propagation(lowered.module).ok);
 
@@ -44966,8 +44970,8 @@ unmatched CONNECT { return local_response({
         REQUIRE_EQ(file.strict_local_response_body_pool.len, 3u);
         const Str nonempty = file.strict_local_response_policies[0].body;
         const Str empty = file.strict_local_response_policies[1].body;
-        REQUIRE_EQ(nonempty.len, 3u);
-        REQUIRE_EQ(empty.len, 0u);
+        REQUIRE_EQ(nonempty.len.value(), 3u);
+        REQUIRE_EQ(empty.len.value(), 0u);
         CHECK(nonempty.ptr ==
               reinterpret_cast<const char*>(&file.strict_local_response_body_pool.data[0]));
         CHECK(empty.ptr ==
@@ -46210,11 +46214,11 @@ TEST(frontend, workload_payload_routes_preserve_binary_bytes) {
     REQUIRE(hir);
     ast.reset();
     const auto& small = hir->routes[0].control.direct_term;
-    REQUIRE_EQ(small.response_body.len, 4097u);
+    REQUIRE_EQ(small.response_body.len.value(), 4097u);
     CHECK_EQ(static_cast<u8>(small.response_body.ptr[4]), 0u);
     CHECK_EQ(static_cast<u8>(small.response_body.ptr[5]), 29u);
     CHECK_EQ(static_cast<u8>(small.response_body.ptr[4096]), 1u);
-    REQUIRE_EQ(hir->routes[1].control.direct_term.response_body.len, 1048576u);
+    REQUIRE_EQ(hir->routes[1].control.direct_term.response_body.len.value(), 1048576u);
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     FrontendRirModule rir{};
@@ -46810,7 +46814,7 @@ TEST(frontend, jwt_lifetime_example_compiles_with_hs_and_rs256_policies) {
     REQUIRE_EQ(setenv("JWT_LIFETIME_HS256_SECRET", "jwt-lifetime-test-secret", 1), 0);
     rut::test::Rs256Fixture fixture;
     REQUIRE(fixture.init());
-    std::string policy(fixture.policy.ptr, fixture.policy.len);
+    std::string policy(fixture.policy.ptr, fixture.policy.len.value());
     const auto issuer = policy.find("\"issuer\":\"issuer\"");
     REQUIRE(issuer != std::string::npos);
     policy.replace(
@@ -49508,7 +49512,7 @@ TEST(frontend, active_tcp_health_type_and_timeout) {
         CHECK(up.hc_enabled);
         CHECK_EQ(up.hc_type, ActiveHealthType::Tcp);
         CHECK_EQ(up.hc_expected_status, 0u);
-        CHECK_EQ(up.hc_path_lit.len, 0u);
+        CHECK_EQ(up.hc_path_lit.len.value(), 0u);
         CHECK(valid_active_health_timeout(up.hc_timeout_ms));
     }
     auto tokens =
@@ -49713,7 +49717,7 @@ TEST(frontend, request_query_all_rejects_invalid_names_and_contexts) {
         REQUIRE_FALSE(hir);
         // Locals after a wait are rejected by the existing continuation checker
         // before the query-specific diagnostic can be emitted.
-        if (hir.error().detail.len)
+        if (hir.error().detail.len.value())
             CHECK(hir.error().detail.eq(
                 lit("req.queryAll() requires a route without explicit wait")));
     }
@@ -50132,7 +50136,7 @@ TEST(frontend, integer_literal_lexemes_preserve_spans_and_swift_separators) {
         REQUIRE_FALSE(bad.has_value());
         CHECK_EQ(bad.error().code, FrontendError::InvalidInteger);
         CHECK_EQ(bad.error().span.start, 0u);
-        CHECK_EQ(bad.error().span.end, lit(text).len);
+        CHECK_EQ(bad.error().span.end, lit(text).len.value());
     }
 }
 
@@ -50426,7 +50430,7 @@ TEST(frontend, parse_tuple_destructuring_let) {
     CHECK_EQ(let_stmt.tuple_let_count, 2u);
     CHECK(let_stmt.tuple_let_names[0].eq(lit("code")));
     CHECK(let_stmt.tuple_let_names[1].eq(lit("tag")));
-    CHECK(let_stmt.name.len == 0);
+    CHECK(let_stmt.name.len.value() == 0);
 
     // Nested bodies other than static for-loop bodies keep single-name lets;
     // the loop form is covered by parse_tuple_destructuring_in_for_loop.

@@ -19,7 +19,7 @@ static KongGapStage kong_gap_stage(rut::test::TestCase* _tc,
     if (!ast) return KongGapStage::ParseRejected;
     auto hir = analyze_file_heap(ast.value());
     if (!hir) {
-        if (expected_detail.len != 0) CHECK(hir.error().detail.eq(expected_detail));
+        if (expected_detail.len.value() != 0) CHECK(hir.error().detail.eq(expected_detail));
         return KongGapStage::AnalyzeRejected;
     }
     auto mir = build_mir_heap(hir.value());

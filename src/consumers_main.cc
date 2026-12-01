@@ -81,7 +81,7 @@ int failure(const char* message) {
     return 2;
 }
 [[nodiscard]] bool write_all(int fd, Str value) {
-    return platform::write_all(fd, value.ptr, value.len);
+    return platform::write_all(fd, value.ptr, value.len.value());
 }
 bool sync_fd(int fd) {
     int rc;
@@ -244,8 +244,8 @@ bool id_valid(json::Document& doc, u32 id) {
     return true;
 }
 bool provision_id_valid(Str value) {
-    if (!value.ptr || !value.len || value.len > 64) return false;
-    for (u32 i = 0; i < value.len; ++i) {
+    if (!value.ptr || !value.len.value() || value.len.value() > 64) return false;
+    for (u32 i = 0; i < value.len.value(); ++i) {
         const auto byte = static_cast<u8>(value.ptr[i]);
         if (byte < 0x21 || byte > 0x7e) return false;
     }

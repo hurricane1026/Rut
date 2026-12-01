@@ -484,8 +484,8 @@ struct Builder {
     }
 
     Result<ValueId> emit_req_header_all(Str name, SourceLoc loc = {}) {
-        if (!name.ptr || name.len == 0) return err(RirError::InvalidState);
-        for (u32 i = 0; i < name.len; ++i)
+        if (!name.ptr || name.len.value() == 0) return err(RirError::InvalidState);
+        for (u32 i = 0; i < name.len.value(); ++i)
             if (!is_http_tchar(static_cast<u8>(name.ptr[i]))) return err(RirError::InvalidState);
         auto* element = TRY(make_type(TypeKind::Str));
         auto* array = TRY(make_type(TypeKind::Array, element));
@@ -519,8 +519,8 @@ struct Builder {
     }
 
     Result<ValueId> emit_req_header_count(Str name, SourceLoc loc = {}) {
-        if (!name.ptr || name.len == 0) return err(RirError::InvalidState);
-        for (u32 i = 0; i < name.len; ++i)
+        if (!name.ptr || name.len.value() == 0) return err(RirError::InvalidState);
+        for (u32 i = 0; i < name.len.value(); ++i)
             if (!is_http_tchar(static_cast<u8>(name.ptr[i]))) return err(RirError::InvalidState);
         auto* ty = TRY(make_type(TypeKind::I32));
         auto [inst, vid] = TRY(emit(Opcode::ReqHeaderCount, ty, loc));
@@ -1063,7 +1063,7 @@ struct Builder {
                                            Str pattern,
                                            SourceLoc loc = {}) {
         if (!val_has_type(text, TypeKind::Str) || !val_has_type(replacement, TypeKind::Str) ||
-            !pattern.ptr || pattern.len == 0 || pattern.len > 1024)
+            !pattern.ptr || pattern.len.value() == 0 || pattern.len.value() > 1024)
             return err(RirError::InvalidState);
         auto* inner = TRY(make_type(TypeKind::Str));
         auto* ty = TRY(make_type(TypeKind::Optional, inner));
@@ -1110,8 +1110,8 @@ struct Builder {
                                            Str pattern,
                                            u32 group,
                                            SourceLoc loc = {}) {
-        if (!val_has_type(str, TypeKind::Str) || group > 8 || !pattern.ptr || pattern.len == 0 ||
-            pattern.len > 1024)
+        if (!val_has_type(str, TypeKind::Str) || group > 8 || !pattern.ptr ||
+            pattern.len.value() == 0 || pattern.len.value() > 1024)
             return err(RirError::InvalidState);
         auto index = TRY(emit_const_i32(static_cast<i32>(group), loc));
         auto* inner = TRY(make_type(TypeKind::Str));
@@ -1749,13 +1749,13 @@ struct Builder {
         }
         if (mod->response_body_count >= Module::kMaxResponseBodies) return 0;
         char* buf = nullptr;
-        if (body.len > 0) {
-            buf = mod->arena->alloc_array<char>(body.len);
+        if (body.len.value() > 0) {
+            buf = mod->arena->alloc_array<char>(body.len.value());
             if (!buf) return 0;
-            for (u32 i = 0; i < body.len; i++) buf[i] = body.ptr[i];
+            for (u32 i = 0; i < body.len.value(); i++) buf[i] = body.ptr[i];
         }
         const u32 idx = mod->response_body_count++;
-        mod->response_bodies[idx] = {buf, body.len};
+        mod->response_bodies[idx] = {buf, body.len.value()};
         return static_cast<u16>(idx + 1);
     }
 
@@ -1791,16 +1791,16 @@ struct Builder {
         const u16 offset = static_cast<u16>(mod->header_pool_used);
         for (u32 j = 0; j < count; j++) {
             auto copy_into_arena = [&](Str s) -> Str {
-                if (s.len == 0) return {nullptr, 0};
-                char* buf = mod->arena->template alloc_array<char>(s.len);
+                if (s.len.value() == 0) return {nullptr, 0};
+                char* buf = mod->arena->template alloc_array<char>(s.len.value());
                 if (!buf) return {nullptr, 0xffffffffu};  // sentinel for failure
-                for (u32 k = 0; k < s.len; k++) buf[k] = s.ptr[k];
-                return {buf, s.len};
+                for (u32 k = 0; k < s.len.value(); k++) buf[k] = s.ptr[k];
+                return {buf, s.len.value()};
             };
             const Str k = copy_into_arena(pairs[j].key);
-            if (k.len == 0xffffffffu) return 0;
+            if (k.len.value() == 0xffffffffu) return 0;
             const Str v = copy_into_arena(pairs[j].value);
-            if (v.len == 0xffffffffu) return 0;
+            if (v.len.value() == 0xffffffffu) return 0;
             mod->header_keys[offset + j] = k;
             mod->header_values[offset + j] = v;
         }

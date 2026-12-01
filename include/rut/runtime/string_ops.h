@@ -11,10 +11,10 @@ inline constexpr u32 kStringArenaBudget = 262144;
 
 // ASCII only; all other bytes, including NUL, are preserved.
 inline Str trim_ascii_string(Str text) {
-    if (!text.ptr || text.len < 0) return {};
+    if (!text.ptr) return {};
     const auto space = [](u8 c) { return c == 32 || (c >= 9 && c <= 13); };
     i64 begin = 0;
-    i64 end = range_int{text.len}.template to<i64>();
+    i64 end = range_int{text.len.value()}.template to<i64>();
     while (begin < end && space(static_cast<u8>(text.ptr[begin]))) ++begin;
     while (end > begin && space(static_cast<u8>(text.ptr[end - 1]))) --end;
     return {text.ptr + begin, end - begin};
@@ -25,16 +25,17 @@ inline Str trim_ascii_string(Str text) {
 inline bool transform_string(
     SliceArena* arena, Str text, Str needle, Str replacement, u32 mode, Str* output) {
     *output = {};
-    if (!arena || !arena->backend.pool || mode > 2 || text.len < 0 || needle.len < 0 ||
-        replacement.len < 0 || text.len > kStringInputLimit || (text.len && !text.ptr) ||
-        replacement.len > kStringInputLimit || (replacement.len && !replacement.ptr) ||
-        (mode == 2 && (!needle.ptr || !needle.len || needle.len > kStringNeedleLimit)))
+    if (!arena || !arena->backend.pool || mode > 2 || text.len.value() > kStringInputLimit ||
+        (text.len.value() && !text.ptr) || replacement.len.value() > kStringInputLimit ||
+        (replacement.len.value() && !replacement.ptr) ||
+        (mode == 2 &&
+         (!needle.ptr || !needle.len.value() || needle.len.value() > kStringNeedleLimit)))
         return false;
     range_int<0, __int128_t{kStringInputLimit} + 1> text_size;
     range_int<0, __int128_t{kStringNeedleLimit} + 1> needle_size;
     range_int<0, __int128_t{kStringInputLimit} + 1> replacement_size;
-    if (!text_size.try_set(text.len) || !needle_size.try_set(needle.len) ||
-        !replacement_size.try_set(replacement.len))
+    if (!text_size.try_set(text.len.value()) || !needle_size.try_set(needle.len.value()) ||
+        !replacement_size.try_set(replacement.len.value()))
         return false;
     const i64 text_len = text_size.to<i64>();
     const i64 needle_len = needle_size.to<i64>();

@@ -28,7 +28,8 @@ bool terminated(const char* value, u32 capacity) {
     return false;
 }
 bool equal_ci(Str a, Str b) {
-    return a.len == b.len && http_header_name_eq_ci(a.ptr, a.len, b.ptr, b.len);
+    return a.len.value() == b.len.value() &&
+           http_header_name_eq_ci(a.ptr, a.len.value(), b.ptr, b.len.value());
 }
 bool retry_ssl(SSL* ssl, int result) {
     const int kError = SSL_get_error(ssl, result);
@@ -94,7 +95,7 @@ void BoundedJsonResponse::reset_dns() {
 
 bool strong_etag_valid(Str value) {
     range_int<2, range_int{kMaxStrongEtagLength}.template to<i64>() + 1> length;
-    if (!value.ptr || !length.try_set(value.len) || value.ptr[0] != '"') return false;
+    if (!value.ptr || !length.try_set(value.len.value()) || value.ptr[0] != '"') return false;
     const auto last = length - range_int<1, 2>{};
     if (value.ptr[last.index()] != '"') return false;
     for (u32 i = 1; i < last.to<u32>(); ++i) {
@@ -110,10 +111,10 @@ BoundedJsonResponse::Result BoundedJsonResponse::append(Str bytes) {
     WireLength end;
     using AppendedLength = range_int<0, range_int{kMaxWire}.template to<i64>() + 1>;
     AppendedLength appended;
-    if (result_ != Result::More || (bytes.len && !bytes.ptr) || !appended.try_set(bytes.len) ||
-        !end.try_set((cursor + appended).value()))
+    if (result_ != Result::More || (bytes.len.value() && !bytes.ptr) ||
+        !appended.try_set(bytes.len.value()) || !end.try_set((cursor + appended).value()))
         return result_ = Result::Error;
-    if (bytes.len) __builtin_memcpy(wire_ + cursor.index(), bytes.ptr, bytes.len);
+    if (bytes.len.value()) __builtin_memcpy(wire_ + cursor.index(), bytes.ptr, bytes.len.value());
     wire_len_ = end.to<u32>();
     return result_ = consume();
 }
@@ -156,7 +157,7 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
             } else if (equal_ci(header.name, lit_str("Content-Type"))) {
                 if (++type_count != 1) return Result::Error;
                 u32 end = 0;
-                while (end < header.value.len && header.value.ptr[end] != ';') ++end;
+                while (end < header.value.len.value() && header.value.ptr[end] != ';') ++end;
                 while (end) {
                     const char last = *(header.value.ptr + range_int{end}.index() - 1);
                     if (last != ' ' && last != '\t') break;
@@ -310,7 +311,7 @@ bool HttpsFetch::init(const HttpsEndpoint& endpoint, bool retry_after_jwks) {
 }
 bool HttpsFetch::prepare_jwks_request(Str entity_tag) {
     EtagLength tag_length;
-    if (!tag_length.try_set(entity_tag.len)) return false;
+    if (!tag_length.try_set(entity_tag.len.value())) return false;
     const int kSize = snprintf(
         request_,
         sizeof(request_),
@@ -319,10 +320,10 @@ bool HttpsFetch::prepare_jwks_request(Str entity_tag) {
         endpoint_.path,
         endpoint_.tls.server_name,
         range_int{endpoint_.port}.to<u32>(),
-        entity_tag.len ? "If-None-Match: " : "",
+        entity_tag.len.value() ? "If-None-Match: " : "",
         tag_length.to<i32>(),
         entity_tag.ptr ? entity_tag.ptr : "",
-        entity_tag.len ? "\r\n" : "");
+        entity_tag.len.value() ? "\r\n" : "");
     using FormattedLength = range_int<1, sizeof(request_)>;
     FormattedLength length;
     if (!length.try_set(kSize)) return false;
@@ -331,7 +332,8 @@ bool HttpsFetch::prepare_jwks_request(Str entity_tag) {
 }
 bool HttpsFetch::set_jwks_condition(Str entity_tag) {
     if (!context_.ssl_ctx || state_ == State::Busy || authorization_ || dns_ ||
-        (entity_tag.len && !strong_etag_valid(entity_tag)) || !prepare_jwks_request(entity_tag))
+        (entity_tag.len.value() && !strong_etag_valid(entity_tag)) ||
+        !prepare_jwks_request(entity_tag))
         return false;
     conditional_jwks_ = true;
     return true;
@@ -339,7 +341,8 @@ bool HttpsFetch::set_jwks_condition(Str entity_tag) {
 
 bool HttpsFetch::init_authorization(const HttpsEndpoint& endpoint, Str request) {
     range_int<1, __int128_t{sizeof(request_)} + 1> request_length;
-    if (!request.ptr || !request_length.try_set(request.len) || !init(endpoint)) return false;
+    if (!request.ptr || !request_length.try_set(request.len.value()) || !init(endpoint))
+        return false;
     __builtin_memcpy(request_, request.ptr, request_length.to<u32>());
     request_len_ = request_length.to<u32>();
     authorization_ = true;
@@ -358,12 +361,12 @@ bool HttpsFetch::init_dns(const HttpsEndpoint& endpoint) {
     return true;
 }
 bool HttpsFetch::set_dns_query(Str query) {
-    if (!dns_ || state_ == State::Busy || !query.ptr || query.len <= 0 ||
-        query.len > kJwksDnsMessageLimit)
+    if (!dns_ || state_ == State::Busy || !query.ptr || query.len.value() <= 0 ||
+        query.len.value() > kJwksDnsMessageLimit)
         return false;
     using QueryLength = range_int<1, __int128_t{kJwksDnsMessageLimit} + 1>;
     QueryLength query_length;
-    if (!query_length.try_set(query.len)) return false;
+    if (!query_length.try_set(query.len.value())) return false;
     request_len_ = 0;
     const int kHeaderLength = snprintf(
         request_,
@@ -386,11 +389,11 @@ bool HttpsFetch::set_dns_query(Str query) {
     return true;
 }
 bool HttpsFetch::set_address(Str address) {
-    if (!context_.ssl_ctx || state_ == State::Busy || !address.ptr || address.len <= 0 ||
-        address.len >= sizeof(endpoint_.address))
+    if (!context_.ssl_ctx || state_ == State::Busy || !address.ptr || address.len.value() <= 0 ||
+        address.len.value() >= sizeof(endpoint_.address))
         return false;
     range_int<1, sizeof(endpoint_.address)> address_length;
-    if (!address_length.try_set(address.len)) return false;
+    if (!address_length.try_set(address.len.value())) return false;
     for (u32 i = 0; i < address_length.to<u32>(); ++i)
         if (!address.ptr[i]) return false;
     HttpsEndpoint candidate = endpoint_;

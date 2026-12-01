@@ -1330,28 +1330,29 @@ private:
                     parser.header_end != c.http1_prebuilt_header_end ||
                     parsed.version != HttpVersion::Http11 ||
                     parsed.status_code != timeout.status_code ||
-                    parsed.reason.len != timeout.reason.len ||
-                    (timeout.reason.len != 0 &&
-                     __builtin_memcmp(parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len) !=
-                         0) ||
+                    parsed.reason.len.value() != timeout.reason.len.value() ||
+                    (timeout.reason.len.value() != 0 &&
+                     __builtin_memcmp(
+                         parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len.value()) != 0) ||
                     parsed.content_length_count != 1 || parsed.chunked ||
                     parsed.headers_truncated ||
                     parsed.content_length != c.http1_prebuilt_body_len ||
-                    c.http1_prebuilt_body_len != timeout.body.len)
+                    c.http1_prebuilt_body_len != timeout.body.len.value())
                     return false;
                 auto exact_header = [&](const char* name, u32 name_len, Str expected) {
                     u32 count = 0;
                     for (u32 i = 0; i < parsed.header_count; ++i) {
                         if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
-                                                    parsed.headers[i].name.len,
+                                                    parsed.headers[i].name.len.value(),
                                                     name,
                                                     name_len))
                             continue;
                         ++count;
-                        if (parsed.headers[i].value.len != expected.len ||
-                            (expected.len != 0 &&
-                             __builtin_memcmp(
-                                 parsed.headers[i].value.ptr, expected.ptr, expected.len) != 0))
+                        if (parsed.headers[i].value.len.value() != expected.len.value() ||
+                            (expected.len.value() != 0 &&
+                             __builtin_memcmp(parsed.headers[i].value.ptr,
+                                              expected.ptr,
+                                              expected.len.value()) != 0))
                             return false;
                     }
                     return count == 1;
@@ -1359,11 +1360,13 @@ private:
                 auto exact_date = [&] {
                     u32 count = 0;
                     for (u32 i = 0; i < parsed.header_count; ++i) {
-                        if (!http_header_name_eq_ci(
-                                parsed.headers[i].name.ptr, parsed.headers[i].name.len, "date", 4))
+                        if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
+                                                    parsed.headers[i].name.len.value(),
+                                                    "date",
+                                                    4))
                             continue;
                         ++count;
-                        if (parsed.headers[i].value.len != 29) return false;
+                        if (parsed.headers[i].value.len.value() != 29) return false;
                     }
                     return count == 1;
                 };
@@ -1402,35 +1405,39 @@ private:
                     configured.connection != ForwardFailurePolicyConnection::Request ||
                     configured.head_mode != FailurePolicyHeadMode::SuppressBody ||
                     parsed.status_code != configured.status_code ||
-                    parsed.reason.len != configured.reason.len ||
-                    (configured.reason.len != 0 &&
-                     __builtin_memcmp(
-                         parsed.reason.ptr, configured.reason.ptr, configured.reason.len) != 0) ||
+                    parsed.reason.len.value() != configured.reason.len.value() ||
+                    (configured.reason.len.value() != 0 &&
+                     __builtin_memcmp(parsed.reason.ptr,
+                                      configured.reason.ptr,
+                                      configured.reason.len.value()) != 0) ||
                     parsed.content_length_count != 1 ||
-                    parsed.content_length != configured.body.len || parsed.chunked ||
+                    parsed.content_length != configured.body.len.value() || parsed.chunked ||
                     parsed.headers_truncated || c.http1_prebuilt_body_len != 0)
                     return false;
                 auto exact_header = [&](const char* name, u32 name_len, Str expected) {
                     u32 count = 0;
                     for (u32 i = 0; i < parsed.header_count; ++i) {
                         if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
-                                                    parsed.headers[i].name.len,
+                                                    parsed.headers[i].name.len.value(),
                                                     name,
                                                     name_len))
                             continue;
                         ++count;
-                        if (parsed.headers[i].value.len != expected.len ||
-                            (expected.len != 0 &&
-                             __builtin_memcmp(
-                                 parsed.headers[i].value.ptr, expected.ptr, expected.len) != 0))
+                        if (parsed.headers[i].value.len.value() != expected.len.value() ||
+                            (expected.len.value() != 0 &&
+                             __builtin_memcmp(parsed.headers[i].value.ptr,
+                                              expected.ptr,
+                                              expected.len.value()) != 0))
                             return false;
                     }
                     return count == 1;
                 };
                 u32 date_count = 0;
                 for (u32 i = 0; i < parsed.header_count; ++i) {
-                    if (!http_header_name_eq_ci(
-                            parsed.headers[i].name.ptr, parsed.headers[i].name.len, "date", 4))
+                    if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
+                                                parsed.headers[i].name.len.value(),
+                                                "date",
+                                                4))
                         continue;
                     ++date_count;
                     if (!response_read_deadline_http_date_is_normalized(parsed.headers[i].value))
@@ -1543,14 +1550,16 @@ private:
         auto exact_header = [&](const char* name, u32 name_len, Str expected) {
             u32 count = 0;
             for (u32 i = 0; i < parsed.header_count; ++i) {
-                if (!http_header_name_eq_ci(
-                        parsed.headers[i].name.ptr, parsed.headers[i].name.len, name, name_len))
+                if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
+                                            parsed.headers[i].name.len.value(),
+                                            name,
+                                            name_len))
                     continue;
                 ++count;
-                if (parsed.headers[i].value.len != expected.len ||
-                    (expected.len != 0 &&
-                     __builtin_memcmp(parsed.headers[i].value.ptr, expected.ptr, expected.len) !=
-                         0))
+                if (parsed.headers[i].value.len.value() != expected.len.value() ||
+                    (expected.len.value() != 0 &&
+                     __builtin_memcmp(
+                         parsed.headers[i].value.ptr, expected.ptr, expected.len.value()) != 0))
                     return false;
             }
             return count == 1;
@@ -1595,11 +1604,12 @@ private:
         const u8* body = c.response_header_buf.data() +
                          range_int{c.http1_prebuilt_header_end}.template to<i64>();
         return parsed.status_code == timeout.status_code &&
-               parsed.reason.len == timeout.reason.len &&
-               __builtin_memcmp(parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len) == 0 &&
-               c.http1_prebuilt_body_len == timeout.body.len &&
-               (timeout.body.len == 0 ||
-                __builtin_memcmp(body, timeout.body.ptr, timeout.body.len) == 0) &&
+               parsed.reason.len.value() == timeout.reason.len.value() &&
+               __builtin_memcmp(
+                   parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len.value()) == 0 &&
+               c.http1_prebuilt_body_len == timeout.body.len.value() &&
+               (timeout.body.len.value() == 0 ||
+                __builtin_memcmp(body, timeout.body.ptr, timeout.body.len.value()) == 0) &&
                exact_header("server", 6, timeout.server) &&
                exact_header("content-type", 12, timeout.content_type) &&
                exact_header("connection", 10, expected_connection);

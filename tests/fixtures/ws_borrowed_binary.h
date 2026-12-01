@@ -65,13 +65,13 @@ void check(TestCase* _tc, const Config& config) {
                     st.forward_texts = route.ws_forward_texts;
                     st.forward_text_count = route.ws_forward_text_count;
                     u8 in[16] = {static_cast<u8>(0x80u | static_cast<u8>(op)),
-                                 static_cast<u8>(bytes.len)};
-                    if (bytes.len) memcpy(in + 2, bytes.ptr, bytes.len);
+                                 static_cast<u8>(bytes.len.value())};
+                    if (bytes.len.value()) memcpy(in + 2, bytes.ptr, bytes.len.value());
                     u8 out[32], msg[16];
                     u32 used = 0, produced = 0;
                     REQUIRE(ws_inspect(st,
                                        in,
-                                       2 + bytes.len,
+                                       2 + bytes.len.value(),
                                        out,
                                        sizeof(out),
                                        msg,
@@ -80,7 +80,7 @@ void check(TestCase* _tc, const Config& config) {
                                        nullptr,
                                        &used,
                                        &produced) == WsInspectStatus::Ok);
-                    CHECK_EQ(used, 2u + bytes.len);
+                    CHECK_EQ(used, 2u + bytes.len.value());
                     if (!client && (i == 2 || (i == 3 && op == WsOpcode::Binary))) {
                         CHECK_EQ(produced, 0u);
                         continue;
@@ -88,13 +88,14 @@ void check(TestCase* _tc, const Config& config) {
                     const Str expected = !client && i == 3   ? Str{"\0\xff", 2}
                                          : !client && i == 4 ? lit_str("server")
                                                              : bytes;
-                    REQUIRE_EQ(produced, 2u + expected.len);
+                    REQUIRE_EQ(produced, 2u + expected.len.value());
                     CHECK_EQ(out[0], !client && i == 4 ? 0x81u : 0x82u);
-                    CHECK_EQ(out[1], expected.len);
+                    CHECK_EQ(out[1], expected.len.value());
                     // The output must remain valid after the borrowed input is overwritten.
                     memset(in, 0xee, sizeof(in));
                     memset(msg, 0xee, sizeof(msg));
-                    if (expected.len) CHECK(memcmp(out + 2, expected.ptr, expected.len) == 0);
+                    if (expected.len.value())
+                        CHECK(memcmp(out + 2, expected.ptr, expected.len.value()) == 0);
                 }
             }
         }

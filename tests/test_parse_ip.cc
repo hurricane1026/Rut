@@ -81,11 +81,11 @@ TEST(parse_ip, bounded_unterminated_spans_end_at_a_guard_page) {
     const Str kCases[] = {
         lit_str("1.2.3.4"), lit_str("255.255.255.255"), lit_str("01.2.3.4"), lit_str("1.2.3.4x")};
     for (const auto kText : kCases) {
-        char* end = memory + kPage - kText.len;
-        memcpy(end, kText.ptr, kText.len);
+        char* end = memory + kPage - kText.len.value();
+        memcpy(end, kText.ptr, kText.len.value());
         u32 address = 123;
         const bool kValid = kText.eq(lit_str("1.2.3.4")) || kText.eq(lit_str("255.255.255.255"));
-        CHECK_EQ(parse_ipv4_address({end, kText.len}, address), kValid);
+        CHECK_EQ(parse_ipv4_address({end, kText.len.value()}, address), kValid);
     }
     REQUIRE_EQ(munmap(memory, kPage * 2), 0);
 }

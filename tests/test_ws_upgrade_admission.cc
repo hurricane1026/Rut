@@ -190,7 +190,7 @@ TEST(websocket_upgrade_admission, required_subprotocol_constrains_both_handshake
     u32 count = 0;
     for (u32 i = 0; i < parsed.header_count; i++) {
         if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
-                                    parsed.headers[i].name.len,
+                                    parsed.headers[i].name.len.value(),
                                     "sec-websocket-protocol",
                                     22))
             continue;
@@ -436,7 +436,7 @@ TEST(websocket_upgrade_admission, required_protocol_rejects_before_allocation_an
     loop.close_conn(*conn);
     conn = loop.alloc_conn();
     REQUIRE(conn != nullptr);
-    CHECK_EQ(conn->ws_subprotocol.len, 0u);
+    CHECK_EQ(conn->ws_subprotocol.len.value(), 0u);
     CHECK_EQ(conn->ws_subprotocol.ptr, nullptr);
     loop.close_conn(*conn);
 }

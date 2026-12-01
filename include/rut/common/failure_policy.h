@@ -109,10 +109,10 @@ inline bool response_read_timeout_seconds_valid(u8 seconds) {
 }
 
 inline bool failure_policy_safe_text(Str value, u32 cap, bool allow_empty = false) {
-    if (value.len < 0 || (value.ptr == nullptr && !(allow_empty && value.len == 0)) ||
-        value.len > cap || (!allow_empty && value.len == 0))
+    if ((value.ptr == nullptr && !(allow_empty && value.len.value() == 0)) ||
+        value.len.value() > cap || (!allow_empty && value.len.value() == 0))
         return false;
-    for (u32 i = 0; i < value.len; i++) {
+    for (u32 i = 0; i < value.len.value(); i++) {
         const u8 c = static_cast<u8>(value.ptr[i]);
         if (c < 0x20 || c == 0x7f) return false;
     }
@@ -122,8 +122,8 @@ inline bool failure_policy_safe_text(Str value, u32 cap, bool allow_empty = fals
 // Failure bodies are byte payloads, not header/text fields.  In particular,
 // NUL and LF are valid here; the serializer will frame them by Content-Length.
 inline bool failure_policy_safe_body(Str value) {
-    return value.len >= 0 && (value.ptr != nullptr || value.len == 0) &&
-           value.len <= kMaxFailurePolicyBodyLen;
+    return (value.ptr != nullptr || value.len.value() == 0) &&
+           value.len.value() <= kMaxFailurePolicyBodyLen;
 }
 
 inline bool forward_failure_policy_spec_scalar_valid(const ForwardFailurePolicySpec& policy) {
@@ -154,7 +154,7 @@ inline bool forward_failure_policy_spec_shape_valid(const ForwardFailurePolicySp
 inline bool forward_failure_policy_spec_valid(const ForwardFailurePolicySpec& policy) {
     if (!forward_failure_policy_spec_shape_valid(policy)) return false;
     if (policy.header_order == FailurePolicyHeaderOrder::LengthTypeDateServer)
-        return policy.status_code == 503 && policy.body.len != 0;
+        return policy.status_code == 503 && policy.body.len.value() != 0;
     return policy.status_code == 502 &&
            policy.header_order == FailurePolicyHeaderOrder::Synthesized;
 }

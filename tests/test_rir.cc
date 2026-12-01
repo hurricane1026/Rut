@@ -578,8 +578,8 @@ TEST(RirPrinter, TargetTransformInstructionPrintsImmediateInFunction) {
     Str output{pb.data, pb.len};
     const Str expected = lit("req.set_target_transform 1");
     bool found = false;
-    for (u32 i = 0; i + expected.len <= output.len; i++) {
-        if (output.slice(i, i + expected.len).eq(expected)) {
+    for (u32 i = 0; i + expected.len.value() <= output.len.value(); i++) {
+        if (output.slice(i, i + expected.len.value()).eq(expected)) {
             found = true;
             break;
         }
@@ -594,8 +594,8 @@ TEST(RirPrinter, TargetTransformInstructionPrintsImmediateInFunction) {
     output = {pb.data, pb.len};
     const Str forged = lit("req.set_target_transform -1");
     found = false;
-    for (u32 i = 0; i + forged.len <= output.len; i++) {
-        if (output.slice(i, i + forged.len).eq(forged)) {
+    for (u32 i = 0; i + forged.len.value() <= output.len.value(); i++) {
+        if (output.slice(i, i + forged.len.value()).eq(forged)) {
             found = true;
             break;
         }
@@ -626,8 +626,8 @@ TEST(RirRedirect, BuilderVerifierAndPrinterRejectInvalidIds) {
     const Str output{pb.data, pb.len};
     const Str expected = lit("ret.redirect 65535");
     bool found = false;
-    for (u32 i = 0; i + expected.len <= output.len; i++) {
-        if (output.slice(i, i + expected.len).eq(expected)) {
+    for (u32 i = 0; i + expected.len.value() <= output.len.value(); i++) {
+        if (output.slice(i, i + expected.len.value()).eq(expected)) {
             found = true;
             break;
         }
@@ -2022,8 +2022,8 @@ TEST(RirBuilder, YieldHttpGetNoHeaders) {
     Str output = {pb.data, pb.len};
     bool found_bogus = false;
     Str bogus = lit("%4294967295");
-    for (u32 i = 0; i + bogus.len <= output.len; i++) {
-        if (output.slice(i, i + bogus.len).eq(bogus)) {
+    for (u32 i = 0; i + bogus.len.value() <= output.len.value(); i++) {
+        if (output.slice(i, i + bogus.len.value()).eq(bogus)) {
             found_bogus = true;
             break;
         }
@@ -2170,16 +2170,16 @@ TEST(RirVerifier, StrictLocalResponseRejectsForgedCountsIdsMappingsAndPolicies) 
     forged.body = {nullptr, 1};
     check_bad_policy(forged);
     forged = policy;
-    forged.reason.len = kMaxStrictLocalResponseReasonLen + 1;
+    REQUIRE(forged.reason.try_set_len(kMaxStrictLocalResponseReasonLen + 1));
     check_bad_policy(forged);
     forged = policy;
-    forged.content_type.len = kMaxStrictLocalResponseContentTypeLen + 1;
+    REQUIRE(forged.content_type.try_set_len(kMaxStrictLocalResponseContentTypeLen + 1));
     check_bad_policy(forged);
     forged = policy;
-    forged.server.len = kMaxStrictLocalResponseServerLen + 1;
+    REQUIRE(forged.server.try_set_len(kMaxStrictLocalResponseServerLen + 1));
     check_bad_policy(forged);
     forged = policy;
-    forged.body.len = kMaxStrictLocalResponseBodyLen + 1;
+    REQUIRE(forged.body.try_set_len(kMaxStrictLocalResponseBodyLen + 1));
     check_bad_policy(forged);
     forged = policy;
     forged.version = static_cast<StrictLocalResponseVersion>(255);
@@ -2236,8 +2236,8 @@ TEST(RirVerifier, ExactStrictLocalResponseRejectsForgedInventory) {
         mod.strict_local_response_policy_count = 1;
         auto& binding = mod.exact_strict_local_response_bindings[0];
         const Str path{"/static", 7};
-        for (u32 i = 0; i < path.len; i++) binding.path[i] = path.ptr[i];
-        binding.path_len = static_cast<u8>(path.len);
+        for (u32 i = 0; i < path.len.value(); i++) binding.path[i] = path.ptr[i];
+        binding.path_len = static_cast<u8>(path.len.value());
         binding.method = kRouteMethodGet;
         binding.policy_id = 1;
         mod.exact_strict_local_response_binding_count = 1;
@@ -2544,7 +2544,8 @@ TEST(RirPrinter, StrictLocalResponseForgedMetadataPrintsOneSafeMarker) {
     mod.strict_local_response_policies[0].head_mode = static_cast<StrictLocalResponseHeadMode>(255);
     check_marker(mod);
     mod = valid_module();
-    mod.strict_local_response_policies[0].reason.len = kMaxStrictLocalResponseReasonLen + 1;
+    REQUIRE(mod.strict_local_response_policies[0].reason.try_set_len(
+        kMaxStrictLocalResponseReasonLen + 1));
     check_marker(mod);
     auto empty_forgery = std::make_unique<Module>();
     empty_forgery->unmatched_policy_ids[kRouteMethodOptions] = 1;
@@ -2606,8 +2607,8 @@ TEST(RirPrinter, StrictLocalResponsePrintsHeaderOrder) {
 
     auto contains = [&](const char* needle) {
         const Str expected = lit(needle);
-        for (u32 i = 0; i + expected.len <= output.len; i++) {
-            if (output.slice(i, i + expected.len).eq(expected)) return true;
+        for (u32 i = 0; i + expected.len.value() <= output.len.value(); i++) {
+            if (output.slice(i, i + expected.len.value()).eq(expected)) return true;
         }
         return false;
     };
@@ -2713,8 +2714,8 @@ TEST(RirPrinter, FailurePolicyPrintsHeaderOrder) {
 
     auto contains = [&](const char* needle) {
         const Str expected = lit(needle);
-        for (u32 i = 0; i + expected.len <= output.len; i++) {
-            if (output.slice(i, i + expected.len).eq(expected)) return true;
+        for (u32 i = 0; i + expected.len.value() <= output.len.value(); i++) {
+            if (output.slice(i, i + expected.len.value()).eq(expected)) return true;
         }
         return false;
     };

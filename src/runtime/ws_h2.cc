@@ -19,19 +19,20 @@
 namespace rut {
 namespace {
 bool header_is(Str name, Str expected) {
-    return http_header_name_eq_ci(name.ptr, name.len, expected.ptr, expected.len);
+    return http_header_name_eq_ci(name.ptr, name.len.value(), expected.ptr, expected.len.value());
 }
 bool offered(const ParsedRequest& request, Str required) {
-    if (!required.len) return true;
+    if (!required.len.value()) return true;
     for (u32 i = 0; i < request.header_count; ++i) {
         const auto& h = request.headers[i];
         if (!header_is(h.name, lit_str("sec-websocket-protocol"))) continue;
         u32 start = 0;
-        while (start < h.value.len) {
-            while (start < h.value.len && (h.value.ptr[start] == ' ' || h.value.ptr[start] == '\t'))
+        while (start < h.value.len.value()) {
+            while (start < h.value.len.value() &&
+                   (h.value.ptr[start] == ' ' || h.value.ptr[start] == '\t'))
                 ++start;
             u32 end = start;
-            while (end < h.value.len && h.value.ptr[end] != ',') ++end;
+            while (end < h.value.len.value() && h.value.ptr[end] != ',') ++end;
             u32 last = end;
             while (last > start) {
                 const char ch = *(h.value.ptr + range_int{last}.index() - 1);
@@ -39,7 +40,7 @@ bool offered(const ParsedRequest& request, Str required) {
                 --last;
             }
             if (h.value.slice(start, last).eq(required)) return true;
-            if (end == h.value.len) break;
+            if (end == h.value.len.value()) break;
             start = end;
             ++start;
         }
@@ -137,13 +138,13 @@ bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, P
     for (u32 i = 0; i < request.header_count; ++i) {
         const auto& h = request.headers[i];
         if (header_is(h.name, lit_str("sec-websocket-extensions")) ||
-            (c.ws_subprotocol.len && header_is(h.name, lit_str("sec-websocket-protocol"))))
+            (c.ws_subprotocol.len.value() && header_is(h.name, lit_str("sec-websocket-protocol"))))
             continue;
         out->headers[out->header_count++] = h;
     }
     if (out->header_count >= kMaxHeaders) return false;
     out->headers[out->header_count++] = {lit_str("sec-websocket-extensions"), kWsDeflateOffer, {}};
-    if (c.ws_subprotocol.len) {
+    if (c.ws_subprotocol.len.value()) {
         if (out->header_count >= kMaxHeaders) return false;
         out->headers[out->header_count++] = {
             lit_str("sec-websocket-protocol"), c.ws_subprotocol, {}};
@@ -159,14 +160,14 @@ bool ws_h2_accept(WsH2Session& session, SlicePool& pool, const Header* headers, 
     for (u32 i = 0; i < count; ++i)
         if (header_is(headers[i].name, lit_str("sec-websocket-protocol")))
             selected = headers[i].value;
-    if (c.ws_subprotocol.len && !selected.eq(c.ws_subprotocol)) return false;
-    if (selected.len) {
-        if (selected.len > SlicePool::kSliceSize) return false;
+    if (c.ws_subprotocol.len.value() && !selected.eq(c.ws_subprotocol)) return false;
+    if (selected.len.value()) {
+        if (selected.len.value() > SlicePool::kSliceSize) return false;
         c.response_header_slice = pool.alloc();
         if (!c.response_header_slice) return false;
-        __builtin_memcpy(c.response_header_slice, selected.ptr, selected.len);
+        __builtin_memcpy(c.response_header_slice, selected.ptr, selected.len.value());
         c.ws_negotiated_subprotocol = {reinterpret_cast<const char*>(c.response_header_slice),
-                                       selected.len};
+                                       selected.len.value()};
     }
     if (!c.alloc_ws_buffers(pool)) return false;
     auto configure = [&](WsInspector& inspector, bool from_client) {

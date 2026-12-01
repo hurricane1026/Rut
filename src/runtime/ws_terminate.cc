@@ -16,7 +16,7 @@ namespace rut {
 
 namespace {
 [[nodiscard]] bool ws_str_u32(Str value, u32* out) {
-    return out != nullptr && range_int(value.len).to(out);
+    return out != nullptr && range_int(value.len.value()).to(out);
 }
 
 json::Document& ws_json_document() {
@@ -30,7 +30,8 @@ json::Document& ws_json_document() {
                   range_int<json::kMaxBytes, __int128_t{json::kMaxBytes} + 1>{}.template to<i64>() +
                       1>;
     JsonLength length;
-    if (!payload || !length.try_set(len) || path.len > json::kMaxBytes || (!path.ptr && path.len))
+    if (!payload || !length.try_set(len) || path.len.value() > json::kMaxBytes ||
+        (!path.ptr && path.len.value()))
         return false;
     *input = {reinterpret_cast<const char*>(payload), length.to<u32>()};
     return true;
@@ -123,7 +124,7 @@ bool ws_json_number_text_matches_at_path(
     const u8* payload, u64 len, Str path, Str expected, WsJsonStringMatch operation) {
     json::Document& document = ws_json_document();
     Str input;
-    if (!ws_json_input(payload, len, path, &input) || (!expected.ptr && expected.len)) {
+    if (!ws_json_input(payload, len, path, &input) || (!expected.ptr && expected.len.value())) {
         document.source = {};
         return false;
     }
@@ -134,22 +135,24 @@ bool ws_json_number_text_matches_at_path(
         const Str kActual = document.raw(kId);
         switch (operation) {
             case WsJsonStringMatch::Equal:
-                matches =
-                    kActual.len == expected.len &&
-                    (expected.len == 0 || memcmp(kActual.ptr, expected.ptr, expected.len) == 0);
+                matches = kActual.len.value() == expected.len.value() &&
+                          (expected.len.value() == 0 ||
+                           memcmp(kActual.ptr, expected.ptr, expected.len.value()) == 0);
                 break;
             case WsJsonStringMatch::Prefix:
-                matches =
-                    expected.len <= kActual.len &&
-                    (expected.len == 0 || memcmp(kActual.ptr, expected.ptr, expected.len) == 0);
+                matches = expected.len.value() <= kActual.len.value() &&
+                          (expected.len.value() == 0 ||
+                           memcmp(kActual.ptr, expected.ptr, expected.len.value()) == 0);
                 break;
             case WsJsonStringMatch::Suffix:
                 matches = ws_json_suffix_matches(kActual, expected);
                 break;
             case WsJsonStringMatch::Contains:
-                matches = expected.len == 0 ||
-                          (expected.len <= kActual.len &&
-                           memmem(kActual.ptr, kActual.len, expected.ptr, expected.len) != nullptr);
+                matches =
+                    expected.len.value() == 0 ||
+                    (expected.len.value() <= kActual.len.value() &&
+                     memmem(kActual.ptr, kActual.len.value(), expected.ptr, expected.len.value()) !=
+                         nullptr);
                 break;
             default:
                 matches = false;
@@ -169,7 +172,7 @@ bool ws_json_stringify_at_path(const u8* payload, u64 len, Str path) {
 bool ws_json_stringify_matches_at_path(
     const u8* payload, u64 len, Str path, Str expected, WsJsonStringMatch operation) {
     json::Document& document = ws_json_document();
-    if (!expected.ptr && expected.len) {
+    if (!expected.ptr && expected.len.value()) {
         document.source = {};
         return false;
     }
@@ -179,20 +182,24 @@ bool ws_json_stringify_matches_at_path(
     bool matches = false;
     switch (operation) {
         case WsJsonStringMatch::Equal:
-            matches = kActual.len == expected.len &&
-                      (expected.len == 0 || memcmp(kActual.ptr, expected.ptr, expected.len) == 0);
+            matches = kActual.len.value() == expected.len.value() &&
+                      (expected.len.value() == 0 ||
+                       memcmp(kActual.ptr, expected.ptr, expected.len.value()) == 0);
             break;
         case WsJsonStringMatch::Prefix:
-            matches = expected.len <= kActual.len &&
-                      (expected.len == 0 || memcmp(kActual.ptr, expected.ptr, expected.len) == 0);
+            matches = expected.len.value() <= kActual.len.value() &&
+                      (expected.len.value() == 0 ||
+                       memcmp(kActual.ptr, expected.ptr, expected.len.value()) == 0);
             break;
         case WsJsonStringMatch::Suffix:
             matches = ws_json_suffix_matches(kActual, expected);
             break;
         case WsJsonStringMatch::Contains:
-            matches = expected.len == 0 ||
-                      (expected.len <= kActual.len &&
-                       memmem(kActual.ptr, kActual.len, expected.ptr, expected.len) != nullptr);
+            matches =
+                expected.len.value() == 0 ||
+                (expected.len.value() <= kActual.len.value() &&
+                 memmem(kActual.ptr, kActual.len.value(), expected.ptr, expected.len.value()) !=
+                     nullptr);
             break;
         default:
             matches = false;
@@ -208,7 +215,8 @@ bool ws_json_string_equals_at_path(const u8* payload, u64 len, Str path, Str exp
 bool ws_json_string_matches_at_path(
     const u8* payload, u64 len, Str path, Str expected, WsJsonStringMatch operation) {
     Str input;
-    if (!ws_json_input(payload, len, path, &input) || (!expected.ptr && expected.len)) return false;
+    if (!ws_json_input(payload, len, path, &input) || (!expected.ptr && expected.len.value()))
+        return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
@@ -218,23 +226,25 @@ bool ws_json_string_matches_at_path(
         if (document.string(kId, decoded)) {
             switch (operation) {
                 case WsJsonStringMatch::Equal:
-                    matches = decoded.len == expected.len &&
-                              (expected.len == 0 ||
-                               memcmp(document.scratch, expected.ptr, expected.len) == 0);
+                    matches = decoded.len == expected.len.value() &&
+                              (expected.len.value() == 0 ||
+                               memcmp(document.scratch, expected.ptr, expected.len.value()) == 0);
                     break;
                 case WsJsonStringMatch::Prefix:
-                    matches = expected.len <= decoded.len &&
-                              (expected.len == 0 ||
-                               memcmp(document.scratch, expected.ptr, expected.len) == 0);
+                    matches = expected.len.value() <= decoded.len &&
+                              (expected.len.value() == 0 ||
+                               memcmp(document.scratch, expected.ptr, expected.len.value()) == 0);
                     break;
                 case WsJsonStringMatch::Suffix:
                     matches = ws_json_suffix_matches({document.scratch, decoded.len}, expected);
                     break;
                 case WsJsonStringMatch::Contains:
-                    matches = expected.len == 0 ||
-                              (expected.len <= decoded.len &&
-                               memmem(document.scratch, decoded.len, expected.ptr, expected.len) !=
-                                   nullptr);
+                    matches =
+                        expected.len.value() == 0 ||
+                        (expected.len.value() <= decoded.len &&
+                         memmem(
+                             document.scratch, decoded.len, expected.ptr, expected.len.value()) !=
+                             nullptr);
                     break;
             }
         }
@@ -308,7 +318,8 @@ bool ws_json_int_compare_at_path(
 
 bool ws_json_kind_equals_at_path(const u8* payload, u64 len, Str path, Str expected) {
     Str input;
-    if (!ws_json_input(payload, len, path, &input) || (!expected.ptr && expected.len)) return false;
+    if (!ws_json_input(payload, len, path, &input) || (!expected.ptr && expected.len.value()))
+        return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
     const u32 kId = kParsed ? document.pointer(path) : json::kNone;
@@ -637,14 +648,15 @@ bool emit_json_stringify_frame(u8* out,
 }  // namespace
 
 bool ws_valid_text_payload(Str text) {
-    return (text.ptr || text.len == 0) &&
-           utf8_valid(reinterpret_cast<const u8*>(text.ptr), text.len);
+    return (text.ptr || text.len.value() == 0) &&
+           utf8_valid(reinterpret_cast<const u8*>(text.ptr), text.len.value());
 }
 
 bool ws_valid_text_rewrite(const WsTextRewrite& rewrite, u64 max_size) {
     if (rewrite.source == WsTextSource::Dynamic)
-        return !rewrite.prefix.ptr && !rewrite.prefix.len && !rewrite.suffix.ptr &&
-               !rewrite.suffix.len && !rewrite.source_path.ptr && !rewrite.source_path.len;
+        return !rewrite.prefix.ptr && !rewrite.prefix.len.value() && !rewrite.suffix.ptr &&
+               !rewrite.suffix.len.value() && !rewrite.source_path.ptr &&
+               !rewrite.source_path.len.value();
     u32 prefix_len = 0;
     u32 suffix_len = 0;
     if (!ws_str_u32(rewrite.prefix, &prefix_len) || !ws_str_u32(rewrite.suffix, &suffix_len))
@@ -653,32 +665,32 @@ bool ws_valid_text_rewrite(const WsTextRewrite& rewrite, u64 max_size) {
     const bool kSourceValid =
         rewrite.source <= WsTextSource::MessageBytes &&
         (rewrite.source != WsTextSource::MessageBytes ||
-         (rewrite.prefix.len == 0 && rewrite.suffix.len == 0)) &&
+         (rewrite.prefix.len.value() == 0 && rewrite.suffix.len.value() == 0)) &&
         ((rewrite.source == WsTextSource::JsonString ||
           rewrite.source == WsTextSource::JsonNumberText ||
           rewrite.source == WsTextSource::JsonStringify)
-             ? rewrite.source_path.len <= json::kMaxBytes &&
-                   (rewrite.source_path.ptr || rewrite.source_path.len == 0)
-             : rewrite.source_path.len == 0 && rewrite.source_path.ptr == nullptr);
+             ? rewrite.source_path.len.value() <= json::kMaxBytes &&
+                   (rewrite.source_path.ptr || rewrite.source_path.len.value() == 0)
+             : rewrite.source_path.len.value() == 0 && rewrite.source_path.ptr == nullptr);
     const bool kPayloadValid =
         rewrite.source == WsTextSource::LiteralBinary
-            ? (rewrite.prefix.ptr || rewrite.prefix.len == 0) &&
-                  (rewrite.suffix.ptr || rewrite.suffix.len == 0)
+            ? (rewrite.prefix.ptr || rewrite.prefix.len.value() == 0) &&
+                  (rewrite.suffix.ptr || rewrite.suffix.len.value() == 0)
             : ws_valid_text_payload(rewrite.prefix) && ws_valid_text_payload(rewrite.suffix);
     return kSourceValid && literal_size <= kWsMaxMessageCapacity &&
            (max_size == 0 || literal_size <= max_size) && kPayloadValid;
 }
 
 bool ws_valid_close_reason(Str reason) {
-    return reason.len <= kWsMaxCloseReasonBytes && ws_valid_text_payload(reason);
+    return reason.len.value() <= kWsMaxCloseReasonBytes && ws_valid_text_payload(reason);
 }
 
 bool WsClosePayload::assign(u16 status, Str text) {
     u8 length;
     if ((!ws_valid_close_code(status) && status != 1005) || (status == 1005 && !text.empty()) ||
-        !ws_valid_close_reason(text) || !range_int{text.len}.to(&length))
+        !ws_valid_close_reason(text) || !range_int{text.len.value()}.to(&length))
         return false;
-    for (u32 i = 0; i < text.len; ++i) reason_storage[i] = text.ptr[i];
+    for (u32 i = 0; i < text.len.value(); ++i) reason_storage[i] = text.ptr[i];
     reason_len = length;
     code = status;
     return true;
@@ -696,7 +708,8 @@ namespace {
                                         u32* size) {
     using ReasonLength = range_int<0, range_int{kWsMaxCloseReasonBytes}.template to<i64>() + 1>;
     ReasonLength length;
-    if (!ws_valid_close_code(code) || !length.try_set(reason.len) || !ws_valid_text_payload(reason))
+    if (!ws_valid_close_code(code) || !length.try_set(reason.len.value()) ||
+        !ws_valid_text_payload(reason))
         return false;
     constexpr auto kCodeSize = range_int<2, 3>{};
     body[0] = range_int{code}.divided_by<256>().to<u8>();
@@ -837,10 +850,10 @@ WsInspectStatus ws_inspect(WsInspector& st,
                     const u64 size = rewritten_size(st.forward_texts[i]);
                     if (size > data_size) data_size = size;
                 }
-                u32 reason_size = st.close_reason.len;
+                u32 reason_size = st.close_reason.len.value();
                 for (u32 i = 0; i < st.close_policy_count; i++)
-                    if (st.close_policies[i].reason.len > reason_size)
-                        reason_size = st.close_policies[i].reason.len;
+                    if (st.close_policies[i].reason.len.value() > reason_size)
+                        reason_size = st.close_policies[i].reason.len.value();
                 const u64 close_size =
                     (range_int<2, 3>::constant<2>() + range_int(reason_size)).to_u64();
                 if (reason_size != 0 && close_size > data_size) data_size = close_size;
@@ -999,9 +1012,9 @@ WsInspectStatus ws_inspect(WsInspector& st,
             }
         } else if (action == WsFrameAction::ForwardDynamic) {
             if ((published.opcode != WsOpcode::Text && published.opcode != WsOpcode::Binary) ||
-                (!published.payload.ptr && published.payload.len) ||
-                published.payload.len > kWsMaxMessageCapacity ||
-                (st.max_message_size && published.payload.len > st.max_message_size) ||
+                (!published.payload.ptr && published.payload.len.value()) ||
+                published.payload.len.value() > kWsMaxMessageCapacity ||
+                (st.max_message_size && published.payload.len.value() > st.max_message_size) ||
                 (published.opcode == WsOpcode::Text && !ws_valid_text_payload(published.payload)))
                 return WsInspectStatus::Error;
             if (!emit_frame(out,
@@ -1009,7 +1022,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
                             produced,
                             published.opcode,
                             reinterpret_cast<const u8*>(published.payload.ptr),
-                            published.payload.len,
+                            published.payload.len.value(),
                             st.masked,
                             st.mask_rng))
                 return WsInspectStatus::Error;
@@ -1115,7 +1128,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
             // A configured reason must fit whole; never truncate UTF-8 or silently discard it.
             if ((range_int{*produced} + range_int{header_size} + range_int{body}).value() >
                 out_cap) {
-                if (kSelected.reason.len != 0) return WsInspectStatus::Error;
+                if (kSelected.reason.len.value() != 0) return WsInspectStatus::Error;
                 body = 0;
             }
             if (!emit_frame(

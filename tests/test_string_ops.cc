@@ -22,10 +22,9 @@ TEST(string_ops, trim_is_an_exact_borrowed_ascii_view) {
         const auto result = trim_ascii_string(values[i]);
         CHECK(result.eq(expected[i]));
         CHECK(result.ptr >= values[i].ptr);
-        CHECK(result.ptr + result.len <= values[i].ptr + values[i].len);
+        CHECK(result.ptr + result.len.value() <= values[i].ptr + values[i].len.value());
     }
     CHECK(trim_ascii_string({}).ptr == nullptr);
-    CHECK(trim_ascii_string({"x", -1}).ptr == nullptr);
     const u32 page = static_cast<u32>(sysconf(_SC_PAGESIZE));
     void* raw = mmap(nullptr, page * 3, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     REQUIRE(raw != MAP_FAILED);
@@ -36,7 +35,7 @@ TEST(string_ops, trim_is_an_exact_borrowed_ascii_view) {
         memcpy(data + end, " x \t", 4);
         CHECK(trim_ascii_string({data + end, 4}).eq(lit_str("x")));
     }
-    CHECK_EQ(trim_ascii_string({data + page, 0}).len, 0u);
+    CHECK_EQ(trim_ascii_string({data + page, 0}).len.value(), 0u);
     CHECK_EQ(munmap(raw, page * 3), 0);
 }
 
@@ -58,7 +57,7 @@ TEST(string_ops, all_bytes_case_conversion_and_owned_lifetime) {
     Str empty;
     REQUIRE(transform_string(&arena, {}, {}, {}, 0, &empty));
     CHECK(empty.ptr != nullptr);
-    CHECK_EQ(empty.len, 0u);
+    CHECK_EQ(empty.len.value(), 0u);
     arena.destroy();
     CHECK_EQ(pool.in_use(), 0u);
     pool.destroy();
@@ -119,7 +118,7 @@ TEST(string_ops, rejects_invalid_inputs_limits_and_storage_without_partial_outpu
     const auto failure = [&](SliceArena* memory, Str text, Str needle, Str replacement, u32 mode) {
         CHECK_FALSE(transform_string(memory, text, needle, replacement, mode, &output));
         CHECK(output.ptr == nullptr);
-        CHECK_EQ(output.len, 0u);
+        CHECK_EQ(output.len.value(), 0u);
     };
     failure(nullptr, lit_str("x"), {}, {}, 0);
     failure(&arena, {bytes, 8193}, {}, {}, 0);
@@ -132,8 +131,8 @@ TEST(string_ops, rejects_invalid_inputs_limits_and_storage_without_partial_outpu
     failure(&arena, lit_str("a"), {}, {}, 3);
     CHECK_EQ(arena.space_used(), 0u);
     REQUIRE(transform_string(&arena, {bytes, 8192}, {}, {}, 0, &output));
-    CHECK_EQ(output.len, 8192u);
-    for (u32 i = 0; i < output.len; ++i) CHECK_EQ(output.ptr[i], 'A');
+    CHECK_EQ(output.len.value(), 8192u);
+    for (u32 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], 'A');
     while (arena.alloc(8192)) {
     }
     failure(&arena, {bytes, 8192}, {}, {}, 0);

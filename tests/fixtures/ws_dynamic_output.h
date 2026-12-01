@@ -68,7 +68,7 @@ void check(const Config& config, TestCase* _tc) {
                 CHECK(result.opcode == WsOpcode::Text);
                 CHECK(result.payload.eq(client ? Str{"x\0y", 3} : lit_str("reply")));
             } else if (route == 2) {
-                CHECK_EQ(result.payload.len, 36u);
+                CHECK_EQ(result.payload.len.value(), 36u);
                 CHECK_EQ(result.payload.ptr[8], '-');
             } else if (route == 3) {
                 CHECK_EQ(result.close_code, 1003u);
@@ -86,7 +86,7 @@ void check(const Config& config, TestCase* _tc) {
     CHECK(config.routes[3].ws_frame_handler(conn.get(), WsOpcode::Binary, invalid, 5, true) ==
           WsFrameAction::CloseDynamic);
     CHECK_EQ(conn->ws_handler_output.close_code, 1011u);
-    CHECK_EQ(conn->ws_handler_output.payload.len, 0u);
+    CHECK_EQ(conn->ws_handler_output.payload.len.value(), 0u);
     conn->json_arena.destroy();
     u8* held[8]{};
     for (auto& slice : held) {

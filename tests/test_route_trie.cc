@@ -23,7 +23,7 @@ namespace {
 // pre-canonicalize so we're testing the trie's behavior on canonical
 // input (its actual contract).
 inline u16 canon_match(const RouteTrie& t, Str raw, u8 method) {
-    if (raw.len == 0 || raw.ptr[0] != '/') return TrieNode::kInvalidRoute;
+    if (raw.len.value() == 0 || raw.ptr[0] != '/') return TrieNode::kInvalidRoute;
     return t.match(canonicalize_request(raw), method);
 }
 

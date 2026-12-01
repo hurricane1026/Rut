@@ -22,13 +22,13 @@ bool date_value(json::Document& doc, u32 node, i64& value) {
            json::integer(doc.raw(node), value) && value >= 0;
 }
 bool service_authorization_valid(Str authorization, bool allow_bearer) {
-    if (!authorization.ptr || authorization.len > 2048) return false;
+    if (!authorization.ptr || authorization.len.value() > 2048) return false;
     const bool kBasic =
-        authorization.len > 6 && http_header_name_eq_ci(authorization.ptr, 6, "Basic ", 6);
-    const bool kBearer = allow_bearer && authorization.len > 7 &&
+        authorization.len.value() > 6 && http_header_name_eq_ci(authorization.ptr, 6, "Basic ", 6);
+    const bool kBearer = allow_bearer && authorization.len.value() > 7 &&
                          http_header_name_eq_ci(authorization.ptr, 7, "Bearer ", 7);
     if (!kBasic && !kBearer) return false;
-    for (u32 i = 0; i < authorization.len; ++i) {
+    for (u32 i = 0; i < authorization.len.value(); ++i) {
         const auto kByte = static_cast<u8>(authorization.ptr[i]);
         if (kByte < 0x20 || kByte > 0x7e) return false;
     }
@@ -41,11 +41,12 @@ bool hex_byte(char byte) {
 }
 
 bool resource_identifier_valid(Str resource) {
-    if (!resource.ptr || resource.len > 1024 || resource.len <= 8 ||
+    if (!resource.ptr || resource.len.value() > 1024 || resource.len.value() <= 8 ||
         !http_header_name_eq_ci(resource.ptr, 8, "https://", 8))
         return false;
     u32 end = 8;
-    while (end < resource.len && resource.ptr[end] != '/' && resource.ptr[end] != '?') ++end;
+    while (end < resource.len.value() && resource.ptr[end] != '/' && resource.ptr[end] != '?')
+        ++end;
     if (end == 8) return false;
     u32 port;
     if (resource.ptr[8] == '[') {
@@ -106,10 +107,10 @@ bool resource_identifier_valid(Str resource) {
     }
     // RFC 3986 pchar plus path/query separators; percent escapes are preserved,
     // not decoded. No userinfo, fragment, raw control, Unicode or backslash.
-    for (u32 i = end; i < resource.len; ++i) {
+    for (u32 i = end; i < resource.len.value(); ++i) {
         const char kByte = resource.ptr[i];
         if (kByte == '%') {
-            if (resource.len - range_int{i}.template to<i64>() < 3 ||
+            if (resource.len.value() - range_int{i}.template to<i64>() < 3 ||
                 !hex_byte(resource.ptr[range_int{i}.template to<i64>() + 1]) ||
                 !hex_byte(resource.ptr[range_int{i}.template to<i64>() + 2]))
                 return false;
@@ -130,7 +131,7 @@ bool resource_identifier_valid(Str resource) {
 
 void form_value(Str value, json::Writer& form) {
     constexpr char kHex[] = "0123456789ABCDEF";
-    for (u32 i = 0; i < value.len; ++i) {
+    for (u32 i = 0; i < value.len.value(); ++i) {
         const auto kByte = static_cast<u8>(value.ptr[i]);
         if ((kByte >= 'a' && kByte <= 'z') || (kByte >= 'A' && kByte <= 'Z') ||
             (kByte >= '0' && kByte <= '9') || kByte == '-' || kByte == '.' || kByte == '_' ||
@@ -159,8 +160,8 @@ bool form_request(Str body, Str authorization, json::Writer& output) {
 
 bool oauth_client_basic_authorization(Str client_id, Str client_secret, json::Writer& output) {
     const auto kValid = [](Str value) {
-        if (!value.ptr || value.len <= 0 || value.len > 256) return false;
-        for (u32 i = 0; i < value.len; ++i) {
+        if (!value.ptr || value.len.value() <= 0 || value.len.value() > 256) return false;
+        for (u32 i = 0; i < value.len.value(); ++i) {
             const auto kByte = static_cast<u8>(value.ptr[i]);
             if (kByte < 0x20 || kByte > 0x7e) return false;
         }
@@ -175,7 +176,7 @@ bool oauth_client_basic_authorization(Str client_id, Str client_secret, json::Wr
     json::Writer form{scratch.userinfo, sizeof(scratch.userinfo)};
     const auto kComponent = [&](Str value) {
         constexpr char kHex[] = "0123456789ABCDEF";
-        for (u32 i = 0; i < value.len; ++i) {
+        for (u32 i = 0; i < value.len.value(); ++i) {
             const auto kByte = static_cast<u8>(value.ptr[i]);
             if ((kByte >= 'a' && kByte <= 'z') || (kByte >= 'A' && kByte <= 'Z') ||
                 (kByte >= '0' && kByte <= '9') || kByte == '*' || kByte == '-' || kByte == '.' ||
@@ -210,7 +211,7 @@ bool oauth_client_basic_authorization(Str client_id, Str client_secret, json::Wr
 }
 
 bool oauth_introspection_request(Str token, Str service_authorization, json::Writer& output) {
-    if (token.len > 1024 || !bearer_key_valid(token) ||
+    if (token.len.value() > 1024 || !bearer_key_valid(token) ||
         !service_authorization_valid(service_authorization, true))
         return false;
     char body[4096];
@@ -222,7 +223,7 @@ bool oauth_introspection_request(Str token, Str service_authorization, json::Wri
 }
 
 bool oauth_client_credentials_request(Str scopes, Str service_authorization, json::Writer& output) {
-    if (scopes.len > 1024 || !jwt_scope_list_valid(scopes) ||
+    if (scopes.len.value() > 1024 || !jwt_scope_list_valid(scopes) ||
         !service_authorization_valid(service_authorization, false))
         return false;
     char body[4096];
@@ -236,7 +237,7 @@ bool oauth_client_credentials_request(Str scopes,
                                       Str service_authorization,
                                       Str resource,
                                       json::Writer& output) {
-    if (scopes.len > 1024 || !jwt_scope_list_valid(scopes) ||
+    if (scopes.len.value() > 1024 || !jwt_scope_list_valid(scopes) ||
         !service_authorization_valid(service_authorization, false) ||
         !resource_identifier_valid(resource))
         return false;
@@ -254,7 +255,7 @@ bool oauth_token_exchange_request(json::Document& scratch,
                                   Str service_authorization,
                                   Str policy_json,
                                   json::Writer& output) {
-    if (subject_token.len > 1024 || !bearer_key_valid(subject_token) ||
+    if (subject_token.len.value() > 1024 || !bearer_key_valid(subject_token) ||
         !service_authorization_valid(service_authorization, false) || !scratch.parse(policy_json) ||
         scratch.nodes[0].kind != json::Kind::Object)
         return false;
@@ -291,8 +292,8 @@ bool oauth_token_exchange_request(json::Document& scratch,
 }
 
 bool oauth_introspection_valid(json::Document& doc, Str claims, Str audience, i64 unix_seconds) {
-    if (!claims.ptr || claims.len <= 0 || !audience.ptr || audience.len <= 0 ||
-        audience.len > 1024 || unix_seconds <= 0 || !doc.parse(claims) ||
+    if (!claims.ptr || claims.len.value() <= 0 || !audience.ptr || audience.len.value() <= 0 ||
+        audience.len.value() > 1024 || unix_seconds <= 0 || !doc.parse(claims) ||
         doc.nodes[0].kind != json::Kind::Object)
         return false;
     const auto kActive = doc.pointer(lit_str("/active"));

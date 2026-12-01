@@ -218,7 +218,7 @@ void rut_helper_req_routing_string(void* conn,
         Str target = pc.req.path;
         if (!forward_target_valid(target)) return;
         range_int<0, 8193> target_length;
-        if (!target_length.try_set(target.len)) return;
+        if (!target_length.try_set(target.len.value())) return;
         const u32 target_len = target_length.to<u32>();
         const auto kRemaining = range_int<262144, 262145>{} - target_length;
         auto& arena = connection.json_arena;
@@ -263,7 +263,7 @@ void rut_helper_req_path(const u8* req_data, u32 req_len, const char** out_ptr, 
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (pc.ok) {
         *out_ptr = pc.req.path.ptr;
-        *out_len = pc.req.path.len;
+        *out_len = pc.req.path.len.value();
         return;
     }
 
@@ -382,7 +382,7 @@ static void lookup_req_header(const u8* req_data,
     // Linear scan through parsed headers (case-insensitive name match).
     for (u32 i = 0; i < req.header_count; i++) {
         auto& h = req.headers[i];
-        if (h.name.len != name_len) continue;
+        if (h.name.len.value() != name_len) continue;
         bool match = true;
         for (u32 j = 0; j < name_len; j++) {
             u8 a = static_cast<u8>(h.name.ptr[j]);
@@ -404,7 +404,7 @@ static void lookup_req_header(const u8* req_data,
             }
             *out_has_value = 1;
             *out_ptr = h.value.ptr;
-            *out_len = h.value.len;
+            *out_len = h.value.len.value();
             if (!unique) return;
         }
     }
@@ -436,7 +436,8 @@ i32 rut_helper_req_header_count(const u8* req_data, u32 req_len, const char* nam
     i32 count = 0;
     for (u32 i = 0; i < pc.req.header_count; ++i) {
         const auto& header = pc.req.headers[i];
-        if (http_header_name_eq_ci(header.name.ptr, header.name.len, name, name_len)) ++count;
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), name, name_len))
+            ++count;
     }
     return count;
 }
@@ -451,7 +452,7 @@ void* rut_helper_req_header_all(
     u32 count = 0;
     for (u32 i = 0; i < pc.req.header_count; ++i) {
         const auto& h = pc.req.headers[i];
-        if (http_header_name_eq_ci(h.name.ptr, h.name.len, name, name_len)) ++count;
+        if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), name, name_len)) ++count;
     }
     if (count > CollectedValues::kMaxItems) return nullptr;
     auto* storage = static_cast<SliceArena*>(arena);
@@ -461,7 +462,7 @@ void* rut_helper_req_header_all(
     if (!values) return nullptr;
     for (u32 i = 0; i < pc.req.header_count; ++i) {
         const auto& h = pc.req.headers[i];
-        if (http_header_name_eq_ci(h.name.ptr, h.name.len, name, name_len) &&
+        if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), name, name_len) &&
             !values->append(&h.value, sizeof(Str)))
             return nullptr;
     }
@@ -604,14 +605,14 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(void* connection,
     }
     auto& arena = static_cast<ConnectionBase*>(connection)->json_arena;
     if (!arena.backend.pool || (!arena.current && !arena.init(arena.backend.pool)) ||
-        arena.space_used() > 262144 - result.len)
+        arena.space_used() > 262144 - result.len.value())
         return 0;
-    auto* storage = static_cast<char*>(arena.alloc(result.len));
+    auto* storage = static_cast<char*>(arena.alloc(result.len.value()));
     if (!storage) return 0;
-    __builtin_memcpy(storage, result.ptr, result.len);
+    __builtin_memcpy(storage, result.ptr, result.len.value());
     *has = 1;
     *out = storage;
-    *length = result.len;
+    *length = result.len.value();
     return 0;
 }
 
@@ -721,7 +722,7 @@ void rut_helper_req_unique_header(const u8* req_data,
 
 namespace {
 bool apply_request_body_override(ConnectionBase& conn, Str body) {
-    if (body.len > kMaxForwardBodyOverride || conn.req_body_overridden ||
+    if (body.len.value() > kMaxForwardBodyOverride || conn.req_body_overridden ||
         conn.req_body_override_failed || conn.req_malformed || !conn.recv_buf.valid() ||
         conn.recv_buf.is_released() || conn.req_header_end == 0 ||
         conn.req_body_mode != BodyMode::ContentLength || conn.req_body_remaining != 0)
@@ -753,8 +754,8 @@ bool apply_request_body_override(ConnectionBase& conn, Str body) {
         return false;
     conn.recv_buf.set_len(new_total);
     conn.req_header_end = new_header_end;
-    conn.req_content_length = body.len;
-    conn.req_initial_send_len = new_header_end + body.len;
+    conn.req_content_length = body.len.value();
+    conn.req_initial_send_len = new_header_end + body.len.value();
     // The pinned snapshot still holds the pre-rewrite request, so a reused-socket
     // retry can no longer replay it; the rewritten bytes live in recv_buf instead.
     if (conn.response_mutations_snapshotted) conn.retry_req_snapshot_replayable = false;
@@ -1018,7 +1019,7 @@ void rut_helper_req_remove_header(void* conn, const char* name, u32 nlen) {
 }
 
 static bool ascii_header_name_eq(Str h, const char* name, u32 name_len) {
-    if (h.len != name_len) return false;
+    if (h.len.value() != name_len) return false;
     for (u32 j = 0; j < name_len; j++) {
         u8 a = static_cast<u8>(h.ptr[j]);
         u8 b = static_cast<u8>(name[j]);
@@ -1118,7 +1119,7 @@ void rut_helper_resp_header(void* conn,
         } else if (mutation.mode == Connection::RespHeaderMutationMode::Set || !*out_has) {
             *out_has = 1;
             *out_ptr = mutation.value.ptr;
-            *out_len = mutation.value.len;
+            *out_len = mutation.value.len.value();
         }
     }
 }
@@ -1144,7 +1145,7 @@ static void req_cookie_impl(bool unique,
         const auto& h = req.headers[i];
         if (!ascii_header_name_eq(h.name, "Cookie", 6)) continue;
         const char* p = h.value.ptr;
-        const u32 n = h.value.len;
+        const u32 n = h.value.len.value();
         u32 pos = 0;
         while (pos < n) {
             while (pos < n && (p[pos] == ' ' || p[pos] == '\t' || p[pos] == ';')) pos++;
@@ -1215,10 +1216,10 @@ void rut_helper_req_query(const u8* req_data,
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return;
     const ParsedRequest& req = pc.req;
-    if (req.path.len == 0) return;
+    if (req.path.len.value() == 0) return;
 
     const char* path = req.path.ptr;
-    u32 path_len = req.path.len;
+    u32 path_len = req.path.len.value();
     u32 path_pos = 0;
     while (path_pos < path_len && path[path_pos] != '?' && path[path_pos] != '#') {
         path_pos++;
@@ -1272,18 +1273,20 @@ void rut_helper_req_query(const u8* req_data,
     if (!output || !output_length) return 0;
     *output = nullptr;
     *output_length = 0;
+    Str input;
+    Str match;
+    Str substitute;
+    if (!valid_helper_span(text, length) || !valid_helper_span(needle, needle_length) ||
+        !valid_helper_span(replacement, replacement_length) ||
+        !Str::try_make(text, length, &input) || !Str::try_make(needle, needle_length, &match) ||
+        !Str::try_make(replacement, replacement_length, &substitute))
+        return 0;
     auto* storage = static_cast<SliceArena*>(arena);
     if (!storage && conn) storage = &static_cast<ConnectionBase*>(conn)->json_arena;
     Str result;
-    if (!transform_string(storage,
-                          {text, length},
-                          {needle, needle_length},
-                          {replacement, replacement_length},
-                          mode,
-                          &result))
-        return 0;
+    if (!transform_string(storage, input, match, substitute, mode, &result)) return 0;
     *output = result.ptr;
-    *output_length = result.len;
+    *output_length = result.len.value();
     return 1;
 }
 
@@ -1295,7 +1298,12 @@ void rut_helper_req_query(const u8* req_data,
                                          i64 separator_length) {
     auto* storage = static_cast<SliceArena*>(arena);
     if (!storage && conn) storage = &static_cast<ConnectionBase*>(conn)->json_arena;
-    return split_string(storage, {data, length}, {separator, separator_length});
+    Str input;
+    Str delimiter;
+    if (!Str::try_make(data, length, &input) ||
+        !Str::try_make(separator, separator_length, &delimiter))
+        return nullptr;
+    return split_string(storage, input, delimiter);
 }
 
 void* rut_helper_req_query_all(
@@ -1305,12 +1313,12 @@ void* rut_helper_req_query_all(
     if (!pc.ok) return nullptr;
     const Str kTarget = pc.req.path;
     u32 pos = 0;
-    while (pos < kTarget.len && kTarget.ptr[pos] != '?' && kTarget.ptr[pos] != '#') ++pos;
+    while (pos < kTarget.len.value() && kTarget.ptr[pos] != '?' && kTarget.ptr[pos] != '#') ++pos;
     u32 end = pos;
-    if (pos < kTarget.len && kTarget.ptr[pos] == '?') {
+    if (pos < kTarget.len.value() && kTarget.ptr[pos] == '?') {
         ++pos;
         end = pos;
-        while (end < kTarget.len && kTarget.ptr[end] != '#') ++end;
+        while (end < kTarget.len.value() && kTarget.ptr[end] != '#') ++end;
     }
     FixedVec<Str, CollectedValues::kMaxItems> matches;
     while (pos < end) {
@@ -1351,10 +1359,10 @@ void rut_helper_req_query_string(
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return;
     const ParsedRequest& req = pc.req;
-    if (req.path.len == 0) return;
+    if (req.path.len.value() == 0) return;
 
     const char* path = req.path.ptr;
-    const u32 path_len = req.path.len;
+    const u32 path_len = req.path.len.value();
     u32 pos = 0;
     while (pos < path_len && path[pos] != '?' && path[pos] != '#') pos++;
     if (pos >= path_len || path[pos] != '?') return;
@@ -2822,6 +2830,8 @@ void* rut_helper_regex_adopt(void* database) {
     *output = nullptr;
     *output_length = 0;
     if (!connection || !db) return 2;
+    Str input;
+    if (!valid_helper_span(subject, length) || !Str::try_make(subject, length, &input)) return 2;
     auto& handle = *static_cast<RegexHandle*>(db);
     pthread_mutex_lock(&handle.mutex);
     if (handle.closing || !handle.capture_program) {
@@ -2833,11 +2843,11 @@ void* rut_helper_regex_adopt(void* database) {
     pthread_mutex_unlock(&handle.mutex);
     Str result;
     auto& arena = static_cast<ConnectionBase*>(connection)->json_arena;
-    const u8 state = capture_regex_match(program, arena, {subject, length}, group, &result);
+    const u8 state = capture_regex_match(program, arena, input, group, &result);
     end_regex_scan(&handle);
     if (state == 1) {
         *output = result.ptr;
-        *output_length = result.len;
+        *output_length = result.len.value();
     }
     return state;
 }
@@ -2874,7 +2884,7 @@ void* rut_helper_regex_adopt(void* database) {
     end_regex_scan(&handle);
     if (state) {
         *output = result.ptr;
-        *output_length = result.len;
+        *output_length = result.len.value();
     }
     return state;
 }
@@ -2893,7 +2903,7 @@ bool rut_helper_regex_serialize(void* db, char** bytes, u64* length) {
     auto* handle = static_cast<RegexHandle*>(db);
     if (handle->capture_program) {
         const Str pattern = capture_regex_pattern(handle->capture_program);
-        *length = kCaptureRegexMarkerLength + pattern.len;
+        *length = kCaptureRegexMarkerLength + pattern.len.value();
         void* region =
             mmap(nullptr, *length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (region == MAP_FAILED) {
@@ -2902,7 +2912,7 @@ bool rut_helper_regex_serialize(void* db, char** bytes, u64* length) {
         }
         *bytes = static_cast<char*>(region);
         __builtin_memcpy(*bytes, kCaptureRegexMarker, kCaptureRegexMarkerLength);
-        __builtin_memcpy(*bytes + kCaptureRegexMarkerLength, pattern.ptr, pattern.len);
+        __builtin_memcpy(*bytes + kCaptureRegexMarkerLength, pattern.ptr, pattern.len.value());
         return true;
     }
     if (hs_serialize_database(handle->db, bytes, &n) != HS_SUCCESS) return false;
@@ -2988,17 +2998,20 @@ void rut_helper_regex_free(void* db) {
 }
 
 [[nodiscard]] u8 rut_helper_str_concat(
-    void* conn, void* arena, const Str* parts, u32 count, const char** out_ptr, i64* out_size) {
+    void* conn, void* arena, const RawStr* parts, u32 count, const char** out_ptr, i64* out_size) {
     if (!out_ptr || !out_size) return 0;
     *out_ptr = nullptr;
     *out_size = 0;
     if (!parts || count == 0 || count > 64) return 0;
+    Str checked_parts[64]{};
     i64 size = 0;
     static constexpr i64 kBudget = 262144;
     for (u32 i = 0; i < count; ++i) {
-        if (parts[i].len < 0 || (!parts[i].ptr && parts[i].len) || parts[i].len > kBudget - size)
+        if (!Str::try_make(parts[i].ptr, parts[i].len, &checked_parts[i]) ||
+            (!checked_parts[i].ptr && checked_parts[i].len.value()) ||
+            checked_parts[i].len.value() > kBudget - size)
             return 0;
-        size += parts[i].len;
+        size += checked_parts[i].len.value();
     }
     if (size == 0) {
         *out_ptr = "";
@@ -3013,8 +3026,9 @@ void rut_helper_regex_free(void* db) {
     if (!result) return 0;
     i64 offset = 0;
     for (u32 i = 0; i < count; ++i) {
-        if (parts[i].len) __builtin_memcpy(result + offset, parts[i].ptr, parts[i].len);
-        offset += parts[i].len;
+        if (checked_parts[i].len.value())
+            __builtin_memcpy(result + offset, checked_parts[i].ptr, checked_parts[i].len.value());
+        offset += checked_parts[i].len.value();
     }
     *out_ptr = result;
     *out_size = size;
@@ -3057,7 +3071,7 @@ void rut_helper_str_trim_ascii(const char* s, i64 size, const char** out_ptr, i6
     if (!valid_helper_span(s, size)) return;
     const Str result = trim_ascii_string({s, size});
     *out_ptr = result.ptr;
-    *out_size = result.len;
+    *out_size = result.len.value();
 }
 
 void rut_helper_str_trim_prefix(
@@ -3109,10 +3123,10 @@ namespace {
 
 bool b64url_decode(Str in, char* out, u32 cap, u32& out_len) {
     out_len = 0;
-    if (in.len % 4 == 1) return false;
+    if (in.len.value() % 4 == 1) return false;
     u32 acc = 0;
     u32 bits = 0;
-    for (u32 i = 0; i < in.len; ++i) {
+    for (u32 i = 0; i < in.len.value(); ++i) {
         const char c = in.ptr[i];
         u32 value = 0;
         if (c >= 'A' && c <= 'Z')
@@ -3158,10 +3172,10 @@ bool jwt_decode_claims(Str token,
     if (token.ptr == nullptr || secret.ptr == nullptr) return false;
     constexpr i64 kMaxEncodedBytes =
         range_int<json::kMaxBytes, __int128_t{json::kMaxBytes} + 1>{}.scaled_by<3>().to<i64>();
-    if (token.len > kMaxEncodedBytes) return false;
+    if (token.len.value() > kMaxEncodedBytes) return false;
     const char* first = nullptr;
     const char* second = nullptr;
-    for (u32 i = 0; i < token.len; ++i) {
+    for (u32 i = 0; i < token.len.value(); ++i) {
         if (token.ptr[i] != '.') continue;
         if (first == nullptr)
             first = token.ptr + i;
@@ -3173,7 +3187,7 @@ bool jwt_decode_claims(Str token,
     if (first == nullptr || second == nullptr) return false;
     const u32 header_b64_len = static_cast<u32>(first - token.ptr);
     const u32 payload_b64_len = static_cast<u32>(second - first - 1);
-    const u32 signature_b64_len = token.len - static_cast<u32>(second - token.ptr) - 1;
+    const u32 signature_b64_len = token.len.value() - static_cast<u32>(second - token.ptr) - 1;
     if (header_b64_len == 0 || payload_b64_len == 0 || signature_b64_len == 0) return false;
 
     char header_bytes[json::kMaxBytes];
@@ -3224,7 +3238,7 @@ bool jwt_decode_claims(Str token,
     const u32 min_secret_len = digest_kind == HashAlgorithm::Sha256   ? 32u
                                : digest_kind == HashAlgorithm::Sha384 ? 48u
                                                                       : 64u;
-    if (secret.len < min_secret_len) return false;
+    if (secret.len.value() < min_secret_len) return false;
 
     char signature[kMaxHashDigestBytes];
     u32 signature_len = 0;
@@ -3234,13 +3248,13 @@ bool jwt_decode_claims(Str token,
 
     unsigned char expected[kMaxHashDigestBytes];
     u32 expected_len = 0;
-    if (secret.len > 0x7fffffffu || token.len > 0x7fffffffu) return false;
+    if (secret.len.value() > 0x7fffffffu || token.len.value() > 0x7fffffffu) return false;
     const u32 signing_len = static_cast<u32>(second - token.ptr);
     if (!rut_crypto_hmac_long_key_v1(static_cast<u32>(digest_kind),
                                      reinterpret_cast<const u8*>(token.ptr),
                                      signing_len,
                                      reinterpret_cast<const u8*>(secret.ptr),
-                                     secret.len,
+                                     secret.len.value(),
                                      expected,
                                      sizeof(expected),
                                      &expected_len))
@@ -3336,9 +3350,9 @@ extern "C" void rut_helper_ws_close_reason(void* conn,
         if (field == static_cast<u32>(WsMessageFieldId::CloseUpstreamReason))
             reason = kContext.upstream.reason;
     }
-    if (!valid_helper_span(reason.ptr, reason.len)) return;
+    if (!valid_helper_span(reason.ptr, reason.len.value())) return;
     *out_ptr = reason.ptr;
-    *out_len = reason.len;
+    *out_len = reason.len.value();
 }
 
 extern "C" void rut_helper_ws_connection_subprotocol(void* conn,
@@ -3349,12 +3363,12 @@ extern "C" void rut_helper_ws_connection_subprotocol(void* conn,
     *out_len = 0;
     const auto* connection = static_cast<const ConnectionBase*>(conn);
     const Str kProtocol = !connection ? Str{}
-                          : connection->ws_negotiated_subprotocol.len
+                          : connection->ws_negotiated_subprotocol.len.value()
                               ? connection->ws_negotiated_subprotocol
                               : connection->ws_subprotocol;
-    if (!valid_helper_span(kProtocol.ptr, kProtocol.len)) return;
+    if (!valid_helper_span(kProtocol.ptr, kProtocol.len.value())) return;
     *out_ptr = kProtocol.ptr;
-    *out_len = kProtocol.len;
+    *out_len = kProtocol.len.value();
 }
 
 [[nodiscard]] u32 rut_helper_ws_forward(void* conn, const char* payload, i64 len, u8 opcode) {
@@ -3429,7 +3443,7 @@ extern "C" u8 rut_helper_ws_json_string_regex_at_path(
         {path, path_len},
         [](void* context, Str decoded) {
             return static_cast<WsJsonStringScanResult>(
-                regex_match_result(decoded.ptr, decoded.len, context));
+                regex_match_result(decoded.ptr, decoded.len.value(), context));
         },
         database));
 }
@@ -3828,7 +3842,7 @@ extern "C" void rut_helper_json(void* conn,
     }
     *has_value = 1;
     *out_ptr = view.ptr;
-    *out_len = view.len;
+    *out_len = view.len.value();
     *out_number = scalar;
 }
 
@@ -3963,7 +3977,12 @@ extern "C" [[nodiscard]] const char* rut_helper_bytes_concat(void* conn,
                                                              rut::i32 limit) {
     auto* storage = static_cast<rut::SliceArena*>(arena);
     if (!storage && conn) storage = &static_cast<rut::ConnectionBase*>(conn)->json_arena;
-    return rut::concat_bytes(storage, {left, left_len}, {right, right_len}, limit);
+    rut::Str left_view;
+    rut::Str right_view;
+    if (!rut::Str::try_make(left, left_len, &left_view) ||
+        !rut::Str::try_make(right, right_len, &right_view))
+        return nullptr;
+    return rut::concat_bytes(storage, left_view, right_view, limit);
 }
 
 [[nodiscard]] rut::u8 rut_helper_format_int(
@@ -3971,5 +3990,6 @@ extern "C" [[nodiscard]] const char* rut_helper_bytes_concat(void* conn,
     if (!out_ptr || !out_size) return 0;
     char buffer[rut::kFormatIntegerBufferSize];
     const rut::Str kText = rut::format_integer(value, buffer);
-    return rut_helper_str_concat(conn, arena, &kText, 1, out_ptr, out_size);
+    const rut::RawStr raw{kText.ptr, kText.len.value()};
+    return rut_helper_str_concat(conn, arena, &raw, 1, out_ptr, out_size);
 }

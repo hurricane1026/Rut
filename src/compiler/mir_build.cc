@@ -250,7 +250,7 @@ static bool forward_preflight_metadata_valid(const MirModule& module, const MirF
     if (!cond_owned || cond.kind != MirValueKind::Eq || cond.type != MirTypeKind::Bool ||
         cond.lhs->kind != MirValueKind::ReqPathOnly || cond.lhs->type != MirTypeKind::Str ||
         cond.rhs->kind != MirValueKind::StrConst || cond.rhs->type != MirTypeKind::Str ||
-        (cond.rhs->str_value.len != 0 && cond.rhs->str_value.ptr == nullptr))
+        (cond.rhs->str_value.len.value() != 0 && cond.rhs->str_value.ptr == nullptr))
         return false;
 
     const auto& redirect = then_block.term;
@@ -1865,7 +1865,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             // EXCEPT bare statement-effect carriers: they are also name-cleared
             // (unnameable by design) but their init is the side effect itself —
             // dropping one would silently delete the write.
-            if (source_route.locals[li].name.len == 0 &&
+            if (source_route.locals[li].name.len.value() == 0 &&
                 !source_route.locals[li].is_runtime_synthetic &&
                 source_route.locals[li].init.kind != HirExprKind::CacheSet &&
                 source_route.locals[li].init.kind != HirExprKind::ReqSetHeader &&

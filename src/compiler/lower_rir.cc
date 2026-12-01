@@ -169,29 +169,29 @@ static FrontendResult<u16> intern_target_transform(rir::Module& mod,
     for (u32 i = 0; i < mod.target_transform_count; i++) {
         const auto& existing = mod.target_transforms[i];
         if (used > kForwardTargetTransformBytes ||
-            existing.strip_prefix.len > kForwardTargetTransformBytes - used)
+            existing.strip_prefix.len.value() > kForwardTargetTransformBytes - used)
             return frontend_error(FrontendError::TooManyItems, span);
-        used += existing.strip_prefix.len;
-        if (existing.replace_prefix.len > kForwardTargetTransformBytes - used)
+        used += existing.strip_prefix.len.value();
+        if (existing.replace_prefix.len.value() > kForwardTargetTransformBytes - used)
             return frontend_error(FrontendError::TooManyItems, span);
-        used += existing.replace_prefix.len;
+        used += existing.replace_prefix.len.value();
     }
-    if (spec.strip_prefix.len > kForwardTargetTransformBytes - used)
+    if (spec.strip_prefix.len.value() > kForwardTargetTransformBytes - used)
         return frontend_error(FrontendError::TooManyItems, span);
-    used += spec.strip_prefix.len;
-    if (spec.replace_prefix.len > kForwardTargetTransformBytes - used)
+    used += spec.strip_prefix.len.value();
+    if (spec.replace_prefix.len.value() > kForwardTargetTransformBytes - used)
         return frontend_error(FrontendError::TooManyItems, span);
 
     auto copy = [&](Str src) -> Str {
-        char* dst = mod.arena->alloc_array<char>(src.len);
+        char* dst = mod.arena->alloc_array<char>(src.len.value());
         if (!dst) return {nullptr, 0xffffffffu};
-        for (u32 i = 0; i < src.len; i++) dst[i] = src.ptr[i];
-        return {dst, src.len};
+        for (u32 i = 0; i < src.len.value(); i++) dst[i] = src.ptr[i];
+        return {dst, src.len.value()};
     };
     const Str strip = copy(spec.strip_prefix);
-    if (strip.len == 0xffffffffu) return frontend_error(FrontendError::OutOfMemory, span);
+    if (strip.len.value() == 0xffffffffu) return frontend_error(FrontendError::OutOfMemory, span);
     const Str replace = copy(spec.replace_prefix);
-    if (replace.len == 0xffffffffu) return frontend_error(FrontendError::OutOfMemory, span);
+    if (replace.len.value() == 0xffffffffu) return frontend_error(FrontendError::OutOfMemory, span);
 
     const u32 index = mod.target_transform_count;
     mod.target_transforms[index] = {strip, replace, spec.mode};
@@ -298,10 +298,10 @@ static Str prelude_label() {
 }
 
 static bool copy_str(MmapArena& arena, Str src, Str* out) {
-    char* mem = arena.alloc_array<char>(src.len + 1);
+    char* mem = arena.alloc_array<char>(src.len.value() + 1);
     if (!mem) return false;
-    for (u32 i = 0; i < src.len; i++) mem[i] = src.ptr[i];
-    mem[src.len] = '\0';
+    for (u32 i = 0; i < src.len.value(); i++) mem[i] = src.ptr[i];
+    mem[src.len.value()] = '\0';
     out->ptr = mem;
     out->len = src.len;
     return true;
@@ -560,7 +560,7 @@ static FlatMirShape resolved_payload_shape(const MirModule& mir, const VariantLo
 static bool build_indexed_name(MmapArena& arena, Str prefix, u32 index, Str* out) {
     char buf[64];
     u32 pos = 0;
-    for (u32 i = 0; i < prefix.len; i++) buf[pos++] = prefix.ptr[i];
+    for (u32 i = 0; i < prefix.len.value(); i++) buf[pos++] = prefix.ptr[i];
     char tmp[16];
     u32 tn = 0;
     u32 n = index;
@@ -4043,7 +4043,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                 return frontend_error(FrontendError::OutOfMemory, term.span);
             body_idx = 0xffffu;
         }
-        if (term.response_body.ptr != nullptr && term.response_body.len > 0) {
+        if (term.response_body.ptr != nullptr && term.response_body.len.value() > 0) {
             body_idx = b.intern_response_body(term.response_body);
             if (body_idx == 0) {
                 // intern returns 0 for both "table full" and "arena
@@ -4355,7 +4355,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
 bool FrontendRirModule::init(u32 func_cap, u32 struct_cap) {
     destroy();
     if (!arena.init(4096)) return false;
-    module.name = source_name.len != 0 ? source_name : lit("frontend.rut");
+    module.name = source_name.len.value() != 0 ? source_name : lit("frontend.rut");
     module.arena = &arena;
     module.functions = arena.alloc_array<rir::Function>(func_cap);
     if (!module.functions) {
@@ -4536,7 +4536,7 @@ static bool mir_forward_preflight_lowering_shape_valid(const MirModule& module,
            cond.kind == MirValueKind::Eq && cond.type == MirTypeKind::Bool &&
            cond.lhs->kind == MirValueKind::ReqPathOnly && cond.lhs->type == MirTypeKind::Str &&
            cond.rhs->kind == MirValueKind::StrConst && cond.rhs->type == MirTypeKind::Str &&
-           (cond.rhs->str_value.len == 0 || cond.rhs->str_value.ptr != nullptr) &&
+           (cond.rhs->str_value.len.value() == 0 || cond.rhs->str_value.ptr != nullptr) &&
            redirect.kind == MirTerminatorKind::Redirect &&
            redirect.source_kind == MirTerminatorSourceKind::Literal &&
            redirect.local_ref_index == 0xffffffffu && redirect.status_code == 0 &&
@@ -4631,21 +4631,21 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
     for (u32 i = 0; i < mir.upstreams.len; i++) {
         const Str src_name = mir.upstreams[i].name;
         char* name_buf = nullptr;
-        if (src_name.len > 0) {
-            name_buf = out.module.arena->alloc_array<char>(src_name.len);
+        if (src_name.len.value() > 0) {
+            name_buf = out.module.arena->alloc_array<char>(src_name.len.value());
             if (!name_buf) return frontend_error(FrontendError::OutOfMemory, mir.upstreams[i].span);
-            for (u32 k = 0; k < src_name.len; k++) name_buf[k] = src_name.ptr[k];
+            for (u32 k = 0; k < src_name.len.value(); k++) name_buf[k] = src_name.ptr[k];
         }
-        out.module.upstreams[i].name = {name_buf, src_name.len};
+        out.module.upstreams[i].name = {name_buf, src_name.len.value()};
         out.module.upstreams[i].has_address = mir.upstreams[i].has_address;
         out.module.upstreams[i].ip = mir.upstreams[i].ip;
         out.module.upstreams[i].port = mir.upstreams[i].port;
         const Str dns_host = mir.upstreams[i].dns_host;
-        if (dns_host.len != 0) {
-            char* copy = out.module.arena->alloc_array<char>(dns_host.len);
+        if (dns_host.len.value() != 0) {
+            char* copy = out.module.arena->alloc_array<char>(dns_host.len.value());
             if (!copy) return frontend_error(FrontendError::OutOfMemory, mir.upstreams[i].span);
-            for (u32 k = 0; k < dns_host.len; ++k) copy[k] = dns_host.ptr[k];
-            out.module.upstreams[i].dns_host = {copy, dns_host.len};
+            for (u32 k = 0; k < dns_host.len.value(); ++k) copy[k] = dns_host.ptr[k];
+            out.module.upstreams[i].dns_host = {copy, dns_host.len.value()};
         }
         out.module.upstreams[i].extra_count = mir.upstreams[i].extra_count;
         for (u32 b = 0; b < mir.upstreams[i].extra_count; b++) {
@@ -4660,31 +4660,31 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         out.module.upstreams[i].hc_headers = mir.upstreams[i].hc_headers;
         const Str src_hc_sni = mir.upstreams[i].hc_https_sni;
         char* hc_sni_buf = nullptr;
-        if (src_hc_sni.len) {
-            hc_sni_buf = out.module.arena->alloc_array<char>(src_hc_sni.len);
+        if (src_hc_sni.len.value()) {
+            hc_sni_buf = out.module.arena->alloc_array<char>(src_hc_sni.len.value());
             if (!hc_sni_buf)
                 return frontend_error(FrontendError::OutOfMemory, mir.upstreams[i].span);
-            for (u32 k = 0; k < src_hc_sni.len; ++k) hc_sni_buf[k] = src_hc_sni.ptr[k];
+            for (u32 k = 0; k < src_hc_sni.len.value(); ++k) hc_sni_buf[k] = src_hc_sni.ptr[k];
         }
-        out.module.upstreams[i].hc_https_sni = {hc_sni_buf, src_hc_sni.len};
+        out.module.upstreams[i].hc_https_sni = {hc_sni_buf, src_hc_sni.len.value()};
         const Str src_hc_host = mir.upstreams[i].hc_host;
         char* hc_host_buf = nullptr;
-        if (src_hc_host.len > 0) {
-            hc_host_buf = out.module.arena->alloc_array<char>(src_hc_host.len);
+        if (src_hc_host.len.value() > 0) {
+            hc_host_buf = out.module.arena->alloc_array<char>(src_hc_host.len.value());
             if (!hc_host_buf)
                 return frontend_error(FrontendError::OutOfMemory, mir.upstreams[i].span);
-            for (u32 k = 0; k < src_hc_host.len; k++) hc_host_buf[k] = src_hc_host.ptr[k];
+            for (u32 k = 0; k < src_hc_host.len.value(); k++) hc_host_buf[k] = src_hc_host.ptr[k];
         }
-        out.module.upstreams[i].hc_host = {hc_host_buf, src_hc_host.len};
+        out.module.upstreams[i].hc_host = {hc_host_buf, src_hc_host.len.value()};
         const Str src_hc_path = mir.upstreams[i].hc_path;
         char* hc_path_buf = nullptr;
-        if (src_hc_path.len > 0) {
-            hc_path_buf = out.module.arena->alloc_array<char>(src_hc_path.len);
+        if (src_hc_path.len.value() > 0) {
+            hc_path_buf = out.module.arena->alloc_array<char>(src_hc_path.len.value());
             if (!hc_path_buf)
                 return frontend_error(FrontendError::OutOfMemory, mir.upstreams[i].span);
-            for (u32 k = 0; k < src_hc_path.len; k++) hc_path_buf[k] = src_hc_path.ptr[k];
+            for (u32 k = 0; k < src_hc_path.len.value(); k++) hc_path_buf[k] = src_hc_path.ptr[k];
         }
-        out.module.upstreams[i].hc_path = {hc_path_buf, src_hc_path.len};
+        out.module.upstreams[i].hc_path = {hc_path_buf, src_hc_path.len.value()};
         out.module.upstreams[i].hc_interval_ms = mir.upstreams[i].hc_interval_ms;
         out.module.upstreams[i].hc_unhealthy_interval_ms =
             mir.upstreams[i].hc_unhealthy_interval_ms;
@@ -4720,14 +4720,14 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
     if (mir.response_policies.len > kMaxResponsePolicies)
         return frontend_error(FrontendError::TooManyItems, {});
     auto copy_policy_str = [&](Str src, Str& dst) {
-        if (src.len > 0 && src.ptr == nullptr) return false;
+        if (src.len.value() > 0 && src.ptr == nullptr) return false;
         char* buf = nullptr;
-        if (src.len > 0) {
-            buf = out.module.arena->alloc_array<char>(src.len);
+        if (src.len.value() > 0) {
+            buf = out.module.arena->alloc_array<char>(src.len.value());
             if (!buf) return false;
-            for (u32 k = 0; k < src.len; k++) buf[k] = src.ptr[k];
+            for (u32 k = 0; k < src.len.value(); k++) buf[k] = src.ptr[k];
         }
-        dst = {buf, src.len};
+        dst = {buf, src.len.value()};
         return true;
     };
     for (u32 i = 0; i < mir.response_policies.len; i++) {
@@ -4757,14 +4757,14 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
     if (mir.failure_policies.len > kMaxForwardFailurePolicies)
         return frontend_error(FrontendError::TooManyItems);
     auto copy_failure_str = [&](Str src, Str& dst) {
-        if (src.len > 0 && src.ptr == nullptr) return false;
+        if (src.len.value() > 0 && src.ptr == nullptr) return false;
         char* buf = nullptr;
-        if (src.len > 0) {
-            buf = out.module.arena->alloc_array<char>(src.len);
+        if (src.len.value() > 0) {
+            buf = out.module.arena->alloc_array<char>(src.len.value());
             if (!buf) return false;
-            for (u32 k = 0; k < src.len; k++) buf[k] = src.ptr[k];
+            for (u32 k = 0; k < src.len.value(); k++) buf[k] = src.ptr[k];
         }
-        dst = {buf, src.len};
+        dst = {buf, src.len.value()};
         return true;
     };
     for (u32 i = 0; i < mir.failure_policies.len; i++) {
@@ -4839,14 +4839,14 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         auto& dst = out.module.redirect_policies[i];
         dst = src;
         auto copy_redirect_str = [&](Str value, Str& out_str) {
-            if (value.len > 0 && value.ptr == nullptr) return false;
+            if (value.len.value() > 0 && value.ptr == nullptr) return false;
             char* ptr = nullptr;
-            if (value.len > 0) {
-                ptr = out.module.arena->alloc_array<char>(value.len);
+            if (value.len.value() > 0) {
+                ptr = out.module.arena->alloc_array<char>(value.len.value());
                 if (!ptr) return false;
-                for (u32 j = 0; j < value.len; j++) ptr[j] = value.ptr[j];
+                for (u32 j = 0; j < value.len.value(); j++) ptr[j] = value.ptr[j];
             }
-            out_str = {ptr, value.len};
+            out_str = {ptr, value.len.value()};
             return true;
         };
         if (!copy_redirect_str(src.reason, dst.reason) ||
@@ -4867,12 +4867,12 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
     for (u32 i = 0; i < mir.caches.len; i++) {
         const Str src_name = mir.caches[i].name;
         char* name_buf = nullptr;
-        if (src_name.len > 0) {
-            name_buf = out.module.arena->alloc_array<char>(src_name.len);
+        if (src_name.len.value() > 0) {
+            name_buf = out.module.arena->alloc_array<char>(src_name.len.value());
             if (!name_buf) return frontend_error(FrontendError::OutOfMemory, mir.caches[i].span);
-            for (u32 k = 0; k < src_name.len; k++) name_buf[k] = src_name.ptr[k];
+            for (u32 k = 0; k < src_name.len.value(); k++) name_buf[k] = src_name.ptr[k];
         }
-        out.module.cache_instances[i].name = {name_buf, src_name.len};
+        out.module.cache_instances[i].name = {name_buf, src_name.len.value()};
         out.module.cache_instances[i].capacity = mir.caches[i].capacity;
     }
     out.module.cache_instance_count = mir.caches.len;
@@ -5313,7 +5313,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             buf[pos] = prefix[pos];
             pos++;
         }
-        for (u32 i = 0; i < mir.structs[si].name.len && pos < sizeof(buf); i++) {
+        for (u32 i = 0; i < mir.structs[si].name.len.value() && pos < sizeof(buf); i++) {
             buf[pos++] = mir.structs[si].name.ptr[i];
         }
         auto err_struct = make_error_info({buf, pos}, struct_ty.value());

@@ -598,7 +598,7 @@ TEST(route_config, unmatched_empty_body_lifetime_owned_ranges_and_reset) {
         REQUIRE(cfg->install_unmatched_policy_table(&p, 1, ids));
     }
     REQUIRE(cfg->unmatched_policy_table_is_valid());
-    CHECK_EQ(cfg->strict_local_response_policies[0].body.len, 0u);
+    CHECK_EQ(cfg->strict_local_response_policies[0].body.len.value(), 0u);
     CHECK(cfg->strict_local_response_policies[0].body.ptr >= cfg->strict_local_response_bytes);
     CHECK(cfg->strict_local_response_policies[0].body.ptr <=
           cfg->strict_local_response_bytes + cfg->strict_local_response_bytes_used);
@@ -647,7 +647,7 @@ TEST(route_config, unmatched_copy_rebases_integer_addresses_without_pointer_subt
     // array provenance cannot be assumed by the copy/rebase implementation.
     auto numeric_view = [](Str value) {
         return Str{reinterpret_cast<const char*>(reinterpret_cast<uintptr_t>(value.ptr)),
-                   value.len};
+                   value.len.value()};
     };
     for (u32 i = 0; i < source->strict_local_response_policy_count; i++) {
         auto& stored = source->strict_local_response_policies[i];
@@ -671,7 +671,7 @@ TEST(route_config, unmatched_copy_rebases_integer_addresses_without_pointer_subt
 
     // The actual array-one-past numeric address is only valid for an empty view.
     // A nonempty view must reject before any destination byte changes.
-    one_past.len = 1;
+    REQUIRE(one_past.try_set_len(1));
     auto rejected = std::make_unique<RouteConfig>();
     REQUIRE(rejected->add_static("/kept", kRouteMethodGet, 207));
     std::vector<u8> before(sizeof(RouteConfig));
@@ -1254,8 +1254,8 @@ TEST(route_config, no_content204_owned_install_normalizes_empty_views_and_dedupl
                  StrictLocalResponseProfile::NoContent204);
         CHECK(owned.content_type.ptr != nullptr);
         CHECK(owned.body.ptr != nullptr);
-        CHECK_EQ(owned.content_type.len, 0u);
-        CHECK_EQ(owned.body.len, 0u);
+        CHECK_EQ(owned.content_type.len.value(), 0u);
+        CHECK_EQ(owned.body.len.value(), 0u);
         CHECK(installed->strict_local_response_bytes_owned(owned.content_type));
         CHECK(installed->strict_local_response_bytes_owned(owned.body));
     }

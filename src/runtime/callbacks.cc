@@ -332,8 +332,8 @@ void capture_request_metadata(Connection& conn) {
         u32 raw_target_length = 0;
         u32 offset = 0;
         u32 path_len = 0;
-        if (reinterpret_cast<uintptr_t>(data) >= 4096 && req.path.len != 0 &&
-            range_int(req.path.len).to(&path_len) &&
+        if (reinterpret_cast<uintptr_t>(data) >= 4096 && req.path.len.value() != 0 &&
+            range_int(req.path.len.value()).to(&path_len) &&
             byte_span_offset_within(data, kLen, req.path.ptr, path_len, &offset) &&
             (range_int(offset) + range_int(path_len)).value() < parser.header_end &&
             data[offset] == '/' && req.path_canon.ptr != nullptr) {
@@ -358,33 +358,36 @@ void capture_request_metadata(Connection& conn) {
         for (u32 i = 0; i < req.header_count; i++) {
             const Str name = req.headers[i].name;
             conn.req_client_has_transfer_encoding |=
-                http_header_name_eq_ci(name.ptr, name.len, "transfer-encoding", 17);
-            conn.req_client_has_te |= http_header_name_eq_ci(name.ptr, name.len, "te", 2);
-            conn.req_client_has_expect |= http_header_name_eq_ci(name.ptr, name.len, "expect", 6);
+                http_header_name_eq_ci(name.ptr, name.len.value(), "transfer-encoding", 17);
+            conn.req_client_has_te |= http_header_name_eq_ci(name.ptr, name.len.value(), "te", 2);
+            conn.req_client_has_expect |=
+                http_header_name_eq_ci(name.ptr, name.len.value(), "expect", 6);
             conn.req_client_has_upgrade_header |=
-                http_header_name_eq_ci(name.ptr, name.len, "upgrade", 7);
+                http_header_name_eq_ci(name.ptr, name.len.value(), "upgrade", 7);
             if (http_header_name_eq_ci(
-                    req.headers[i].name.ptr, req.headers[i].name.len, "connection", 10)) {
+                    req.headers[i].name.ptr, req.headers[i].name.len.value(), "connection", 10)) {
                 if (conn.req_client_connection_count < 255) conn.req_client_connection_count++;
             }
         }
         if (conn.req_client_connection_count == 1) {
             for (u32 i = 0; i < req.header_count; i++) {
-                if (http_header_name_eq_ci(
-                        req.headers[i].name.ptr, req.headers[i].name.len, "connection", 10)) {
+                if (http_header_name_eq_ci(req.headers[i].name.ptr,
+                                           req.headers[i].name.len.value(),
+                                           "connection",
+                                           10)) {
                     conn.req_client_connection_close_exact =
-                        req.headers[i].value.len == 5 &&
+                        req.headers[i].value.len.value() == 5 &&
                         http_header_name_eq_ci(
-                            req.headers[i].value.ptr, req.headers[i].value.len, "close", 5);
+                            req.headers[i].value.ptr, req.headers[i].value.len.value(), "close", 5);
                     conn.req_client_connection_keep_alive_exact =
                         http_connection_value_is_exact_keep_alive(req.headers[i].value.ptr,
-                                                                  req.headers[i].value.len);
+                                                                  req.headers[i].value.len.value());
                     break;
                 }
             }
         }
         conn.req_method = map_log_method(req.method);
-        u32 copy_len = req.path.len;
+        u32 copy_len = req.path.len.value();
         if (copy_len >= sizeof(conn.req_path)) copy_len = sizeof(conn.req_path) - 1;
         for (u32 i = 0; i < copy_len; i++) conn.req_path[i] = req.path.ptr[i];
         conn.req_path[copy_len] = '\0';
@@ -406,7 +409,7 @@ void capture_request_metadata(Connection& conn) {
             // copy_len so the pointer always lands in [conn.req_path,
             // conn.req_path + copy_len], the range we wrote bytes into.
             u32 canon_off = static_cast<u32>(req.path_canon.ptr - req.path.ptr);
-            u32 canon_len = req.path_canon.len;
+            u32 canon_len = req.path_canon.len.value();
             if (canon_off >= copy_len) {
                 canon_off = copy_len;
                 canon_len = 0;

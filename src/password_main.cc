@@ -230,7 +230,7 @@ struct Directory {
         char temporary[64] = ".rut-password-";
         constexpr u32 kOffset = sizeof(".rut-password-") - 1;
         // The newly generated public salt already supplies 128 random bits.
-        __builtin_memcpy(temporary + kOffset, record + kPrefix.len, 32);
+        __builtin_memcpy(temporary + kOffset, record + kPrefix.len.value(), 32);
         temporary[kOffset + 32] = '\0';
         const int kFile =
             openat(fd, temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);

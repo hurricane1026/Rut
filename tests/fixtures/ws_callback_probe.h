@@ -29,8 +29,8 @@ struct WsCallbackProbe {
                 u16 code = 1000,
                 Str reason = {}) {
         REQUIRE(handler);
-        const auto action =
-            handler(conn.get(), op, reinterpret_cast<const u8*>(input.ptr), input.len, client);
+        const auto action = handler(
+            conn.get(), op, reinterpret_cast<const u8*>(input.ptr), input.len.value(), client);
         const auto& output = conn->ws_handler_output;
         if (action == WsFrameAction::ForwardDynamic) {
             CHECK(expected == WsFrameAction::ForwardText ||

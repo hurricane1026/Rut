@@ -12,7 +12,8 @@ constexpr i64 kMaxEncodedTokenBytes = 3LL * json::kMaxBytes;
 bool decode(Str in, char* out, u32 capacity, u32& length) {
     length = 0;
     range_int<0, __int128_t{kMaxEncodedTokenBytes} + 1> input_size;
-    if (!input_size.try_set(in.len) || (in.len != 0 && in.ptr == nullptr) || in.len % 4 == 1)
+    if (!input_size.try_set(in.len.value()) || (in.len.value() != 0 && in.ptr == nullptr) ||
+        in.len.value() % 4 == 1)
         return false;
     const u32 input_len = input_size.to<u32>();
     u32 accumulator = 0;
@@ -71,17 +72,17 @@ bool decode_with_key(EcP256Sha256Verifier* verifier,
     payload_len = 0;
     selected_kid = {};
     Publication publication{document};
-    if (required_type.len < 0 || required_type.len > kMaxEs256TypeBytes ||
-        (required_type.len && !required_type.ptr))
+    if (required_type.len.value() > kMaxEs256TypeBytes ||
+        (required_type.len.value() && !required_type.ptr))
         return false;
-    for (u32 i = 0; i < required_type.len; ++i)
+    for (u32 i = 0; i < required_type.len.value(); ++i)
         if (required_type.ptr[i] < 0x21 || required_type.ptr[i] > 0x7e) return false;
     if ((verifier == nullptr) == (keys == nullptr) || (verifier && !verifier->valid()) ||
-        (keys && !keys->valid()) || !token.ptr || !payload_out || token.len < 0 ||
-        token.len > kMaxEncodedTokenBytes)
+        (keys && !keys->valid()) || !token.ptr || !payload_out ||
+        token.len.value() > kMaxEncodedTokenBytes)
         return false;
     range_int<0, __int128_t{kMaxEncodedTokenBytes} + 1> checked_token;
-    if (!checked_token.try_set(token.len)) return false;
+    if (!checked_token.try_set(token.len.value())) return false;
     const u32 token_len = checked_token.to<u32>();
     u32 first = token_len;
     u32 second = token_len;
@@ -114,7 +115,7 @@ bool decode_with_key(EcP256Sha256Verifier* verifier,
         if (!document.string(document.nodes[node].key, key)) return false;
         const Str kName{document.scratch, key.len};
         if (kName.eq(lit_str("crit")) || kName.eq(lit_str("b64"))) return false;
-        if (required_type.len && kName.eq(lit_str("typ"))) {
+        if (required_type.len.value() && kName.eq(lit_str("typ"))) {
             json::Writer value{document.other, kMaxEs256TypeBytes};
             if (!document.string(node, value) || !value.ok ||
                 !Str{document.other, value.len}.eq(required_type))
@@ -135,7 +136,7 @@ bool decode_with_key(EcP256Sha256Verifier* verifier,
             return false;
         has_algorithm = true;
     }
-    if (!has_algorithm || (required_type.len && !has_type)) return false;
+    if (!has_algorithm || (required_type.len.value() && !has_type)) return false;
     Str candidate_id{};
     if (keys) {
         if (!has_kid) return false;
@@ -190,7 +191,8 @@ bool jwt_es256_validate(EcP256Sha256Verifier& verifier,
                         u32& payload_len) {
     payload_len = 0;
     Publication publication{document};
-    if (!issuer.ptr || issuer.len <= 0 || !audience.ptr || audience.len <= 0 || unix_seconds <= 0)
+    if (!issuer.ptr || issuer.len.value() <= 0 || !audience.ptr || audience.len.value() <= 0 ||
+        unix_seconds <= 0)
         return false;
     u32 decoded_length = 0;
     if (!jwt_es256_decode(verifier, document, token, payload_out, capacity, decoded_length) ||
@@ -214,7 +216,8 @@ bool jwt_es256_validate_set(Es256VerifierSet& keys,
     payload_len = 0;
     verified_kid = {};
     Publication publication{document};
-    if (!issuer.ptr || issuer.len <= 0 || !audience.ptr || audience.len <= 0 || unix_seconds <= 0)
+    if (!issuer.ptr || issuer.len.value() <= 0 || !audience.ptr || audience.len.value() <= 0 ||
+        unix_seconds <= 0)
         return false;
     u32 decoded_length = 0;
     Str selected_id;

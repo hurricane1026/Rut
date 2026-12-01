@@ -21,24 +21,25 @@ bool Es256Policy::load_jwks(
 
 bool Es256Policy::import_jwks(
     Str jwks, Str issuer, Str audience, const Str* approved_ids, u32 count) {
-    if (key_set.valid() || !issuer.ptr || issuer.len == 0 || issuer.len > kMaxName ||
-        !audience.ptr || audience.len == 0 || audience.len > kMaxName)
+    if (key_set.valid() || !issuer.ptr || issuer.len.value() == 0 ||
+        issuer.len.value() > kMaxName || !audience.ptr || audience.len.value() == 0 ||
+        audience.len.value() > kMaxName)
         return false;
     if (!approved_ids || count == 0 || count > Es256KeySet::kMaxKeys) return false;
     if (!key_set.load(jwks, approved_ids, count)) return false;
     char issuer_copy[kMaxName];
     char audience_copy[kMaxName];
-    __builtin_memcpy(issuer_copy, issuer.ptr, issuer.len);
-    __builtin_memcpy(audience_copy, audience.ptr, audience.len);
-    __builtin_memcpy(issuer_bytes, issuer_copy, issuer.len);
-    __builtin_memcpy(audience_bytes, audience_copy, audience.len);
-    issuer_len = issuer.len;
-    audience_len = audience.len;
+    __builtin_memcpy(issuer_copy, issuer.ptr, issuer.len.value());
+    __builtin_memcpy(audience_copy, audience.ptr, audience.len.value());
+    __builtin_memcpy(issuer_bytes, issuer_copy, issuer.len.value());
+    __builtin_memcpy(audience_bytes, audience_copy, audience.len.value());
+    issuer_len = issuer.len.value();
+    audience_len = audience.len.value();
     return true;
 }
 
 bool Es256Policy::load(Str configuration) {
-    if (key_set.valid() || !configuration.ptr || configuration.len > kMaxText) return false;
+    if (key_set.valid() || !configuration.ptr || configuration.len.value() > kMaxText) return false;
     json::Document document;
     if (!document.parse(configuration) || document.nodes[0].kind != json::Kind::Object)
         return false;
@@ -231,13 +232,13 @@ bool Es256Policies::load(const Str* configuration_values, u32 configuration_coun
             destroy();
             return false;
         }
-        auto* bytes = static_cast<char*>(arena.alloc(configuration_values[i].len));
+        auto* bytes = static_cast<char*>(arena.alloc(configuration_values[i].len.value()));
         if (!bytes) {
             destroy();
             return false;
         }
-        __builtin_memcpy(bytes, configuration_values[i].ptr, configuration_values[i].len);
-        configurations[i] = {bytes, configuration_values[i].len};
+        __builtin_memcpy(bytes, configuration_values[i].ptr, configuration_values[i].len.value());
+        configurations[i] = {bytes, configuration_values[i].len.value()};
     }
     rows = static_cast<Row*>(arena.alloc(sizeof(Row) * kMaxShards));
     if (!rows) {

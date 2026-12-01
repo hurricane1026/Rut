@@ -35,12 +35,12 @@ namespace rut {
     u32 start = 0;
     u32 end = 0;
     for (;;) {
-        if (end == path.len || path.ptr[range_int{end}.index()] == '/') {
+        if (end == path.len.value() || path.ptr[range_int{end}.index()] == '/') {
             if (end > start) {
                 if (!out.push(path.slice(start, end)))
                     return limit == SegmentLimit::KeepPrefix ? out.len : kSegmentLimitExceeded;
             }
-            if (end == path.len) break;
+            if (end == path.len.value()) break;
             // A separator before the end leaves room to advance.
             start = end;
             ++start;
@@ -64,7 +64,7 @@ void RouteTrie::clear() {
 }
 
 u16 RouteTrie::find_child(u16 parent, Str segment, u32 first_child) const {
-    if (segment.len == 0) return TrieNode::kInvalidNodeIdx;
+    if (segment.len.value() == 0) return TrieNode::kInvalidNodeIdx;
     const auto& p = nodes[parent];
     // Linear scan with full segment compare. Str::eq short-circuits on
     // length mismatch (usually the common case for heterogeneous
@@ -81,7 +81,7 @@ u16 RouteTrie::find_child(u16 parent, Str segment, u32 first_child) const {
 }
 
 bool RouteTrie::is_param_segment(Str segment) {
-    return segment.len > 0 && segment.ptr[0] == ':';
+    return segment.len.value() > 0 && segment.ptr[0] == ':';
 }
 
 bool RouteTrie::insert(Str path, u8 method_char, u16 route_idx) {
@@ -262,10 +262,10 @@ u16 RouteTrie::match_key(Str path,
             // A leaf already decides this prefix match. Never scan the suffix
             // or tokenize unrelated segments after an early mismatch.
             if (node.children.empty()) break;
-            while (position < path.len && path.ptr[position] == '/') ++position;
-            if (position == path.len) break;
+            while (position < path.len.value() && path.ptr[position] == '/') ++position;
+            if (position == path.len.value()) break;
             const u32 kStart = position;
-            while (position < path.len && path.ptr[position] != '/') ++position;
+            while (position < path.len.value() && path.ptr[position] != '/') ++position;
             // The scan starts at kStart and only advances toward path.len.
             const Str kValue = path.slice(kStart, position);
             const u16 kChild =
@@ -274,10 +274,11 @@ u16 RouteTrie::match_key(Str path,
             const Str kName = nodes[kChild].segment;
             if (is_param_segment(kName)) {
                 if (captured < kCap) {
-                    const Str name = kName.slice(1, kName.len);
+                    const Str name = kName.slice(1, kName.len.value());
                     u32 name_len = 0;
                     u32 value_len = 0;
-                    if (!range_int(name.len).to(&name_len) || !range_int(kValue.len).to(&value_len))
+                    if (!range_int(name.len.value()).to(&name_len) ||
+                        !range_int(kValue.len.value()).to(&value_len))
                         return TrieNode::kInvalidRoute;
                     out_params[captured++] = RouteParam{name.ptr, name_len, kValue.ptr, value_len};
                 }
@@ -398,10 +399,11 @@ u16 RouteTrie::match_key(Str path,
             const Str kName = nodes[best_path[i]].segment;
             if (!is_param_segment(kName)) continue;
             const Str kValue = segs[i];
-            const Str name = kName.slice(1, kName.len);
+            const Str name = kName.slice(1, kName.len.value());
             u32 name_len = 0;
             u32 value_len = 0;
-            if (!range_int(name.len).to(&name_len) || !range_int(kValue.len).to(&value_len))
+            if (!range_int(name.len.value()).to(&name_len) ||
+                !range_int(kValue.len.value()).to(&value_len))
                 return TrieNode::kInvalidRoute;
             out_params[(*out_param_count)++] =
                 RouteParam{name.ptr, name_len, kValue.ptr, value_len};

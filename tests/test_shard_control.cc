@@ -1862,7 +1862,7 @@ void es256_reload_cancels_retired_refresh(rut::test::TestCase* _tc) {
                               "%.*s,\"remoteJwks\":{\"address\":\"127.0.0.1\",\"port\":%u,"
                               "\"serverName\":\"localhost\",\"ca\":\"%s\",\"path\":\"/keys\","
                               "\"refreshSeconds\":1,\"maxAgeSeconds\":2,\"timeoutSeconds\":60}}",
-                              old_key.policy.len - 1,
+                              old_key.policy.len.value() - 1,
                               old_key.policy.ptr,
                               get_port(listener.fd),
                               RUT_TESTDATA_DIR "/localhost_cert.pem");
@@ -1906,7 +1906,7 @@ void es256_reload_cancels_retired_refresh(rut::test::TestCase* _tc) {
     char token_bytes[4096], payload[8192];
     const Str token =
         new_key.sign(test::Es256Fixture::header, test::Es256Fixture::claims, token_bytes);
-    REQUIRE(token.len);
+    REQUIRE(token.len.value());
     u32 length = 0;
     CHECK(new_owner.verify(
         3, new_key.policy, document, token, 2000000000, payload, sizeof(payload), &length));

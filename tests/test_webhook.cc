@@ -126,13 +126,13 @@ TEST(webhook, rotation_unknown_versions_and_entire_list_validation) {
         u32 length = 0;
         for (u32 i = 0; i < count; ++i) {
             if (i) list[length++] = ' ';
-            for (u32 j = 0; j < kSignature.len; ++j) list[length++] = kSignature.ptr[j];
+            for (u32 j = 0; j < kSignature.len.value(); ++j) list[length++] = kSignature.ptr[j];
         }
         CHECK_EQ(valid({list, length}), count == 16);
     }
     char maximum[4097];
-    for (u32 i = 0; i < kSignature.len; ++i) maximum[i] = kSignature.ptr[i];
-    u32 offset = kSignature.len;
+    for (u32 i = 0; i < kSignature.len.value(); ++i) maximum[i] = kSignature.ptr[i];
+    u32 offset = kSignature.len.value();
     maximum[offset++] = ' ';
     maximum[offset++] = 'v';
     maximum[offset++] = '2';
@@ -209,12 +209,4 @@ TEST(webhook, maximum_sizes_and_clock_arithmetic) {
 int main(int argc, char** argv) {
     if (!CRYPTO_set_mem_functions(counted_malloc, counted_realloc, counted_free)) return 2;
     return rut::test::run_all(argc, argv);
-}
-
-TEST(webhook, rejects_negative_signed_spans_before_crypto) {
-    CHECK(!standard_webhook_valid({"x", -1}, kTime, kSignature, kBody, kKey, 1700000000));
-    CHECK(!standard_webhook_valid(kId, {"x", INT64_MIN}, kSignature, kBody, kKey, 1700000000));
-    CHECK(!standard_webhook_valid(kId, kTime, {"x", -1}, kBody, kKey, 1700000000));
-    CHECK(!standard_webhook_valid(kId, kTime, kSignature, {"x", INT64_MIN}, kKey, 1700000000));
-    CHECK(!standard_webhook_valid(kId, kTime, kSignature, kBody, {"x", -1}, 1700000000));
 }

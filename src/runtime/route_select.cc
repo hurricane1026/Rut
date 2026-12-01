@@ -14,8 +14,8 @@ namespace {
 // True iff `a` is a strict byte-prefix of `b` (a.len < b.len, and
 // the first a.len bytes are equal).
 bool is_strict_byte_prefix(Str a, Str b) {
-    if (a.len >= b.len) return false;
-    for (u32 i = 0; i < a.len; i++) {
+    if (a.len.value() >= b.len.value()) return false;
+    for (u32 i = 0; i < a.len.value(); i++) {
         if (a.ptr[i] != b.ptr[i]) return false;
     }
     return true;
@@ -32,15 +32,15 @@ bool is_strict_byte_prefix(Str a, Str b) {
 // string. Any sibling path is a new segment under root, so it is not
 // boundary-sensitive.
 bool boundary_sensitive_after_prefix(Str shorter, Str longer) {
-    if (shorter.len == 0) return false;
-    return longer.ptr[shorter.len] != '/';
+    if (shorter.len.value() == 0) return false;
+    return longer.ptr[shorter.len.value()] != '/';
 }
 
 }  // namespace
 
 bool path_has_param_segment(Str path) {
     bool at_segment_start = true;
-    for (u32 i = 0; i < path.len; i++) {
+    for (u32 i = 0; i < path.len.value(); i++) {
         const char c = path.ptr[i];
         if (c == '/') {
             at_segment_start = true;
@@ -55,8 +55,8 @@ bool path_has_param_segment(Str path) {
 bool has_boundary_sensitive_overlap(const Str* paths, u32 n) {
     for (u32 i = 0; i < n; i++) {
         for (u32 j = u32(range_int{i}.template to<i64>() + 1); j < n; j++) {
-            const Str a = finalize_path_canonical(paths[i].ptr, paths[i].len);
-            const Str b = finalize_path_canonical(paths[j].ptr, paths[j].len);
+            const Str a = finalize_path_canonical(paths[i].ptr, paths[i].len.value());
+            const Str b = finalize_path_canonical(paths[j].ptr, paths[j].len.value());
             Str shorter;
             Str longer;
             if (is_strict_byte_prefix(a, b)) {

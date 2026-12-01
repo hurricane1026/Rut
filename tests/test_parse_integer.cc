@@ -14,14 +14,14 @@ using namespace rut;
 namespace {
 // Independent per-digit cutoff oracle: no length specialization or packed arithmetic.
 bool reference(Str text, bool wide, i64& output) {
-    if (!text.ptr || text.len <= 0) return false;
+    if (!text.ptr || text.len.value() <= 0) return false;
     i64 i = 0;
     const bool negative = text.ptr[0] == '-';
     if (negative || text.ptr[0] == '+') ++i;
-    if (i == text.len) return false;
+    if (i == text.len.value()) return false;
     const u64 limit = (wide ? 9223372036854775807ULL : 2147483647ULL) + negative;
     u64 value = 0;
-    for (; i < text.len; ++i) {
+    for (; i < text.len.value(); ++i) {
         const u32 digit = static_cast<u8>(text.ptr[i]) - static_cast<u32>('0');
         if (digit > 9 || value > (limit - digit) / 10) return false;
         value = value * 10 + digit;
@@ -117,11 +117,11 @@ TEST(parse_integer, packed_digits_match_cutoff_oracle) {
         compare(_tc, {high_bit_bytes, sizeof(high_bit_bytes)});
     }
     for (const auto base : bases) {
-        memcpy(text, base.ptr, base.len);
-        for (u32 i = 0; i < base.len; ++i) {
+        memcpy(text, base.ptr, base.len.value());
+        for (u32 i = 0; i < base.len.value(); ++i) {
             for (u32 byte = 0; byte < 256; ++byte) {
                 text[i] = static_cast<char>(byte);
-                compare(_tc, {text, base.len});
+                compare(_tc, {text, base.len.value()});
             }
             text[i] = base.ptr[i];
         }
@@ -237,9 +237,6 @@ TEST(parse_integer, wide_leading_zero_span_preserves_i64_length) {
 
 TEST(parse_integer, malformed_lengths_fail_before_access) {
     i64 output = 123;
-    CHECK_FALSE(parse_integer<true>({nullptr, -1}, &output));
-    CHECK_EQ(output, 123);
-    CHECK_FALSE(parse_integer<true>({"x", INT64_MIN}, &output));
     CHECK_EQ(output, 123);
     CHECK_FALSE(parse_integer<true>(lit_str("1"), nullptr));
     CHECK_EQ(output, 123);

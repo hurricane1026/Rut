@@ -19,7 +19,7 @@ struct CaptureProgram {
     explicit CaptureProgram(Str pattern) : regex(view(pattern), options()) {}
     [[nodiscard]] static re2::StringView view(Str value) {
         u32 length = 0;
-        if (value.len < 0 || !range_int(value.len).to(&length)) return {};
+        if (!range_int(value.len.value()).to(&length)) return {};
         return {value.ptr, length};
     }
     static re2::RE2::Options options() {
@@ -33,7 +33,7 @@ struct CaptureProgram {
 }  // namespace
 
 void* capture_regex_compile(Str pattern) {
-    if (!pattern.ptr || pattern.len <= 0 || pattern.len > 1024) return nullptr;
+    if (!pattern.ptr || pattern.len.value() <= 0 || pattern.len.value() > 1024) return nullptr;
     void* region = mmap(nullptr,
                         sizeof(CaptureProgram),
                         PROT_READ | PROT_WRITE,
@@ -70,8 +70,8 @@ u32 capture_regex_group_count(const void* raw) {
 u8 capture_regex_match(void* raw, SliceArena& arena, Str subject, u32 group, Str* output) {
     *output = {};
     u32 subject_len = 0;
-    if (!raw || !subject.ptr || !range_int(subject.len).to(&subject_len) || subject_len > 8192 ||
-        !arena.backend.pool)
+    if (!raw || !subject.ptr || !range_int(subject.len.value()).to(&subject_len) ||
+        subject_len > 8192 || !arena.backend.pool)
         return 2;
     const auto& regex = static_cast<const CaptureProgram*>(raw)->regex;
     if (group > static_cast<u32>(regex.NumberOfCapturingGroups())) return 2;
@@ -94,10 +94,10 @@ u8 capture_regex_replace(void* raw, SliceArena& arena, Str subject, Str replacem
     *output = {};
     u32 subject_len = 0;
     u32 replacement_len = 0;
-    if (!raw || !arena.backend.pool || !range_int(subject.len).to(&subject_len) ||
-        !range_int(replacement.len).to(&replacement_len) || subject_len > kStringInputLimit ||
-        replacement_len > kStringInputLimit || (subject_len && !subject.ptr) ||
-        (replacement_len && !replacement.ptr))
+    if (!raw || !arena.backend.pool || !range_int(subject.len.value()).to(&subject_len) ||
+        !range_int(replacement.len.value()).to(&replacement_len) ||
+        subject_len > kStringInputLimit || replacement_len > kStringInputLimit ||
+        (subject_len && !subject.ptr) || (replacement_len && !replacement.ptr))
         return 0;
     const auto& regex = static_cast<CaptureProgram*>(raw)->regex;
     const Str text{subject.ptr ? subject.ptr : "", subject_len};

@@ -405,7 +405,7 @@ TEST(redirect_policy, exact_field_count_and_aggregate_boundaries_are_bounded) {
             i == 0 ? lit_str("/a/")
                    : (i == 1 ? lit_str("/b/") : (i == 2 ? lit_str("/c/") : lit_str("/d/")));
     }
-    exact[3].body.len = 3932;
+    REQUIRE(exact[3].body.try_set_len(3932));
     CHECK(redirect_policy_table_valid(exact, 4));
 
     rir::Module mod{};
@@ -419,7 +419,7 @@ TEST(redirect_policy, exact_field_count_and_aggregate_boundaries_are_bounded) {
     CHECK_EQ(cfg.redirect_policy_bytes_used, kRedirectPolicyBytes);
     CHECK(cfg.redirect_policy_id_is_valid(4));
 
-    exact[3].body.len = 3933;
+    REQUIRE(exact[3].body.try_set_len(3933));
     CHECK_FALSE(redirect_policy_table_valid(exact, 4));
     rir::Module overflow_mod{};
     overflow_mod.redirect_policy_count = 4;
@@ -685,9 +685,9 @@ TEST(redirect_policy, source_redirect_reaches_owned_route_config) {
     REQUIRE_EQ(cfg.redirect_policy_count, 1u);
     CHECK_NE(cfg.redirect_policies[0].body.ptr, rir.module.redirect_policies[0].body.ptr);
     CHECK(equal_bytes(
-        cfg.redirect_policies[0].body.ptr, cfg.redirect_policies[0].body.len, "OK\n\0", 4));
+        cfg.redirect_policies[0].body.ptr, cfg.redirect_policies[0].body.len.value(), "OK\n\0", 4));
     CHECK(equal_bytes(cfg.redirect_policies[0].target_path.ptr,
-                      cfg.redirect_policies[0].target_path.len,
+                      cfg.redirect_policies[0].target_path.len.value(),
                       "/api/",
                       5));
     rir.destroy();

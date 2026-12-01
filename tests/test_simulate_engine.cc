@@ -1709,7 +1709,7 @@ TEST(simulate_engine, module_context_init_clears_stale_state_before_reuse) {
     ctx.module.struct_cap = 88;
 
     REQUIRE(ctx.init(2, 3));
-    CHECK_EQ(ctx.module.name.len, 17u);
+    CHECK_EQ(ctx.module.name.len.value(), 17u);
     CHECK(ctx.module.arena == &ctx.arena);
     CHECK(ctx.module.functions != nullptr);
     CHECK_EQ(ctx.module.func_count, 0u);

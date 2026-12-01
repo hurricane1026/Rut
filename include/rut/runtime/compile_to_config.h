@@ -153,7 +153,7 @@ inline bool configure_route_dispatch(RouteConfig& cfg, const rir::Module& mod) {
         if (mod.functions[i].is_timer) continue;
         if (route_count >= RouteConfig::kMaxRoutes) return false;
         paths[route_count] = mod.functions[i].route_pattern;
-        if (paths[route_count].len > 0 && paths[route_count].ptr == nullptr) return false;
+        if (paths[route_count].len.value() > 0 && paths[route_count].ptr == nullptr) return false;
         route_count++;
     }
 
@@ -290,9 +290,9 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
     jit::HandlerFn handlers[RouteConfig::kMaxRoutes + RouteConfig::kMaxTimers]{};
     for (u32 i = 0; i < mod.func_count; i++) {
         const auto& fn = mod.functions[i];
-        if (fn.route_pattern.len >= RouteEntry::kMaxPathLen) return false;
-        if (fn.route_pattern.len > 0 && fn.route_pattern.ptr == nullptr) return false;
-        if (fn.name.len > 0 && fn.name.ptr == nullptr) return false;
+        if (fn.route_pattern.len.value() >= RouteEntry::kMaxPathLen) return false;
+        if (fn.route_pattern.len.value() > 0 && fn.route_pattern.ptr == nullptr) return false;
+        if (fn.name.len.value() > 0 && fn.name.ptr == nullptr) return false;
 
         char symbol[256];
         jit::format_handler_symbol(fn.name, symbol, sizeof(symbol));
@@ -312,7 +312,7 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
             // the timer name) and skip route registration.
             if (fn.is_timer) {
                 if (!target.add_timer(fn.route_pattern.ptr,
-                                      fn.route_pattern.len,
+                                      fn.route_pattern.len.value(),
                                       fn.timer_interval_ms,
                                       handler,
                                       fn.timer_shard,
@@ -322,8 +322,9 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
             }
 
             char path[RouteEntry::kMaxPathLen];
-            for (u32 j = 0; j < fn.route_pattern.len; j++) path[j] = fn.route_pattern.ptr[j];
-            path[fn.route_pattern.len] = '\0';
+            for (u32 j = 0; j < fn.route_pattern.len.value(); j++)
+                path[j] = fn.route_pattern.ptr[j];
+            path[fn.route_pattern.len.value()] = '\0';
 
             if (!target.add_verified_jit_handler(path,
                                                  fn.http_method,
@@ -574,13 +575,13 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
 
     for (u32 i = 0; i < mod.upstream_count; ++i) {
         const auto& up = mod.upstreams[i];
-        if (up.dns_host.len != 0) {
+        if (up.dns_host.len.value() != 0) {
             if (!allow_unresolved_dns || !upstreams_empty || !up.dns_host.ptr ||
-                up.dns_host.len >= 254 || !up.has_address || up.port == 0 || up.extra_count != 0 ||
-                up.weight_count != 0 || up.failover_mask != 0)
+                up.dns_host.len.value() >= 254 || !up.has_address || up.port == 0 ||
+                up.extra_count != 0 || up.weight_count != 0 || up.failover_mask != 0)
                 return false;
             char name[254]{};
-            for (u32 j = 0; j < up.dns_host.len; ++j) {
+            for (u32 j = 0; j < up.dns_host.len.value(); ++j) {
                 if (up.dns_host.ptr[j] == 0) return false;
                 name[j] = up.dns_host.ptr[j];
             }
@@ -622,18 +623,19 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             // over-long names to match set_name's silent-truncate —
             // a hard limit belongs as a frontend diagnostic, not here.
             char name_buf[UpstreamTarget::kMaxUpstreamNameLen];
-            if (up.name.len > 0 && up.name.ptr == nullptr) return false;
-            u32 copy_len = up.name.len;
+            if (up.name.len.value() > 0 && up.name.ptr == nullptr) return false;
+            u32 copy_len = up.name.len.value();
             if (copy_len >= sizeof(name_buf)) copy_len = sizeof(name_buf) - 1;
             for (u32 j = 0; j < copy_len; j++) name_buf[j] = up.name.ptr[j];
             name_buf[copy_len] = '\0';
             auto r = cfg.add_upstream(name_buf, up.ip, up.port);
             if (!r.has_value()) return false;
             if (r.value() != i) return false;
-            if (up.dns_host.len != 0) {
+            if (up.dns_host.len.value() != 0) {
                 auto& target = cfg.upstreams[i];
-                for (u32 j = 0; j < up.dns_host.len; ++j) target.dns_host[j] = up.dns_host.ptr[j];
-                target.dns_host[up.dns_host.len] = 0;
+                for (u32 j = 0; j < up.dns_host.len.value(); ++j)
+                    target.dns_host[j] = up.dns_host.ptr[j];
+                target.dns_host[up.dns_host.len.value()] = 0;
                 if (!dns_hostname(target.dns_host)) return false;
                 target.dns_port = up.port;
                 target.addr_count = 0;
@@ -671,7 +673,7 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             if (up.hc_enabled) {
                 if (!cfg.set_upstream_health_check(i,
                                                    up.hc_path.ptr,
-                                                   up.hc_path.len,
+                                                   up.hc_path.len.value(),
                                                    up.hc_interval_ms,
                                                    up.hc_expected_status,
                                                    up.hc_thresholds,
@@ -705,10 +707,10 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         // not by name) but this branch can't.
         for (u32 i = 0; i < mod.upstream_count; i++) {
             const auto& up = mod.upstreams[i];
-            if (up.name.len > 0 && up.name.ptr == nullptr) return false;
-            if (up.name.len >= UpstreamTarget::kMaxUpstreamNameLen) return false;
-            if (cfg.upstreams[i].name_len != up.name.len) return false;
-            for (u32 j = 0; j < up.name.len; j++) {
+            if (up.name.len.value() > 0 && up.name.ptr == nullptr) return false;
+            if (up.name.len.value() >= UpstreamTarget::kMaxUpstreamNameLen) return false;
+            if (cfg.upstreams[i].name_len != up.name.len.value()) return false;
+            for (u32 j = 0; j < up.name.len.value(); j++) {
                 if (cfg.upstreams[i].name[j] != up.name.ptr[j]) return false;
             }
             if (up.failover_mask != 0) {
@@ -758,7 +760,7 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             if (up.hc_enabled) {
                 if (!cfg.set_upstream_health_check(i,
                                                    up.hc_path.ptr,
-                                                   up.hc_path.len,
+                                                   up.hc_path.len.value(),
                                                    up.hc_interval_ms,
                                                    up.hc_expected_status,
                                                    up.hc_thresholds,
@@ -782,8 +784,9 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     // feed the bytes straight through.
     for (u32 i = 0; i < mod.response_body_count; i++) {
         const auto& body = mod.response_bodies[i];
-        u16 idx = retain_response_body_views ? cfg.add_response_body_view(body.ptr, body.len)
-                                             : cfg.add_response_body(body.ptr, body.len);
+        u16 idx = retain_response_body_views
+                      ? cfg.add_response_body_view(body.ptr, body.len.value())
+                      : cfg.add_response_body(body.ptr, body.len.value());
         if (idx == 0) return false;
         // Belt-and-suspenders: the 1-based index must match i+1 so
         // callers that packed body_idx at compile time still resolve
@@ -805,9 +808,9 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             const auto& k = mod.header_keys[ref.offset + j];
             const auto& v = mod.header_values[ref.offset + j];
             keys[j] = k.ptr;
-            key_lens[j] = k.len;
+            key_lens[j] = k.len.value();
             vals[j] = v.ptr;
-            val_lens[j] = v.len;
+            val_lens[j] = v.len.value();
         }
         u16 idx = cfg.add_response_header_set(keys, key_lens, vals, val_lens, ref.count);
         if (idx == 0) return false;
@@ -840,8 +843,8 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     if (mod.cache_instance_count > RouteConfig::kMaxCacheInstances) return false;
     for (u32 i = 0; i < mod.cache_instance_count; i++) {
         const auto& ci = mod.cache_instances[i];
-        if (ci.name.len > 0 && ci.name.ptr == nullptr) return false;
-        if (!cfg.add_cache_instance(ci.name.ptr, ci.name.len, ci.capacity)) return false;
+        if (ci.name.len.value() > 0 && ci.name.ptr == nullptr) return false;
+        if (!cfg.add_cache_instance(ci.name.ptr, ci.name.len.value(), ci.capacity)) return false;
     }
 
     // Target-transform metadata is copied last.  Every operation above can

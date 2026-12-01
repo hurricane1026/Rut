@@ -746,13 +746,13 @@ TEST(harness_scenario, activates_rs256_policies_for_scenario_shard) {
     char token_bytes[4096]{};
     const Str token =
         fixture.sign(test::Rs256Fixture::header, test::Rs256Fixture::claims, token_bytes);
-    REQUIRE(token.len != 0);
+    REQUIRE(token.len.value() != 0);
     char request[8192]{};
     const int request_length = ::snprintf(request,
                                           sizeof(request),
                                           "GET /auth HTTP/1.1\r\nHost: test\r\n"
                                           "Authorization: Bearer %.*s\r\n\r\n",
-                                          static_cast<int>(token.len),
+                                          static_cast<int>(token.len.value()),
                                           token.ptr);
     REQUIRE(request_length > 0);
     scenario.request_data = reinterpret_cast<const u8*>(request);
@@ -828,13 +828,13 @@ TEST(harness_scenario, activates_es256_policies_for_scenario_shard) {
     char token_bytes[4096]{};
     const Str kToken =
         fixture.sign(test::Es256Fixture::header, test::Es256Fixture::claims, token_bytes);
-    REQUIRE(kToken.len != 0);
+    REQUIRE(kToken.len.value() != 0);
     char request[8192]{};
     const int kRequestLength = ::snprintf(request,
                                           sizeof(request),
                                           "GET /auth HTTP/1.1\r\nHost: test\r\n"
                                           "Authorization: Bearer %.*s\r\n\r\n",
-                                          static_cast<int>(kToken.len),
+                                          static_cast<int>(kToken.len.value()),
                                           kToken.ptr);
     REQUIRE(kRequestLength > 0);
     scenario.request_data = reinterpret_cast<const u8*>(request);

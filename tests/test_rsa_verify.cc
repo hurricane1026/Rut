@@ -96,8 +96,6 @@ TEST(rsa_verify, published_vector_lifetime_and_request_allocations) {
     CHECK(rejected);
     CHECK_EQ(allocations, 0u);
     CHECK(!verifier.verify({nullptr, 1}, span(kSignature)));
-    CHECK(!verifier.verify({"x", -1}, span(kSignature)));
-    CHECK(!verifier.verify({"x", INT64_MIN}, span(kSignature)));
     CHECK(!verifier.verify({"x", INT64_MAX}, span(kSignature)));
     CHECK(!verifier.verify({kMessage, 1024 * 1024 + 1}, span(kSignature)));
     CHECK(!verifier.verify(lit_str(""), {nullptr, 256}));

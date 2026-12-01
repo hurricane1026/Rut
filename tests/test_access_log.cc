@@ -269,7 +269,7 @@ TEST(access_log_downstream_host, pinned_schema_and_owned_capture_states) {
     REQUIRE(parser.parse(reinterpret_cast<const u8*>(kRequest), sizeof(kRequest) - 1u, &parsed) ==
             ParseStatus::Complete);
     parsed.headers[0].value.ptr = kRequest + sizeof(kRequest) - 1u;
-    parsed.headers[0].value.len = 1u;
+    REQUIRE(parsed.headers[0].value.try_set_len(1u));
     capture_access_log_downstream_host_snapshot(poisoned,
                                                 9u,
                                                 parsed,

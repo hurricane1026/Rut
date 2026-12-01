@@ -21,23 +21,24 @@ struct Cursor {
     Str value;
     u32 offset = 0;
     void whitespace() {
-        while (offset < value.len && (value.ptr[offset] == ' ' || value.ptr[offset] == '\t'))
+        while (offset < value.len.value() &&
+               (value.ptr[offset] == ' ' || value.ptr[offset] == '\t'))
             ++offset;
     }
     [[nodiscard]] Str token() {
         const u32 kStart = offset;
-        while (offset < value.len && is_http_tchar(byte_value(value.ptr[offset]))) ++offset;
+        while (offset < value.len.value() && is_http_tchar(byte_value(value.ptr[offset]))) ++offset;
         const auto start = range_int(kStart);
         const auto length = (range_int(offset) - start).max(range_int<0, 1>{});
         return {value.ptr + start.index(), length.to<u32>()};
     }
     [[nodiscard]] bool parameter_value(Value& result) {
         result.present = true;
-        if (offset >= value.len) return false;
+        if (offset >= value.len.value()) return false;
         const bool kQuoted = value.ptr[offset] == '"';
         if (kQuoted) ++offset;
         bool closed = !kQuoted;
-        while (offset < value.len) {
+        while (offset < value.len.value()) {
             u8 byte = byte_value(value.ptr[offset]);
             if (kQuoted && byte == '"') {
                 ++offset;
@@ -45,7 +46,7 @@ struct Cursor {
                 break;
             }
             if (kQuoted && byte == '\\') {
-                if (++offset == value.len) return false;
+                if (++offset == value.len.value()) return false;
                 byte = byte_value(value.ptr[offset]);
             } else if (!kQuoted && !is_http_tchar(byte)) {
                 break;
@@ -83,27 +84,29 @@ struct Cursor {
         const auto& header = headers[i];
         if (!header.name.ptr ||
             !http_header_name_eq_ci(
-                header.name.ptr, header.name.len, "sec-websocket-extensions", 24))
+                header.name.ptr, header.name.len.value(), "sec-websocket-extensions", 24))
             continue;
-        if (!header.value.ptr && header.value.len) return false;
+        if (!header.value.ptr && header.value.len.value()) return false;
         Cursor cursor{header.value};
         cursor.whitespace();
-        while (cursor.offset < cursor.value.len) {
+        while (cursor.offset < cursor.value.len.value()) {
             const Str kName = cursor.token();
-            if (kName.len == 0) return false;
+            if (kName.len.value() == 0) return false;
             const bool kDeflate = kName.eq(lit_str("permessage-deflate"));
             bool supported = kDeflate;
             WsDeflateAgreement candidate{};
             u32 seen = 0;
             cursor.whitespace();
-            while (cursor.offset < cursor.value.len && cursor.value.ptr[cursor.offset] == ';') {
+            while (cursor.offset < cursor.value.len.value() &&
+                   cursor.value.ptr[cursor.offset] == ';') {
                 ++cursor.offset;
                 cursor.whitespace();
                 const Str kParameter = cursor.token();
-                if (!kParameter.len) return false;
+                if (!kParameter.len.value()) return false;
                 cursor.whitespace();
                 Value value{};
-                if (cursor.offset < cursor.value.len && cursor.value.ptr[cursor.offset] == '=') {
+                if (cursor.offset < cursor.value.len.value() &&
+                    cursor.value.ptr[cursor.offset] == '=') {
                     ++cursor.offset;
                     cursor.whitespace();
                     if (!cursor.parameter_value(value)) return false;
@@ -146,11 +149,11 @@ struct Cursor {
                 }
                 selected = candidate;
             }
-            if (cursor.offset == cursor.value.len) break;
+            if (cursor.offset == cursor.value.len.value()) break;
             if (cursor.value.ptr[cursor.offset] != ',') return false;
             ++cursor.offset;
             cursor.whitespace();
-            if (cursor.offset == cursor.value.len) return false;
+            if (cursor.offset == cursor.value.len.value()) return false;
         }
     }
     *agreement = selected;
@@ -172,11 +175,11 @@ u32 ws_format_deflate_agreement(const WsDeflateAgreement& agreement, char* outpu
     u32 written = 0;
     auto append = [&](Str text) {
         range_int<0, UINT32_MAX + 1LL> text_len;
-        if (!text_len.try_set(text.len)) return false;
+        if (!text_len.try_set(text.len.value())) return false;
         const auto start = range_int(written);
         const auto end = start + text_len;
         if (end.value() > capacity) return false;
-        memcpy(output + start.index(), text.ptr, text.len);
+        memcpy(output + start.index(), text.ptr, text.len.value());
         written = end.min(range_int(capacity)).to<u32>();
         return true;
     };
@@ -208,23 +211,25 @@ namespace {
     i64 pos = start;
     while (pos < end && buffer[pos] != ':') ++pos;
     if (colon) *colon = pos;
-    return pos < end && pos - start == name.len &&
-           http_header_name_eq_ci(
-               reinterpret_cast<const char*>(buffer + start), name.len, name.ptr, name.len);
+    return pos < end && pos - start == name.len.value() &&
+           http_header_name_eq_ci(reinterpret_cast<const char*>(buffer + start),
+                                  name.len.value(),
+                                  name.ptr,
+                                  name.len.value());
 }
 }  // namespace
 
 u32 ws_rewrite_extensions(
     u8* buffer, u32 header_len, u32 total_len, u32 capacity, Str extension_value) {
     if (!buffer || header_len < 4 || total_len > capacity ||
-        (!extension_value.ptr && extension_value.len))
+        (!extension_value.ptr && extension_value.len.value()))
         return 0;
     const auto header = range_int{header_len};
     u32 tail_length;
     if (!(range_int{total_len} - header).to(&tail_length) ||
         memcmp(buffer + header.index() - 4, "\r\n\r\n", 4) != 0)
         return 0;
-    for (u32 i = 0; i < extension_value.len; ++i) {
+    for (u32 i = 0; i < extension_value.len.value(); ++i) {
         const u8 kByte = byte_value(extension_value.ptr[i]);
         if (kByte < 0x20 || kByte >= 0x7f) return 0;
     }
@@ -242,11 +247,11 @@ u32 ws_rewrite_extensions(
     }
     constexpr Str kPrefix = lit_str("Sec-WebSocket-Extensions: ");
     constexpr auto kPrefixLen =
-        range_int<kPrefix.len, range_int{kPrefix.len}.template to<i64>() + 1>{};
+        range_int<kPrefix.len.value(), range_int{kPrefix.len.value()}.template to<i64>() + 1>{};
     constexpr u32 kLineOverhead = (kPrefixLen + range_int<2, 3>{}).to<u32>();
-    const u32 kOverhead = extension_value.len ? kLineOverhead : 0;
+    const u32 kOverhead = extension_value.len.value() ? kLineOverhead : 0;
     range_int<0, UINT32_MAX + 1LL> extension_len;
-    if (!extension_len.try_set(extension_value.len)) return 0;
+    if (!extension_len.try_set(extension_value.len.value())) return 0;
     const auto added = extension_len + range_int(kOverhead);
     // Each removed byte belongs to a distinct scanned field in this header.
     range_int<0, 1LL << 32> removed_range;
@@ -272,11 +277,11 @@ u32 ws_rewrite_extensions(
     // Shift the tail after scanning the old header; shrinking must not destroy
     // fields still being read, and growing must not overwrite early frame bytes.
     memmove(buffer + range_int{new_header_len}.index(), buffer + header.index(), tail_length);
-    if (extension_value.len) {
-        memcpy(buffer + written, kPrefix.ptr, kPrefix.len);
+    if (extension_value.len.value()) {
+        memcpy(buffer + written, kPrefix.ptr, kPrefix.len.value());
         written += kPrefixLen.template to<i64>();
-        memcpy(buffer + written, extension_value.ptr, extension_value.len);
-        written += range_int{extension_value.len}.template to<i64>();
+        memcpy(buffer + written, extension_value.ptr, extension_value.len.value());
+        written += range_int{extension_value.len.value()}.template to<i64>();
         memcpy(buffer + written, "\r\n", 2);
         written += 2;
     }

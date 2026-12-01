@@ -11,7 +11,7 @@ namespace rut {
 inline bool normalize_forward_target(Str input, char* output, u32 capacity, u32* length) {
     if (length == nullptr) return false;
     *length = 0;
-    if (!forward_target_valid(input) || output == nullptr || input.len < 0 || capacity < input.len)
+    if (!forward_target_valid(input) || output == nullptr || capacity < input.len.value())
         return false;
     auto hex = [](u8 value) -> u8 {
         range_int<'0', '9' + 1> digit;
@@ -29,8 +29,8 @@ inline bool normalize_forward_target(Str input, char* output, u32 capacity, u32*
     };
     static constexpr char kHex[] = "0123456789ABCDEF";
     u32 path_end = 0;
-    while (path_end < input.len && input.ptr[path_end] != '?') ++path_end;
-    const i64 kQueryLength = input.len - range_int{path_end}.to<i64>();
+    while (path_end < input.len.value() && input.ptr[path_end] != '?') ++path_end;
+    const i64 kQueryLength = input.len.value() - range_int{path_end}.to<i64>();
     range_int<0, __int128_t{UINT32_MAX} + 1> kQueryRange;
     if (!kQueryRange.try_set(kQueryLength)) return false;
     u32 query_length = 0;

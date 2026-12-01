@@ -49,8 +49,8 @@ inline bool content_length_line(const u8* data, u32 header_end, u32* line_start,
 // unsupported or ambiguous shape. `expected_body_len` may be 0xffffffffu.
 inline bool replace_h1_body_in_place(
     u8* data, u32* total, u32 capacity, u32* header_end, u32 expected_body_len, Str body) {
-    if (data == nullptr || total == nullptr || header_end == nullptr || body.len < 0 ||
-        (body.len && body.ptr == nullptr) || body.len > kMaxForwardBodyOverride)
+    if (data == nullptr || total == nullptr || header_end == nullptr ||
+        (body.len.value() && body.ptr == nullptr) || body.len.value() > kMaxForwardBodyOverride)
         return false;
     const u32 old_total = *total;
     const u32 old_header_end = *header_end;
@@ -72,7 +72,7 @@ inline bool replace_h1_body_in_place(
                                  .to<u32>();
     if (expected_body_len != 0xffffffffu && expected_body_len != old_body_len) return false;
     range_int<0, __int128_t{kMaxForwardBodyOverride} + 1> body_len;
-    if (!body_len.try_set(body.len)) return false;
+    if (!body_len.try_set(body.len.value())) return false;
     u32 line_start = 0;
     u32 line_end = 0;
     if (!request_body_override_detail::content_length_line(
@@ -81,7 +81,7 @@ inline bool replace_h1_body_in_place(
 
     char digits[10];
     u32 digit_count = 0;
-    u32 value = body.len;
+    u32 value = body.len.value();
     do {
         digits[digit_count++] = last_decimal_digit(value);
         value /= 10;
@@ -132,8 +132,9 @@ inline bool replace_h1_body_in_place(
                           data + range_int{new_header_end}.template to<i64>() +
                               range_int{old_body_len}.template to<i64>(),
                           tail_len_u32);
-    if (body.len != 0)
-        __builtin_memcpy(data + range_int{new_header_end}.template to<i64>(), body.ptr, body.len);
+    if (body.len.value() != 0)
+        __builtin_memcpy(
+            data + range_int{new_header_end}.template to<i64>(), body.ptr, body.len.value());
     *total = new_total_u32;
     *header_end = new_header_end;
     return true;

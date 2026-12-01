@@ -1264,31 +1264,33 @@ inline bool pre_route_strict_local_response_wire_is_admitted(const Connection& c
         parser.header_end != conn.recv_buf.len() || request.method == HttpMethod::Unknown ||
         route_method_key(request.method) != selected_method_key ||
         request.version != HttpVersion::Http11 || request.path.ptr == nullptr ||
-        request.path.len == 0 || request.path.ptr[0] != '/' || request.path_canon.ptr == nullptr ||
-        request.target_has_fragment || request.has_content_length ||
-        request.content_length_count != 0 || request.chunked ||
+        request.path.len.value() == 0 || request.path.ptr[0] != '/' ||
+        request.path_canon.ptr == nullptr || request.target_has_fragment ||
+        request.has_content_length || request.content_length_count != 0 || request.chunked ||
         request.transfer_encoding != RequestTransferEncoding::None || request.upgrade ||
         request.has_upgrade_header || !request.connection_close)
         return false;
-    for (u32 i = 0; i < request.path.len; i++)
+    for (u32 i = 0; i < request.path.len.value(); i++)
         if (request.path.ptr[i] == '?' || request.path.ptr[i] == '#') return false;
 
     u32 host_count = 0;
     u32 connection_count = 0;
     for (u32 i = 0; i < request.header_count; i++) {
         const Header& header = request.headers[i];
-        if (http_header_name_eq_ci(header.name.ptr, header.name.len, "host", 4)) {
-            if (++host_count != 1 || header.value.len == 0) return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "connection", 10)) {
-            if (++connection_count != 1 || header.value.len != 5 ||
-                !http_header_name_eq_ci(header.value.ptr, header.value.len, "close", 5))
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "host", 4)) {
+            if (++host_count != 1 || header.value.len.value() == 0) return false;
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "connection", 10)) {
+            if (++connection_count != 1 || header.value.len.value() != 5 ||
+                !http_header_name_eq_ci(header.value.ptr, header.value.len.value(), "close", 5))
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "content-length", 14) ||
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "content-length", 14) ||
                    http_header_name_eq_ci(
-                       header.name.ptr, header.name.len, "transfer-encoding", 17) ||
-                   http_header_name_eq_ci(header.name.ptr, header.name.len, "te", 2) ||
-                   http_header_name_eq_ci(header.name.ptr, header.name.len, "expect", 6) ||
-                   http_header_name_eq_ci(header.name.ptr, header.name.len, "upgrade", 7)) {
+                       header.name.ptr, header.name.len.value(), "transfer-encoding", 17) ||
+                   http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "te", 2) ||
+                   http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "expect", 6) ||
+                   http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "upgrade", 7)) {
             return false;
         }
     }
@@ -1358,28 +1360,30 @@ inline bool exact_strict_local_response_fresh_method_wire_is_admitted(
             ParseStatus::Complete ||
         parser.header_end != conn.recv_buf.len() || request.method != expected_raw_method ||
         request.version != HttpVersion::Http11 || request.path.ptr == nullptr ||
-        request.path.len == 0 || request.path.ptr[0] != '/' || request.path_canon.ptr == nullptr ||
-        request.has_content_length || request.content_length_count != 0 || request.chunked ||
+        request.path.len.value() == 0 || request.path.ptr[0] != '/' ||
+        request.path_canon.ptr == nullptr || request.has_content_length ||
+        request.content_length_count != 0 || request.chunked ||
         request.transfer_encoding != RequestTransferEncoding::None || request.upgrade ||
         request.has_upgrade_header || !request.connection_close)
         return false;
 
-    for (u32 i = 0; i < request.path.len; i++)
+    for (u32 i = 0; i < request.path.len.value(); i++)
         if (request.path.ptr[i] == '?' || request.path.ptr[i] == '#') return false;
 
     u32 connection_count = 0;
     for (u32 i = 0; i < request.header_count; i++) {
         const Header& header = request.headers[i];
-        if (http_header_name_eq_ci(header.name.ptr, header.name.len, "connection", 10)) {
-            if (++connection_count != 1 || header.value.len != 5 ||
-                !http_header_name_eq_ci(header.value.ptr, header.value.len, "close", 5))
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "connection", 10)) {
+            if (++connection_count != 1 || header.value.len.value() != 5 ||
+                !http_header_name_eq_ci(header.value.ptr, header.value.len.value(), "close", 5))
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "content-length", 14) ||
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "content-length", 14) ||
                    http_header_name_eq_ci(
-                       header.name.ptr, header.name.len, "transfer-encoding", 17) ||
-                   http_header_name_eq_ci(header.name.ptr, header.name.len, "te", 2) ||
-                   http_header_name_eq_ci(header.name.ptr, header.name.len, "expect", 6) ||
-                   http_header_name_eq_ci(header.name.ptr, header.name.len, "upgrade", 7)) {
+                       header.name.ptr, header.name.len.value(), "transfer-encoding", 17) ||
+                   http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "te", 2) ||
+                   http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "expect", 6) ||
+                   http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "upgrade", 7)) {
             return false;
         }
     }
@@ -1661,7 +1665,7 @@ inline bool inspect_response_read_deadline_coalesced_get_phase1(const Connection
             ParseStatus::Complete ||
         parser.header_end != conn.req_initial_send_len || request.method != HttpMethod::GET ||
         request.version != HttpVersion::Http11 || request.path.ptr == nullptr ||
-        request.path.len == 0 || request.path.ptr[0] != '/' || request.has_content_length ||
+        request.path.len.value() == 0 || request.path.ptr[0] != '/' || request.has_content_length ||
         request.chunked || request.upgrade || request.has_upgrade_header)
         return false;
     u32 host_count = 0;
@@ -1669,16 +1673,16 @@ inline bool inspect_response_read_deadline_coalesced_get_phase1(const Connection
     for (u32 i = 0; i < request.header_count; ++i) {
         const Header& header = request.headers[i];
         const Str name = header.name;
-        if (http_header_name_eq_ci(name.ptr, name.len, "host", 4)) {
-            if (++host_count > 1 || header.value.len == 0) return false;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "connection", 10)) {
+        if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
+            if (++host_count > 1 || header.value.len.value() == 0) return false;
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "connection", 10)) {
             if (!request_connection_field_restates_default_persistence(header, &connection_count))
                 return false;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "content-length", 14) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "transfer-encoding", 17) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "te", 2) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "expect", 6) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "upgrade", 7)) {
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "content-length", 14) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "transfer-encoding", 17) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "te", 2) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "expect", 6) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "upgrade", 7)) {
             return false;
         }
     }
@@ -1705,9 +1709,9 @@ inline bool inspect_response_read_deadline_fixed_upload_request(
         route_method_key(request.method) !=
             route_method_key(static_cast<LogHttpMethod>(conn.req_method)) ||
         request.version != HttpVersion::Http11 || request.path.ptr == nullptr ||
-        request.path.len == 0 || request.path.ptr[0] != '/' || !request.has_content_length ||
-        request.content_length == 0 || request.chunked || request.upgrade ||
-        request.has_upgrade_header)
+        request.path.len.value() == 0 || request.path.ptr[0] != '/' ||
+        !request.has_content_length || request.content_length == 0 || request.chunked ||
+        request.upgrade || request.has_upgrade_header)
         return false;
     u32 host_count = 0;
     u32 content_length_count = 0;
@@ -1716,21 +1720,22 @@ inline bool inspect_response_read_deadline_fixed_upload_request(
     for (u32 i = 0; i < request.header_count; ++i) {
         const Header& header = request.headers[i];
         const Str name = header.name;
-        if (http_header_name_eq_ci(name.ptr, name.len, "host", 4)) {
-            if (++host_count > 1 || header.value.len == 0) return false;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "content-length", 14)) {
+        if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
+            if (++host_count > 1 || header.value.len.value() == 0) return false;
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "content-length", 14)) {
             if (++content_length_count > 1) return false;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "connection", 10)) {
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "connection", 10)) {
             if (!request_connection_field_restates_default_persistence(header, &connection_count))
                 return false;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "transfer-encoding", 17) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "te", 2) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "expect", 6) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "upgrade", 7) ||
-                   (options && (http_header_name_eq_ci(name.ptr, name.len, "max-forwards", 12) ||
-                                http_header_name_eq_ci(name.ptr, name.len, "origin", 6) ||
-                                (name.len >= 15 &&
-                                 http_header_name_eq_ci(name.ptr, 15, "access-control-", 15))))) {
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "transfer-encoding", 17) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "te", 2) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "expect", 6) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "upgrade", 7) ||
+                   (options &&
+                    (http_header_name_eq_ci(name.ptr, name.len.value(), "max-forwards", 12) ||
+                     http_header_name_eq_ci(name.ptr, name.len.value(), "origin", 6) ||
+                     (name.len.value() >= 15 &&
+                      http_header_name_eq_ci(name.ptr, 15, "access-control-", 15))))) {
             return false;
         }
     }
@@ -2196,7 +2201,7 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
             return false;
         }
         conn.ws_client_header_len = conn.req_header_end;
-        if (conn.ws_subprotocol.len != 0) {
+        if (conn.ws_subprotocol.len.value() != 0) {
             const u32 kOldHeader = conn.req_header_end;
             const u32 kNewHeader = ws_restrict_subprotocol(
                 conn.recv_slice, kOldHeader, conn.recv_buf.len(), conn.ws_subprotocol);
@@ -2661,35 +2666,40 @@ inline bool http_cache_cors_mutations_admitted(const Connection& conn) {
         const u64 base = reinterpret_cast<u64>(buffer.data());
         // Reject even a zero-length view pointing into a buffer we will rewrite.
         if (begin >= base) return wrapping_sub(begin, base) < buffer.capacity();
-        return value.len > wrapping_sub(base, begin);
+        return value.len.value() > wrapping_sub(base, begin);
     };
     for (u32 i = 0; i < conn.resp_header_mutation_count; ++i) {
         const auto& m = conn.resp_header_mutations[i];
-        if (m.name.ptr == nullptr || (m.value.len != 0 && m.value.ptr == nullptr) ||
+        if (m.name.ptr == nullptr || (m.value.len.value() != 0 && m.value.ptr == nullptr) ||
             aliases_buffer(m.name, conn.send_buf) || aliases_buffer(m.value, conn.send_buf) ||
             aliases_buffer(m.name, conn.response_header_buf) ||
             aliases_buffer(m.value, conn.response_header_buf) ||
             aliases_buffer(m.name, conn.upstream_recv_buf) ||
             aliases_buffer(m.value, conn.upstream_recv_buf))
             return false;
-        const bool vary = http_header_name_eq_ci(m.name.ptr, m.name.len, "vary", 4);
+        const bool vary = http_header_name_eq_ci(m.name.ptr, m.name.len.value(), "vary", 4);
         const bool cors =
-            http_header_name_eq_ci(m.name.ptr, m.name.len, "access-control-allow-origin", 27) ||
             http_header_name_eq_ci(
-                m.name.ptr, m.name.len, "access-control-allow-credentials", 32) ||
-            http_header_name_eq_ci(m.name.ptr, m.name.len, "access-control-allow-methods", 28) ||
-            http_header_name_eq_ci(m.name.ptr, m.name.len, "access-control-allow-headers", 28) ||
-            http_header_name_eq_ci(m.name.ptr, m.name.len, "access-control-max-age", 22) ||
-            http_header_name_eq_ci(m.name.ptr, m.name.len, "access-control-expose-headers", 29);
+                m.name.ptr, m.name.len.value(), "access-control-allow-origin", 27) ||
+            http_header_name_eq_ci(
+                m.name.ptr, m.name.len.value(), "access-control-allow-credentials", 32) ||
+            http_header_name_eq_ci(
+                m.name.ptr, m.name.len.value(), "access-control-allow-methods", 28) ||
+            http_header_name_eq_ci(
+                m.name.ptr, m.name.len.value(), "access-control-allow-headers", 28) ||
+            http_header_name_eq_ci(m.name.ptr, m.name.len.value(), "access-control-max-age", 22) ||
+            http_header_name_eq_ci(
+                m.name.ptr, m.name.len.value(), "access-control-expose-headers", 29);
         const bool remove = m.mode == Mode::Remove;
         if (vary && (m.value.ptr == nullptr ||
-                     !http_header_name_eq_ci(m.value.ptr, m.value.len, "origin", 6)))
+                     !http_header_name_eq_ci(m.value.ptr, m.value.len.value(), "origin", 6)))
             return false;
         if ((!cors || (m.mode != Mode::Set && !remove)) && !(vary && m.mode == Mode::Add))
             return false;
-        if (validate_response_header(
-                m.name.ptr, m.name.len, remove ? "" : m.value.ptr, remove ? 0 : m.value.len) !=
-            HttpHeaderValidation::Ok)
+        if (validate_response_header(m.name.ptr,
+                                     m.name.len.value(),
+                                     remove ? "" : m.value.ptr,
+                                     remove ? 0 : m.value.len.value()) != HttpHeaderValidation::Ok)
             return false;
     }
     return true;
@@ -4539,17 +4549,21 @@ inline bool collect_effective_response_headers(const Connection& conn,
         const auto& mutation = conn.resp_header_mutations[mi];
         const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
         if (validate_response_header(mutation.name.ptr,
-                                     mutation.name.len,
+                                     mutation.name.len.value(),
                                      remove ? "" : mutation.value.ptr,
-                                     remove ? 0 : mutation.value.len) != HttpHeaderValidation::Ok)
+                                     remove ? 0 : mutation.value.len.value()) !=
+            HttpHeaderValidation::Ok)
             return false;
         if (out_suppress_default_content_type != nullptr &&
-            http_header_name_eq_ci(mutation.name.ptr, mutation.name.len, "content-type", 12))
+            http_header_name_eq_ci(
+                mutation.name.ptr, mutation.name.len.value(), "content-type", 12))
             *out_suppress_default_content_type = remove;
         if (mutation.mode != Connection::RespHeaderMutationMode::Add) {
             for (u32 i = 0; i < *out_count;) {
-                if (!http_header_name_eq_ci(
-                        out[i].key_data, out[i].key_len, mutation.name.ptr, mutation.name.len)) {
+                if (!http_header_name_eq_ci(out[i].key_data,
+                                            out[i].key_len,
+                                            mutation.name.ptr,
+                                            mutation.name.len.value())) {
                     i++;
                     continue;
                 }
@@ -4564,8 +4578,8 @@ inline bool collect_effective_response_headers(const Connection& conn,
             if (*out_count >= capacity) return false;
             u32 name_len = 0;
             u32 value_len = 0;
-            if (!range_int(mutation.name.len).to(&name_len) ||
-                !range_int(mutation.value.len).to(&value_len))
+            if (!range_int(mutation.name.len.value()).to(&name_len) ||
+                !range_int(mutation.value.len.value()).to(&value_len))
                 return false;
             out[(*out_count)++] = {mutation.name.ptr, name_len, mutation.value.ptr, value_len};
         }
@@ -4582,7 +4596,7 @@ inline bool response_mutation_survives(const Connection& conn, u32 index) {
         const auto& later = conn.resp_header_mutations[i];
         if (later.mode != Connection::RespHeaderMutationMode::Add &&
             http_header_name_eq_ci(
-                current.name.ptr, current.name.len, later.name.ptr, later.name.len))
+                current.name.ptr, current.name.len.value(), later.name.ptr, later.name.len.value()))
             return false;
     }
     return true;
@@ -4632,19 +4646,21 @@ inline bool build_h1_forward_response_headers(Connection& conn,
         // nomination or negotiated upgrade/WebSocket handshake fields after
         // tunnel mode was chosen from the original upstream response.
         if (conn.resp_status == 101 &&
-            (http_header_name_eq_ci(mutation.name.ptr, mutation.name.len, "connection", 10) ||
-             http_header_name_eq_ci(mutation.name.ptr, mutation.name.len, "upgrade", 7) ||
+            (http_header_name_eq_ci(
+                 mutation.name.ptr, mutation.name.len.value(), "connection", 10) ||
+             http_header_name_eq_ci(mutation.name.ptr, mutation.name.len.value(), "upgrade", 7) ||
              http_header_name_eq_ci(
-                 mutation.name.ptr, mutation.name.len, "sec-websocket-protocol", 22) ||
+                 mutation.name.ptr, mutation.name.len.value(), "sec-websocket-protocol", 22) ||
              http_header_name_eq_ci(
-                 mutation.name.ptr, mutation.name.len, "sec-websocket-extensions", 24) ||
+                 mutation.name.ptr, mutation.name.len.value(), "sec-websocket-extensions", 24) ||
              http_header_name_eq_ci(
-                 mutation.name.ptr, mutation.name.len, "sec-websocket-accept", 20)))
+                 mutation.name.ptr, mutation.name.len.value(), "sec-websocket-accept", 20)))
             return false;
         if (validate_response_header(mutation.name.ptr,
-                                     mutation.name.len,
+                                     mutation.name.len.value(),
                                      remove ? "" : mutation.value.ptr,
-                                     remove ? 0 : mutation.value.len) != HttpHeaderValidation::Ok)
+                                     remove ? 0 : mutation.value.len.value()) !=
+            HttpHeaderValidation::Ok)
             return false;
     }
 
@@ -4742,7 +4758,8 @@ inline bool build_h1_forward_response_headers(Connection& conn,
         for (u32 i = 0; i < conn.resp_header_mutation_count; i++) {
             const auto& mutation = conn.resp_header_mutations[i];
             if (mutation.mode != Connection::RespHeaderMutationMode::Add &&
-                http_header_name_eq_ci(name, name_len, mutation.name.ptr, mutation.name.len))
+                http_header_name_eq_ci(
+                    name, name_len, mutation.name.ptr, mutation.name.len.value()))
                 return true;
         }
         return false;
@@ -4759,7 +4776,7 @@ inline bool build_h1_forward_response_headers(Connection& conn,
             if (http_header_name_eq_ci(reinterpret_cast<const char*>(token),
                                        token_len,
                                        mutation.name.ptr,
-                                       mutation.name.len))
+                                       mutation.name.len.value()))
                 return true;
         }
         return false;
@@ -4882,8 +4899,8 @@ inline bool build_h1_forward_response_headers(Connection& conn,
     for (u32 i = 0; i < conn.resp_header_mutation_count; i++) {
         if (!response_mutation_survives(conn, i)) continue;
         const auto& mutation = conn.resp_header_mutations[i];
-        if (!write(mutation.name.ptr, mutation.name.len) || !write(kColonSpace, 2) ||
-            !write(mutation.value.ptr, mutation.value.len) || !write(kCrLf, 2))
+        if (!write(mutation.name.ptr, mutation.name.len.value()) || !write(kColonSpace, 2) ||
+            !write(mutation.value.ptr, mutation.value.len.value()) || !write(kCrLf, 2))
             return false;
     }
     static const char kConnectionClose[] = "Connection: close\r\n";
@@ -4989,7 +5006,7 @@ void handle_jit_outcome(Loop* loop,
                     format_response_with_body_and_headers(conn,
                                                           outcome.status_code,
                                                           conn.jit_response_body.ptr,
-                                                          conn.jit_response_body.len,
+                                                          conn.jit_response_body.len.value(),
                                                           headers,
                                                           count,
                                                           effective_keep_alive,
@@ -6612,10 +6629,11 @@ inline bool fixed_upload_head_timeout_response_is_stable(const Connection& conn,
     parsed.reset();
     if (parser.parse(response, response_len, &parsed) != ParseStatus::Complete ||
         parser.header_end != response_len || parsed.version != HttpVersion::Http11 ||
-        parsed.status_code != policy.status_code || parsed.reason.len != policy.reason.len ||
-        (policy.reason.len != 0 &&
-         __builtin_memcmp(parsed.reason.ptr, policy.reason.ptr, policy.reason.len) != 0) ||
-        parsed.content_length_count != 1 || parsed.content_length != policy.body.len ||
+        parsed.status_code != policy.status_code ||
+        parsed.reason.len.value() != policy.reason.len.value() ||
+        (policy.reason.len.value() != 0 &&
+         __builtin_memcmp(parsed.reason.ptr, policy.reason.ptr, policy.reason.len.value()) != 0) ||
+        parsed.content_length_count != 1 || parsed.content_length != policy.body.len.value() ||
         parsed.chunked || parsed.headers_truncated)
         return false;
 
@@ -6625,25 +6643,30 @@ inline bool fixed_upload_head_timeout_response_is_stable(const Connection& conn,
     u32 connection_count = 0;
     for (u32 i = 0; i < parsed.header_count; ++i) {
         const Header& header = parsed.headers[i];
-        if (http_header_name_eq_ci(header.name.ptr, header.name.len, "server", 6)) {
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "server", 6)) {
             ++server_count;
-            if (header.value.len != policy.server.len ||
-                (policy.server.len != 0 &&
-                 __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len) != 0))
+            if (header.value.len.value() != policy.server.len.value() ||
+                (policy.server.len.value() != 0 &&
+                 __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len.value()) !=
+                     0))
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "date", 4)) {
+        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "date", 4)) {
             ++date_count;
-            if (header.value.len != 29) return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "content-type", 12)) {
+            if (header.value.len.value() != 29) return false;
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "content-type", 12)) {
             ++content_type_count;
-            if (header.value.len != policy.content_type.len ||
-                (policy.content_type.len != 0 &&
-                 __builtin_memcmp(
-                     header.value.ptr, policy.content_type.ptr, policy.content_type.len) != 0))
+            if (header.value.len.value() != policy.content_type.len.value() ||
+                (policy.content_type.len.value() != 0 &&
+                 __builtin_memcmp(header.value.ptr,
+                                  policy.content_type.ptr,
+                                  policy.content_type.len.value()) != 0))
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "connection", 10)) {
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "connection", 10)) {
             ++connection_count;
-            if (header.value.len != 10 || __builtin_memcmp(header.value.ptr, "keep-alive", 10) != 0)
+            if (header.value.len.value() != 10 ||
+                __builtin_memcmp(header.value.ptr, "keep-alive", 10) != 0)
                 return false;
         }
     }
@@ -7136,13 +7159,15 @@ inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn) {
                 ParseStatus::Complete ||
             timeout_response.version != HttpVersion::Http11 ||
             timeout_response.status_code != timeout.status_code ||
-            timeout_response.reason.len != timeout.reason.len ||
-            (timeout.reason.len != 0 &&
-             __builtin_memcmp(
-                 timeout_response.reason.ptr, timeout.reason.ptr, timeout.reason.len) != 0) ||
+            timeout_response.reason.len.value() != timeout.reason.len.value() ||
+            (timeout.reason.len.value() != 0 &&
+             __builtin_memcmp(timeout_response.reason.ptr,
+                              timeout.reason.ptr,
+                              timeout.reason.len.value()) != 0) ||
             timeout_response.content_length_count != 1 ||
-            timeout_response.content_length != timeout.body.len || timeout_response.chunked ||
-            timeout_response.headers_truncated || timeout_parser.header_end > response_len ||
+            timeout_response.content_length != timeout.body.len.value() ||
+            timeout_response.chunked || timeout_response.headers_truncated ||
+            timeout_parser.header_end > response_len ||
             (suppress_body
                  ? timeout_parser.header_end != response_len
                  : timeout_response.content_length !=
@@ -7174,7 +7199,7 @@ inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn) {
             conn.http1_prebuilt_body_len =
                 (fixed_upload_head || header_only_head_explicit_close ||
                  header_only_head_keep_alive)
-                    ? timeout.body.len
+                    ? timeout.body.len.value()
                     : wrapping_sub(range_int{response_len}.template to<u32>(),
                                    range_int{timeout_parser.header_end}.template to<u32>());
             conn.http1_prebuilt_status = timeout.status_code;
@@ -7688,7 +7713,7 @@ inline bool rewrite_request_line_path(Connection& conn) {
     if (j >= total || buf[j] != ' ') return false;
     const u32 old_len =
         wrapping_sub(range_int{j}.template to<u32>(), range_int{path_start}.template to<u32>());
-    const u32 new_len = conn.req_path_override.len;
+    const u32 new_len = conn.req_path_override.len.value();
     if (new_len == 0) return false;
     const i64 delta = range_int{new_len}.template to<i64>() - range_int{old_len}.template to<i64>();
     if (delta > 0 && range_int{total}.template to<i64>() + delta > (conn.recv_buf.capacity()))
@@ -7761,7 +7786,8 @@ inline bool apply_request_header_overrides(Connection& conn) {
         [&](u32 pos, u32 old_span, const Str& name, const Str& val, bool write_line) -> bool {
         const u32 total = conn.recv_buf.len();
         u32 checked_line_len = 0;
-        if (!request_header_override_line_length(name.len, val.len, &checked_line_len))
+        if (!request_header_override_line_length(
+                name.len.value(), val.len.value(), &checked_line_len))
             return false;
         const u32 ins_len = write_line ? checked_line_len : 0;  // ": " + CRLF
         const i64 delta =
@@ -7781,11 +7807,11 @@ inline bool apply_request_header_overrides(Connection& conn) {
                               tail_length);
         if (write_line) {
             u32 p = pos;
-            for (u32 i = 0; i < name.len; i++)
+            for (u32 i = 0; i < name.len.value(); i++)
                 buf[range_int{p++}.template to<i64>()] = byte_value(name.ptr[i]);
             buf[p++] = ':';
             buf[p++] = ' ';
-            for (u32 i = 0; i < val.len; i++)
+            for (u32 i = 0; i < val.len.value(); i++)
                 buf[range_int{p++}.template to<i64>()] = byte_value(val.ptr[i]);
             buf[p++] = '\r';
             buf[p++] = '\n';
@@ -7826,7 +7852,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
                     wrapping_sub(range_int{colon}.template to<u32>(),
                                  range_int{ls}.template to<u32>()),
                     name.ptr,
-                    name.len)) {
+                    name.len.value())) {
                 *fs = ls;
                 *fe = le;
                 return true;
@@ -7849,7 +7875,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
         if (s.ptr == nullptr) return false;
         const uintptr_t p = reinterpret_cast<uintptr_t>(s.ptr);
         uintptr_t end = 0;
-        if (!raw_byte_span_address_end(s.ptr, s.len, &end)) return true;
+        if (!raw_byte_span_address_end(s.ptr, s.len.value(), &end)) return true;
         return p < kBufHi && end > kBufLo;
     };
 
@@ -7858,15 +7884,15 @@ inline bool apply_request_header_overrides(Connection& conn) {
         const Str val = conn.req_header_overrides[oi].value;
         const bool append = (conn.req_header_append_mask & (1u << oi)) != 0;
         const bool remove = (conn.req_header_remove_mask & (1u << oi)) != 0;
-        if (remove && (append || val.len != 0)) return false;
+        if (remove && (append || val.len.value() != 0)) return false;
         // Validate at the choke point before any byte reaches the wire. The DSL
         // parser already validates literals at compile time, but overrides recorded
         // directly through RIR are otherwise unchecked — an empty/non-tchar name, a
         // value carrying CR/LF or other control bytes (header injection), or a
         // reserved framing name (Content-Length/Transfer-Encoding/Connection) must
         // fail the request closed, never be forwarded.
-        if (name.ptr == nullptr || (val.len != 0 && val.ptr == nullptr)) return false;
-        if (validate_response_header(name.ptr, name.len, val.ptr, val.len) !=
+        if (name.ptr == nullptr || (val.len.value() != 0 && val.ptr == nullptr)) return false;
+        if (validate_response_header(name.ptr, name.len.value(), val.ptr, val.len.value()) !=
             HttpHeaderValidation::Ok)
             return false;
         if (aliases_recv_buf(name) || aliases_recv_buf(val)) return false;
@@ -7879,7 +7905,8 @@ inline bool apply_request_header_overrides(Connection& conn) {
         if (hend < 4 || hend > total) return false;
 
         u32 line_len = 0;
-        if (!request_header_override_line_length(name.len, val.len, &line_len)) return false;
+        if (!request_header_override_line_length(name.len.value(), val.len.value(), &line_len))
+            return false;
         u32 fs = 0, fe = 0, search_from = 0;
         if (remove) {
             // Search again at the deletion point after every splice so adjacent
@@ -8028,11 +8055,11 @@ inline void strip_ws_extensions(Connection& conn) {
     };
     Str target = request.path;
     u32 request_path_len = 0;
-    if (!range_int(request.path.len).to(&request_path_len)) return false;
+    if (!range_int(request.path.len.value()).to(&request_path_len)) return false;
     u32 strip_prefix_len = 0;
     u32 replace_prefix_len = 0;
-    if (!range_int(spec.strip_prefix.len).to(&strip_prefix_len) ||
-        !range_int(spec.replace_prefix.len).to(&replace_prefix_len))
+    if (!range_int(spec.strip_prefix.len.value()).to(&strip_prefix_len) ||
+        !range_int(spec.replace_prefix.len.value()).to(&replace_prefix_len))
         return false;
     if (spec.mode == ForwardTargetTransformMode::NormalizedPrefix) {
         char* normalized = allocate(request_path_len);
@@ -8042,7 +8069,7 @@ inline void strip_ws_extensions(Connection& conn) {
         target = {normalized, length};
     }
     u32 target_len = 0;
-    if (!range_int(target.len).to(&target_len)) return false;
+    if (!range_int(target.len.value()).to(&target_len)) return false;
     u32 path_length = 0;
     while (path_length < target_len && target.ptr[path_length] != '?') path_length++;
     if (strip_prefix_len > path_length ||
@@ -8121,8 +8148,8 @@ inline void strip_ws_extensions(Connection& conn) {
         conn.req_initial_send_len != parser.header_end)
         return false;
     auto header_name_eq = [](const Str& name, const char* literal, u32 literal_len) {
-        if (name.len != literal_len) return false;
-        for (u32 i = 0; i < name.len; i++) {
+        if (name.len.value() != literal_len) return false;
+        for (u32 i = 0; i < name.len.value(); i++) {
             u8 a = byte_value(name.ptr[i]);
             u8 b = byte_value(literal[i]);
             a = ascii_lower(a);
@@ -8140,7 +8167,7 @@ inline void strip_ws_extensions(Connection& conn) {
     if (req.version != HttpVersion::Http11) return false;
 
     u32 target_len = 0;
-    if (!range_int(req.path.len).to(&target_len)) return false;
+    if (!range_int(req.path.len.value()).to(&target_len)) return false;
     u32 target_start;
     if (!byte_span_offset_within(data, total, req.path.ptr, target_len, &target_start))
         return false;
@@ -8184,8 +8211,8 @@ inline void strip_ws_extensions(Connection& conn) {
         config.target_transforms[u32(range_int{conn.target_transform_id}.template to<i64>() - 1)];
     u32 strip_prefix_len = 0;
     u32 replace_prefix_len = 0;
-    if (!range_int(spec.strip_prefix.len).to(&strip_prefix_len) ||
-        !range_int(spec.replace_prefix.len).to(&replace_prefix_len) ||
+    if (!range_int(spec.strip_prefix.len.value()).to(&strip_prefix_len) ||
+        !range_int(spec.replace_prefix.len.value()).to(&replace_prefix_len) ||
         !forward_target_transform_spec_valid(spec) || path_len < strip_prefix_len ||
         __builtin_memcmp(path, spec.strip_prefix.ptr, strip_prefix_len) != 0)
         return false;
@@ -8606,7 +8633,7 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
     ParsedRequest req;
     parser.reset();
     if (parser.parse(data, len, &req) != ParseStatus::Complete || req.path.ptr == nullptr ||
-        req.path.len == 0 || req.path.ptr[0] != '/')
+        req.path.len.value() == 0 || req.path.ptr[0] != '/')
         return RequestPolicyBodyState::Invalid;
     // ID4 (host: .preserve) only: HTTP request targets cannot carry a URI
     // fragment (RFC 7230 §5.3); `apply_preserve_host_lowercase_request_
@@ -9049,7 +9076,7 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     while (line_end + 1 < end && !(line_end[0] == '\r' && line_end[1] == '\n')) line_end++;
     const u8* path_ptr = reinterpret_cast<const u8*>(req.path.ptr);
     if (line_end + 1 >= end || path_ptr < data ||
-        path_ptr + static_cast<i64>(req.path.len) > line_end)
+        path_ptr + static_cast<i64>(req.path.len.value()) > line_end)
         return false;
     const u8* header_end = end - 2;
 
@@ -9327,7 +9354,7 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
         measured_len = 0;
         conn.send_buf.reset();
         const u32 method_prefix = static_cast<u32>(path_ptr - data);
-        if (!append(data, method_prefix) || !append(path_ptr, req.path.len) ||
+        if (!append(data, method_prefix) || !append(path_ptr, req.path.len.value()) ||
             !append_lit(" ", 1) || !append_lit(request_policy_version(policy_id), 8) ||
             !append_lit("\r\n", 2))
             return false;
@@ -9610,7 +9637,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
     while (line_end + 1 < end && !(line_end[0] == '\r' && line_end[1] == '\n')) line_end++;
     const u8* path_ptr = reinterpret_cast<const u8*>(req.path.ptr);
     if ((line_end - data) + 1 >= range_int{parser.header_end}.template to<i64>() ||
-        path_ptr < data || path_ptr + static_cast<i64>(req.path.len) > line_end)
+        path_ptr < data || path_ptr + static_cast<i64>(req.path.len.value()) > line_end)
         return false;
     const bool trim_sp_preserve_htab = request_policy_trims_sp_preserves_htab(policy_id);
     u64 measured_id3_length = 0;
@@ -9639,7 +9666,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
                               static_cast<u8>(ip >> 8),
                               static_cast<u8>(ip)};
         i64 measured =
-            static_cast<i64>(path_ptr - data) + static_cast<i64>(req.path.len) + 1 + 8 + 2;
+            static_cast<i64>(path_ptr - data) + static_cast<i64>(req.path.len.value()) + 1 + 8 + 2;
         measured += 6 + 2;
         for (u8 oi = 0; oi < 4; ++oi) {
             if (oi != 0) ++measured;
@@ -9661,10 +9688,10 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
             const Header& parsed_header = req.headers[measured_index++];
             // Match the parser spans to boundaries already found in this buffer.
             if (colon == measured_hs || colon == measured_le ||
-                parsed_header.name.len != name_len ||
+                parsed_header.name.len.value() != name_len ||
                 parsed_header.name.ptr != reinterpret_cast<const char*>(measured_hs) ||
                 parsed_header.raw_value.ptr != reinterpret_cast<const char*>(colon + 1) ||
-                range_int(parsed_header.raw_value.len).value() != measured_le - (colon + 1))
+                range_int(parsed_header.raw_value.len.value()).value() != measured_le - (colon + 1))
                 return false;
             const bool drop =
                 request_policy_name_eq(measured_hs, name_len, "content-length", 14) ||
@@ -9677,7 +9704,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
                 request_policy_name_eq(measured_hs, name_len, "transfer-encoding", 17);
             if (!drop) {
                 u32 value_start = 0;
-                u32 value_end = parsed_header.raw_value.len;
+                u32 value_end = parsed_header.raw_value.len.value();
                 while (value_start < value_end && parsed_header.raw_value.ptr[value_start] == ' ')
                     ++value_start;
                 while (value_end > value_start &&
@@ -9723,8 +9750,9 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
 
     conn.send_buf.reset();
     const u32 method_prefix = static_cast<u32>(path_ptr - data);
-    if (!append(data, method_prefix) || !append(path_ptr, req.path.len) || !append_lit(" ", 1) ||
-        !append_lit(request_policy_version(policy_id), 8) || !append_lit("\r\n", 2))
+    if (!append(data, method_prefix) || !append(path_ptr, req.path.len.value()) ||
+        !append_lit(" ", 1) || !append_lit(request_policy_version(policy_id), 8) ||
+        !append_lit("\r\n", 2))
         return false;
 
     char authority[32];
@@ -9794,10 +9822,11 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
             if (trim_sp_preserve_htab) {
                 if (parsed_header_index >= req.header_count) return false;
                 const Header& parsed_header = req.headers[parsed_header_index];
-                if (parsed_header.name.len != name_len ||
+                if (parsed_header.name.len.value() != name_len ||
                     parsed_header.name.ptr != reinterpret_cast<const char*>(hs) ||
                     parsed_header.raw_value.ptr != reinterpret_cast<const char*>(value_start) ||
-                    range_int(parsed_header.raw_value.len).value() != value_end - value_start)
+                    range_int(parsed_header.raw_value.len.value()).value() !=
+                        value_end - value_start)
                     return false;
                 while (value_start < value_end && *value_start == ' ') value_start++;
                 while (value_end > value_start && value_end[-1] == ' ') value_end--;
@@ -10578,7 +10607,7 @@ void on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
 // (RFC 7540 §8.1.2.2) and content-length (http2_write_response re-derives it).
 inline bool h2_drop_response_header(Str name) {
     const char* const kName = name.ptr;
-    const u32 kLen = name.len;
+    const u32 kLen = name.len.value();
     return http_header_name_eq_ci(kName, kLen, "connection", 10) ||
            http_header_name_eq_ci(kName, kLen, "keep-alive", 10) ||
            http_header_name_eq_ci(kName, kLen, "proxy-connection", 16) ||
@@ -10594,7 +10623,7 @@ inline bool h2_drop_response_header(Str name) {
 // separated, case-insensitive, with optional surrounding whitespace.
 inline bool h2_name_in_connection_tokens(Str connection_value, Str name) {
     const char* const kV = connection_value.ptr;
-    const u32 kN = connection_value.len;
+    const u32 kN = connection_value.len.value();
     u32 i = 0;
     while (i < kN) {
         while (i < kN && (kV[i] == ' ' || kV[i] == '\t' || kV[i] == ','))
@@ -10610,7 +10639,7 @@ inline bool h2_name_in_connection_tokens(Str connection_value, Str name) {
                                    wrapping_sub(range_int{end}.template to<u32>(),
                                                 range_int{kStart}.template to<u32>()),
                                    name.ptr,
-                                   name.len))
+                                   name.len.value()))
             return true;
     }
     return false;
@@ -10707,19 +10736,20 @@ void h2_proxy_fail(
                 continue;
             const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
             if (validate_response_header(mutation.name.ptr,
-                                         mutation.name.len,
+                                         mutation.name.len.value(),
                                          remove ? "" : mutation.value.ptr,
-                                         remove ? 0 : mutation.value.len) !=
+                                         remove ? 0 : mutation.value.len.value()) !=
                 HttpHeaderValidation::Ok)
                 valid = false;
-            if (remove || h2_is_prohibited_response_header(mutation.name.ptr, mutation.name.len))
+            if (remove ||
+                h2_is_prohibited_response_header(mutation.name.ptr, mutation.name.len.value()))
                 continue;
             if (header_count >= Connection::kMaxRespHeaderMutations) {
                 valid = false;
                 break;
             }
-            headers[header_count++] = {{mutation.name.ptr, mutation.name.len},
-                                       {mutation.value.ptr, mutation.value.len}};
+            headers[header_count++] = {{mutation.name.ptr, mutation.name.len.value()},
+                                       {mutation.value.ptr, mutation.value.len.value()}};
         }
         if (valid)
             h2_emit_response(d, kStreamId, status, headers, header_count, nullptr, 0);
@@ -10788,7 +10818,7 @@ void h2_proxy_finish(Loop* loop,
         // content-length is normally dropped (http2_write_response re-derives it
         // from the DATA body), but a HEAD response carries no DATA, so keep the
         // upstream's so the client learns the corresponding GET body size.
-        if (http_header_name_eq_ci(kName.ptr, kName.len, "content-length", 14)) {
+        if (http_header_name_eq_ci(kName.ptr, kName.len.value(), "content-length", 14)) {
             if (!is_head) continue;
         } else if (h2_drop_response_header(kName)) {
             continue;
@@ -10798,7 +10828,7 @@ void h2_proxy_finish(Loop* loop,
         bool nominated = false;
         for (u32 j = 0; j < resp.header_count && !nominated; j++) {
             if (http_header_name_eq_ci(
-                    resp.headers[j].name.ptr, resp.headers[j].name.len, "connection", 10))
+                    resp.headers[j].name.ptr, resp.headers[j].name.len.value(), "connection", 10))
                 nominated = h2_name_in_connection_tokens(resp.headers[j].value, kName);
         }
         if (nominated) continue;
@@ -10820,16 +10850,19 @@ void h2_proxy_finish(Loop* loop,
             continue;
         const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
         if (validate_response_header(mutation.name.ptr,
-                                     mutation.name.len,
+                                     mutation.name.len.value(),
                                      remove ? "" : mutation.value.ptr,
-                                     remove ? 0 : mutation.value.len) != HttpHeaderValidation::Ok) {
+                                     remove ? 0 : mutation.value.len.value()) !=
+            HttpHeaderValidation::Ok) {
             h2_proxy_fail(loop, conn, 500);
             return;
         }
         if (mutation.mode != Connection::RespHeaderMutationMode::Add) {
             for (u32 i = 0; i < nhdrs;) {
-                if (!http_header_name_eq_ci(
-                        hdrs[i].name.ptr, hdrs[i].name.len, mutation.name.ptr, mutation.name.len)) {
+                if (!http_header_name_eq_ci(hdrs[i].name.ptr,
+                                            hdrs[i].name.len.value(),
+                                            mutation.name.ptr,
+                                            mutation.name.len.value())) {
                     i++;
                     continue;
                 }
@@ -13672,7 +13705,8 @@ inline bool ws_value_has_token(const char* v, u32 vlen, const char* tok, u32 tle
 #endif  // RUT_ENABLE_WEBSOCKET
 
 inline bool response_policy_name_eq(Str name, const char* literal, u32 len) {
-    return name.len == len && http_header_name_eq_ci(name.ptr, name.len, literal, len);
+    return name.len.value() == len &&
+           http_header_name_eq_ci(name.ptr, name.len.value(), literal, len);
 }
 
 // The #252 body slice is eligible for the strict #253 response profile only
@@ -13811,12 +13845,12 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
     bool upgrade_value_nonempty = false;
     for (u32 i = 0; i < req.header_count; i++) {
         if (http_header_name_eq_ci(
-                req.headers[i].name.ptr, req.headers[i].name.len, "upgrade", 7) &&
-            req.headers[i].value.len != 0)
+                req.headers[i].name.ptr, req.headers[i].name.len.value(), "upgrade", 7) &&
+            req.headers[i].value.len.value() != 0)
             upgrade_value_nonempty = true;
     }
     if (req.method != HttpMethod::HEAD || req.version != HttpVersion::Http11 ||
-        req.path.ptr == nullptr || req.path.len == 0 || req.path.ptr[0] != '/' ||
+        req.path.ptr == nullptr || req.path.len.value() == 0 || req.path.ptr[0] != '/' ||
         req.has_content_length || req.chunked ||
         (id4_route ? (req.upgrade && upgrade_value_nonempty)
                    : (req.upgrade || upgrade_value_nonempty)))
@@ -13841,10 +13875,10 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
     for (u32 i = 0; i < req.header_count; i++) {
         const Header& header = req.headers[i];
         const Str name = header.name;
-        if (http_header_name_eq_ci(name.ptr, name.len, "host", 4)) {
+        if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
             if (++host_count > 1) return false;
             host = &header;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "connection", 10)) {
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "connection", 10)) {
             connection_count++;
             if (id4_route) {
                 // ID4's ordinary serializer path
@@ -13882,7 +13916,7 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
                 // physical field, so e.g. `Connection: TE` followed by a
                 // separate `Connection: X-Foo` is the union of both.
                 const char* value_start = header.value.ptr;
-                const char* value_end = value_start + static_cast<i64>(header.value.len);
+                const char* value_end = value_start + static_cast<i64>(header.value.len.value());
                 const char* tok = value_start;
                 while (tok <= value_end) {
                     const char* tok_end = tok;
@@ -13907,10 +13941,11 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
                     tok = tok_end + 1;
                 }
             } else if (connection_count > 1 ||
-                       !((header.value.len == 5 &&
-                          http_header_name_eq_ci(header.value.ptr, header.value.len, "close", 5)) ||
+                       !((header.value.len.value() == 5 &&
+                          http_header_name_eq_ci(
+                              header.value.ptr, header.value.len.value(), "close", 5)) ||
                          (paired_failure && http_connection_value_is_exact_keep_alive(
-                                                header.value.ptr, header.value.len)))) {
+                                                header.value.ptr, header.value.len.value())))) {
                 // Non-ID4 policies keep the original closed contract: at
                 // most one physical `Connection` field, and its value must
                 // be exactly the single literal token `close`, or -- with a
@@ -13918,10 +13953,10 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
                 // HTTP/1.1 default admitted below.
                 return false;
             }
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "content-length", 14) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "transfer-encoding", 17)) {
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "content-length", 14) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "transfer-encoding", 17)) {
             if (!conn.request_policy_id || paired_failure) return false;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "expect", 6)) {
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "expect", 6)) {
             // An empty or OWS-only `Expect` field carries no expectation at
             // all (RFC 9110 defines only the "100-continue" expect-value),
             // matching `inspect_request_policy_body`'s `has_expect`
@@ -13933,12 +13968,12 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
             // already OWS-trimmed by the parser, so a zero length here means
             // exactly that. A semantically present (non-empty) value keeps
             // the original closed contract (Codex round-15 review, PR #696).
-            if (header.value.len != 0) {
+            if (header.value.len.value() != 0) {
                 expect_semantically_present = true;
                 if (!conn.request_policy_id || paired_failure) return false;
             }
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "te", 2) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "upgrade", 7)) {
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "te", 2) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "upgrade", 7)) {
             // ID4's serializer canonicalizes every physical `TE` field
             // regardless of its value and unconditionally strips a bare,
             // non-nominated `Upgrade` field (`drop_fixed` in
@@ -13963,24 +13998,25 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
         }
     }
     auto valid_authority = [](Str value) {
-        if (value.ptr == nullptr || value.len == 0 || value.len > 255) return false;
-        u32 colon = value.len;
-        for (u32 i = 0; i < value.len; i++) {
+        if (value.ptr == nullptr || value.len.value() == 0 || value.len.value() > 255) return false;
+        u32 colon = value.len.value();
+        for (u32 i = 0; i < value.len.value(); i++) {
             const u8 c = static_cast<u8>(value.ptr[i]);
             if (c <= 0x20 || c == 0x7f || c == '/' || c == '?' || c == '#' || c == '@' ||
                 c == '[' || c == ']' || c == ',' || c == '\\')
                 return false;
             if (c == ':') {
-                if (colon != value.len) return false;
+                if (colon != value.len.value()) return false;
                 colon = i;
             }
         }
         if (colon == 0) return false;
-        const bool has_port = colon != value.len;
+        const bool has_port = colon != value.len.value();
         if (has_port) {
-            if (range_int{colon}.template to<i64>() + 1 == (value.len)) return false;
+            if (range_int{colon}.template to<i64>() + 1 == (value.len.value())) return false;
             u32 port = 0;
-            for (u32 i = wrapping_add(range_int{colon}.template to<u32>(), u32{1}); i < value.len;
+            for (u32 i = wrapping_add(range_int{colon}.template to<u32>(), u32{1});
+                 i < value.len.value();
                  i++) {
                 const u8 c = byte_value(value.ptr[i]);
                 if (c < '0' || c > '9' || port > 6553u || (port == 6553u && c > '5')) return false;
@@ -13992,7 +14028,7 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
             }
             if (port == 0) return false;
         }
-        const u32 host_len = has_port ? colon : value.len;
+        const u32 host_len = has_port ? colon : value.len.value();
         for (u32 i = 0; i < host_len; i++) {
             const u8 c = static_cast<u8>(value.ptr[i]);
             const bool alpha_num =
@@ -14021,9 +14057,9 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
     const bool authority_ok =
         host != nullptr &&
         (request_policy_preserves_host(request_policy_id)
-             ? (host->value.len != 0 &&
+             ? (host->value.len.value() != 0 &&
                 request_policy_host_authority_is_valid(reinterpret_cast<const u8*>(host->value.ptr),
-                                                       host->value.len))
+                                                       host->value.len.value()))
              : valid_authority(host->value));
     // A count limit on physical `Connection` fields only applies to non-ID4
     // policies here: ID4 aggregates every physical field above (Codex
@@ -14264,30 +14300,32 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
         route_method_key(request.method) !=
             route_method_key(static_cast<LogHttpMethod>(conn.req_method)) ||
         request.version != HttpVersion::Http11 || request.path.ptr == nullptr ||
-        request.path.len == 0 || request.path.ptr[0] != '/')
+        request.path.len.value() == 0 || request.path.ptr[0] != '/')
         return ResponseReadDeadlineProfile::None;
     u32 host_count = 0;
     u32 connection_count = 0;
     u32 connection_keep_alive_count = 0;
     for (u32 i = 0; i < request.header_count; ++i) {
         const Str name = request.headers[i].name;
-        if (http_header_name_eq_ci(name.ptr, name.len, "host", 4)) {
-            if (++host_count > 1 || request.headers[i].value.len == 0)
+        if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
+            if (++host_count > 1 || request.headers[i].value.len.value() == 0)
                 return ResponseReadDeadlineProfile::None;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "connection", 10)) {
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "connection", 10)) {
             const Header& header = request.headers[i];
-            if (http_connection_value_is_exact_keep_alive(header.value.ptr, header.value.len)) {
+            if (http_connection_value_is_exact_keep_alive(header.value.ptr,
+                                                          header.value.len.value())) {
                 ++connection_keep_alive_count;
-            } else if (header.value.len != 5 ||
-                       !http_header_name_eq_ci(header.value.ptr, header.value.len, "close", 5)) {
+            } else if (header.value.len.value() != 5 ||
+                       !http_header_name_eq_ci(
+                           header.value.ptr, header.value.len.value(), "close", 5)) {
                 return ResponseReadDeadlineProfile::None;
             }
             if (++connection_count > 1) return ResponseReadDeadlineProfile::None;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "content-length", 14) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "transfer-encoding", 17) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "te", 2) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "expect", 6) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "upgrade", 7)) {
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "content-length", 14) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "transfer-encoding", 17) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "te", 2) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "expect", 6) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "upgrade", 7)) {
             return ResponseReadDeadlineProfile::None;
         }
     }
@@ -14365,15 +14403,16 @@ inline bool build_bounded_local_response_bytes(const Connection& conn,
     const bool keep_alive = conn.keep_alive && conn.req_client_keep_alive;
     const auto order_kind = detail::local_reply_header_order_kind(policy.header_order);
     if (order_kind == detail::LocalReplyHeaderOrderKind::Synthesized) {
-        const u32 length_len = strict_response_dec(length, policy.body.len);
+        const u32 length_len = strict_response_dec(length, policy.body.len.value());
         if (!put_lit("HTTP/1.1 ") || !put(reinterpret_cast<const u8*>(status), 3) ||
             !put_lit(" ") ||
-            !put(reinterpret_cast<const u8*>(policy.reason.ptr), policy.reason.len) ||
+            !put(reinterpret_cast<const u8*>(policy.reason.ptr), policy.reason.len.value()) ||
             !put_lit("\r\nServer: ") ||
-            !put(reinterpret_cast<const u8*>(policy.server.ptr), policy.server.len) ||
+            !put(reinterpret_cast<const u8*>(policy.server.ptr), policy.server.len.value()) ||
             !put_lit("\r\nDate: ") || !put(reinterpret_cast<const u8*>(date), date_len) ||
             !put_lit("\r\nContent-Type: ") ||
-            !put(reinterpret_cast<const u8*>(policy.content_type.ptr), policy.content_type.len) ||
+            !put(reinterpret_cast<const u8*>(policy.content_type.ptr),
+                 policy.content_type.len.value()) ||
             !put_lit("\r\nContent-Length: ") ||
             !put(reinterpret_cast<const u8*>(length), length_len) || !put_lit("\r\nConnection: "))
             return false;
@@ -14381,7 +14420,8 @@ inline bool build_bounded_local_response_bytes(const Connection& conn,
         // HEAD suppresses configured representation bytes, while connection:
         // request still follows the parsed client request's lifetime.
         if (!put_lit(keep_alive ? "keep-alive\r\n\r\n" : "close\r\n\r\n") ||
-            (!suppress_body && !put(reinterpret_cast<const u8*>(policy.body.ptr), policy.body.len)))
+            (!suppress_body &&
+             !put(reinterpret_cast<const u8*>(policy.body.ptr), policy.body.len.value())))
             return false;
         *out_len = pos;
         return true;
@@ -14395,21 +14435,23 @@ inline bool build_bounded_local_response_bytes(const Connection& conn,
     // `LengthTypeDateServer` is the bodied shape, e.g. a 503 connect failure
     // (`content-length, content-type, date, server, [connection: close]`).
     if (!put_lit("HTTP/1.1 ") || !put(reinterpret_cast<const u8*>(status), 3) || !put_lit(" ") ||
-        !put(reinterpret_cast<const u8*>(policy.reason.ptr), policy.reason.len) || !put_lit("\r\n"))
+        !put(reinterpret_cast<const u8*>(policy.reason.ptr), policy.reason.len.value()) ||
+        !put_lit("\r\n"))
         return false;
     if (order_kind == detail::LocalReplyHeaderOrderKind::LengthTypeDateServer) {
-        const u32 length_len = strict_response_dec(length, policy.body.len);
+        const u32 length_len = strict_response_dec(length, policy.body.len.value());
         if (!put_lit("content-length: ") || !put(reinterpret_cast<const u8*>(length), length_len) ||
             !put_lit("\r\ncontent-type: ") ||
-            !put(reinterpret_cast<const u8*>(policy.content_type.ptr), policy.content_type.len) ||
+            !put(reinterpret_cast<const u8*>(policy.content_type.ptr),
+                 policy.content_type.len.value()) ||
             !put_lit("\r\ndate: ") || !put(reinterpret_cast<const u8*>(date), date_len) ||
             !put_lit("\r\nserver: ") ||
-            !put(reinterpret_cast<const u8*>(policy.server.ptr), policy.server.len))
+            !put(reinterpret_cast<const u8*>(policy.server.ptr), policy.server.len.value()))
             return false;
     } else {
         if (!put_lit("date: ") || !put(reinterpret_cast<const u8*>(date), date_len) ||
             !put_lit("\r\nserver: ") ||
-            !put(reinterpret_cast<const u8*>(policy.server.ptr), policy.server.len))
+            !put(reinterpret_cast<const u8*>(policy.server.ptr), policy.server.len.value()))
             return false;
     }
     if (!keep_alive && !put_lit("\r\nconnection: close")) return false;
@@ -14417,7 +14459,8 @@ inline bool build_bounded_local_response_bytes(const Connection& conn,
         !put_lit("\r\ncontent-length: 0"))
         return false;
     if (!put_lit("\r\n\r\n")) return false;
-    if (!suppress_body && !put(reinterpret_cast<const u8*>(policy.body.ptr), policy.body.len))
+    if (!suppress_body &&
+        !put(reinterpret_cast<const u8*>(policy.body.ptr), policy.body.len.value()))
         return false;
     *out_len = pos;
     return true;
@@ -14447,7 +14490,7 @@ inline bool build_no_content204_response_bytes(const Connection& conn,
     // overflow u32.
     range_int<0, 65> server_len;
     u32 required = 0;
-    if (!server_len.try_set(policy.server.len) ||
+    if (!server_len.try_set(policy.server.len.value()) ||
         !(range_int{keep_alive ? 98u : 93u} + server_len).to(&required))
         return false;
     if (out_cap < required) return false;
@@ -14471,7 +14514,7 @@ inline bool build_no_content204_response_bytes(const Connection& conn,
         return put(text, static_cast<u32>(__builtin_strlen(text)));
     };
     if (!put_lit("HTTP/1.1 204 No Content\r\nServer: ") ||
-        !put(policy.server.ptr, policy.server.len) || !put_lit("\r\nDate: ") ||
+        !put(policy.server.ptr, policy.server.len.value()) || !put_lit("\r\nDate: ") ||
         !put(date, date_len) || !put_lit("\r\nConnection: ") ||
         !put_lit(keep_alive ? "keep-alive\r\n\r\n" : "close\r\n\r\n") || pos != required)
         return false;
@@ -14656,10 +14699,10 @@ inline bool fixed_upload_head_preconnect_failure_response_is_stable(
     if (parser.parse(response, response_len, &parsed) != ParseStatus::Complete ||
         parser.header_end != response_len || parsed.version != HttpVersion::Http11 ||
         parsed.status_code != kStatusBadGateway || parsed.status_code != policy.status_code ||
-        parsed.reason.len != policy.reason.len ||
-        (parsed.reason.len != 0 &&
-         __builtin_memcmp(parsed.reason.ptr, policy.reason.ptr, parsed.reason.len) != 0) ||
-        parsed.content_length_count != 1 || parsed.content_length != policy.body.len ||
+        parsed.reason.len.value() != policy.reason.len.value() ||
+        (parsed.reason.len.value() != 0 &&
+         __builtin_memcmp(parsed.reason.ptr, policy.reason.ptr, parsed.reason.len.value()) != 0) ||
+        parsed.content_length_count != 1 || parsed.content_length != policy.body.len.value() ||
         parsed.chunked || parsed.headers_truncated)
         return false;
 
@@ -14670,30 +14713,34 @@ inline bool fixed_upload_head_preconnect_failure_response_is_stable(
     const bool keep_alive = conn.keep_alive && conn.req_client_keep_alive;
     for (u32 i = 0; i < parsed.header_count; ++i) {
         const Header& header = parsed.headers[i];
-        if (http_header_name_eq_ci(header.name.ptr, header.name.len, "server", 6)) {
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "server", 6)) {
             ++server_count;
-            if (header.value.len != policy.server.len ||
-                (policy.server.len != 0 &&
-                 __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len) != 0))
+            if (header.value.len.value() != policy.server.len.value() ||
+                (policy.server.len.value() != 0 &&
+                 __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len.value()) !=
+                     0))
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "date", 4)) {
+        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "date", 4)) {
             ++date_count;
             if (require_normalized_date
                     ? !response_read_deadline_http_date_is_normalized(header.value)
-                    : header.value.len != 29)
+                    : header.value.len.value() != 29)
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "content-type", 12)) {
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "content-type", 12)) {
             ++content_type_count;
-            if (header.value.len != policy.content_type.len ||
-                (policy.content_type.len != 0 &&
-                 __builtin_memcmp(
-                     header.value.ptr, policy.content_type.ptr, policy.content_type.len) != 0))
+            if (header.value.len.value() != policy.content_type.len.value() ||
+                (policy.content_type.len.value() != 0 &&
+                 __builtin_memcmp(header.value.ptr,
+                                  policy.content_type.ptr,
+                                  policy.content_type.len.value()) != 0))
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "connection", 10)) {
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "connection", 10)) {
             ++connection_count;
             const char* expected = keep_alive ? "keep-alive" : "close";
             const u32 expected_len = keep_alive ? 10u : 5u;
-            if (header.value.len != expected_len ||
+            if (header.value.len.value() != expected_len ||
                 __builtin_memcmp(header.value.ptr, expected, expected_len) != 0)
                 return false;
         }
@@ -15384,7 +15431,7 @@ inline bool strict_response_forbidden(Str name) {
         response_policy_name_eq(name, "refresh", 7) ||
         response_policy_name_eq(name, "last-modified", 13))
         return true;
-    if (name.len >= 8 && http_header_name_eq_ci(name.ptr, 8, "x-accel-", 8)) return true;
+    if (name.len.value() >= 8 && http_header_name_eq_ci(name.ptr, 8, "x-accel-", 8)) return true;
     return false;
 }
 
@@ -15463,14 +15510,15 @@ struct RedirectAuthorityView {
 };
 
 inline bool redirect_name_eq(Str name, const char* literal, u32 literal_len) {
-    return name.len == literal_len &&
-           http_header_name_eq_ci(name.ptr, name.len, literal, literal_len);
+    return name.len.value() == literal_len &&
+           http_header_name_eq_ci(name.ptr, name.len.value(), literal, literal_len);
 }
 
 inline bool redirect_connection_close(Str value) {
     u32 start = 0;
-    while (start < value.len && (value.ptr[start] == ' ' || value.ptr[start] == '\t')) start++;
-    u32 end = value.len;
+    while (start < value.len.value() && (value.ptr[start] == ' ' || value.ptr[start] == '\t'))
+        start++;
+    u32 end = value.len.value();
     while (end > start && (value.ptr[range_int{end}.template to<i64>() - 1] == ' ' ||
                            value.ptr[range_int{end}.template to<i64>() - 1] == '\t'))
         end--;
@@ -15479,24 +15527,26 @@ inline bool redirect_connection_close(Str value) {
 }
 
 inline bool redirect_authority_syntax_valid(Str value, RedirectAuthorityView* out) {
-    if (out == nullptr || value.ptr == nullptr || value.len == 0 || value.len > 255) return false;
-    u32 colon = value.len;
-    for (u32 i = 0; i < value.len; i++) {
+    if (out == nullptr || value.ptr == nullptr || value.len.value() == 0 || value.len.value() > 255)
+        return false;
+    u32 colon = value.len.value();
+    for (u32 i = 0; i < value.len.value(); i++) {
         const u8 c = static_cast<u8>(value.ptr[i]);
         if (c <= 0x20 || c == 0x7f || c == '/' || c == '?' || c == '#' || c == '@' || c == '[' ||
             c == ']' || c == ',' || c == '\\')
             return false;
         if (c == ':') {
-            if (colon != value.len) return false;
+            if (colon != value.len.value()) return false;
             colon = i;
         }
     }
     if (colon == 0) return false;
-    const bool has_port = colon != value.len;
+    const bool has_port = colon != value.len.value();
     u32 parsed_port = 0;
     if (has_port) {
-        if (range_int{colon}.template to<i64>() + 1 == (value.len)) return false;
-        for (u32 i = wrapping_add(range_int{colon}.template to<u32>(), u32{1}); i < value.len;
+        if (range_int{colon}.template to<i64>() + 1 == (value.len.value())) return false;
+        for (u32 i = wrapping_add(range_int{colon}.template to<u32>(), u32{1});
+             i < value.len.value();
              i++) {
             const u8 c = byte_value(value.ptr[i]);
             if (c < '0' || c > '9') return false;
@@ -15510,7 +15560,7 @@ inline bool redirect_authority_syntax_valid(Str value, RedirectAuthorityView* ou
         }
         if (parsed_port == 0) return false;
     }
-    const u32 host_len = has_port ? colon : value.len;
+    const u32 host_len = has_port ? colon : value.len.value();
     for (u32 i = 0; i < host_len; i++) {
         const u8 c = static_cast<u8>(value.ptr[i]);
         const bool alpha_num =
@@ -15548,7 +15598,7 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
         out_req->version != HttpVersion::Http11 || out_req->has_content_length ||
         out_req->chunked || out_req->upgrade || out_req->has_upgrade_header)
         return false;
-    const u32 target_len = out_req->path.len;
+    const u32 target_len = out_req->path.len.value();
     u32 target_start;
     if (!byte_span_offset_within(conn.recv_buf.data(),
                                  conn.recv_buf.len(),
@@ -15638,11 +15688,11 @@ inline bool build_redirect_response(const Connection& conn,
     u32 content_type_len = 0;
     u32 target_path_len = 0;
     u32 body_bytes = 0;
-    if (!range_int(policy.reason.len).to(&reason_len) ||
-        !range_int(policy.server.len).to(&server_len) ||
-        !range_int(policy.content_type.len).to(&content_type_len) ||
-        !range_int(policy.target_path.len).to(&target_path_len) ||
-        !range_int(policy.body.len).to(&body_bytes))
+    if (!range_int(policy.reason.len.value()).to(&reason_len) ||
+        !range_int(policy.server.len.value()).to(&server_len) ||
+        !range_int(policy.content_type.len.value()).to(&content_type_len) ||
+        !range_int(policy.target_path.len.value()).to(&target_path_len) ||
+        !range_int(policy.body.len.value()).to(&body_bytes))
         return false;
     const u32 date_len = strict_response_date(date, realtime_us());
     const u32 body_len_digits = strict_response_dec(body_len, body_bytes);
@@ -15652,7 +15702,7 @@ inline bool build_redirect_response(const Connection& conn,
 
     const Str location_authority = legacy_profile ? authority.value : policy.static_authority;
     u32 location_authority_len = 0;
-    if (!range_int(location_authority.len).to(&location_authority_len)) return false;
+    if (!range_int(location_authority.len.value()).to(&location_authority_len)) return false;
     const bool append_listener_port = legacy_profile && !authority.has_port;
     const u32 location_query_len = legacy_profile ? query_len : 0;
     static constexpr char kLocationPrefix[] = "\r\nLocation: http://";
@@ -15917,7 +15967,7 @@ inline bool build_upstream_order_response_headers(
     // `parse_response` accepts) is not a rejection here. The control-character
     // scan still runs — it is a no-op on a zero-length reason and still
     // catches a malformed nonempty one before the canonical replacement.
-    for (u32 i = 0; i < resp.reason.len; i++) {
+    for (u32 i = 0; i < resp.reason.len.value(); i++) {
         const u8 c = static_cast<u8>(resp.reason.ptr[i]);
         if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
     }
@@ -15961,8 +16011,9 @@ inline bool build_upstream_order_response_headers(
         const Str name = resp.headers[i].name;
         for (u32 t = 0; t < kEnvoyInlineResponseHeaderCount; t++) {
             const Str inline_name = kEnvoyInlineResponseHeaders[t];
-            if (name.len != inline_name.len ||
-                !http_header_name_eq_ci(name.ptr, name.len, inline_name.ptr, inline_name.len))
+            if (name.len.value() != inline_name.len.value() ||
+                !http_header_name_eq_ci(
+                    name.ptr, name.len.value(), inline_name.ptr, inline_name.len.value()))
                 continue;
             const bool always_dropped = response_policy_name_eq(name, "keep-alive", 10) ||
                                         response_policy_name_eq(name, "upgrade", 7) ||
@@ -15995,8 +16046,8 @@ inline bool build_upstream_order_response_headers(
     char line[3] = {static_cast<char>('0' + resp.status_code / 100),
                     static_cast<char>('0' + (resp.status_code / 10) % 10),
                     static_cast<char>('0' + resp.status_code % 10)};
-    if (!put_lit("HTTP/1.1 ") || !put(line, 3) || !put_lit(" ") || !put(reason.ptr, reason.len) ||
-        !put_lit("\r\n"))
+    if (!put_lit("HTTP/1.1 ") || !put(line, 3) || !put_lit(" ") ||
+        !put(reason.ptr, reason.len.value()) || !put_lit("\r\n"))
         return false;
     bool seen_date = false;
     bool seen_server = false;
@@ -16046,7 +16097,7 @@ inline bool build_upstream_order_response_headers(
         if (is_server) {
             if (seen_server) continue;
             seen_server = true;
-            if (!put_lit("server: ") || !put(policy.server.ptr, policy.server.len) ||
+            if (!put_lit("server: ") || !put(policy.server.ptr, policy.server.len.value()) ||
                 !put_lit("\r\n"))
                 return false;
             continue;
@@ -16060,14 +16111,14 @@ inline bool build_upstream_order_response_headers(
         // byte for byte, a wire mismatch Envoy's header-map serialization
         // does not reproduce.
         u32 start = 0;
-        while (start < h.raw_value.len &&
+        while (start < h.raw_value.len.value() &&
                (h.raw_value.ptr[start] == ' ' || h.raw_value.ptr[start] == '\t'))
             start++;
-        u32 end = h.raw_value.len;
+        u32 end = h.raw_value.len.value();
         while (end > start && (h.raw_value.ptr[range_int{end}.template to<i64>() - 1] == ' ' ||
                                h.raw_value.ptr[range_int{end}.template to<i64>() - 1] == '\t'))
             end--;
-        for (u32 c = 0; c < name.len; c++) {
+        for (u32 c = 0; c < name.len.value(); c++) {
             char lower = name.ptr[c];
             if (lower >= 'A' && lower <= 'Z') lower = static_cast<char>(lower + 32);
             if (!put(&lower, 1)) return false;
@@ -16085,8 +16136,8 @@ inline bool build_upstream_order_response_headers(
         if (date_len == 0 || !put_lit("date: ") || !put(date, date_len) || !put_lit("\r\n"))
             return false;
     }
-    if (!seen_server &&
-        (!put_lit("server: ") || !put(policy.server.ptr, policy.server.len) || !put_lit("\r\n")))
+    if (!seen_server && (!put_lit("server: ") ||
+                         !put(policy.server.ptr, policy.server.len.value()) || !put_lit("\r\n")))
         return false;
     const bool policy_keep_alive =
         policy.connection == ResponsePolicyConnection::KeepAlive ||
@@ -16129,9 +16180,9 @@ inline bool build_strict_response_headers(
         (strict_no_body_metadata ? resp.status_code != 304 || resp.content_length == 0
                                  : resp.status_code == 304) ||
         resp.headers_truncated || resp.content_length < 0 || resp.content_length_count != 1 ||
-        !resp.has_content_length || resp.chunked || resp.reason.len == 0)
+        !resp.has_content_length || resp.chunked || resp.reason.len.value() == 0)
         return false;
-    for (u32 i = 0; i < resp.reason.len; i++) {
+    for (u32 i = 0; i < resp.reason.len.value(); i++) {
         const u8 c = static_cast<u8>(resp.reason.ptr[i]);
         if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
     }
@@ -16167,8 +16218,8 @@ inline bool build_strict_response_headers(
     line[1] = static_cast<char>('0' + (resp.status_code / 10) % 10);
     line[2] = static_cast<char>('0' + resp.status_code % 10);
     if (!put_lit("HTTP/1.1 ") || !put(line, 3) || !put_lit(" ") ||
-        !put(resp.reason.ptr, resp.reason.len) || !put_lit("\r\nServer: ") ||
-        !put(policy.server.ptr, policy.server.len) || !put_lit("\r\nDate: "))
+        !put(resp.reason.ptr, resp.reason.len.value()) || !put_lit("\r\nServer: ") ||
+        !put(policy.server.ptr, policy.server.len.value()) || !put_lit("\r\nDate: "))
         return false;
     char date[32];
     const u32 date_len = strict_response_date(date, realtime_us());
@@ -16177,12 +16228,12 @@ inline bool build_strict_response_headers(
         content_type_count == 1 && !response_policy_hides_header(policy, kContentTypeName);
     if (date_len == 0 || !put(date, date_len) ||
         (emit_content_type &&
-         (!put_lit("\r\nContent-Type: ") || !put(content_type.ptr, content_type.len))) ||
+         (!put_lit("\r\nContent-Type: ") || !put(content_type.ptr, content_type.len.value()))) ||
         !put_lit("\r\nContent-Length: "))
         return false;
     const Str content_length = format_integer(resp.content_length, num);
     range_int<1, __int128_t{kFormatIntegerBufferSize} + 1> content_length_size;
-    if (!content_length_size.try_set(content_length.len) ||
+    if (!content_length_size.try_set(content_length.len.value()) ||
         !put(content_length.ptr, content_length_size.to<u32>()) || !put_lit("\r\nConnection: "))
         return false;
     const bool policy_keep_alive =
@@ -16202,13 +16253,13 @@ inline bool build_strict_response_headers(
             response_policy_name_eq(h.name, "content-type", 12) ||
             response_policy_hides_header(policy, h.name))
             continue;
-        if (!put(h.name.ptr, h.name.len) || !put_lit(": ")) return false;
+        if (!put(h.name.ptr, h.name.len.value()) || !put_lit(": ")) return false;
         range_int<0, __int128_t{UINT32_MAX} + 1> raw_length;
-        if (!raw_length.try_set(h.raw_value.len) ||
-            (h.raw_value.len != 0 && h.raw_value.ptr == nullptr))
+        if (!raw_length.try_set(h.raw_value.len.value()) ||
+            (h.raw_value.len.value() != 0 && h.raw_value.ptr == nullptr))
             return false;
         u32 start = 0;
-        while (start < h.raw_value.len &&
+        while (start < h.raw_value.len.value() &&
                (h.raw_value.ptr[start] == ' ' || h.raw_value.ptr[start] == '\t'))
             start++;
         u32 value_length = 0;
@@ -17173,9 +17224,10 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             output_response.version != HttpVersion::Http11 ||
             output_response.status_code != resp.status_code ||
             output_response.status_code != conn.resp_status ||
-            output_response.reason.len != resp.reason.len ||
-            (resp.reason.len != 0 &&
-             __builtin_memcmp(output_response.reason.ptr, resp.reason.ptr, resp.reason.len) != 0) ||
+            output_response.reason.len.value() != resp.reason.len.value() ||
+            (resp.reason.len.value() != 0 &&
+             __builtin_memcmp(
+                 output_response.reason.ptr, resp.reason.ptr, resp.reason.len.value()) != 0) ||
             output_response.content_length_count != 1 ||
             output_response.content_length != resp.content_length || output_response.chunked ||
             output_parser.header_end != output_len) {
@@ -17355,11 +17407,11 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         for (u32 i = 0; i < resp.header_count; i++) {
             const Str nm = resp.headers[i].name;
             const Str vl = resp.headers[i].value;
-            if (ws_value_has_token(nm.ptr, nm.len, "upgrade", 7)) {
-                if (ws_value_has_token(vl.ptr, vl.len, "websocket", 9))
+            if (ws_value_has_token(nm.ptr, nm.len.value(), "upgrade", 7)) {
+                if (ws_value_has_token(vl.ptr, vl.len.value(), "websocket", 9))
                     conn.resp_upgrade_is_websocket = true;
-            } else if (ws_value_has_token(nm.ptr, nm.len, "sec-websocket-extensions", 24)) {
-                if (vl.len > 0) resp_has_ws_ext = true;
+            } else if (ws_value_has_token(nm.ptr, nm.len.value(), "sec-websocket-extensions", 24)) {
+                if (vl.len.value() > 0) resp_has_ws_ext = true;
             }
         }
         if (conn.is_ws_terminate_route && resp_has_ws_ext && !conn.ws_upstream_deflate.enabled) {

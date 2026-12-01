@@ -186,7 +186,7 @@ TEST(json, integer_encoding_covers_signed_limits) {
     for (const auto& c : cases) {
         char buffer[kFormatIntegerBufferSize];
         u32 text_len = 0;
-        REQUIRE(range_int(c.text.len).to(&text_len));
+        REQUIRE(range_int(c.text.len.value()).to(&text_len));
         json::Writer writer{buffer, text_len};
         Str view;
         i64 scalar = 0;
@@ -305,15 +305,22 @@ TEST(json, edits_preserve_siblings_and_escape_member_names) {
     json::Document document;
     for (const auto& c : cases) {
         char input[json::kMaxBytes];
-        __builtin_memcpy(input, c.input.ptr, c.input.len);
+        __builtin_memcpy(input, c.input.ptr, c.input.len.value());
         char output[json::kMaxBytes];
         json::Writer writer{output};
         Str view{};
         i64 scalar = 0;
-        REQUIRE(json::apply(
-            document, c.op, {input, c.input.len}, c.path, c.value, 0, writer, view, scalar));
+        REQUIRE(json::apply(document,
+                            c.op,
+                            {input, c.input.len.value()},
+                            c.path,
+                            c.value,
+                            0,
+                            writer,
+                            view,
+                            scalar));
         CHECK((Str{output, writer.len}.eq(c.expected)));
-        CHECK((Str{input, c.input.len}.eq(c.input)));
+        CHECK((Str{input, c.input.len.value()}.eq(c.input)));
         REQUIRE(document.parse({output, writer.len}));
     }
 }
@@ -400,20 +407,11 @@ int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
 
-TEST(json, invalid_signed_carriers_fail_before_writing) {
+TEST(json, null_nonempty_carrier_fails_before_writing) {
     char buffer[16]{};
-    json::Writer writer{buffer, sizeof(buffer)};
-    writer.text({"x", -1});
-    CHECK(!writer.ok);
-    CHECK_EQ(writer.len, 0u);
     json::Writer quoted{buffer, sizeof(buffer)};
     CHECK(!json::quote({nullptr, 1}, quoted));
     CHECK_EQ(quoted.len, 0u);
     json::Document doc;
-    CHECK(!doc.parse({"x", INT64_MIN}));
     REQUIRE(doc.parse(lit_str("{}")));
-    CHECK_EQ(doc.pointer({"x", -1}), json::kNone);
-    u32 index = 7;
-    CHECK(!json::Document::index({"x", -1}, &index));
-    CHECK_EQ(index, 7u);
 }

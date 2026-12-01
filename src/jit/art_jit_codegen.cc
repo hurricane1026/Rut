@@ -189,15 +189,15 @@ void emit_child_descent(EmitCtx& c, ArtChildRef child_ref, u32 depth) {
     const Str edge = hdr.edge;
 
     // Edge bound check: depth + edge.len <= eff_len.
-    LLVMValueRef end = LLVMConstInt(c.i32_ty, depth + edge.len, 0);
+    LLVMValueRef end = LLVMConstInt(c.i32_ty, depth + edge.len.value(), 0);
     LLVMValueRef fits = LLVMBuildICmp(c.builder, LLVMIntULE, end, c.eff_len, "edge_fits");
     emit_check_or_break(c, fits, "edge_fits_ok");
 
     // Compare bounded native-width chunks. The full edge length was checked
     // above, so unaligned loads never read beyond the request (including at
     // a guard page). Long compressed edges no longer branch on every byte.
-    for (u32 k = 0; k < edge.len;) {
-        const u32 kRemaining = edge.len - k;
+    for (u32 k = 0; k < edge.len.value();) {
+        const u32 kRemaining = edge.len.value() - k;
         const u32 kWidth = kRemaining >= 8 ? 8 : kRemaining >= 4 ? 4 : kRemaining >= 2 ? 2 : 1;
         u64 expected = 0;
         for (u32 j = 0; j < kWidth; ++j) {
@@ -247,7 +247,7 @@ void emit_child_descent(EmitCtx& c, ArtChildRef child_ref, u32 depth) {
     }
 
     // Recurse: emit dispatch for child's own children.
-    emit_node_dispatch(c, child_ref, depth + edge.len);
+    emit_node_dispatch(c, child_ref, depth + edge.len.value());
 }
 
 // Emit dispatch for `node_ref` at `depth`: read the next byte,

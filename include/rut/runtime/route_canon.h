@@ -69,7 +69,7 @@ inline Str finalize_path_canonical(const char* ptr, u32 len) {
 inline Str canonicalize_request(Str path) {
     if (path.ptr == nullptr) return Str{nullptr, 0};
     u32 hi = 0;
-    while (hi < path.len && path.ptr[hi] != '?' && path.ptr[hi] != '#') hi++;
+    while (hi < path.len.value() && path.ptr[hi] != '?' && path.ptr[hi] != '#') hi++;
     return finalize_path_canonical(path.ptr, hi);
 }
 

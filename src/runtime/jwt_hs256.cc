@@ -24,9 +24,9 @@ bool ranges_overlap(const void* left, u32 left_length, const void* right, u32 ri
 }
 
 bool valid_claim_string(Str value) {
-    if (!value.ptr || value.len <= 0 || value.len > json::kMaxBytes) return false;
+    if (!value.ptr || value.len.value() <= 0 || value.len.value() > json::kMaxBytes) return false;
     u32 position = 0;
-    while (position < value.len) {
+    while (position < value.len.value()) {
         u32 codepoint = 0;
         if (!json::scalar(value, position, codepoint) || codepoint <= 0x1f || codepoint == 0x7f)
             return false;
@@ -81,7 +81,7 @@ bool issue(Str key,
            u32 capacity,
            u32& output_len) {
     output_len = 0;
-    if (!key.ptr || key.len < 32 || key.len > kMaxJwtHs256KeyBytes ||
+    if (!key.ptr || key.len.value() < 32 || key.len.value() > kMaxJwtHs256KeyBytes ||
         !valid_claim_string(subject) || !valid_claim_string(issuer) ||
         !valid_claim_string(audience) || (include_id && !valid_claim_string(token_id)) ||
         (include_scope && !jwt_scope_list_valid(scope)) || unix_seconds <= 0 || ttl_seconds <= 0 ||
@@ -89,10 +89,11 @@ bool issue(Str key,
         return false;
     using InputLength = range_int<0, __int128_t{json::kMaxBytes} + 1>;
     InputLength key_length, subject_length, issuer_length, audience_length, id_length, scope_length;
-    if (!key_length.try_set(key.len) || !subject_length.try_set(subject.len) ||
-        !issuer_length.try_set(issuer.len) || !audience_length.try_set(audience.len) ||
-        (include_id && !id_length.try_set(token_id.len)) ||
-        (include_scope && !scope_length.try_set(scope.len)))
+    if (!key_length.try_set(key.len.value()) || !subject_length.try_set(subject.len.value()) ||
+        !issuer_length.try_set(issuer.len.value()) ||
+        !audience_length.try_set(audience.len.value()) ||
+        (include_id && !id_length.try_set(token_id.len.value())) ||
+        (include_scope && !scope_length.try_set(scope.len.value())))
         return false;
     if (ranges_overlap(output, capacity, key.ptr, key_length.to<u32>()) ||
         ranges_overlap(output, capacity, subject.ptr, subject_length.to<u32>()) ||
@@ -177,7 +178,7 @@ bool issue(Str key,
                                     kSigningInput,
                                     sizeof(kSigningInput) / sizeof(kSigningInput[0]),
                                     reinterpret_cast<const u8*>(key.ptr),
-                                    key.len,
+                                    key.len.value(),
                                     1,
                                     mac,
                                     sizeof(mac),

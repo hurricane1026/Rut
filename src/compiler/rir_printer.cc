@@ -636,7 +636,7 @@ static void print_value_ref(PrintBuf& buf, ValueId vid) {
 
 static void print_quoted_str(PrintBuf& buf, Str s) {
     buf.put('"');
-    for (u32 i = 0; i < s.len; i++) {
+    for (u32 i = 0; i < s.len.value(); i++) {
         auto c = static_cast<unsigned char>(s.ptr[i]);
         switch (c) {
             case '\\':
@@ -669,7 +669,7 @@ static void print_quoted_str(PrintBuf& buf, Str s) {
 
 static void print_redirect_body(PrintBuf& buf, Str body) {
     buf.put_cstr("b\"");
-    for (u32 i = 0; i < body.len; i++) {
+    for (u32 i = 0; i < body.len.value(); i++) {
         const u8 c = static_cast<u8>(body.ptr[i]);
         switch (c) {
             case '\\':
@@ -701,7 +701,7 @@ static void print_redirect_body(PrintBuf& buf, Str body) {
         }
     }
     buf.put_cstr("\" (len=");
-    buf.put_u32(body.len);
+    buf.put_u32(body.len.value());
     buf.put(')');
 }
 

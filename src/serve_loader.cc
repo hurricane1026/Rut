@@ -130,7 +130,7 @@ struct HeapIR {
 void set_load_diag(LoadError& err, const Diagnostic& diag) {
     err.has_diag = true;
     err.diag = diag;
-    u32 n = diag.detail.len;
+    u32 n = diag.detail.len.value();
     if (n >= LoadError::kMaxDetail) n = LoadError::kMaxDetail - 1;
     for (u32 i = 0; i < n; i++) {
         err.detail_buf[i] = diag.detail.ptr ? diag.detail.ptr[i] : '\0';
@@ -147,12 +147,12 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
     const auto contains = [](Span outer, Span inner) {
         return outer.start <= inner.start && inner.start <= inner.end && inner.end <= outer.end;
     };
-    if (source.ptr == nullptr || decl.path.ptr == nullptr || decl.span.end > source.len ||
-        decl.path_span.start > decl.path_span.end || decl.path_span.end > source.len ||
+    if (source.ptr == nullptr || decl.path.ptr == nullptr || decl.span.end > source.len.value() ||
+        decl.path_span.start > decl.path_span.end || decl.path_span.end > source.len.value() ||
         decl.path_token_span.start > decl.path_token_span.end ||
         decl.path_token_span.end - decl.path_token_span.start < 2u ||
-        decl.path_token_span.end > source.len ||
-        decl.path_span.end - decl.path_span.start != decl.path.len ||
+        decl.path_token_span.end > source.len.value() ||
+        decl.path_span.end - decl.path_span.start != decl.path.len.value() ||
         decl.path_token_span.start + 1u != decl.path_span.start ||
         decl.path_span.end + 1u != decl.path_token_span.end ||
         !contains(decl.span, decl.path_field_span) ||
@@ -174,9 +174,9 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
     candidate.present = true;
     candidate.format = decl.format;
     candidate.publication = decl.publication;
-    candidate.path_len = static_cast<u16>(decl.path.len);
-    for (u32 i = 0; i < decl.path.len; i++) candidate.path[i] = decl.path.ptr[i];
-    candidate.path[decl.path.len] = '\0';
+    candidate.path_len = static_cast<u16>(decl.path.len.value());
+    for (u32 i = 0; i < decl.path.len.value(); i++) candidate.path[i] = decl.path.ptr[i];
+    candidate.path[decl.path.len.value()] = '\0';
     if (!access_log_sink_spec_valid(candidate)) return false;
     out = candidate;
     return true;
@@ -402,9 +402,9 @@ bool load_rut_program(const char* path,
                 guards[g].bound = h.len_guards[g].bound;
                 guards[g].verdict = static_cast<u8>(h.len_guards[g].verdict);
                 guards[g].pattern = h.len_guards[g].pattern.ptr;
-                guards[g].pattern_len = h.len_guards[g].pattern.len;
+                guards[g].pattern_len = h.len_guards[g].pattern.len.value();
                 guards[g].value = h.len_guards[g].value.ptr;
-                guards[g].value_len = h.len_guards[g].value.len;
+                guards[g].value_len = h.len_guards[g].value.len.value();
                 guards[g].int_bound = h.len_guards[g].int_bound;
                 guards[g].negate = h.len_guards[g].negate ? 1u : 0u;
                 guards[g].lhs = h.len_guards[g].lhs;
@@ -493,10 +493,10 @@ bool load_rut_program(const char* path,
             if (!addr) return false;
             auto handler = reinterpret_cast<WsMessageHandlerFn>(addr);
             if (http_route_ordinal >= out.config.route_count) return false;
-            if (route.path.len >= RouteEntry::kMaxPathLen) return false;
+            if (route.path.len.value() >= RouteEntry::kMaxPathLen) return false;
             char path[RouteEntry::kMaxPathLen];
-            for (u32 j = 0; j < route.path.len; j++) path[j] = route.path.ptr[j];
-            path[route.path.len] = '\0';
+            for (u32 j = 0; j < route.path.len.value(); j++) path[j] = route.path.ptr[j];
+            path[route.path.len.value()] = '\0';
             const u32 max_msg = route.ws_handler.max_message_size != 0
                                     ? route.ws_handler.max_message_size
                                     : kWsDefaultMaxMessageSize;
@@ -504,16 +504,17 @@ bool load_rut_program(const char* path,
             auto retain_forward_text = [&](u32 index, Str& result, bool binary) {
                 if (index >= route.exprs.len) return false;
                 const auto& expr = route.exprs[index];
-                if (expr.kind != HirExprKind::StrLit || expr.str_value.len > max_msg ||
-                    expr.str_value.len > kWsMaxMessageCapacity ||
-                    (binary ? (!expr.str_value.ptr && expr.str_value.len != 0)
+                if (expr.kind != HirExprKind::StrLit || expr.str_value.len.value() > max_msg ||
+                    expr.str_value.len.value() > kWsMaxMessageCapacity ||
+                    (binary ? (!expr.str_value.ptr && expr.str_value.len.value() != 0)
                             : !ws_valid_text_payload(expr.str_value)))
                     return false;
-                char* bytes = out.rir.arena.alloc_array<char>(expr.str_value.len + 1);
+                char* bytes = out.rir.arena.alloc_array<char>(expr.str_value.len.value() + 1);
                 if (!bytes) return false;
-                for (u32 j = 0; j < expr.str_value.len; j++) bytes[j] = expr.str_value.ptr[j];
-                bytes[expr.str_value.len] = '\0';
-                result = {bytes, expr.str_value.len};
+                for (u32 j = 0; j < expr.str_value.len.value(); j++)
+                    bytes[j] = expr.str_value.ptr[j];
+                bytes[expr.str_value.len.value()] = '\0';
+                result = {bytes, expr.str_value.len.value()};
                 return true;
             };
             auto retain_rewrite = [&](const HirWsTextRewrite& source, WsTextRewrite& result) {
@@ -522,50 +523,57 @@ bool load_rut_program(const char* path,
                         result.source = WsTextSource::Dynamic;
                         return source.prefix_expr == 0xffffffffu &&
                                source.suffix_expr == 0xffffffffu && !source.source_path.ptr &&
-                               !source.source_path.len && ws_valid_text_rewrite(result, max_msg);
+                               !source.source_path.len.value() &&
+                               ws_valid_text_rewrite(result, max_msg);
                     case HirWsTextSource::Literal:
                         result.source = WsTextSource::Literal;
-                        if (source.source_path.ptr || source.source_path.len != 0) return false;
+                        if (source.source_path.ptr || source.source_path.len.value() != 0)
+                            return false;
                         break;
                     case HirWsTextSource::LiteralBinary:
                         result.source = WsTextSource::LiteralBinary;
-                        if (source.source_path.ptr || source.source_path.len != 0) return false;
+                        if (source.source_path.ptr || source.source_path.len.value() != 0)
+                            return false;
                         break;
                     case HirWsTextSource::MessageBytes:
                         result.source = WsTextSource::MessageBytes;
-                        if (source.source_path.ptr || source.source_path.len != 0) return false;
+                        if (source.source_path.ptr || source.source_path.len.value() != 0)
+                            return false;
                         break;
                     case HirWsTextSource::MessageText:
                         result.source = WsTextSource::MessageText;
-                        if (source.source_path.ptr || source.source_path.len != 0) return false;
+                        if (source.source_path.ptr || source.source_path.len.value() != 0)
+                            return false;
                         break;
                     case HirWsTextSource::JsonString:
                     case HirWsTextSource::JsonNumberText: {
                         result.source = source.source == HirWsTextSource::JsonString
                                             ? WsTextSource::JsonString
                                             : WsTextSource::JsonNumberText;
-                        if (source.source_path.len > json::kMaxBytes ||
-                            (!source.source_path.ptr && source.source_path.len))
+                        if (source.source_path.len.value() > json::kMaxBytes ||
+                            (!source.source_path.ptr && source.source_path.len.value()))
                             return false;
-                        char* bytes = out.rir.arena.alloc_array<char>(source.source_path.len + 1);
+                        char* bytes =
+                            out.rir.arena.alloc_array<char>(source.source_path.len.value() + 1);
                         if (!bytes) return false;
-                        for (u32 j = 0; j < source.source_path.len; j++)
+                        for (u32 j = 0; j < source.source_path.len.value(); j++)
                             bytes[j] = source.source_path.ptr[j];
-                        bytes[source.source_path.len] = '\0';
-                        result.source_path = {bytes, source.source_path.len};
+                        bytes[source.source_path.len.value()] = '\0';
+                        result.source_path = {bytes, source.source_path.len.value()};
                         break;
                     }
                     case HirWsTextSource::JsonStringify: {
                         result.source = WsTextSource::JsonStringify;
-                        if (source.source_path.len > json::kMaxBytes ||
-                            (!source.source_path.ptr && source.source_path.len))
+                        if (source.source_path.len.value() > json::kMaxBytes ||
+                            (!source.source_path.ptr && source.source_path.len.value()))
                             return false;
-                        char* bytes = out.rir.arena.alloc_array<char>(source.source_path.len + 1);
+                        char* bytes =
+                            out.rir.arena.alloc_array<char>(source.source_path.len.value() + 1);
                         if (!bytes) return false;
-                        for (u32 j = 0; j < source.source_path.len; j++)
+                        for (u32 j = 0; j < source.source_path.len.value(); j++)
                             bytes[j] = source.source_path.ptr[j];
-                        bytes[source.source_path.len] = '\0';
-                        result.source_path = {bytes, source.source_path.len};
+                        bytes[source.source_path.len.value()] = '\0';
+                        result.source_path = {bytes, source.source_path.len.value()};
                         break;
                     }
                     default:
@@ -597,23 +605,24 @@ bool load_rut_program(const char* path,
                 const auto& expr = route.exprs[index];
                 if (expr.kind != HirExprKind::StrLit || !ws_valid_close_reason(expr.str_value))
                     return false;
-                char* bytes = out.rir.arena.alloc_array<char>(expr.str_value.len + 1);
+                char* bytes = out.rir.arena.alloc_array<char>(expr.str_value.len.value() + 1);
                 if (!bytes) return false;
-                for (u32 j = 0; j < expr.str_value.len; j++) bytes[j] = expr.str_value.ptr[j];
-                bytes[expr.str_value.len] = '\0';
-                result = {bytes, expr.str_value.len};
+                for (u32 j = 0; j < expr.str_value.len.value(); j++)
+                    bytes[j] = expr.str_value.ptr[j];
+                bytes[expr.str_value.len.value()] = '\0';
+                result = {bytes, expr.str_value.len.value()};
                 return true;
             };
             Str subprotocol{};
-            if (route.ws_handler.subprotocol.len != 0) {
+            if (route.ws_handler.subprotocol.len.value() != 0) {
                 const Str kSource = route.ws_handler.subprotocol;
-                if (kSource.len > SlicePool::kSliceSize || !ws_valid_subprotocol(kSource))
+                if (kSource.len.value() > SlicePool::kSliceSize || !ws_valid_subprotocol(kSource))
                     return false;
-                char* bytes = out.rir.arena.alloc_array<char>(kSource.len + 1);
+                char* bytes = out.rir.arena.alloc_array<char>(kSource.len.value() + 1);
                 if (bytes == nullptr) return false;
-                __builtin_memcpy(bytes, kSource.ptr, kSource.len);
-                bytes[kSource.len] = '\0';
-                subprotocol = {bytes, kSource.len};
+                __builtin_memcpy(bytes, kSource.ptr, kSource.len.value());
+                bytes[kSource.len.value()] = '\0';
+                subprotocol = {bytes, kSource.len.value()};
             }
             Str close_reason{};
             if (!retain_close_reason(route.ws_handler.close_reason_expr, close_reason))
@@ -779,9 +788,9 @@ u32 format_load_error(const LoadError& err, char* buf, u32 buf_size) {
             append(buf, buf_size, &pos, " col ");
             append_u32(buf, buf_size, &pos, err.diag.span.col);
         }
-        if (err.diag.detail.len > 0 && err.diag.detail.ptr) {
+        if (err.diag.detail.len.value() > 0 && err.diag.detail.ptr) {
             append(buf, buf_size, &pos, " (");
-            for (u32 i = 0; i < err.diag.detail.len && pos + 1 < buf_size; i++) {
+            for (u32 i = 0; i < err.diag.detail.len.value() && pos + 1 < buf_size; i++) {
                 buf[pos++] = err.diag.detail.ptr[i];
             }
             if (pos + 1 < buf_size) buf[pos++] = ')';

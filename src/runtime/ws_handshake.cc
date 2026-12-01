@@ -18,13 +18,14 @@ constexpr auto kAcceptLength =
 constexpr auto kAcceptCapacity = kAcceptLength + range_int<1, 2>{};
 
 bool name_is(Str name, const char* value, u32 length) {
-    return name.len == length && http_header_name_eq_ci(name.ptr, name.len, value, length);
+    return name.len.value() == length &&
+           http_header_name_eq_ci(name.ptr, name.len.value(), value, length);
 }
 
 Str trim_ows(Str value) {
     if (value.ptr == nullptr) return value;
     u32 start = 0;
-    u32 end = value.len;
+    u32 end = value.len.value();
     while (start < end && (value.ptr[start] == ' ' || value.ptr[start] == '\t')) ++start;
     while (end > start) {
         const char last = *(value.ptr + range_int{end}.index() - 1);
@@ -44,7 +45,7 @@ int base64_value(char value) {
 }
 
 bool key_is_canonical(Str key) {
-    if (key.ptr == nullptr || key.len != 24 || key.ptr[22] != '=' || key.ptr[23] != '=')
+    if (key.ptr == nullptr || key.len.value() != 24 || key.ptr[22] != '=' || key.ptr[23] != '=')
         return false;
     for (i32 i = 0; i < 22; i++)
         if (base64_value(key.ptr[i]) < 0) return false;
@@ -76,8 +77,8 @@ bool tchar(u8 c) {
 }
 
 bool protocol_token_valid(Str token) {
-    if (token.ptr == nullptr || token.len == 0) return false;
-    for (i64 i = 0; i < token.len; i++)
+    if (token.ptr == nullptr || token.len.value() == 0) return false;
+    for (i64 i = 0; i < token.len.value(); i++)
         if (!tchar(byte_value(token.ptr[i]))) return false;
     return true;
 }
@@ -92,13 +93,13 @@ bool protocol_token_valid(Str token) {
         u32 start = 0;
         for (;;) {
             u32 end = start;
-            while (end < header.value.len && header.value.ptr[end] != ',') end++;
+            while (end < header.value.len.value() && header.value.ptr[end] != ',') end++;
             if (i == current_header && start >= current_start) return false;
             const Str kPrevious = trim_ows(header.value.slice(start, end));
-            if (kPrevious.len == candidate.len &&
-                __builtin_memcmp(kPrevious.ptr, candidate.ptr, candidate.len) == 0)
+            if (kPrevious.len.value() == candidate.len.value() &&
+                __builtin_memcmp(kPrevious.ptr, candidate.ptr, candidate.len.value()) == 0)
                 return true;
-            if (end == header.value.len) break;
+            if (end == header.value.len.value()) break;
             start = end;
             ++start;
         }
@@ -114,18 +115,18 @@ bool request_protocols_valid(const ParsedRequest& request, u32* out_canonical_le
         u32 start = 0;
         for (;;) {
             u32 end = start;
-            while (end < header.value.len && header.value.ptr[end] != ',') end++;
+            while (end < header.value.len.value() && header.value.ptr[end] != ',') end++;
             const Str kToken = trim_ows(header.value.slice(start, end));
             if (!protocol_token_valid(kToken) ||
                 token_was_offered_before(request, i, start, kToken))
                 return false;
             u32 token_len = 0;
-            if (!range_int(kToken.len).to(&token_len)) return false;
+            if (!range_int(kToken.len.value()).to(&token_len)) return false;
             const auto separator = canonical_len == 0 ? range_int<0, 2>::constant<0>()
                                                       : range_int<0, 2>::constant<1>();
             if (!(range_int{canonical_len} + separator + range_int{token_len}).to(&canonical_len))
                 return false;
-            if (end == header.value.len) break;
+            if (end == header.value.len.value()) break;
             start = end;
             ++start;
         }
@@ -141,8 +142,8 @@ bool offered_protocol_exists(const u8* storage, u32 offers_len, Str candidate) {
     while (start < offers_len) {
         i64 end = start;
         while (end < offers_len && offers[end] != ',') ++end;
-        if (end - start == range_int{candidate.len}.template to<i64>() &&
-            __builtin_memcmp(offers + start, candidate.ptr, candidate.len) == 0)
+        if (end - start == range_int{candidate.len.value()}.template to<i64>() &&
+            __builtin_memcmp(offers + start, candidate.ptr, candidate.len.value()) == 0)
             return true;
         start = end;
         ++start;
@@ -166,11 +167,11 @@ bool append_request_protocols(const ParsedRequest& request,
         u32 start = 0;
         for (;;) {
             u32 end = start;
-            while (end < kValue.len && kValue.ptr[end] != ',') end++;
+            while (end < kValue.len.value() && kValue.ptr[end] != ',') end++;
             const Str kToken = trim_ows(kValue.slice(start, end));
             if (!protocol_token_valid(kToken)) return false;
             u32 token_len = 0;
-            if (!range_int(kToken.len).to(&token_len)) return false;
+            if (!range_int(kToken.len.value()).to(&token_len)) return false;
             const bool needs_separator = cursor.value() != 0;
             const auto separator =
                 needs_separator ? range_int<0, 2>::constant<1>() : range_int<0, 2>::constant<0>();
@@ -182,7 +183,7 @@ bool append_request_protocols(const ParsedRequest& request,
             if (needs_separator) offers[cursor.index()] = ',';
             __builtin_memcpy(offers + token_start.index(), kToken.ptr, token_len);
             cursor = end_of_token;
-            if (end == kValue.len) break;
+            if (end == kValue.len.value()) break;
             start = end;
             ++start;
         }
@@ -194,7 +195,7 @@ bool append_request_protocols(const ParsedRequest& request,
 bool encode_accept(Str key, u8* out, u32 out_capacity) {
     static constexpr char kGuid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     u32 key_input_len = 0;
-    if (!range_int(key.len).to(&key_input_len)) return false;
+    if (!range_int(key.len.value()).to(&key_input_len)) return false;
     const rut_crypto_span_v1 kParts[] = {{reinterpret_cast<const u8*>(key.ptr), key_input_len},
                                          {reinterpret_cast<const u8*>(kGuid), sizeof(kGuid) - 1}};
     u8 digest[20];
@@ -211,31 +212,33 @@ bool connection_value_is_valid(Str value, bool* has_upgrade) {
     u32 start = 0;
     for (;;) {
         u32 end = start;
-        while (end < value.len && value.ptr[end] != ',') end++;
+        while (end < value.len.value() && value.ptr[end] != ',') end++;
         const Str kItem = trim_ows(value.slice(start, end));
         if (!protocol_token_valid(kItem)) return false;
-        if (kItem.len == 7 && http_header_name_eq_ci(kItem.ptr, kItem.len, "upgrade", 7))
+        if (kItem.len.value() == 7 &&
+            http_header_name_eq_ci(kItem.ptr, kItem.len.value(), "upgrade", 7))
             *has_upgrade = true;
-        if (end == value.len) return true;
+        if (end == value.len.value()) return true;
         start = end;
         ++start;
     }
 }
 
 bool upgrade_protocol_valid(Str protocol, bool* is_websocket) {
-    u32 slash = protocol.len;
-    for (u32 i = 0; i < protocol.len; i++) {
+    u32 slash = protocol.len.value();
+    for (u32 i = 0; i < protocol.len.value(); i++) {
         if (protocol.ptr[i] != '/') continue;
-        if (slash != protocol.len) return false;
+        if (slash != protocol.len.value()) return false;
         slash = i;
     }
     const Str kName = protocol.slice(0, slash);
     if (!protocol_token_valid(kName)) return false;
-    if (slash != protocol.len) {
+    if (slash != protocol.len.value()) {
         ++slash;
-        const Str kVersion = protocol.slice(slash, protocol.len);
+        const Str kVersion = protocol.slice(slash, protocol.len.value());
         if (!protocol_token_valid(kVersion)) return false;
-    } else if (kName.len == 9 && http_header_name_eq_ci(kName.ptr, kName.len, "websocket", 9)) {
+    } else if (kName.len.value() == 9 &&
+               http_header_name_eq_ci(kName.ptr, kName.len.value(), "websocket", 9)) {
         *is_websocket = true;
     }
     return true;
@@ -245,10 +248,10 @@ bool request_upgrade_value_is_valid(Str value, bool* offers_websocket) {
     u32 start = 0;
     for (;;) {
         u32 end = start;
-        while (end < value.len && value.ptr[end] != ',') end++;
+        while (end < value.len.value() && value.ptr[end] != ',') end++;
         const Str kItem = trim_ows(value.slice(start, end));
         if (!upgrade_protocol_valid(kItem, offers_websocket)) return false;
-        if (end == value.len) return true;
+        if (end == value.len.value()) return true;
         start = end;
         ++start;
     }
@@ -274,14 +277,15 @@ WsHandshakeRequestResult ws_prepare_h2_handshake(const ParsedRequest& request,
         }
         if (name_is(h.name, "host", 4)) {
             hosts++;
-            if (!trim_ows(h.value).len) return WsHandshakeRequestResult::BadRequest;
+            if (!trim_ows(h.value).len.value()) return WsHandshakeRequestResult::BadRequest;
         }
     }
     if (hosts != 1 || versions != 1 || !request_protocols_valid(request, offers_len) ||
-        version.len == 0 || version.len > 3 || (version.len > 1 && version.ptr[0] == '0'))
+        version.len.value() == 0 || version.len.value() > 3 ||
+        (version.len.value() > 1 && version.ptr[0] == '0'))
         return WsHandshakeRequestResult::BadRequest;
     i32 number = 0;
-    for (i64 i = 0; i < version.len; ++i) {
+    for (i64 i = 0; i < version.len.value(); ++i) {
         if (version.ptr[i] < '0' || version.ptr[i] > '9')
             return WsHandshakeRequestResult::BadRequest;
         number = number * 10 + (version.ptr[i] - '0');
@@ -330,7 +334,7 @@ WsHandshakeRequestResult ws_prepare_handshake(const u8* request,
     if (parser.parse(request, header_len, &parsed) != ParseStatus::Complete ||
         parser.header_end != header_len || parsed.method != HttpMethod::GET ||
         parsed.version != HttpVersion::Http11 || parsed.path.ptr == nullptr ||
-        parsed.path.len == 0 || parsed.path.ptr[0] != '/' || !parsed.upgrade ||
+        parsed.path.len.value() == 0 || parsed.path.ptr[0] != '/' || !parsed.upgrade ||
         !parsed.has_upgrade_header || !parsed.upgrade_is_websocket || parsed.chunked ||
         parsed.transfer_encoding != RequestTransferEncoding::None ||
         parsed.content_length_count > 1 ||
@@ -347,7 +351,7 @@ WsHandshakeRequestResult ws_prepare_handshake(const u8* request,
     for (i64 i = 0; i < parsed.header_count; i++) {
         const Header& header = parsed.headers[i];
         if (name_is(header.name, "host", 4)) {
-            if (++host_count != 1 || trim_ows(header.value).len == 0)
+            if (++host_count != 1 || trim_ows(header.value).len.value() == 0)
                 return WsHandshakeRequestResult::BadRequest;
         } else if (name_is(header.name, "upgrade", 7)) {
             if (!request_upgrade_value_is_valid(header.value, &upgrade_websocket))
@@ -370,17 +374,18 @@ WsHandshakeRequestResult ws_prepare_handshake(const u8* request,
         version_count != 1 || !key_is_canonical(key) ||
         !request_protocols_valid(parsed, out_offers_len))
         return WsHandshakeRequestResult::BadRequest;
-    if (version.len == 0 || version.len > 3 || (version.len > 1 && version.ptr[0] == '0'))
+    if (version.len.value() == 0 || version.len.value() > 3 ||
+        (version.len.value() > 1 && version.ptr[0] == '0'))
         return WsHandshakeRequestResult::BadRequest;
     i32 version_number = 0;
-    for (i64 i = 0; i < version.len; i++)
+    for (i64 i = 0; i < version.len.value(); i++)
         if (version.ptr[i] < '0' || version.ptr[i] > '9')
             return WsHandshakeRequestResult::BadRequest;
         else
             version_number = version_number * 10 + (version.ptr[i] - '0');
     if (version_number > 255) return WsHandshakeRequestResult::BadRequest;
     if (version_number != 13) return WsHandshakeRequestResult::VersionRequired;
-    if (required_subprotocol.len != 0) {
+    if (required_subprotocol.len.value() != 0) {
         if (!ws_valid_subprotocol(required_subprotocol))
             return WsHandshakeRequestResult::BadRequest;
         bool offered = false;
@@ -390,9 +395,9 @@ WsHandshakeRequestResult ws_prepare_handshake(const u8* request,
             u32 start = 0;
             for (;;) {
                 u32 end = start;
-                while (end < header.value.len && header.value.ptr[end] != ',') end++;
+                while (end < header.value.len.value() && header.value.ptr[end] != ',') end++;
                 offered |= trim_ows(header.value.slice(start, end)).eq(required_subprotocol);
-                if (end == header.value.len) break;
+                if (end == header.value.len.value()) break;
                 start = end;
                 ++start;
             }
@@ -422,7 +427,7 @@ bool ws_handshake_response_matches(const ParsedResponse& response,
         offers_len > (range_int<SlicePool::kSliceSize, __int128_t{SlicePool::kSliceSize} + 1>{} -
                       kAcceptLength)
                          .to<u32>() ||
-        (required_subprotocol.len != 0 && !ws_valid_subprotocol(required_subprotocol)) ||
+        (required_subprotocol.len.value() != 0 && !ws_valid_subprotocol(required_subprotocol)) ||
         response.header_count > kMaxHeaders || response.version != HttpVersion::Http11 ||
         response.status_code != 101 || response.headers_truncated)
         return false;
@@ -435,31 +440,33 @@ bool ws_handshake_response_matches(const ParsedResponse& response,
     u32 protocol_count = 0;
     bool upgrade_ok = false;
     bool connection_upgrade = false;
-    bool protocol_ok = required_subprotocol.len == 0;
+    bool protocol_ok = required_subprotocol.len.value() == 0;
     for (i64 i = 0; i < response.header_count; i++) {
         const Header& header = response.headers[i];
         if (name_is(header.name, "upgrade", 7)) {
             if (++upgrade_count != 1) return false;
             const Str kValue = trim_ows(header.value);
-            upgrade_ok = kValue.len == 9 && http_header_name_eq_ci(kValue.ptr, 9, "websocket", 9);
+            upgrade_ok =
+                kValue.len.value() == 9 && http_header_name_eq_ci(kValue.ptr, 9, "websocket", 9);
         } else if (name_is(header.name, "connection", 10)) {
             if (!connection_value_is_valid(header.value, &connection_upgrade)) return false;
         } else if (name_is(header.name, "sec-websocket-extensions", 24)) {
             const Str kValue = trim_ows(header.value);
-            if (kValue.len != 0 && !upstream_deflate && !opaque_extensions) return false;
+            if (kValue.len.value() != 0 && !upstream_deflate && !opaque_extensions) return false;
         } else if (name_is(header.name, "sec-websocket-accept", 20)) {
             if (++accept_count != 1) return false;
             const Str kValue = trim_ows(header.value);
-            if (kValue.len != kWsHandshakeAcceptLength ||
+            if (kValue.len.value() != kWsHandshakeAcceptLength ||
                 !rut_crypto_equal_v1(
                     reinterpret_cast<const u8*>(kValue.ptr), storage, kWsHandshakeAcceptLength))
                 return false;
         } else if (name_is(header.name, "sec-websocket-protocol", 22)) {
             if (++protocol_count != 1) return false;
             const Str kValue = trim_ows(header.value);
-            protocol_ok = protocol_token_valid(kValue) &&
-                          offered_protocol_exists(storage, offers_len, kValue) &&
-                          (required_subprotocol.len == 0 || kValue.eq(required_subprotocol));
+            protocol_ok =
+                protocol_token_valid(kValue) &&
+                offered_protocol_exists(storage, offers_len, kValue) &&
+                (required_subprotocol.len.value() == 0 || kValue.eq(required_subprotocol));
         }
     }
     const bool kValid =
@@ -475,7 +482,7 @@ u32 ws_build_h1_handshake(const ParsedRequest& request,
                           u32 storage_capacity,
                           u32* offers_len) {
     if (!output || !storage || !offers_len || request.method != HttpMethod::CONNECT ||
-        !request.path.len || request.path.ptr[0] != '/')
+        !request.path.len.value() || request.path.ptr[0] != '/')
         return 0;
     u8 nonce[16];
     u8 key[32];
@@ -488,7 +495,7 @@ u32 ws_build_h1_handshake(const ParsedRequest& request,
     const auto limit = range_int{capacity};
     auto put = [&](Str text) {
         u32 text_len = 0;
-        if (!range_int(text.len).to(&text_len)) return false;
+        if (!range_int(text.len.value()).to(&text_len)) return false;
         const auto end = used + range_int{text_len};
         decltype(used) next;
         if (end.value() < 0 || end.value() > limit.value() || !next.try_set(end.value()))
@@ -521,7 +528,7 @@ u32 ws_restrict_subprotocol(u8* request, u32 header_len, u32 total_len, Str requ
         total_len > SlicePool::kSliceSize || !ws_valid_subprotocol(required_subprotocol))
         return 0;
     u32 required_len = 0;
-    if (!range_int(required_subprotocol.len).to(&required_len)) return 0;
+    if (!range_int(required_subprotocol.len.value()).to(&required_len)) return 0;
     const Str headers{reinterpret_cast<const char*>(request), header_len};
     const auto header_size = range_int{header_len};
     const auto last = (range_int{header_len} - range_int<1, 2>{}).value();
@@ -562,7 +569,7 @@ u32 ws_restrict_subprotocol(u8* request, u32 header_len, u32 total_len, Str requ
                 __builtin_memcpy(request + write, kHeader, sizeof(kHeader) - 1);
                 write += kHeaderBytes;
                 __builtin_memcpy(request + write, required_subprotocol.ptr, required_len);
-                write += range_int{required_subprotocol.len}.template to<i64>();
+                write += range_int{required_subprotocol.len.value()}.template to<i64>();
                 request[write] = '\r';
                 ++write;
                 request[write] = '\n';
@@ -571,8 +578,8 @@ u32 ws_restrict_subprotocol(u8* request, u32 header_len, u32 total_len, Str requ
             }
         } else {
             const auto line = headers.slice(read, next.to<u32>());
-            __builtin_memmove(request + write, line.ptr, line.len);
-            write += range_int{line.len}.template to<i64>();
+            __builtin_memmove(request + write, line.ptr, line.len.value());
+            write += range_int{line.len.value()}.template to<i64>();
         }
         read = next.to<u32>();
     }

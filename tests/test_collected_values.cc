@@ -58,7 +58,7 @@ TEST(collected_values, invalid_signed_leaf_fails_before_allocation_or_publicatio
     REQUIRE(values);
     const u64 before = arena.space_used();
     for (const i64 invalid : {-1L, INT64_MIN}) {
-        const Str value{"x", invalid};
+        const RawStr value{"x", invalid};
         CHECK_FALSE(values->append(&value, sizeof(value)));
         CHECK_EQ(values->count, 0u);
         CHECK_EQ(arena.space_used(), before);
@@ -69,7 +69,7 @@ TEST(collected_values, invalid_signed_leaf_fails_before_allocation_or_publicatio
     CHECK_EQ(values->count, 1u);
     const auto* stored = reinterpret_cast<const Str*>(values->get(0, sizeof(empty)));
     REQUIRE(stored);
-    CHECK_EQ(stored->len, 0);
+    CHECK_EQ(stored->len.value(), 0);
     CHECK(stored->ptr != nullptr);
     arena.destroy();
     pool.destroy();
@@ -92,7 +92,7 @@ TEST(collected_values, exhausted_pool_never_exposes_a_partly_copied_record) {
     CHECK(values->get(1, sizeof(value)) == nullptr);
     const auto* first = static_cast<const Str*>(values->get(0, sizeof(value)));
     REQUIRE(first);
-    CHECK_EQ(first->len, sizeof(text));
+    CHECK_EQ(first->len.value(), sizeof(text));
     CHECK_EQ(first->ptr[0], 'x');
     arena.destroy();
     pool.destroy();
@@ -124,8 +124,6 @@ TEST(bytes_concat, guarded_binary_views_are_copied_and_limits_fail_closed) {
     CHECK(first != second);
     CHECK(concat_bytes(&arena, {first, 3}, {first, 3}, 5) == nullptr);
     CHECK(concat_bytes(&arena, {nullptr, 1}, {}, 8192) == nullptr);
-    CHECK(concat_bytes(&arena, {"x", -1}, {}, 8192) == nullptr);
-    CHECK(concat_bytes(&arena, {}, {"x", INT64_MIN}, 8192) == nullptr);
     CHECK(concat_bytes(&arena, {"x", INT64_MAX}, {}, 8192) == nullptr);
     CHECK(concat_bytes(&arena, {}, {}, 0) == nullptr);
     CHECK(concat_bytes(&arena, {}, {}, 8193) == nullptr);

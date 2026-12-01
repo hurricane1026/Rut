@@ -44,18 +44,18 @@ enum class ExactPathNormalizationResult : u8 {
                                                                                char* output,
                                                                                u32 output_capacity,
                                                                                u32* output_len) {
-    if (raw.ptr == nullptr || raw.len <= 0 || output == nullptr || output_len == nullptr)
+    if (raw.ptr == nullptr || raw.len.value() <= 0 || output == nullptr || output_len == nullptr)
         return ExactPathNormalizationResult::InvalidInput;
 
     const uintptr_t raw_begin = reinterpret_cast<uintptr_t>(raw.ptr);
     uintptr_t raw_end = 0;
-    if (!raw_byte_span_address_end(raw.ptr, raw.len, &raw_end))
+    if (!raw_byte_span_address_end(raw.ptr, raw.len.value(), &raw_end))
         return ExactPathNormalizationResult::InvalidInput;
 
     if (raw.ptr[0] != '/') return ExactPathNormalizationResult::InvalidInput;
 
     i64 path_end = 0;
-    while (path_end < raw.len && raw.ptr[path_end] != '?') {
+    while (path_end < raw.len.value() && raw.ptr[path_end] != '?') {
         const u8 byte = byte_value(raw.ptr[path_end]);
         if (raw.ptr[path_end] == '#' || byte < 0x20 || byte == 0x7f)
             return ExactPathNormalizationResult::InvalidInput;

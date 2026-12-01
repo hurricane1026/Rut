@@ -861,9 +861,9 @@ static u16 h2_staged_status(const u8* data, u32 len, u32 stream_id) {
                 return 0;
             for (u32 i = 0; i < count; i++) {
                 if (!headers[i].name.eq({":status", 7})) continue;
-                if (headers[i].value.len != 3) return 0;
+                if (headers[i].value.len.value() != 3) return 0;
                 u16 status = 0;
-                for (u32 j = 0; j < headers[i].value.len; j++) {
+                for (u32 j = 0; j < headers[i].value.len.value(); j++) {
                     if (headers[i].value.ptr[j] < '0' || headers[i].value.ptr[j] > '9') return 0;
                     status = static_cast<u16>(status * 10 + headers[i].value.ptr[j] - '0');
                 }
@@ -1085,17 +1085,6 @@ TEST(header_validation, failure_policy_rejects_negative_string_lengths) {
     policy.server = lit_str("rut");
     policy.body = lit_str("");
     REQUIRE(forward_failure_policy_spec_shape_valid(policy));
-    for (const i64 invalid : {-1L, INT64_MIN}) {
-        CHECK_FALSE(failure_policy_safe_text({"x", invalid}, 8, false));
-        CHECK_FALSE(failure_policy_safe_text({"x", invalid}, 8, true));
-        CHECK_FALSE(failure_policy_safe_body({"x", invalid}));
-        for (Str* field : {&policy.reason, &policy.content_type, &policy.server, &policy.body}) {
-            const Str saved = *field;
-            *field = {"x", invalid};
-            CHECK_FALSE(forward_failure_policy_spec_shape_valid(policy));
-            *field = saved;
-        }
-    }
     CHECK_FALSE(failure_policy_safe_text({nullptr, 0}, 8));
     CHECK_FALSE(failure_policy_safe_text({"", 0}, 8));
     CHECK(failure_policy_safe_text({nullptr, 0}, 8, true));
@@ -1931,7 +1920,7 @@ TEST(response_policy, upstream_header_order_accepts_empty_upstream_reason) {
     REQUIRE_EQ(
         parser.parse(reinterpret_cast<const u8*>(kUpstream), sizeof(kUpstream) - 1u, &response),
         ParseStatus::Complete);
-    REQUIRE_EQ(response.reason.len, 0u);
+    REQUIRE_EQ(response.reason.len.value(), 0u);
     REQUIRE(build_strict_response_headers(conn, config, response));
     CHECK(buf_has(
         conn.response_header_buf.data(), conn.response_header_buf.len(), "HTTP/1.1 200 OK\r\n"));
@@ -2247,7 +2236,7 @@ TEST(response_policy, upstream_header_order_rejects_duplicate_of_every_inline_he
 
     for (u32 t = 0; t < kEnvoyInlineResponseHeaderCount; t++) {
         const Str name = kEnvoyInlineResponseHeaders[t];
-        const std::string name_str(name.ptr, name.len);
+        const std::string name_str(name.ptr, name.len.value());
         // `keep-alive`, `upgrade`, and `proxy-connection` are always dropped
         // by the fixed hop-by-hop set before serialization (never forwarded,
         // `hide_headers` or not), so a duplicate of one of them can never
@@ -2458,7 +2447,8 @@ TEST(response_policy, kEnvoyInlineResponseHeaders_matches_full_envoy_inline_inve
     auto in_table = [&](const Str& name) {
         for (u32 t = 0; t < kEnvoyInlineResponseHeaderCount; t++) {
             const Str& tn = kEnvoyInlineResponseHeaders[t];
-            if (tn.len == name.len && http_header_name_eq_ci(tn.ptr, tn.len, name.ptr, name.len))
+            if (tn.len.value() == name.len.value() &&
+                http_header_name_eq_ci(tn.ptr, tn.len.value(), name.ptr, name.len.value()))
                 return true;
         }
         return false;
@@ -2466,7 +2456,8 @@ TEST(response_policy, kEnvoyInlineResponseHeaders_matches_full_envoy_inline_inve
     auto is_excluded = [&](const Str& name) {
         for (const char* ex : kDeliberatelyExcluded) {
             const u32 exlen = static_cast<u32>(__builtin_strlen(ex));
-            if (exlen == name.len && http_header_name_eq_ci(ex, exlen, name.ptr, name.len))
+            if (exlen == name.len.value() &&
+                http_header_name_eq_ci(ex, exlen, name.ptr, name.len.value()))
                 return true;
         }
         return false;
@@ -2724,8 +2715,8 @@ TEST(response_policy, upstream_header_order_canonical_reason_covers_admitted_dom
     for (const auto& s : kSpots) {
         Str out{};
         REQUIRE(canonical_status_reason(s.code, &out));
-        CHECK_EQ(out.len, static_cast<u32>(__builtin_strlen(s.reason)));
-        CHECK(__builtin_memcmp(out.ptr, s.reason, out.len) == 0);
+        CHECK_EQ(out.len.value(), static_cast<u32>(__builtin_strlen(s.reason)));
+        CHECK(__builtin_memcmp(out.ptr, s.reason, out.len.value()) == 0);
 
         std::string line;
         REQUIRE(status_line_for(s.code, &line));
@@ -2854,8 +2845,8 @@ TEST(response_policy, upstream_header_order_canonical_reason_matches_full_envoy_
     for (const auto& e : kFullEnvoyCodeEnum) {
         Str out{};
         REQUIRE(canonical_status_reason(e.code, &out));
-        CHECK_EQ(out.len, static_cast<u32>(__builtin_strlen(e.reason)));
-        CHECK(__builtin_memcmp(out.ptr, e.reason, out.len) == 0);
+        CHECK_EQ(out.len.value(), static_cast<u32>(__builtin_strlen(e.reason)));
+        CHECK(__builtin_memcmp(out.ptr, e.reason, out.len.value()) == 0);
     }
 
     // Every three-digit value NOT in the enum -- including the two the
@@ -2867,13 +2858,13 @@ TEST(response_policy, upstream_header_order_canonical_reason_matches_full_envoy_
         const std::string expected = expected_reason_for(static_cast<u16>(code));
         Str out{};
         REQUIRE(canonical_status_reason(static_cast<u16>(code), &out));
-        CHECK_EQ(out.len, static_cast<u32>(expected.size()));
-        CHECK(__builtin_memcmp(out.ptr, expected.data(), out.len) == 0);
+        CHECK_EQ(out.len.value(), static_cast<u32>(expected.size()));
+        CHECK(__builtin_memcmp(out.ptr, expected.data(), out.len.value()) == 0);
     }
     for (u16 code : {418, 451}) {
         Str out{};
         REQUIRE(canonical_status_reason(code, &out));
-        CHECK_EQ(out.len, 7u);
+        CHECK_EQ(out.len.value(), 7u);
         CHECK(__builtin_memcmp(out.ptr, "Unknown", 7) == 0);
     }
 }
@@ -11495,7 +11486,8 @@ TEST(http2, connect_fail_502_commits_chain_headers_only_for_connect_failure) {
         if (headers[i].name.eq({"access-control-allow-origin", 27})) {
             saw_origin = headers[i].value.eq({kOrigin, sizeof(kOrigin) - 1});
         }
-        if (headers[i].name.eq({"x-large-cors", 12})) saw_large = headers[i].value.len == 480;
+        if (headers[i].name.eq({"x-large-cors", 12}))
+            saw_large = headers[i].value.len.value() == 480;
     }
     CHECK(saw_origin);
     CHECK(saw_large);
@@ -17311,7 +17303,7 @@ TEST(rate_limit_key, query_uses_full_target_not_capped_path) {
 
     // Read from the full request target in req_buf, not the truncated path.
     CHECK(query_value(in, "uid", 3).eq(Str{"42", 2}));
-    CHECK(request_target(in).len > 36u);  // full target, not the ~34-byte capped path
+    CHECK(request_target(in).len.value() > 36u);  // full target, not the ~34-byte capped path
 
     // Fallback to the (capped) path when req_buf is unavailable: the value past
     // the cutoff is then invisible — exactly the bug the full-target read fixes.
@@ -23482,44 +23474,11 @@ static StrictLocalResponsePolicySpec make_representation200_policy() {
     return policy;
 }
 
-TEST(header_validation, policy_helpers_reject_negative_string_lengths) {
+TEST(header_validation, policy_helpers_accept_bounded_bodies) {
     auto strict = make_representation200_policy();
     auto redirect = make_test_redirect_policy();
     REQUIRE(strict_local_response_policy_profile(strict) != StrictLocalResponseProfile::Invalid);
     REQUIRE(redirect_policy_spec_valid(redirect));
-    for (const i64 invalid : {-1L, INT64_MIN}) {
-        CHECK_FALSE(strict_local_response_safe_text({"a", invalid}, 8));
-        CHECK_FALSE(strict_local_response_body_valid({"a", invalid}));
-        CHECK_FALSE(redirect_policy_safe_text({"a", invalid}, 8));
-        CHECK_FALSE(redirect_policy_safe_target_path({"/", invalid}));
-        CHECK_FALSE(redirect_policy_safe_static_authority({"a", invalid}));
-        CHECK_FALSE(redirect_policy_safe_body({"a", invalid}));
-        CHECK_FALSE(forward_target_valid({"/", invalid}));
-        CHECK_FALSE(route_host_pattern_valid({"a", invalid}));
-        CHECK_FALSE(active_health_host_valid({"a", invalid}));
-        CHECK_FALSE(http_query_name_valid({"q", invalid}));
-        char host[254]{};
-        u16 host_len = 123;
-        CHECK_FALSE(route_host_from_authority({"a", invalid}, host, &host_len));
-        CHECK_EQ(host_len, 0u);
-        for (Str* field : {&strict.reason, &strict.server, &strict.body}) {
-            const Str saved = *field;
-            *field = {"a", invalid};
-            CHECK(strict_local_response_policy_profile(strict) ==
-                  StrictLocalResponseProfile::Invalid);
-            *field = saved;
-        }
-        for (Str* field : {&redirect.reason,
-                           &redirect.server,
-                           &redirect.content_type,
-                           &redirect.target_path,
-                           &redirect.body}) {
-            const Str saved = *field;
-            *field = {"/", invalid};
-            CHECK_FALSE(redirect_policy_spec_valid(redirect));
-            *field = saved;
-        }
-    }
     CHECK(strict_local_response_body_valid({nullptr, 0}));
     CHECK(strict_local_response_body_valid({"", 0}));
     CHECK(redirect_policy_safe_body({nullptr, 0}));
@@ -23584,7 +23543,7 @@ static bool normalize_strict_local_response_date(u8* wire, u32 wire_len) {
 
 static std::string expected_no_content204_wire(Str server, bool keep_alive) {
     std::string wire = "HTTP/1.1 204 No Content\r\nServer: ";
-    wire.append(server.ptr, server.len);
+    wire.append(server.ptr, server.len.value());
     wire += "\r\nDate: XXXXXXXXXXXXXXXXXXXXXXXXXXXXX\r\nConnection: ";
     wire += keep_alive ? "keep-alive\r\n\r\n" : "close\r\n\r\n";
     return wire;
@@ -25498,7 +25457,7 @@ TEST(exact_local_response,
             REQUIRE_EQ(parsed.version, HttpVersion::Http11);
             REQUIRE(parsed.path.eq(expected_target));
             REQUIRE_EQ(parsed.path_canon.ptr, nullptr);
-            REQUIRE_EQ(parsed.path_canon.len, 0u);
+            REQUIRE_EQ(parsed.path_canon.len.value(), 0u);
             REQUIRE_FALSE(parsed.target_has_fragment);
             REQUIRE(parsed.connection_close);
             REQUIRE_FALSE(parsed.has_content_length);
@@ -27947,7 +27906,7 @@ TEST(unmatched_local_response, no_content204_serializer_exact_bytes_capacity_and
         u8 wire[256];
         __builtin_memset(wire, 0xa5, sizeof(wire));
         u32 wire_len = 777;
-        const u32 expected_len = (test.expected_keep_alive ? 98u : 93u) + policy.server.len;
+        const u32 expected_len = (test.expected_keep_alive ? 98u : 93u) + policy.server.len.value();
         REQUIRE(detail::build_no_content204_response_bytes(
             conn, policy, false, wire, sizeof(wire), &wire_len));
         CHECK_EQ(wire_len, expected_len);
@@ -27966,7 +27925,7 @@ TEST(unmatched_local_response, no_content204_serializer_exact_bytes_capacity_and
 
     conn.keep_alive = false;
     conn.req_client_keep_alive = false;
-    const u32 exact_len = 93u + policy.server.len;
+    const u32 exact_len = 93u + policy.server.len.value();
     u8 exact[256];
     __builtin_memset(exact, 0xa5, sizeof(exact));
     u32 exact_output_len = 99;
@@ -28142,7 +28101,7 @@ TEST(unmatched_local_response,
         boundary.server = {server.data(), static_cast<u32>(server.size())};
         REQUIRE_EQ(strict_local_response_policy_profile(boundary),
                    StrictLocalResponseProfile::NoContent204);
-        const u32 expected_len = 93u + boundary.server.len;
+        const u32 expected_len = 93u + boundary.server.len.value();
         __builtin_memset(output, 0xa5, sizeof(output));
         u32 output_len = 99;
         REQUIRE(detail::build_no_content204_response_bytes(
@@ -28259,7 +28218,7 @@ TEST(unmatched_local_response,
     u32 direct_output_len = 0;
     REQUIRE(detail::build_no_content204_response_bytes(
         serializer_conn, policy, false, output, sizeof(output), &direct_output_len));
-    CHECK_EQ(direct_output_len, 93u + policy.server.len);
+    CHECK_EQ(direct_output_len, 93u + policy.server.len.value());
     REQUIRE(normalize_strict_local_response_date(output, direct_output_len));
     const auto direct_expected = expected_no_content204_wire(policy.server, false);
     REQUIRE_EQ(direct_expected.size(), direct_output_len);
@@ -32747,7 +32706,7 @@ TEST(raw_request_target_witness, http_version_wire_and_metadata_are_bound_fail_c
         const auto witness = c.checked_raw_request_target();
         CHECK_EQ(witness.state, RawRequestTargetWitnessState::Invalid);
         CHECK_EQ(witness.target.ptr, nullptr);
-        CHECK_EQ(witness.target.len, 0u);
+        CHECK_EQ(witness.target.len.value(), 0u);
     };
 
     static constexpr char kHttp10[] = "GET /version//raw?x=%2F HTTP/1.0\r\nHost: x\r\n\r\n";
@@ -33092,7 +33051,7 @@ TEST(metadata, fallback_non_origin_form_clears_canon) {
     CHECK_EQ(c->req_method, static_cast<u8>(LogHttpMethod::Get));
     // …but canon view cleared because the target wasn't origin-form.
     CHECK_EQ(c->req_path_canon.ptr, static_cast<const char*>(nullptr));
-    CHECK_EQ(c->req_path_canon.len, 0u);
+    CHECK_EQ(c->req_path_canon.len.value(), 0u);
 }
 
 TEST(metadata, total_garbage_keeps_default_root_canon) {
@@ -33120,7 +33079,7 @@ TEST(metadata, total_garbage_keeps_default_root_canon) {
     // len 0 (the canonical view of "/").
     CHECK_EQ(c->req_path[0], '/');
     CHECK(c->req_path_canon.ptr != nullptr);
-    CHECK_EQ(c->req_path_canon.len, 0u);
+    CHECK_EQ(c->req_path_canon.len.value(), 0u);
 }
 
 TEST(metadata, various_http_methods) {
@@ -67607,7 +67566,7 @@ TEST(response_buffering_explicit_close,
         REQUIRE_EQ(parser.header_end, conn.http1_prebuilt_header_end);
         REQUIRE_EQ(parsed.header_count, 5u);
         REQUIRE_EQ(parsed.status_code, 504u);
-        REQUIRE_EQ(parsed.reason.len, sizeof("Gateway Time-out") - 1u);
+        REQUIRE_EQ(parsed.reason.len.value(), sizeof("Gateway Time-out") - 1u);
         CHECK_EQ(__builtin_memcmp(
                      parsed.reason.ptr, "Gateway Time-out", sizeof("Gateway Time-out") - 1u),
                  0);
@@ -67617,15 +67576,17 @@ TEST(response_buffering_explicit_close,
             u32 count = 0;
             for (u32 i = 0; i < parsed.header_count; ++i) {
                 if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
-                                            parsed.headers[i].name.len,
+                                            parsed.headers[i].name.len.value(),
                                             name,
                                             static_cast<u32>(__builtin_strlen(name))))
                     continue;
                 ++count;
-                CHECK_EQ(parsed.headers[i].value.len, static_cast<u32>(__builtin_strlen(value)));
-                CHECK_EQ(__builtin_memcmp(
-                             parsed.headers[i].value.ptr, value, parsed.headers[i].value.len),
-                         0);
+                CHECK_EQ(parsed.headers[i].value.len.value(),
+                         static_cast<u32>(__builtin_strlen(value)));
+                CHECK_EQ(
+                    __builtin_memcmp(
+                        parsed.headers[i].value.ptr, value, parsed.headers[i].value.len.value()),
+                    0);
             }
             CHECK_EQ(count, 1u);
         };
@@ -71583,7 +71544,7 @@ TEST(response_read_deadline_get_304_metadata,
         ParseStatus::Complete);
     CHECK_EQ(parser.header_end, conn.response_header_buf.len());
     CHECK_EQ(parsed.status_code, 304u);
-    CHECK_EQ(parsed.reason.len, 12u);
+    CHECK_EQ(parsed.reason.len.value(), 12u);
     CHECK_EQ(__builtin_memcmp(parsed.reason.ptr, "Not Modified", 12), 0);
     CHECK_EQ(parsed.content_length_count, 1u);
     CHECK_EQ(parsed.content_length, 12u);
@@ -73172,11 +73133,6 @@ TEST(response_buffering_runtime,
                     .ok);
     CHECK_FALSE(response_policy_safe_content_type({"a\x01z", 3}));
     CHECK_FALSE(response_policy_safe_content_type({"a\x7fz", 3}));
-    for (const i64 invalid : {-1L, INT64_MIN}) {
-        CHECK_FALSE(response_policy_safe_server({"x", invalid}));
-        CHECK_FALSE(response_policy_safe_header_name({"x", invalid}));
-        CHECK_FALSE(response_policy_safe_content_type({"x", invalid}));
-    }
     std::string control = "Content-Type: a";
     control.push_back(static_cast<char>(0x01));
     control += "z\r\n";
@@ -74800,11 +74756,13 @@ TEST(response_buffering_runtime,
                 const u32 name_len = static_cast<u32>(__builtin_strlen(name));
                 const u32 value_len = static_cast<u32>(__builtin_strlen(value));
                 for (u32 i = 0; i < parsed.header_count; ++i) {
-                    if (!http_header_name_eq_ci(
-                            parsed.headers[i].name.ptr, parsed.headers[i].name.len, name, name_len))
+                    if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
+                                                parsed.headers[i].name.len.value(),
+                                                name,
+                                                name_len))
                         continue;
                     ++count;
-                    CHECK_EQ(parsed.headers[i].value.len, value_len);
+                    CHECK_EQ(parsed.headers[i].value.len.value(), value_len);
                     CHECK_EQ(__builtin_memcmp(parsed.headers[i].value.ptr, value, value_len), 0);
                 }
                 CHECK_EQ(count, 1u);
@@ -74815,13 +74773,13 @@ TEST(response_buffering_runtime,
             exact_header("x-pinned", "exact");
             for (u32 i = 0; i < parsed.header_count; ++i) {
                 if (!http_header_name_eq_ci(
-                        parsed.headers[i].name.ptr, parsed.headers[i].name.len, "date", 4))
+                        parsed.headers[i].name.ptr, parsed.headers[i].name.len.value(), "date", 4))
                     continue;
                 ++date_count;
                 date = parsed.headers[i].value;
             }
             REQUIRE_EQ(date_count, 1u);
-            REQUIRE_EQ(date.len, 29u);
+            REQUIRE_EQ(date.len.value(), 29u);
             u8 normalized_header[256]{};
             REQUIRE_LE(conn.response_header_buf.len(), sizeof(normalized_header));
             __builtin_memcpy(

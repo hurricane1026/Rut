@@ -36,16 +36,17 @@ void check(TestCase* _tc, const Config& config) {
     for (u32 route : {0u, 1u}) {
         for (bool client : {false, true}) {
             for (Str input : {lit_str("ok"), lit_str("bad"), lit_str("")}) {
-                probe.expect(_tc,
-                             config.routes[route].ws_frame_handler,
-                             WsOpcode::Binary,
-                             input,
-                             client,
-                             input.len == 0 ? WsFrameAction::Close : WsFrameAction::ForwardText,
-                             input.eq(lit_str("bad")) ? lit_str("bad input") : input,
-                             WsOpcode::Text,
-                             1008,
-                             lit_str("empty"));
+                probe.expect(
+                    _tc,
+                    config.routes[route].ws_frame_handler,
+                    WsOpcode::Binary,
+                    input,
+                    client,
+                    input.len.value() == 0 ? WsFrameAction::Close : WsFrameAction::ForwardText,
+                    input.eq(lit_str("bad")) ? lit_str("bad input") : input,
+                    WsOpcode::Text,
+                    1008,
+                    lit_str("empty"));
                 CHECK_EQ(probe.conn->json_arena.space_used(), 64u);
             }
         }

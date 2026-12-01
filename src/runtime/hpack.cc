@@ -402,14 +402,14 @@ constexpr StaticEntry kStatic[] = {
 constexpr u32 kStaticCount = sizeof(kStatic) / sizeof(kStatic[0]);  // 61
 
 [[nodiscard]] bool str_eq(Str a, const char* b, u16 blen) {
-    if (a.len != blen) return false;
+    if (a.len.value() != blen) return false;
     for (u32 i = 0; i < blen; i++)
         if (a.ptr[i] != b[i]) return false;
     return true;
 }
 
 [[nodiscard]] bool valid_str_carrier(Str value) {
-    return value.len >= 0 && (value.len == 0 || value.ptr != nullptr);
+    return (value.len.value() == 0 || value.ptr != nullptr);
 }
 
 // --- Dynamic table operations (bytes kept packed in insertion order) ---
@@ -465,13 +465,15 @@ void dyn_clear(DynamicTable& d) {
     // contain the sum.
     constexpr i64 kPayloadCap = DynamicTable::kByteCap;
     const bool payload_oversized =
-        name.len > kPayloadCap || (name.len <= kPayloadCap && value.len > kPayloadCap - name.len);
+        name.len.value() > kPayloadCap ||
+        (name.len.value() <= kPayloadCap && value.len.value() > kPayloadCap - name.len.value());
     const i64 max_size = range_int{d.max_size}.template to<i64>();
     bool cost_oversized = max_size < 32;
     if (!cost_oversized) {
         const i64 payload_budget = max_size - 32;
-        cost_oversized = name.len > payload_budget ||
-                         (name.len <= payload_budget && value.len > payload_budget - name.len);
+        cost_oversized = name.len.value() > payload_budget ||
+                         (name.len.value() <= payload_budget &&
+                          value.len.value() > payload_budget - name.len.value());
     }
     if (payload_oversized || cost_oversized) {
         // §4.4: a valid entry larger than the table empties it.  This branch
@@ -484,7 +486,8 @@ void dyn_clear(DynamicTable& d) {
         range_int<DynamicTable::kByteCap, __int128_t{DynamicTable::kByteCap} + 1>{};
     range_int<0, __int128_t{DynamicTable::kByteCap} + 1> name_length;
     range_int<0, __int128_t{DynamicTable::kByteCap} + 1> value_length;
-    if (!name_length.try_set(name.len) || !value_length.try_set(value.len)) return false;
+    if (!name_length.try_set(name.len.value()) || !value_length.try_set(value.len.value()))
+        return false;
     const auto payload = name_length + value_length;
     const auto cost = payload + range_int<32, 33>{};
     while ((range_int(d.table_size) + cost).value() > d.max_size ||
@@ -509,10 +512,9 @@ void dyn_clear(DynamicTable& d) {
     const auto end = d.ents + range_int{d.nent}.index();
     const DynamicTable::Entry& e = *(end - range_int{i}.index() - 1);
     const auto offset = range_int{e.off};
-    name->ptr = reinterpret_cast<const char*>(d.buf + offset.index());
-    name->len = e.nlen;
-    value->ptr = reinterpret_cast<const char*>(d.buf + (offset + range_int{e.nlen}).index());
-    value->len = e.vlen;
+    *name = Str{reinterpret_cast<const char*>(d.buf + offset.index()), e.nlen};
+    *value =
+        Str{reinterpret_cast<const char*>(d.buf + (offset + range_int{e.nlen}).index()), e.vlen};
     return true;
 }
 
@@ -676,10 +678,10 @@ void DynamicTable::init(u32 settings_max) {
             // The name may alias dyn.buf (table reference); copy it into out_buf
             // so dyn_add's eviction/compaction can't corrupt the source.
             if (nidx != 0) {
-                const i64 next_output = op + range_int{name.len}.template to<i64>();
+                const i64 next_output = op + range_int{name.len.value()}.template to<i64>();
                 if (next_output > output_capacity) return false;
-                __builtin_memcpy(out_buf + op, name.ptr, name.len);
-                name = {reinterpret_cast<const char*>(out_buf + op), name.len};
+                __builtin_memcpy(out_buf + op, name.ptr, name.len.value());
+                name = {reinterpret_cast<const char*>(out_buf + op), name.len.value()};
                 op = next_output;
             }
             if (!dyn_add(dyn, name, value)) return false;
@@ -692,8 +694,8 @@ void DynamicTable::init(u32 settings_max) {
 }
 
 [[nodiscard]] i64 encode_header(u8* out, Str name, Str value) {
-    if (!valid_str_carrier(name) || !valid_str_carrier(value) || name.len > UINT32_MAX ||
-        value.len > UINT32_MAX)
+    if (!valid_str_carrier(name) || !valid_str_carrier(value) || name.len.value() > UINT32_MAX ||
+        value.len.value() > UINT32_MAX)
         return -1;
     const u32 kFull = static_find_full(name, value);
     if (kFull > 0) return encode_integer(out, kFull, 7, 0x80);
@@ -701,14 +703,15 @@ void DynamicTable::init(u32 settings_max) {
     const u32 kNameIdx = static_find_name(name);
     // Literal without indexing (0000xxxx): name index (0 = literal name).
     i64 o = encode_integer(out, kNameIdx, 4, 0x00);
-    if (kNameIdx == 0) o += encode_string(out + o, reinterpret_cast<const u8*>(name.ptr), name.len);
-    o += encode_string(out + o, reinterpret_cast<const u8*>(value.ptr), value.len);
+    if (kNameIdx == 0)
+        o += encode_string(out + o, reinterpret_cast<const u8*>(name.ptr), name.len.value());
+    o += encode_string(out + o, reinterpret_cast<const u8*>(value.ptr), value.len.value());
     return o;
 }
 
 [[nodiscard]] i64 Encoder::encode(u8* out, Str name, Str value) {
-    if (!valid_str_carrier(name) || !valid_str_carrier(value) || name.len > UINT32_MAX ||
-        value.len > UINT32_MAX)
+    if (!valid_str_carrier(name) || !valid_str_carrier(value) || name.len.value() > UINT32_MAX ||
+        value.len.value() > UINT32_MAX)
         return -1;
     // Exact (name,value) match → Indexed Header Field (§6.1, 1 byte for small
     // indices). Check the dynamic table first: in steady state most fields hit
@@ -724,8 +727,9 @@ void DynamicTable::init(u32 settings_max) {
     u32 nidx = static_find_name(name);
     if (nidx == 0) nidx = dyn_find_name(dyn, name);
     i64 o = encode_integer(out, nidx, 6, 0x40);
-    if (nidx == 0) o += encode_string(out + o, reinterpret_cast<const u8*>(name.ptr), name.len);
-    o += encode_string(out + o, reinterpret_cast<const u8*>(value.ptr), value.len);
+    if (nidx == 0)
+        o += encode_string(out + o, reinterpret_cast<const u8*>(name.ptr), name.len.value());
+    o += encode_string(out + o, reinterpret_cast<const u8*>(value.ptr), value.len.value());
     // Index resolution above used the pre-add table — the same order the peer's
     // decoder sees — so adding now keeps both tables in sync.
     if (!dyn_add(dyn, name, value)) return -1;

@@ -356,7 +356,7 @@ struct PasswordH2Client {
                     for (u32 i = 0; i < count; ++i) {
                         if (!headers[i].name.eq(lit_str(":status"))) continue;
                         const auto value = headers[i].value;
-                        if (value.len != 3) return false;
+                        if (value.len.value() != 3) return false;
                         for (u32 j = 0; j < 3; ++j)
                             if (value.ptr[j] < '0' || value.ptr[j] > '9') return false;
                         statuses[header.stream_id] =

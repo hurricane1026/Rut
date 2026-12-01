@@ -927,7 +927,7 @@ VerifyResult verify_module_impl(const Module& mod,
                 path.op == Opcode::ReqPathOnly && path.operand_count == 0 &&
                 exact_result(path, 0, 0) && literal.op == Opcode::ConstStr &&
                 literal.operand_count == 0 && exact_result(literal, 0, 1) &&
-                (literal.imm.str_val.len == 0 || literal.imm.str_val.ptr != nullptr) &&
+                (literal.imm.str_val.len.value() == 0 || literal.imm.str_val.ptr != nullptr) &&
                 eq.op == Opcode::CmpEq && eq.operand_count == 2 && exact_result(eq, 0, 2) &&
                 eq.operand(0).id == path.result.id && eq.operand(1).id == literal.result.id &&
                 branch.op == Opcode::Br && branch.result == kNoValue && branch.operand_count == 1 &&

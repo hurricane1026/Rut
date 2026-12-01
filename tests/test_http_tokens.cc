@@ -130,7 +130,7 @@ TEST(http_tokens, origin_lists_validate_all_entries_and_credentials) {
         const Str text{value, static_cast<u32>(__builtin_strlen(value))};
         CHECK(!http_origin_list_allows(text, {}, false));
         CHECK(!http_origin_list_allows(text, lit_str("https://app.example"), true));
-        if (text.len) CHECK(!http_origin_list_allows(lit_str("*"), text, false));
+        if (text.len.value()) CHECK(!http_origin_list_allows(lit_str("*"), text, false));
     }
     CHECK(!http_origin_list_allows({nullptr, 1}, {}, false));
     CHECK(!http_origin_list_allows(lit_str("*"), {nullptr, 1}, false));

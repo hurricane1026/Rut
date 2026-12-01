@@ -40,12 +40,12 @@ struct Text {
         return value;
     }
     bool append(Str s) {
-        if (s.len >= sizeof(value) - len) {
+        if (s.len.value() >= sizeof(value) - len) {
             valid = false;
             return false;
         }
-        memcpy(value + len, s.ptr, s.len);
-        len += s.len;
+        memcpy(value + len, s.ptr, s.len.value());
+        len += s.len.value();
         value[len] = 0;
         return true;
     }

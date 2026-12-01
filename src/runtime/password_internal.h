@@ -12,8 +12,8 @@ template <typename ReadEntropy>
 bool password_hash_random(
     Str password, char* output, u32 capacity, u32& output_len, ReadEntropy read_entropy) {
     output_len = 0;
-    if (!password.ptr || password.len <= 0 || password.len > kPasswordMaxBytes || !output ||
-        capacity < kPasswordRecordBytes)
+    if (!password.ptr || password.len.value() <= 0 || password.len.value() > kPasswordMaxBytes ||
+        !output || capacity < kPasswordRecordBytes)
         return false;
     u8 salt[kPasswordSaltBytes]{};
     bool ok = false;

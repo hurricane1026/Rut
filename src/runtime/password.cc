@@ -19,10 +19,10 @@ namespace {
 constexpr auto kPrefix = lit_str("$rut-pbkdf2-sha256$600000$");
 constexpr char kHex[] = "0123456789abcdef";
 static_assert(kPasswordRecordBytes ==
-              static_cast<u32>(static_cast<i64>(kPrefix.len) + 32 + 1 + 64));
+              static_cast<u32>(static_cast<i64>(kPrefix.len.value()) + 32 + 1 + 64));
 
 bool valid_password(Str password) {
-    return password.ptr && password.len > 0 && password.len <= kPasswordMaxBytes;
+    return password.ptr && password.len.value() > 0 && password.len.value() <= kPasswordMaxBytes;
 }
 
 // RFC 8018 PBKDF2, one 32-byte block, using the existing allocation-free HMAC.
@@ -83,20 +83,20 @@ bool unhex(const char* input, u32 count, u8* output) {
 
 bool password_hash(Str password, Str salt, char* output, u32 capacity, u32& output_len) {
     output_len = 0;
-    if (!valid_password(password) || !salt.ptr || salt.len != kPasswordSaltBytes || !output ||
-        capacity < kPasswordRecordBytes)
+    if (!valid_password(password) || !salt.ptr || salt.len.value() != kPasswordSaltBytes ||
+        !output || capacity < kPasswordRecordBytes)
         return false;
     u8 key[32]{};
     // Stage the record so even overlapping input/output cannot overwrite salt.
     char record[kPasswordRecordBytes];
     const bool kOk = derive(password, salt, key);
     if (kOk) {
-        for (u32 i = 0; i < kPrefix.len; ++i) record[i] = kPrefix.ptr[i];
+        for (u32 i = 0; i < kPrefix.len.value(); ++i) record[i] = kPrefix.ptr[i];
         hex(reinterpret_cast<const u8*>(salt.ptr),
             kPasswordSaltBytes,
-            record + static_cast<i64>(kPrefix.len));
-        record[static_cast<i64>(kPrefix.len) + 32] = '$';
-        hex(key, 32, record + static_cast<i64>(kPrefix.len) + 33);
+            record + static_cast<i64>(kPrefix.len.value()));
+        record[static_cast<i64>(kPrefix.len.value()) + 32] = '$';
+        hex(key, 32, record + static_cast<i64>(kPrefix.len.value()) + 33);
         for (u32 i = 0; i < kPasswordRecordBytes; ++i) output[i] = record[i];
         output_len = kPasswordRecordBytes;
     }
@@ -116,14 +116,14 @@ bool password_hash(Str password, char* output, u32 capacity, u32& output_len) {
 }
 
 bool password_verify(Str password, Str record) {
-    if (!valid_password(password) || !record.ptr || record.len != kPasswordRecordBytes ||
-        !Str{record.ptr, kPrefix.len}.eq(kPrefix) ||
-        record.ptr[static_cast<i64>(kPrefix.len) + 32] != '$')
+    if (!valid_password(password) || !record.ptr || record.len.value() != kPasswordRecordBytes ||
+        !Str{record.ptr, kPrefix.len.value()}.eq(kPrefix) ||
+        record.ptr[static_cast<i64>(kPrefix.len.value()) + 32] != '$')
         return false;
     u8 salt[kPasswordSaltBytes]{};
     u8 expected[32]{};
-    if (!unhex(record.ptr + static_cast<i64>(kPrefix.len), kPasswordSaltBytes, salt) ||
-        !unhex(record.ptr + static_cast<i64>(kPrefix.len) + 33, 32, expected))
+    if (!unhex(record.ptr + static_cast<i64>(kPrefix.len.value()), kPasswordSaltBytes, salt) ||
+        !unhex(record.ptr + static_cast<i64>(kPrefix.len.value()) + 33, 32, expected))
         return false;
     u8 key[32]{};
     const bool kOk = derive(password, {reinterpret_cast<const char*>(salt), sizeof(salt)}, key) &&

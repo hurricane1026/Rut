@@ -125,13 +125,13 @@ inline void grpc_detach(Http2Conn& h, GrpcExchange* x) {
     return true;
 }
 inline bool grpc_timeout(Str value, u64* micros) {
-    if (value.len < 2 || value.len > 9) return false;
+    if (value.len.value() < 2 || value.len.value() > 9) return false;
     i64 n = 0;
-    for (u32 i = 0; range_int{i}.template to<i64>() + 1 < (value.len); i++) {
+    for (u32 i = 0; range_int{i}.template to<i64>() + 1 < (value.len.value()); i++) {
         if (value.ptr[i] < '0' || value.ptr[i] > '9') return false;
         n = n * 10 + range_int{value.ptr[i]}.template to<i64>() - range_int{'0'}.template to<i64>();
     }
-    switch (value.ptr[static_cast<i64>(value.len) - 1]) {
+    switch (value.ptr[static_cast<i64>(value.len.value()) - 1]) {
         case 'H':
             n *= 3600000000ll;
             break;
@@ -177,23 +177,24 @@ inline u32 h2_websocket_error(u8* out, u32 cap, u32 sid, u8 failure, bool starte
 }
 
 inline void grpc_log_target(AccessLogEntry& entry, Str path, bool path_only = false) {
-    bool valid = path.ptr && path.len && path.ptr[0] == '/' &&
-                 path.len <= kAccessLogObservedStrictH1TargetMax;
-    for (u32 j = 0; valid && j < path.len; ++j) {
+    bool valid = path.ptr && path.len.value() && path.ptr[0] == '/' &&
+                 path.len.value() <= kAccessLogObservedStrictH1TargetMax;
+    for (u32 j = 0; valid && j < path.len.value(); ++j) {
         const u8 kByte = static_cast<u8>(path.ptr[j]);
         valid = kByte > 32 && kByte != 127;
     }
     if (!valid) {
         entry.target_state = AccessLogTargetState::Invalid;
-        entry.target_length = path_only ? 0u : static_cast<u16>(path.len);
+        entry.target_length = path_only ? 0u : static_cast<u16>(path.len.value());
         return;
     }
     if (path_only) path = access_log_target_path_prefix(path);
-    entry.target_length = static_cast<u16>(path.len);
-    entry.target_state = path.len > kAccessLogCompleteTargetMax ? AccessLogTargetState::OverLimit
-                                                                : AccessLogTargetState::Complete;
+    entry.target_length = static_cast<u16>(path.len.value());
+    entry.target_state = path.len.value() > kAccessLogCompleteTargetMax
+                             ? AccessLogTargetState::OverLimit
+                             : AccessLogTargetState::Complete;
     if (entry.target_state == AccessLogTargetState::Complete)
-        __builtin_memcpy(entry.path, path.ptr, path.len);
+        __builtin_memcpy(entry.path, path.ptr, path.len.value());
 }
 
 // Record exactly once when the exchange retires. Completion means the final
@@ -343,7 +344,8 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
         const auto& source = down.resp_header_mutations[i];
         range_int<0, __int128_t{GrpcExchange::kHeaders} + 1> name_len;
         range_int<0, __int128_t{GrpcExchange::kHeaders} + 1> value_len;
-        if (!name_len.try_set(source.name.len) || !value_len.try_set(source.value.len))
+        if (!name_len.try_set(source.name.len.value()) ||
+            !value_len.try_set(source.value.len.value()))
             return false;
         const auto kNeeded = name_len + value_len;
         if (x.response_mutation_bytes > GrpcExchange::kHeaders) {
@@ -374,11 +376,11 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
         x.response_mutation_bytes = name_end;
         target.value_offset = static_cast<u16>(x.response_mutation_bytes);
         target.value_len = value_len.to<u16>();
-        if (source.value.len)
+        if (source.value.len.value())
             __builtin_memcpy(x.response_mutation_storage +
                                  range_int{x.response_mutation_bytes}.template to<i64>(),
                              source.value.ptr,
-                             source.value.len);
+                             source.value.len.value());
         x.response_mutation_bytes = value_end;
         target.mode = static_cast<u8>(source.mode);
     }
@@ -403,8 +405,10 @@ inline bool grpc_apply_response_mutations(GrpcExchange& x,
             return false;
         if (mutation.mode != static_cast<u8>(Connection::RespHeaderMutationMode::Add)) {
             for (u32 i = 0; i < *count;) {
-                if (!http_header_name_eq_ci(
-                        headers[i].name.ptr, headers[i].name.len, name, mutation.name_len)) {
+                if (!http_header_name_eq_ci(headers[i].name.ptr,
+                                            headers[i].name.len.value(),
+                                            name,
+                                            mutation.name_len)) {
                     i++;
                     continue;
                 }
@@ -447,11 +451,11 @@ using GrpcDecimalDigit = range_int<0, 10>;
         if (seen) return 2;
         seen = true;
         const Str kValue = hs[i].value;
-        if (!kValue.len) return 2;
+        if (!kValue.len.value()) return 2;
         using GrpcStatus = range_int<0, 17>;
         GrpcStatus parsed;
         range_int<0, UINT32_MAX + 1LL> value_len;
-        if (!value_len.try_set(kValue.len)) return 2;
+        if (!value_len.try_set(kValue.len.value())) return 2;
         const char* cursor = kValue.ptr;
         const char* const kEnd = cursor + value_len.index();
         while (cursor != kEnd) {
@@ -525,9 +529,9 @@ inline void grpc_record_rpc_success(Loop* loop, Connection& conn, u64 now_us) {
     grpc_record_connect_result(conn, true, now_us);
 }
 [[nodiscard]] inline bool grpc_parse_content_length(Str value, i64* out) {
-    if (value.len == 0) return false;
+    if (value.len.value() == 0) return false;
     range_int<0, UINT32_MAX + 1LL> value_len;
-    if (!value_len.try_set(value.len)) return false;
+    if (!value_len.try_set(value.len.value())) return false;
     i64 parsed = 0;
     const char* cursor = value.ptr;
     const char* const kEnd = cursor + value_len.index();
@@ -569,9 +573,9 @@ void grpc_response_headers(
         bool status_seen = false;
         for (u32 i = 0; i < n; ++i) {
             if (hs[i].name.eq({":status", 7})) {
-                if (hs[i].value.len == 3 && hs[i].value.ptr[0] == '1') return;
+                if (hs[i].value.len.value() == 3 && hs[i].value.ptr[0] == '1') return;
                 status_seen = true;
-                accepted = hs[i].value.len == 3 && hs[i].value.ptr[0] == '2';
+                accepted = hs[i].value.len.value() == 3 && hs[i].value.ptr[0] == '2';
             } else {
                 regular[count++] = {hs[i].name, hs[i].value, {}};
             }
@@ -608,7 +612,7 @@ void grpc_response_headers(
                 x->failure = 13;
             for (u32 i = 0; i < filtered_n;) {
                 if (!http_header_name_eq_ci(filtered[i].name.ptr,
-                                            filtered[i].name.len,
+                                            filtered[i].name.len.value(),
                                             "sec-websocket-extensions",
                                             24)) {
                     ++i;
@@ -663,9 +667,9 @@ void grpc_response_headers(
     bool invalid_content_length = false;
     for (u32 i = 0; i < n; i++) {
         if (hs[i].name.eq({":status", 7})) {
-            if (hs[i].value.len == 3 && hs[i].value.ptr[0] == '1') return;
+            if (hs[i].value.len.value() == 3 && hs[i].value.ptr[0] == '1') return;
             status = hs[i].value.eq({"200", 3});
-            if (hs[i].value.len == 3)
+            if (hs[i].value.len.value() == 3)
                 http_status =
                     static_cast<u32>((hs[i].value.ptr[0] - '0') * 100 +
                                      (hs[i].value.ptr[1] - '0') * 10 + hs[i].value.ptr[2] - '0');
@@ -1361,10 +1365,12 @@ template <typename Loop>
     if (kWebsocket) {
         for (u32 i = 0; i < down.resp_header_mutation_count; ++i) {
             const Str kName = down.resp_header_mutations[i].name;
-            if (http_header_name_eq_ci(kName.ptr, kName.len, "sec-websocket-protocol", 22) ||
-                http_header_name_eq_ci(kName.ptr, kName.len, "sec-websocket-extensions", 24) ||
-                http_header_name_eq_ci(kName.ptr, kName.len, "sec-websocket-accept", 20) ||
-                http_header_name_eq_ci(kName.ptr, kName.len, "sec-websocket-key", 17)) {
+            if (http_header_name_eq_ci(
+                    kName.ptr, kName.len.value(), "sec-websocket-protocol", 22) ||
+                http_header_name_eq_ci(
+                    kName.ptr, kName.len.value(), "sec-websocket-extensions", 24) ||
+                http_header_name_eq_ci(kName.ptr, kName.len.value(), "sec-websocket-accept", 20) ||
+                http_header_name_eq_ci(kName.ptr, kName.len.value(), "sec-websocket-key", 17)) {
                 ws_h2_destroy(loop->pool, x->ws);
                 loop->pool.free(reinterpret_cast<u8*>(x));
                 return false;
@@ -1436,23 +1442,24 @@ template <typename Loop>
     if (x->ws && !kHttp1) {
         for (u32 i = 0; i < opening_request->header_count; ++i) {
             const auto& header = opening_request->headers[i];
-            if (http_header_name_eq_ci(header.name.ptr, header.name.len, "host", 4)) continue;
+            if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "host", 4))
+                continue;
             range_int<0, __int128_t{sizeof(inspected_names)} + 1> name_length;
             u32 name_end = 0;
             if (filtered_n >= Http2Conn::kMaxHeadersPerReq ||
-                !name_length.try_set(header.name.len) ||
+                !name_length.try_set(header.name.len.value()) ||
                 !(range_int{inspected_name_bytes} + name_length).to(&name_end) ||
                 name_end > sizeof(inspected_names)) {
                 filtered_n = 0;
                 break;
             }
             char* name = inspected_names + range_int{inspected_name_bytes}.template to<i64>();
-            for (u32 j = 0; j < header.name.len; ++j) {
+            for (u32 j = 0; j < header.name.len.value(); ++j) {
                 const char kCh = header.name.ptr[j];
                 name[j] = kCh >= 'A' && kCh <= 'Z' ? static_cast<char>(kCh + 'a' - 'A') : kCh;
             }
             inspected_name_bytes = name_end;
-            const hpack::Header kNormalized{{name, header.name.len}, header.value};
+            const hpack::Header kNormalized{{name, header.name.len.value()}, header.value};
             if (grpc_request_header_allowed(kNormalized)) filtered[filtered_n++] = kNormalized;
         }
     }
@@ -1985,7 +1992,7 @@ bool grpc_start_synth(H2Dispatch<Loop>& d,
     Str host{nullptr, 0};
     for (u32 i = 0; i < req.header_count; i++)
         if (grpc_header_name(req.headers[i].name, {"host", 4})) host = req.headers[i].value;
-    if (!host.len) return false;
+    if (!host.len.value()) return false;
     const auto* stream = d.conn->h2->find_stream(sid);
     const bool kWebsocket = stream && stream->websocket;
     hs[0] = {{":method", 7}, kWebsocket ? Str{"CONNECT", 7} : Str{"POST", 4}};
@@ -2003,16 +2010,16 @@ bool grpc_start_synth(H2Dispatch<Loop>& d,
             continue;
         range_int<0, __int128_t{sizeof(names)} + 1> name_length;
         u32 name_end = 0;
-        if (n >= Http2Conn::kMaxHeadersPerReq || !name_length.try_set(header.name.len) ||
+        if (n >= Http2Conn::kMaxHeadersPerReq || !name_length.try_set(header.name.len.value()) ||
             !(range_int{used} + name_length).to(&name_end) || name_end > sizeof(names))
             return false;
-        for (u32 j = 0; j < header.name.len; j++) {
+        for (u32 j = 0; j < header.name.len.value(); j++) {
             char c = header.name.ptr[j];
             names[range_int{used}.template to<i64>() + range_int{j}.template to<i64>()] =
                 c >= 'A' && c <= 'Z' ? c + 'a' - 'A' : c;
         }
         hs[n] = {{reinterpret_cast<const char*>(names + range_int{used}.template to<i64>()),
-                  header.name.len},
+                  header.name.len.value()},
                  header.value};
         n = wrapping_add(range_int{n}.template to<u32>(), u32{1});
         used = name_end;

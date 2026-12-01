@@ -1650,7 +1650,7 @@ TEST(timer_dsl, rejects_wait_in_body) {
     std::unique_ptr<AstFile> ast_owned(ast.value());
     auto hir = analyze_file(*ast_owned);
     REQUIRE(!hir);
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 }
 
 #if RUT_ENABLE_JIT_TESTS
@@ -2116,7 +2116,7 @@ TEST(timer_dsl, rejects_guard_match_forward_in_body) {
     std::unique_ptr<AstFile> ast_owned(ast.value());
     auto hir = analyze_file(*ast_owned);
     REQUIRE(!hir);
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 }
 
 #if RUT_ENABLE_WEBSOCKET
@@ -2187,7 +2187,7 @@ TEST(timer_dsl, rejects_shard_selector_beyond_max_shards) {
     std::unique_ptr<AstFile> ast_owned(ast.value());
     auto hir = analyze_file(*ast_owned);
     REQUIRE(!hir);
-    CHECK(hir.error().detail.len != 0);
+    CHECK(hir.error().detail.len.value() != 0);
 }
 
 // `shard: N` pins the timer to one shard; the value threads HIR->MIR->RIR.
@@ -2780,7 +2780,7 @@ TEST(http2_synth, combines_split_cookie_fields) {
         u32 sl = 0;
         while (sub[sl]) sl++;
         int c = 0;
-        for (u32 i = 0; i + sl <= s.len; i++) {
+        for (u32 i = 0; i + sl <= s.len.value(); i++) {
             bool m = true;
             for (u32 j = 0; j < sl; j++)
                 if (s.ptr[i + j] != sub[j]) {
@@ -10994,7 +10994,7 @@ u16 h2_status_for_stream(const u8* buf, u32 len, u32 stream_id) {
                 for (u32 i = 0; i < nh; i++) {
                     if (h.stream_id == stream_id && hs[i].name.eq(Str{":status", 7})) {
                         u16 s = 0;
-                        for (u32 j = 0; j < hs[i].value.len; j++)
+                        for (u32 j = 0; j < hs[i].value.len.value(); j++)
                             s = static_cast<u16>(s * 10 + (hs[i].value.ptr[j] - '0'));
                         return s;
                     }
@@ -15811,7 +15811,7 @@ TEST(shard, serves_http2_async_wait_head_then_get) {
     REQUIRE_GT(rir.module.response_body_count, 0u);
     for (u32 i = 0; i < rir.module.response_body_count; i++) {
         const auto& body = rir.module.response_bodies[i];
-        REQUIRE_EQ(cfg.add_response_body(body.ptr, body.len), static_cast<u16>(i + 1));
+        REQUIRE_EQ(cfg.add_response_body(body.ptr, body.len.value()), static_cast<u16>(i + 1));
     }
     REQUIRE(cfg.add_jit_handler("/sleep", 'H', head_handler_fn));
     REQUIRE(cfg.add_jit_handler("/sleep", 'G', get_handler_fn));
@@ -17010,14 +17010,14 @@ TEST(route, jit_handler_custom_body_real_socket) {
     bool has_cl = false;
     bool has_ct = false;
     bool has_body = false;
-    for (u32 i = 0; i + 2 < response.len; i++) {
+    for (u32 i = 0; i + 2 < response.len.value(); i++) {
         if (response.ptr[i] == '2' && response.ptr[i + 1] == '0' && response.ptr[i + 2] == '0') {
             has_200 = true;
             break;
         }
     }
     static const char kCL[] = "Content-Length: 12";
-    for (u32 i = 0; i + sizeof(kCL) - 1 <= response.len; i++) {
+    for (u32 i = 0; i + sizeof(kCL) - 1 <= response.len.value(); i++) {
         bool match = true;
         for (u32 j = 0; j < sizeof(kCL) - 1; j++) {
             if (response.ptr[i + j] != static_cast<u8>(kCL[j])) {
@@ -17031,7 +17031,7 @@ TEST(route, jit_handler_custom_body_real_socket) {
         }
     }
     static const char kCT[] = "Content-Type: text/plain";
-    for (u32 i = 0; i + sizeof(kCT) - 1 <= response.len; i++) {
+    for (u32 i = 0; i + sizeof(kCT) - 1 <= response.len.value(); i++) {
         bool match = true;
         for (u32 j = 0; j < sizeof(kCT) - 1; j++) {
             if (response.ptr[i + j] != static_cast<u8>(kCT[j])) {
@@ -17044,7 +17044,7 @@ TEST(route, jit_handler_custom_body_real_socket) {
             break;
         }
     }
-    for (u32 i = 0; i + sizeof(kBody) - 1 <= response.len; i++) {
+    for (u32 i = 0; i + sizeof(kBody) - 1 <= response.len.value(); i++) {
         bool match = true;
         for (u32 j = 0; j < sizeof(kBody) - 1; j++) {
             if (response.ptr[i + j] != static_cast<u8>(kBody[j])) {
@@ -21377,8 +21377,8 @@ TEST(websocket_terminate_mock, json_number_text_output_is_owned_until_pending_se
     REQUIRE(send != nullptr);
     CHECK(send->send_buf == conn->ws_c2u_out);
     const Str expected{"<1.2300e+999>", 13};
-    REQUIRE_EQ(send->send_len, expected.len + 2);
-    CHECK(memcmp(send->send_buf + 2, expected.ptr, expected.len) == 0);
+    REQUIRE_EQ(send->send_len, expected.len.value() + 2);
+    CHECK(memcmp(send->send_buf + 2, expected.ptr, expected.len.value()) == 0);
     u8 queued_copy[64];
     memcpy(queued_copy, send->send_buf, send->send_len);
 
@@ -21491,8 +21491,8 @@ TEST(websocket_terminate_mock, json_rewrite_output_is_owned_until_pending_send_c
     REQUIRE(send != nullptr);
     CHECK(send->send_buf == conn->ws_c2u_out);
     const Str expected{"<queued\0\xe2\x82\xac>", 12};
-    REQUIRE_EQ(send->send_len, expected.len + 2);
-    CHECK(memcmp(send->send_buf + 2, expected.ptr, expected.len) == 0);
+    REQUIRE_EQ(send->send_len, expected.len.value() + 2);
+    CHECK(memcmp(send->send_buf + 2, expected.ptr, expected.len.value()) == 0);
     u8 queued_copy[64];
     memcpy(queued_copy, send->send_buf, send->send_len);
 
@@ -22606,7 +22606,7 @@ TEST(route, jit_handler_unknown_body_idx_falls_back) {
     const Str response{buf, static_cast<u32>(n)};
     auto has = [&](const char* needle, u32 nlen) {
         return buf_contains(
-            reinterpret_cast<const char*>(response.ptr), response.len, needle, nlen);
+            reinterpret_cast<const char*>(response.ptr), response.len.value(), needle, nlen);
     };
     CHECK(has("200 OK", 6));
     CHECK(has("Content-Length: 2\r\n", 19));
@@ -23360,7 +23360,7 @@ TEST(route, jit_handler_unknown_body_idx_with_headers_falls_back) {
     const Str response{buf, static_cast<u32>(n)};
     auto has = [&](const char* needle, u32 nlen) {
         return buf_contains(
-            reinterpret_cast<const char*>(response.ptr), response.len, needle, nlen);
+            reinterpret_cast<const char*>(response.ptr), response.len.value(), needle, nlen);
     };
     CHECK(has("200 OK", 6));
     // Body fell back to the default reason phrase "OK" (2 bytes) even
@@ -23695,7 +23695,7 @@ TEST(route, dsl_response_body_real_socket) {
     REQUIRE_EQ(rir.module.response_body_count, 1u);
     for (u32 i = 0; i < rir.module.response_body_count; i++) {
         const auto& body = rir.module.response_bodies[i];
-        const u16 idx = cfg.add_response_body(body.ptr, body.len);
+        const u16 idx = cfg.add_response_body(body.ptr, body.len.value());
         REQUIRE_EQ(idx, static_cast<u16>(i + 1));
     }
     REQUIRE(cfg.add_jit_handler("/x", 'G', handler_fn));
@@ -23722,7 +23722,7 @@ TEST(route, dsl_response_body_real_socket) {
     const Str response{buf, static_cast<u32>(n)};
     auto has = [&](const char* needle, u32 nlen) {
         return buf_contains(
-            reinterpret_cast<const char*>(response.ptr), response.len, needle, nlen);
+            reinterpret_cast<const char*>(response.ptr), response.len.value(), needle, nlen);
     };
     CHECK(has("200 OK", 6));
     CHECK(has("Content-Length: 3\r\n", 19));
@@ -23772,11 +23772,11 @@ TEST(route, dsl_response_205_large_body_real_socket) {
 
     RouteConfig cfg{};
     REQUIRE_EQ(rir.module.response_body_count, 1u);
-    REQUIRE_GT(rir.module.response_bodies[0].len, RouteConfig::kResponseBodyPoolBytes);
+    REQUIRE_GT(rir.module.response_bodies[0].len.value(), RouteConfig::kResponseBodyPoolBytes);
     for (u32 i = 0; i < rir.module.response_body_count; i++) {
         const auto& body = rir.module.response_bodies[i];
         // View (not copy): the body exceeds the 8 KiB copy pool.
-        const u16 idx = cfg.add_response_body_view(body.ptr, body.len);
+        const u16 idx = cfg.add_response_body_view(body.ptr, body.len.value());
         REQUIRE_EQ(idx, static_cast<u16>(i + 1));
     }
     REQUIRE(cfg.add_jit_handler("/reset", 'G', handler_fn));
@@ -23879,7 +23879,7 @@ TEST(route, dsl_response_byte_body_real_socket) {
     REQUIRE_EQ(rir.module.response_body_count, 1u);
     for (u32 i = 0; i < rir.module.response_body_count; i++) {
         const auto& body = rir.module.response_bodies[i];
-        const u16 idx = cfg.add_response_body(body.ptr, body.len);
+        const u16 idx = cfg.add_response_body(body.ptr, body.len.value());
         REQUIRE_EQ(idx, static_cast<u16>(i + 1));
     }
     REQUIRE(cfg.add_jit_handler("/x", 'G', handler_fn));
@@ -23978,7 +23978,7 @@ TEST(route, dsl_response_headers_real_socket) {
     REQUIRE_EQ(rir.module.response_body_count, 1u);
     for (u32 i = 0; i < rir.module.response_body_count; i++) {
         const auto& body = rir.module.response_bodies[i];
-        const u16 idx = cfg.add_response_body(body.ptr, body.len);
+        const u16 idx = cfg.add_response_body(body.ptr, body.len.value());
         REQUIRE_EQ(idx, static_cast<u16>(i + 1));
     }
     // Mirror header sets from rir::Module into RouteConfig the same
@@ -23993,9 +23993,9 @@ TEST(route, dsl_response_headers_real_socket) {
         REQUIRE(ref.count <= 16u);
         for (u16 j = 0; j < ref.count; j++) {
             keys[j] = rir.module.header_keys[ref.offset + j].ptr;
-            key_lens[j] = rir.module.header_keys[ref.offset + j].len;
+            key_lens[j] = rir.module.header_keys[ref.offset + j].len.value();
             vals[j] = rir.module.header_values[ref.offset + j].ptr;
-            val_lens[j] = rir.module.header_values[ref.offset + j].len;
+            val_lens[j] = rir.module.header_values[ref.offset + j].len.value();
         }
         const u16 idx = cfg.add_response_header_set(keys, key_lens, vals, val_lens, ref.count);
         REQUIRE_EQ(idx, static_cast<u16>(i + 1));
@@ -24024,7 +24024,7 @@ TEST(route, dsl_response_headers_real_socket) {
     const Str response{buf, static_cast<u32>(n)};
     auto has = [&](const char* needle, u32 nlen) {
         return buf_contains(
-            reinterpret_cast<const char*>(response.ptr), response.len, needle, nlen);
+            reinterpret_cast<const char*>(response.ptr), response.len.value(), needle, nlen);
     };
     // Body is exactly 10 bytes (`hello-json`), and the formatter
     // recomputes Content-Length from that.
@@ -24095,9 +24095,9 @@ route GET "/old" {
     REQUIRE(ref.count <= 4u);
     for (u16 j = 0; j < ref.count; j++) {
         keys[j] = rir.module.header_keys[ref.offset + j].ptr;
-        key_lens[j] = rir.module.header_keys[ref.offset + j].len;
+        key_lens[j] = rir.module.header_keys[ref.offset + j].len.value();
         vals[j] = rir.module.header_values[ref.offset + j].ptr;
-        val_lens[j] = rir.module.header_values[ref.offset + j].len;
+        val_lens[j] = rir.module.header_values[ref.offset + j].len.value();
     }
     REQUIRE_EQ(cfg.add_response_header_set(keys, key_lens, vals, val_lens, ref.count), 1u);
     REQUIRE(cfg.add_jit_handler("/old", 'G', handler_fn));
@@ -24124,7 +24124,7 @@ route GET "/old" {
     const Str response{buf, static_cast<u32>(n)};
     auto has = [&](const char* needle, u32 nlen) {
         return buf_contains(
-            reinterpret_cast<const char*>(response.ptr), response.len, needle, nlen);
+            reinterpret_cast<const char*>(response.ptr), response.len.value(), needle, nlen);
     };
     CHECK(has("301 ", 4));
     CHECK(has("Content-Length: 0\r\n", 19));
@@ -24136,11 +24136,11 @@ route GET "/old" {
     // four bytes must be "\r\n\r\n" and nothing else should follow.
     // Substring-containment alone wouldn't catch a stray body payload
     // appended after the terminator.
-    REQUIRE_GE(response.len, 4u);
-    CHECK_EQ(response.ptr[response.len - 4], '\r');
-    CHECK_EQ(response.ptr[response.len - 3], '\n');
-    CHECK_EQ(response.ptr[response.len - 2], '\r');
-    CHECK_EQ(response.ptr[response.len - 1], '\n');
+    REQUIRE_GE(response.len.value(), 4u);
+    CHECK_EQ(response.ptr[response.len.value() - 4], '\r');
+    CHECK_EQ(response.ptr[response.len.value() - 3], '\n');
+    CHECK_EQ(response.ptr[response.len.value() - 2], '\r');
+    CHECK_EQ(response.ptr[response.len.value() - 1], '\n');
 
     close(c);
     lt.stop();
@@ -24360,7 +24360,7 @@ TEST(route, dsl_return_forward_enters_proxy_state) {
     const Str response{buf, static_cast<u32>(total)};
     auto has = [&](const char* needle, u32 nlen) {
         return buf_contains(
-            reinterpret_cast<const char*>(response.ptr), response.len, needle, nlen);
+            reinterpret_cast<const char*>(response.ptr), response.len.value(), needle, nlen);
     };
     // Match the full status line — "502" alone could hit a timestamp,
     // a header value, or a body byte pattern. Locking in "HTTP/1.1 502"
@@ -24738,7 +24738,7 @@ TEST(route, upstream_health_check_compiles) {
     CHECK_EQ(rir.module.upstreams[0].hc_expected_status, 200u);
     CHECK_EQ(rir.module.upstreams[0].hc_thresholds.failures, 3u);
     CHECK_EQ(rir.module.upstreams[0].hc_thresholds.successes, 255u);
-    REQUIRE_EQ(rir.module.upstreams[0].hc_path.len, 8u);
+    REQUIRE_EQ(rir.module.upstreams[0].hc_path.len.value(), 8u);
     CHECK((rir.module.upstreams[0].hc_path.eq({"/healthz", 8})));
     // populate_route_config copies the config into UpstreamTarget.
     RouteConfig cfg{};
@@ -24892,7 +24892,7 @@ TEST(route, populate_route_config_rejects_pre_bound_over_long_name) {
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
     REQUIRE_EQ(rir.module.upstream_count, 1u);
-    REQUIRE_EQ(rir.module.upstreams[0].name.len, 32u);
+    REQUIRE_EQ(rir.module.upstreams[0].name.len.value(), 32u);
 
     RouteConfig cfg{};
     // Caller pre-binds using the truncated name (what set_name would
@@ -31442,8 +31442,8 @@ route exact GET "/static" { return local_response({
             fd = mkstemp(path);
             if (fd < 0) return false;
             u32 written = 0;
-            while (written < text.len) {
-                const ssize_t n = write(fd, text.ptr + written, text.len - written);
+            while (written < text.len.value()) {
+                const ssize_t n = write(fd, text.ptr + written, text.len.value() - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
                 written += static_cast<u32>(n);
@@ -31734,8 +31734,8 @@ route exact "/static" { return local_response({
             fd = mkstemp(path);
             if (fd < 0) return false;
             u32 written = 0;
-            while (written < text.len) {
-                const ssize_t n = write(fd, text.ptr + written, text.len - written);
+            while (written < text.len.value()) {
+                const ssize_t n = write(fd, text.ptr + written, text.len.value() - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
                 written += static_cast<u32>(n);
@@ -32058,8 +32058,8 @@ route exact "/static" { return local_response({
             fd = mkstemp(path);
             if (fd < 0) return false;
             u32 written = 0;
-            while (written < text.len) {
-                const ssize_t n = write(fd, text.ptr + written, text.len - written);
+            while (written < text.len.value()) {
+                const ssize_t n = write(fd, text.ptr + written, text.len.value() - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
                 written += static_cast<u32>(n);
@@ -32384,8 +32384,8 @@ route exact "/static" { return local_response({
             fd = mkstemp(path);
             if (fd < 0) return false;
             u32 written = 0;
-            while (written < text.len) {
-                const ssize_t n = write(fd, text.ptr + written, text.len - written);
+            while (written < text.len.value()) {
+                const ssize_t n = write(fd, text.ptr + written, text.len.value() - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
                 written += static_cast<u32>(n);
@@ -32708,8 +32708,8 @@ route exact "/static" { return local_response({
             fd = mkstemp(path);
             if (fd < 0) return false;
             u32 written = 0;
-            while (written < text.len) {
-                const ssize_t n = write(fd, text.ptr + written, text.len - written);
+            while (written < text.len.value()) {
+                const ssize_t n = write(fd, text.ptr + written, text.len.value() - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
                 written += static_cast<u32>(n);
@@ -33040,18 +33040,20 @@ TEST(route, public_ordinary_source_pre_route_trace_strict_local_response_iouring
     u32 excluded_framing_count = 0;
     for (u32 i = 0; i < parsed_request.header_count; i++) {
         const Header& header = parsed_request.headers[i];
-        if (http_header_name_eq_ci(header.name.ptr, header.name.len, "host", 4)) {
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "host", 4)) {
             host_count++;
             CHECK(header.value.eq({"exact-local.example", 19}));
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "connection", 10)) {
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "connection", 10)) {
             close_count++;
             CHECK(header.value.eq({"close", 5}));
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "content-length", 14) ||
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "content-length", 14) ||
                    http_header_name_eq_ci(
-                       header.name.ptr, header.name.len, "transfer-encoding", 17) ||
-                   http_header_name_eq_ci(header.name.ptr, header.name.len, "te", 2) ||
-                   http_header_name_eq_ci(header.name.ptr, header.name.len, "expect", 6) ||
-                   http_header_name_eq_ci(header.name.ptr, header.name.len, "upgrade", 7)) {
+                       header.name.ptr, header.name.len.value(), "transfer-encoding", 17) ||
+                   http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "te", 2) ||
+                   http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "expect", 6) ||
+                   http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "upgrade", 7)) {
             excluded_framing_count++;
         }
     }
@@ -33093,8 +33095,8 @@ route "/" {
             fd = mkstemp(path);
             if (fd < 0) return false;
             u32 written = 0;
-            while (written < text.len) {
-                const ssize_t n = write(fd, text.ptr + written, text.len - written);
+            while (written < text.len.value()) {
+                const ssize_t n = write(fd, text.ptr + written, text.len.value() - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
                 written += static_cast<u32>(n);
@@ -33181,7 +33183,7 @@ route "/" {
     CHECK(policy.reason.eq({"Not Allowed", 11}));
     CHECK(policy.server.eq({"nginx/1.29.7", 12}));
     CHECK(policy.content_type.eq({"text/html", 9}));
-    REQUIRE_EQ(policy.body.len, sizeof(kNginx405Body) - 1u);
+    REQUIRE_EQ(policy.body.len.value(), sizeof(kNginx405Body) - 1u);
     CHECK_EQ(memcmp(policy.body.ptr, kNginx405Body, sizeof(kNginx405Body) - 1u), 0);
     CHECK_NE(policy.reason.ptr, rir_policy.reason.ptr);
     CHECK_NE(policy.server.ptr, rir_policy.server.ptr);
@@ -34147,11 +34149,11 @@ route GET "/fixed" {
     const uintptr_t owned_end = owned_begin + program.config.target_transform_bytes_used;
     const uintptr_t replace_begin = reinterpret_cast<uintptr_t>(owned_transform.replace_prefix.ptr);
     CHECK_GE(replace_begin, owned_begin);
-    CHECK_LE(replace_begin + owned_transform.replace_prefix.len, owned_end);
+    CHECK_LE(replace_begin + owned_transform.replace_prefix.len.value(), owned_end);
     const uintptr_t fixed_replace_begin =
         reinterpret_cast<uintptr_t>(fixed_owned_transform.replace_prefix.ptr);
     CHECK_GE(fixed_replace_begin, owned_begin);
-    CHECK_LE(fixed_replace_begin + fixed_owned_transform.replace_prefix.len, owned_end);
+    CHECK_LE(fixed_replace_begin + fixed_owned_transform.replace_prefix.len.value(), owned_end);
 
     // load_rut_program's AST/HIR/MIR owners have already gone out of scope.
     // Remove every remaining source/compiler byte before the first connection;
@@ -34481,8 +34483,8 @@ static void run_public_complete_access_target_66(rut::test::TestCase* _tc) {
             if (fd < 0) return false;
             present = true;
             u32 written = 0u;
-            while (written < source.len) {
-                const ssize_t count = write(fd, source.ptr + written, source.len - written);
+            while (written < source.len.value()) {
+                const ssize_t count = write(fd, source.ptr + written, source.len.value() - written);
                 if (count < 0 && errno == EINTR) continue;
                 if (count <= 0) return false;
                 written += static_cast<u32>(count);
@@ -34817,7 +34819,7 @@ TEST(route, forward_request_policy_rebuilds_nginx_h11_headers) {
                                       upstream.port);
     REQUIRE_GT(expected_len, 0);
     REQUIRE_LT(expected_len, static_cast<int>(sizeof(expected)));
-    CHECK_EQ(forwarded.len, static_cast<u32>(expected_len));
+    CHECK_EQ(forwarded.len.value(), static_cast<u32>(expected_len));
     CHECK(memcmp(forwarded.ptr, expected, static_cast<size_t>(expected_len)) == 0);
 
     // Header-only policy rejects framing, upgrade, and non-origin targets before
@@ -36231,7 +36233,7 @@ TEST(route, failure_policy_bundle_invalid_id_rejects_before_upstream_side_effect
     CHECK(cfg.failure_policies[0].content_type.ptr != failure.content_type.ptr);
     CHECK(cfg.failure_policies[0].server.ptr != failure.server.ptr);
     mutable_body[0] = 'X';
-    CHECK(cfg.failure_policies[0].body.len == sizeof(mutable_body));
+    CHECK(cfg.failure_policies[0].body.len.value() == sizeof(mutable_body));
     CHECK(cfg.failure_policies[0].body.ptr[0] == 'u');
     CHECK(static_cast<u8>(cfg.failure_policies[0].body.ptr[1]) == 0);
     CHECK(cfg.failure_policies[0].body.ptr[2] == '\n');
@@ -37272,8 +37274,10 @@ TEST(route, response_policy_request_connection_preserves_client_intent) {
         CHECK_EQ(backend.request_count.load(std::memory_order_acquire), 2u);
         for (u32 i = 0; i < 2; i++) {
             const Str request{backend.request_history[i], backend.request_history_len[i]};
-            CHECK(!buf_contains(
-                request.ptr, request.len, "Connection:", static_cast<u32>(strlen("Connection:"))));
+            CHECK(!buf_contains(request.ptr,
+                                request.len.value(),
+                                "Connection:",
+                                static_cast<u32>(strlen("Connection:"))));
         }
     }
 
@@ -38154,7 +38158,7 @@ TEST(route, populate_route_config_binds_upstream_from_dsl) {
     // above are the strong evidence that the DSL-compiled address
     // reached cfg.
     CHECK(buf_contains(
-        reinterpret_cast<const char*>(response.ptr), response.len, "HTTP/1.1 502", 12));
+        reinterpret_cast<const char*>(response.ptr), response.len.value(), "HTTP/1.1 502", 12));
 
     close(c);
     // reserve_fd is closed by FdGuard at scope exit.
@@ -38358,7 +38362,7 @@ u32 h2_extract_status(const u8* buf, u32 len) {
                                            32,
                                            &nh)) {
                 for (u32 i = 0; i < nh; i++) {
-                    if (hs[i].name.eq(Str{":status", 7}) && hs[i].value.len == 3) {
+                    if (hs[i].name.eq(Str{":status", 7}) && hs[i].value.len.value() == 3) {
                         return static_cast<u32>((hs[i].value.ptr[0] - '0') * 100 +
                                                 (hs[i].value.ptr[1] - '0') * 10 +
                                                 (hs[i].value.ptr[2] - '0'));
@@ -38826,8 +38830,8 @@ route GET "/" {
             if (fd < 0) return false;
             present = true;
             u32 written = 0;
-            while (written < text.len) {
-                const ssize_t n = write(fd, text.ptr + written, text.len - written);
+            while (written < text.len.value()) {
+                const ssize_t n = write(fd, text.ptr + written, text.len.value() - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
                 written += static_cast<u32>(n);
@@ -39631,8 +39635,8 @@ route GET "/" {
             if (fd < 0) return false;
             present = true;
             u32 written = 0;
-            while (written < text.len) {
-                const ssize_t n = write(fd, text.ptr + written, text.len - written);
+            while (written < text.len.value()) {
+                const ssize_t n = write(fd, text.ptr + written, text.len.value() - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
                 written += static_cast<u32>(n);
@@ -44236,7 +44240,7 @@ TEST(route, ordinary_source_coalesced_strict_get_successor_iouring) {
                             conn.req_size == 0 && conn.req_header_end == 0 &&
                             conn.req_initial_send_len == 0 && conn.req_method == 0 &&
                             conn.req_path[0] == '\0' && conn.req_path_canon.ptr == nullptr &&
-                            conn.req_path_canon.len == 0;
+                            conn.req_path_canon.len.value() == 0;
                         self->unadmitted_policy =
                             conn.request_policy_id == 0 && conn.response_policy_id == 0 &&
                             conn.failure_policy_id == 0 && conn.timeout_failure_policy_id == 0 &&
@@ -45420,7 +45424,7 @@ route GET "/buffered" {
     const uintptr_t policy_end = policy_begin + program.config.response_policy_bytes_used;
     const uintptr_t server_begin = reinterpret_cast<uintptr_t>(owned_response_policy.server.ptr);
     CHECK_GE(server_begin, policy_begin);
-    CHECK_LE(server_begin + owned_response_policy.server.len, policy_end);
+    CHECK_LE(server_begin + owned_response_policy.server.len.value(), policy_end);
     REQUIRE_EQ(program.config.route_count, 1u);
     CHECK_EQ(program.config.routes[0].method, kRouteMethodGet);
     CHECK_EQ(program.config.routes[0].preflight_forward_policy_bundle_id, 1u);
@@ -49504,15 +49508,16 @@ TEST(
     REQUIRE_EQ(upstream_request.content_length, sizeof(kRequestBody));
     for (u32 i = 0; i < upstream_request.header_count; i++) {
         const Str name = upstream_request.headers[i].name;
-        CHECK_FALSE(http_header_name_eq_ci(name.ptr, name.len, "connection", 10));
-        CHECK_FALSE(http_header_name_eq_ci(name.ptr, name.len, "keep-alive", 10));
-        CHECK_FALSE(http_header_name_eq_ci(name.ptr, name.len, "te", 2));
-        CHECK_FALSE(http_header_name_eq_ci(name.ptr, name.len, "transfer-encoding", 17));
-        CHECK_FALSE(http_header_name_eq_ci(name.ptr, name.len, "expect", 6));
-        CHECK_FALSE(http_header_name_eq_ci(name.ptr, name.len, "upgrade", 7));
-        CHECK_FALSE(http_header_name_eq_ci(name.ptr, name.len, "max-forwards", 12));
-        CHECK_FALSE(http_header_name_eq_ci(name.ptr, name.len, "origin", 6));
-        CHECK_FALSE(name.len >= 15 && http_header_name_eq_ci(name.ptr, 15, "access-control-", 15));
+        CHECK_FALSE(http_header_name_eq_ci(name.ptr, name.len.value(), "connection", 10));
+        CHECK_FALSE(http_header_name_eq_ci(name.ptr, name.len.value(), "keep-alive", 10));
+        CHECK_FALSE(http_header_name_eq_ci(name.ptr, name.len.value(), "te", 2));
+        CHECK_FALSE(http_header_name_eq_ci(name.ptr, name.len.value(), "transfer-encoding", 17));
+        CHECK_FALSE(http_header_name_eq_ci(name.ptr, name.len.value(), "expect", 6));
+        CHECK_FALSE(http_header_name_eq_ci(name.ptr, name.len.value(), "upgrade", 7));
+        CHECK_FALSE(http_header_name_eq_ci(name.ptr, name.len.value(), "max-forwards", 12));
+        CHECK_FALSE(http_header_name_eq_ci(name.ptr, name.len.value(), "origin", 6));
+        CHECK_FALSE(name.len.value() >= 15 &&
+                    http_header_name_eq_ci(name.ptr, 15, "access-control-", 15));
     }
     for (u32 slot = 1; slot < RecordingUpstream::kMaxRecordedRequests; slot++) {
         bool zero =
@@ -53099,7 +53104,7 @@ TEST(
     CHECK_EQ(resources.cfg.failure_policies[1].status_code, 504u);
     CHECK(resources.cfg.failure_policies[1].reason.eq({"Gateway Time-out", 16u}));
     CHECK(resources.cfg.failure_policies[1].server.eq({"nginx/1.29.7", 12u}));
-    CHECK_EQ(resources.cfg.failure_policies[1].body.len, 167u);
+    CHECK_EQ(resources.cfg.failure_policies[1].body.len.value(), 167u);
     REQUIRE_EQ(resources.cfg.route_count, 1u);
     const auto& route = resources.cfg.routes[0];
     CHECK_EQ(route.method, kRouteMethodGet);

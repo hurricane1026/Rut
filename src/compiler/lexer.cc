@@ -103,7 +103,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
     out.tokens.len = 0;
     // EOF and source locations are one-based for line and column.
     u32 source_len = 0;
-    if (!range_int(source.len).to(&source_len) || source_len == UINT32_MAX)
+    if (!range_int(source.len.value()).to(&source_len) || source_len == UINT32_MAX)
         return frontend_error(
             FrontendError::TooManyItems, {}, lit_str("source position exceeds 32 bits"));
     u32 pos = 0;
@@ -196,8 +196,8 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
             }
             tok.end = pos;
             tok.text = source.slice(tok.start, tok.end);
-            tok.type = tok.text.len == 1 && tok.text.ptr[0] == '_' ? TokenType::Underscore
-                                                                   : keyword_type(tok.text);
+            tok.type = tok.text.len.value() == 1 && tok.text.ptr[0] == '_' ? TokenType::Underscore
+                                                                           : keyword_type(tok.text);
             if (!out.tokens.push(tok))
                 return frontend_error(FrontendError::TooManyTokens, token_span(tok));
             continue;

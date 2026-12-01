@@ -65,9 +65,9 @@ template <i64 Step>
 // the output is unchanged. Wide selects the signed 64-bit rather than 32-bit range.
 template <bool Wide, class Digits = integer_detail::PortableDigits>
 [[nodiscard]] inline bool parse_integer(Str text, i64* output) {
-    if (!text.ptr || text.len <= 0 || !output) return false;
+    if (!text.ptr || text.len.value() <= 0 || !output) return false;
     const char* data = text.ptr;
-    i64 length = text.len;
+    i64 length = text.len.value();
     const bool negative = *data == '-';
     if (negative || *data == '+') {
         ++data;

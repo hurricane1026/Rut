@@ -29,17 +29,17 @@ bool Rs256Policy::load_jwks(
 
 bool Rs256Policy::import_jwks(
     Str jwks, Str issuer, Str audience, const Str* approved_ids, u32 count) {
-    if (keys_.valid() || !issuer.ptr || issuer.len <= 0 || issuer.len > kMaxName || !audience.ptr ||
-        audience.len <= 0 || audience.len > kMaxName)
+    if (keys_.valid() || !issuer.ptr || issuer.len.value() <= 0 || issuer.len.value() > kMaxName ||
+        !audience.ptr || audience.len.value() <= 0 || audience.len.value() > kMaxName)
         return false;
     u32 jwks_len = 0;
-    if (!try_crypto_length(jwks.len, &jwks_len) || (jwks_len != 0 && jwks.ptr == nullptr) ||
+    if (!try_crypto_length(jwks.len.value(), &jwks_len) || (jwks_len != 0 && jwks.ptr == nullptr) ||
         !approved_ids || count == 0 || count > Rs256KeySet::kMaxKeys)
         return false;
     rut_crypto_span_v1 ids[Rs256KeySet::kMaxKeys]{};
     for (u32 i = 0; i < count; ++i) {
         u32 length;
-        if (!try_crypto_length(approved_ids[i].len, &length) ||
+        if (!try_crypto_length(approved_ids[i].len.value(), &length) ||
             (length != 0 && approved_ids[i].ptr == nullptr))
             return false;
         ids[i] = {reinterpret_cast<const uint8_t*>(approved_ids[i].ptr), length};
@@ -52,18 +52,18 @@ bool Rs256Policy::import_jwks(
         return false;
     char issuer_copy[kMaxName];
     char audience_copy[kMaxName];
-    __builtin_memcpy(issuer_copy, issuer.ptr, issuer.len);
-    __builtin_memcpy(audience_copy, audience.ptr, audience.len);
-    __builtin_memcpy(issuer_, issuer_copy, issuer.len);
-    __builtin_memcpy(audience_, audience_copy, audience.len);
-    issuer_len_ = issuer.len;
-    audience_len_ = audience.len;
+    __builtin_memcpy(issuer_copy, issuer.ptr, issuer.len.value());
+    __builtin_memcpy(audience_copy, audience.ptr, audience.len.value());
+    __builtin_memcpy(issuer_, issuer_copy, issuer.len.value());
+    __builtin_memcpy(audience_, audience_copy, audience.len.value());
+    issuer_len_ = issuer.len.value();
+    audience_len_ = audience.len.value();
     return true;
 }
 
 bool Rs256Policy::load(Str configuration) {
-    if (keys_.valid() || !configuration.ptr || configuration.len <= 0 ||
-        configuration.len > kMaxText)
+    if (keys_.valid() || !configuration.ptr || configuration.len.value() <= 0 ||
+        configuration.len.value() > kMaxText)
         return false;
     json::Document document;
     if (!document.parse(configuration) || document.nodes[0].kind != json::Kind::Object)
@@ -255,13 +255,13 @@ bool Rs256Policies::load(const Str* configurations, u32 count) {
             destroy();
             return false;
         }
-        auto* bytes = static_cast<char*>(arena_.alloc(configurations[i].len));
+        auto* bytes = static_cast<char*>(arena_.alloc(configurations[i].len.value()));
         if (!bytes) {
             destroy();
             return false;
         }
-        __builtin_memcpy(bytes, configurations[i].ptr, configurations[i].len);
-        configurations_[i] = {bytes, configurations[i].len};
+        __builtin_memcpy(bytes, configurations[i].ptr, configurations[i].len.value());
+        configurations_[i] = {bytes, configurations[i].len.value()};
     }
     rows_ = static_cast<Row*>(arena_.alloc(sizeof(Row) * kMaxShards));
     if (!rows_) {

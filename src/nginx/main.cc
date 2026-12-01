@@ -46,8 +46,8 @@ void report(const char* filename, rut::Span span, rut::Str detail, const char* f
                                    : sizeof(coordinates) - 1u;
         write_all(STDERR_FILENO, coordinates, bounded);
     }
-    if (detail.ptr != nullptr && detail.len != 0u)
-        write_all(STDERR_FILENO, detail.ptr, detail.len);
+    if (detail.ptr != nullptr && detail.len.value() != 0u)
+        write_all(STDERR_FILENO, detail.ptr, detail.len.value());
     else
         write_cstr(STDERR_FILENO, fallback);
     write_cstr(STDERR_FILENO, "\n");
@@ -226,7 +226,7 @@ int main(int argc, char** argv) {
         output = http_output.view();
         converted = true;
     }
-    const bool wrote = converted && write_all(STDOUT_FILENO, output.ptr, output.len);
+    const bool wrote = converted && write_all(STDOUT_FILENO, output.ptr, output.len.value());
     const int output_errno = wrote ? 0 : errno;
     free(input);
     if (!wrote) {

@@ -446,8 +446,8 @@ Str strip_trailing_slash(Str prefix) {
     // plain integer captured at parse time, not re-read from the buffer.
     // Non-root node text is genuinely borrowed from the source (PR8 lowers
     // real path/prefix bytes), so no such guarantee applies there.
-    if (prefix.len == 1u) return lit_str("/");
-    return prefix.slice(0, prefix.len - 1u);
+    if (prefix.len.value() == 1u) return lit_str("/");
+    return prefix.slice(0, prefix.len.value() - 1u);
 }
 
 // Is `p` located under node `N` (`N == p`, or `N` is a segment-boundary
@@ -455,11 +455,11 @@ Str strip_trailing_slash(Str prefix) {
 bool is_under(Str node, Str p) {
     if (node.eq(lit_str("/"))) return true;
     if (node.eq(p)) return true;
-    if (p.len <= node.len) return false;
-    for (u32 i = 0; i < node.len; i++) {
+    if (p.len.value() <= node.len.value()) return false;
+    for (u32 i = 0; i < node.len.value(); i++) {
         if (p.ptr[i] != node.ptr[i]) return false;
     }
-    return p.ptr[node.len] == '/';
+    return p.ptr[node.len.value()] == '/';
 }
 
 bool is_strict_ancestor(Str maybe_ancestor, Str node) {
@@ -471,7 +471,8 @@ bool is_strict_ancestor(Str maybe_ancestor, Str node) {
 Str owner_node(Str q, const FixedVec<Str, kMaxEnvoyRoutes + 1>& candidates) {
     Str best = lit_str("/");
     for (u32 i = 0; i < candidates.len; i++) {
-        if (candidates[i].len > best.len && is_under(candidates[i], q)) best = candidates[i];
+        if (candidates[i].len.value() > best.len.value() && is_under(candidates[i], q))
+            best = candidates[i];
     }
     return best;
 }
@@ -1015,7 +1016,7 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
         // path starts with '/'. A hand-built `Bootstrap` bypasses the parser
         // entirely: an empty or malformed prefix reaching
         // `strip_trailing_slash` in `build_lowering_plan` below would
-        // underflow `prefix.len - 1u` into a huge slice length instead of
+        // underflow `prefix.len.value() - 1u` into a huge slice length instead of
         // producing a diagnostic. Revalidate the same shape here so every
         // caller of the public `Bootstrap` overload fails closed.
         if (match.kind == RouteMatchKind::Prefix) {
@@ -1035,9 +1036,9 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
             // length-only return, which only ever needs to produce the
             // literal "/" once shape_ok has already confirmed the content.
             const bool shape_ok =
-                (prefix.len == 1u && prefix.ptr != nullptr && prefix.ptr[0] == '/') ||
-                (prefix.len >= 2u && prefix.ptr != nullptr && prefix.ptr[0] == '/' &&
-                 prefix.ptr[prefix.len - 1u] == '/');
+                (prefix.len.value() == 1u && prefix.ptr != nullptr && prefix.ptr[0] == '/') ||
+                (prefix.len.value() >= 2u && prefix.ptr != nullptr && prefix.ptr[0] == '/' &&
+                 prefix.ptr[prefix.len.value() - 1u] == '/');
             if (!shape_ok)
                 return invalid(match.span,
                                lit_str("route match prefix must be \"/\" or start and end with "
@@ -1054,7 +1055,7 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
             // `build_node_plan` below treats every non-`Path` kind as a
             // prefix using the untouched (possibly default-empty)
             // `match.prefix` — reaching `strip_trailing_slash`, underflowing
-            // `prefix.len - 1u`, and producing a huge out-of-bounds view
+            // `prefix.len.value() - 1u`, and producing a huge out-of-bounds view
             // instead of a diagnostic. Fail closed on the unknown
             // discriminator here instead.
             return invalid(match.span, lit_str("route match kind is not recognized"));
@@ -1312,7 +1313,7 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
     // copied into the generated RUT text either, but leaving it unchecked
     // would silently accept a bootstrap Envoy itself rejects at startup,
     // the same defensive-parity gap `virtual_host.name` above closes.
-    if (hcm.stat_prefix.len == 0u || hcm.stat_prefix.ptr == nullptr)
+    if (hcm.stat_prefix.len.value() == 0u || hcm.stat_prefix.ptr == nullptr)
         return invalid(hcm.stat_prefix_span, lit_str("stat_prefix must be a non-empty string"));
     // PR #692 round-12 review: revalidate the bounded length too, the same
     // gap the `action.cluster`/`cluster.name`/`virtual_host.name` length
@@ -1321,7 +1322,7 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
     // `kMaxEnvoyNameLen` during parsing, but nothing re-checks that bound
     // here, so a hand-built or mutated `Bootstrap` with an overlong
     // `stat_prefix` would otherwise still lower successfully.
-    if (hcm.stat_prefix.len > kMaxEnvoyNameLen)
+    if (hcm.stat_prefix.len.value() > kMaxEnvoyNameLen)
         return unsupported(hcm.stat_prefix_span, lit_str("name exceeds the bounded length"));
 
     // PR #692 round-9 review: require the presence bit too, not just the

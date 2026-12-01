@@ -3,6 +3,11 @@
 #include "rut/common/types.h"
 #include "test.h"
 
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 using namespace rut;
 
 TEST(byte_span, checks_pool_boundaries) {
@@ -110,14 +115,15 @@ TEST(str, eq_empty) {
 TEST(str, signed_length_boundaries_fail_closed) {
     Str valid{"x", 1};
     const Str null_nonempty{nullptr, 1};
-    const Str negative{"x", -1};
-    const Str minimum{"x", INT64_MIN};
     const Str maximum{"x", INT64_MAX};
     const Str empty_null{nullptr, 0};
     const Str empty_literal{"", 0};
     CHECK_FALSE(null_nonempty.eq(valid));
-    CHECK_FALSE(negative.eq(valid));
-    CHECK_FALSE(minimum.eq(valid));
+    CHECK_FALSE(Str::try_make("x", i64{-1}, &valid));
+    CHECK_FALSE(Str::try_make("x", i64{INT64_MIN}, &valid));
+    CHECK(valid.eq({"x", 1}));
+    CHECK_FALSE(valid.try_set_len(i64{-1}));
+    CHECK_EQ(valid.len.value(), 1);
     CHECK_FALSE(maximum.eq(valid));
     CHECK(empty_null.eq(empty_literal));
     CHECK(valid.slice(INT64_MIN, 1).ptr == nullptr);
@@ -127,9 +133,41 @@ TEST(str, signed_length_boundaries_fail_closed) {
 
 TEST(str, literal_and_layout_are_wide) {
     constexpr Str literal = lit_str("wide");
-    static_assert(literal.len == 4);
+    static_assert(literal.len.value() == 4);
     static_assert(sizeof(Str) == 16 && __builtin_offsetof(Str, len) == 8);
     CHECK(literal.eq({"wide", 4}));
+}
+
+TEST(str, invalid_trusted_construction_traps) {
+    int diagnostics[2];
+    REQUIRE_EQ(pipe(diagnostics), 0);
+    const pid_t child = fork();
+    if (child < 0) {
+        close(diagnostics[0]);
+        close(diagnostics[1]);
+    }
+    REQUIRE(child >= 0);
+    if (child == 0) {
+        close(diagnostics[0]);
+        const rlimit no_core{};
+        if (dup2(diagnostics[1], STDERR_FILENO) < 0 || setrlimit(RLIMIT_CORE, &no_core) != 0)
+            _exit(2);
+        close(diagnostics[1]);
+        volatile i64 invalid = -1;
+        Str value{"x", invalid};
+        (void)value;
+        _exit(0);
+    }
+    close(diagnostics[1]);
+    int status = 0;
+    REQUIRE_EQ(waitpid(child, &status, 0), child);
+    char message[512]{};
+    const ssize_t count = read(diagnostics[0], message, sizeof(message) - 1);
+    close(diagnostics[0]);
+    CHECK(count > 0);
+    CHECK(strstr(message, "Str construction with invalid length") != nullptr);
+    CHECK(WIFSIGNALED(status));
+    CHECK(!WIFSIGNALED(status) || WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
 }
 
 TEST(str, eq_prefix_mismatch) {
@@ -148,7 +186,7 @@ TEST(str, empty) {
 TEST(str, slice_middle) {
     Str s = {"hello world", 11};
     Str sub = s.slice(6, 11);
-    CHECK_EQ(sub.len, 5u);
+    CHECK_EQ(sub.len.value(), 5u);
     CHECK_EQ(sub.ptr[0], 'w');
     CHECK_EQ(sub.ptr[4], 'd');
 }
@@ -156,7 +194,7 @@ TEST(str, slice_middle) {
 TEST(str, slice_prefix) {
     Str s = {"abcdef", 6};
     Str sub = s.slice(0, 3);
-    CHECK_EQ(sub.len, 3u);
+    CHECK_EQ(sub.len.value(), 3u);
     CHECK_EQ(sub.ptr[0], 'a');
     CHECK_EQ(sub.ptr[2], 'c');
 }
@@ -164,7 +202,7 @@ TEST(str, slice_prefix) {
 TEST(str, slice_empty) {
     Str s = {"abc", 3};
     Str sub = s.slice(1, 1);
-    CHECK_EQ(sub.len, 0u);
+    CHECK_EQ(sub.len.value(), 0u);
     CHECK(sub.empty());
 }
 
@@ -178,14 +216,14 @@ TEST(str, slice_invalid_range_is_empty) {
     Str s = {"abc", 3};
     Str reversed = s.slice(2, 1);
     CHECK(reversed.ptr == nullptr);
-    CHECK_EQ(reversed.len, 0u);
+    CHECK_EQ(reversed.len.value(), 0u);
     Str beyond = s.slice(0, 4);
     CHECK(beyond.ptr == nullptr);
-    CHECK_EQ(beyond.len, 0u);
+    CHECK_EQ(beyond.len.value(), 0u);
     Str empty = {nullptr, 0};
     Str empty_slice = empty.slice(0, 0);
     CHECK(empty_slice.ptr == nullptr);
-    CHECK_EQ(empty_slice.len, 0u);
+    CHECK_EQ(empty_slice.len.value(), 0u);
 }
 
 // === FixedVec ===

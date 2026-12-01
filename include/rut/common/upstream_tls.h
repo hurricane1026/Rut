@@ -12,11 +12,11 @@ struct UpstreamTlsSpec {
     char key[256]{};
 };
 inline bool valid_probe_tls_name(Str name) {
-    if (!name.ptr || name.len == 0 || name.len > 253) return false;
+    if (!name.ptr || name.len.value() == 0 || name.len.value() > 253) return false;
     u32 label = 0;
     char previous = 0;
     bool has_nonnumeric = false;
-    for (u32 i = 0; i < name.len; ++i) {
+    for (u32 i = 0; i < name.len.value(); ++i) {
         const char c = name.ptr[i];
         if ((c < '0' || c > '9') && c != '.') has_nonnumeric = true;
         if (c == '.') {

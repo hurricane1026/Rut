@@ -10,7 +10,7 @@ bool normalized_equals(Str raw, Str expected) {
     u32 output_len = 999;
     if (normalize_exact_path_slashes(raw, output, sizeof(output), &output_len) !=
             ExactPathNormalizationResult::Success ||
-        output_len != expected.len)
+        output_len != expected.len.value())
         return false;
     return (Str{output, output_len}).eq(expected);
 }
@@ -220,10 +220,4 @@ TEST(exact_path_view, rejects_overflowing_output_length_range_before_write) {
 
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
-}
-
-TEST(exact_path_view, invalid_signed_input_does_not_write) {
-    CHECK(failure_leaves_output_unchanged({"/", -1}, ExactPathNormalizationResult::InvalidInput));
-    CHECK(failure_leaves_output_unchanged({"/", INT64_MIN},
-                                          ExactPathNormalizationResult::InvalidInput));
 }

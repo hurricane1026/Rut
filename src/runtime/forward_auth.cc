@@ -20,8 +20,8 @@
 namespace rut {
 namespace {
 bool safe_field(Str name) {
-    if (!name.ptr || name.len <= 0 || name.len > 128 ||
-        validate_response_header(name.ptr, name.len, "", 0) != HttpHeaderValidation::Ok)
+    if (!name.ptr || name.len.value() <= 0 || name.len.value() > 128 ||
+        validate_response_header(name.ptr, name.len.value(), "", 0) != HttpHeaderValidation::Ok)
         return false;
     // Neither credentials nor identities may control transport/routing or the
     // trusted context emitted by this callout. Identity fields must be X-*.
@@ -36,12 +36,13 @@ bool safe_field(Str name) {
                                   lit_str("X-Original-Method"),
                                   lit_str("X-Original-URI")};
     for (auto value : kForbidden)
-        if (http_header_name_eq_ci(name.ptr, name.len, value.ptr, value.len)) return false;
+        if (http_header_name_eq_ci(name.ptr, name.len.value(), value.ptr, value.len.value()))
+            return false;
     return true;
 }
 bool wire_value(Str value, u32 max) {
-    if (!value.ptr || value.len <= 0 || value.len > max) return false;
-    for (u32 i = 0; i < value.len; ++i)
+    if (!value.ptr || value.len.value() <= 0 || value.len.value() > max) return false;
+    for (u32 i = 0; i < value.len.value(); ++i)
         if (static_cast<u8>(value.ptr[i]) < 0x21 || static_cast<u8>(value.ptr[i]) > 0x7e)
             return false;
     return true;
@@ -49,7 +50,8 @@ bool wire_value(Str value, u32 max) {
 }  // namespace
 bool ForwardAuthPolicy::load(Str configuration) {
     *this = {};
-    if (!configuration.ptr || configuration.len <= 0 || configuration.len > 2048) return false;
+    if (!configuration.ptr || configuration.len.value() <= 0 || configuration.len.value() > 2048)
+        return false;
     json::Document document;
     if (!document.parse(configuration) || document.nodes[0].kind != json::Kind::Object)
         return false;
@@ -106,7 +108,7 @@ bool ForwardAuthPolicy::valid() const {
     while (length < sizeof(identity_header) && identity_header[length]) ++length;
     if (length == sizeof(identity_header)) return false;
     const Str kIdentity{identity_header, length};
-    return endpoint.valid() && safe_field(kIdentity) && kIdentity.len > 2 &&
+    return endpoint.valid() && safe_field(kIdentity) && kIdentity.len.value() > 2 &&
            (kIdentity.ptr[0] == 'X' || kIdentity.ptr[0] == 'x') && kIdentity.ptr[1] == '-';
 }
 
@@ -115,7 +117,7 @@ bool forward_auth_policy_valid(Str header, Str configuration, u32 timeout_ms) {
     return safe_field(header) && timeout_ms >= 1 && timeout_ms <= 60000 &&
            policy.load(configuration) &&
            !http_header_name_eq_ci(header.ptr,
-                                   header.len,
+                                   header.len.value(),
                                    policy.identity_header,
                                    static_cast<u32>(__builtin_strlen(policy.identity_header)));
 }
@@ -194,12 +196,13 @@ ForwardAuthReply ForwardAuthWorker::authorize(u32 connection,
     } else {
         if (!policy.valid() || !safe_field(header) ||
             http_header_name_eq_ci(header.ptr,
-                                   header.len,
+                                   header.len.value(),
                                    policy.identity_header,
                                    static_cast<u32>(__builtin_strlen(policy.identity_header))) ||
             !wire_value(method, 16) || !wire_value(target, 2048) || target.ptr[0] != '/' ||
-            !credential.ptr || credential.len <= 0 || credential.len > 2048 ||
-            validate_response_header(header.ptr, header.len, credential.ptr, credential.len) !=
+            !credential.ptr || credential.len.value() <= 0 || credential.len.value() > 2048 ||
+            validate_response_header(
+                header.ptr, header.len.value(), credential.ptr, credential.len.value()) !=
                 HttpHeaderValidation::Ok)
             return {};
         for (auto& slot : slots) {
@@ -213,13 +216,13 @@ ForwardAuthReply ForwardAuthWorker::authorize(u32 connection,
                          policy.endpoint.path,
                          policy.endpoint.tls.server_name,
                          policy.endpoint.port,
-                         static_cast<int>(header.len),
+                         static_cast<int>(header.len.value()),
                          header.ptr,
-                         static_cast<int>(credential.len),
+                         static_cast<int>(credential.len.value()),
                          credential.ptr,
-                         static_cast<int>(method.len),
+                         static_cast<int>(method.len.value()),
                          method.ptr,
-                         static_cast<int>(target.len),
+                         static_cast<int>(target.len.value()),
                          target.ptr);
             if (kLength <= 0 || static_cast<u32>(kLength) >= sizeof(slot.request)) {
                 OPENSSL_cleanse(slot.request, sizeof(slot.request));
@@ -307,14 +310,14 @@ void ForwardAuthWorker::run() {
                         slot.policy.identity_header,
                         static_cast<u32>(__builtin_strlen(slot.policy.identity_header))};
                     const auto kIdentity = fetch.unique_header(kName);
-                    if (kIdentity.ptr && kIdentity.len &&
-                        kIdentity.len <= sizeof(slot.reply.identity) &&
+                    if (kIdentity.ptr && kIdentity.len.value() &&
+                        kIdentity.len.value() <= sizeof(slot.reply.identity) &&
                         validate_response_header(
-                            kName.ptr, kName.len, kIdentity.ptr, kIdentity.len) ==
+                            kName.ptr, kName.len.value(), kIdentity.ptr, kIdentity.len.value()) ==
                             HttpHeaderValidation::Ok) {
                         slot.reply.status = 1;
-                        __builtin_memcpy(slot.reply.identity, kIdentity.ptr, kIdentity.len);
-                        slot.reply.identity_length = kIdentity.len;
+                        __builtin_memcpy(slot.reply.identity, kIdentity.ptr, kIdentity.len.value());
+                        slot.reply.identity_length = kIdentity.len.value();
                     }
                 }
             }

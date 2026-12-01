@@ -23,8 +23,8 @@ bool declared(CapabilitySet declared_set, Capability capability) {
 }
 
 bool str_equal(Str lhs, Str rhs) {
-    if (lhs.len != rhs.len) return false;
-    for (u32 i = 0; i < lhs.len; i++) {
+    if (lhs.len.value() != rhs.len.value()) return false;
+    for (u32 i = 0; i < lhs.len.value(); i++) {
         if (lhs.ptr[i] != rhs.ptr[i]) return false;
     }
     return true;
@@ -228,8 +228,8 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         copy_detail(out.harness, "scenario shard id is out of range");
         return out;
     }
-    if (scenario.path.ptr == nullptr || scenario.path.len == 0 ||
-        scenario.path.len >= Connection::kMaxReqPathLen) {
+    if (scenario.path.ptr == nullptr || scenario.path.len.value() == 0 ||
+        scenario.path.len.value() >= Connection::kMaxReqPathLen) {
         out.harness.outcome = Outcome::Invalid;
         out.harness.cleanup = CleanupOutcome::Clean;
         copy_detail(out.harness, "scenario path is invalid or too long");
@@ -287,11 +287,11 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         return out;
     }
     connection.reset(scenario.peer_addr, scenario.peer_port, scenario.shard_id);
-    for (u32 i = 0; i < routing_path.len; i++)
+    for (u32 i = 0; i < routing_path.len.value(); i++)
         connection.connection.req_path[i] = routing_path.ptr[i];
-    connection.connection.req_path[routing_path.len] = '\0';
+    connection.connection.req_path[routing_path.len.value()] = '\0';
     connection.connection.req_path_canon =
-        canonicalize_request({connection.connection.req_path, routing_path.len});
+        canonicalize_request({connection.connection.req_path, routing_path.len.value()});
     connection.connection.req_method =
         routing_method >= kRouteMethodGet && routing_method <= kRouteMethodTrace
             ? routing_method - 1
@@ -405,7 +405,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         key_input.req_buf = scenario.request_data;
         key_input.req_header_end = request_header_end(scenario.request_data, scenario.request_len);
         key_input.path = connection.connection.req_path;
-        key_input.path_len = routing_path.len;
+        key_input.path_len = routing_path.len.value();
         key_input.path_is_trusted = false;
         key_input.params = route_params;
         key_input.param_count = route_param_count;

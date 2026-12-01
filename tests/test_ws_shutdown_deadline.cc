@@ -302,7 +302,7 @@ TEST(websocket, deferred_peer_close_reply_survives_inspector_reset) {
         if (header.masked) ws_unmask(body, sizeof(body), header.mask_key);
         CHECK_EQ(body[0], 3u);
         CHECK_EQ(body[1], 241u);
-        CHECK(memcmp(body + 2, reason.ptr, reason.len) == 0);
+        CHECK(memcmp(body + 2, reason.ptr, reason.len.value()) == 0);
     }
 }
 
