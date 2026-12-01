@@ -2156,9 +2156,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 cidr_len = LLVMBuildExtractValue(c.builder, kCidr, 1, "cidr.len");
             } else {
                 cidr_ptr = c.make_global_str(inst.imm.str_val, "cidr");
-                cidr_len = LLVMConstInt(c.i32_ty, inst.imm.str_val.len, 0);
+                cidr_len = LLVMConstInt(c.i64_ty, inst.imm.str_val.len.to_u64(), 0);
             }
-            LLVMTypeRef params[] = {c.i32_ty, c.ptr_ty, c.i32_ty};
+            LLVMTypeRef params[] = {c.i32_ty, c.ptr_ty, c.i64_ty};
             const auto kType = LLVMFunctionType(c.i8_ty, params, 3, 0);
             auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_ip_in_cidr");
             if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_ip_in_cidr", kType);
@@ -3535,12 +3535,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             break;
         }
         case rir::Opcode::TimerSchedule: {
-            LLVMTypeRef params[] = {c.ptr_ty, c.i32_ty, c.i64_ty};
+            LLVMTypeRef params[] = {c.ptr_ty, c.i64_ty, c.i64_ty};
             auto type = LLVMFunctionType(c.i64_ty, params, 3, 0);
             auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_timer_schedule");
             if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_timer_schedule", type);
             LLVMValueRef args[] = {c.make_global_str(inst.imm.str_val, "timer.name"),
-                                   LLVMConstInt(c.i32_ty, inst.imm.str_val.len, 0),
+                                   LLVMConstInt(c.i64_ty, inst.imm.str_val.len.to_u64(), 0),
                                    c.get_value(inst.operands[0])};
             c.set_value(inst.result,
                         LLVMBuildCall2(c.builder, type, helper, args, 3, "timer.handle"));
@@ -3565,12 +3565,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             break;
         }
         case rir::Opcode::TimerCancel: {
-            LLVMTypeRef params[] = {c.ptr_ty, c.i32_ty};
+            LLVMTypeRef params[] = {c.ptr_ty, c.i64_ty};
             LLVMTypeRef type = LLVMFunctionType(c.i64_ty, params, 2, 0);
             auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_timer_cancel");
             if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_timer_cancel", type);
             auto name = c.make_global_str(inst.imm.str_val, "timer.name");
-            LLVMValueRef args[] = {name, LLVMConstInt(c.i32_ty, inst.imm.str_val.len, 0)};
+            LLVMValueRef args[] = {name, LLVMConstInt(c.i64_ty, inst.imm.str_val.len.to_u64(), 0)};
             c.set_value(inst.result,
                         LLVMBuildCall2(c.builder, type, helper, args, 2, "timer.cancel"));
             break;

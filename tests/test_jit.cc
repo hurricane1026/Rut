@@ -230,6 +230,17 @@ TEST(helpers, ip_parse_publishes_zero_on_failure_without_storage) {
     CHECK_EQ(rut_helper_ip_parse("1.2.3.4", 7, nullptr), 0u);
 }
 
+TEST(helpers, timer_name_helpers_reject_invalid_raw_lengths) {
+    CHECK_EQ(rut_helper_timer_schedule("x", -1, 1), -1);
+    CHECK_EQ(rut_helper_timer_schedule("x", INT64_MIN, 1), -1);
+    CHECK_EQ(rut_helper_timer_schedule("x", i64{UINT32_MAX} + 1, 1), -1);
+    CHECK_EQ(rut_helper_timer_schedule(nullptr, 1, 1), -1);
+    CHECK_EQ(rut_helper_timer_cancel("x", -1), 0);
+    CHECK_EQ(rut_helper_timer_cancel("x", INT64_MIN), 0);
+    CHECK_EQ(rut_helper_timer_cancel("x", i64{UINT32_MAX} + 1), 0);
+    CHECK_EQ(rut_helper_timer_cancel(nullptr, 1), 0);
+}
+
 TEST(helpers, ip_in_cidr_validates_strict_ipv4_cidr_and_masks) {
     u32 ip_10 = 0;
     u32 ip_192 = 0;
@@ -249,6 +260,9 @@ TEST(helpers, ip_in_cidr_validates_strict_ipv4_cidr_and_masks) {
     CHECK_EQ(rut_helper_ip_in_cidr(ip_10, "10.0.0.0", 8), 0u);
     CHECK_EQ(rut_helper_ip_in_cidr(ip_10, "10.0.0.0/", 9), 0u);
     CHECK_EQ(rut_helper_ip_in_cidr(ip_10, nullptr, 10), 0u);
+    CHECK_EQ(rut_helper_ip_in_cidr(ip_10, "x", -1), 0u);
+    CHECK_EQ(rut_helper_ip_in_cidr(ip_10, "x", INT64_MIN), 0u);
+    CHECK_EQ(rut_helper_ip_in_cidr(ip_10, "x", i64{UINT32_MAX} + 1), 0u);
 }
 
 TEST(jit, ip_in_cidr_executes_with_parsed_and_literal_cidrs) {

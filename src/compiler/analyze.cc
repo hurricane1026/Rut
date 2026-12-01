@@ -26704,7 +26704,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         // RouteConfig::add_timer reject the surplus at load time.
         std::unique_ptr<AstRouteDecl> timer_route_view;
         if (is_timer_item) {
-            if (item.timer.name.len == 0 || item.timer.name.len > 31)
+            if (item.timer.name.len.value() == 0 || item.timer.name.len.value() > 31)
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       item.timer.span,
                                       lit_str("timer names must contain 1...31 bytes"));

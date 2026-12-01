@@ -36,17 +36,19 @@ inline bool parse_ipv4_address(Str text, u32& output) {
 // Strict IPv4 CIDR parsing (`a.b.c.d/prefix`), returning network-order IP and
 // prefix length 0..32 without leading zeros on the prefix.
 inline bool parse_ipv4_cidr(Str text, u32& out_ip_net, u8& out_prefix_len) {
-    if (!text.ptr || text.len < 9 || text.len > 18) return false;
+    range_int<9, 19> length;
+    if (!text.ptr || !length.try_set(text.len.value())) return false;
     u32 slash = 0xffffffffu;
-    for (u32 i = 0; i < text.len; ++i) {
+    for (u32 i = 0; i < length.value(); ++i) {
         if (text.ptr[i] == '/') {
             if (slash != 0xffffffffu) return false;
             slash = i;
         }
     }
-    if (slash == 0xffffffffu || slash == 0 || slash + 1 >= text.len) return false;
+    if (slash == 0xffffffffu || slash == 0 || slash + 1 >= length.value()) return false;
     if (!parse_ipv4_address({text.ptr, slash}, out_ip_net)) return false;
-    const u32 prefix_len = text.len - slash - 1;
+    const u32 prefix_len =
+        (length - range_int{slash} - range_int<1, 2>{}).max(range_int<0, 1>{}).to<u32>();
     if (prefix_len > 2) return false;
     const char* p = text.ptr + slash + 1;
     if (prefix_len == 2 && p[0] == '0') return false;

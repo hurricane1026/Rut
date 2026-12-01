@@ -1645,7 +1645,8 @@ struct Builder {
         const bool schedule = op == Opcode::TimerSchedule;
         const bool cancel = op == Opcode::TimerHandleCancel;
         if ((!schedule && !cancel && op != Opcode::TimerHandleReschedule) ||
-            (schedule && (!name.ptr || name.len == 0 || name.len > 31 || handle != kNoValue)) ||
+            (schedule &&
+             (!name.ptr || name.len.value() == 0 || name.len.value() > 31 || handle != kNoValue)) ||
             (!schedule && (!valid_val(handle) || !val_has_type(handle, TypeKind::I64))) ||
             (cancel ? delay != kNoValue
                     : (!valid_val(delay) || !val_has_type(delay, TypeKind::I64))))

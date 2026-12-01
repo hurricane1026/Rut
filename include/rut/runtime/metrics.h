@@ -248,8 +248,7 @@ inline ShardMetrics aggregate_metrics(ShardMetrics* const* shards, u32 count) {
             i64 sum = 0;
             const i64 count = s.background_timer_count(static_cast<BackgroundTimerEvent>(event));
             agg.background_timer_events[event] =
-                add_overflow(agg.background_timer_events[event], count, &sum) ? INT64_MAX
-                                                                                        : sum;
+                add_overflow(agg.background_timer_events[event], count, &sum) ? INT64_MAX : sum;
         }
         agg.grpc_started = wrapping_add(agg.grpc_started, s.grpc_started);
         agg.grpc_active = wrapping_add(agg.grpc_active, s.grpc_active);

@@ -22,7 +22,7 @@ extern "C" {
 // Strict IPv4 text -> network-order IP; false initializes output to zero.
 [[nodiscard]] rut::u8 rut_helper_ip_parse(const char* data, rut::i64 length, rut::u32* output);
 // Strict IPv4 CIDR membership test (network-order IP against `a.b.c.d/prefix`).
-[[nodiscard]] rut::u8 rut_helper_ip_in_cidr(rut::u32 ip_net, const char* cidr, rut::u32 cidr_len);
+[[nodiscard]] rut::u8 rut_helper_ip_in_cidr(rut::u32 ip_net, const char* cidr, rut::i64 cidr_len);
 // Strict signed decimal parsing. Always initializes output, including on failure.
 [[nodiscard]] rut::u8 rut_helper_parse_int(const char* data,
                                            rut::i64 length,
@@ -677,9 +677,9 @@ void rut_helper_resp_header(void* conn,
 // may evict a colliding neighbor. Out-of-range instances: get misses, set is
 // a no-op (defensive; analyze bounds the index at compile time).
 void rut_helper_cache_get(rut::u32 instance, rut::u32 key_ip, rut::u8* out_has, rut::i64* out_val);
-rut::i64 rut_helper_timer_schedule(const char* name, rut::u32 length, rut::i64 delay);
+rut::i64 rut_helper_timer_schedule(const char* name, rut::i64 length, rut::i64 delay);
 rut::i64 rut_helper_timer_change(rut::i64 handle, rut::i64 delay, rut::u32 cancel);
-rut::i64 rut_helper_timer_cancel(const char* name, rut::u32 length);
+rut::i64 rut_helper_timer_cancel(const char* name, rut::i64 length);
 void rut_helper_cache_set(rut::u32 instance, rut::u32 key_ip, rut::i64 val);
 // Compiled handlers bind the declaration identity as well as its original slot.
 // A reload may move/remove that name; lookup uses one consistent registry snapshot.

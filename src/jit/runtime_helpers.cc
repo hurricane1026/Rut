@@ -1708,9 +1708,12 @@ void rut_helper_cache_get(u32 instance, u32 key_ip, u8* out_has, i64* out_val) {
     *out_val = 0;
 }
 
-i64 rut_helper_timer_schedule(const char* name, u32 length, i64 delay) {
+i64 rut_helper_timer_schedule(const char* name, i64 length, i64 delay) {
+    u32 physical_length = 0;
+    if (!valid_helper_span(name, length) || !range_int{length}.to(&physical_length))
+        return std::to_underlying(TimerScheduleFailure::Unavailable);
     const auto control = rut::active_timer_control;
-    return control.schedule ? control.schedule(control.context, name, length, delay)
+    return control.schedule ? control.schedule(control.context, name, physical_length, delay)
                             : static_cast<i64>(TimerScheduleFailure::Unavailable);
 }
 
@@ -1719,9 +1722,11 @@ i64 rut_helper_timer_change(i64 handle, i64 delay, u32 cancel) {
     return control.change && control.change(control.context, handle, delay, cancel != 0) ? 1 : 0;
 }
 
-i64 rut_helper_timer_cancel(const char* name, u32 length) {
+i64 rut_helper_timer_cancel(const char* name, i64 length) {
+    u32 physical_length = 0;
+    if (!valid_helper_span(name, length) || !range_int{length}.to(&physical_length)) return 0;
     const auto control = rut::active_timer_control;
-    return control.cancel && control.cancel(control.context, name, length) ? 1 : 0;
+    return control.cancel && control.cancel(control.context, name, physical_length) ? 1 : 0;
 }
 
 void rut_helper_cache_set(u32 instance, u32 key_ip, i64 val) {
@@ -3911,7 +3916,8 @@ extern "C" void rut_helper_resp_body(
     return rut::parse_ipv4_address({data, length}, *output) ? 1u : 0u;
 }
 
-[[nodiscard]] rut::u8 rut_helper_ip_in_cidr(rut::u32 ip_net, const char* cidr, rut::u32 cidr_len) {
+[[nodiscard]] rut::u8 rut_helper_ip_in_cidr(rut::u32 ip_net, const char* cidr, rut::i64 cidr_len) {
+    if (!valid_helper_span(cidr, cidr_len)) return 0;
     return rut::ipv4_in_cidr(ip_net, {cidr, cidr_len}) ? 1u : 0u;
 }
 

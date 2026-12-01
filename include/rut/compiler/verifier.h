@@ -1006,8 +1006,8 @@ inline bool valid_dynamic_timer(const Function& fn, const Instruction& inst) {
     if (!has_type(inst.result, schedule ? TypeKind::I64 : TypeKind::Bool)) return false;
     for (u32 i = 0; i < inst.operand_count; ++i)
         if (!has_type(inst.operands[i], TypeKind::I64)) return false;
-    return !schedule ||
-           (inst.imm.str_val.ptr && inst.imm.str_val.len > 0 && inst.imm.str_val.len <= 31);
+    return !schedule || (inst.imm.str_val.ptr && inst.imm.str_val.len.value() > 0 &&
+                         inst.imm.str_val.len.value() <= 31);
 }
 
 inline bool valid_cache_notification(const Function& fn, const Instruction& inst) {
