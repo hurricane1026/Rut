@@ -390,7 +390,7 @@ TEST(http2_websocket, compressed_input_is_decoded_before_callback_and_reencoded_
     auto* encoder = ws_deflate_create(f.pool, {});
     REQUIRE(encoder != nullptr);
     u8 compressed[128];
-    u32 bytes = 0;
+    i64 bytes = 0;
     REQUIRE(ws_deflate_payload(*encoder,
                                reinterpret_cast<const u8*>("hello"),
                                5,

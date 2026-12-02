@@ -477,18 +477,20 @@ namespace {
         return false;
     u8* const kPayload = out + (range_int{begin} + range_int{header.header_len}).index();
     if (st.masked) ws_unmask(kPayload, payload_length, header.mask_key);
-    u32 length = 0;
+    i64 length = 0;
     const auto kStatus = ws_deflate_payload(
         *st.encoder, kPayload, payload_length, scratch, scratch_capacity, &length);
     if (kStatus == WsDeflateStatus::Error) return false;
     if (kStatus == WsDeflateStatus::Ok && length < payload_length) {
+        range_int<0, kWsMaxMessageCapacity + 1> physical_length;
+        if (!physical_length.try_set(length)) return false;
         *produced = begin;
         return emit_frame(out,
                           out_cap,
                           produced,
                           header.opcode,
                           scratch,
-                          length,
+                          physical_length.to<u32>(),
                           st.masked,
                           st.mask_rng,
                           {},
@@ -935,7 +937,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
         }
         if (kCompressed) {
 #if RUT_ENABLE_WEBSOCKET
-            u32 decoded = 0;
+            i64 decoded = 0;
             if (ws_inflate_chunk(*st.decoder,
                                  payload,
                                  chunk,
@@ -946,7 +948,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
                                  st.masked ? h.mask_key : nullptr,
                                  st.partial_payload_len.to_u64()) != WsDeflateStatus::Ok)
                 return WsInspectStatus::Error;
-            st.message_len = range_int{decoded};
+            if (!st.message_len.try_set(decoded)) return WsInspectStatus::Error;
 #endif
         } else {
             // The uncompressed cursor is the previous complete frames plus this

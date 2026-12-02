@@ -23,9 +23,9 @@ struct WsDeflateCodec {
     z_stream decoder{};
     z_stream encoder{};
     WsDeflateOptions options{};
-    u32 used = sizeof(WsDeflateCodec);
-    u32 decoded = 0;
-    u32 decoded_limit = 0;
+    i64 used = sizeof(WsDeflateCodec);
+    i64 decoded = 0;
+    i64 decoded_limit = 0;
     WsDeflateWireBytes wire_bytes;
     bool decoding = false;
     bool failed = false;
@@ -35,18 +35,20 @@ struct WsDeflateCodec {
 namespace {
 [[nodiscard]] voidpf codec_alloc(voidpf opaque, uInt items, uInt size) {
     auto& codec = *static_cast<WsDeflateCodec*>(opaque);
-    u32 bytes;
+    i64 bytes = 0;
     if (mul_overflow(items, size, &bytes)) return nullptr;
     constexpr i64 kAlignment = 16;
-    constexpr auto kPadding = range_int<kAlignment - 1, kAlignment>::constant<kAlignment - 1>();
-    const auto padded = range_int(codec.used) + kPadding;
-    const auto aligned = padded.divided_by<kAlignment>().scaled_by<kAlignment>();
-    const i64 start = aligned.value();
     constexpr i64 kCapacity = SlicePool::kBulkSliceSize;
+    range_int<0, kCapacity + 1> used;
+    if (!used.try_set(codec.used)) return nullptr;
+    const auto aligned = align_up<kAlignment>(used);
+    const i64 start = aligned.value();
     if (start > kCapacity || bytes > kCapacity - start) return nullptr;
+    range_int<0, kCapacity + 1> admitted_bytes;
+    if (!admitted_bytes.try_set(bytes)) return nullptr;
     u8* const kResult = reinterpret_cast<u8*>(&codec) + start;
-    memset(kResult, 0, bytes);
-    codec.used = (aligned + range_int(bytes)).min(range_int<kCapacity, kCapacity + 1>{}).to<u32>();
+    memset(kResult, 0, admitted_bytes.to_u64());
+    codec.used = (aligned + admitted_bytes).value();
     return kResult;
 }
 void codec_free(voidpf, voidpf) {}
@@ -58,10 +60,13 @@ WsDeflateStatus inflate_bytes(
     stream.avail_in = length;
     for (;;) {
         u8 excess = 0;
-        const auto decoded = range_int{codec.decoded};
-        u32 remaining;
-        if (!(range_int{codec.decoded_limit} - decoded).to(&remaining))
+        range_int<0, kWsMaxMessageCapacity + 1> decoded;
+        range_int<0, kWsMaxMessageCapacity + 1> limit;
+        if (!decoded.try_set(codec.decoded) || !limit.try_set(codec.decoded_limit) ||
+            decoded.value() > limit.value())
             return WsDeflateStatus::Error;
+        const auto available = (limit - decoded).max(range_constant<0>());
+        const u32 remaining = available.to<u32>();
         const bool kAtLimit = remaining == 0;
         stream.next_out = kAtLimit ? &excess : output + decoded.index();
         stream.avail_out = kAtLimit ? 1u : remaining;
@@ -72,7 +77,8 @@ WsDeflateStatus inflate_bytes(
         if (!(range_int{kBeforeOutput} - range_int{stream.avail_out}).to(&produced))
             return WsDeflateStatus::Error;
         if (kAtLimit && produced != 0) return WsDeflateStatus::Limit;
-        if (!(decoded + range_int{produced}).to(&codec.decoded)) return WsDeflateStatus::Error;
+        if (produced > remaining) return WsDeflateStatus::Error;
+        codec.decoded = (decoded + range_int{produced}).value();
         boundary = (stream.data_type & 128) != 0 && (stream.data_type & 63) == 0;
         if (kStatus == Z_STREAM_END) {
             // RFC 7692 permits BFINAL=1 followed by further blocks. Keep the
@@ -130,7 +136,7 @@ void ws_deflate_destroy(SlicePool& pool, WsDeflateCodec* codec) {
     pool.free(reinterpret_cast<u8*>(codec));
 }
 
-u32 ws_deflate_storage_used(const WsDeflateCodec& codec) {
+i64 ws_deflate_storage_used(const WsDeflateCodec& codec) {
     return codec.used;
 }
 
@@ -140,7 +146,7 @@ bool ws_deflate_matches(const WsDeflateCodec& codec, WsDeflateOptions options) {
            codec.options.receive_no_context_takeover == options.receive_no_context_takeover;
 }
 
-bool ws_inflate_begin(WsDeflateCodec& codec, u32 decoded_limit) {
+bool ws_inflate_begin(WsDeflateCodec& codec, i64 decoded_limit) {
     if (codec.failed || codec.decoding || !ws_valid_message_capacity(decoded_limit)) return false;
     if (codec.options.receive_no_context_takeover && inflateReset(&codec.decoder) != Z_OK)
         return false;
@@ -153,18 +159,22 @@ bool ws_inflate_begin(WsDeflateCodec& codec, u32 decoded_limit) {
 
 WsDeflateStatus ws_inflate_chunk(WsDeflateCodec& codec,
                                  const u8* input,
-                                 u32 length,
+                                 i64 length,
                                  bool final,
                                  u8* output,
-                                 u32 capacity,
-                                 u32* output_len,
+                                 i64 capacity,
+                                 i64* output_len,
                                  const u8* mask_key,
                                  u64 mask_offset) {
     if (!output_len) return WsDeflateStatus::Error;
+    range_int<0, __int128_t{UINT32_MAX} + 1> input_size;
+    range_int<0, __int128_t{UINT32_MAX} + 1> output_capacity;
+    if (!input_size.try_set(length) || !output_capacity.try_set(capacity))
+        return WsDeflateStatus::Error;
     *output_len = 0;
     if (!codec.decoding || !output || capacity < codec.decoded_limit || (!input && length))
         return WsDeflateStatus::Error;
-    const auto wire_end = codec.wire_bytes + range_int{length};
+    const auto wire_end = codec.wire_bytes + input_size;
     const WsDeflateWireBytes wire_limit = ws_deflate_wire_limit(codec.decoded_limit);
     if (wire_end.value() < 0 || wire_end.value() > wire_limit ||
         !codec.wire_bytes.try_set(wire_end.value())) {
@@ -174,7 +184,6 @@ WsDeflateStatus ws_inflate_chunk(WsDeflateCodec& codec,
     }
     bool boundary = false;
     auto cursor = range_int{u32{0}};
-    const auto input_size = range_int{length};
     do {
         constexpr auto kScratchSize =
             range_int<0, sizeof(codec.scratch) + 1>::constant<sizeof(codec.scratch)>();
@@ -219,8 +228,12 @@ WsDeflateStatus ws_inflate_chunk(WsDeflateCodec& codec,
 }
 
 WsDeflateStatus ws_deflate_payload(
-    WsDeflateCodec& codec, const u8* input, u32 length, u8* output, u32 capacity, u32* output_len) {
+    WsDeflateCodec& codec, const u8* input, i64 length, u8* output, i64 capacity, i64* output_len) {
     if (!output_len) return WsDeflateStatus::Error;
+    range_int<0, __int128_t{UINT32_MAX} + 1> input_size;
+    range_int<0, __int128_t{UINT32_MAX} + 1> output_capacity;
+    if (!input_size.try_set(length) || !output_capacity.try_set(capacity))
+        return WsDeflateStatus::Error;
     *output_len = 0;
     if ((!input && length) || !output || length > kWsMaxMessageCapacity)
         return WsDeflateStatus::Error;
@@ -228,20 +241,20 @@ WsDeflateStatus ws_deflate_payload(
     auto& stream = codec.encoder;
     if (deflateReset(&stream) != Z_OK) return WsDeflateStatus::Error;
     stream.next_in = input;
-    stream.avail_in = length;
+    stream.avail_in = input_size.to<u32>();
     stream.next_out = output;
-    stream.avail_out = capacity;
+    stream.avail_out = output_capacity.to<u32>();
     const int kStatus = deflate(&stream, Z_SYNC_FLUSH);
     if (kStatus != Z_OK) return WsDeflateStatus::Error;
     if (stream.avail_in || stream.avail_out == 0) return WsDeflateStatus::Limit;
     static constexpr u8 kTail[] = {0, 0, 0xff, 0xff};
     constexpr auto kTailSize = range_int<sizeof(kTail), sizeof(kTail) + 1>{};
-    const auto payload_size = range_int{capacity} - (range_int{stream.avail_out} + kTailSize);
-    u32 written;
-    if (!payload_size.to(&written) ||
-        memcmp(output + range_int{written}.index(), kTail, sizeof(kTail)) != 0)
+    const auto payload_size = output_capacity - (range_int{stream.avail_out} + kTailSize);
+    range_int<0> written;
+    if (!written.try_set(payload_size.value()) ||
+        memcmp(output + written.index(), kTail, sizeof(kTail)) != 0)
         return WsDeflateStatus::Error;
-    *output_len = written;
+    *output_len = written.value();
     return WsDeflateStatus::Ok;
 }
 }  // namespace rut

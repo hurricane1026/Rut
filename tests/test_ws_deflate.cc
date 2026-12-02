@@ -10,6 +10,8 @@ using namespace rut;
 
 static_assert(ws_deflate_wire_limit(0).to_u64() == 1024);
 static_assert(ws_deflate_wire_limit(UINT32_MAX).to_u64() == 4'831'839'230);
+static_assert(ws_deflate_wire_limit(-1).value() == 0);
+static_assert(ws_deflate_wire_limit(1LL << 32).value() == 0);
 
 #if RUT_ENABLE_WEBSOCKET
 namespace {
@@ -65,6 +67,42 @@ WsFrameAction observe_message(void* value, WsOpcode opcode, const u8* bytes, u64
 }
 }  // namespace
 
+TEST(ws_deflate, signed_input_bounds_do_not_publish_or_poison_codec) {
+    Owner owner;
+    REQUIRE(owner.init());
+    u8 output[64]{};
+    i64 length = 99;
+    CHECK_EQ(ws_deflate_payload(*owner.codec, kHello, -1, output, 64, &length),
+             WsDeflateStatus::Error);
+    CHECK_EQ(length, 99);
+    CHECK_EQ(ws_deflate_payload(*owner.codec, kHello, 1, output, -1, &length),
+             WsDeflateStatus::Error);
+    CHECK_EQ(length, 99);
+    CHECK_EQ(ws_deflate_payload(*owner.codec, kHello, 1LL << 32, output, 64, &length),
+             WsDeflateStatus::Error);
+    CHECK_EQ(length, 99);
+    CHECK_EQ(ws_deflate_payload(*owner.codec, kHello, 1, output, 1LL << 32, &length),
+             WsDeflateStatus::Error);
+    CHECK_EQ(length, 99);
+    CHECK_EQ(ws_deflate_payload(*owner.codec, nullptr, 0, output, 64, &length),
+             WsDeflateStatus::Ok);
+    CHECK_FALSE(ws_inflate_begin(*owner.codec, -1));
+    CHECK_FALSE(ws_inflate_begin(*owner.codec, 1LL << 32));
+    REQUIRE(ws_inflate_begin(*owner.codec, 32));
+    length = 99;
+    CHECK_EQ(ws_inflate_chunk(*owner.codec, kHello, -1, false, output, 32, &length),
+             WsDeflateStatus::Error);
+    CHECK_EQ(length, 99);
+    CHECK_EQ(ws_inflate_chunk(*owner.codec, kHello, 1, false, output, 1LL << 32, &length),
+             WsDeflateStatus::Error);
+    CHECK_EQ(length, 99);
+    CHECK_EQ(ws_inflate_chunk(*owner.codec, nullptr, 0, false, output, 32, &length),
+             WsDeflateStatus::Ok);
+    CHECK_EQ(ws_inflate_chunk(*owner.codec, kHello, sizeof(kHello), true, output, 32, &length),
+             WsDeflateStatus::Ok);
+    CHECK_EQ(length, 5);
+}
+
 TEST(ws_deflate, rfc_vectors_decode_with_split_input_and_frame_relative_masking) {
     const std::vector<std::vector<u8>> vectors = {
         {kHello, kHello + sizeof(kHello)},
@@ -79,7 +117,7 @@ TEST(ws_deflate, rfc_vectors_decode_with_split_input_and_frame_relative_masking)
                 REQUIRE(owner.init());
                 REQUIRE(ws_inflate_begin(*owner.codec, 32));
                 u8 output[32]{};
-                u32 length = 0;
+                i64 length = 0;
                 const u8 key[] = {4, 3, 2, 1};
                 auto wire = bytes;
                 if (masked) ws_unmask(wire.data(), wire.size(), key);
@@ -113,7 +151,7 @@ TEST(ws_deflate, receive_history_survives_message_boundaries_unless_negotiated_a
         Owner owner;
         REQUIRE(owner.init({15, 15, reset}));
         u8 output[32]{};
-        u32 length = 0;
+        i64 length = 0;
         REQUIRE(ws_inflate_begin(*owner.codec, 32));
         REQUIRE_EQ(
             ws_inflate_chunk(*owner.codec, kHello, sizeof(kHello), true, output, 32, &length),
@@ -135,7 +173,7 @@ TEST(ws_deflate, bfinal_streams_preserve_history_inside_and_between_messages) {
     REQUIRE(owner.init());
     const u8 wire[] = {0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0xf2, 0x00, 0x11, 0x00, 0x00};
     u8 output[32]{};
-    u32 length = 0;
+    i64 length = 0;
     REQUIRE(ws_inflate_begin(*owner.codec, 32));
     REQUIRE_EQ(ws_inflate_chunk(*owner.codec, wire, sizeof(wire), true, output, 32, &length),
                WsDeflateStatus::Ok);
@@ -155,7 +193,7 @@ TEST(ws_deflate, decoded_and_wire_work_limits_fail_without_publishing_partial_ou
         REQUIRE(owner.init());
         REQUIRE(ws_inflate_begin(*owner.codec, 4));
         u8 output[32]{};
-        u32 length = 99;
+        i64 length = 99;
         CHECK_EQ(ws_inflate_chunk(*owner.codec, kHello, sizeof(kHello), true, output, 32, &length),
                  WsDeflateStatus::Limit);
         CHECK_EQ(length, 0u);
@@ -167,7 +205,7 @@ TEST(ws_deflate, decoded_and_wire_work_limits_fail_without_publishing_partial_ou
         REQUIRE(ws_inflate_begin(*owner.codec, 32));
         std::vector<u8> wire((ws_deflate_wire_limit(32) + range_int<1, 2>{}).to_u64(), 0);
         u8 output[32]{};
-        u32 length = 99;
+        i64 length = 99;
         CHECK_EQ(ws_inflate_chunk(*owner.codec,
                                   wire.data(),
                                   static_cast<u32>(wire.size()),
@@ -183,7 +221,7 @@ TEST(ws_deflate, decoded_and_wire_work_limits_fail_without_publishing_partial_ou
         REQUIRE(owner.init());
         REQUIRE(ws_inflate_begin(*owner.codec, 32));
         u8 output[32]{};
-        u32 length = 99;
+        i64 length = 99;
         CHECK_EQ(ws_inflate_chunk(*owner.codec,
                                   wire.data(),
                                   static_cast<u32>(wire.size()),
@@ -210,9 +248,9 @@ TEST(ws_deflate, all_window_sizes_and_large_incompressible_payloads_fit_one_code
         }
         std::vector<u8> compressed(ws_deflate_wire_limit(kWsMaxMessageCapacity).to_u64());
         std::vector<u8> output(input.size());
-        u32 compressed_length = 0;
-        u32 output_length = 0;
-        u32 storage_after_first_message = 0;
+        i64 compressed_length = 0;
+        i64 output_length = 0;
+        i64 storage_after_first_message = 0;
         for (u32 round = 0; round < 3; ++round) {
             REQUIRE_EQ(ws_deflate_payload(*owner.codec,
                                           input.data(),
@@ -246,7 +284,7 @@ TEST(ws_deflate, encoder_recovers_after_bounded_output_fallback_and_preserves_em
     REQUIRE(owner.init());
     u8 wire[64]{};
     u8 output[32]{};
-    u32 length = 0;
+    i64 length = 0;
     CHECK_EQ(
         ws_deflate_payload(*owner.codec, reinterpret_cast<const u8*>("Hello"), 5, wire, 4, &length),
         WsDeflateStatus::Limit);
@@ -304,7 +342,7 @@ TEST(ws_deflate,
                     payload[4097] = 0xac;
                     std::vector<u8> replacement(4000, 'b');
                     std::vector<u8> compressed(ws_deflate_wire_limit(kLimit).to_u64());
-                    u32 compressed_length = 0;
+                    i64 compressed_length = 0;
                     REQUIRE_EQ(ws_deflate_payload(*sender.codec,
                                                   payload.data(),
                                                   static_cast<u32>(payload.size()),
@@ -389,7 +427,7 @@ TEST(ws_deflate,
                     CHECK_EQ(header.compressed, send_compressed);
                     const u8* bytes = forwarded.data() + control_size + header.header_len;
                     std::vector<u8> decoded(kLimit);
-                    u32 length = 0;
+                    i64 length = 0;
                     if (header.compressed) {
                         REQUIRE(ws_inflate_begin(*receiver.codec, kLimit));
                         REQUIRE_EQ(ws_inflate_chunk(*receiver.codec,
@@ -457,7 +495,7 @@ TEST(ws_deflate, inspector_rejects_decoded_limit_and_invalid_utf8_before_applica
         REQUIRE(local.init());
         std::vector<u8> input(invalid_text ? 1u : 33u, invalid_text ? 0xff : 'x');
         u8 compressed[128]{};
-        u32 length = 0;
+        i64 length = 0;
         REQUIRE_EQ(ws_deflate_payload(*sender.codec,
                                       input.data(),
                                       static_cast<u32>(input.size()),
