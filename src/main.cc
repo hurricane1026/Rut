@@ -167,15 +167,20 @@ static bool is_all_digits(const char* s) {
     return true;
 }
 
+template <i64 Begin, __int128_t End>
+[[nodiscard]] static bool append_cli_digit(range_int<Begin, End>& value, char byte) {
+    range_int<0, 10> digit;
+    return digit.try_set((range_int{byte_value(byte)} - range_int<'0', '0' + 1>{}).value()) &&
+           value.try_set((value.template scaled_by<10>() + digit).value());
+}
+
 static bool parse_cli_port(const char* s, u16& out) {
     if (!is_all_digits(s)) return false;
-    u32 value = 0;
+    range_int<0, 65536> value;
     for (const char* p = s; *p; p++) {
-        const u32 digit = static_cast<u32>(*p - '0');
-        if (value > (65535u - digit) / 10u) return false;
-        value = value * 10u + digit;
+        if (!append_cli_digit(value, *p)) return false;
     }
-    out = static_cast<u16>(value);
+    out = value.to<u16>();
     return true;
 }
 
@@ -1185,16 +1190,14 @@ int main(int argc, char** argv) {
                     "2147483647\n");
                 return 1;
             }
-            i32 value = 0;
+            range_int<0, __int128_t{INT32_MAX} + 1> value;
             for (const char* p = argv[++i]; *p; ++p) {
-                const i32 digit = static_cast<i32>(*p - '0');
-                if (value > (2147483647 - digit) / 10) {
+                if (!append_cli_digit(value, *p)) {
                     write_str("--upstream-keepalive-max-requests must be at most 2147483647\n");
                     return 1;
                 }
-                value = value * 10 + digit;
             }
-            upstream_max_requests = value;
+            upstream_max_requests = value.to<i32>();
             upstream_max_requests_specified = true;
             continue;
         }
@@ -1205,16 +1208,14 @@ int main(int argc, char** argv) {
                     "2147483647\n");
                 return 1;
             }
-            u32 value = 0;
+            range_int<0, __int128_t{INT32_MAX} + 1> value;
             for (const char* p = argv[++i]; *p; ++p) {
-                u32 digit = static_cast<u32>(*p - '0');
-                if (value > (2147483647u - digit) / 10u) {
+                if (!append_cli_digit(value, *p)) {
                     write_str("--upstream-keepalive-idle-timeout must be at most 2147483647\n");
                     return 1;
                 }
-                value = value * 10u + digit;
             }
-            upstream_idle_timeout = value;
+            upstream_idle_timeout = value.to<u32>();
             upstream_idle_timeout_set = true;
             continue;
         }
@@ -1223,16 +1224,14 @@ int main(int argc, char** argv) {
                 write_str("--upstream-dns-stale-ttl requires one integer from 0 to 3600\n");
                 return 1;
             }
-            u32 value = 0;
+            range_int<0, 3601> value;
             for (const char* p = argv[++i]; *p; ++p) {
-                u32 digit = static_cast<u32>(*p - '0');
-                if (value > (3600u - digit) / 10u) {
+                if (!append_cli_digit(value, *p)) {
                     write_str("invalid --upstream-dns-stale-ttl\n");
                     return 1;
                 }
-                value = value * 10u + digit;
             }
-            upstream_dns_stale_ttl = value;
+            upstream_dns_stale_ttl = value.to<u32>();
             live_dns_enabled = true;
             continue;
         }
@@ -1365,17 +1364,15 @@ int main(int argc, char** argv) {
                         "integer\n");
                     return 1;
                 }
-                u32 parsed = 0;
+                range_int<0, __int128_t{kMaxConnectionCapacity} + 1> parsed;
                 bool overflow = false;
                 for (const char* p = value; *p; p++) {
-                    const u32 digit = static_cast<u32>(*p - '0');
-                    if (parsed > (kMaxConnectionCapacity - digit) / 10u) {
+                    if (!append_cli_digit(parsed, *p)) {
                         overflow = true;
                         break;
                     }
-                    parsed = parsed * 10u + digit;
                 }
-                if (overflow || parsed == 0 || parsed > kMaxConnectionCapacity) {
+                if (overflow || parsed.value() == 0) {
                     write_str("--max-connections-per-shard capacity must be between 1 and ");
                     write_u32(kMaxConnectionCapacity);
                     write_str("\n");
@@ -1383,14 +1380,14 @@ int main(int argc, char** argv) {
                 }
 #ifndef __linux__
                 // The macOS kqueue development backend has fixed connection storage.
-                if (parsed != kDefaultConnectionCapacity) {
+                if (parsed.value() != kDefaultConnectionCapacity) {
                     write_str("--max-connections-per-shard capacity other than ");
                     write_u32(kDefaultConnectionCapacity);
                     write_str(" requires a Linux backend\n");
                     return 1;
                 }
 #endif
-                connection_capacity = parsed;
+                connection_capacity = parsed.to<u32>();
                 i++;
             } else if (str_eq(argv[i], "--upstream-keepalive-pool-size")) {
                 if (upstream_pool_capacity_specified) {

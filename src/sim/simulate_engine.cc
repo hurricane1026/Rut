@@ -62,14 +62,15 @@ static bool streq(const char* a, const char* b) {
 
 static bool parse_u32_token(const char* s, u32 len, u32* out) {
     if (len == 0) return false;
-    u32 v = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> v;
     for (u32 i = 0; i < len; i++) {
         if (s[i] < '0' || s[i] > '9') return false;
-        const auto digit = range_int(static_cast<u8>(s[i])) - range_int<'0', '1'>{};
-        const auto next = range_int(v).scaled_by<10>() + digit;
-        if (!next.to(&v)) return false;
+        range_int<0, 10> digit;
+        if (!digit.try_set((range_int{byte_value(s[i])} - range_int<'0', '0' + 1>{}).value()) ||
+            !v.try_set((v.scaled_by<10>() + digit).value()))
+            return false;
     }
-    *out = v;
+    *out = v.to<u32>();
     return true;
 }
 

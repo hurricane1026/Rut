@@ -284,14 +284,18 @@ WsHandshakeRequestResult ws_prepare_h2_handshake(const ParsedRequest& request,
         version.len.value() == 0 || version.len.value() > 3 ||
         (version.len.value() > 1 && version.ptr[0] == '0'))
         return WsHandshakeRequestResult::BadRequest;
-    i32 number = 0;
+    range_int<0, 1000> number;
     for (i64 i = 0; i < version.len.value(); ++i) {
         if (version.ptr[i] < '0' || version.ptr[i] > '9')
             return WsHandshakeRequestResult::BadRequest;
-        number = number * 10 + (version.ptr[i] - '0');
+        range_int<0, 10> digit;
+        if (!digit.try_set(
+                (range_int{byte_value(version.ptr[i])} - range_int<'0', '0' + 1>{}).value()) ||
+            !number.try_set((number.scaled_by<10>() + digit).value()))
+            return WsHandshakeRequestResult::BadRequest;
     }
-    if (number > 255) return WsHandshakeRequestResult::BadRequest;
-    if (number != 13) return WsHandshakeRequestResult::VersionRequired;
+    if (number.value() > 255) return WsHandshakeRequestResult::BadRequest;
+    if (number.value() != 13) return WsHandshakeRequestResult::VersionRequired;
     if (storage && !append_request_protocols(request, storage, capacity, offers_len))
         return WsHandshakeRequestResult::InternalError;
     return WsHandshakeRequestResult::Ready;
@@ -377,14 +381,18 @@ WsHandshakeRequestResult ws_prepare_handshake(const u8* request,
     if (version.len.value() == 0 || version.len.value() > 3 ||
         (version.len.value() > 1 && version.ptr[0] == '0'))
         return WsHandshakeRequestResult::BadRequest;
-    i32 version_number = 0;
-    for (i64 i = 0; i < version.len.value(); i++)
+    range_int<0, 1000> version_number;
+    for (i64 i = 0; i < version.len.value(); i++) {
         if (version.ptr[i] < '0' || version.ptr[i] > '9')
             return WsHandshakeRequestResult::BadRequest;
-        else
-            version_number = version_number * 10 + (version.ptr[i] - '0');
-    if (version_number > 255) return WsHandshakeRequestResult::BadRequest;
-    if (version_number != 13) return WsHandshakeRequestResult::VersionRequired;
+        range_int<0, 10> digit;
+        if (!digit.try_set(
+                (range_int{byte_value(version.ptr[i])} - range_int<'0', '0' + 1>{}).value()) ||
+            !version_number.try_set((version_number.scaled_by<10>() + digit).value()))
+            return WsHandshakeRequestResult::BadRequest;
+    }
+    if (version_number.value() > 255) return WsHandshakeRequestResult::BadRequest;
+    if (version_number.value() != 13) return WsHandshakeRequestResult::VersionRequired;
     if (required_subprotocol.len.value() != 0) {
         if (!ws_valid_subprotocol(required_subprotocol))
             return WsHandshakeRequestResult::BadRequest;
