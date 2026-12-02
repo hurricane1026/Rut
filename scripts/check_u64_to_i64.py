@@ -30,8 +30,9 @@ CAST_MESSAGES = ('static_cast is prohibited', 'C-style casts are prohibited')
 TU_EXTENSIONS = {'.cc', '.cpp', '.cxx', '.c++', '.c'}
 SOURCE_EXTENSIONS = TU_EXTENSIONS | {'.h', '.hh', '.hpp', '.hxx', '.inc'}
 CAST_FOLDERS = ('src', 'include', 'tests', 'testing', 'bench', 'helpers')
+NUMERIC_ACCUMULATOR_MESSAGE = 'Narrow radix accumulator requires checked range storage'
 ARITHMETIC_MESSAGES = (ARITHMETIC_MESSAGE, NARROWING_MESSAGE)
-MESSAGES = (MESSAGE, STR_BOUND_MESSAGE, STR_NARROW_MESSAGE, EXPLICIT_I64_MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE, INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
+MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, STR_BOUND_MESSAGE, STR_NARROW_MESSAGE, EXPLICIT_I64_MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE, INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
             ADDRESS_MESSAGE, BIT_CAST_MESSAGE, VOID_DISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
             *CAST_MESSAGES, *ARITHMETIC_MESSAGES)
 DIAGNOSTIC = re.compile(
@@ -186,6 +187,13 @@ def main():
                     '-I', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/str_bound_cases.cc'], check=True)
 
+    numeric_accumulator_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-numeric-accumulator']
+    for char_flags in ((), ('-funsigned-char',)):
+        subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+                        str(args.plugin.resolve()), *numeric_accumulator_check, *char_flags,
+                        '-Xclang', '-verify', '-I', ROOT / 'include', '-std=c++23',
+                        ROOT / 'scripts/clang/numeric_accumulator_cases.cc'], check=True)
+
     overflow_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-overflow-result']
     subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *overflow_check, '-Xclang', '-verify',
@@ -267,7 +275,7 @@ def main():
                     '-Wno-error=format-security', '-fno-color-diagnostics',
                     '-fdiagnostics-print-source-range-info']
         if production:
-            compiler += [*check, *str_bound_check, *overflow_check, *arithmetic_check, *nodiscard_check, *address_check]
+            compiler += [*check, *str_bound_check, *numeric_accumulator_check, *overflow_check, *arithmetic_check, *nodiscard_check, *address_check]
         else:
             compiler += load_plugin
         run = subprocess.run([*compiler, *cast_check], cwd=cwd,
@@ -313,6 +321,7 @@ def main():
         ))
     for message in MESSAGES:
         print(f'{sum(site[-1] == message for site in sites)} diagnostics: {message}')
+    print('Numeric accumulator coverage excludes opaque calls, unstable aliases and deeper member paths')
 
     if args.inventory:
         rows = [fingerprint(path, line, span) for path, line, _, span, message in sites

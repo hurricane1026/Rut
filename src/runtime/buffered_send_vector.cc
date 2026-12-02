@@ -84,6 +84,49 @@ consteval bool vector_overflow_is_reported() {
     return !v.advance(1) && v.parts[0].iov_len == 4 && v.parts[0].iov_base == first;
 }
 
+template <class T>
+void expect_bind_signature(bool (T::*)(const u8*, i64, const u8*, i64));
+template <class T>
+void expect_matches_signature(bool (T::*)(const u8*, i64) const);
+template <class T>
+void expect_advance_signature(bool (T::*)(i64));
+template <class T>
+concept WideVectorApi = requires {
+    expect_bind_signature<T>(&T::bind);
+    expect_matches_signature<T>(&T::matches);
+    expect_advance_signature<T>(&T::advance);
+};
+static_assert(WideVectorApi<BufferedSendVector>, "Buffered send violates wide byte domain");
+
+// Wide metadata is tested without dereferencing or advancing across a fake span.
+consteval bool vector_wide_domain_contract() {
+    u8 first[2]{};
+    u8 second[2]{};
+    constexpr i64 kWide = i64{UINT32_MAX} + 1;
+    BufferedSendVector v{};
+    if (!v.bind(first, kWide, second, 1) || v.first_size != kWide || v.total_size != kWide + 1 ||
+        !v.matches(first, kWide + 1))
+        return false;
+    if (!v.advance(0) || v.first_size != kWide || v.parts[0].iov_len != u64(kWide)) return false;
+    if (!v.bind(first, 1, second, kWide) || v.first_size != 1 || v.total_size != kWide + 1 ||
+        v.parts[1].iov_len != u64(kWide) || !v.matches(first, kWide + 1))
+        return false;
+    if (!v.bind(first, 2, second, 2)) return false;
+    if (v.advance(-1) || v.advance(-INT64_MAX - 1) || v.advance(INT64_MAX)) return false;
+    if (v.first_size != 2 || v.total_size != 4 || v.parts[0].iov_base != first ||
+        v.parts[0].iov_len != 2 || v.message.msg_iov != v.parts)
+        return false;
+    v.message.msg_iovlen = 3;
+    if (v.advance(0) || v.message.msg_iovlen != 3 || v.parts[0].iov_base != first) return false;
+    if (v.bind(first, -1, second, 1) || v.total_size != 0 || v.first_source != nullptr)
+        return false;
+    if (v.bind(first, -INT64_MAX - 1, second, 1) || v.total_size != 0) return false;
+    if (v.bind(first, UINT64_MAX, second, 1) || v.total_size != 0) return false;
+    if (v.bind(first, INT64_MAX, second, 1) || v.total_size != 0) return false;
+    return true;
+}
+static_assert(vector_wide_domain_contract(), "Buffered send violates wide byte domain");
+
 static_assert(vector_overflow_is_reported());
 static_assert(vector_binding_contract(), "Buffered send spans disagree with pinned sources");
 static_assert(vector_cursor_contract(), "Buffered send cursor violates suffix contract");

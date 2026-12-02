@@ -218,6 +218,21 @@ def main():
                            before, after)
             check(compiler, root, overlay, "Buffered send cursor violates suffix contract", source=source)
             probe.unlink()
+        for before, after in [
+            ("i64 first_size = 0;", "u32 first_size = 0;"),
+            ("i64 first_size = 0;", "i32 first_size = 0;"),
+            ("i64 total_size = 0;", "u32 total_size = 0;"),
+            ("i64 total_size = 0;", "i32 total_size = 0;"),
+            ("total_size = total;", "total_size = u32(total);"),
+            ("i64 first_len,", "u32 first_len,"),
+            ("i64 second_len)", "u32 second_len)"),
+            ("matches(const u8* first, i64 total)", "matches(const u8* first, u32 total)"),
+            ("advance(i64 n)", "advance(u32 n)"),
+        ]:
+            probe = mutate(root / "include", overlay, "rut/runtime/buffered_send_vector.h",
+                           before, after)
+            check(compiler, root, overlay, "Buffered send violates wide byte domain", source=source)
+            probe.unlink()
         probe = mutate(root / "include", overlay, "rut/runtime/buffered_send_vector.h",
                        "second_source == parts[1].iov_base &&", "true &&")
         check(compiler, root, overlay, "Buffered send spans disagree with pinned sources", source=source)

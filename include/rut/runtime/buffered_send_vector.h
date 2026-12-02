@@ -24,6 +24,7 @@ struct BufferedSendVector {
     }
 
     template <detail::RangeSetSource First, detail::RangeSetSource Second>
+        requires(!__is_same(First, i64) || !__is_same(Second, i64))
     [[nodiscard]] constexpr bool bind(const u8* first,
                                       First first_len,
                                       const u8* second,

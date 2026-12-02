@@ -281,6 +281,7 @@ jobs:
           clang++-22 $(llvm-config-22 --cxxflags) -std=c++17 -fPIC -shared scripts/clang/check_u64_to_i64.cc \
             -lclang-cpp $(llvm-config-22 --ldflags --libs --system-libs) -o build/check_u64_to_i64.so
           python3 scripts/test_str_bound_gate.py build/check_u64_to_i64.so --clang clang-22
+          python3 scripts/test_numeric_storage_gate.py build/check_u64_to_i64.so --clang clang-22
           audit_args=()
           if [[ -n "$OVERFLOW_BASE" && ! "$OVERFLOW_BASE" =~ ^0+$ ]]; then
             if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
@@ -307,6 +308,7 @@ jobs:
             --arithmetic-inventory integer-arithmetic.txt --range-cast-inventory range-casts.txt \
             --nodiscard-inventory nodiscard.txt --strict-bench-casts --cast-inventory explicit-casts.txt \
             --explicit-i64-inventory explicit-i64-conversions.txt \
+            --diagnostic-inventory integer-policy-diagnostics.txt \
             "${audit_args[@]}"
       - name: Compare range_int code generation with native integers
         if: matrix.compiler == 'clang' && matrix.shard == 1
@@ -323,6 +325,7 @@ jobs:
             range-casts.txt
             explicit-casts.txt
             explicit-i64-conversions.txt
+            integer-policy-diagnostics.txt
             nodiscard.txt
           if-no-files-found: ignore
 

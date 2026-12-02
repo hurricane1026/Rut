@@ -1252,6 +1252,425 @@ class StrBoundAction : public PluginASTAction {
     }
 };
 
+// Detect a checked radix update written back into the same narrow raw storage.
+// Trace stable local aliases, one field and simple visible return helpers. Rebound
+// aliases, deeper member paths and opaque/indirect calls are outside this proof.
+bool is_range_int_method(const CXXMethodDecl* method) {
+    if (!method) return false;
+    const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(method->getParent());
+    return spec && spec->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::range_int";
+}
+
+struct NumericStorage {
+    const Decl* root = nullptr;
+    const FieldDecl* field = nullptr;
+    explicit operator bool() const { return root != nullptr; }
+    bool operator==(const NumericStorage& other) const {
+        return root == other.root && field == other.field;
+    }
+    bool operator!=(const NumericStorage& other) const { return !(*this == other); }
+};
+
+NumericStorage numeric_pointer_identity(ASTContext& context, const Expr* expr, unsigned depth = 0) {
+    if (!expr || depth > 16) return {};
+    expr = expr->IgnoreParenImpCasts();
+    if (const auto* address = dyn_cast<UnaryOperator>(expr);
+        address && address->getOpcode() == UO_AddrOf)
+        expr = address->getSubExpr()->IgnoreParenImpCasts();
+    if (const auto* deref = dyn_cast<UnaryOperator>(expr); deref && deref->getOpcode() == UO_Deref)
+        return numeric_pointer_identity(context, deref->getSubExpr(), depth + 1);
+    if (isa<CXXThisExpr>(expr)) {
+        if (const auto* function = enclosing_function(context, *expr))
+            return {function->getCanonicalDecl(), nullptr};
+        return {};
+    }
+    if (const auto* member = dyn_cast<MemberExpr>(expr)) {
+        const auto* field = dyn_cast<FieldDecl>(member->getMemberDecl());
+        if (!field) return {};
+        auto base = numeric_pointer_identity(context, member->getBase(), depth + 1);
+        if (!base || base.field) return {};
+        base.field = field->getCanonicalDecl();
+        return base;
+    }
+    const auto* ref = dyn_cast<DeclRefExpr>(expr);
+    const auto* var = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+    if (!var) return {};
+    if (!isa<ParmVarDecl>(var) && var->hasInit() && var->getType()->isPointerType()) {
+        const auto* function = enclosing_function(context, *expr);
+        if (function && function->hasBody()) {
+            LocalReads stable(context, var, false);
+            if (stable.TraverseStmt(function->getBody())) {
+                auto source = numeric_pointer_identity(context, var->getInit(), depth + 1);
+                if (source) return source;
+            }
+        }
+    }
+    return {var->getCanonicalDecl(), nullptr};
+}
+
+class NumericRangeAdmissions : public RecursiveASTVisitor<NumericRangeAdmissions> {
+    ASTContext& context;
+
+public:
+    explicit NumericRangeAdmissions(ASTContext& context) : context(context) {}
+    struct Admission {
+        NumericStorage source;
+        SourceLocation location;
+    };
+    llvm::DenseMap<const VarDecl*, Admission> sources;
+    llvm::DenseMap<const Decl*, llvm::SmallVector<SourceLocation, 2>> writes;
+    bool VisitCXXMemberCallExpr(const CXXMemberCallExpr* call) {
+        const auto* method = call->getMethodDecl();
+        if (!is_range_int_method(method) || !method->getIdentifier() ||
+            method->getName() != "try_set" || call->getNumArgs() != 1)
+            return true;
+        const auto* object = variable(call->getImplicitObjectArgument());
+        const Expr* arg = call->getArg(0)->IgnoreParenImpCasts();
+        if (!object) return true;
+        writes[object->getCanonicalDecl()].push_back(call->getExprLoc());
+        const auto* deref = dyn_cast<UnaryOperator>(arg);
+        const Expr* raw_expr = deref && deref->getOpcode() == UO_Deref ? deref->getSubExpr() : arg;
+        if (const auto raw = numeric_pointer_identity(context, raw_expr); raw) {
+            const auto* key = object->getCanonicalDecl();
+            const auto found = sources.find(key);
+            if (found == sources.end())
+                sources[key] = {raw, call->getExprLoc()};
+            else
+                found->second = {};
+        }
+        return true;
+    }
+    bool VisitBinaryOperator(const BinaryOperator* op) {
+        if (op->isAssignmentOp()) {
+            const auto storage = numeric_pointer_identity(context, op->getLHS());
+            if (storage.root) writes[storage.root].push_back(op->getExprLoc());
+        }
+        return true;
+    }
+    bool VisitCallExpr(const CallExpr* call) {
+        const auto* callee = call->getDirectCallee();
+        for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+            const Expr* arg = call->getArg(i)->IgnoreParenImpCasts();
+            QualType parameter;
+            if (callee && i < callee->getNumParams())
+                parameter = callee->getParamDecl(i)->getType();
+            bool mutable_arg = false;
+            if (!parameter.isNull() && (parameter->isPointerType() || parameter->isReferenceType()))
+                mutable_arg = !parameter->getPointeeType().isConstQualified();
+            else if (!callee || (callee && i >= callee->getNumParams()))
+                mutable_arg = arg->getType()->isPointerType() || arg->isLValue();
+            if (!mutable_arg) continue;
+            const auto storage = numeric_pointer_identity(context, arg);
+            if (storage.root) writes[storage.root].push_back(call->getExprLoc());
+        }
+        return true;
+    }
+    bool VisitUnaryOperator(const UnaryOperator* op) {
+        if (op->isIncrementDecrementOp())
+            if (const auto* var = variable(op->getSubExpr()))
+                writes[var->getCanonicalDecl()].push_back(op->getExprLoc());
+        return true;
+    }
+    bool VisitCXXOperatorCallExpr(const CXXOperatorCallExpr* op) {
+        if (op->getOperator() == OO_Equal && op->getNumArgs() >= 1)
+            if (const auto* var = variable(op->getArg(0)))
+                writes[var->getCanonicalDecl()].push_back(op->getExprLoc());
+        return true;
+    }
+};
+
+class NumericAccumulatorSources : public RecursiveASTVisitor<NumericAccumulatorSources> {
+    ASTContext& context;
+    NumericStorage target;
+    SourceLocation site;
+    const NumericRangeAdmissions& admissions;
+    llvm::SmallPtrSet<const VarDecl*, 16> seen;
+    llvm::SmallPtrSet<const FunctionDecl*, 8> helpers;
+    llvm::DenseMap<const ParmVarDecl*, const Expr*> arguments;
+    unsigned owned_budget = 256;
+    unsigned* budget = &owned_budget;
+    bool target_stable_after(SourceLocation read) const {
+        const auto writes = admissions.writes.find(target.root);
+        if (writes == admissions.writes.end()) return true;
+        const auto& sm = context.getSourceManager();
+        read = sm.getExpansionLoc(read);
+        const auto end = sm.getExpansionLoc(site);
+        if (!read.isValid() || !end.isValid()) return false;
+        for (auto write : writes->second) {
+            write = sm.getExpansionLoc(write);
+            if (!write.isValid() || (sm.isBeforeInTranslationUnit(read, write) &&
+                                     sm.isBeforeInTranslationUnit(write, end)))
+                return false;
+        }
+        return true;
+    }
+    bool alignment_division(const Expr* expr,
+                            const llvm::APSInt& factor,
+                            unsigned depth = 0) const {
+        if (!expr || depth > 16) return false;
+        expr = expr->IgnoreParenImpCasts();
+        if (const auto* temporary = dyn_cast<MaterializeTemporaryExpr>(expr))
+            return alignment_division(temporary->getSubExpr(), factor, depth + 1);
+        if (const auto* temporary = dyn_cast<CXXBindTemporaryExpr>(expr))
+            return alignment_division(temporary->getSubExpr(), factor, depth + 1);
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
+            const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+            if (!var || !var->hasInit()) return false;
+            const auto writes = admissions.writes.find(var->getCanonicalDecl());
+            if (writes != admissions.writes.end()) return false;
+            return alignment_division(var->getInit(), factor, depth + 1);
+        }
+        const auto* call = dyn_cast<CXXMemberCallExpr>(expr);
+        const auto* method = call ? call->getMethodDecl() : nullptr;
+        if (!is_range_int_method(method) || !method->getIdentifier() ||
+            method->getName() != "divided_by")
+            return false;
+        const auto* args = method->getTemplateSpecializationArgs();
+        return args && args->size() == 1 && (*args)[0].getKind() == TemplateArgument::Integral &&
+               (*args)[0].getAsIntegral() == factor;
+    }
+
+public:
+    bool reads = false;
+    bool radix = false;
+    bool range = false;
+    NumericAccumulatorSources(ASTContext& context,
+                              NumericStorage target,
+                              SourceLocation site,
+                              const NumericRangeAdmissions& admissions)
+        : context(context), target(target), site(site), admissions(admissions) {}
+    bool VisitUnaryOperator(const UnaryOperator* op) {
+        if (op->getOpcode() == UO_Deref &&
+            numeric_pointer_identity(context, op->getSubExpr()) == target &&
+            target_stable_after(op->getExprLoc()))
+            reads = true;
+        return true;
+    }
+    bool VisitMemberExpr(const MemberExpr* member) {
+        if (target.field && numeric_pointer_identity(context, member) == target &&
+            target_stable_after(member->getExprLoc()))
+            reads = true;
+        return true;
+    }
+    bool VisitDeclRefExpr(const DeclRefExpr* ref) {
+        const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+        if (!var) return true;
+        if (const auto* parameter = dyn_cast<ParmVarDecl>(var)) {
+            const auto arg = arguments.find(parameter);
+            if (arg != arguments.end()) {
+                TraverseStmt(const_cast<Expr*>(arg->second));
+                return true;
+            }
+        }
+        if (!seen.insert(var->getCanonicalDecl()).second) return true;
+        if (!target.field && var->getCanonicalDecl() == target.root &&
+            !var->getType()->isPointerType() && target_stable_after(ref->getExprLoc()))
+            reads = true;
+        const auto* key = var->getCanonicalDecl();
+        const auto found = admissions.sources.find(key);
+        if (found != admissions.sources.end() && found->second.source == target &&
+            found->second.location.isValid()) {
+            const auto& sm = context.getSourceManager();
+            const auto start = sm.getExpansionLoc(found->second.location);
+            const auto end = sm.getExpansionLoc(site);
+            bool safe =
+                start.isValid() && end.isValid() && sm.isBeforeInTranslationUnit(start, end);
+            const auto check_writes = [&](const Decl* written) {
+                const auto writes = admissions.writes.find(written);
+                if (writes == admissions.writes.end()) return;
+                for (auto write : writes->second) {
+                    write = sm.getExpansionLoc(write);
+                    if (!write.isValid() || (sm.isBeforeInTranslationUnit(start, write) &&
+                                             sm.isBeforeInTranslationUnit(write, end)))
+                        safe = false;
+                }
+            };
+            check_writes(key);
+            if (target.root) check_writes(target.root);
+            if (safe) reads = true;
+        }
+        bool initial_value_valid = true;
+        const auto prior_writes = admissions.writes.find(key);
+        if (prior_writes != admissions.writes.end()) {
+            const auto& sm = context.getSourceManager();
+            const auto end = sm.getExpansionLoc(site);
+            for (auto write : prior_writes->second) {
+                write = sm.getExpansionLoc(write);
+                if (!write.isValid() || !end.isValid() || sm.isBeforeInTranslationUnit(write, end))
+                    initial_value_valid = false;
+            }
+        }
+        if (initial_value_valid && var->hasInit() && !isa<ParmVarDecl>(var))
+            TraverseStmt(const_cast<Expr*>(var->getInit()));
+        return true;
+    }
+    bool TraverseConditionalOperator(ConditionalOperator* conditional) {
+        return TraverseStmt(conditional->getTrueExpr()) &&
+               TraverseStmt(conditional->getFalseExpr());
+    }
+    bool TraverseBinaryOperator(BinaryOperator* op) {
+        if (op->isComparisonOp() || op->isLogicalOp()) return true;
+        if (op->getOpcode() == BO_Comma || op->isAssignmentOp()) return TraverseStmt(op->getRHS());
+        return RecursiveASTVisitor<NumericAccumulatorSources>::TraverseBinaryOperator(op);
+    }
+    bool TraverseCXXOperatorCallExpr(CXXOperatorCallExpr* op) {
+        const auto kind = op->getOperator();
+        if (kind == OO_EqualEqual || kind == OO_ExclaimEqual || kind == OO_Less ||
+            kind == OO_LessEqual || kind == OO_Greater || kind == OO_GreaterEqual ||
+            kind == OO_AmpAmp || kind == OO_PipePipe)
+            return true;
+        return RecursiveASTVisitor<NumericAccumulatorSources>::TraverseCXXOperatorCallExpr(op);
+    }
+
+    // Only expand a visible helper whose body consists of local declarations
+    // and a return; do not infer a returned value from opaque call arguments.
+    bool TraverseCallExpr(CallExpr* call) {
+        if (*budget == 0) return true;
+        --*budget;
+        const auto* callee = call->getDirectCallee();
+        if (!callee || !callee->hasBody() || helpers.size() >= 8 ||
+            !helpers.insert(callee->getCanonicalDecl()).second)
+            return true;
+        const auto* body = dyn_cast<CompoundStmt>(callee->getBody());
+        const ReturnStmt* result = nullptr;
+        bool supported = body && call->getNumArgs() == callee->getNumParams();
+        if (body)
+            for (const Stmt* stmt : body->body()) {
+                if (const auto* ret = dyn_cast<ReturnStmt>(stmt)) {
+                    if (result) supported = false;
+                    result = ret;
+                } else if (!isa<DeclStmt, NullStmt>(stmt))
+                    supported = false;
+            }
+        if (supported && result && result->getRetValue()) {
+            llvm::SmallVector<std::pair<const ParmVarDecl*, const Expr*>, 4> saved;
+            for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+                const auto* param = callee->getParamDecl(i);
+                saved.push_back({param, arguments.lookup(param)});
+                arguments[param] = call->getArg(i);
+            }
+            TraverseStmt(const_cast<Expr*>(result->getRetValue()));
+            for (auto item : saved) {
+                if (item.second)
+                    arguments[item.first] = item.second;
+                else
+                    arguments.erase(item.first);
+            }
+        }
+        helpers.erase(callee->getCanonicalDecl());
+        return true;
+    }
+    bool VisitCXXConstructExpr(const CXXConstructExpr* expr) {
+        const auto* record = expr->getType()->getAsCXXRecordDecl();
+        const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(record);
+        if (spec && spec->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::range_int")
+            range = true;
+        return true;
+    }
+    bool VisitCXXMemberCallExpr(const CXXMemberCallExpr* call) {
+        const auto* method = call->getMethodDecl();
+        if (!is_range_int_method(method) || !method->getIdentifier() ||
+            method->getName() != "scaled_by")
+            return true;
+        const auto* args = method->getTemplateSpecializationArgs();
+        if (args && args->size() == 1 && (*args)[0].getKind() == TemplateArgument::Integral) {
+            const auto value = (*args)[0].getAsIntegral();
+            if (value == 10 || value == 16) {
+                if (alignment_division(call->getImplicitObjectArgument(), value)) return true;
+                if (*budget == 0) return true;
+                --*budget;
+                NumericAccumulatorSources object_sources(context, target, site, admissions);
+                object_sources.budget = budget;
+                object_sources.arguments = arguments;
+                object_sources.TraverseStmt(const_cast<Expr*>(call->getImplicitObjectArgument()));
+                if (object_sources.reads) {
+                    radix = true;
+                    range = true;
+                }
+            }
+        }
+        return true;
+    }
+};
+
+class NumericAccumulatorVisitor : public RecursiveASTVisitor<NumericAccumulatorVisitor> {
+    ASTContext& context;
+    llvm::DenseSet<unsigned> reported;
+    mutable llvm::DenseMap<const FunctionDecl*, std::unique_ptr<NumericRangeAdmissions>> indexes;
+    bool narrow_pointer(const Expr* expr) const {
+        const QualType type = expr->getType();
+        if (!type->isPointerType()) return false;
+        const QualType pointee = type->getPointeeType();
+        return !pointee->isDependentType() && pointee->isUnsignedIntegerType() &&
+               context.getTypeSize(pointee) <= 32;
+    }
+    void check_target(const Expr* site, NumericStorage target, const Expr* value) {
+        if (!target || !value || context.getSourceManager().isInSystemHeader(site->getExprLoc()))
+            return;
+        const auto* function = enclosing_function(context, *site);
+        if (!target || !function || !function->hasBody()) return;
+        auto& index = indexes[function];
+        if (!index) {
+            index = std::make_unique<NumericRangeAdmissions>(context);
+            index->TraverseStmt(function->getBody());
+        }
+        NumericAccumulatorSources sources(context, target, site->getExprLoc(), *index);
+        sources.TraverseStmt(const_cast<Expr*>(value));
+        if (!sources.reads || !sources.radix || !sources.range) return;
+        const auto loc = context.getSourceManager().getExpansionLoc(site->getExprLoc());
+        if (!reported.insert(loc.getRawEncoding()).second) return;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(
+            DiagnosticsEngine::Warning, "Narrow radix accumulator requires checked range storage");
+        diagnostics.Report(site->getExprLoc(), id) << site->getSourceRange();
+    }
+    void check(const Expr* site, const Expr* pointer, const Expr* value) {
+        if (pointer && narrow_pointer(pointer))
+            check_target(site, numeric_pointer_identity(context, pointer), value);
+    }
+
+public:
+    explicit NumericAccumulatorVisitor(ASTContext& context) : context(context) {}
+    bool shouldVisitTemplateInstantiations() const { return true; }
+    bool VisitCXXMemberCallExpr(const CXXMemberCallExpr* call) {
+        const auto* method = call->getMethodDecl();
+        if (is_range_int_method(method) && method->getIdentifier() && method->getName() == "to" &&
+            call->getNumArgs() == 1 && !call->isTypeDependent())
+            check(call, call->getArg(0)->IgnoreParenImpCasts(), call->getImplicitObjectArgument());
+        return true;
+    }
+    bool VisitBinaryOperator(const BinaryOperator* op) {
+        if (op->getOpcode() != BO_Assign || op->isTypeDependent()) return true;
+        const auto* lhs = dyn_cast<UnaryOperator>(op->getLHS()->IgnoreParenImpCasts());
+        if (lhs && lhs->getOpcode() == UO_Deref)
+            check(op, lhs->getSubExpr()->IgnoreParenImpCasts(), op->getRHS());
+        else if (const auto* var = variable(op->getLHS());
+                 var && !var->getType()->isDependentType() &&
+                 var->getType()->isUnsignedIntegerType() &&
+                 context.getTypeSize(var->getType()) <= 32)
+            check_target(op, {var->getCanonicalDecl(), nullptr}, op->getRHS());
+        else if (const auto* member = dyn_cast<MemberExpr>(op->getLHS()->IgnoreParenImpCasts());
+                 member && !member->getType()->isDependentType() &&
+                 member->getType()->isUnsignedIntegerType() &&
+                 context.getTypeSize(member->getType()) <= 32)
+            check_target(op, numeric_pointer_identity(context, member), op->getRHS());
+        return true;
+    }
+};
+class NumericAccumulatorConsumer : public ASTConsumer {
+    void HandleTranslationUnit(ASTContext& context) override {
+        NumericAccumulatorVisitor(context).TraverseDecl(context.getTranslationUnitDecl());
+    }
+};
+class NumericAccumulatorAction : public PluginASTAction {
+    std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
+        return std::make_unique<NumericAccumulatorConsumer>();
+    }
+    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>&) override {
+        return true;
+    }
+};
+
 class ExplicitCastStyleVisitor : public RecursiveASTVisitor<ExplicitCastStyleVisitor> {
     ASTContext& context;
 
@@ -1319,3 +1738,6 @@ static FrontendPluginRegistry::Add<ExplicitCastStyleAction> cast_style_registrat
 
 static FrontendPluginRegistry::Add<StrBoundAction> str_bound_registration(
     "rut-str-bound", "Require signed or checked Str length bounds");
+
+static FrontendPluginRegistry::Add<NumericAccumulatorAction> numeric_accumulator_registration(
+    "rut-numeric-accumulator", "Detect narrow checked radix state");
