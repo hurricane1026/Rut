@@ -65,6 +65,9 @@ class range_int {
     template <i64, __int128_t>
     friend class range_int;
 
+    template <typename>
+    friend struct Arena;
+
     template <u64 Divisor>
         requires(Divisor > 0 && Divisor <= (u64{1} << 63))
     friend constexpr auto bounded_remainder(u64 value);

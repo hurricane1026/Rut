@@ -165,16 +165,41 @@ struct Arena {
         (kArenaByteLimit - range_constant<Block::kHeaderSize>()).value();
     static_assert(Block::kHeaderSize % 8 == 0);
 
+private:
+    // Unknown platforms and custom backends keep checked i64 accounting.
+    static constexpr bool kBoundedBacking = __is_same(Backend, SlicePoolBackend)
+#if (defined(__linux__) || defined(__APPLE__)) && (defined(__x86_64__) || defined(__aarch64__))
+                                            || __is_same(Backend, MmapBackend)
+#endif
+        ;
+    using TotalBytes = decltype([] {
+        if constexpr (kBoundedBacking)
+            return ArenaBytes{};
+        else
+            return range_int<0>{};
+    }());
+
+    // Keep accounting writable only by Arena without changing its standard layout.
+    class Accounting {
+        friend struct Arena;
+        TotalBytes value_;
+        [[nodiscard]] Accounting& operator=(const Accounting&) = default;
+
+    public:
+        Accounting() = default;
+    };
+    static_assert(sizeof(Accounting) == sizeof(i64));
+    static_assert(alignof(Accounting) == alignof(i64));
+
+public:
     Block* current = nullptr;
     Backend backend{};
-    range_int<0> total_allocated;
-    static_assert(sizeof(decltype(total_allocated)) == sizeof(i64));
-    static_assert(alignof(decltype(total_allocated)) == alignof(i64));
+    Accounting accounting_;
 
     // Initialize with backend-specific args (forwarded to Backend::init).
     template <typename... Args>
     core::Expected<void, Error> init(Args&&... args) {
-        total_allocated = {};
+        accounting_.value_ = {};
         current = nullptr;
         auto r = backend.init(std::forward<Args>(args)...);
         if (!r) return r;
@@ -258,7 +283,7 @@ struct Arena {
         }
         current->used = {};
         // Only the original block remains. Its validated size is the total.
-        total_allocated = current->size;
+        accounting_.value_ = current->size;
     }
 
     // Free everything.
@@ -269,7 +294,7 @@ struct Arena {
             current = prev;
         }
         current = nullptr;
-        total_allocated = {};
+        accounting_.value_ = {};
     }
 
     // Valid usage is below the allocated total because each block includes a header.
@@ -295,7 +320,7 @@ struct Arena {
         return used.to_u64();
     }
 
-    [[nodiscard]] u64 space_allocated() const { return total_allocated.to_u64(); }
+    [[nodiscard]] u64 space_allocated() const { return accounting_.value_.to_u64(); }
 
 private:
     static constexpr i64 kAllocationAlignment = 8;
@@ -350,19 +375,28 @@ private:
             backend.release(mem, actual_size);
             return nullptr;
         }
-        // Each block is bounded, but a chain can contain arbitrarily many blocks.
-        i64 next_total = 0;
-        range_int<0> admitted_total;
-        if (add_overflow(total_allocated.value(), block_size.value(), &next_total) ||
-            !admitted_total.try_set(next_total)) {
-            backend.release(mem, actual_size);
-            return nullptr;
+        TotalBytes admitted_total;
+        if constexpr (kBoundedBacking) {
+            // Live mmap blocks occupy disjoint VA on supported targets (at most
+            // 2^56 bytes); a SlicePool has at most UINT32_MAX unique 16 KiB
+            // loans. This requires exclusive ownership: callers must not
+            // copy an active Arena, modify block links/sizes, or release its
+            // backing blocks independently while they are live.
+            const auto next_total = accounting_.value_ + block_size;
+            admitted_total = ArenaBytes(detail::kRangeProof, next_total.value());
+        } else {
+            i64 next_total = 0;
+            if (add_overflow(accounting_.value_.value(), block_size.value(), &next_total) ||
+                !admitted_total.try_set(next_total)) {
+                backend.release(mem, actual_size);
+                return nullptr;
+            }
         }
         auto* b = reinterpret_cast<Block*>(mem);
         b->prev = prev;
         b->size = block_size;
         b->used = {};
-        total_allocated = admitted_total;
+        accounting_.value_ = admitted_total;
         return b;
     }
 };

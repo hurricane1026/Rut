@@ -11,6 +11,9 @@
 using namespace rut;
 using rut::test_fault::ScopedMemoryFault;
 
+static_assert(__is_standard_layout(MmapArena));
+static_assert(__is_standard_layout(SliceArena));
+
 static_assert(align_up<4096>(ArenaBytes::constant<kArenaMaxBytes>()).value() == kArenaMaxBytes);
 static_assert((ArenaBytes::constant<kArenaMaxBytes>() + ArenaBytes::constant<kArenaMaxBytes>())
                   .value() == 2 * kArenaMaxBytes);
@@ -142,12 +145,12 @@ TEST(arena, array_odd_element_size_uses_unaligned_byte_count) {
 }
 
 struct TotalOverflowBackend {
-    alignas(16) u8 storage[2][128]{};
+    alignas(16) u8 storage[128][128]{};
     u32 calls = 0;
     u32 releases = 0;
     core::Expected<void, Error> init() { return {}; }
     u8* acquire(i64, i64* out_size) {
-        *out_size = sizeof(storage[0]);
+        *out_size = kArenaMaxBytes;
         return storage[calls++];
     }
     void release(u8*, i64) { ++releases; }
@@ -156,15 +159,20 @@ struct TotalOverflowBackend {
 TEST(arena, total_overflow_releases_block_without_publication) {
     Arena<TotalOverflowBackend> arena;
     REQUIRE(arena.init().has_value());
+    for (u32 i = 1; i < 127; ++i) {
+        REQUIRE(arena.current->used.try_set(arena.current->capacity()));
+        REQUIRE(arena.alloc(8) != nullptr);
+    }
     auto* original = arena.current;
-    REQUIRE(arena.total_allocated.try_set(INT64_MAX - 32));
-    CHECK_EQ(arena.alloc(128), nullptr);
+    const u64 total = arena.space_allocated();
+    REQUIRE(arena.current->used.try_set(arena.current->capacity()));
+    CHECK_EQ(arena.alloc(8), nullptr);
     CHECK_EQ(arena.current, original);
-    CHECK_EQ(arena.total_allocated.value(), INT64_MAX - 32);
+    CHECK_EQ(arena.space_allocated(), total);
     CHECK_EQ(arena.backend.releases, 1u);
-    for (u8 byte : arena.backend.storage[1]) CHECK_EQ(byte, 0);
+    for (u8 byte : arena.backend.storage[127]) CHECK_EQ(byte, 0);
     arena.destroy();
-    CHECK_EQ(arena.backend.releases, 2u);
+    CHECK_EQ(arena.backend.releases, 128u);
     CHECK_EQ(arena.space_allocated(), 0u);
 }
 
@@ -256,7 +264,7 @@ TEST(block, short_backend_block_is_rejected_before_header_write) {
     CHECK_EQ(arena.backend.acquire_count, 1u);
     CHECK_EQ(arena.backend.release_count, 1u);
     CHECK_EQ(arena.current, nullptr);
-    CHECK_EQ(arena.total_allocated.value(), 0);
+    CHECK_EQ(arena.space_allocated(), 0);
     for (u8 byte : arena.backend.storage) CHECK_EQ(byte, 0xa5);
 }
 
@@ -267,7 +275,7 @@ TEST(block, backend_over_cap_block_size_is_rejected) {
     CHECK_EQ(arena.backend.release_count, 1u);
     CHECK_EQ(arena.backend.released_size, kArenaMaxBytes + 1);
     CHECK_EQ(arena.current, nullptr);
-    CHECK_EQ(arena.total_allocated.value(), 0);
+    CHECK_EQ(arena.space_allocated(), 0);
     for (u8 byte : arena.backend.storage) CHECK_EQ(byte, 0xa5);
 }
 
@@ -277,7 +285,7 @@ TEST(block, backend_negative_block_size_is_rejected) {
     CHECK(!arena.init().has_value());
     CHECK_EQ(arena.backend.release_count, 1u);
     CHECK_EQ(arena.current, nullptr);
-    CHECK_EQ(arena.total_allocated.value(), 0);
+    CHECK_EQ(arena.space_allocated(), 0);
     for (u8 byte : arena.backend.storage) CHECK_EQ(byte, 0xa5);
 }
 
@@ -718,7 +726,7 @@ TEST(arena, destroy_frees_all) {
     for (int i = 0; i < 20; i++) a.alloc(200);
     a.destroy();
     CHECK(a.current == nullptr);
-    CHECK_EQ(a.total_allocated.value(), 0);
+    CHECK_EQ(a.space_allocated(), 0);
 }
 
 TEST(arena, double_destroy_safe) {
@@ -736,7 +744,7 @@ TEST(arena, destroy_single_block) {
     a.alloc(64);
     a.destroy();
     CHECK(a.current == nullptr);
-    CHECK_EQ(a.total_allocated.value(), 0);
+    CHECK_EQ(a.space_allocated(), 0);
 }
 
 // ============================================================

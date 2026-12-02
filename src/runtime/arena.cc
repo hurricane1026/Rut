@@ -4,6 +4,9 @@
 
 namespace rut {
 
+static_assert(__is_same(decltype(SlicePool::max_count), u32));
+static_assert(__int128_t{UINT32_MAX} * SlicePool::kSliceSize <= kArenaMaxBytes);
+
 u8* SlicePoolBackend::acquire(i64 needed, i64* out_size) {
     if (!pool || needed < 0) return nullptr;
     if (needed > SlicePool::kSliceSize) return nullptr;  // won't fit in one slice
