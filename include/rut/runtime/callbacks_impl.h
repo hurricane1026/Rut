@@ -2713,7 +2713,7 @@ bool try_http_cache_response(Loop* loop, Connection& conn, u16 upstream) {
     conn.send_buf.reset();
     conn.http_cache_route = (conn.http_cache_route << 16) | upstream;
     const bool keep_alive = conn.keep_alive && conn.req_keep_alive;
-    u32 length = 0;
+    i64 length = 0;
     const bool replay_mutations =
         conn.resp_header_mutation_count != 0 && http_cache_cors_mutations_admitted(conn);
     const auto result = http_cache_lookup(conn,
@@ -2722,7 +2722,7 @@ bool try_http_cache_response(Loop* loop, Connection& conn, u16 upstream) {
                                           keep_alive,
                                           conn.send_buf.write_ptr(),
                                           conn.send_buf.write_avail(),
-                                          length,
+                                          &length,
                                           replay_mutations);
     if (result != HttpCache::Result::Hit && result != HttpCache::Result::OnlyCachedMiss)
         return false;
@@ -2747,15 +2747,15 @@ bool try_http_cache_response(Loop* loop, Connection& conn, u16 upstream) {
             ParsedResponse response;
             parser.reset();
             response.reset();
-            if (parser.parse(conn.upstream_recv_buf.data(), length, &response) !=
-                    ParseStatus::Complete ||
+            if (parser.parse(conn.upstream_recv_buf.data(),
+                             conn.upstream_recv_buf.len(),
+                             &response) != ParseStatus::Complete ||
                 !build_h1_forward_response_headers(
                     conn, parser.header_end, loop->is_draining(), false)) {
                 loop->close_conn(conn);
                 return true;
             }
-            const u32 body_len = wrapping_sub(range_int{length}.template to<u32>(),
-                                              range_int{parser.header_end}.template to<u32>());
+            const i64 body_len = length - range_int{parser.header_end}.value();
             conn.send_buf.reset();
             if (conn.send_buf.write(conn.response_header_buf.data(),
                                     conn.response_header_buf.len()) !=
@@ -11246,14 +11246,14 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
             return;
         }
         conn.upstream_recv_buf.reset();
-        u32 length = 0;
+        i64 length = 0;
         const auto result = http_cache_lookup(conn,
                                               h2->pending_synth,
                                               h2->async_synth_len,
                                               true,
                                               conn.upstream_recv_buf.write_ptr(),
                                               conn.upstream_recv_buf.write_avail(),
-                                              length);
+                                              &length);
         if (result == HttpCache::Result::OnlyCachedMiss) {
             h2_proxy_fail(loop, conn, 504);
             return;
@@ -11267,8 +11267,9 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
             ParsedResponse response;
             parser.reset();
             response.reset();
-            if (parser.parse(conn.upstream_recv_buf.data(), length, &response) !=
-                ParseStatus::Complete) {
+            if (parser.parse(conn.upstream_recv_buf.data(),
+                             conn.upstream_recv_buf.len(),
+                             &response) != ParseStatus::Complete) {
                 h2_proxy_fail(loop, conn, 502);
                 return;
             }

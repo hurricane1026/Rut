@@ -41,15 +41,16 @@ inline void http_cache_complete(Connection& conn, const u8* wire, u32 length) {
         conn.http_cache_token = {};
     }
 }
-inline HttpCache::Result http_cache_lookup(Connection& conn,
-                                           const u8* request,
-                                           u32 length,
-                                           bool keep_alive,
-                                           u8* output,
-                                           u32 capacity,
-                                           u32& written,
-                                           bool allow_response_mutations = false) {
-    written = 0;
+[[nodiscard]] inline HttpCache::Result http_cache_lookup(Connection& conn,
+                                                         const u8* request,
+                                                         u32 length,
+                                                         bool keep_alive,
+                                                         u8* output,
+                                                         i64 capacity,
+                                                         i64* written,
+                                                         bool allow_response_mutations = false) {
+    if (!written) return HttpCache::Result::Bypass;
+    *written = 0;
     if (!conn.http_cache_ttl || conn.req_header_override_count || conn.req_path_overridden ||
         conn.target_transform_recorded ||
         (!allow_response_mutations && conn.resp_header_mutation_count) ||

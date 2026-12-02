@@ -315,9 +315,8 @@ struct ResponseInfo {
                                  bool keep_alive,
                                  bool http10,
                                  u8* out,
-                                 u32 capacity,
-                                 u32* written) {
-    *written = 0;
+                                 i64 capacity,
+                                 i64* written) {
     if (!entry.response || entry.response_len > HttpCacheStorage::kMaxResponse) return false;
     HttpResponseParser parser;
     ParsedResponse response;
@@ -330,16 +329,11 @@ struct ResponseInfo {
         response.content_length !=
             (range_int(entry.response_len) - range_int(parser.header_end)).value())
         return false;
-    const auto limit = range_int{capacity};
-    auto add = [&](const void* p, i64 n) {
-        range_int<0, __int128_t{UINT32_MAX} + 1> size;
-        if (!size.try_set(n) || (n != 0 && !p)) return false;
-        const auto start = range_int(*written);
-        auto end = range_int{u32{0}};
-        const i64 end_value = (start + size).value();
-        if (end_value > limit || !end.try_set(end_value)) return false;
-        __builtin_memcpy(out + start.index(), p, size.to_u64());
-        *written = end.to<u32>();
+    i64 used = 0;
+    auto add = [&] [[nodiscard]] (const void* p, i64 n) {
+        if (n < 0 || n > capacity - used || (n != 0 && !p)) return false;
+        if (n != 0) __builtin_memcpy(out + used, p, n);
+        used += n;
         return true;
     };
     if (!add(http10 ? "HTTP/1.0 200 OK\r\n" : "HTTP/1.1 200 OK\r\n", 17)) return false;
@@ -369,8 +363,11 @@ struct ResponseInfo {
     }
     const Str connection = keep_alive ? lit_str("\r\nConnection: keep-alive\r\n\r\n")
                                       : lit_str("\r\nConnection: close\r\n\r\n");
-    return add(connection.ptr, connection.len.value()) &&
-           add(entry.response + range_int(parser.header_end).index(), response.content_length);
+    if (!add(connection.ptr, connection.len.value()) ||
+        !add(entry.response + range_int(parser.header_end).index(), response.content_length))
+        return false;
+    *written = used;
+    return true;
 }
 }  // namespace
 
@@ -445,8 +442,11 @@ bool HttpCachePolicy::make_key(
                                                   u64 now_us,
                                                   bool keep_alive,
                                                   u8* output,
-                                                  u32 capacity,
-                                                  u32* written) {
+                                                  i64 capacity,
+                                                  i64* written) {
+    if (!written) return false;
+    *written = 0;
+    if (!output || capacity <= 0) return false;
     u64 kElapsed = ~u64{0};
     if (now_us >= record.stored_us && sub_overflow(now_us, record.stored_us, &kElapsed))
         return false;

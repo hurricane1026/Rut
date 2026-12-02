@@ -9224,7 +9224,7 @@ TEST(http_cache, cors_replay_admission_rejects_unsafe_response_mutations) {
     conn->http_cache_config = 42;
     static constexpr char kRequest[] = "GET /cache-admission HTTP/1.1\r\nHost: x\r\n\r\n";
     u8 output[1024]{};
-    u32 written = 0;
+    i64 written = 0;
     // Uncommitted or overflowed logs never become cache inputs.
     conn->resp_header_mutation_pending_count = 0;
     CHECK_EQ(http_cache_lookup(*conn,
@@ -9233,7 +9233,7 @@ TEST(http_cache, cors_replay_admission_rejects_unsafe_response_mutations) {
                                true,
                                output,
                                sizeof(output),
-                               written,
+                               &written,
                                true),
              HttpCache::Result::Bypass);
     conn->resp_header_mutation_pending_count = 1;
@@ -9244,7 +9244,7 @@ TEST(http_cache, cors_replay_admission_rejects_unsafe_response_mutations) {
                                true,
                                output,
                                sizeof(output),
-                               written,
+                               &written,
                                true),
              HttpCache::Result::Bypass);
     conn->resp_header_mutation_pending_overflow = false;
@@ -9254,7 +9254,7 @@ TEST(http_cache, cors_replay_admission_rejects_unsafe_response_mutations) {
                                true,
                                output,
                                sizeof(output),
-                               written),
+                               &written),
              HttpCache::Result::Bypass);  // H2 and other callers do not opt in.
     CHECK_EQ(http_cache_lookup(*conn,
                                reinterpret_cast<const u8*>(kRequest),
@@ -9262,7 +9262,7 @@ TEST(http_cache, cors_replay_admission_rejects_unsafe_response_mutations) {
                                true,
                                output,
                                sizeof(output),
-                               written,
+                               &written,
                                true),
              HttpCache::Result::Miss);
     if (conn->http_cache_token.generation) local_http_cache().cancel(conn->http_cache_token);

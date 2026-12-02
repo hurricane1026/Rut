@@ -29,8 +29,8 @@ struct HttpCachePolicy : HttpCacheStorage {
                                             u64 now_us,
                                             bool keep_alive,
                                             u8* output,
-                                            u32 capacity,
-                                            u32* written);
+                                            i64 capacity,
+                                            i64* written);
     [[nodiscard]] static bool prepare_record(
         const Fill& fill, const u8* response, u32 length, u64 now_us, u64 wall_us, Record& record);
 };
@@ -42,24 +42,25 @@ class HttpResponseCache : public HttpCachePolicy {
     Store storage_{};
 
 public:
-    Result begin(const Key& key,
-                 u32 ttl,
-                 u64 now_us,
-                 bool keep_alive,
-                 u8* output,
-                 u32 capacity,
-                 u32& written,
-                 Token& token) {
-        written = 0;
+    [[nodiscard]] Result begin(const Key& key,
+                               u32 ttl,
+                               u64 now_us,
+                               bool keep_alive,
+                               u8* output,
+                               i64 capacity,
+                               i64* written,
+                               Token& token) {
         token = {};
+        if (!written) return Result::Bypass;
+        *written = 0;
         if (!key.eligible || !ttl || ttl > kMaxTtl || !output)
             return key.only_cached && ttl ? Result::OnlyCachedMiss : Result::Bypass;
         const KeyView kStorageKey{key.bytes, key.len, key.hash, key.config, key.host};
         Record record;
         if (storage_.find(kStorageKey, record) &&
-            read_response(key, record, now_us, keep_alive, output, capacity, &written))
+            read_response(key, record, now_us, keep_alive, output, capacity, written))
             return Result::Hit;
-        written = 0;
+        *written = 0;
         if (key.only_cached) return Result::OnlyCachedMiss;
         token = storage_.reserve(kStorageKey, ttl, now_us);
         return token.generation ? Result::Miss : Result::Bypass;
