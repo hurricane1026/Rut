@@ -13,7 +13,7 @@ struct WsH2Session;
 // opaque (including compressed protobuf messages and binary metadata). Queue
 // capacities match the advertised stream window; credit is returned on drain.
 struct GrpcExchange {
-    static constexpr u32 kWindow = 65535;
+    static constexpr i64 kWindow = 65535;
     static constexpr u32 kHeaders = 16384;
     static constexpr u32 kMaxResponseMutations = 16;
     struct ResponseMutation {
