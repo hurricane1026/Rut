@@ -8840,9 +8840,14 @@ TEST(tls_engine, unrelated_error_queue_does_not_poison_io_retries) {
     CHECK_EQ(ERR_peek_error(), 0ul);
 
     u8 plain[16];
-    TlsOp result = TlsOp::Error;
+    TlsOp result = TlsOp::Ok;
+    CHECK_EQ(tls_engine_read(engine, plain, -1, &result), 0);
+    CHECK(result == TlsOp::Error);
+    result = TlsOp::Ok;
+    CHECK_EQ(tls_engine_read(engine, plain, i64{INT32_MAX} + 1, &result), 0);
+    CHECK(result == TlsOp::Error);
     ERR_raise(ERR_LIB_USER, ERR_R_INTERNAL_ERROR);
-    CHECK_EQ(tls_engine_read(engine, plain, sizeof(plain), result), 0);
+    CHECK_EQ(tls_engine_read(engine, plain, sizeof(plain), &result), 0);
     CHECK(result == TlsOp::WantRead);
     CHECK_EQ(ERR_peek_error(), 0ul);
 
@@ -8911,7 +8916,7 @@ static void check_tls_engine_memory_echo(rut::test::TestCase* _tc, int version) 
     tls_engine_set_output(eng, server_out, sizeof(server_out));
     u8 plain[64];
     TlsOp rst = TlsOp::Error;
-    const i32 kGot = tls_engine_read(eng, plain, sizeof(plain), rst);
+    const i32 kGot = tls_engine_read(eng, plain, sizeof(plain), &rst);
     CHECK(kGot == 4);
     CHECK(memcmp(plain, "ping", 4) == 0);
 
@@ -10825,7 +10830,7 @@ TEST(tls_engine, decrypt_multi_record_one_feed) {
     u32 got_len = 0;
     for (int i = 0; i < 4000 && got_len < sizeof(got); i++) {
         TlsOp st = TlsOp::Ok;
-        const i32 n = tls_engine_read(eng, got + got_len, sizeof(got) - got_len, st);
+        const i32 n = tls_engine_read(eng, got + got_len, sizeof(got) - got_len, &st);
         if (n > 0) {
             got_len += static_cast<u32>(n);
             continue;
@@ -10866,7 +10871,7 @@ TEST(tls_engine, decrypt_partial_record_byte_feed) {
     for (int i = 0; i < cipher_len; i++) {
         tls_engine_set_input(eng, cipher + i, 1);  // one ciphertext byte
         TlsOp st = TlsOp::Ok;
-        const i32 n = tls_engine_read(eng, got + got_len, sizeof(got) - got_len, st);
+        const i32 n = tls_engine_read(eng, got + got_len, sizeof(got) - got_len, &st);
         if (n > 0) {
             got_len += static_cast<u32>(n);
         } else if (st == TlsOp::WantRead) {
@@ -10902,7 +10907,7 @@ TEST(tls_engine, peer_close_notify_reports_closed) {
     tls_engine_set_input(eng, cipher, static_cast<u32>(cipher_len));
     u8 got[64];
     TlsOp st = TlsOp::Ok;
-    const i32 n = tls_engine_read(eng, got, sizeof(got), st);
+    const i32 n = tls_engine_read(eng, got, sizeof(got), &st);
     CHECK_EQ(n, 0);
     CHECK(st == TlsOp::Closed);
 

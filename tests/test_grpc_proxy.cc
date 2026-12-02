@@ -4184,7 +4184,7 @@ TEST(grpc_proxy, rejected_response_data_returns_connection_credit) {
         };
         u8 input[128];
         u8 output[128];
-        u32 written = 0;
+        i64 written = 0;
         const i64 kInitialWindow = h.conn_recv_window;
         const u32 kHeaderLength = http2_write_headers(input, sizeof(input), 1, headers, 3, false);
         REQUIRE_GT(kHeaderLength, 0u);
@@ -4286,8 +4286,13 @@ TEST(grpc_proxy, encoded_terminal_response_releases_stream_slot_for_queued_rpc) 
                                       {{"grpc-status", 11}, {"0", 1}}};
     const u32 response_len = http2_write_headers(recv, sizeof(recv), 1, response, 3, true);
     upstream.recv_buf.commit(response_len);
+    const u8 partial_frame[] = {0, 0, 8};
+    REQUIRE_EQ(upstream.recv_buf.write(partial_frame, sizeof(partial_frame)),
+               sizeof(partial_frame));
     grpc_on_upstream_data<GrpcDriveFixture>(
         &loop, upstream, {upstream.id, static_cast<i32>(response_len), 0, 0, IoEventType::Recv, 1});
+    CHECK_EQ(upstream.recv_buf.len(), sizeof(partial_frame));
+    CHECK_EQ(memcmp(upstream.recv_buf.data(), partial_frame, sizeof(partial_frame)), 0);
     CHECK(upstream_h2.find_stream(1) == nullptr);
     CHECK_EQ(upstream_h2.grpc.active, 2u);
     CHECK_GT(loop.sends, 0u);

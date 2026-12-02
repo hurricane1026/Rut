@@ -686,8 +686,8 @@ struct ConnectionBase {
     // Bytes submitted for the current tunnel send. A best-effort recv pause can
     // still race with already-harvested CQEs, so completion must consume only
     // the submitted prefix and preserve later buffered bytes.
-    u32 ws_client_send_len;
-    u32 ws_upstream_send_len;
+    i64 ws_client_send_len;
+    i64 ws_upstream_send_len;
     // Bytes in the upstream's original 101 header block. This is the prefix
     // consumed from upstream_recv_buf after the (possibly rewritten) response
     // reaches the client.
@@ -770,13 +770,13 @@ struct ConnectionBase {
     u8* ws_u2c_msg = nullptr;  // upstream->client reassembly slice
     u8* ws_c2u_out = nullptr;  // client->upstream output, retained until send completion
     u8* ws_u2c_out = nullptr;  // upstream->client output, retained until send completion
-    u32 ws_buffer_capacity() const {
+    [[nodiscard]] i64 ws_buffer_capacity() const {
         return ws_max_message_size > kWsTerminateMessageCapacity ? SlicePool::kBulkSliceSize
                                                                  : SlicePool::kSliceSize;
     }
     bool alloc_ws_buffers(SlicePool& pool) {
         if (ws_max_message_size < 0 || ws_max_message_size > kWsMaxMessageCapacity) return false;
-        const u32 kCapacity = ws_buffer_capacity();
+        const i64 kCapacity = ws_buffer_capacity();
         const WsDeflateOptions kDownstream{ws_downstream_deflate.client_window,
                                            ws_downstream_deflate.server_window,
                                            ws_downstream_deflate.client_no_context_takeover};
@@ -849,8 +849,8 @@ struct ConnectionBase {
         ws_u2c.decoder = nullptr;
         ws_u2c.encoder = nullptr;
     }
-    u32 ws_c2u_consumed;  // recv_buf bytes consumed by the in-flight c->u send
-    u32 ws_u2c_consumed;  // upstream_recv_buf bytes consumed by the in-flight u->c send
+    i64 ws_c2u_consumed;  // recv_buf bytes consumed by the in-flight c->u send
+    i64 ws_u2c_consumed;  // upstream_recv_buf bytes consumed by the in-flight u->c send
     // Each leg tracks Close send completion independently of peer acknowledgement.
     // After local initiation only closing controls are processed; application
     // callbacks stop. The original shutdown deadline also bounds acknowledgement.
@@ -1683,7 +1683,7 @@ struct ConnectionBase {
         recv_buf.reset();
     }
 
-    void consume_request_receive_buffer(u32 count) {
+    void consume_request_receive_buffer(i64 count) {
         clear_raw_request_target_witness();
         recv_buf.consume(count);
     }
@@ -2133,20 +2133,18 @@ struct ConnectionBase {
     }
     BufferedSendVector response_send_vector{};
     // Only chain-owned committed bytes may cross a node boundary in one send.
-    u32 buffered_response_send_span_size() const {
-        const u32 first = buffered_response_front_size();
+    [[nodiscard]] i64 buffered_response_send_span_size() const {
+        const i64 first = buffered_response_front_size();
         if (tls_active || upstream_recv_buf.len() != 0 ||
             response_read_deadline_buffering != ForwardResponseBufferingMode::Bounded ||
             response_body_tail.head == nullptr || response_body_tail.head->next == nullptr)
             return first;
         const auto* next = response_body_tail.head->next;
-        const u32 second = wrapping_sub(range_int{next->len}.template to<u32>(),
-                                        range_int{next->offset}.template to<u32>());
-        return wrapping_add(range_int{first}.template to<u32>(),
-                            range_int{second}.template to<u32>());
+        const i64 second = (range_int{next->len} - range_int{next->offset}).value();
+        return first + second;
     }
     bool buffered_response_send_range_is_valid(u32 len) const {
-        const u32 first = buffered_response_front_size();
+        const i64 first = buffered_response_front_size();
         if (len <= first) return true;
         if (len > buffered_response_send_span_size() || response_body_tail.head == nullptr ||
             response_body_tail.head->next == nullptr || upstream_recv_buf.len() != 0)
@@ -2157,14 +2155,14 @@ struct ConnectionBase {
                    ResponseBodyChain::payload(next) + range_int{next->offset}.template to<i64>() &&
                response_send_vector.first_size == first && response_send_vector.total_size == len;
     }
-    u32 buffered_response_len() const {
-        return wrapping_add(range_int{upstream_recv_buf.len()}.template to<u32>(),
-                            range_int{response_body_tail.size}.template to<u32>());
+    [[nodiscard]] i64 buffered_response_len() const {
+        const i64 prefix = upstream_recv_buf.len();
+        return prefix + response_body_tail.size;
     }
     const u8* buffered_response_data() const {
         return upstream_recv_buf.len() ? upstream_recv_buf.data() : response_body_tail.data();
     }
-    u32 buffered_response_front_size() const {
+    [[nodiscard]] i64 buffered_response_front_size() const {
         return upstream_recv_buf.len() ? upstream_recv_buf.len() : response_body_tail.front_size();
     }
 

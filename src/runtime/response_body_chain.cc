@@ -11,18 +11,18 @@ namespace {
 
 // Advance through one node and transfer it to the caller only when reclaimable.
 // Keep tail intact until reclamation so its physical dirty extent remains available.
-constexpr ResponseBodyChain::Node* consume_head(ResponseBodyChain& chain,
-                                                u32& pending,
-                                                bool tail_pinned) {
+[[nodiscard]] constexpr ResponseBodyChain::Node* consume_head(ResponseBodyChain& chain,
+                                                              i64* pending,
+                                                              bool tail_pinned) {
     auto* node = chain.head;
     if (!node) return nullptr;
-    const u32 kAvailable = chain.front_size();
-    const u32 kUsed = pending < kAvailable ? pending : kAvailable;
-    node->offset =
-        u32(range_int{node->offset}.template to<i64>() + range_int{kUsed}.template to<i64>());
-    chain.size =
-        u32(range_int{chain.size}.template to<i64>() - range_int{kUsed}.template to<i64>());
-    pending = u32(range_int{pending}.template to<i64>() - range_int{kUsed}.template to<i64>());
+    const i64 kAvailable = chain.front_size();
+    const i64 kUsed = *pending < kAvailable ? *pending : kAvailable;
+    const auto end = range_int{node->len};
+    const i64 kOffset = node->offset;
+    node->offset = range_int{kOffset + kUsed}.max(range_constant<0>()).min(end).to<u32>();
+    chain.size -= kUsed;
+    *pending -= kUsed;
     if (node->offset != node->len || (node == chain.tail && tail_pinned)) return nullptr;
     chain.head = node->next;
     return node;
@@ -42,16 +42,16 @@ consteval bool consume_contract(u32 requested, bool pinned) {
     chain.head = nodes;
     chain.tail = &nodes[2];
     chain.size = 5;
-    u32 pending = requested;
+    i64 pending = requested;
     const u32 kUsed = requested < 5 ? requested : 5;
     // Nodes end at positions 2, 3 and 5 in the unsent suffix.
     const u32 kRetired = u32(range_int{u32(kUsed >= 2)}.template to<i64>() +
                              range_int{u32(kUsed >= 3)}.template to<i64>() +
                              range_int{u32(kUsed == 5 && !pinned)}.template to<i64>());
     for (u32 i = 0; i < kRetired; ++i) {
-        if (consume_head(chain, pending, pinned) != &nodes[i]) return false;
+        if (consume_head(chain, &pending, pinned) != &nodes[i]) return false;
     }
-    if (consume_head(chain, pending, pinned) != nullptr ||
+    if (consume_head(chain, &pending, pinned) != nullptr ||
         chain.size != u32(5LL - range_int{kUsed}.template to<i64>()) ||
         pending !=
             u32(range_int{requested}.template to<i64>() - range_int{kUsed}.template to<i64>()) ||
@@ -63,9 +63,10 @@ consteval bool consume_contract(u32 requested, bool pinned) {
         nodes[2].offset != (kUsed > 3 ? u32(range_int{kUsed}.template to<i64>() - 3LL) : 0))
         return false;
     if (pinned && kUsed == 5) {
-        u32 zero = 0;
-        return !consume_head(chain, zero, true) && consume_head(chain, zero, false) == &nodes[2] &&
-               !consume_head(chain, zero, false) && chain.size == 0;
+        i64 zero = 0;
+        return !consume_head(chain, &zero, true) &&
+               consume_head(chain, &zero, false) == &nodes[2] &&
+               !consume_head(chain, &zero, false) && chain.size == 0;
     }
     return true;
 }
@@ -94,9 +95,9 @@ consteval bool pinned_commit_contract(bool receive_first, u32 sent, u32 received
     chain.size = 4;
 
     if (receive_first) chain.commit(received);
-    u32 pending = sent;
-    if (sent >= 2 && consume_head(chain, pending, true) != &prefix) return false;
-    if (consume_head(chain, pending, true) || pending != 0) return false;
+    i64 pending = sent;
+    if (sent >= 2 && consume_head(chain, &pending, true) != &prefix) return false;
+    if (consume_head(chain, &pending, true) || pending != 0) return false;
     if (!receive_first) chain.commit(received);
 
     const u32 kExpectedLen = u32(2LL + range_int{received}.template to<i64>());
@@ -232,8 +233,9 @@ consteval bool direct_receive_room_contract() {
 static_assert(direct_receive_room_contract(), "Direct receive reservation violates body limit");
 }  // namespace
 
-void ResponseBodyChain::consume(u32 len, bool tail_pinned, bool recycle_bulk) {
-    while (Node* old = consume_head(*this, len, tail_pinned)) {
+void ResponseBodyChain::consume(i64 len, bool tail_pinned, bool recycle_bulk) {
+    if (len < 0) return;
+    while (Node* old = consume_head(*this, &len, tail_pinned)) {
         if (recycle_bulk && recycled == nullptr &&
             owner->is_bulk(reinterpret_cast<const u8*>(old))) {
             if (old == tail && old->dirty_end < tail_dirty_end) old->dirty_end = tail_dirty_end;

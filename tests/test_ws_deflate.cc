@@ -387,7 +387,7 @@ TEST(ws_deflate,
                         pending.insert(
                             pending.end(), wire.data() + offset, wire.data() + offset + take);
                         offset += take;
-                        u32 consumed = 0, produced = 0;
+                        i64 consumed = 0, produced = 0;
                         REQUIRE_EQ(ws_inspect(inspector,
                                               pending.data(),
                                               static_cast<u32>(pending.size()),
@@ -466,7 +466,7 @@ TEST(ws_deflate, inspector_retains_received_history_even_when_the_first_message_
     const auto second = frame(WsOpcode::Text, true, false, true, kHelloAgain, sizeof(kHelloAgain));
     wire.insert(wire.end(), second.begin(), second.end());
     u8 message[32]{}, output[256]{};
-    u32 consumed = 0, produced = 0;
+    i64 consumed = 0, produced = 0;
     REQUIRE_EQ(ws_inspect(inspector,
                           wire.data(),
                           static_cast<u32>(wire.size()),
@@ -509,7 +509,7 @@ TEST(ws_deflate, inspector_rejects_decoded_limit_and_invalid_utf8_before_applica
         inspector.decoder = local.codec;
         MessageProbe probe{&input};
         u8 message[32]{}, output[256]{};
-        u32 consumed = 0, produced = 0;
+        i64 consumed = 0, produced = 0;
         CHECK_EQ(ws_inspect(inspector,
                             wire.data(),
                             static_cast<u32>(wire.size()),
@@ -547,7 +547,7 @@ TEST(ws_deflate, inspector_incompressible_maximum_falls_back_without_losing_owne
         inspector.max_message_size = kWsMaxMessageCapacity;
         inspector.encoder = destination.codec;
         MessageProbe probe{&input, WsOpcode::Binary};
-        u32 consumed = 0, produced = 0;
+        i64 consumed = 0, produced = 0;
         REQUIRE_EQ(ws_inspect(inspector,
                               wire.data(),
                               static_cast<u32>(wire.size()),
@@ -589,7 +589,7 @@ TEST(ws_deflate, closing_discards_negotiated_compressed_data_without_running_the
     wire.insert(wire.end(), tail.begin(), tail.end());
     wire.insert(wire.end(), close.begin(), close.end());
     u8 ping[kWsMaxControlPayload]{};
-    u32 ping_length = 0, consumed = 0;
+    i64 ping_length = 0, consumed = 0;
     REQUIRE_EQ(
         ws_read_closing(
             inspector, wire.data(), static_cast<u32>(wire.size()), ping, &ping_length, &consumed),

@@ -981,7 +981,7 @@ bool handle_configured_strict_local_response_in_scope(
     const RouteConfig* config,
     u16 policy_id,
     const RouteConfig::StrictLocalResponseView& view);
-u32 pipeline_leftover(const Connection& conn);
+[[nodiscard]] i64 pipeline_leftover(const Connection& conn);
 PipelineTransitionResult pipeline_transition_status(const Connection& conn);
 PipelineTransitionResult pipeline_advance(Connection& conn);
 PipelineTransitionResult pipeline_shift(Connection& conn);
@@ -10926,7 +10926,7 @@ void h2_proxy_finish(Loop* loop,
         }
         H2PumpStatus pump_status = H2PumpStatus::Blocked;
         const u32 data_len = h2_pump_outbound(
-            *h2, conn.send_buf.write_ptr(), conn.send_buf.write_avail(), pump_status);
+            *h2, conn.send_buf.write_ptr(), conn.send_buf.write_avail(), &pump_status);
         if (pump_status == H2PumpStatus::Invalid) {
             h2_clear_outbound(*h2);
             loop->close_conn(conn);
@@ -12894,7 +12894,7 @@ bool ws_receive_closing(Loop* loop, Connection& conn) {
     auto& inspector = FromClient ? conn.ws_c2u : conn.ws_u2c;
     bool& received = FromClient ? conn.ws_close_client_received : conn.ws_close_upstream_received;
     const bool kEof = FromClient ? conn.ws_client_eof : conn.ws_upstream_eof;
-    auto consume = [&](u32 count) {
+    auto consume = [&](i64 count) {
         if constexpr (FromClient)
             conn.consume_request_receive_buffer(count);
         else
@@ -12902,7 +12902,7 @@ bool ws_receive_closing(Loop* loop, Connection& conn) {
     };
     if (!received && input.len() != 0) {
         u8 ping[kWsMaxControlPayload];
-        u32 ping_len = 0, consumed = 0;
+        i64 ping_len = 0, consumed = 0;
         const WsClosingRead kStatus =
             ws_read_closing(inspector, input.data(), input.len(), ping, &ping_len, &consumed);
         if (kStatus == WsClosingRead::Error) return false;
@@ -12912,14 +12912,15 @@ bool ws_receive_closing(Loop* loop, Connection& conn) {
         if (kStatus == WsClosingRead::Ping) {
             u8* frame = FromClient ? conn.ws_close_frame_client : conn.ws_close_frame_upstream;
             u64& rng = FromClient ? conn.ws_u2c.mask_rng : conn.ws_c2u.mask_rng;
-            const u32 kFrameSize = ws_emit_pong_frame(
+            const i64 kFrameSize = ws_emit_pong_frame(
                 frame, sizeof(conn.ws_close_frame_client), !FromClient, rng, ping, ping_len);
-            if (kFrameSize == 0) return false;
+            u32 send_length;
+            if (kFrameSize == 0 || !range_int{kFrameSize}.to(&send_length)) return false;
             if constexpr (FromClient) {
-                if (!client_send(loop, conn, frame, kFrameSize)) return false;
+                if (!client_send(loop, conn, frame, send_length)) return false;
                 conn.ws_upstream_send_pending = true;
             } else {
-                if (!loop->submit_send_upstream(conn, frame, kFrameSize)) return false;
+                if (!loop->submit_send_upstream(conn, frame, send_length)) return false;
                 conn.ws_client_send_pending = true;
             }
             return true;
@@ -12985,25 +12986,28 @@ bool ws_drive_close(Loop* loop, Connection& conn) {
         }
     }
     if (conn.ws_close_client_need && !conn.ws_upstream_send_pending) {
-        const u32 kFrameSize = ws_emit_close_payload(conn.ws_close_frame_client,
+        const i64 kFrameSize = ws_emit_close_payload(conn.ws_close_frame_client,
                                                      sizeof(conn.ws_close_frame_client),
                                                      false,
                                                      conn.ws_u2c.mask_rng,
                                                      conn.ws_close_payload);
-        if (kFrameSize == 0 || !client_send(loop, conn, conn.ws_close_frame_client, kFrameSize))
+        u32 send_length;
+        if (kFrameSize == 0 || !range_int{kFrameSize}.to(&send_length) ||
+            !client_send(loop, conn, conn.ws_close_frame_client, send_length))
             return false;
         conn.ws_upstream_send_pending = true;
         conn.ws_close_client_need = false;
         conn.ws_close_client_inflight = true;
     }
     if (conn.ws_close_upstream_need && !conn.ws_client_send_pending) {
-        const u32 kFrameSize = ws_emit_close_payload(conn.ws_close_frame_upstream,
+        const i64 kFrameSize = ws_emit_close_payload(conn.ws_close_frame_upstream,
                                                      sizeof(conn.ws_close_frame_upstream),
                                                      true,
                                                      conn.ws_c2u.mask_rng,
                                                      conn.ws_close_payload);
-        if (kFrameSize == 0 ||
-            !loop->submit_send_upstream(conn, conn.ws_close_frame_upstream, kFrameSize))
+        u32 send_length;
+        if (kFrameSize == 0 || !range_int{kFrameSize}.to(&send_length) ||
+            !loop->submit_send_upstream(conn, conn.ws_close_frame_upstream, send_length))
             return false;
         conn.ws_client_send_pending = true;
         conn.ws_close_upstream_need = false;
@@ -13080,14 +13084,14 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
         // until the send drains, then consume the parsed prefix and retain any tail.
         range_int<1, kWsMaxMessageCapacity + 1> message_cap;
         if (!message_cap.try_set(conn.ws_max_message_size)) return false;
-        u32 consumed = 0, produced = 0;
+        i64 consumed = 0, produced = 0;
         const WsInspectStatus st = ws_inspect(conn.ws_c2u,
                                               conn.recv_buf.data(),
                                               conn.recv_buf.len(),
                                               conn.ws_c2u_out,
                                               conn.ws_buffer_capacity(),
                                               conn.ws_c2u_msg,
-                                              message_cap.to<u32>(),
+                                              message_cap.value(),
                                               conn.ws_handler,
                                               &conn,
                                               &consumed,
@@ -13096,6 +13100,8 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
             return false;
         if (st == WsInspectStatus::Error) return false;  // caller closes
         if (produced > 0) {
+            u32 send_length;
+            if (!range_int{produced}.to(&send_length)) return false;
             conn.ws_c2u_consumed = consumed;
             if (st == WsInspectStatus::Close) {
                 // The produced send carries the Close to the upstream; the client must get a
@@ -13110,7 +13116,7 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
                                                   conn.ws_c2u.echo_close_reason()))
                     return false;
             }
-            if (!loop->submit_send_upstream(conn, conn.ws_c2u_out, produced)) return false;
+            if (!loop->submit_send_upstream(conn, conn.ws_c2u_out, send_length)) return false;
             conn.ws_client_send_pending = true;
             conn.ws_client_send_len = produced;
             if (conn.ws_closing)
@@ -13174,14 +13180,14 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
         // combination.
         range_int<1, kWsMaxMessageCapacity + 1> message_cap;
         if (!message_cap.try_set(conn.ws_max_message_size)) return false;
-        u32 consumed = 0, produced = 0;
+        i64 consumed = 0, produced = 0;
         const WsInspectStatus st = ws_inspect(conn.ws_u2c,
                                               conn.upstream_recv_buf.data(),
                                               conn.upstream_recv_buf.len(),
                                               conn.ws_u2c_out,
                                               conn.ws_buffer_capacity(),
                                               conn.ws_u2c_msg,
-                                              message_cap.to<u32>(),
+                                              message_cap.value(),
                                               conn.ws_handler,
                                               &conn,
                                               &consumed,
@@ -13190,6 +13196,8 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
             return false;
         if (st == WsInspectStatus::Error) return false;
         if (produced > 0) {
+            u32 send_length;
+            if (!range_int{produced}.to(&send_length)) return false;
             conn.ws_u2c_consumed = consumed;
             if (st == WsInspectStatus::Close) {
                 // The produced send carries the Close to the client; the upstream must get a
@@ -13203,7 +13211,7 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
                                                   conn.ws_u2c.echo_close_reason()))
                     return false;
             }
-            if (!client_send(loop, conn, conn.ws_u2c_out, produced)) return false;
+            if (!client_send(loop, conn, conn.ws_u2c_out, send_length)) return false;
             conn.ws_upstream_send_pending = true;
             conn.ws_upstream_send_len = produced;
             if (conn.ws_closing)
@@ -17108,7 +17116,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             conn.req_header_override_count == 0 && !conn.req_header_override_overflow &&
             strict_response_upload_ready(conn);
         const u32 raw_header_end = resp_parser.header_end;
-        const u32 raw_total = conn.buffered_response_len();
+        const i64 raw_total = conn.buffered_response_len();
         const i64 raw_body_len = raw_total >= raw_header_end
                                      ? range_int{raw_total}.template to<i64>() -
                                            range_int{raw_header_end}.template to<i64>()

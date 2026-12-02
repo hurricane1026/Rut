@@ -12,25 +12,23 @@ bool ws_prepare_handshake_before_forward(Loop*, Connection&);
 template <typename Loop>
 void h1ws_h2_drive(Loop*, Connection&);
 
-[[nodiscard]] inline u32 h1ws_h2_response(Connection& c,
+[[nodiscard]] inline i64 h1ws_h2_response(Connection& c,
                                           const hpack::Header* headers,
                                           u32 count,
                                           bool accepted,
                                           u8* output,
-                                          u32 capacity) {
-    u32 used = 0;
-    auto put = [&](Str value) {
-        range_int<0, UINT32_MAX + 1LL> value_len;
-        if (!value_len.try_set(value.len.value())) return false;
-        const auto offset = range_int(used);
-        const auto end = offset + value_len;
-        if (end.value() > capacity) return false;
-        __builtin_memcpy(output + offset.index(), value.ptr, value.len.value());
-        used = end.min(range_int(capacity)).to<u32>();
+                                          i64 capacity) {
+    if (capacity < 0) return 0;
+    i64 used = 0;
+    auto put = [&] [[nodiscard]] (Str value) {
+        const i64 kLength = value.len.value();
+        if (kLength > capacity - used) return false;
+        if (kLength) __builtin_memcpy(output + used, value.ptr, value.len.to_u64());
+        used += kLength;
         return true;
     };
     Str status{};
-    for (u32 i = 0; i < count; ++i)
+    for (i64 i = 0; i < count; ++i)
         if (headers[i].name.eq(lit_str(":status"))) status = headers[i].value;
     if (status.len.value() == 3)
         c.resp_status = static_cast<u16>((status.ptr[0] - '0') * 100 + (status.ptr[1] - '0') * 10 +
@@ -45,7 +43,7 @@ void h1ws_h2_drive(Loop*, Connection&);
     } else if (!status.len.value() || !put(lit_str("HTTP/1.1 ")) || !put(status) ||
                !put(lit_str(" Upstream Response\r\nConnection: close\r\n")))
         return 0;
-    for (u32 i = 0; i < count; ++i) {
+    for (i64 i = 0; i < count; ++i) {
         const auto& h = headers[i];
         if (!h.name.len.value() || h.name.ptr[0] == ':' ||
             h2_is_prohibited_response_header(h.name.ptr, h.name.len.value()) ||
@@ -73,22 +71,22 @@ void h1ws_h2_complete_http(Loop* loop, Connection& c, GrpcExchange& x) {
 template <typename Loop>
 void h1ws_h2_sent(void* lp, Connection& c, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
-    u32 remaining = 0;
-    const u32 sent = ev.result > 0 ? static_cast<u32>(ev.result) : 0;
-    if (ev.result <= 0 || sub_overflow(c.send_buf.len(), c.send_progress, &remaining) ||
-        sent > remaining) {
+    const i64 progress = c.send_progress;
+    const i64 length = c.send_buf.len();
+    const i64 sent = ev.result;
+    if (sent <= 0 || progress > length || sent > length - progress) {
         loop->close_conn(c);
         return;
     }
-    c.send_progress =
-        (range_int(c.send_progress) + range_int(sent)).min(range_int(c.send_buf.len())).to<u32>();
-    if (c.send_progress < c.send_buf.len()) {
-        const u32 pending =
-            (range_int(remaining) - range_int(sent)).max(range_int<0, 1>{}).to<u32>();
-        if (!client_send(loop,
-                         c,
-                         c.send_buf.data() + range_int{c.send_progress}.template to<i64>(),
-                         pending))
+    const i64 next = progress + sent;
+    if (!range_int{next}.to(&c.send_progress)) {
+        loop->close_conn(c);
+        return;
+    }
+    if (next < length) {
+        u32 send_length;
+        if (!range_int{length - next}.to(&send_length) ||
+            !client_send(loop, c, c.send_buf.data() + next, send_length))
             loop->close_conn(c);
         return;
     }
@@ -143,8 +141,13 @@ void h1ws_h2_drive(Loop* loop, Connection& c) {
                                 : x->failure == 14 ? lit_str("503")
                                                    : lit_str("502");
             const hpack::Header kError{lit_str(":status"), kStatus};
-            x->response_headers_len = h1ws_h2_response(
+            const i64 kWritten = h1ws_h2_response(
                 c, &kError, 1, false, x->response_headers, sizeof(x->response_headers));
+            if (!range_int{kWritten}.to(&x->response_headers_len)) {
+                g.busy = false;
+                loop->close_conn(c);
+                return;
+            }
         }
         if (x->response_headers_len) {
             if (x->response_headers_len > c.send_buf.capacity()) {
@@ -240,19 +243,18 @@ void h1ws_h2_received(void* lp, Connection& c, IoEvent ev) {
     }
     const auto kAvailable = range_constant<kCapacity>() - previous;
     g.busy = true;
-    u32 length = kAvailable.to<u32>();
-    if (length > c.recv_buf.len()) length = c.recv_buf.len();
-    if (length) {
+    const auto length = kAvailable.min(range_int{c.recv_buf.len()});
+    if (length.value()) {
         const bool kEnd = g.websocket_http1_eof && length == c.recv_buf.len();
         Http2Conn* const h2 = c.h2;
         const u32 handler_gen = c.handler_gen;
-        grpc_request_data(loop, c, *x, c.recv_buf.data(), length, kEnd);
+        grpc_request_data(loop, c, *x, c.recv_buf.data(), length.to<u32>(), kEnd);
         // A timer-arm failure may synchronously close an H1 WebSocket bridge
         // with a response send pending. Its close callback releases the
         // exchange and clears c.h2, so do not touch either afterward.
         if (c.h2 != h2 || c.handler_gen != handler_gen) return;
         if (grpc_find(*h2, 1) != x) return;
-        c.consume_request_receive_buffer(length);
+        c.consume_request_receive_buffer(length.value());
     } else if (g.websocket_http1_eof && !c.recv_buf.len()) {
         if (x->ws)
             ws_h2_eof(*x, true);
@@ -335,12 +337,17 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
                              static_cast<char>('0' + status % 10)};
             header.value = {digits, 3};
             c.send_buf.reset();
-            const u32 kN = h1ws_h2_response(
+            const i64 kWritten = h1ws_h2_response(
                 c, &header, 1, false, c.send_buf.write_ptr(), c.send_buf.write_avail());
-            c.send_buf.commit(kN);
+            u32 send_length;
+            if (kWritten <= 0 || !range_int{kWritten}.to(&send_length)) {
+                loop->close_conn(c);
+                return;
+            }
+            c.send_buf.commit(kWritten);
             c.keep_alive = false;
             c.transition_to_sending(&on_response_sent<Loop>);
-            if (!kN || !client_send(loop, c, c.send_buf.data(), kN)) loop->close_conn(c);
+            if (!client_send(loop, c, c.send_buf.data(), send_length)) loop->close_conn(c);
         };
         if (!h2_apply_forward_request_overrides(c)) {
             reject(400);

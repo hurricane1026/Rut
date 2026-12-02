@@ -8,14 +8,12 @@ namespace rut {
 // Selected-buffer receives write elsewhere, so their outstanding CQEs do not
 // borrow this application slice. Allocation failure leaves its ownership intact.
 template <typename Pool>
-bool reserve_request_receive_headroom(Pool& pool, Connection& conn, u32 minimum) {
+[[nodiscard]] bool reserve_request_receive_headroom(Pool& pool, Connection& conn, i64 minimum) {
+    if (minimum < 0) return false;
     if (conn.recv_buf.write_avail() >= minimum) return true;
-    const u32 used = conn.recv_buf.len();
-    if (minimum > SlicePool::kBulkSliceSize ||
-        range_int{used}.template to<i64>() >
-            range_int{SlicePool::kBulkSliceSize}.template to<i64>() -
-                range_int{minimum}.template to<i64>())
-        return false;
+    const i64 used = conn.recv_buf.len();
+    constexpr i64 kCapacity = SlicePool::kBulkSliceSize;
+    if (minimum > kCapacity || used > kCapacity - minimum) return false;
     u8* storage = pool.alloc_bulk();
     if (!storage) return false;
     if (used) __builtin_memcpy(storage, conn.recv_buf.data(), used);

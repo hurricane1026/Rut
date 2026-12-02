@@ -341,8 +341,8 @@ namespace {
 }
 }  // namespace
 
-[[nodiscard]] static u32 http2_write_response_impl(u8* out,
-                                                   u32 out_cap,
+[[nodiscard]] static i64 http2_write_response_impl(u8* out,
+                                                   i64 out_cap,
                                                    hpack::Encoder& enc,
                                                    u32 stream_id,
                                                    u16 status,
@@ -455,14 +455,14 @@ namespace {
     u8* const block = out + kFrameHeader.index();
     for (u32 i = 0; i < header_bytes.to<u32>(); i++) block[i] = hblock[i];
     const auto headers_size = kFrameHeader + header_bytes;
-    if (headers_only || body_len == 0) return headers_size.to<u32>();
-    const u32 data_size = http2_write_data(
-        out + headers_size.index(), stream_id, body, body_len, /*end_stream=*/true);
-    return (headers_size + range_int(data_size)).min(range_int(out_cap)).to<u32>();
+    if (headers_only || body_len == 0) return headers_size.value();
+    const auto data_size = range_int{http2_write_data(
+        out + headers_size.index(), stream_id, body, body_len, /*end_stream=*/true)};
+    return (headers_size + data_size).value();
 }
 
-[[nodiscard]] u32 http2_write_response_headers(u8* out,
-                                               u32 out_cap,
+[[nodiscard]] i64 http2_write_response_headers(u8* out,
+                                               i64 out_cap,
                                                hpack::Encoder& enc,
                                                u32 stream_id,
                                                u16 status,
@@ -472,14 +472,14 @@ namespace {
                                                bool end_stream) {
     if (body_len != 0 && end_stream) return 0;
     auto staged = enc;
-    const u32 n = http2_write_response_impl(
+    const i64 n = http2_write_response_impl(
         out, out_cap, staged, stream_id, status, hdrs, nhdrs, nullptr, body_len, true, end_stream);
     if (n != 0) enc = staged;
     return n;
 }
 
-[[nodiscard]] u32 http2_write_head_response_headers(u8* out,
-                                                    u32 out_cap,
+[[nodiscard]] i64 http2_write_head_response_headers(u8* out,
+                                                    i64 out_cap,
                                                     hpack::Encoder& enc,
                                                     u32 stream_id,
                                                     u16 status,
@@ -488,7 +488,7 @@ namespace {
                                                     i64 representation_length) {
     if (representation_length < 0) return 0;
     auto staged = enc;
-    const u32 n = http2_write_response_impl(out,
+    const i64 n = http2_write_response_impl(out,
                                             out_cap,
                                             staged,
                                             stream_id,
@@ -504,8 +504,8 @@ namespace {
     return n;
 }
 
-[[nodiscard]] u32 http2_write_response(u8* out,
-                                       u32 out_cap,
+[[nodiscard]] i64 http2_write_response(u8* out,
+                                       i64 out_cap,
                                        hpack::Encoder& enc,
                                        u32 stream_id,
                                        u16 status,
@@ -514,7 +514,7 @@ namespace {
                                        const u8* body,
                                        u32 body_len) {
     auto staged = enc;
-    const u32 n = http2_write_response_impl(
+    const i64 n = http2_write_response_impl(
         out, out_cap, staged, stream_id, status, hdrs, nhdrs, body, body_len, false, false);
     if (n != 0) enc = staged;
     return n;
@@ -747,23 +747,18 @@ namespace {
 // Append-and-bounds helper bound to one process() call.
 struct OutWriter {
     u8* out;
-    u32 cap;
-    u32 len;
-    [[nodiscard]] bool room(u32 n) const {
-        return range_int{n}.value() <= (range_int{cap} - range_int{len}).value();
-    }
+    i64 cap;
+    i64 len;
+    [[nodiscard]] bool room(i64 n) const { return n <= cap - len; }
 
     // Fixed-width control frames already have a protocol size. Reserve that
     // exact span before calling their serializers.
     template <u32 Size, typename Write, typename... Args>
     [[nodiscard]] bool emit(Write write, Args... args) {
-        const auto cursor = range_int{len};
-        const auto end = cursor + range_int<Size, __int128_t{Size} + 1>{};
-        auto next = cursor;
-        if (end.value() > range_int{cap}.template to<i64>() || !next.try_set(end.value()))
-            return false;
-        write(out + cursor.index(), args...);
-        len = next.template to<u32>();
+        constexpr i64 kSize = Size;
+        if (!room(kSize)) return false;
+        write(out + len, args...);
+        len += kSize;
         return true;
     }
 };
@@ -1292,9 +1287,12 @@ struct FrameResult {
 }
 
 [[nodiscard]] Http2Result Http2Conn::process(
-    const u8* in, u32 len, u8* out, u32 out_cap, u32* out_written) {
+    const u8* in, i64 len, u8* out, i64 out_cap, i64* out_written) {
+    if (!out_written) return {0, true};
+    *out_written = 0;
+    if (len < 0 || out_cap < 0 || (!in && len) || (!out && out_cap)) return {0, true};
     OutWriter w{out, out_cap, 0};
-    u32 pos = 0;
+    i64 pos = 0;
 
     if (recv_credit_failed) {
         goaway_sent =
@@ -1320,9 +1318,8 @@ struct FrameResult {
         pos = kClientPrefaceLen;
         preface_seen = true;
         if (!our_settings_sent && w.room(64)) {
-            const u32 written =
-                write_settings_frame(w.out + range_int{w.len}.index(), our_settings);
-            w.len = (range_int(w.len) + range_int(written)).min(range_int(w.cap)).to<u32>();
+            const i64 written = write_settings_frame(w.out + w.len, our_settings);
+            w.len += written;
             our_settings_sent = true;
         }
     }
@@ -1363,12 +1360,10 @@ struct FrameResult {
                 s.recv_credit = 0;
             }
         }
-        const auto available = range_int(len) - range_int(pos);
-        if (available.value() < kFrameHeader.value()) break;
+        const i64 available = len - pos;
+        if (available < kFrameHeader.value()) break;
         Http2FrameHeader h;
-        const auto cursor = range_int{pos};
-        if (parse_frame_header(in + cursor.index(), kFrameHeaderSize, &h) != ParseStatus::Complete)
-            break;
+        if (parse_frame_header(in + pos, kFrameHeaderSize, &h) != ParseStatus::Complete) break;
         if (h.length > our_settings.max_frame_size) {
             goaway_sent = w.emit<kLongControlFrame>(
                               write_goaway, last_stream_id, Http2Error::FrameSizeError) ||
@@ -1377,7 +1372,7 @@ struct FrameResult {
             return {pos, true};
         }
         const auto frame_size = kFrameHeader + range_int(h.length);
-        if (available.value() < frame_size.value()) break;  // wait for full payload
+        if (available < frame_size.value()) break;  // wait for full payload
 
         if ((client || grpc.active) && !w.room(26)) break;
         const Http2FrameType kType{h.type};
@@ -1438,9 +1433,9 @@ struct FrameResult {
                 break;
         }
 
-        const FrameResult result = handle_frame(*this, h, in + (cursor + kFrameHeader).index(), w);
+        const FrameResult result = handle_frame(*this, h, in + (pos + kFrameHeader.value()), w);
         if (result.wait_for_output) break;
-        pos = (range_int(pos) + frame_size).min(range_int(len)).to<u32>();
+        pos += frame_size.value();
         if (result.error != Http2Error::NoError || recv_credit_failed) {
             goaway_sent = w.emit<kLongControlFrame>(
                               write_goaway,

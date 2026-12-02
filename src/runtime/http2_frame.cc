@@ -74,9 +74,9 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
     return kFrameHeaderSize;
 }
 
-[[nodiscard]] ParseStatus match_client_preface(const u8* buf, u32 len) {
-    const u32 kCmp = len < kClientPrefaceLen ? len : kClientPrefaceLen;
-    for (u32 i = 0; i < kCmp; i++) {
+[[nodiscard]] ParseStatus match_client_preface(const u8* buf, i64 len) {
+    const i64 kCmp = len < kClientPrefaceLen ? len : kClientPrefaceLen;
+    for (i64 i = 0; i < kCmp; i++) {
         if (buf[i] != kClientPreface[i]) return ParseStatus::Error;
     }
     if (len < kClientPrefaceLen) return ParseStatus::Incomplete;

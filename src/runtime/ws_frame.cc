@@ -7,8 +7,8 @@
 
 namespace rut {
 
-ParseStatus ws_parse_header(
-    const u8* buf, u32 len, bool require_mask, WsFrameHeader* out, bool allow_compressed) {
+[[nodiscard]] ParseStatus ws_parse_header(
+    const u8* buf, i64 len, bool require_mask, WsFrameHeader* out, bool allow_compressed) {
     if (len < 2) return ParseStatus::Incomplete;
 
     const u8 b0 = buf[0];

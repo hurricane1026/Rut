@@ -187,27 +187,27 @@ TEST(json_network, http2_response_owns_body_before_next_handler) {
     h2->streams[0].state = Http2StreamState::HalfClosedRemote;
     h2->streams[0].send_window = 0;
     H2PumpStatus status{};
-    CHECK_EQ(h2_pump_outbound(*h2, bytes, sizeof(bytes), status), 0u);
+    CHECK_EQ(h2_pump_outbound(*h2, bytes, sizeof(bytes), &status), 0u);
     CHECK(status == H2PumpStatus::Blocked);
     // A small stream window must preserve the owned body across multiple DATA frames.
     h2->streams[0].send_window = 4;
-    const u32 first = h2_pump_outbound(*h2, bytes, sizeof(bytes), status);
+    const u32 first = h2_pump_outbound(*h2, bytes, sizeof(bytes), &status);
     CHECK_EQ(first, kFrameHeaderSize + 4u);
     CHECK(status == H2PumpStatus::Produced);
     CHECK_EQ(bytes[3], 0u);       // DATA
     CHECK_EQ(bytes[4] & 1u, 0u);  // No END_STREAM before the final byte.
     CHECK((Str{reinterpret_cast<const char*>(bytes + kFrameHeaderSize), 4}.eq(lit_str("{\"ok"))));
-    CHECK_EQ(h2_pump_outbound(*h2, bytes, sizeof(bytes), status), 0u);
+    CHECK_EQ(h2_pump_outbound(*h2, bytes, sizeof(bytes), &status), 0u);
     CHECK(status == H2PumpStatus::Blocked);
     h2->streams[0].send_window = 7;
-    const u32 sent = h2_pump_outbound(*h2, bytes, sizeof(bytes), status);
+    const u32 sent = h2_pump_outbound(*h2, bytes, sizeof(bytes), &status);
     CHECK_EQ(sent, kFrameHeaderSize + 7u);
     CHECK(status == H2PumpStatus::Produced);
     CHECK_EQ(bytes[3], 0u);
     CHECK_EQ(bytes[4] & 1u, 1u);  // END_STREAM exactly once, on the last fragment.
     CHECK(
         (Str{reinterpret_cast<const char*>(bytes + kFrameHeaderSize), 7}.eq(lit_str("\":true}"))));
-    CHECK_EQ(h2_pump_outbound(*h2, bytes, sizeof(bytes), status), 0u);
+    CHECK_EQ(h2_pump_outbound(*h2, bytes, sizeof(bytes), &status), 0u);
     conn->h2 = nullptr;
     loop->free_conn(*conn);
     pool.destroy();
@@ -251,12 +251,12 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
     std::unique_ptr<u8[]> received = std::make_unique<u8[]>(kBodySize);
     u32 received_len = 0;
     H2PumpStatus status{};
-    CHECK_EQ(h2_pump_outbound(*h2, response, sizeof(response), status), 0u);
+    CHECK_EQ(h2_pump_outbound(*h2, response, sizeof(response), &status), 0u);
     CHECK(status == H2PumpStatus::Blocked);
     while (h2->outbound_stream != 0) {
         h2->conn_send_window = static_cast<i32>(kBodySize);
         h2->streams[0].send_window = static_cast<i32>(kBodySize);
-        const u32 written = h2_pump_outbound(*h2, response, sizeof(response), status);
+        const u32 written = h2_pump_outbound(*h2, response, sizeof(response), &status);
         REQUIRE(written >= kFrameHeaderSize);
         REQUIRE_EQ(response[3], static_cast<u8>(Http2FrameType::Data));
         const u32 frame_len = (static_cast<u32>(response[0]) << 16) |
@@ -1255,7 +1255,7 @@ route POST "/validate" {
     h2->conn_send_window = 65535;
     h2->streams[0].send_window = 65535;
     while (h2->outbound_stream != 0) {
-        const u32 sent = h2_pump_outbound(*h2, wire, sizeof(wire), status);
+        const u32 sent = h2_pump_outbound(*h2, wire, sizeof(wire), &status);
         REQUIRE_GT(sent, 0u);
         if (wire[3] == static_cast<u8>(Http2FrameType::Data)) {
             const u32 frame_len =

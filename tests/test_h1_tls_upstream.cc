@@ -612,7 +612,7 @@ TEST(h1_tls_upstream, iouring_ssl_pending_resume_drains_plaintext_without_cipher
     tls_engine_set_output(transport->tls_engine, tls_output, sizeof(tls_output));
     TlsOp status = TlsOp::Error;
     REQUIRE_EQ(
-        tls_engine_read(transport->tls_engine, first_plaintext, sizeof(first_plaintext), status),
+        tls_engine_read(transport->tls_engine, first_plaintext, sizeof(first_plaintext), &status),
         static_cast<i32>(kFirstReadLen));
     transport->tls_in_buf.consume(tls_engine_input_consumed(transport->tls_engine));
     CHECK_EQ(transport->tls_in_buf.len(), 0u);

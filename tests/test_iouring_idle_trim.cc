@@ -1209,7 +1209,9 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // the relay owner adds 8, nine deadline ledgers add 36, six logical counters
     // add 24, and alignment/padding adds 12: 152 bytes in either build.
     // BufferedSendVector's two i64 lengths add 8 bytes to the connection slot.
-    CHECK_EQ(sizeof(Connection), 6672u);
+    // The four WebSocket send/consume lengths add 16 bytes, and the response
+    // chain's aggregate length adds 8 bytes including alignment.
+    CHECK_EQ(sizeof(Connection), 6696u);
 }
 
 TEST(iouring_idle_trim,

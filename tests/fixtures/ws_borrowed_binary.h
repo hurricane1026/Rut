@@ -73,7 +73,7 @@ void check(TestCase* _tc, const Config& config) {
                     u8 in[16] = {first_byte, payload_length};
                     if (bytes.len.value()) memcpy(in + 2, bytes.ptr, bytes.len.value());
                     u8 out[32], msg[16];
-                    u32 used = 0, produced = 0;
+                    i64 used = 0, produced = 0;
                     REQUIRE(ws_inspect(st,
                                        in,
                                        2 + bytes.len.value(),

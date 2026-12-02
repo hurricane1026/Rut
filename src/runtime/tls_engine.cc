@@ -200,18 +200,21 @@ TlsOp tls_engine_handshake(TlsEngine& eng) {
     return classify(eng.ssl, kRc);
 }
 
-i32 tls_engine_read(TlsEngine& eng, u8* dst, u32 cap, TlsOp& st) {
-    if (!eng.ssl) {
-        st = TlsOp::Error;
+[[nodiscard]] i32 tls_engine_read(TlsEngine& eng, u8* dst, i64 cap, TlsOp* st) {
+    if (!st) return 0;
+    range_int<0, __int128_t{INT32_MAX} + 1> size;
+    int native_size = 0;
+    if (!eng.ssl || !size.try_set(cap) || !size.try_to_signed(&native_size) || (!dst && cap)) {
+        *st = TlsOp::Error;
         return 0;
     }
     ERR_clear_error();
-    const int kN = SSL_read(eng.ssl, dst, static_cast<int>(cap));
+    const int kN = SSL_read(eng.ssl, dst, native_size);
     if (kN > 0) {
-        st = TlsOp::Ok;
+        *st = TlsOp::Ok;
         return kN;
     }
-    st = classify(eng.ssl, kN);
+    *st = classify(eng.ssl, kN);
     return 0;
 }
 

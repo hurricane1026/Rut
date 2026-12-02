@@ -471,7 +471,7 @@ TEST(websocket, close_context_records_valid_receipt_even_when_reply_cannot_fit) 
     u64 rng = 0;
     const u32 kLength = ws_emit_close_frame(frame, sizeof(frame), true, rng, 3005, lit_str("peer"));
     REQUIRE(kLength != 0);
-    u32 consumed = 0, produced = 0;
+    i64 consumed = 0, produced = 0;
     // Valid receive, failed send capacity. This is still a received Close,
     // while the session remains unclean because the reply never completed.
     CHECK(ws_inspect(f.conn->ws_c2u,

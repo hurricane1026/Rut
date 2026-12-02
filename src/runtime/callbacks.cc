@@ -557,12 +557,11 @@ void capture_request_metadata(Connection& conn) {
     conn.req_path_canon = canonicalize_request(Str{conn.req_path, copy_len});
 }
 
-u32 pipeline_leftover(const Connection& conn) {
-    const u32 kReqEnd = conn.req_initial_send_len;
-    const u32 kBufLen = conn.recv_buf.len();
+[[nodiscard]] i64 pipeline_leftover(const Connection& conn) {
+    const i64 kReqEnd = conn.req_initial_send_len;
+    const i64 kBufLen = conn.recv_buf.len();
     if (kReqEnd == 0 || kReqEnd >= kBufLen) return 0;
-    return wrapping_sub(range_int{kBufLen}.template to<u32>(),
-                        range_int{kReqEnd}.template to<u32>());
+    return kBufLen - kReqEnd;
 }
 
 PipelineTransitionResult pipeline_transition_status(const Connection& conn) {
@@ -579,7 +578,7 @@ PipelineTransitionResult pipeline_advance(Connection& conn) {
 }
 
 PipelineTransitionResult pipeline_shift(Connection& conn) {
-    const u32 kLeftover = pipeline_leftover(conn);
+    const i64 kLeftover = pipeline_leftover(conn);
     if (kLeftover == 0) return PipelineTransitionResult::NoSuccessor;
     const PipelineTransitionResult kStatus = pipeline_transition_status(conn);
     if (kStatus != PipelineTransitionResult::Advanced) return kStatus;
@@ -594,20 +593,20 @@ PipelineTransitionResult pipeline_shift(Connection& conn) {
 }
 
 bool pipeline_stash(Connection& conn) {
-    const u32 kLeftover = pipeline_leftover(conn);
+    const i64 kLeftover = pipeline_leftover(conn);
     if (kLeftover == 0) {
         conn.pipeline_stash_len = 0;
         return true;
     }
     const u32 kStashOff = conn.retry_req_send_len;
     if (kStashOff == 0) conn.send_buf.reset();
-    if (kLeftover > conn.send_buf.write_avail()) {
+    if (kLeftover > conn.send_buf.write_avail() ||
+        !range_int{kLeftover}.to(&conn.pipeline_stash_len)) {
         conn.pipeline_stash_len = 0;
         return false;
     }
     const u8* src = conn.recv_buf.data() + range_int{conn.req_initial_send_len}.template to<i64>();
     conn.send_buf.append_up_to_capacity(src, kLeftover);
-    conn.pipeline_stash_len = static_cast<u16>(kLeftover);
     return true;
 }
 
@@ -620,10 +619,10 @@ PipelineTransitionResult pipeline_recover(Connection& conn, bool count_transitio
     }
     const u32 kStashOff = conn.retry_req_send_len;
     const u8* src = conn.send_buf.data() + range_int{kStashOff}.template to<i64>();
-    const u32 kExisting = conn.recv_buf.len();
-    if (range_int{kStashLen}.template to<i64>() + range_int{kExisting}.template to<i64>() >
-        conn.recv_buf.capacity())
-        return PipelineTransitionResult::LimitExceeded;
+    const i64 kExisting = conn.recv_buf.len();
+    const i64 kStashed = kStashLen;
+    const i64 kTotal = kExisting + kStashed;
+    if (kTotal > conn.recv_buf.capacity()) return PipelineTransitionResult::LimitExceeded;
     if (count_transition) {
         const PipelineTransitionResult kTransition = pipeline_advance(conn);
         if (kTransition != PipelineTransitionResult::Advanced) return kTransition;
@@ -642,12 +641,11 @@ PipelineTransitionResult pipeline_recover(Connection& conn, bool count_transitio
         // tunnel install while an io_uring multishot recv stayed armed) came
         // AFTER the stash, so they must follow it — not be dropped. Shift them up
         // by kStashLen and prepend the stash. base == recv_buf.data().
-        u8* base = conn.recv_buf.write_ptr() - range_int{kExisting}.template to<i64>();
+        u8* base = conn.recv_buf.write_ptr() - kExisting;
         conn.clear_raw_request_target_witness();
         __builtin_memmove(base + range_int{kStashLen}.template to<i64>(), base, kExisting);
         __builtin_memmove(base, src, kStashLen);
-        conn.recv_buf.set_len(wrapping_add(range_int{kStashLen}.template to<u32>(),
-                                           range_int{kExisting}.template to<u32>()));
+        conn.recv_buf.set_len(kTotal);
     }
     conn.send_buf.reset();
     return PipelineTransitionResult::Advanced;

@@ -3953,12 +3953,12 @@ public:
                 return false;
             }
             const auto* next = c.response_body_tail.head->next;
-            const u32 first = c.buffered_response_front_size();
+            const i64 first = c.buffered_response_front_size();
             if (!c.response_send_vector.bind(
                     buf,
                     first,
                     ResponseBodyChain::payload(next) + range_int(next->offset).value(),
-                    (range_int(len) - range_int(first)).max(range_int<0, 1>{}).to<u32>())) {
+                    range_int{len}.value() - first)) {
                 if (deadline_send) c.clear_response_read_deadline_send_owner();
                 return false;
             }
@@ -5612,7 +5612,7 @@ public:
             const i64 received = c.response_read_deadline_post_commit_origin_received;
             const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
             const i64 header = c.response_read_deadline_post_commit_raw_header_end;
-            const u32 buffer_begin = c.buffered_response_len();
+            const i64 buffer_begin = c.buffered_response_len();
             if (!ResponseBodyChain::matches_buffered_length(
                     buffer_begin, header, received, completed, 0))
                 continue;

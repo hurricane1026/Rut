@@ -64,7 +64,7 @@ bool h2ws_h1_tls_finished(Loop*, Connection&);
 
 template <typename Loop>
 void h1ws_h2_received(void*, Connection&, IoEvent);
-inline u32 h1ws_h2_response(Connection&, const hpack::Header*, u32, bool, u8*, u32);
+[[nodiscard]] inline i64 h1ws_h2_response(Connection&, const hpack::Header*, u32, bool, u8*, i64);
 
 inline GrpcExchange* grpc_find(Http2Conn& h, u32 id) {
     for (auto* x : h.grpc.streams)
@@ -639,21 +639,24 @@ void grpc_response_headers(
                 }
             }
         }
-        if (!x->failure)
-            x->response_headers_len =
-                x->downstream && x->downstream->h2->grpc.websocket_http1_downstream
-                    ? h1ws_h2_response(*x->downstream,
-                                       filtered,
-                                       filtered_n,
-                                       accepted,
-                                       x->response_headers,
-                                       sizeof(x->response_headers))
-                    : http2_write_headers(x->response_headers,
-                                          sizeof(x->response_headers),
-                                          x->downstream_stream,
-                                          filtered,
-                                          filtered_n,
-                                          end);
+        if (!x->failure) {
+            if (x->downstream && x->downstream->h2->grpc.websocket_http1_downstream) {
+                const i64 kWritten = h1ws_h2_response(*x->downstream,
+                                                      filtered,
+                                                      filtered_n,
+                                                      accepted,
+                                                      x->response_headers,
+                                                      sizeof(x->response_headers));
+                if (!range_int{kWritten}.to(&x->response_headers_len)) x->failure = 13;
+            } else {
+                x->response_headers_len = http2_write_headers(x->response_headers,
+                                                              sizeof(x->response_headers),
+                                                              x->downstream_stream,
+                                                              filtered,
+                                                              filtered_n,
+                                                              end);
+            }
+        }
         if (!x->response_headers_len) x->failure = 13;
         x->ws_accepted = accepted && !x->failure;
         if (x->ws_accepted && !x->ws)
@@ -930,9 +933,10 @@ inline void grpc_consume_output(GrpcExchange& x, bool from_client, i64 length) {
 template <typename Loop>
 void grpc_on_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
-    if (ev.result <= 0 || range_int{ev.result}.template to<i64>() >
-                              range_int{conn.send_buf.len()}.template to<i64>() -
-                                  range_int{conn.send_progress}.template to<i64>()) {
+    const i64 progress = conn.send_progress;
+    const i64 length = conn.send_buf.len();
+    const i64 sent = ev.result;
+    if (sent <= 0 || progress > length || sent > length - progress) {
         if (conn.h2) grpc_record_session_failure(loop, conn, monotonic_us());
         loop->close_conn(conn);
         return;
@@ -946,14 +950,15 @@ void grpc_on_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
         }
         conn.h2->grpc.tls_verified = true;
     }
-    const u32 sent = range_int{ev.result}.max(range_int<0, 1>{}).to<u32>();
-    conn.send_progress = wrapping_add(conn.send_progress, sent);
-    if (conn.send_progress < conn.send_buf.len()) {
-        if (!loop->submit_send(
-                conn,
-                conn.send_buf.data() + range_int{conn.send_progress}.template to<i64>(),
-                wrapping_sub(range_int{conn.send_buf.len()}.template to<u32>(),
-                             range_int{conn.send_progress}.template to<u32>())))
+    const i64 next = progress + sent;
+    if (!range_int{next}.to(&conn.send_progress)) {
+        loop->close_conn(conn);
+        return;
+    }
+    if (next < length) {
+        u32 send_length;
+        if (!range_int{length - next}.to(&send_length) ||
+            !loop->submit_send(conn, conn.send_buf.data() + next, send_length))
             loop->close_conn(conn);
         return;
     }
@@ -987,22 +992,25 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
         range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{}.template to<i64>() -
                 range_int{g.control_len}.template to<i64>() >=
             26) {
-        u32 written = 0;
-        const auto result = h.process(
-            nullptr,
-            0,
-            g.control + range_int{g.control_len}.template to<i64>(),
-            wrapping_sub(range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{}
-                             .template to<u32>(),
-                         range_int{g.control_len}.template to<u32>()),
-            &written);
+        i64 written = 0;
+        const auto result =
+            h.process(nullptr,
+                      0,
+                      g.control + range_int{g.control_len}.template to<i64>(),
+                      (range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{} -
+                       range_int{g.control_len})
+                          .value(),
+                      &written);
         if (result.close) {
             g.busy = false;
             loop->close_conn(conn);
             return;
         }
-        g.control_len = wrapping_add(range_int{g.control_len}.template to<u32>(),
-                                     range_int{written}.template to<u32>());
+        if (!range_int{range_int{g.control_len}.value() + written}.to(&g.control_len)) {
+            g.busy = false;
+            loop->close_conn(conn);
+            return;
+        }
     }
     u8* out = conn.send_buf.write_ptr();
     u32 n = 0;
@@ -1160,7 +1168,7 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
     h.on_reset = &grpc_response_reset<Loop>;
     const bool settings_seen_before = h.peer_settings_seen;
     g.busy = true;
-    u32 written = 0;
+    i64 written = 0;
     struct DownstreamSnapshot {
         Connection* conn;
         Http2Conn* h2;
@@ -1180,26 +1188,22 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
         h.process(conn.recv_buf.data(),
                   conn.recv_buf.len(),
                   g.control + range_int{g.control_len}.template to<i64>(),
-                  wrapping_sub(range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{}
-                                   .template to<u32>(),
-                               range_int{g.control_len}.template to<u32>()),
+                  (range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{} -
+                   range_int{g.control_len})
+                      .value(),
                   &written);
-    g.control_len = wrapping_add(range_int{g.control_len}.template to<u32>(),
-                                 range_int{written}.template to<u32>());
+    if (!range_int{range_int{g.control_len}.value() + written}.to(&g.control_len)) {
+        g.busy = false;
+        loop->close_conn(conn);
+        return;
+    }
     grpc_flush_pending_cancels(h);
     if (result.consumed > conn.recv_buf.len()) {
         g.busy = false;
         loop->close_conn(conn);
         return;
     }
-    const u32 remaining = wrapping_sub(range_int{conn.recv_buf.len()}.template to<u32>(),
-                                       range_int{result.consumed}.template to<u32>());
-    if (remaining)
-        __builtin_memmove(conn.recv_slice,
-                          conn.recv_slice + range_int{result.consumed}.template to<i64>(),
-                          remaining);
-    conn.reset_request_receive_buffer();
-    conn.recv_buf.commit(remaining);
+    conn.consume_request_receive_buffer(result.consumed);
     if (result.close) {
         grpc_record_session_failure(loop, conn, monotonic_us());
         g.busy = false;

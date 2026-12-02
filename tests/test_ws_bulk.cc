@@ -159,11 +159,11 @@ TEST(ws_bulk, complete_payloads_span_io_slices_in_both_directions_without_trunca
                     inspector.forward_text.source =
                         dynamic ? WsTextSource::Dynamic : WsTextSource::Literal;
                     Probe probe{&owner.conn, &payload, kOpcode, client, dynamic};
-                    u32 offset = 0, produced = 0;
+                    i64 offset = 0, produced = 0;
                     while (offset < wire.size()) {
                         const u32 kRemaining = static_cast<u32>(wire.size()) - offset;
                         const u32 kTake = kRemaining > 8191u ? 8191u : kRemaining;
-                        u32 consumed = 0;
+                        i64 consumed = 0;
                         const auto kStatus = ws_inspect(inspector,
                                                         wire.data() + offset,
                                                         kTake,

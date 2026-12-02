@@ -99,7 +99,7 @@ extern const u8 kClientPreface[kClientPrefaceLen];
 
 // Match the client preface at buf[0..len). Complete = full 24-byte match,
 // Incomplete = buf is a (shorter) prefix of the preface, Error = mismatch.
-[[nodiscard]] ParseStatus match_client_preface(const u8* buf, u32 len);
+[[nodiscard]] ParseStatus match_client_preface(const u8* buf, i64 len);
 
 // Connection SETTINGS state (RFC 7540 §6.5.2). set_defaults() seeds the
 // protocol defaults; parse_settings applies a peer's SETTINGS payload.

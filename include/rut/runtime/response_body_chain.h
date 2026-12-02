@@ -71,7 +71,7 @@ struct ResponseBodyChain {
     // It is not returned to the zero-filled pool until release_recycled().
     Node* recycled = nullptr;
     SlicePool* owner = nullptr;
-    u32 size = 0;
+    i64 size = 0;
     // Bytes a direct recv has physically written into the current tail beyond
     // its committed logical length. Kept separately so a late/stale CQE can be
     // zeroed on release without publishing those bytes to the response.
@@ -80,10 +80,8 @@ struct ResponseBodyChain {
     const u8* data() const {
         return head ? payload(head) + range_int{head->offset}.template to<i64>() : nullptr;
     }
-    constexpr u32 front_size() const {
-        return head ? u32(range_int{head->len}.template to<i64>() -
-                          range_int{head->offset}.template to<i64>())
-                    : 0;
+    [[nodiscard]] constexpr i64 front_size() const {
+        return head ? (range_int{head->len} - range_int{head->offset}).value() : 0;
     }
 
     // Stored bytes after which new nodes prefer bulk buffers. Plaintext
@@ -96,19 +94,16 @@ struct ResponseBodyChain {
 
     // Reserve before publishing: allocation failure leaves the existing bytes
     // and length unchanged, as required by the receive copy witness.
-    bool append(SlicePool& pool, const u8* src, u32 len, u32 bulk_after = kBulkAfterPlaintext) {
-        if (range_int{len}.template to<i64>() >
-                range_int{kMaxBody}.template to<i64>() - range_int{size}.template to<i64>() ||
+    [[nodiscard]] bool append(SlicePool& pool,
+                              const u8* src,
+                              i64 len,
+                              i64 bulk_after = kBulkAfterPlaintext) {
+        if (len < 0 || size < 0 || len > range_int{kMaxBody}.value() - size ||
             (owner && owner != &pool))
             return false;
         if (len == 0) return true;
-        const u32 spare = tail ? u32(range_int{payload_capacity(pool, tail)}.template to<i64>() -
-                                     range_int{tail->len}.template to<i64>())
-                               : 0;
-        u32 missing =
-            len > spare
-                ? u32(range_int{len}.template to<i64>() - range_int{spare}.template to<i64>())
-                : 0;
+        const i64 spare = write_avail(pool);
+        i64 missing = len > spare ? len - spare : 0;
         Node* first = nullptr;
         Node* last = nullptr;
         while (missing != 0) {
@@ -142,11 +137,8 @@ struct ResponseBodyChain {
             else
                 first = node;
             last = node;
-            const u32 cap = payload_capacity(pool, node);
-            missing =
-                missing > cap
-                    ? u32(range_int{missing}.template to<i64>() - range_int{cap}.template to<i64>())
-                    : 0;
+            const i64 cap = payload_capacity(pool, node);
+            missing = missing > cap ? missing - cap : 0;
         }
         Node* write = tail ? tail : first;
         if (tail)
@@ -158,17 +150,19 @@ struct ResponseBodyChain {
             tail_dirty_end = 0;
         }
         owner = &pool;
-        size = u32(range_int{size}.template to<i64>() + range_int{len}.template to<i64>());
+        size += len;
         while (len != 0) {
-            const u32 room = u32(range_int{payload_capacity(pool, write)}.template to<i64>() -
-                                 range_int{write->len}.template to<i64>());
-            const u32 n = len < room ? len : room;
-            __builtin_memcpy(payload(write) + range_int{write->len}.template to<i64>(), src, n);
-            write->len =
-                u32(range_int{write->len}.template to<i64>() + range_int{n}.template to<i64>());
+            const auto capacity = range_int{payload_capacity(pool, write)};
+            const i64 kUsed = write->len;
+            const i64 room = capacity.value() - kUsed;
+            const i64 n = len < room ? len : room;
+            const auto count = range_int{n}.max(range_constant<0>()).min(capacity);
+            __builtin_memcpy(payload(write) + kUsed, src, count.to_u64());
+            // n fits the reserved part of this node. Publish its packed length.
+            write->len = range_int{kUsed + n}.max(range_constant<0>()).min(capacity).to<u32>();
             if (write->dirty_end < write->len) write->dirty_end = write->len;
-            src += range_int{n}.template to<i64>();
-            len = u32(range_int{len}.template to<i64>() - range_int{n}.template to<i64>());
+            src += n;
+            len -= n;
             write = write->next;
         }
         return true;
@@ -177,7 +171,7 @@ struct ResponseBodyChain {
     // Completed sends may consume the committed prefix while a direct recv
     // still owns the tail's reserved capacity. Retain that node until the
     // receive target settles; consume(0) then removes any empty retained head.
-    void consume(u32 len, bool tail_pinned = false, bool recycle_bulk = false);
+    void consume(i64 len, bool tail_pinned = false, bool recycle_bulk = false);
 
     void release_recycled() {
         if (recycled) {
@@ -210,7 +204,7 @@ struct ResponseBodyChain {
     // destination and commit() records what the kernel wrote there directly.
     // The reserved node is otherwise ordinary: sent and reclaimed exactly
     // like one built by append().
-    bool reserve_tail(SlicePool& pool, u32 bulk_after = kBulkAfterPlaintext) {
+    [[nodiscard]] bool reserve_tail(SlicePool& pool, i64 bulk_after = kBulkAfterPlaintext) {
         if (tail && payload_capacity(pool, tail) > tail->len) return true;
         if (owner && owner != &pool) return false;
         const bool reuse = size >= bulk_after && recycled != nullptr;
@@ -289,7 +283,7 @@ struct ResponseBodyChain {
     constexpr void commit(u32 n) {
         tail->len = u32(range_int{tail->len}.template to<i64>() + range_int{n}.template to<i64>());
         if (tail->dirty_end < tail->len) tail->dirty_end = tail->len;
-        size = u32(range_int{size}.template to<i64>() + range_int{n}.template to<i64>());
+        size += range_int{n}.value();
     }
 
     // Record physical writes before deciding whether their CQE still owns a

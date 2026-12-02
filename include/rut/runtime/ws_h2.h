@@ -22,7 +22,7 @@ private:
     friend bool ws_h2_accept(WsH2Session&, SlicePool&, const Header*, u32);
 
 public:
-    [[nodiscard]] u32 output_capacity() const { return output_capacity_; }
+    [[nodiscard]] i64 output_capacity() const { return output_capacity_; }
     [[nodiscard]] i64 message_capacity() const { return message_capacity_; }
     bool output_close[2]{};
     bool close_staged[2]{};

@@ -57,8 +57,8 @@ struct WsFrameHeader {
 // and false for server->client frames (MUST NOT be masked).
 // `allow_compressed` requires a negotiated RFC 7692 decoder. It permits RSV1
 // only on initial Text/Binary frames; RSV2/3 and compressed controls still fail.
-ParseStatus ws_parse_header(
-    const u8* buf, u32 len, bool require_mask, WsFrameHeader* out, bool allow_compressed = false);
+[[nodiscard]] ParseStatus ws_parse_header(
+    const u8* buf, i64 len, bool require_mask, WsFrameHeader* out, bool allow_compressed = false);
 
 // Unmask (or mask — the operation is its own inverse) `len` payload bytes in place with
 // the 4-byte key (§5.3). Safe for len == 0.

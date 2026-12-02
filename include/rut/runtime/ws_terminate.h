@@ -280,21 +280,21 @@ struct WsInspector {
 // across calls, so a per-read scratch buffer would lose earlier fragments.
 [[nodiscard]] WsInspectStatus ws_inspect(WsInspector& st,
                                          const u8* in,
-                                         u32 in_len,
+                                         i64 in_len,
                                          u8* out,
-                                         u32 out_cap,
+                                         i64 out_cap,
                                          u8* msg_buf,
-                                         u32 msg_cap,
+                                         i64 msg_cap,
                                          WsMessageHandlerFn handler,
                                          void* ctx,
-                                         u32* consumed,
-                                         u32* produced);
+                                         i64* consumed,
+                                         i64* produced);
 
 // Serialize a Close frame carrying RFC 6455 status `code` into out for the terminate close
 // handshake. `masked` true for the gateway→backend (client-role) leg, false for
 // gateway→client. Returns bytes written, 0 on overflow or random generator failure.
-u32 ws_emit_close_frame(
-    u8* out, u32 out_cap, bool masked, u64& mask_rng, u16 code = 1000, Str reason = {});
+[[nodiscard]] i64 ws_emit_close_frame(
+    u8* out, i64 out_cap, bool masked, const u64& mask_rng, u16 code = 1000, Str reason = {});
 
 // Closing receive mode: ignore data without invoking application code or
 // publishing output, but retain framing/fragment bounds across reads. Controls
@@ -303,14 +303,14 @@ u32 ws_emit_close_frame(
 // following the first Close are left unconsumed for the caller to discard.
 enum class WsClosingRead : u8 { NeedMore, Ping, Close, Error };
 [[nodiscard]] WsClosingRead ws_read_closing(
-    WsInspector& st, const u8* in, u32 in_len, u8* ping_payload, u32* ping_len, u32* consumed);
-u32 ws_emit_pong_frame(
-    u8* out, u32 out_cap, bool masked, u64& mask_rng, const u8* payload, u32 len);
+    WsInspector& st, const u8* in, i64 in_len, u8* ping_payload, i64* ping_len, i64* consumed);
+[[nodiscard]] i64 ws_emit_pong_frame(
+    u8* out, i64 out_cap, bool masked, const u64& mask_rng, const u8* payload, i64 len);
 
 // Emit owned metadata, preserving an absent status as an empty Close body.
 // Unlike ws_emit_close_frame, this accepts the local-only 1005 representation
 // only with an empty reason; it never writes that number onto the wire.
-u32 ws_emit_close_payload(
-    u8* out, u32 out_cap, bool masked, u64& mask_rng, const WsClosePayload& payload);
+[[nodiscard]] i64 ws_emit_close_payload(
+    u8* out, i64 out_cap, bool masked, const u64& mask_rng, const WsClosePayload& payload);
 
 }  // namespace rut

@@ -4751,7 +4751,7 @@ TEST(serve_loader, websocket_terminate_rewrites_fixed_text) {
     st.max_message_size = route.ws_max_message_size;
     const u8 input[] = {0x81, 0};
     u8 out[64], msg[64];
-    u32 used = 0, produced = 0;
+    i64 used = 0, produced = 0;
     REQUIRE(ws_inspect(st,
                        input,
                        sizeof(input),
@@ -4814,7 +4814,7 @@ route GET "/ws" { return websocket(backend, maxMessageSize: 5b) { message in
         // Both Text and Binary inputs can be replaced by either output type.
         const u8 input[] = {static_cast<u8>(i % 2 ? 0x82 : 0x81), 1, static_cast<u8>('a' + i)};
         u8 out[32], msg[32];
-        u32 used = 0, produced = 0;
+        i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
                            input,
                            sizeof(input),
@@ -4865,7 +4865,7 @@ TEST(serve_loader, websocket_affix_rewrites_retain_independent_branch_and_defaul
         st.max_message_size = route.ws_max_message_size;
         const u8 input[] = {0x81, 1, static_cast<u8>('a' + i)};
         u8 out[128], msg[32];
-        u32 used = 0, produced = 0;
+        i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
                            input,
                            sizeof(input),
@@ -5313,7 +5313,7 @@ route GET "/ws" { return websocket(ws) { message in
             inspector.forward_text = route.ws_forward_text;
             inspector.close_policies = route.ws_close_policies;
             inspector.close_policy_count = route.ws_close_policy_count;
-            u32 used = 0, produced = 0;
+            i64 used = 0, produced = 0;
             CHECK(ws_inspect(inspector,
                              input,
                              len + 2,
@@ -5407,7 +5407,7 @@ route GET "/ws" { return websocket(backend) { message in
                 frames[6] = 0x80;
                 frames[7] = static_cast<u8>(size - 1);
                 memcpy(frames + 8, payload + 1, size - 1);
-                u32 consumed = 0, produced = 0;
+                i64 consumed = 0, produced = 0;
                 const auto status = ws_inspect(st,
                                                frames,
                                                size + 7,
@@ -5519,7 +5519,7 @@ route GET "/ws" { return websocket(backend) { message in
         memcpy(frames + at, fragmented + split, size - split);
         at += size - split;
         u8 output[128], message[128];
-        u32 consumed = 0, produced = 0;
+        i64 consumed = 0, produced = 0;
         CHECK(ws_inspect(inspector,
                          frames,
                          at,
@@ -5883,7 +5883,7 @@ route GET "/ws" { return websocket(backend) { message in
         memcpy(frames + at, fragmented + split, size - split);
         at += size - split;
         u8 output[128], message[128];
-        u32 consumed = 0, produced = 0;
+        i64 consumed = 0, produced = 0;
         CHECK(ws_inspect(inspector,
                          frames,
                          at,
@@ -7463,7 +7463,7 @@ TEST(serve_loader, websocket_json_validation_uses_complete_payloads) {
             WsInspector st;
             u8 out[64], message[64];
             const u8 frames[] = {0x01, 1, '{', 0x89, 1, 'p', 0x80, 1, '}'};
-            u32 consumed = 0, produced = 0;
+            i64 consumed = 0, produced = 0;
             REQUIRE(ws_inspect(st,
                                frames,
                                sizeof(frames),
@@ -7540,7 +7540,7 @@ TEST(serve_loader, websocket_compound_opcode_guards_reach_wire_after_reassembly)
             const u8 first[] = {static_cast<u8>(text ? 0x01 : 0x02), 1, 'o'};
             const u8 last[] = {0x80, 1, 'k'};
             u8 out[128], msg[32];
-            u32 used = 0, produced = 0;
+            i64 used = 0, produced = 0;
             REQUIRE(ws_inspect(st,
                                first,
                                sizeof(first),
@@ -7795,7 +7795,7 @@ TEST(serve_loader, websocket_close_reason_is_owned_and_validated) {
     st.close_reason = route.ws_close_reason;
     const u8 input[] = {0x81, 0};
     u8 out[128], msg[32];
-    u32 used = 0, produced = 0;
+    i64 used = 0, produced = 0;
     REQUIRE(ws_inspect(st,
                        input,
                        sizeof(input),
@@ -7855,7 +7855,7 @@ TEST(serve_loader, websocket_guard_close_policies_reach_wire) {
             st.close_policy_count = route.ws_close_policy_count;
             const u8 input[] = {0x81, 1, static_cast<u8>('a' + i)};
             u8 out[128], msg[32];
-            u32 used = 0, produced = 0;
+            i64 used = 0, produced = 0;
             REQUIRE(ws_inspect(st,
                                input,
                                sizeof(input),
@@ -7940,7 +7940,7 @@ TEST(serve_loader, websocket_guard_close_coexists_with_default_text_rewrite) {
         const u8 input[] = {
             0x81, 3, 'b', 'a', blocked ? static_cast<u8>('d') : static_cast<u8>('r')};
         u8 out[128], msg[32];
-        u32 used = 0, produced = 0;
+        i64 used = 0, produced = 0;
         const auto status = ws_inspect(st,
                                        input,
                                        sizeof(input),
@@ -9552,7 +9552,7 @@ TEST(serve_loader, websocket_guard_text_policies_reach_wire) {
         st.max_message_size = route.ws_max_message_size;
         const u8 input[] = {0x82, 1, static_cast<u8>('a' + i)};
         u8 out[128], msg[32];
-        u32 used = 0, produced = 0;
+        i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
                            input,
                            sizeof(input),

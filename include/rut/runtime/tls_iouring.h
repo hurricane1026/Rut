@@ -589,19 +589,19 @@ void tls_process(Self* loop, Connection& c) {
     }
 
     for (;;) {
-        const u32 kBefore = c.recv_buf.len();
+        const i64 kBefore = c.recv_buf.len();
         bool saw_close_notify = false;
         // SSL_read can emit control ciphertext (e.g. a KeyUpdate response) into
         // the output region; point it at the current tls_out_buf write position
         // each round so produced bytes append, never overwrite queued ciphertext.
         tls_engine_set_output(c.tls_engine, c.tls_out_buf.write_ptr(), c.tls_out_buf.write_avail());
         for (;;) {
-            const u32 kAvail = c.recv_buf.write_avail();
+            const i64 kAvail = c.recv_buf.write_avail();
             if (kAvail == 0) break;
             TlsOp st = TlsOp::Ok;
-            const i32 kN = tls_engine_read(c.tls_engine, c.recv_buf.write_ptr(), kAvail, st);
+            const i32 kN = tls_engine_read(c.tls_engine, c.recv_buf.write_ptr(), kAvail, &st);
             if (kN > 0) {
-                c.recv_buf.commit(static_cast<u32>(kN));
+                c.recv_buf.commit(kN);
                 continue;
             }
             if (st == TlsOp::WantRead) break;  // drained all complete records
@@ -693,7 +693,7 @@ void tls_process(Self* loop, Connection& c) {
         IoEvent pev = {};
         pev.conn_id = c.id;
         pev.type = IoEventType::Recv;
-        if (!(range_int{c.recv_buf.len()} - range_int{kBefore}).to(&pev.result)) {
+        if (!range_int{range_int{c.recv_buf.len()}.value() - kBefore}.to(&pev.result)) {
             loop->close_conn(c);
             return;
         }

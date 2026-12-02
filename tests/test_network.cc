@@ -10588,7 +10588,7 @@ TEST(http2, response_headers_body_length_is_transactional_and_nonterminal) {
     control.init(kDefaultHeaderTableSize);
     const hpack::Header headers[] = {{{"x-test", 6}, {"ok", 2}}};
     u8 first[8192]{};
-    const u32 n =
+    const i64 n =
         http2_write_response_headers(first, sizeof(first), enc, 3, 200, headers, 1, 9000, false);
     REQUIRE_GT(n, 0u);
     u8 control_first[8192]{};
@@ -10638,16 +10638,16 @@ TEST(http2, response_headers_body_length_is_transactional_and_nonterminal) {
                  too_small, sizeof(too_small), enc, 3, 200, headers, 1, 9000, false),
              0u);
     u8 second[8192]{};
-    const u32 n2 =
+    const i64 n2 =
         http2_write_response_headers(second, sizeof(second), enc, 3, 200, headers, 1, 9000, false);
     u8 control_second[8192]{};
-    const u32 control_n2 = http2_write_response_headers(
+    const i64 control_n2 = http2_write_response_headers(
         control_second, sizeof(control_second), control, 3, 200, headers, 1, 9000, false);
     REQUIRE_EQ(n2, control_n2);
     CHECK_EQ(__builtin_memcmp(second, control_second, n2), 0);
 
     u8 terminal[128]{};
-    const u32 terminal_len =
+    const i64 terminal_len =
         http2_write_response_headers(terminal, sizeof(terminal), enc, 3, 204, nullptr, 0, 0, true);
     REQUIRE_GT(terminal_len, 0u);
     Http2FrameHeader terminal_header{};
@@ -10720,14 +10720,14 @@ TEST(http2, local_stream_window_errors_notify_reset_once) {
     u8 short_output[12]{};
     u8 short_input[kFrameHeaderSize + 4]{};
     make_window_update(short_input, 1, 0);
-    u32 short_written = 0;
+    i64 short_written = 0;
     const Http2Result no_room_result = no_room.process(
         short_input, sizeof(short_input), short_output, sizeof(short_output), &short_written);
     CHECK(no_room_result.close);
     CHECK_EQ(no_room_capture.calls, 0u);
     CHECK_EQ(no_room.streams[0].state, Http2StreamState::Open);
     u8 exact_output[13]{};
-    u32 exact_written = 0;
+    i64 exact_written = 0;
     const Http2Result exact_result = no_room.process(
         short_input, sizeof(short_input), exact_output, sizeof(exact_output), &exact_written);
     CHECK_FALSE(exact_result.close);
@@ -10749,7 +10749,7 @@ TEST(http2, local_stream_window_errors_notify_reset_once) {
     h2.on_reset = &h2_reset_capture;
     u8 input[kFrameHeaderSize + 4]{};
     u8 output[128]{};
-    u32 written = 0;
+    i64 written = 0;
     make_window_update(input, 1, 0);
     const Http2Result first = h2.process(input, sizeof(input), output, sizeof(output), &written);
     CHECK_FALSE(first.close);
@@ -10843,9 +10843,9 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     append_frame(Http2FrameType::Headers, http2_flag::kEndHeaders, 5, block, block_len);
 
     u8 output[1024]{};
-    u32 output_len = 0;
+    i64 output_len = 0;
     u8 first_output[13]{};
-    u32 first_output_len = 0;
+    i64 first_output_len = 0;
     const Http2Result first_result =
         h2.process(input, input_len, first_output, sizeof(first_output), &first_output_len);
     REQUIRE_FALSE(first_result.close);
@@ -10919,7 +10919,7 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     memcpy(continuation_input + kFrameHeaderSize, block + split, block_len - split);
     const u32 continuation_len = kFrameHeaderSize + block_len - split;
     u8 fragmented_first_output[12]{};
-    u32 fragmented_first_output_len = 0;
+    i64 fragmented_first_output_len = 0;
     const Http2Result fragmented_first = fragmented.process(continuation_input,
                                                             continuation_len,
                                                             fragmented_first_output,
@@ -10929,7 +10929,7 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     CHECK_EQ(fragmented_first.consumed, 0u);
     CHECK(fragmented.cont_refuse);
     u8 fragmented_output[1024]{};
-    u32 fragmented_output_len = 0;
+    i64 fragmented_output_len = 0;
     const Http2Result fragmented_second = fragmented.process(continuation_input,
                                                              continuation_len,
                                                              fragmented_output,
@@ -10958,7 +10958,7 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     write_frame_header(unowned_input, unowned_header);
     memcpy(unowned_input + kFrameHeaderSize, block, block_len);
     u8 unowned_output[12]{};
-    u32 unowned_output_len = 0;
+    i64 unowned_output_len = 0;
     const Http2Result unowned_result = unowned.process(unowned_input,
                                                        kFrameHeaderSize + block_len,
                                                        unowned_output,
@@ -11002,15 +11002,16 @@ TEST(http2, nonempty_response_uses_flow_controlled_data_owner) {
     const u32 header_len = dispatch.resp_len;
     h2.conn_send_window = 0;
     H2PumpStatus blocked_status = H2PumpStatus::Produced;
-    CHECK_EQ(
-        h2_pump_outbound(
-            h2, response + dispatch.resp_len, sizeof(response) - dispatch.resp_len, blocked_status),
-        0u);
+    CHECK_EQ(h2_pump_outbound(h2,
+                              response + dispatch.resp_len,
+                              sizeof(response) - dispatch.resp_len,
+                              &blocked_status),
+             0u);
     CHECK_EQ(blocked_status, H2PumpStatus::Blocked);
     h2.conn_send_window = kDefaultInitialWindowSize;
     H2PumpStatus data_status = H2PumpStatus::Blocked;
     const u32 data_len = h2_pump_outbound(
-        h2, response + dispatch.resp_len, sizeof(response) - dispatch.resp_len, data_status);
+        h2, response + dispatch.resp_len, sizeof(response) - dispatch.resp_len, &data_status);
     REQUIRE_EQ(data_status, H2PumpStatus::Produced);
     REQUIRE_EQ(data_len, kFrameHeaderSize + sizeof(body));
     dispatch.resp_len += data_len;
@@ -11143,7 +11144,7 @@ TEST(http2, flow_controlled_route_body_boundaries_and_window_resume) {
         h2.conn_send_window = 0;
         H2PumpStatus blocked = H2PumpStatus::Produced;
         CHECK_EQ(h2_pump_outbound(
-                     h2, wire + dispatch.resp_len, sizeof(wire) - dispatch.resp_len, blocked),
+                     h2, wire + dispatch.resp_len, sizeof(wire) - dispatch.resp_len, &blocked),
                  0u);
         CHECK_EQ(blocked, H2PumpStatus::Blocked);
         h2.conn_send_window = INT32_MAX;
@@ -11151,7 +11152,7 @@ TEST(http2, flow_controlled_route_body_boundaries_and_window_resume) {
         while (!h2.outbound_final_staged) {
             H2PumpStatus status = H2PumpStatus::Blocked;
             const u32 n = h2_pump_outbound(
-                h2, wire + dispatch.resp_len, sizeof(wire) - dispatch.resp_len, status);
+                h2, wire + dispatch.resp_len, sizeof(wire) - dispatch.resp_len, &status);
             REQUIRE_EQ(status, H2PumpStatus::Produced);
             REQUIRE(n > kFrameHeaderSize);
             dispatch.resp_len += n;
@@ -11335,25 +11336,25 @@ TEST(http2, outbound_pump_distinguishes_invalid_owner_from_window_block) {
     h2.outbound_body_len = 1;
     u8 output[32]{};
     H2PumpStatus status = H2PumpStatus::Blocked;
-    CHECK_EQ(h2_pump_outbound(h2, output, sizeof(output), status), 0u);
+    CHECK_EQ(h2_pump_outbound(h2, output, sizeof(output), &status), 0u);
     CHECK_EQ(status, H2PumpStatus::Invalid);
 
     const u8 body[] = {'x'};
     h2.outbound_body = body;
     h2.conn_send_window = 0;
-    CHECK_EQ(h2_pump_outbound(h2, output, sizeof(output), status), 0u);
+    CHECK_EQ(h2_pump_outbound(h2, output, sizeof(output), &status), 0u);
     CHECK_EQ(status, H2PumpStatus::Blocked);
 
     h2.outbound_final_staged = true;
     h2.outbound_body_offset = h2.outbound_body_len;
-    CHECK_EQ(h2_pump_outbound(h2, output, sizeof(output), status), 0u);
+    CHECK_EQ(h2_pump_outbound(h2, output, sizeof(output), &status), 0u);
     CHECK_EQ(status, H2PumpStatus::Blocked);
 
     h2.outbound_final_staged = false;
     h2.streams[0].state = Http2StreamState::HalfClosedLocal;
     h2.outbound_body_offset = 0;
     h2.conn_send_window = kDefaultInitialWindowSize;
-    CHECK_EQ(h2_pump_outbound(h2, output, sizeof(output), status), 0u);
+    CHECK_EQ(h2_pump_outbound(h2, output, sizeof(output), &status), 0u);
     CHECK_EQ(status, H2PumpStatus::Invalid);
 }
 

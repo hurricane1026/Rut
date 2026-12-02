@@ -1035,7 +1035,7 @@ route GET "/root" { return websocket(backend) { message in
     st.forward_texts = route.ws_forward_texts;
     st.forward_text_count = route.ws_forward_text_count;
     st.max_message_size = route.ws_max_message_size;
-    u32 used = 0, produced = 0;
+    i64 used = 0, produced = 0;
     REQUIRE(ws_inspect(st,
                        input,
                        sizeof(json_payload) + 1,
@@ -1115,7 +1115,7 @@ route GET "/root-number" { return websocket(backend) { message in
     st.forward_texts = route.ws_forward_texts;
     st.forward_text_count = route.ws_forward_text_count;
     st.max_message_size = route.ws_max_message_size;
-    u32 used = 0, produced = 0;
+    i64 used = 0, produced = 0;
     REQUIRE(ws_inspect(st,
                        input,
                        sizeof(payload) + 1,
@@ -1388,7 +1388,7 @@ route GET "/nested-string" { return websocket(backend) { message in
         inspector.forward_texts = route.ws_forward_texts;
         inspector.forward_text_count = route.ws_forward_text_count;
         inspector.max_message_size = route.ws_max_message_size;
-        u32 used = 0, produced = 0;
+        i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(inspector,
                            input,
                            payload_len + 2,
@@ -1619,7 +1619,7 @@ TEST(native_program, websocket_rewrite_survives_compiler_exit_and_source_removal
     st.max_message_size = route.ws_max_message_size;
     const u8 input[] = {0x82, 0};
     u8 output[64], msg[64];
-    u32 consumed = 0, produced = 0;
+    i64 consumed = 0, produced = 0;
     REQUIRE(ws_inspect(st,
                        input,
                        sizeof(input),
@@ -1663,7 +1663,7 @@ route GET "/ws" { return websocket(backend) { message in
         st.max_message_size = route.ws_max_message_size;
         const u8 input[] = {0x82, 1, static_cast<u8>('a' + i)};
         u8 out[32], msg[32];
-        u32 used = 0, produced = 0;
+        i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
                            input,
                            sizeof(input),
@@ -1713,7 +1713,7 @@ TEST(native_program, websocket_affix_rewrites_survive_source_removal) {
         st.max_message_size = route.ws_max_message_size;
         const u8 input[] = {0x81, 1, static_cast<u8>('a' + i)};
         u8 out[128], msg[32];
-        u32 used = 0, produced = 0;
+        i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
                            input,
                            sizeof(input),
@@ -1799,7 +1799,7 @@ TEST(native_program, websocket_close_reason_survives_source_removal) {
     st.close_reason = route.ws_close_reason;
     const u8 input[] = {0x81, 0};
     u8 out[128], msg[32];
-    u32 used = 0, produced = 0;
+    i64 used = 0, produced = 0;
     REQUIRE(ws_inspect(st,
                        input,
                        sizeof(input),
@@ -1841,7 +1841,7 @@ TEST(native_program, websocket_guard_close_policies_survive_source_removal) {
         st.close_policy_count = route.ws_close_policy_count;
         const u8 input[] = {0x81, 1, static_cast<u8>('a' + i)};
         u8 out[128], msg[32];
-        u32 used = 0, produced = 0;
+        i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
                            input,
                            sizeof(input),
@@ -3402,7 +3402,7 @@ TEST(native_program, websocket_guard_text_policies_survive_source_removal) {
         st.max_message_size = route.ws_max_message_size;
         const u8 input[] = {0x82, 1, static_cast<u8>('a' + i)};
         u8 out[128], msg[32];
-        u32 used = 0, produced = 0;
+        i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
                            input,
                            sizeof(input),

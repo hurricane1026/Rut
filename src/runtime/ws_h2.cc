@@ -65,7 +65,7 @@ bool fill_closes(WsH2Session& session) {
         if (!needed || session.output_length[index]) continue;
         u8* output = index == 0 ? c.ws_c2u_out : c.ws_u2c_out;
         u64& rng = index == 0 ? c.ws_c2u.mask_rng : c.ws_u2c.mask_rng;
-        const u32 kN = ws_emit_close_payload(
+        const i64 kN = ws_emit_close_payload(
             output, session.output_capacity(), index == 0, rng, c.ws_close_payload);
         if (!kN) return false;
         session.output_length[index] = kN;
@@ -265,21 +265,21 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client) {
     if (!c.ws_session_started) return true;
     const u32 kIndex = from_client ? 0 : 1;
     u8* input = from_client ? exchange.upload : exchange.download;
-    const u32 parser_length = input_size.to<u32>();
+    const i64 parser_length = input_size.value();
     auto& inspector = from_client ? c.ws_c2u : c.ws_u2c;
-    u32 consumed = 0;
+    i64 consumed = 0;
     if (!c.ws_closing) {
         if (session.output_length[kIndex]) return true;
         range_int<1, kWsMaxMessageCapacity + 1> message_cap;
         if (!message_cap.try_set(session.message_capacity())) return false;
-        u32 produced = 0;
+        i64 produced = 0;
         const auto kStatus = ws_inspect(inspector,
                                         input,
                                         parser_length,
                                         from_client ? c.ws_c2u_out : c.ws_u2c_out,
                                         session.output_capacity(),
                                         from_client ? c.ws_c2u_msg : c.ws_u2c_msg,
-                                        message_cap.to<u32>(),
+                                        message_cap.value(),
                                         c.ws_handler,
                                         &c,
                                         &consumed,
@@ -301,7 +301,7 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client) {
         const u32 kReply = from_client ? 1 : 0;
         if (session.output_length[kReply]) return true;
         u8 ping[kWsMaxControlPayload];
-        u32 ping_length = 0;
+        i64 ping_length = 0;
         const auto kStatus =
             ws_read_closing(inspector, input, parser_length, ping, &ping_length, &consumed);
         if (kStatus == WsClosingRead::Error) return false;
@@ -309,7 +309,7 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client) {
             return false;
         if (kStatus == WsClosingRead::Ping) {
             u64& rng = from_client ? c.ws_u2c.mask_rng : c.ws_c2u.mask_rng;
-            const u32 kProduced = ws_emit_pong_frame(from_client ? c.ws_u2c_out : c.ws_c2u_out,
+            const i64 kProduced = ws_emit_pong_frame(from_client ? c.ws_u2c_out : c.ws_c2u_out,
                                                      session.output_capacity(),
                                                      !from_client,
                                                      rng,

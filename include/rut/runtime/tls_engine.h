@@ -82,7 +82,7 @@ TlsOp tls_engine_handshake(TlsEngine& eng);
 
 // Decrypt application data into `dst` (capacity `cap`). Returns bytes written;
 // `st` carries the status (WantRead = drained all available ciphertext).
-i32 tls_engine_read(TlsEngine& eng, u8* dst, u32 cap, TlsOp& st);
+[[nodiscard]] i32 tls_engine_read(TlsEngine& eng, u8* dst, i64 cap, TlsOp* st);
 
 // Encrypt `src` (length `n`) application data; ciphertext lands in the output
 // region. Returns plaintext bytes consumed; `st` carries the status

@@ -53,7 +53,7 @@ void h2_clear_outbound(Http2Conn& h2);
 
 // Result of feeding a chunk of inbound bytes.
 struct Http2Result {
-    u32 consumed;  // inbound bytes consumed (whole frames + preface only)
+    i64 consumed;  // inbound bytes consumed (whole frames + preface only)
     bool close;    // connection error or GOAWAY emitted — flush out, then close
 };
 
@@ -270,7 +270,7 @@ struct Http2Conn {
     // are left unconsumed for the next call. On a connection error a GOAWAY is
     // written and close=true is returned.
     [[nodiscard]] Http2Result process(
-        const u8* in, u32 len, u8* out, u32 out_cap, u32* out_written);
+        const u8* in, i64 len, u8* out, i64 out_cap, i64* out_written);
 
     // Look up a stream by id, or null.
     [[nodiscard]] Http2Stream* find_stream(u32 id);
@@ -295,8 +295,8 @@ struct Http2Conn {
 // supplied headers, plus content-length when there is a body), then a DATA frame
 // if body_len > 0. END_STREAM is set on the last frame. Returns total octets
 // written, or 0 if it would exceed out_cap.
-[[nodiscard]] u32 http2_write_response(u8* out,
-                                       u32 out_cap,
+[[nodiscard]] i64 http2_write_response(u8* out,
+                                       i64 out_cap,
                                        hpack::Encoder& enc,
                                        u32 stream_id,
                                        u16 status,
@@ -305,8 +305,8 @@ struct Http2Conn {
                                        const u8* body,
                                        u32 body_len);
 
-[[nodiscard]] u32 http2_write_response_headers(u8* out,
-                                               u32 out_cap,
+[[nodiscard]] i64 http2_write_response_headers(u8* out,
+                                               i64 out_cap,
                                                hpack::Encoder& enc,
                                                u32 stream_id,
                                                u16 status,
@@ -315,8 +315,8 @@ struct Http2Conn {
                                                u32 body_len,
                                                bool end_stream);
 
-[[nodiscard]] u32 http2_write_head_response_headers(u8* out,
-                                                    u32 out_cap,
+[[nodiscard]] i64 http2_write_head_response_headers(u8* out,
+                                                    i64 out_cap,
                                                     hpack::Encoder& enc,
                                                     u32 stream_id,
                                                     u16 status,
