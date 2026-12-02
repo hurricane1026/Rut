@@ -56,16 +56,16 @@ constexpr i64 kMaxBufferedResponse =
         if (!text.try_set_len(text.len.value() - 2)) return false;
     }
     if (!text.len.value()) return false;
-    u32 result = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> result;
     constexpr range_int<UINT32_MAX, UINT32_MAX + 1LL> kMax{};
     for (i64 i = 0; i < text.len.value(); ++i) {
         const char byte = text.ptr[i];
         if (byte < '0' || byte > '9') return false;
         static_assert('0' == 0x30 && '9' == 0x39);
         const auto digit = bounded_remainder<16>(byte_value(byte));
-        result = (range_int(result).scaled_by<10>() + digit).min(kMax).to<u32>();
+        result = (result.scaled_by<10>() + digit).min(kMax);
     }
-    *value = result;
+    *value = result.to<u32>();
     return true;
 }
 struct Controls {

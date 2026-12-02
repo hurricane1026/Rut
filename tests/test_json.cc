@@ -96,6 +96,38 @@ TEST(json, malformed_grammar_and_ambiguous_members) {
     CHECK(!d.parse({invalid_utf8[2], 6}));
 }
 
+TEST(json, hex4_preserves_partial_cursor_and_codepoint) {
+    struct Case {
+        Str input;
+        i64 initial;
+        bool ok;
+        i64 cursor;
+        u32 codepoint;
+    };
+    const Case cases[] = {
+        {lit_str(""), 0, false, 0, 0},
+        {lit_str("x123"), 0, false, 1, 0},
+        {lit_str("1x34"), 0, false, 2, 1},
+        {lit_str("12x4"), 0, false, 3, 0x12},
+        {lit_str("123x"), 0, false, 4, 0x123},
+        {lit_str("1"), 0, false, 1, 1},
+        {lit_str("12"), 0, false, 2, 0x12},
+        {lit_str("123"), 0, false, 3, 0x123},
+        {lit_str("FFFF"), 0, true, 4, 0xffff},
+        {lit_str("0000"), 0, true, 4, 0},
+        {lit_str("fF00"), 0, true, 4, 0xff00},
+        {lit_str("!12x4"), 1, false, 4, 0x12},
+        {lit_str("!fF00"), 1, true, 5, 0xff00},
+    };
+    for (const auto& test : cases) {
+        i64 cursor = test.initial;
+        u32 codepoint = 0xdead;
+        CHECK_EQ(json::hex4(test.input, &cursor, &codepoint), test.ok);
+        CHECK_EQ(cursor, test.cursor);
+        CHECK_EQ(codepoint, test.codepoint);
+    }
+}
+
 TEST(json, unicode_escapes_and_roundtrip) {
     json::Document d;
     REQUIRE(d.parse(lit_str(" {\"x\":\"\\uD83D\\uDE00\\u0000\\n\\t\\\\\\\"\\/\", \"n\":1e999} ")));

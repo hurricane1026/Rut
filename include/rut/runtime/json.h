@@ -186,19 +186,25 @@ struct Writer {
     auto& cp = *codepoint;
     if (!s.ptr || p < 0 || p > s.len.value()) return false;
     cp = 0;
+    range_int<0, 65536> parsed;
     for (i64 i = 0; i < 4; ++i) {
         if (p == s.len.value()) return false;
         const char c = s.ptr[p++];
-        u32 d;
-        if (c >= '0' && c <= '9')
-            d = static_cast<u32>(c - '0');
-        else if (c >= 'a' && c <= 'f')
-            d = static_cast<u32>(c - 'a' + 10);
-        else if (c >= 'A' && c <= 'F')
-            d = static_cast<u32>(c - 'A' + 10);
-        else
+        const auto byte = range_int{byte_value(c)};
+        range_int<0, 16> digit;
+        if (c >= '0' && c <= '9') {
+            if (!digit.try_set((byte - range_int<'0', '0' + 1>{}).value())) return false;
+        } else if (c >= 'a' && c <= 'f') {
+            if (!digit.try_set((byte - range_int<'a', 'a' + 1>{} + range_int<10, 11>{}).value()))
+                return false;
+        } else if (c >= 'A' && c <= 'F') {
+            if (!digit.try_set((byte - range_int<'A', 'A' + 1>{} + range_int<10, 11>{}).value()))
+                return false;
+        } else {
             return false;
-        cp = (cp << 4) | d;
+        }
+        if (!parsed.try_set((parsed.scaled_by<16>() + digit).value())) return false;
+        cp = parsed.to<u32>();
     }
     return true;
 }
