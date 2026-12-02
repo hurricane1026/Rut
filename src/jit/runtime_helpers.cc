@@ -1667,7 +1667,7 @@ rut::CacheTable* cache_table_for(rut::u32 instance,
             const bool live =
                 i < live_count && snap_idents[i] == t_identities[i] &&
                 snap_births[i] == t_birth_generations[i] &&
-                rut::CacheTable::round_capacity(snap_caps[i]) == t_tables[i].slot_count;
+                rut::CacheTable::round_capacity(snap_caps[i]) == t_tables[i].slot_count.value();
             if (!live) {
                 t_tables[i].destroy();
                 t_identities[i] = 0;
@@ -1685,9 +1685,9 @@ rut::CacheTable* cache_table_for(rut::u32 instance,
     const rut::u32 cap = snap_caps[instance];
     if (cap == 0) return nullptr;
     rut::CacheTable& t = t_tables[instance];
-    const rut::u32 rounded = rut::CacheTable::round_capacity(cap);
-    if (rounded == 0) return nullptr;
-    if (t.slot_count != rounded) {
+    const auto rounded = rut::CacheTable::round_capacity(cap);
+    if (rounded >= rut::CacheTable::kMappedSlotEnd) return nullptr;
+    if (t.slot_count.value() != rounded.value()) {
         if (!t.init(cap, snapshot.seed)) {
             // Fail VISIBLY (fixed-capacity axiom): a silent nullptr would
             // degrade every cache op on this shard to miss/no-op — for a
