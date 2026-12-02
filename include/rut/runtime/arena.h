@@ -26,6 +26,12 @@ struct MmapBackend {
     static_assert(sizeof(decltype(default_block_size)) == sizeof(i64));
     static_assert(alignof(decltype(default_block_size)) == alignof(i64));
 
+private:
+    [[nodiscard]] static bool to_native_size(i64 size, size_t* out) {
+        return !add_overflow(size, 0, out);
+    }
+
+public:
     core::Expected<void, Error> init(u64 block_size) {
         range_int<0> admitted;
         if (!admitted.try_set(block_size < 256 ? u64{256} : block_size)) {
@@ -38,32 +44,53 @@ struct MmapBackend {
 
     // Acquire a block of at least `needed` bytes. Returns raw ptr + actual size.
     // The caller embeds a Block header at the start.
-    [[nodiscard]] u8* acquire(u64 needed, u64* out_size) {
-        range_int<0> admitted_needed;
-        if (!admitted_needed.try_set(needed)) {
+    [[nodiscard]] u8* acquire(i64 needed, i64* out_size) {
+        using PageInput = range_int<0, kI64ExclusiveEnd - 4095>;
+        PageInput admitted;
+        const i64 requested =
+            default_block_size.value() > needed ? default_block_size.value() : needed;
+        if (needed < 0 || !admitted.try_set(requested)) {
             errno = EOVERFLOW;
             return nullptr;
         }
-        u64 size = default_block_size.to_u64() > needed ? default_block_size.to_u64() : needed;
-        // Page-align
-        u64 aligned = 0;
-        if (add_overflow(size, u64{4095}, &aligned)) {
+        constexpr auto kPadding = range_int<4095, 4096>{};
+        const auto aligned = (admitted + kPadding).divided_by<4096>().scaled_by<4096>();
+        size_t native_size = 0;
+        if (!to_native_size(aligned.value(), &native_size)) {
             errno = EOVERFLOW;
             return nullptr;
         }
-        size = aligned & ~u64{4095};
-        range_int<0> admitted_aligned;
-        if (!admitted_aligned.try_set(size)) {
-            errno = EOVERFLOW;
-            return nullptr;
-        }
-        void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        void* p =
+            mmap(nullptr, native_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p == MAP_FAILED) return nullptr;
-        *out_size = size;
+        *out_size = aligned.value();
         return static_cast<u8*>(p);
     }
 
-    void release(u8* ptr, u64 size) { munmap(ptr, size); }
+    template <typename Size>
+        requires(__is_same(Size, u64))
+    [[nodiscard]] u8* acquire(Size needed, i64* out_size) {
+        range_int<0> admitted;
+        if (!admitted.try_set(needed)) {
+            errno = EOVERFLOW;
+            return nullptr;
+        }
+        return acquire(admitted.value(), out_size);
+    }
+
+    void release(u8* ptr, i64 size) {
+        range_int<0> admitted;
+        if (!admitted.try_set(size)) {
+            errno = EOVERFLOW;
+            return;
+        }
+        size_t native_size = 0;
+        if (!to_native_size(admitted.value(), &native_size)) {
+            errno = EOVERFLOW;
+            return;
+        }
+        munmap(ptr, native_size);
+    }
 };
 
 struct SlicePoolBackend {
@@ -75,8 +102,15 @@ struct SlicePoolBackend {
     }
 
     // Acquire a 16KB slice from the pool. `needed` must fit in one slice.
-    u8* acquire(u64 needed, u64* out_size);
-    void release(u8* ptr, u64 size);
+    [[nodiscard]] u8* acquire(i64 needed, i64* out_size);
+    template <typename Size>
+        requires(__is_same(Size, u64))
+    [[nodiscard]] u8* acquire(Size needed, i64* out_size) {
+        range_int<0> admitted;
+        if (!admitted.try_set(needed)) return nullptr;
+        return acquire(admitted.value(), out_size);
+    }
+    void release(u8* ptr, i64 size);
 };
 
 // ── Arena<Backend> ─────────────────────────────────────────────────
@@ -202,7 +236,7 @@ struct Arena {
         if (!current) return;
         while (current->prev) {
             Block* prev = current->prev;
-            backend.release(reinterpret_cast<u8*>(current), current->size.to_u64());
+            backend.release(reinterpret_cast<u8*>(current), current->size.value());
             current = prev;
         }
         current->used = {};
@@ -214,7 +248,7 @@ struct Arena {
     void destroy() {
         while (current) {
             Block* prev = current->prev;
-            backend.release(reinterpret_cast<u8*>(current), current->size.to_u64());
+            backend.release(reinterpret_cast<u8*>(current), current->size.value());
             current = prev;
         }
         current = nullptr;
@@ -275,8 +309,8 @@ private:
     }
 
     [[nodiscard]] Block* alloc_block(range_int<Block::kHeaderSize> needed, Block* prev) {
-        u64 actual_size = 0;
-        u8* mem = backend.acquire(needed.to_u64(), &actual_size);
+        i64 actual_size = 0;
+        u8* mem = backend.acquire(needed.value(), &actual_size);
         if (!mem) return nullptr;
         // Every block embeds its header before the payload. A backend that
         // reports a short block or a size outside the signed offset range

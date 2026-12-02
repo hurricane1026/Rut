@@ -1469,7 +1469,7 @@ u64 rut_helper_req_content_length(const u8* req_data, u32 req_len) {
 // the mmaps on shard stop/join/restart flows.
 namespace rut {
 struct CacheLocalState {
-    u64 mapped_size = 0;
+    i64 mapped_size = 0;
 
     struct ShardTables {
         CacheTable tables[CacheRegistry::kMaxInstances];
@@ -1530,7 +1530,7 @@ void log_cache_state_error_once() {
 
 void destroy_cache_local_state(rut::CacheLocalState* state) {
     if (state == nullptr) return;
-    const rut::u64 mapped_size = state->mapped_size;
+    const rut::i64 mapped_size = state->mapped_size;
     state->~CacheLocalState();
     if (mapped_size != 0) {
         rut::MmapBackend backend;
@@ -1803,8 +1803,11 @@ rut::CacheLocalState* rut_helper_cache_select_local_state(rut::CacheLocalState* 
 
 rut::CacheLocalState* rut_helper_cache_create_local_state() {
     rut::MmapBackend backend;
-    rut::u64 mapped_size = 0;
-    auto* memory = backend.acquire(sizeof(rut::CacheLocalState), &mapped_size);
+    rut::i64 mapped_size = 0;
+    auto* memory = backend.acquire(
+        range_int<sizeof(rut::CacheLocalState), __int128_t{sizeof(rut::CacheLocalState)} + 1>{}
+            .value(),
+        &mapped_size);
     if (memory == nullptr) return nullptr;
     auto* state = ::new (memory) rut::CacheLocalState{};
     state->mapped_size = mapped_size;
@@ -2407,11 +2410,11 @@ struct RegexScratchCache {
     RegexScratchSlot* slots = nullptr;
     u32 count = 0;
     u32 cap = 0;
-    u64 slots_mapped_size = 0;
+    i64 slots_mapped_size = 0;
     RegexScratchIndexEntry* index = nullptr;
     u32 index_cap = 0;
-    u64 index_mapped_size = 0;
-    u64 mapped_size = 0;
+    i64 index_mapped_size = 0;
+    i64 mapped_size = 0;
     RegexScratchCache* next = nullptr;
     RegexScratchCache* prev = nullptr;
     pthread_mutex_t mutex = {};
@@ -2474,13 +2477,14 @@ struct RegexScratchCache {
         const u32 new_index_cap = new_cap * 2;
 
         rut::MmapBackend backend;
-        u64 new_slots_size = 0;
-        auto* new_slots = reinterpret_cast<RegexScratchSlot*>(
-            backend.acquire(u64{new_cap} * sizeof(RegexScratchSlot), &new_slots_size));
+        i64 new_slots_size = 0;
+        auto* new_slots = reinterpret_cast<RegexScratchSlot*>(backend.acquire(
+            range_int{new_cap}.scaled_by<sizeof(RegexScratchSlot)>().value(), &new_slots_size));
         if (new_slots == nullptr) return false;
-        u64 new_index_size = 0;
-        auto* new_index = reinterpret_cast<RegexScratchIndexEntry*>(
-            backend.acquire(u64{new_index_cap} * sizeof(RegexScratchIndexEntry), &new_index_size));
+        i64 new_index_size = 0;
+        auto* new_index = reinterpret_cast<RegexScratchIndexEntry*>(backend.acquire(
+            range_int{new_index_cap}.scaled_by<sizeof(RegexScratchIndexEntry)>().value(),
+            &new_index_size));
         if (new_index == nullptr) {
             backend.release(reinterpret_cast<u8*>(new_slots), new_slots_size);
             return false;
@@ -2626,7 +2630,7 @@ void destroy_regex_scratch_cache(RegexScratchCache* cache) {
         backend.release(reinterpret_cast<u8*>(cache->index), cache->index_mapped_size);
     }
     pthread_mutex_destroy(&cache->mutex);
-    const u64 mapped_size = cache->mapped_size;
+    const i64 mapped_size = cache->mapped_size;
     cache->~RegexScratchCache();
     backend.release(reinterpret_cast<u8*>(cache), mapped_size);
 }
@@ -2664,8 +2668,11 @@ RegexScratchCache* get_regex_scratch_cache() {
     auto* cache = static_cast<RegexScratchCache*>(pthread_getspecific(g_regex_cache_key));
     if (cache == nullptr) {
         rut::MmapBackend backend;
-        u64 mapped_size = 0;
-        auto* memory = backend.acquire(sizeof(RegexScratchCache), &mapped_size);
+        i64 mapped_size = 0;
+        auto* memory = backend.acquire(
+            range_int<sizeof(RegexScratchCache), __int128_t{sizeof(RegexScratchCache)} + 1>{}
+                .value(),
+            &mapped_size);
         if (memory == nullptr) return nullptr;
         cache = ::new (memory) RegexScratchCache{};
         cache->mapped_size = mapped_size;

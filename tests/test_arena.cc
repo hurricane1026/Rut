@@ -15,19 +15,19 @@ struct ShortArenaBackend {
     alignas(16) u8 storage[64];
     u32 acquire_count = 0;
     u32 release_count = 0;
-    u64 reported_size = 1;
+    i64 reported_size = 1;
 
     ShortArenaBackend() {
         for (u8& byte : storage) byte = 0xa5;
     }
 
     core::Expected<void, Error> init() { return {}; }
-    u8* acquire(u64, u64* out_size) {
+    u8* acquire(i64, i64* out_size) {
         *out_size = reported_size;
         ++acquire_count;
         return storage;
     }
-    void release(u8*, u64) { ++release_count; }
+    void release(u8*, i64) { ++release_count; }
 };
 
 struct UndersizedArenaBackend {
@@ -41,25 +41,26 @@ struct UndersizedArenaBackend {
     }
 
     core::Expected<void, Error> init() { return {}; }
-    u8* acquire(u64, u64* out_size) {
+    u8* acquire(i64, i64* out_size) {
         *out_size = 40;  // Fits the header, but not a larger requested block.
         return storage[acquire_count++];
     }
-    void release(u8*, u64) { ++release_count; }
+    void release(u8*, i64) { ++release_count; }
 };
 
 struct RecordingArenaBackend {
     alignas(16) u8 storage[128]{};
-    u64 requested = 0;
+    i64 requested = 0;
+    i64 released = 0;
     u32 calls = 0;
     core::Expected<void, Error> init() { return {}; }
-    u8* acquire(u64 needed, u64* out_size) {
+    u8* acquire(i64 needed, i64* out_size) {
         requested = needed;
         if (++calls != 1) return nullptr;
         *out_size = sizeof(storage);
         return storage;
     }
-    void release(u8*, u64) {}
+    void release(u8*, i64 size) { released = size; }
 };
 
 TEST(arena, array_count_is_checked_and_wide_before_backend) {
@@ -72,10 +73,11 @@ TEST(arena, array_count_is_checked_and_wide_before_backend) {
     CHECK_EQ(arena.alloc_array<u64>(INT64_MAX), nullptr);
     CHECK_EQ(arena.backend.calls, 1u);
     CHECK_EQ(arena.alloc_array<u8>((u64{1} << 32) + 1), nullptr);
-    CHECK_GT(arena.backend.requested, u64{1} << 32);
+    CHECK_GT(arena.backend.requested, i64{1} << 32);
     CHECK_EQ(arena.current, original);
     CHECK_EQ(arena.space_allocated(), total);
     arena.destroy();
+    CHECK_EQ(arena.backend.released, 128);
 }
 
 struct TotalOverflowBackend {
@@ -83,11 +85,11 @@ struct TotalOverflowBackend {
     u32 calls = 0;
     u32 releases = 0;
     core::Expected<void, Error> init() { return {}; }
-    u8* acquire(u64, u64* out_size) {
+    u8* acquire(i64, i64* out_size) {
         *out_size = sizeof(storage[0]);
         return storage[calls++];
     }
-    void release(u8*, u64) { ++releases; }
+    void release(u8*, i64) { ++releases; }
 };
 
 TEST(arena, total_overflow_releases_block_without_publication) {
@@ -109,11 +111,37 @@ TEST(arena, mmap_default_rejects_out_of_signed_range) {
     MmapBackend backend;
     CHECK(!backend.init(UINT64_MAX).has_value());
     CHECK_EQ(backend.default_block_size.value(), 4096);
-    u64 reported = 42;
+    i64 reported = 42;
     errno = 0;
     CHECK_EQ(backend.acquire(INT64_MAX, &reported), nullptr);
     CHECK_EQ(errno, EOVERFLOW);
-    CHECK_EQ(reported, 42u);
+    CHECK_EQ(reported, 42);
+    const i64 invalid_sizes[] = {-1, -INT64_MAX - 1};
+    for (const i64 invalid : invalid_sizes) {
+        errno = 0;
+        CHECK_EQ(backend.acquire(invalid, &reported), nullptr);
+        CHECK_EQ(errno, EOVERFLOW);
+        CHECK_EQ(reported, 42);
+    }
+    errno = 0;
+    CHECK_EQ(backend.acquire(UINT64_MAX, &reported), nullptr);
+    CHECK_EQ(errno, EOVERFLOW);
+    CHECK_EQ(reported, 42);
+    auto* memory = backend.acquire(i64{1}, &reported);
+    REQUIRE(memory != nullptr);
+    CHECK_GE(reported, 4096);
+    errno = 0;
+    backend.release(memory, -1);
+    CHECK_EQ(errno, EOVERFLOW);
+    memory[0] = 0x5a;
+    CHECK_EQ(memory[0], 0x5a);
+    backend.release(memory, reported);
+#ifdef __linux__
+    unsigned char resident = 0;
+    errno = 0;
+    CHECK_EQ(mincore(memory, 4096, &resident), -1);
+    CHECK_EQ(errno, ENOMEM);
+#endif
 }
 
 TEST(block, short_backend_block_is_rejected_before_header_write) {
@@ -126,9 +154,9 @@ TEST(block, short_backend_block_is_rejected_before_header_write) {
     for (u8 byte : arena.backend.storage) CHECK_EQ(byte, 0xa5);
 }
 
-TEST(block, backend_block_outside_signed_offset_range_is_rejected) {
+TEST(block, backend_negative_block_size_is_rejected) {
     Arena<ShortArenaBackend> arena;
-    arena.backend.reported_size = u64{1} << 63;
+    arena.backend.reported_size = -1;
     CHECK(!arena.init().has_value());
     CHECK_EQ(arena.backend.release_count, 1u);
     CHECK_EQ(arena.current, nullptr);
@@ -801,6 +829,28 @@ struct PoolCtx {
     }
     void destroy() { pool.destroy(); }
 };
+
+TEST(arena, slice_backend_rejects_negative_sizes_without_freeing) {
+    PoolCtx pc;
+    REQUIRE(pc.init());
+    SlicePoolBackend backend;
+    REQUIRE(backend.init(&pc.pool).has_value());
+    const u32 before = pc.pool.available();
+    i64 reported = 42;
+    CHECK_EQ(backend.acquire(i64{-1}, &reported), nullptr);
+    CHECK_EQ(backend.acquire(-INT64_MAX - 1, &reported), nullptr);
+    CHECK_EQ(backend.acquire(UINT64_MAX, &reported), nullptr);
+    CHECK_EQ(reported, 42);
+    CHECK_EQ(pc.pool.available(), before);
+    auto* memory = backend.acquire(i64{1}, &reported);
+    REQUIRE(memory != nullptr);
+    CHECK_EQ(pc.pool.available(), before - 1);
+    backend.release(memory, -1);
+    CHECK_EQ(pc.pool.available(), before - 1);
+    backend.release(memory, reported);
+    CHECK_EQ(pc.pool.available(), before);
+    pc.destroy();
+}
 
 // Fixture: manages PoolCtx + SliceArena lifecycle.
 // Tests that need custom pool sizes or pre-init pool counts stay as TEST().
