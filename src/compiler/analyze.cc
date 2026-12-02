@@ -22137,7 +22137,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             body_match.match_expr = subject.value();
             if (!route->exprs.push(subject.value()))
                 return frontend_error(FrontendError::OutOfMemory, bstmt.expr.span);
-            const HirExpr* subject_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* subject_ptr = &route->exprs[route->exprs.len - 1];
             bool seen_wildcard = false;
             bool has_wildcard = false;
             bool seen_bool_true = false;
@@ -22148,10 +22148,20 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             bool seen_unguarded_variant_cases[HirVariant::kMaxCases]{};
             for (u32 ai = 0; ai < bstmt.match_arms.len; ai++) {
                 const auto& ast_arm = bstmt.match_arms[ai];
-                if (ast_arm.stmt != nullptr && ast_contains_loop_control(*ast_arm.stmt))
-                    return frontend_error(FrontendError::UnsupportedSyntax,
-                                          ast_arm.span,
-                                          kForLoopNestedLoopControlDetail);
+                if (ast_arm.stmt != nullptr && ast_contains_loop_control(*ast_arm.stmt)) {
+                    const AstStatement* exit = ast_arm.stmt;
+                    bool nested_control = false;
+                    if (exit->kind == AstStmtKind::Block && exit->block_stmts.len != 0) {
+                        for (i64 si = 0; si + 1 < exit->block_stmts.len; ++si)
+                            nested_control |= ast_contains_loop_control(*exit->block_stmts[si]);
+                        exit = exit->block_stmts[exit->block_stmts.len - 1];
+                    }
+                    if (nested_control ||
+                        (exit->kind != AstStmtKind::Break && exit->kind != AstStmtKind::Continue))
+                        return frontend_error(FrontendError::UnsupportedSyntax,
+                                              ast_arm.span,
+                                              kForLoopNestedLoopControlDetail);
+                }
                 const AstStatement* nested_match_stmt = nullptr;
                 const bool can_expand_nested_match =
                     !ast_arm.is_wildcard && !ast_arm.has_guard && ast_arm.pattern->lhs == nullptr;
@@ -22537,13 +22547,18 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                                                 mod,
                                                                 arm_scoped_locals.data,
                                                                 arm_scoped_locals.len,
-                                                                arm_binding_ptr);
+                                                                arm_binding_ptr,
+                                                                /*allow_loop_exit=*/true);
                         if (!analyzed) return core::make_unexpected(analyzed.error());
                         if (!stored.fail_body.iteration_timer_locals)
                             return frontend_error(FrontendError::UnsupportedSyntax, tail.span);
                         if (arm.locals.len + stored.fail_body.locals.len >
                             HirForLoopMatchArm::kMaxLocals)
                             return frontend_error(FrontendError::TooManyItems, tail.span);
+                        if (stored.fail_body.body_kind == HirGuardBody::BodyKind::LoopBreak)
+                            arm.body_kind = HirForLoopMatchArm::BodyKind::LoopBreak;
+                        else if (stored.fail_body.body_kind == HirGuardBody::BodyKind::LoopContinue)
+                            arm.body_kind = HirForLoopMatchArm::BodyKind::LoopContinue;
                         arm.timer_body_index = arm.guards.len;
                         if (!arm.guards.push(stored))
                             return frontend_error(
@@ -23034,6 +23049,11 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     auto term = analyze_term(*arm_stmt, mod);
                     if (!term) return core::make_unexpected(term.error());
                     arm.direct_term = term.value();
+                } else if (arm_stmt->kind == AstStmtKind::Break ||
+                           arm_stmt->kind == AstStmtKind::Continue) {
+                    arm.body_kind = arm_stmt->kind == AstStmtKind::Break
+                                        ? HirForLoopMatchArm::BodyKind::LoopBreak
+                                        : HirForLoopMatchArm::BodyKind::LoopContinue;
                 } else {
                     return frontend_error(FrontendError::UnsupportedSyntax, arm_stmt->span);
                 }
@@ -23041,6 +23061,79 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     return frontend_error(FrontendError::TooManyItems, ast_arm.span);
             }
             if (!has_wildcard) return frontend_error(FrontendError::UnsupportedSyntax, bstmt.span);
+            bool has_loop_exit = false;
+            bool has_timer_body = false;
+            for (i64 ai = 0; ai < body_match.arms.len; ++ai) {
+                const auto& arm = body_match.arms[ai];
+                has_loop_exit |= arm.body_kind == HirForLoopMatchArm::BodyKind::LoopBreak ||
+                                 arm.body_kind == HirForLoopMatchArm::BodyKind::LoopContinue;
+                has_timer_body |= arm.timer_body_index != 0xffffffffu;
+            }
+            if (has_loop_exit) {
+                if (!has_timer_body)
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          bstmt.span,
+                                          kForLoopNestedLoopControlDetail);
+                if (body_match.arms.len != 2 || body_match.arms[0].is_wildcard ||
+                    !body_match.arms[1].is_wildcard ||
+                    (subject->type != HirTypeKind::Bool && subject->type != HirTypeKind::I32 &&
+                     subject->type != HirTypeKind::Str))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        bstmt.span,
+                        lit_str("timer match loop control requires a scalar case and wildcard"));
+                // Normalize this two-arm scalar selector into the existing
+                // iteration-ending if path. Its contexts, body identities and
+                // innermost-loop targets follow the same checked unrolling.
+                HirForLoopIf control{};
+                control.span = bstmt.span;
+                if (!route->exprs.push(body_match.arms[0].pattern))
+                    return frontend_error(FrontendError::OutOfMemory, bstmt.span);
+                control.cond.kind = HirExprKind::Eq;
+                control.cond.type = HirTypeKind::Bool;
+                control.cond.span = bstmt.expr.span;
+                control.cond.lhs = subject_ptr;
+                control.cond.rhs = &route->exprs[route->exprs.len - 1];
+                for (i64 ai = 0; ai < 2; ++ai) {
+                    const auto& arm = body_match.arms[ai];
+                    if (arm.has_arm_guard || arm.bind_payload || arm.locals.len != 0 ||
+                        arm.prelude_guard_count() != 0 ||
+                        arm.body_kind == HirForLoopMatchArm::BodyKind::If)
+                        return frontend_error(FrontendError::UnsupportedSyntax,
+                                              arm.span,
+                                              lit_str("timer match loop control does not support "
+                                                      "arm guards, payloads or prefix locals"));
+                    const auto kind = arm.body_kind == HirForLoopMatchArm::BodyKind::LoopBreak
+                                          ? HirForLoopIf::BranchKind::Break
+                                      : arm.body_kind == HirForLoopMatchArm::BodyKind::LoopContinue
+                                          ? HirForLoopIf::BranchKind::Continue
+                                          : HirForLoopIf::BranchKind::Term;
+                    if (ai == 0) {
+                        control.then_kind = kind;
+                        control.then_term = arm.direct_term;
+                    } else {
+                        control.else_kind = kind;
+                        control.else_term = arm.direct_term;
+                    }
+                    if (arm.timer_body_index != 0xffffffffu) {
+                        const i64 body_index = loop.body.guards.len;
+                        if (!loop.body.guards.push(arm.guards[arm.timer_body_index]))
+                            return frontend_error(FrontendError::TooManyItems, arm.span);
+                        if (ai == 0)
+                            control.then_body_index = body_index;
+                        else
+                            control.else_body_index = body_index;
+                    }
+                }
+                HirForLoopBody::Step step{};
+                step.kind = HirForLoopBody::Step::Kind::If;
+                step.index = loop.body.ifs.len;
+                step.span = bstmt.span;
+                if (!loop.body.ifs.push(control) || !loop.body.steps.push(step))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                body_exited = true;
+                continue;
+            }
             const u32 match_index = loop.body.matches.len;
             if (!loop.body.matches.push(body_match))
                 return frontend_error(FrontendError::TooManyItems, bstmt.span);

@@ -1004,6 +1004,82 @@ TEST(frontend, timer_loop_effects_are_bound_once_per_unrolled_iteration) {
     }
 }
 
+TEST(frontend, timer_scalar_match_can_end_in_break_and_continue) {
+    const char* sources[] = {
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2, 3] { match n { "
+        "2 => { let h = tick.schedule(after: n * 10) guard h.scheduled else { return 503 } "
+        "h.cancel() break } _ => { let h = tick.schedule(after: n * 10) h.cancel() continue } "
+        "} } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for a in [1, 2] { for b in [1, 2] { "
+        "match b { 1 => { let h = tick.schedule(after: a * 10 + b) h.cancel() break } "
+        "_ => { let h = tick.schedule(after: a * 10 + b) h.cancel() continue } } } } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [false, true] { match n { "
+        "false => { let h = tick.schedule(after: 100) h.cancel() continue } _ => return 204 } "
+        "} return 500 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "match req.header(\"X\").or(\"\") { \"yes\" => { let h = tick.schedule(after: 100) "
+        "h.cancel() continue } _ => { let h = tick.schedule(after: 100) h.cancel() break } } "
+        "} return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [0, 1, 2] { "
+        "guard n > 0 else { continue } match n { 1 => { let h = tick.schedule(after: 100) "
+        "h.cancel() break } _ => break } } return 204 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+}
+
+TEST(frontend, timer_match_loop_control_rejects_unimplemented_selector_shapes) {
+    const char* sources[] = {
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { "
+        "1 => { let h = tick.schedule(after: 100) h.cancel() break } 2 => continue "
+        "_ => return 500 } } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { "
+        "1 if true => { let h = tick.schedule(after: 100) h.cancel() break } "
+        "_ => continue } } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { "
+        "1 => { let delay = n * 100 let h = tick.schedule(after: delay) h.cancel() break } "
+        "_ => continue } } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { "
+        "1 => { guard n > 0 else { return 500 } let h = tick.schedule(after: 100) "
+        "h.cancel() break } _ => continue } } return 204 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        CHECK_FALSE(analyze_file_heap(ast.value()));
+    }
+}
+
+TEST(frontend, timer_match_loop_control_keeps_the_unroll_budget) {
+    const char* source =
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2, 3, 4, 5, 6, 7, 8] { "
+        "match n { 2 => { let h = tick.schedule(after: 100) h.cancel() break } "
+        "_ => { let h = tick.schedule(after: 100) h.cancel() continue } } } return 204 }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(!mir);
+    CHECK(mir.error().detail.eq(lit("static for-loop block budget exceeded")));
+}
+
 TEST(frontend, timer_loop_if_effects_can_end_in_break_and_continue) {
     const char* sources[] = {
         "timer tick { return 204 } route POST \"/\" { for n in [1, 2, 3] { "
@@ -1036,11 +1112,8 @@ TEST(frontend, timer_loop_if_effects_can_end_in_break_and_continue) {
     }
 }
 
-TEST(frontend, timer_compound_loop_control_is_limited_to_direct_if_branch_endings) {
+TEST(frontend, timer_compound_loop_control_rejects_guard_failure_and_unreachable_effects) {
     const char* sources[] = {
-        "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { "
-        "1 => { let h = tick.schedule(after: 100) h.cancel() break } _ => return 500 } } return "
-        "204 }",
         "timer tick { return 204 } route POST \"/\" { for n in [1] { guard n > 0 else { "
         "let h = tick.schedule(after: 100) h.cancel() continue } } return 204 }",
         "timer tick { return 204 } route POST \"/\" { for n in [1] { if n == 1 { "

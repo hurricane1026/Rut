@@ -2067,23 +2067,23 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             }
             return {};
         };
-        auto guard_fail_block_count = [&](const HirGuard& guard) -> u32 {
+        auto guard_fail_block_count = [&](const HirGuard& guard) -> i64 {
             if (guard.fail_kind == HirGuard::FailKind::Term) return 1;
             if (guard.fail_kind == HirGuard::FailKind::LoopBreak ||
                 guard.fail_kind == HirGuard::FailKind::LoopContinue)
                 return 0;
             if (guard.fail_kind == HirGuard::FailKind::Body) {
-                const u32 local_blocks =
+                const i64 local_blocks =
                     guard.fail_body.iteration_timer_locals ? guard.fail_body.locals.len : 0;
-                u32 check_fail_blocks = 0;
-                for (u32 li = 0; li < guard.fail_body.locals.len; ++li)
+                i64 check_fail_blocks = 0;
+                for (i64 li = 0; li < guard.fail_body.locals.len; ++li)
                     if (guard.fail_body.locals[li].timer_guard_failure_status != 0)
                         ++check_fail_blocks;
                 return local_blocks + check_fail_blocks +
                        (guard.fail_body.body_kind == HirGuardBody::BodyKind::If ? 3u : 1u);
             }
-            u32 non_wildcard = 0;
-            for (u32 ai = 0; ai < guard.fail_match_count; ai++) {
+            i64 non_wildcard = 0;
+            for (i64 ai = 0; ai < guard.fail_match_count; ai++) {
                 // one test block per non-wildcard arm, one case/default block per arm
                 // fail_match arms live in route storage to keep HirGuard compact
                 const auto& arm = module.guard_match_arms[guard.fail_match_start + ai];
@@ -2093,7 +2093,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
         };
         auto emit_guard_fail = [&](const HirGuard& guard,
                                    const ForLoopCtx* ctx = nullptr,
-                                   u32 loop_target = 0xffffffffu) -> FrontendResult<void> {
+                                   i64 loop_target = 0xffffffffu) -> FrontendResult<void> {
             if (guard.fail_kind == HirGuard::FailKind::Term) {
                 MirBlock fail_block{};
                 fail_block.label = fail_label();
@@ -3523,13 +3523,13 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 }
                 match_end_index = next_index;
             }
-            auto if_branch_blocks = [&](const HirGuard* body) -> u32 {
+            auto if_branch_blocks = [&](const HirGuard* body) -> i64 {
                 return body == nullptr ? 1 : guard_fail_block_count(*body);
             };
             auto emit_if_branch = [&](const HirGuard* body,
                                       const HirTerminator& term,
                                       const ForLoopCtx* ctx,
-                                      u32 loop_target = 0xffffffffu) -> FrontendResult<void> {
+                                      i64 loop_target = 0xffffffffu) -> FrontendResult<void> {
                 if (body != nullptr) return emit_guard_fail(*body, ctx, loop_target);
                 MirBlock block{};
                 block.label = cont_label();

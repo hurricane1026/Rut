@@ -914,7 +914,7 @@ struct HirLocal {
     // Compiler-only guard entry in an iteration timer body's bounded local
     // sequence. Zero means an ordinary binding; otherwise init is the boolean
     // condition and failure returns this bare HTTP status without binding it.
-    i32 timer_guard_failure_status = 0;
+    i64 timer_guard_failure_status = 0;
     HirTypeKind type = HirTypeKind::Unknown;
     u32 generic_index = 0xffffffffu;
     Str associated_name{};
@@ -1165,6 +1165,8 @@ struct HirForLoopMatchArm {
     enum class BodyKind : u8 {
         Direct,
         If,
+        LoopBreak,
+        LoopContinue,
     };
 
     Span span{};

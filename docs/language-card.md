@@ -2059,7 +2059,7 @@ may return a failure status. The same bounds apply, and no statements may
 follow the loop-control statement. Loop guards and compound timer-if branches
 share two body slots per loop; each compound branch uses one slot. Their
 initializer and return blocks count toward the existing unroll budget.
-Loop `match` arms support a terminal sequence of direct timer bindings and
+Returning loop `match` arms support a terminal sequence of direct timer bindings and
 method statements, followed by a return or a final returning `if`. Patterns,
 arm guards and preceding body guards must pass before timer operations run.
 Pure prefix locals and timer-sequence entries share the four-entry arm limit;
@@ -2075,8 +2075,15 @@ Bindings, method statements and these checks share the four-entry body/arm
 budget. Each check also uses two blocks from the existing unroll budget.
 Guard-let/match conditions, timer calls inside the condition, and richer failure
 bodies remain unsupported in this profile. A nested `match` in the timer
-sequence, or loop control ending a match-arm or guard-failure sequence,
-remains unsupported.
+sequence or loop control ending a guard-failure sequence remains unsupported.
+A loop match with exactly one Bool/i32/Str pattern followed by `_` may also
+end a timer sequence in direct `break`/`continue`. At least one arm must contain
+timer operations; the other arm may return or use direct loop control. This
+profile excludes arm guards, payload bindings, prefix locals/body guards and
+additional arms. Boolean guards after timer operations remain supported.
+The selector uses the same iteration-ending conditional path as loop-if,
+including its two shared guard/body slots and checked unroll budget. Each
+selected arm executes its operations once before the innermost-loop target.
 Loops cannot be combined with wait in the same route.
 
 ```swift
@@ -2133,6 +2140,16 @@ for delay in [100, 200, 300] {
         let h = refresh.schedule(after: delay)
         h.cancel()
         continue
+    }
+}
+return 204
+```
+
+```swift
+for delay in [100, 200, 300] {
+    match delay {
+        200 => { let h = refresh.schedule(after: delay) h.cancel() break }
+        _ => { let h = refresh.schedule(after: delay) h.cancel() continue }
     }
 }
 return 204
