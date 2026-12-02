@@ -35441,3 +35441,71 @@ TEST(jit, string_length_i32_boundary_traps_invalid_carriers) {
     engine.shutdown();
 }
 #endif
+TEST(helpers, fnv32_and_fnv64_match_reference_vectors) {
+    CHECK_EQ(static_cast<i64>(rut_helper_fnv32("", 0)), -2128831035);
+    CHECK_EQ(static_cast<i64>(rut_helper_fnv64("", 0)), -3750763034362895579LL);
+    CHECK_EQ(static_cast<i64>(rut_helper_fnv32("a", 1)), -468965076);
+    CHECK_EQ(static_cast<i64>(rut_helper_fnv64("a", 1)), -5808556873153909620LL);
+    CHECK_EQ(static_cast<i64>(rut_helper_fnv32("foobar", 6)), -1080231576);
+    CHECK_EQ(static_cast<i64>(rut_helper_fnv64("foobar", 6)), -8821353812377114648LL);
+}
+
+TEST(jit, fnv32_and_fnv64_execute_canary_bucketing_at_both_opt_levels) {
+    // FNV-1a 64("foobar") = 0x85944171f73967e8 -> positive masked (h & 0x7fffffffffffffff) =
+    // 0x05944171f73967e8 = 402017230453827560, mod 100 = 60.
+    // FNV-1a 32("foobar") = 0xbf9cf968 (signed i32 = -1080231576).
+    static constexpr const char* kSource = R"(
+        route GET "/canary" {
+            let key = req.header("X-Key").or("")
+            let h32 = fnv32(key)
+            let h64 = fnv64(key)
+            let bucket = bitwise.and(h64, 9223372036854775807) % 100
+            if key == "foobar" && h32 == -1080231576 && bucket == 60 {
+                return 200
+            } else {
+                return 202
+            }
+        }
+    )";
+    auto lexed = lex(lit(kSource));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    for (int opt = 0; opt <= 1; ++opt) {
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt == 0 ? OptLevel::O0 : OptLevel::O2;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+        auto connection = std::make_unique<ConnectionBase>();
+
+        static constexpr const char kFooReq[] =
+            "GET /canary HTTP/1.1\r\nHost: local\r\nX-Key: foobar\r\n\r\n";
+        auto foo_res = HandlerResult::unpack(handler(connection.get(),
+                                                     nullptr,
+                                                     reinterpret_cast<const u8*>(kFooReq),
+                                                     sizeof(kFooReq) - 1,
+                                                     nullptr));
+        CHECK_EQ(foo_res.status_code, 200);
+
+        static constexpr const char kEmptyReq[] = "GET /canary HTTP/1.1\r\nHost: local\r\n\r\n";
+        auto empty_res = HandlerResult::unpack(handler(connection.get(),
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(kEmptyReq),
+                                                       sizeof(kEmptyReq) - 1,
+                                                       nullptr));
+        CHECK_EQ(empty_res.status_code, 202);
+
+        engine.shutdown();
+        rir.destroy();
+    }
+}

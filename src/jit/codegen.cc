@@ -2113,6 +2113,22 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             c.set_value(inst.result, LLVMBuildTrunc(c.builder, length, c.i32_ty, "bytes.count"));
             break;
         }
+        case rir::Opcode::Fnv32:
+        case rir::Opcode::Fnv64: {
+            const bool is_64 = inst.op == rir::Opcode::Fnv64;
+            LLVMValueRef text = c.get_value(inst.operand(0));
+            LLVMValueRef args[] = {
+                LLVMBuildExtractValue(c.builder, text, 0, "fnv.ptr"),
+                LLVMBuildExtractValue(c.builder, text, 1, "fnv.len"),
+            };
+            LLVMTypeRef params[] = {c.ptr_ty, c.i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(is_64 ? c.i64_ty : c.i32_ty, params, 2, 0);
+            const char* name = is_64 ? "rut_helper_fnv64" : "rut_helper_fnv32";
+            LLVMValueRef helper = LLVMGetNamedFunction(c.llvm_mod, name);
+            if (!helper) helper = LLVMAddFunction(c.llvm_mod, name, ft);
+            c.set_value(inst.result, LLVMBuildCall2(c.builder, ft, helper, args, 2, "fnv"));
+            break;
+        }
         case rir::Opcode::BearerMatches:
         case rir::Opcode::BasicMatches:
         case rir::Opcode::StrConstantTimeEqual: {

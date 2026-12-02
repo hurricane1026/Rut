@@ -4127,6 +4127,28 @@ extern "C" void rut_helper_resp_body(
     return rut::ipv4_in_cidr(ip_net, {cidr, cidr_len}) ? 1u : 0u;
 }
 
+using Fnv32Bits = u32;  // RUT_32BIT: ABI FNV-32 hash arithmetic width.
+
+extern "C" rut::JitFnv32 rut_helper_fnv32(const char* data, rut::i64 length) {
+    if (!valid_helper_span(data, length)) return 0;
+    Fnv32Bits hash = 2166136261u;
+    for (i64 i = 0; i < length; ++i) {
+        hash ^= static_cast<u8>(data[i]);
+        hash *= 16777619u;
+    }
+    return __builtin_bit_cast(rut::JitFnv32, hash);
+}
+
+extern "C" rut::i64 rut_helper_fnv64(const char* data, rut::i64 length) {
+    if (!valid_helper_span(data, length)) return 0;
+    u64 hash = 14695981039346656037ULL;
+    for (i64 i = 0; i < length; ++i) {
+        hash ^= static_cast<u8>(data[i]);
+        hash *= 1099511628211ULL;
+    }
+    return __builtin_bit_cast(i64, hash);
+}
+
 [[nodiscard]] rut::u8 rut_helper_parse_int(const char* data,
                                            rut::i64 length,
                                            rut::JitIntegerWidth bits,
