@@ -171,7 +171,8 @@ NetReply NetClientWorker::call(u32 owner,
                                u32 timeout,
                                const void* config) {
     NetReply reply;
-    if (!started || !generation || !now || !timeout || timeout > 60000) return reply;
+    TimeoutMs timeout_ms;
+    if (!started || !generation || !now || !timeout_ms.try_set(timeout)) return reply;
     const bool opening = operation == NetOp::Tcp || operation == NetOp::Udp;
     Slot* found = nullptr;
     for (u32 i = 0; i < kCapacity; ++i) {
@@ -201,9 +202,9 @@ NetReply NetClientWorker::call(u32 owner,
                 return reply;
             }
             u64 elapsed = 0;
-            u32 remaining;
-            if (sub_overflow(now, s.started, &elapsed) ||
-                sub_overflow(s.timeout, elapsed, &remaining) || remaining == 0) {
+            range_int<0, kMaxTimeoutMs> elapsed_ms;
+            if (sub_overflow(now, s.started, &elapsed) || !elapsed_ms.try_set(elapsed) ||
+                elapsed_ms.value() >= s.timeout_ms.value()) {
                 __atomic_store_n(&s.phase, u32{Cancelled}, __ATOMIC_RELEASE);
                 reply.status = -2;
                 return reply;
@@ -218,7 +219,8 @@ NetReply NetClientWorker::call(u32 owner,
                 return reply;
             }
             reply.status = NetReply::kPending;
-            reply.retry_ms = range_int{remaining}.min(range_int<10, 11>{}).to<u32>();
+            const auto remaining = s.timeout_ms - elapsed_ms;
+            reply.retry_ms = remaining.min(range_constant<10>()).max(range_constant<0>()).to<u32>();
             return reply;
         }
     } else {
@@ -258,14 +260,14 @@ NetReply NetClientWorker::call(u32 owner,
     }
     s.operation = operation;
     s.started = now;
-    s.timeout = timeout;
+    s.timeout_ms = timeout_ms;
     s.amount = requested;
     s.pending_length = pending_length;
     if (bytes.len.value()) __builtin_memcpy(s.pending, bytes.ptr, bytes.len.value());
     s.reply = {};
     __atomic_store_n(&s.phase, u32{Queued}, __ATOMIC_RELEASE);
     reply.status = NetReply::kPending;
-    reply.retry_ms = timeout < 10 ? timeout : 10;
+    reply.retry_ms = timeout_ms.min(range_constant<10>()).to<u32>();
     return reply;
 }
 void NetClientWorker::close(Slot& s) {
@@ -404,7 +406,7 @@ void NetClientWorker::run() {
             bool complete = false;
             u64 elapsed = 0;
             if (!now || now < s.started || sub_overflow(now, s.started, &elapsed) ||
-                elapsed >= s.timeout) {
+                elapsed >= s.timeout_ms.to_u64()) {
                 s.reply.status = -2;
                 complete = true;
             } else {

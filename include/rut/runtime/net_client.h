@@ -55,13 +55,15 @@ public:
                                 const void* config = nullptr);
 
 private:
+    static constexpr i64 kMaxTimeoutMs = 60000;
+    using TimeoutMs = range_int<1, kMaxTimeoutMs + 1>;
     using IoCount = range_int<0, range_int{kMaxBytes}.template to<i64>() + 1>;
     enum Phase : u8 { Empty, Queued, Running, Done, Idle, Cancelled };
     struct Slot {
         u32 phase = Empty;
         u32 owner = 0, token = 0;
         u64 generation = 0, started = 0, pool_epoch = 0;
-        u32 timeout = 0;
+        TimeoutMs timeout_ms;
         IoCount amount, offset, buffered;
         NetOp operation = NetOp::Tcp;
         bool datagram = false, eof = false, dns_ready = false;
