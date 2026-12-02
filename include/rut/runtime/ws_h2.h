@@ -17,7 +17,7 @@ struct WsH2Session {
     i64 output_offset[2]{};
 
 private:
-    u32 output_capacity_ = 0;   // physical slice capacity fixed at allocation
+    i64 output_capacity_ = 0;   // physical slice capacity fixed at allocation
     i64 message_capacity_ = 0;  // accepted message limit fixed at allocation
     friend bool ws_h2_accept(WsH2Session&, SlicePool&, const Header*, u32);
 

@@ -175,7 +175,7 @@ bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, P
                                        selected.len.value()};
     }
     if (!c.alloc_ws_buffers(pool)) return false;
-    const u32 output_capacity = pool.capacity_of(c.ws_c2u_out);
+    const i64 output_capacity = pool.capacity_of(c.ws_c2u_out);
     if ((output_capacity != SlicePool::kSliceSize &&
          output_capacity != SlicePool::kBulkSliceSize) ||
         output_capacity != pool.capacity_of(c.ws_u2c_out))
