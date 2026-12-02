@@ -9,9 +9,12 @@ namespace {
 
 constexpr auto kOne = range_int<1, 2>{};
 
-constexpr auto append_decimal_digit(u16 value, char digit) {
-    const auto kDigit = range_int(static_cast<u8>(digit)) - range_int<'0', '1'>{};
-    return range_int(value).scaled_by<10>() + kDigit;
+template <i64 Begin, __int128_t End>
+[[nodiscard]] constexpr bool append_decimal_digit(range_int<Begin, End>& value, char digit) {
+    range_int<0, 10> admitted_digit;
+    const auto code = range_int{byte_value(digit)};
+    return admitted_digit.try_set((code - range_int<'0', '1'>{}).value()) &&
+           value.try_set((value.template scaled_by<10>() + admitted_digit).value());
 }
 
 auto oversized_source() {
@@ -148,18 +151,17 @@ bool parse_canonical_ipv4_endpoint(Str endpoint, u32* ipv4_host, Str* port) {
     u32 address = 0u;
     for (u32 octet = 0u; octet < 4u; octet++) {
         const i64 start = pos;
-        u8 value = 0;
+        range_int<0, 256> value;
         while (pos < endpoint.len.value() && endpoint.ptr[pos] >= '0' && endpoint.ptr[pos] <= '9') {
             if (pos - start == 3) return false;
-            const auto kNext = append_decimal_digit(value, endpoint.ptr[pos]);
-            if (!kNext.to(&value)) return false;
+            if (!append_decimal_digit(value, endpoint.ptr[pos])) return false;
             pos++;
         }
         const i64 kDigits = pos - start;
         if (kDigits == 0 || (kDigits > 1 && endpoint.ptr[start] == '0')) return false;
         const char delimiter = octet == 3u ? ':' : '.';
         if (pos >= endpoint.len.value() || endpoint.ptr[pos] != delimiter) return false;
-        address = (address << 8u) | value;
+        address = (address << 8u) | value.to<u32>();
         pos++;
     }
     if (pos == endpoint.len.value()) return false;
@@ -1206,14 +1208,13 @@ private:
 
     static bool parse_port(Str text, u16* out) {
         if (text.len.value() == 0) return false;
-        u16 value = 0;
+        range_int<0, 65536> value;
         for (i64 i = 0; i < text.len.value(); i++) {
             if (text.ptr[i] < '0' || text.ptr[i] > '9') return false;
-            const auto kNext = append_decimal_digit(value, text.ptr[i]);
-            if (!kNext.to(&value)) return false;
+            if (!append_decimal_digit(value, text.ptr[i])) return false;
         }
-        if (value == 0) return false;
-        *out = value;
+        if (value.value() == 0) return false;
+        *out = value.to<u16>();
         return true;
     }
 
@@ -1235,12 +1236,11 @@ private:
                 *out = 64;
                 return TimeoutParseStatus::Ok;
             }
-            u8 seconds = 0;
+            range_int<0, 100> seconds;
             // At most two decimal digits reach this loop.
             for (i64 i = 0; i < pos; i++)
-                if (!append_decimal_digit(seconds, text.ptr[i]).to(&seconds))
-                    return TimeoutParseStatus::Invalid;
-            *out = seconds;
+                if (!append_decimal_digit(seconds, text.ptr[i])) return TimeoutParseStatus::Invalid;
+            *out = seconds.to<u32>();
             return TimeoutParseStatus::Ok;
         }
         for (i64 i = pos; i < text.len.value(); i++) {
@@ -1268,16 +1268,16 @@ private:
         if (text.ptr[pos] < '0' || text.ptr[pos] > '9') return UrlParseStatus::Unsupported;
         for (u32 octet = 0; octet < 4; octet++) {
             if (pos >= text.len.value()) return UrlParseStatus::InvalidInteger;
-            u8 value = 0;
+            range_int<0, 256> value;
             u8 digits = 0;
             while (pos < text.len.value() && text.ptr[pos] >= '0' && text.ptr[pos] <= '9') {
                 if (digits == 3) return UrlParseStatus::InvalidInteger;
-                const auto kNext = append_decimal_digit(value, text.ptr[pos++]);
-                if (!kNext.to(&value)) return UrlParseStatus::InvalidInteger;
+                if (!append_decimal_digit(value, text.ptr[pos++]))
+                    return UrlParseStatus::InvalidInteger;
                 digits = (range_int(digits) + kOne).min(range_int<3, 4>{}).to<u8>();
             }
             if (digits == 0) return UrlParseStatus::InvalidInteger;
-            out.address[octet] = value;
+            out.address[octet] = value.to<u8>();
             if (octet < 3) {
                 if (pos >= text.len.value()) return UrlParseStatus::InvalidInteger;
                 const char separator = text.ptr[pos++];

@@ -233,16 +233,19 @@ bool no_uri_proxy_endpoint_matches(uintptr_t source_base,
     u32 pos = start + sizeof(kHttpPrefix) - 1u;
     for (u32 octet = 0; octet < 4u; octet++) {
         if (pos >= end) return false;
-        u32 value = 0;
+        range_int<0, 256> value;
         u32 digits = 0;
         while (pos < end) {
             const char byte = *trusted_source_at(source_base, pos);
             if (byte < '0' || byte > '9') break;
-            value = value * 10u + static_cast<u32>(byte - '0');
+            range_int<0, 10> digit;
+            if (!digit.try_set((range_int{byte_value(byte)} - range_int<'0', '0' + 1>{}).value()))
+                return false;
+            const auto next = value.scaled_by<10>() + digit;
             pos++;
-            if (++digits > 3u || value > 255u) return false;
+            if (++digits > 3u || !value.try_set(next.value())) return false;
         }
-        if (digits == 0u || value != proxy.address[octet]) return false;
+        if (digits == 0u || value.value() != proxy.address[octet]) return false;
         if (octet != 3u) {
             if (pos >= end || *trusted_source_at(source_base, pos) != '.') return false;
             pos++;
@@ -251,15 +254,16 @@ bool no_uri_proxy_endpoint_matches(uintptr_t source_base,
     if (pos >= end || *trusted_source_at(source_base, pos) != ':') return false;
     pos++;
     if (pos >= end) return false;
-    u32 parsed_port = 0;
+    range_int<0, 65536> parsed_port;
     for (; pos < end; pos++) {
         const char byte = *trusted_source_at(source_base, pos);
         if (byte < '0' || byte > '9') return false;
-        const u32 digit = static_cast<u32>(byte - '0');
-        if (parsed_port > (65535u - digit) / 10u) return false;
-        parsed_port = parsed_port * 10u + digit;
+        range_int<0, 10> digit;
+        if (!digit.try_set((range_int{byte_value(byte)} - range_int<'0', '0' + 1>{}).value()) ||
+            !parsed_port.try_set((parsed_port.scaled_by<10>() + digit).value()))
+            return false;
     }
-    return parsed_port != 0u && parsed_port == proxy.port;
+    return parsed_port.value() != 0 && parsed_port.value() == proxy.port;
 }
 
 bool proxy_hide_header_has_inventory(const ProxyHideHeader& header) {
@@ -533,15 +537,16 @@ bool listener_endpoint_matches(uintptr_t source_base,
         (prefix_len != 0u &&
          !eq({trusted_source_at(source_base, value_span.start), prefix_len}, prefix, prefix_len)))
         return false;
-    u32 parsed_port = 0;
+    range_int<0, 65536> parsed_port;
     for (u32 i = prefix_len; i < value_len; i++) {
         const char byte = *trusted_source_at(source_base, value_span.start + i);
         if (byte < '0' || byte > '9') return false;
-        const u32 digit = static_cast<u32>(byte - '0');
-        if (parsed_port > (65535u - digit) / 10u) return false;
-        parsed_port = parsed_port * 10u + digit;
+        range_int<0, 10> digit;
+        if (!digit.try_set((range_int{byte_value(byte)} - range_int<'0', '0' + 1>{}).value()) ||
+            !parsed_port.try_set((parsed_port.scaled_by<10>() + digit).value()))
+            return false;
     }
-    return parsed_port != 0u && parsed_port == expected_port;
+    return parsed_port.value() != 0 && parsed_port.value() == expected_port;
 }
 
 // Call only after the listener's complete source range and common-source
@@ -555,13 +560,15 @@ bool exact_ipv4_listener_endpoint_matches(uintptr_t source_base,
     u32 address = 0u;
     for (u32 octet = 0u; octet < 4u; octet++) {
         const u32 start = pos;
-        u32 value = 0u;
+        range_int<0, 256> value;
         while (pos < value_span.end) {
             const char byte = *trusted_source_at(source_base, pos);
             if (byte < '0' || byte > '9') break;
             if (pos - start == 3u) return false;
-            value = value * 10u + static_cast<u32>(byte - '0');
-            if (value > 255u) return false;
+            range_int<0, 10> digit;
+            if (!digit.try_set((range_int{byte_value(byte)} - range_int<'0', '0' + 1>{}).value()) ||
+                !value.try_set((value.scaled_by<10>() + digit).value()))
+                return false;
             pos++;
         }
         const u32 digits = pos - start;
@@ -570,19 +577,20 @@ bool exact_ipv4_listener_endpoint_matches(uintptr_t source_base,
         const char delimiter = octet == 3u ? ':' : '.';
         if (pos >= value_span.end || *trusted_source_at(source_base, pos) != delimiter)
             return false;
-        address = (address << 8u) | value;
+        address = (address << 8u) | value.to<u32>();
         pos++;
     }
     if (address != expected_ipv4_host || pos == value_span.end) return false;
-    u32 parsed_port = 0u;
+    range_int<0, 65536> parsed_port;
     for (; pos < value_span.end; pos++) {
         const char byte = *trusted_source_at(source_base, pos);
         if (byte < '0' || byte > '9') return false;
-        const u32 digit = static_cast<u32>(byte - '0');
-        if (parsed_port > (65535u - digit) / 10u) return false;
-        parsed_port = parsed_port * 10u + digit;
+        range_int<0, 10> digit;
+        if (!digit.try_set((range_int{byte_value(byte)} - range_int<'0', '0' + 1>{}).value()) ||
+            !parsed_port.try_set((parsed_port.scaled_by<10>() + digit).value()))
+            return false;
     }
-    return parsed_port != 0u && parsed_port == expected_port;
+    return parsed_port.value() != 0 && parsed_port.value() == expected_port;
 }
 
 // Call only after validate_proxy_location has established the complete common-source
@@ -1428,13 +1436,17 @@ bool proxy_read_timeout_source_is_coherent(uintptr_t source_base, const ProxyRea
     if (value_len < 2u || value_len > 3u ||
         *trusted_source_at(source_base, timeout.value_span.end - 1u) != 's')
         return false;
-    u32 seconds = 0u;
+    range_int<0, 100> seconds;
     for (u32 pos = timeout.value_span.start; pos + 1u < timeout.value_span.end; pos++) {
         const char byte = *trusted_source_at(source_base, pos);
         if (byte < '0' || byte > '9') return false;
-        seconds = seconds * 10u + static_cast<u32>(byte - '0');
+        range_int<0, 10> digit;
+        if (!digit.try_set((range_int{byte_value(byte)} - range_int<'0', '0' + 1>{}).value()) ||
+            !seconds.try_set((seconds.scaled_by<10>() + digit).value()))
+            return false;
     }
-    return seconds != 0u && seconds <= 63u && timeout.milliseconds == seconds * 1000u;
+    return seconds.value() != 0 && seconds.value() <= 63 &&
+           timeout.milliseconds == seconds.scaled_by<1000>().value();
 }
 
 FrontendResult<bool> validate_proxy_hide_header(const Server& server,

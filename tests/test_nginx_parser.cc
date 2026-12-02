@@ -12736,6 +12736,7 @@ TEST(nginx_parser, issue398_parses_canonical_numeric_ipv4_listen_with_exact_prov
         {"0.0.0.1:1", 0x00000001u, 1u},
         {"1.2.3.4:00001", 0x01020304u, 1u},
         {"255.255.255.255:65535", 0xffffffffu, 65535u},
+        {"255.255.255.255:0000065535", 0xffffffffu, 65535u},
     };
     for (const auto& boundary : boundaries) {
         char source[192]{};
@@ -12778,6 +12779,8 @@ TEST(nginx_parser, issue398_rejects_noncanonical_or_malformed_numeric_ipv4_liste
         "1.2.3.4:",
         "1.2.3.4:0",
         "1.2.3.4:65536",
+        "1.2.3.4:0000065536",
+        "1.2.3.4:0000000000",
         "1.2.3.4:-1",
         "localhost:8080",
         "[::1]:8080",
