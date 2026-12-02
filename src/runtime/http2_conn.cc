@@ -1401,14 +1401,16 @@ struct FrameResult {
         // windows and empty DATA do not emit either pair.
         if (kType == Http2FrameType::Data) {
             const bool kEndStream = (h.flags & http2_flag::kEndStream) != 0;
-            if (!w.room(2 * kShortControlFrame)) {
+            constexpr i64 kControlFrameBytes = kShortControlFrame;
+            constexpr i64 kControlPairBytes = 2 * kControlFrameBytes;
+            if (!w.room(kControlPairBytes)) {
                 const Http2Stream* stream = find_stream(h.stream_id);
                 const bool kClosed = !stream || stream->state == Http2StreamState::HalfClosedRemote;
-                const u32 kRequiredControl =
-                    kClosed ? (h.length == 0 ? kShortControlFrame : 2 * kShortControlFrame)
+                const i64 kRequiredControl =
+                    kClosed ? (h.length == 0 ? kControlFrameBytes : kControlPairBytes)
                             : (h.length == 0 || stream->manual_window
                                    ? 0
-                                   : (kEndStream ? kShortControlFrame : 2 * kShortControlFrame));
+                                   : (kEndStream ? kControlFrameBytes : kControlPairBytes));
                 if (!w.room(kRequiredControl)) break;
             }
         }
