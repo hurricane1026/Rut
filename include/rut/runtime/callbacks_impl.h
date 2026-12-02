@@ -1021,28 +1021,22 @@ inline bool ordinary_local_response_request_boundary_reusable(const Connection& 
         // truncated terminal chunk nor successor bytes hidden beyond the real
         // terminal chunk can make a local response reusable.
         const u8* body = conn.recv_buf.data() + range_int{conn.req_header_end}.template to<i64>();
-        const u32 body_len = wrapping_sub(range_int{conn.req_initial_send_len}.template to<u32>(),
-                                          range_int{conn.req_header_end}.template to<u32>());
+        const i64 body_len =
+            (range_int{conn.req_initial_send_len} - range_int{conn.req_header_end}).value();
         if (body_len == 0) return false;
         ChunkedParser probe;
         probe.reset();
-        u32 offset = 0;
+        i64 offset = 0;
         while (offset < body_len) {
             u32 consumed = 0;
             u32 out_start = 0;
             u32 out_len = 0;
+            range_int<0, __int128_t{UINT32_MAX} + 1> remaining;
+            if (!remaining.try_set(body_len - offset)) return false;
             const ChunkStatus status =
-                probe.feed(body + range_int{offset}.template to<i64>(),
-                           wrapping_sub(range_int{body_len}.template to<u32>(),
-                                        range_int{offset}.template to<u32>()),
-                           &consumed,
-                           &out_start,
-                           &out_len);
-            if (range_int{consumed}.template to<i64>() >
-                range_int{body_len}.template to<i64>() - range_int{offset}.template to<i64>())
-                return false;
-            offset = wrapping_add(range_int{offset}.template to<u32>(),
-                                  range_int{consumed}.template to<u32>());
+                probe.feed(body + offset, remaining.to<u32>(), &consumed, &out_start, &out_len);
+            if (range_int{consumed}.value() > remaining.value()) return false;
+            offset += range_int{consumed}.value();
             if (status == ChunkStatus::Done)
                 return probe.state == ChunkedParser::State::Complete && offset == body_len;
             if (status == ChunkStatus::Error || consumed == 0) return false;
