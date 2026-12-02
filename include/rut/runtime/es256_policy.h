@@ -18,7 +18,8 @@ public:
     static constexpr u32 kMaxRevokedJtis = 64;
     static constexpr u32 kMaxJtiBytes = 128;
     bool load(Str configuration);
-    [[nodiscard]] bool load_jwks(Str jwks, Str issuer, Str audience, const Str* approved_ids, i64 count);
+    [[nodiscard]] bool load_jwks(
+        Str jwks, Str issuer, Str audience, const Str* approved_ids, i64 count);
     const Es256KeySet& keys() const { return key_set; }
     Str issuer() const { return {issuer_bytes, issuer_len}; }
     Str audience() const { return {audience_bytes, audience_len}; }
@@ -30,7 +31,8 @@ public:
     Refresh prepare_refresh(Str jwks, Es256KeySet& output) const;
 
 private:
-    [[nodiscard]] bool import_jwks(Str jwks, Str issuer, Str audience, const Str* approved_ids, i64 count);
+    [[nodiscard]] bool import_jwks(
+        Str jwks, Str issuer, Str audience, const Str* approved_ids, i64 count);
     Es256KeySet key_set;
     char issuer_bytes[kMaxName]{};
     char audience_bytes[kMaxName]{};

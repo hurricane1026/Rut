@@ -10103,18 +10103,18 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
         const auto kOldHeader = range_int{conn.req_header_end};
         const i64 kOldTotal = conn.recv_buf.len();
         const i64 kNewHeader = ws_rewrite_extensions(conn.recv_slice,
-                                                    kOldHeader.value(),
-                                                    kOldTotal,
-                                                    conn.recv_buf.capacity(),
-                                                    kWsDeflateOffer);
+                                                     kOldHeader.value(),
+                                                     kOldTotal,
+                                                     conn.recv_buf.capacity(),
+                                                     kWsDeflateOffer);
         u32 header_end;
         if (!kNewHeader || !range_int{kNewHeader}.to(&header_end)) {
             loop->close_conn(conn);
             return;
         }
         if (conn.req_initial_send_len >= kOldHeader) {
-            const auto next = range_int{conn.req_initial_send_len} - kOldHeader +
-                              range_int{header_end};
+            const auto next =
+                range_int{conn.req_initial_send_len} - kOldHeader + range_int{header_end};
             if (!next.to(&conn.req_initial_send_len)) {
                 loop->close_conn(conn);
                 return;
