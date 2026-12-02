@@ -2411,7 +2411,7 @@ string:  s.len s.isEmpty s.contains s.trim()
          s.trimPrefix(str) s.trimSuffix(str)
 hash:    md5/sha1/sha224/sha256/sha384/sha512(data) -> str? (lowercase hex)
          hmacMd5/hmacSha1/hmacSha224/hmacSha256/hmacSha384/hmacSha512(key, data) -> str?
-         ⏳ fnv32 fnv64
+         fnv32(data) -> i32  fnv64(data) -> i64
 jwt:     jwtDecode(tok, secret) -> Json? (HS256/384/512 verified claims;
          decode with json.decode/json.get). jwtVerifyRs256(tok, policy) -> Json?
          (static JWKS + claims policy); jwtVerifyEs256(tok, policy) -> Json?

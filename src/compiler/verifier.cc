@@ -121,7 +121,8 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
             if (!valid_string_instruction(*fn, inst))
                 return verify_fail(
                     summary, VerifyIssueCode::InvalidStringOperation, function_index, bi, ii);
-            if (inst.op == Opcode::StrLength) {
+            if (inst.op == Opcode::StrLength || inst.op == Opcode::Fnv32 ||
+                inst.op == Opcode::Fnv64) {
                 const auto kExactType = [&](ValueId id, TypeKind kind) {
                     if (id == kNoValue || id.id >= fn->value_count || fn->values == nullptr)
                         return false;
@@ -129,7 +130,9 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                     return type != nullptr && type->kind == kind && type->inner == nullptr &&
                            type->struct_def == nullptr;
                 };
-                if (inst.operand_count != 1 || !kExactType(inst.result, TypeKind::I32) ||
+                const TypeKind expected_res =
+                    inst.op == Opcode::Fnv64 ? TypeKind::I64 : TypeKind::I32;
+                if (inst.operand_count != 1 || !kExactType(inst.result, expected_res) ||
                     !kExactType(inst.operand(0), TypeKind::Str))
                     return verify_fail(
                         summary, VerifyIssueCode::InvalidStrLength, function_index, bi, ii);

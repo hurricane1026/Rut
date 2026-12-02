@@ -1670,6 +1670,30 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
         return result.value();
     }
+    if (value.kind == MirValueKind::Fnv32 || value.kind == MirValueKind::Fnv64) {
+        if (!value.lhs || value.lhs->type != MirTypeKind::Str || value.lhs->may_nil ||
+            value.lhs->may_error || value.may_nil || value.may_error)
+            return frontend_error(FrontendError::UnsupportedSyntax, span);
+        auto text = materialize_value(*value.lhs,
+                                      mir,
+                                      variant_infos,
+                                      tuple_infos,
+                                      tuple_info_count,
+                                      error_scalar_infos,
+                                      error_variant_infos,
+                                      error_struct_infos,
+                                      user_struct_defs,
+                                      b,
+                                      locals,
+                                      local_count,
+                                      span);
+        if (!text) return core::make_unexpected(text.error());
+        auto result = value.kind == MirValueKind::Fnv64
+                          ? b.emit_fnv64(text.value(), {span.line, span.col})
+                          : b.emit_fnv32(text.value(), {span.line, span.col});
+        if (!result) return frontend_error(FrontendError::OutOfMemory, span);
+        return result.value();
+    }
     if (value.kind == MirValueKind::IpParse) {
         if (!value.lhs || value.lhs->type != MirTypeKind::Str || value.lhs->may_nil ||
             value.lhs->may_error || value.type != MirTypeKind::IP || !value.may_nil ||

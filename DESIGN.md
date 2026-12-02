@@ -573,6 +573,11 @@ impl User: Hashable {
 }
 ```
 
+The pure `fnv32(str)` and `fnv64(str)` built-ins compute FNV-1a over the
+input bytes without allocation. They return the fixed-width `i32`/`i64`
+bit pattern of the hash, including values whose high bit is set; callers must
+not treat the signed return as a range-checked numeric conversion.
+
 Conformance is always explicit via `impl Type: Protocol` — never structural or
 inferred. Duplicate `impl` for the same Type + Protocol pair is a compile
 error. Generics, associated types, and the type-level `match` alias facility

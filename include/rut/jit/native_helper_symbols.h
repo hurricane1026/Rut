@@ -55,6 +55,8 @@
     X(rut_helper_format_int)                          \
     X(rut_helper_ip_parse)                            \
     X(rut_helper_ip_in_cidr)                          \
+    X(rut_helper_fnv32)                               \
+    X(rut_helper_fnv64)                               \
     X(rut_helper_parse_int)                           \
     X(rut_helper_bytes_concat)                        \
     X(rut_helper_bytes_find)                          \
