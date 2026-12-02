@@ -46,37 +46,17 @@ bool standard_webhook_valid(Str id,
     const i64 tolerance = tolerance_seconds;
     if (delta < -tolerance || delta > tolerance) return false;
 
-    static constexpr u8 kDot[] = {'.'};
-    auto legacy_len = [](i64 value, u32* out) {
-        range_int<0, __int128_t{UINT32_MAX} + 1> checked;
-        return checked.try_set(value) && checked.to(out);
-    };
-    u32 id_len = 0;
-    u32 timestamp_len = 0;
-    u32 body_len = 0;
-    u32 key_len = 0;
-    if (!legacy_len(id.len.value(), &id_len) ||
-        !legacy_len(timestamp.len.value(), &timestamp_len) ||
-        !legacy_len(body.len.value(), &body_len) || !legacy_len(raw_key.len.value(), &key_len))
-        return false;
-    const rut_crypto_span_v1 parts[] = {
-        {reinterpret_cast<const u8*>(id.ptr), id_len},
-        {kDot, sizeof(kDot)},
-        {reinterpret_cast<const u8*>(timestamp.ptr), timestamp_len},
-        {kDot, sizeof(kDot)},
-        {reinterpret_cast<const u8*>(body.ptr), body_len},
-    };
+    const Str parts[] = {id, lit_str("."), timestamp, lit_str("."), body};
     u8 digest[32];
     u32 digest_len = 0;
-    if (!rut_crypto_digest_parts_v1(RUT_CRYPTO_SHA256_V1,
-                                    parts,
-                                    5,
-                                    reinterpret_cast<const u8*>(raw_key.ptr),
-                                    key_len,
-                                    1,
-                                    digest,
-                                    sizeof(digest),
-                                    &digest_len))
+    if (!hash_digest_parts(HashAlgorithm::Sha256,
+                           parts,
+                           sizeof(parts) / sizeof(parts[0]),
+                           raw_key,
+                           true,
+                           digest,
+                           sizeof(digest),
+                           digest_len))
         return false;
     u8 encoded[45];
     u32 encoded_len = 0;
