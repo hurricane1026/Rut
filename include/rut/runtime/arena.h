@@ -14,7 +14,7 @@ namespace rut {
 
 // Arena requests and individual blocks are capped
 // at 2^56 bytes, inclusive. This is a project allocation policy, not an OS limit.
-inline constexpr auto kArenaByteLimit = range_int<1LL << 56, (1LL << 56) + 1>{};
+inline constexpr auto kArenaByteLimit = range_constant<1LL << 56>();
 inline constexpr i64 kArenaMaxBytes = kArenaByteLimit.value();
 using ArenaBytes = range_int<0, __int128_t{kArenaMaxBytes} + 1>;
 static_assert(kArenaMaxBytes % 4096 == 0);
@@ -34,7 +34,7 @@ struct MmapBackend {
     static_assert(alignof(decltype(default_block_size)) == alignof(i64));
 
     [[nodiscard]] core::Expected<void, Error> init(u64 block_size) {
-        constexpr auto kMinBlockSize = range_int<256, 257>{};
+        constexpr auto kMinBlockSize = range_constant<256>();
         ArenaBytes admitted;
         if (!admitted.try_set(block_size)) {
             errno = EOVERFLOW;
@@ -152,17 +152,17 @@ struct Arena {
         }();
         u8* data() { return reinterpret_cast<u8*>(this) + kHeaderSize; }
         [[nodiscard]] i64 capacity() const {
-            constexpr auto kHeader = range_int<kHeaderSize, kHeaderSize + 1>{};
+            constexpr auto kHeader = range_constant<kHeaderSize>();
             return (size - kHeader).value();
         }
         [[nodiscard]] i64 remaining() const {
-            constexpr auto kHeader = range_int<kHeaderSize, kHeaderSize + 1>{};
+            constexpr auto kHeader = range_constant<kHeaderSize>();
             return (size - kHeader - used).value();
         }
     };
 
     static constexpr i64 kMaxPayloadBytes =
-        (kArenaByteLimit - range_int<Block::kHeaderSize, Block::kHeaderSize + 1>{}).value();
+        (kArenaByteLimit - range_constant<Block::kHeaderSize>()).value();
     static_assert(Block::kHeaderSize % 8 == 0);
 
     Block* current = nullptr;
@@ -178,7 +178,7 @@ struct Arena {
         current = nullptr;
         auto r = backend.init(std::forward<Args>(args)...);
         if (!r) return r;
-        constexpr auto kHeader = range_int<Block::kHeaderSize, Block::kHeaderSize + 1>{};
+        constexpr auto kHeader = range_constant<Block::kHeaderSize>();
         current = alloc_block(kHeader, nullptr);
         if (!current) return core::make_unexpected(Error::from_errno(Error::Source::Arena));
         return {};
@@ -215,7 +215,7 @@ struct Arena {
     // Typed bump alloc + placement new.
     template <typename T, typename... Args>
     [[nodiscard]] T* alloc_t(Args&&... args) {
-        constexpr auto kBytes = range_int<sizeof(T), sizeof(T) + 1>{};
+        constexpr auto kBytes = range_constant<sizeof(T)>();
         void* p = alloc(kBytes);
         if (!p) return nullptr;
         return ::new (p) T(std::forward<Args>(args)...);
@@ -283,7 +283,7 @@ struct Arena {
             if (!block_size.try_set(b->size.value()) || !block_used.try_set(b->used.value()) ||
                 block_size.value() < Block::kHeaderSize)
                 return kInvalidSpaceUsed;
-            constexpr auto kHeader = range_int<Block::kHeaderSize, Block::kHeaderSize + 1>{};
+            constexpr auto kHeader = range_constant<Block::kHeaderSize>();
             if (block_used.value() > (block_size - kHeader).value()) return kInvalidSpaceUsed;
             // The number of blocks is not bounded by the size of one block.
             i64 next_used = 0;
@@ -302,7 +302,7 @@ private:
 
     [[nodiscard]] void* alloc_aligned(AllocationSize request) {
         const auto kAlignedSize = align_up<kAllocationAlignment>(request);
-        constexpr auto kHeader = range_int<Block::kHeaderSize, Block::kHeaderSize + 1>{};
+        constexpr auto kHeader = range_constant<Block::kHeaderSize>();
         const auto capacity = current->size - kHeader;
         const auto next_used = current->used + kAlignedSize;
         ArenaBytes admitted_used;

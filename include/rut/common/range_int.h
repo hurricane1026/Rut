@@ -308,13 +308,20 @@ public:
     }
 };
 
+// Construct the exact singleton range for a compile-time i64 value.
+template <i64 Value>
+[[nodiscard]] consteval auto range_constant() {
+    using Exact = range_int<Value, __int128_t{Value} + 1>;
+    return Exact::template constant<Value>();
+}
+
 // Round a nonnegative range up to a positive alignment. The entire input range
 // must admit adding Alignment - 1 without i64 overflow, even for already
 // aligned values; zero rounds to zero. The result retains its proven bounds.
 template <i64 Alignment, i64 Begin, __int128_t End>
     requires(Alignment > 0 && Begin >= 0 && End <= kI64ExclusiveEnd - (__int128_t{Alignment} - 1))
 [[nodiscard]] constexpr auto align_up(range_int<Begin, End> value) {
-    constexpr auto kPadding = range_int<Alignment - 1, Alignment>{};
+    constexpr auto kPadding = range_constant<Alignment - 1>();
     return (value + kPadding).template divided_by<Alignment>().template scaled_by<Alignment>();
 }
 

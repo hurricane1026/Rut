@@ -27,6 +27,14 @@ constexpr bool unsigned_abi_conversion_checks() {
 }
 static_assert(unsigned_abi_conversion_checks());
 
+static_assert(__is_same(decltype(range_constant<-7>()), range_int<-7, -6>));
+static_assert(__is_same(decltype(range_constant<0>()), range_int<0, 1>));
+static_assert(__is_same(decltype(range_constant<INT64_MAX>()),
+                        range_int<INT64_MAX, kI64ExclusiveEnd>));
+static_assert(range_constant<42>().value() == 42);
+static_assert((range_constant<-7>() + range_constant<42>()).value() == 35);
+static_assert(range_constant<INT64_MAX>().value() == INT64_MAX);
+
 template <i64 Alignment, typename T>
 concept CanAlignUp = requires(T value) { align_up<Alignment>(value); };
 
