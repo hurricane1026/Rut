@@ -283,7 +283,7 @@ struct Http2Conn {
 // kFrameHeaderSize + encoded header bytes. Returns octets written, or 0 if the
 // encoded block would exceed out_cap.
 [[nodiscard]] u32 http2_write_headers(
-    u8* out, u32 out_cap, u32 stream_id, const hpack::Header* hs, u32 n, bool end_stream);
+    u8* out, i64 out_cap, u32 stream_id, const hpack::Header* hs, u32 n, bool end_stream);
 
 // Write a DATA frame for data[0..len) on stream_id into out (must hold
 // kFrameHeaderSize + len). Returns octets written.

@@ -2245,7 +2245,7 @@ TEST(grpc_proxy, pumps_preserve_cursor_without_output_and_advance_after_skips) {
     down_h2.init_client();
     downstream.h2 = &down_h2;
     down_h2.grpc.set_cursor(GrpcProxyState::Slot::constant<63>());
-    u8 output[64];
+    u8 output[64]{};
     CHECK_EQ(grpc_pump_downstream(&loop, downstream, output, sizeof(output)), 0u);
     REQUIRE(down_h2.grpc.read_cursor(&cursor));
     CHECK_EQ(cursor.value(), 63);
@@ -2254,6 +2254,9 @@ TEST(grpc_proxy, pumps_preserve_cursor_without_output_and_advance_after_skips) {
     exchange.response_headers[0] = 73;
     REQUIRE(down_h2.open_stream(1) != nullptr);
     down_h2.grpc.streams[1] = &exchange;
+    CHECK_EQ(grpc_pump_downstream(&loop, downstream, output, -1), 0);
+    CHECK_FALSE(exchange.response_headers_sent);
+    CHECK_EQ(output[0], 0);
     CHECK_EQ(grpc_pump_downstream(&loop, downstream, output, sizeof(output)), 1u);
     REQUIRE(down_h2.grpc.read_cursor(&cursor));
     CHECK_EQ(cursor.value(), 2);
@@ -3947,7 +3950,7 @@ TEST(grpc_proxy, invalid_initial_response_headers_detach_upstream_exchange) {
     CHECK_EQ(loop.released, 1u);
     CHECK_EQ(upstream_h2.grpc.control_len, 13u);
     u8 out[512];
-    const u32 sent = grpc_pump_downstream(&loop, downstream, out, sizeof(out));
+    const i64 sent = grpc_pump_downstream(&loop, downstream, out, sizeof(out));
     CHECK_GT(sent, 0u);
 }
 

@@ -150,7 +150,7 @@ inline void grpc_detach(Http2Conn& h, GrpcExchange* x) {
     *micros = static_cast<u64>(n);
     return true;
 }
-inline u32 grpc_error_headers(u8* out, u32 cap, u32 sid, u8 code, bool started) {
+[[nodiscard]] inline u32 grpc_error_headers(u8* out, i64 cap, u32 sid, u8 code, bool started) {
     char status[2] = {static_cast<char>('0' + code / 10), static_cast<char>('0' + code % 10)};
     const Str value = code >= 10 ? Str{status, 2} : Str{status + 1, 1};
     const hpack::Header hs[] = {{{":status", 7}, {"200", 3}},
@@ -161,7 +161,7 @@ inline u32 grpc_error_headers(u8* out, u32 cap, u32 sid, u8 code, bool started) 
 
 // Extended CONNECT failures are ordinary HTTP before acceptance and a stream
 // reset afterward. They must never acquire gRPC trailers or reset sibling streams.
-inline u32 h2_websocket_error(u8* out, u32 cap, u32 sid, u8 failure, bool started) {
+[[nodiscard]] inline u32 h2_websocket_error(u8* out, i64 cap, u32 sid, u8 failure, bool started) {
     if (started) return cap >= 13 ? write_rst_stream(out, sid, Http2Error::Cancel) : 0;
     const Str kStatus = failure == 14  ? Str{"503", 3}
                         : failure == 4 ? Str{"504", 3}
@@ -1613,15 +1613,15 @@ bool grpc_start(Loop* loop,
 
 // Called from the ordinary H2 serving pump, with the downstream send slice idle.
 template <typename Loop>
-u32 grpc_pump_downstream(Loop* loop, Connection& down, u8* out, u32 cap) {
+[[nodiscard]] i64 grpc_pump_downstream(Loop* loop, Connection& down, u8* out, i64 cap) {
     if constexpr (!(requires {
                       loop->grpc_upstreams;
                       loop->pool.alloc_bulk();
                   }))
         return 0;
     else {
+        if (cap < 0) return 0;
         auto& h = *down.h2;
-        u32 total = 0;
         GrpcProxyState::Slot step;
         do {
             GrpcProxyState::Slot cursor;
@@ -1641,19 +1641,16 @@ u32 grpc_pump_downstream(Loop* loop, Connection& down, u8* out, u32 cap) {
             }
             i64 output_len = 0;
             const u8* output = grpc_output(*x, false, &output_len);
-            u32 n = 0;
+            i64 n = 0;
             bool done = false;
-            if (total > cap) break;
-            u8* const kFrameOut = out + range_int{total}.index();
-            const u32 room = (range_int(cap) - range_int(total)).max(range_int<0, 1>{}).to<u32>();
-            auto write_error = [&] {
-                return x->websocket ? h2_websocket_error(kFrameOut,
-                                                         room,
+            auto write_error = [&] [[nodiscard]] {
+                return x->websocket ? h2_websocket_error(out,
+                                                         cap,
                                                          x->downstream_stream,
                                                          x->failure,
                                                          x->response_headers_sent)
-                                    : grpc_error_headers(kFrameOut,
-                                                         room,
+                                    : grpc_error_headers(out,
+                                                         cap,
                                                          x->downstream_stream,
                                                          x->failure,
                                                          x->response_headers_sent);
@@ -1662,49 +1659,47 @@ u32 grpc_pump_downstream(Loop* loop, Connection& down, u8* out, u32 cap) {
                 n = write_error();
                 done = n != 0;
             } else if (!x->response_headers_sent && x->response_headers_len) {
-                if (x->response_headers_len > room) continue;
+                if (x->response_headers_len > cap) continue;
                 n = x->response_headers_len;
-                __builtin_memcpy(kFrameOut, x->response_headers, n);
+                __builtin_memcpy(out, x->response_headers, n);
                 x->response_headers_sent = true;
                 done = x->response_end && !x->download_len && !x->response_trailers_len &&
                        (!x->websocket || (x->response_headers[4] & http2_flag::kEndStream));
             } else if (x->response_headers_sent && output_len && stream->send_window > 0 &&
-                       h.conn_send_window > 0 &&
-                       range_int{room}.template to<i64>() >
-                           range_int{kFrameHeaderSize}.template to<i64>()) {
+                       h.conn_send_window > 0 && cap > kFrameHeaderSize) {
                 i64 amount_wide = output_len;
-                const i64 room_wide = range_int{room}.value() - range_int{kFrameHeaderSize}.value();
+                const i64 room_wide = cap - range_int{kFrameHeaderSize}.value();
                 if (amount_wide > room_wide) amount_wide = room_wide;
                 if (amount_wide > h.peer_settings.max_frame_size)
                     amount_wide = h.peer_settings.max_frame_size;
                 if (amount_wide > stream->send_window) amount_wide = stream->send_window;
                 if (amount_wide > h.conn_send_window) amount_wide = h.conn_send_window;
-                range_int<0, __int128_t{UINT32_MAX} + 1> admitted_amount;
+                range_int<0, range_int{kMaxAllowedFrameSize}.value() + 1> admitted_amount;
                 if (!admitted_amount.try_set(amount_wide)) {
                     x->failure = 13;
                     continue;
                 }
-                const u32 amount = admitted_amount.to<u32>();
-                if (!grpc_count_bytes(&x->staged_response_bytes, amount)) {
+                if (!grpc_count_bytes(&x->staged_response_bytes, admitted_amount.to_u64())) {
                     x->failure = 13;
                     n = write_error();
                     done = n != 0;
                 } else {
-                    n = http2_write_data(kFrameOut, x->downstream_stream, output, amount, false);
-                    grpc_consume_output(*x, false, amount);
-                    stream->send_window = (range_int(stream->send_window) - range_int(amount))
+                    n = http2_write_data(
+                        out, x->downstream_stream, output, admitted_amount.to<u32>(), false);
+                    grpc_consume_output(*x, false, admitted_amount.value());
+                    stream->send_window = (range_int(stream->send_window) - admitted_amount)
                                               .max(range_int<0, 1>{})
                                               .to<i32>();
                     // RUT_INTEGER_RANGE: the i64 window is positive and amount is capped to it.
                     h.conn_send_window =
-                        (range_int(h.conn_send_window).max(range_int<0, 1>{}) - range_int(amount))
+                        (range_int(h.conn_send_window).max(range_int<0, 1>{}) - admitted_amount)
                             .max(range_int<0, 1>{})
                             .to<i64>();
                 }
             } else if (x->websocket && x->response_headers_sent && !output_len &&
                        !x->download_len && x->response_end && !x->response_end_sent &&
-                       room >= kFrameHeaderSize) {
-                n = http2_write_data(kFrameOut, x->downstream_stream, nullptr, 0, true);
+                       cap >= kFrameHeaderSize) {
+                n = http2_write_data(out, x->downstream_stream, nullptr, 0, true);
                 done = x->request_end_sent || !x->ws_accepted;
                 // Keep the mapping for a peer that has not half-closed yet.
                 if (!done) {
@@ -1712,13 +1707,11 @@ u32 grpc_pump_downstream(Loop* loop, Connection& down, u8* out, u32 cap) {
                     x->response_end_sent = true;
                 }
             } else if (x->response_headers_sent && !x->download_len && x->response_trailers_len) {
-                if (x->response_trailers_len > room) continue;
+                if (x->response_trailers_len > cap) continue;
                 n = x->response_trailers_len;
-                __builtin_memcpy(kFrameOut, x->response_trailers, n);
+                __builtin_memcpy(out, x->response_trailers, n);
                 done = true;
             }
-            total =
-                wrapping_add(range_int{total}.template to<u32>(), range_int{n}.template to<u32>());
             Connection* up = x->upstream;
             if (done) {
                 x->response_end_sent = true;
@@ -1734,10 +1727,10 @@ u32 grpc_pump_downstream(Loop* loop, Connection& down, u8* out, u32 cap) {
             }
             if (n) {
                 h.grpc.set_cursor(grpc_stream_slot(kSlot, GrpcProxyState::Slot::constant<1>()));
-                break;
+                return n;
             }
         } while (step.value() != 0);
-        return total;
+        return 0;
     }
 }
 

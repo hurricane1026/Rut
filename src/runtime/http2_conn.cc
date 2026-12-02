@@ -255,9 +255,8 @@ namespace {
 }  // namespace
 
 [[nodiscard]] u32 http2_write_headers(
-    u8* out, u32 out_cap, u32 stream_id, const hpack::Header* hs, u32 n, bool end_stream) {
+    u8* out, i64 out_cap, u32 stream_id, const hpack::Header* hs, u32 n, bool end_stream) {
     if (out_cap < kFrameHeaderSize) return 0;
-    const i64 output_capacity = range_int{out_cap}.template to<i64>();
     i64 o = kFrameHeaderSize;
     for (u32 i = 0; i < n; i++) {
         // Prefix width follows the actual 32-bit lengths; check in i64 so huge
@@ -270,8 +269,7 @@ namespace {
         const auto field_size = name_len + value_len;
         const i64 kWorst = o + field_size.template to<i64>() +
                            hpack_field_overhead(name_len.to<u32>(), value_len.to<u32>());
-        if (kWorst > output_capacity || kWorst - kFrameHeader.value() > kMaxAllowedFrameSize)
-            return 0;
+        if (kWorst > out_cap || kWorst - kFrameHeader.value() > kMaxAllowedFrameSize) return 0;
         const i64 kEncoded = hpack::encode_header(out + o, hs[i].name, hs[i].value);
         // kWorst is a complete write-before bound for encode_header.
         o += kEncoded;

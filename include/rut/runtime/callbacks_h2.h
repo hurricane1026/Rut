@@ -189,7 +189,7 @@ bool grpc_start(Loop*,
 template <typename Loop>
 bool grpc_start_synth(H2Dispatch<Loop>&, u32, const RouteConfig*, u16, const u8*, u32, bool);
 template <typename Loop>
-u32 grpc_pump_downstream(Loop*, Connection&, u8*, u32);
+[[nodiscard]] i64 grpc_pump_downstream(Loop*, Connection&, u8*, i64);
 template <typename Loop>
 void grpc_release(Loop*, GrpcExchange*, bool);
 template <typename Loop>
@@ -2562,29 +2562,23 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     const bool kClose = r.close || d.overflow;
 
     if (!kClose && conn.h2->grpc.active) {
-        const u32 used = wrapping_add(range_int{ctrl_len}.template to<u32>(),
-                                      range_int{d.resp_len}.template to<u32>());
-        u32 wire_room = 0;
-        if (used < conn.send_buf.capacity()) {
-            range_int<0, __int128_t{UINT32_MAX} + 1> bounded_room;
-            if (!bounded_room.try_set(conn.send_buf.capacity() -
-                                      range_int{used}.template to<i64>())) {
-                loop->close_conn(conn);
-                return;
-            }
-            wire_room = bounded_room.to<u32>();
-        }
-        const u32 storage_room = wrapping_sub(range_int{kRespStorageCap}.template to<u32>(),
-                                              range_int{d.resp_len}.template to<u32>());
-        const u32 room = storage_room < wire_room ? storage_room : wire_room;
-        const u32 produced = grpc_pump_downstream(
-            loop, conn, d.resp + range_int{d.resp_len}.template to<i64>(), room);
-        u32 end = 0;
-        if (produced > room || !(range_int{d.resp_len} + range_int{produced}).to(&end)) {
+        const i64 kStored = d.resp_len;
+        const i64 kStorageCapacity = kRespStorageCap;
+        if (kStored > kStorageCapacity) {
             loop->close_conn(conn);
             return;
         }
-        d.resp_len = end;
+        const i64 kControl = ctrl_len;
+        const i64 kUsed = kControl + kStored;
+        const i64 kSendCapacity = conn.send_buf.capacity();
+        const i64 kWireRoom = kSendCapacity > kUsed ? kSendCapacity - kUsed : 0;
+        const i64 kStorageRoom = kStorageCapacity - kStored;
+        const i64 kRoom = kStorageRoom < kWireRoom ? kStorageRoom : kWireRoom;
+        const i64 kProduced = grpc_pump_downstream(loop, conn, d.resp + kStored, kRoom);
+        if (kProduced < 0 || kProduced > kRoom || !range_int{kStored + kProduced}.to(&d.resp_len)) {
+            loop->close_conn(conn);
+            return;
+        }
     }
     conn.h2->grpc.busy = false;
     if constexpr (requires {
