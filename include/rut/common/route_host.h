@@ -99,13 +99,12 @@ inline bool route_host_pattern_valid(Str host) {
 inline bool route_host_from_authority(Str authority, char output[254], u16* length) {
     *length = 0;
     if (!authority.ptr || authority.len.value() <= 0 || authority.len.value() > 260) return false;
-    auto port_digit = [](u32* port, char byte) {
-        range_int<0, 6554> prefix;
+    using Port = range_int<0, 65536>;
+    auto port_digit = [](Port* port, char byte) {
         range_int<'0', '9' + 1> digit;
-        if (!prefix.try_set(*port) || !digit.try_set(u8(byte))) return false;
-        const auto kNext = prefix.scaled_by<10>() + (digit - range_int<'0', '0' + 1>{});
-        *port = kNext.to<u32>();
-        return true;
+        if (!digit.try_set(byte_value(byte))) return false;
+        const auto kNext = port->scaled_by<10>() + (digit - range_int<'0', '0' + 1>{});
+        return port->try_set(kNext.value());
     };
     if (authority.ptr[0] == '[') {
         i64 close = 0;
@@ -119,10 +118,9 @@ inline bool route_host_from_authority(Str authority, char output[254], u16* leng
             const auto kPortStart = close_position + range_int<2, 3>{};
             if (authority.ptr[kAfterClose.index()] != ':' || kPortStart == authority.len.value())
                 return false;
-            u32 port = 0;
+            Port port;
             for (i64 i = kPortStart.value(); i < authority.len.value(); i++)
                 if (!port_digit(&port, authority.ptr[i])) return false;
-            if (port > 65535) return false;
         }
         output[0] = '[';
         if (!inet_ntop(AF_INET6, &address, output + 1, 252)) return false;
@@ -136,14 +134,13 @@ inline bool route_host_from_authority(Str authority, char output[254], u16* leng
     for (i64 i = 0; i < authority.len.value(); i++) {
         if (authority.ptr[i] != ':') continue;
         end = i;
-        u32 port = 0;
+        Port port;
         range_int<0, 261> position;
         if (!position.try_set(i)) return false;
         const auto kPortStart = position + range_int<1, 2>{};
         if (kPortStart == authority.len.value()) return false;
         for (i64 j = kPortStart.value(); j < authority.len.value(); j++)
             if (!port_digit(&port, authority.ptr[j])) return false;
-        if (port > 65535) return false;
         break;
     }
     if (end) {
