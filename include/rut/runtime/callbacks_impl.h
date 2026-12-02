@@ -11919,13 +11919,15 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                   }) {
         if (conn.uses_iouring_tls()) {
             conn.tls_proxy_stream = true;
-            u32 enc = 0;
-            const TlsFill kFill =
-                tls_fill_output<Loop>(loop, conn, conn.upstream_recv_buf.data(), send_len, enc);
-            if (kFill == TlsFill::Fatal) {
+            i64 encrypted = 0;
+            const TlsFill kFill = tls_fill_output<Loop>(
+                loop, conn, conn.upstream_recv_buf.data(), send_len, &encrypted);
+            range_int<0, __int128_t{UINT32_MAX} + 1> physical;
+            if (kFill == TlsFill::Fatal || !physical.try_set(encrypted)) {
                 loop->close_conn(conn);
                 return;
             }
+            const u32 enc = physical.to<u32>();
             if (kFill != TlsFill::Done) {
                 // NeedRoom (buffer filled mid-chunk) or NeedRead (SSL_write needs
                 // peer input, e.g. a TLS 1.3 KeyUpdate during the response). Park

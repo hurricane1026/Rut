@@ -215,9 +215,12 @@ i32 tls_engine_read(TlsEngine& eng, u8* dst, u32 cap, TlsOp& st) {
     return 0;
 }
 
-i32 tls_engine_write(TlsEngine& eng, const u8* src, u32 n, TlsOp& st) {
-    if (!eng.ssl) {
-        st = TlsOp::Error;
+i32 tls_engine_write(TlsEngine& eng, const u8* src, i64 n, TlsOp* st) {
+    if (!st) return 0;
+    range_int<0, __int128_t{INT32_MAX} + 1> size;
+    int native_size = 0;
+    if (!eng.ssl || !size.try_set(n) || !size.try_to_signed(&native_size) || (!src && n)) {
+        *st = TlsOp::Error;
         return 0;
     }
     ERR_clear_error();
@@ -231,18 +234,18 @@ i32 tls_engine_write(TlsEngine& eng, const u8* src, u32 n, TlsOp& st) {
             const u64 count = SSL_session_reused(eng.ssl) ? 1 : requested;
             for (u64 i = 0; i < count; ++i) {
                 if (SSL_new_session_ticket(eng.ssl) != 1) {
-                    st = TlsOp::Error;
+                    *st = TlsOp::Error;
                     return 0;
                 }
             }
         }
     }
-    const int kW = SSL_write(eng.ssl, src, static_cast<int>(n));
+    const int kW = SSL_write(eng.ssl, src, native_size);
     if (kW > 0) {
-        st = TlsOp::Ok;
+        *st = TlsOp::Ok;
         return kW;
     }
-    st = classify(eng.ssl, kW);
+    *st = classify(eng.ssl, kW);
     return 0;
 }
 

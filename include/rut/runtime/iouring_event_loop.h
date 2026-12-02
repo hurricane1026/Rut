@@ -4100,10 +4100,11 @@ public:
                     return false;
                 }
             }
-            u32 consumed = 0;
-            const TlsFill kFs = tls_fill_output<Self>(this, c, buf, len, consumed);
-            c.tls_send_off = consumed;
-            if (!tls_send_retry_has_driver<Self>(this, c, kFs)) {
+            i64 consumed = 0;
+            const TlsFill kFs = tls_fill_output<Self>(this, c, buf, len, &consumed);
+            u32 physical = 0;
+            if (!tls_publish_consumed(c, consumed, &physical) ||
+                !tls_send_retry_has_driver<Self>(this, c, kFs)) {
                 close_conn(c);
                 return false;
             }

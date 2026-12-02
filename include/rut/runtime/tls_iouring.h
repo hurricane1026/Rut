@@ -222,45 +222,57 @@ bool tls_ensure_draining(Self* loop, Connection& c) {
 // (incl. on WantWrite), so committing each pass keeps those bytes drainable.
 // `out_consumed` returns how much plaintext was encrypted.
 template <class Self>
-TlsFill tls_fill_output(Self* loop, Connection& c, const u8* src, u32 len, u32& out_consumed) {
-    // With an empty output buffer, no raw send in flight, and a validated
-    // closing owner, this first batch cannot share a prefix with unrelated
-    // ciphertext. Keep it together until SSL_write reaches Done or needs
-    // room/input; all other paths retain the existing per-pass drain ordering.
+[[nodiscard]] TlsFill tls_fill_output(
+    Self* loop, Connection& c, const u8* src, i64 len, i64* out_consumed) {
+    if (!out_consumed || len < 0 || (!src && len != 0)) return TlsFill::Fatal;
+    // Defer the initial drain only for a validated closing single-shot owner.
     const bool kDeferInitialDrain = !c.tls_out_inflight && c.tls_out_buf.len() == 0 &&
                                     !c.keep_alive && tls_single_shot_send_owner_is_current<Self>(c);
     bool defer_initial_drain = kDeferInitialDrain;
-    u32 off = 0;
+    i64 off = 0;
     while (off < len) {
+        const i64 remaining = len - off;
+        const i64 chunk = remaining < INT32_MAX ? remaining : INT32_MAX;
         tls_engine_set_output(c.tls_engine, c.tls_out_buf.write_ptr(), c.tls_out_buf.write_avail());
         TlsOp st = TlsOp::Ok;
-        const i32 kW =
-            tls_engine_write(c.tls_engine,
-                             src + range_int{off}.template to<i64>(),
-                             (range_int{len} - range_int{off}).max(range_int<0, 1>{}).to<u32>(),
-                             st);
-        c.tls_out_buf.commit(tls_engine_output_len(c.tls_engine));  // commit every pass
+        const i32 kW = tls_engine_write(c.tls_engine, src + off, chunk, &st);
+        c.tls_out_buf.commit(tls_engine_output_len(c.tls_engine));
         if (kW > 0) {
-            const u32 written = range_int{kW}.max(range_int<0, 1>{}).to<u32>();
-            off = wrapping_add(off, written);
+            if (kW > chunk) {
+                *out_consumed = off;
+                return TlsFill::Fatal;
+            }
+            const i64 previous = off;
+            off += kW;
             if (!defer_initial_drain || off == len) {
                 if (!tls_ensure_draining<Self>(loop, c)) {
-                    out_consumed = wrapping_sub(off, written);
+                    *out_consumed = previous;
                     return TlsFill::Fatal;
                 }
                 defer_initial_drain = false;
             }
             continue;
         }
-        out_consumed = off;
+        *out_consumed = off;
         if (!tls_ensure_draining<Self>(loop, c)) return TlsFill::Fatal;
         defer_initial_drain = false;
         if (st == TlsOp::WantWrite) return TlsFill::NeedRoom;
         if (st == TlsOp::WantRead) return TlsFill::NeedRead;
         return TlsFill::Fatal;
     }
-    out_consumed = len;
+    *out_consumed = len;
     return TlsFill::Done;
+}
+
+// Publish checked plaintext progress to the existing u32 send-owner fields.
+[[nodiscard]] inline bool tls_publish_consumed(Connection& c, i64 consumed, u32* physical) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> admitted;
+    if (!physical || !admitted.try_set(consumed)) return false;
+    u32 next = 0;
+    if (!(range_int{c.tls_send_off} + admitted).to(&next) || next > c.tls_send_len) return false;
+    c.tls_send_off = next;
+    *physical = admitted.to<u32>();
+    return true;
 }
 
 // Ciphertext-send completion. The io_uring backend has full-send semantics (it
@@ -376,16 +388,18 @@ void tls_on_out_drain(void* lp, Connection& c, IoEvent ev) {
     // (a) Finish a parked plaintext remainder (the buffer filled mid-chunk)
     // before any completion, so the chunk's tail is never lost.
     if (c.tls_send_src && c.tls_send_off < c.tls_send_len) {
-        u32 consumed = 0;
-        const TlsFill kSt =
-            tls_fill_output<Self>(loop,
-                                  c,
-                                  c.tls_send_src + range_int{c.tls_send_off}.template to<i64>(),
-                                  (range_int{c.tls_send_len} - range_int{c.tls_send_off})
-                                      .max(range_int<0, 1>{})
-                                      .to<u32>(),
-                                  consumed);
-        c.tls_send_off = wrapping_add(c.tls_send_off, consumed);
+        i64 consumed = 0;
+        const TlsFill kSt = tls_fill_output<Self>(
+            loop,
+            c,
+            c.tls_send_src + range_int{c.tls_send_off}.template to<i64>(),
+            (range_int{c.tls_send_len} - range_int{c.tls_send_off}).max(range_int<0, 1>{}).value(),
+            &consumed);
+        u32 physical = 0;
+        if (!tls_publish_consumed(c, consumed, &physical)) {
+            loop->close_conn(c);
+            return;
+        }
         if (kSt == TlsFill::Fatal) {
             loop->close_conn(c);
             return;
@@ -396,7 +410,7 @@ void tls_on_out_drain(void* lp, Connection& c, IoEvent ev) {
         // finalize via the buffer-empty branch below.) It can replay raced-in bytes
         // and close on failure — bail if it did.
         if (c.tls_proxy_stream) {
-            proxy_tls_parked_drained<Self>(loop, c, consumed);
+            proxy_tls_parked_drained<Self>(loop, c, physical);
             if (!c.tls_active) return;
         }
         if (kSt == TlsFill::NeedRoom || kSt == TlsFill::NeedRead) {
@@ -698,16 +712,20 @@ void tls_process(Self* loop, Connection& c) {
             }
             c.tls_pending_on_recv = nullptr;
             if (c.tls_send_src && c.tls_send_off < c.tls_send_len) {
-                u32 consumed = 0;
+                i64 consumed = 0;
                 const TlsFill kFs = tls_fill_output<Self>(
                     loop,
                     c,
                     c.tls_send_src + range_int{c.tls_send_off}.template to<i64>(),
                     (range_int{c.tls_send_len} - range_int{c.tls_send_off})
                         .max(range_int<0, 1>{})
-                        .to<u32>(),
-                    consumed);
-                c.tls_send_off = wrapping_add(c.tls_send_off, consumed);
+                        .value(),
+                    &consumed);
+                u32 physical = 0;
+                if (!tls_publish_consumed(c, consumed, &physical)) {
+                    loop->close_conn(c);
+                    return;
+                }
                 if (kFs == TlsFill::Fatal) {
                     loop->close_conn(c);
                     return;
@@ -716,7 +734,7 @@ void tls_process(Self* loop, Connection& c) {
                 // without it a NeedRead that unblocks via a recv carrying app data
                 // would drop the just-encrypted body bytes.
                 if (c.tls_proxy_stream) {
-                    proxy_tls_parked_drained<Self>(loop, c, consumed);
+                    proxy_tls_parked_drained<Self>(loop, c, physical);
                     if (!c.tls_active) return;
                 }
                 if (kFs == TlsFill::NeedRead || kFs == TlsFill::NeedRoom) {
@@ -1019,17 +1037,20 @@ void tls_resume_pending_send_recv(void* lp, Connection& c, IoEvent /*ev*/) {
         return;
     }
     c.tls_pending_on_recv = nullptr;
-    u32 consumed = 0;
+    i64 consumed = 0;
+    u32 physical = 0;
     TlsFill kSt = TlsFill::Done;
     if (c.tls_send_src && c.tls_send_off < c.tls_send_len) {
-        kSt = tls_fill_output<Self>(loop,
-                                    c,
-                                    c.tls_send_src + range_int{c.tls_send_off}.template to<i64>(),
-                                    (range_int{c.tls_send_len} - range_int{c.tls_send_off})
-                                        .max(range_int<0, 1>{})
-                                        .to<u32>(),
-                                    consumed);
-        c.tls_send_off = wrapping_add(c.tls_send_off, consumed);
+        kSt = tls_fill_output<Self>(
+            loop,
+            c,
+            c.tls_send_src + range_int{c.tls_send_off}.template to<i64>(),
+            (range_int{c.tls_send_len} - range_int{c.tls_send_off}).max(range_int<0, 1>{}).value(),
+            &consumed);
+        if (!tls_publish_consumed(c, consumed, &physical)) {
+            loop->close_conn(c);
+            return;
+        }
     } else if (c.tls_send_off != c.tls_send_len) {
         loop->close_conn(c);
         return;
@@ -1042,7 +1063,7 @@ void tls_resume_pending_send_recv(void* lp, Connection& c, IoEvent /*ev*/) {
     // drain path) — otherwise a NeedRead-resumed proxy chunk would lose its body
     // bytes / never mark resp_fully_buffered. It may close on a replay failure.
     if (c.tls_proxy_stream) {
-        proxy_tls_parked_drained<Self>(loop, c, consumed);
+        proxy_tls_parked_drained<Self>(loop, c, physical);
         if (!c.tls_active) return;
     }
     if (kSt == TlsFill::NeedRead || kSt == TlsFill::NeedRoom) {

@@ -87,7 +87,7 @@ i32 tls_engine_read(TlsEngine& eng, u8* dst, u32 cap, TlsOp& st);
 // Encrypt `src` (length `n`) application data; ciphertext lands in the output
 // region. Returns plaintext bytes consumed; `st` carries the status
 // (WantWrite = output region filled before all plaintext was encrypted).
-i32 tls_engine_write(TlsEngine& eng, const u8* src, u32 n, TlsOp& st);
+[[nodiscard]] i32 tls_engine_write(TlsEngine& eng, const u8* src, i64 n, TlsOp* st);
 
 // Generate the local close_notify into the current output region. Ok means
 // SSL_shutdown returned 0 or 1: local alert generation is complete, but the

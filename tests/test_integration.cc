@@ -8847,7 +8847,7 @@ TEST(tls_engine, unrelated_error_queue_does_not_poison_io_retries) {
     CHECK_EQ(ERR_peek_error(), 0ul);
 
     ERR_raise(ERR_LIB_USER, ERR_R_INTERNAL_ERROR);
-    CHECK_EQ(tls_engine_write(engine, reinterpret_cast<const u8*>("x"), 1, result), 0);
+    CHECK_EQ(tls_engine_write(engine, reinterpret_cast<const u8*>("x"), 1, &result), 0);
     CHECK(result == TlsOp::WantRead);
     CHECK_EQ(ERR_peek_error(), 0ul);
 
@@ -8918,7 +8918,7 @@ static void check_tls_engine_memory_echo(rut::test::TestCase* _tc, int version) 
     // App data server→client: engine encrypts "pong", client decrypts it.
     tls_engine_set_output(eng, server_out, sizeof(server_out));
     TlsOp wst = TlsOp::Error;
-    const i32 kWrote = tls_engine_write(eng, reinterpret_cast<const u8*>("pong"), 4, wst);
+    const i32 kWrote = tls_engine_write(eng, reinterpret_cast<const u8*>("pong"), 4, &wst);
     CHECK(kWrote == 4);
     CHECK(wst == TlsOp::Ok);
     const u32 kCipherOut = tls_engine_output_len(eng);
@@ -9692,7 +9692,7 @@ struct TlsKeyUpdateDiagnostic {
     u32 callback_entry_raw_generation = UINT32_MAX;
     u32 callback_entry_raw_len = UINT32_MAX;
     TlsFill response_fill = TlsFill::Fatal;
-    u32 response_plaintext_consumed = 0;
+    i64 response_plaintext_consumed = 0;
     u32 logical_callback_calls = 0;
     u32 logical_callback_result = 0;
 };
@@ -9795,11 +9795,14 @@ void tls_key_update_plaintext_probe(void* lp, Connection& conn, IoEvent ev) {
     conn.tls_send_src = reinterpret_cast<const u8*>(kTlsKeyUpdateResponse);
     conn.tls_send_len = sizeof(kTlsKeyUpdateResponse) - 1u;
     conn.tls_send_off = 0;
-    u32 consumed = 0;
+    i64 consumed = 0;
     diagnostic.response_fill = tls_fill_output<TlsIouringHarness>(
-        loop, conn, conn.tls_send_src, conn.tls_send_len, consumed);
+        loop, conn, conn.tls_send_src, conn.tls_send_len, &consumed);
     diagnostic.response_plaintext_consumed = consumed;
-    conn.tls_send_off = consumed;
+    if (!range_int{consumed}.to(&conn.tls_send_off)) {
+        loop->close_conn(conn);
+        return;
+    }
     if (diagnostic.response_fill != TlsFill::Done || consumed != conn.tls_send_len)
         loop->close_conn(conn);
 }
@@ -10218,8 +10221,8 @@ TEST(tls_iouring, abandoned_positive_want_read_discards_real_tls_plaintext) {
     conn.tls_pending_on_recv = &tls_resume_pending_send_recv<TlsIouringHarness>;
     g_tls_iouring_logical_send_called = false;
     g_tls_iouring_logical_send_calls = 0;
-    u32 consumed = 0;
-    REQUIRE_EQ(tls_fill_output<TlsIouringHarness>(&loop, conn, kResponse, 4, consumed),
+    i64 consumed = 0;
+    REQUIRE_EQ(tls_fill_output<TlsIouringHarness>(&loop, conn, kResponse, 4, &consumed),
                TlsFill::Done);
     REQUIRE_EQ(consumed, 4u);
     const u32 raw_len = conn.tls_out_inflight_len;
@@ -10344,12 +10347,12 @@ void run_buffered_recv_before_raw_send_completion(rut::test::TestCase* test_case
     g_tls_iouring_next_request_calls = 0;
 
     // Produce the first raw record for this logical send, leaving a parked tail.
-    u32 consumed = 0;
+    i64 consumed = 0;
     const TlsFill first_fill =
-        tls_fill_output<TlsIouringHarness>(&loop, conn, kResponse, kPrefixLen, consumed);
+        tls_fill_output<TlsIouringHarness>(&loop, conn, kResponse, kPrefixLen, &consumed);
     REQUIRE_EQ(first_fill, TlsFill::Done);
     REQUIRE_EQ(consumed, kPrefixLen);
-    conn.tls_send_off = consumed;
+    REQUIRE(range_int{consumed}.to(&conn.tls_send_off));
     REQUIRE(conn.tls_out_inflight);
     const u32 first_raw_len = conn.tls_out_inflight_len;
     const u32 first_raw_generation = conn.tls_out_inflight_generation;
@@ -10602,10 +10605,10 @@ TEST(tls_iouring, need_room_retry_drains_multiple_ciphertext_targets_before_one_
     g_tls_iouring_logical_send_calls = 0;
     g_tls_iouring_logical_send_result = 0;
 
-    u32 consumed = 0;
+    i64 consumed = 0;
     const TlsFill initial =
-        tls_fill_output<TlsIouringHarness>(&loop, conn, payload, sizeof(payload), consumed);
-    conn.tls_send_off = consumed;
+        tls_fill_output<TlsIouringHarness>(&loop, conn, payload, sizeof(payload), &consumed);
+    REQUIRE(range_int{consumed}.to(&conn.tls_send_off));
     REQUIRE_EQ(initial, TlsFill::NeedRoom);
     REQUIRE(tls_send_retry_has_driver<TlsIouringHarness>(&loop, conn, initial));
     REQUIRE(conn.tls_out_inflight);
@@ -10692,7 +10695,7 @@ TEST(tls_engine, deferred_tickets_survive_write_retries_and_resume_sessions) {
             u8 ciphertext[32];
             tls_engine_set_output(engine, ciphertext, sizeof(ciphertext));
             TlsOp status = TlsOp::Error;
-            written = tls_engine_write(engine, reinterpret_cast<const u8*>("pong"), 4, status);
+            written = tls_engine_write(engine, reinterpret_cast<const u8*>("pong"), 4, &status);
             REQUIRE(status == TlsOp::WantWrite || status == TlsOp::Ok);
             saw_retry |= status == TlsOp::WantWrite;
             const u32 count = tls_engine_output_len(engine);
@@ -10761,7 +10764,8 @@ TEST(tls_engine, encrypt_continuation_large_payload) {
         tls_engine_set_output(eng, outbuf, sizeof(outbuf));
         TlsOp st = TlsOp::Ok;
         while (off < sizeof(pt)) {
-            const i32 w = tls_engine_write(eng, pt + off, static_cast<u32>(sizeof(pt)) - off, st);
+            const auto remaining = range_constant<sizeof(pt)>() - range_int{off};
+            const i32 w = tls_engine_write(eng, pt + off, remaining.value(), &st);
             if (w > 0) {
                 off += static_cast<u32>(w);
                 continue;

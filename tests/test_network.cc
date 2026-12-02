@@ -14880,6 +14880,34 @@ TEST(tls_iouring, strict_tls_constrained_output_needroom_keeps_raw_owner_and_rec
     CHECK_EQ(loop.free_top, 1u);
 }
 
+TEST(tls_iouring, fill_rejects_invalid_lengths_without_publishing_progress) {
+    Connection conn;
+    conn.reset();
+    const u8 byte = 0;
+    i64 consumed = 37;
+    CHECK_EQ(tls_fill_output<IoUringEventLoop>(nullptr, conn, &byte, -1, &consumed),
+             TlsFill::Fatal);
+    CHECK_EQ(consumed, 37);
+    CHECK_EQ(tls_fill_output<IoUringEventLoop>(nullptr, conn, nullptr, 1, &consumed),
+             TlsFill::Fatal);
+    CHECK_EQ(consumed, 37);
+    CHECK_EQ(tls_fill_output<IoUringEventLoop>(nullptr, conn, &byte, 0, nullptr), TlsFill::Fatal);
+    CHECK_EQ(tls_fill_output<IoUringEventLoop>(nullptr, conn, nullptr, 0, &consumed),
+             TlsFill::Done);
+    CHECK_EQ(consumed, 0);
+    conn.tls_send_off = 9;
+    conn.tls_send_len = 20;
+    u32 physical = 17;
+    CHECK_FALSE(tls_publish_consumed(conn, -1, &physical));
+    CHECK_FALSE(tls_publish_consumed(conn, INT64_MAX, &physical));
+    CHECK_FALSE(tls_publish_consumed(conn, 12, &physical));
+    CHECK_EQ(conn.tls_send_off, 9u);
+    CHECK_EQ(physical, 17u);
+    CHECK(tls_publish_consumed(conn, 3, &physical));
+    CHECK_EQ(conn.tls_send_off, 12u);
+    CHECK_EQ(physical, 3u);
+}
+
 TEST(tls_iouring, closing_single_shot_defers_first_drain_and_keepalive_stays_capped) {
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
@@ -14903,6 +14931,12 @@ TEST(tls_iouring, closing_single_shot_defers_first_drain_and_keepalive_stays_cap
     conn.tls_handshake_complete = true;
     conn.keep_alive = false;
     conn.tls_out_buf.reset();
+    TlsOp invalid_status = TlsOp::Ok;
+    const u8 byte = 0;
+    CHECK_EQ(tls_engine_write(conn.tls_engine, &byte, -1, &invalid_status), 0);
+    CHECK_EQ(invalid_status, TlsOp::Error);
+    CHECK_EQ(tls_engine_write(conn.tls_engine, &byte, i64{INT32_MAX} + 1, &invalid_status), 0);
+    CHECK_EQ(invalid_status, TlsOp::Error);
 
     static u8 payload[49254];
     __builtin_memset(payload, 0x5a, sizeof(payload));
@@ -14917,11 +14951,11 @@ TEST(tls_iouring, closing_single_shot_defers_first_drain_and_keepalive_stays_cap
     conn.tls_pending_on_send = &tls_pending_send_probe;
     g_tls_pending_send_called = false;
 
-    u32 consumed = 0;
-    REQUIRE_EQ(tls_fill_output<IoUringEventLoop>(&loop, conn, payload, sizeof(payload), consumed),
+    i64 consumed = 0;
+    REQUIRE_EQ(tls_fill_output<IoUringEventLoop>(&loop, conn, payload, sizeof(payload), &consumed),
                TlsFill::Done);
     REQUIRE_EQ(consumed, sizeof(payload));
-    conn.tls_send_off = consumed;
+    REQUIRE(range_int{consumed}.to(&conn.tls_send_off));
     REQUIRE(conn.tls_out_inflight);
     REQUIRE_EQ(conn.tls_out_inflight_len, conn.tls_out_buf.len());
     REQUIRE_GT(conn.tls_out_inflight_len, 2u * IoUringEventLoop::kTlsDrainChunk);
@@ -14948,7 +14982,7 @@ TEST(tls_iouring, closing_single_shot_defers_first_drain_and_keepalive_stays_cap
     conn.tls_send_len = sizeof(payload);
     conn.tls_send_off = 0;
     conn.tls_pending_on_send = &tls_pending_send_probe;
-    REQUIRE_EQ(tls_fill_output<IoUringEventLoop>(&loop, conn, payload, sizeof(payload), consumed),
+    REQUIRE_EQ(tls_fill_output<IoUringEventLoop>(&loop, conn, payload, sizeof(payload), &consumed),
                TlsFill::Done);
     REQUIRE(conn.tls_out_inflight);
     CHECK_GT(conn.tls_out_inflight_len, 0u);
