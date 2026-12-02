@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
@@ -11,7 +12,7 @@
 
 namespace rut {
 
-// Arena requests, individual blocks, and the total of live blocks are capped
+// Arena requests and individual blocks are capped
 // at 2^56 bytes, inclusive. This is a project allocation policy, not an OS limit.
 inline constexpr auto kArenaByteLimit = range_int<1LL << 56, (1LL << 56) + 1>{};
 inline constexpr i64 kArenaMaxBytes = kArenaByteLimit.value();
@@ -33,12 +34,13 @@ struct MmapBackend {
     static_assert(alignof(decltype(default_block_size)) == alignof(i64));
 
     [[nodiscard]] core::Expected<void, Error> init(u64 block_size) {
+        constexpr auto kMinBlockSize = range_int<256, 257>{};
         ArenaBytes admitted;
-        if (!admitted.try_set(block_size < 256 ? u64{256} : block_size)) {
+        if (!admitted.try_set(block_size)) {
             errno = EOVERFLOW;
             return core::make_unexpected(Error::from_errno(Error::Source::Arena));
         }
-        default_block_size = admitted;
+        default_block_size = admitted.max(kMinBlockSize);
         return {};
     }
 
@@ -165,7 +167,7 @@ struct Arena {
 
     Block* current = nullptr;
     Backend backend{};
-    ArenaBytes total_allocated;
+    range_int<0> total_allocated;
     static_assert(sizeof(decltype(total_allocated)) == sizeof(i64));
     static_assert(alignof(decltype(total_allocated)) == alignof(i64));
 
@@ -183,10 +185,17 @@ struct Arena {
     }
 
     // Bump allocate, 8-byte aligned.
-    [[nodiscard]] void* alloc(range_int<0> requested_size) {
-        AllocationSize size;
-        if (!current || !size.try_set(requested_size.value())) return nullptr;
-        return alloc_aligned(size);
+    template <i64 Begin, __int128_t End>
+        requires(Begin >= 0)
+    [[nodiscard]] void* alloc(range_int<Begin, End> requested_size) {
+        if (!current) return nullptr;
+        if constexpr (End <= __int128_t{kMaxPayloadBytes} + 1) {
+            return alloc_aligned(requested_size);
+        } else {
+            AllocationSize size;
+            if (!size.try_set(requested_size.value())) return nullptr;
+            return alloc_aligned(size);
+        }
     }
 
     [[nodiscard]] void* alloc(i64 requested_size) {
@@ -267,7 +276,7 @@ struct Arena {
     static constexpr u64 kInvalidSpaceUsed = UINT64_MAX;
 
     [[nodiscard]] u64 space_used() const {
-        ArenaBytes used;
+        range_int<0> used;
         for (const Block* b = current; b; b = b->prev) {
             ArenaBytes block_size;
             ArenaBytes block_used;
@@ -276,8 +285,11 @@ struct Arena {
                 return kInvalidSpaceUsed;
             constexpr auto kHeader = range_int<Block::kHeaderSize, Block::kHeaderSize + 1>{};
             if (block_used.value() > (block_size - kHeader).value()) return kInvalidSpaceUsed;
-            const auto next_used = used + block_used;
-            if (!used.try_set_at_most(next_used, kArenaByteLimit)) return kInvalidSpaceUsed;
+            // The number of blocks is not bounded by the size of one block.
+            i64 next_used = 0;
+            if (add_overflow(used.value(), block_used.value(), &next_used) ||
+                !used.try_set(next_used))
+                return kInvalidSpaceUsed;
         }
         return used.to_u64();
     }
@@ -321,9 +333,11 @@ private:
             backend.release(mem, actual_size);
             return nullptr;
         }
-        const auto next_total = total_allocated + block_size;
-        ArenaBytes admitted_total;
-        if (!admitted_total.try_set_at_most(next_total, kArenaByteLimit)) {
+        // Each block is bounded, but a chain can contain arbitrarily many blocks.
+        i64 next_total = 0;
+        range_int<0> admitted_total;
+        if (add_overflow(total_allocated.value(), block_size.value(), &next_total) ||
+            !admitted_total.try_set(next_total)) {
             backend.release(mem, actual_size);
             return nullptr;
         }

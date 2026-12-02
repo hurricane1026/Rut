@@ -57,6 +57,10 @@ constexpr bool bounded_limit_set_checks() {
     if (!value.try_set(8)) return false;
     if (result.try_set_at_most(value, range_int<6, 7>{})) return false;
     if (result.value() != 7) return false;
+    if (result.try_set_at_most(range_int<8, 10>{}, range_int<0, 8>{})) return false;
+    if (result.value() != 7) return false;
+    if (!result.try_set_at_most(range_int<3, 5>{}, range_int<4, 7>{})) return false;
+    if (result.value() != 3) return false;
     if (!value.try_set(6)) return false;
     if (!result.try_set_at_most(value, range_int<6, 7>{})) return false;
     return result.value() == 6;

@@ -154,7 +154,9 @@ public:
         requires(ValueBegin >= Begin && LimitEnd <= End)
     [[nodiscard]] constexpr bool try_set_at_most(range_int<ValueBegin, ValueEnd> value,
                                                  range_int<LimitBegin, LimitEnd> limit) {
-        if (value.value() > limit.value()) return false;
+        if constexpr (ValueBegin >= LimitEnd) return false;
+        if constexpr (ValueEnd - 1 > LimitBegin)
+            if (value.value() > limit.value()) return false;
         value_ = value.value();
         return true;
     }
