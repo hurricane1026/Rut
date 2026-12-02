@@ -14210,6 +14210,94 @@ TEST(iouring_send, study_direct_vector_keeps_total_bytes_and_flags_after_prefix)
     }
 }
 
+TEST(buffered_send_vector, wide_mapped_spans_advance_across_boundary) {
+    constexpr i64 kFirst = 4294967304L;
+    constexpr i64 kSecond = 16;
+    constexpr size_t kMapping = (u64{1} << 32) + 4096;
+    void* memory =
+        mmap(nullptr, kMapping, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    REQUIRE(memory != MAP_FAILED);
+    const auto* first = reinterpret_cast<const u8*>(memory);
+    const auto* second = first + kFirst;
+    BufferedSendVector vector;
+    REQUIRE(vector.bind(first, kFirst, second, kSecond));
+    CHECK_EQ(vector.total_size, kFirst + kSecond);
+    REQUIRE(vector.advance(kFirst - 4));
+    CHECK_EQ(vector.message.msg_iovlen, 2u);
+    CHECK_EQ(vector.parts[0].iov_len, 4u);
+    REQUIRE(vector.advance(8));
+    CHECK_EQ(vector.message.msg_iovlen, 1u);
+    CHECK_EQ(vector.parts[1].iov_base, second + 4);
+    CHECK_EQ(vector.parts[1].iov_len, 12u);
+    CHECK_EQ(munmap(memory, kMapping), 0);
+}
+
+TEST(buffered_send_vector, invalid_bind_and_advance_do_not_publish_partial_state) {
+    u8 first[4]{}, second[3]{};
+    BufferedSendVector vector;
+    REQUIRE(vector.bind(first, 4, second, 3));
+    const i64 invalid[] = {INT64_MIN, -1, 8, INT64_MAX};
+    for (i64 n : invalid) {
+        CHECK_FALSE(vector.advance(n));
+        CHECK_EQ(vector.message.msg_iov, vector.parts);
+        CHECK_EQ(vector.message.msg_iovlen, 2u);
+        CHECK_EQ(vector.parts[0].iov_base, first);
+        CHECK_EQ(vector.parts[0].iov_len, 4u);
+        CHECK_EQ(vector.parts[1].iov_base, second);
+        CHECK_EQ(vector.parts[1].iov_len, 3u);
+    }
+    vector.parts[1].iov_base = second + 1;
+    vector.parts[1].iov_len = 2;
+    CHECK_FALSE(vector.advance(0));
+    CHECK_EQ(vector.parts[0].iov_len, 4u);
+    CHECK_EQ(vector.parts[1].iov_len, 2u);
+    vector.parts[1].iov_base = first;
+    CHECK_FALSE(vector.advance(1));
+    CHECK_EQ(vector.parts[0].iov_base, first);
+    CHECK_EQ(vector.parts[0].iov_len, 4u);
+    CHECK_EQ(vector.parts[1].iov_base, first);
+    CHECK_FALSE(vector.bind(nullptr, 1, second, 3));
+    CHECK_EQ(vector.first_source, nullptr);
+    CHECK_EQ(vector.total_size, 0);
+    CHECK_EQ(vector.message.msg_iov, nullptr);
+    CHECK_FALSE(vector.bind(first, -1, second, 3));
+    CHECK_FALSE(vector.bind(first, UINT64_MAX, second, 1));
+    CHECK_FALSE(vector.bind(first, INT64_MAX, second, 1));
+    REQUIRE(vector.bind(nullptr, 0, second, 3));
+    CHECK(vector.advance(0));
+    REQUIRE(vector.advance(3));
+    CHECK_EQ(vector.message.msg_iovlen, 0u);
+    REQUIRE(vector.bind(first, 4, nullptr, 0));
+    CHECK(vector.advance(0));
+    REQUIRE(vector.advance(4));
+    CHECK_EQ(vector.message.msg_iovlen, 1u);
+    CHECK_FALSE(vector.advance(1));
+    REQUIRE(vector.bind(nullptr, 0, nullptr, 0));
+    CHECK(vector.advance(0));
+    CHECK_FALSE(vector.advance(1));
+}
+
+TEST(iouring_send, malformed_vector_completion_keeps_physical_offset_before_terminal_error) {
+    ScopedTlsRawSendLoop guard;
+    REQUIRE(guard.init());
+    auto& backend = guard.loop->backend;
+    u8 first[4]{}, second[3]{};
+    BufferedSendVector vector;
+    REQUIRE(vector.bind(first, 4, second, 3));
+    REQUIRE(backend.add_send(9, 0, first, 7, 5, false, &vector));
+    vector.parts[1].iov_base = first;
+    guard.sq_head = guard.sq_tail;
+    backend.pending = 0;
+    REQUIRE(guard.push_send_cqe(5, 2));
+    IoEvent event{};
+    REQUIRE_EQ(backend.wait(&event, 1, guard.loop->conns, 1), 1u);
+    CHECK_EQ(event.result, -EOVERFLOW);
+    CHECK_EQ(backend.send_state[0].offset, 0u);
+    CHECK_EQ(backend.send_state[0].remaining, 0u);
+    CHECK_EQ(vector.parts[0].iov_base, first);
+    CHECK_EQ(vector.parts[0].iov_len, 4u);
+}
+
 TEST(iouring_send, vector_resubmits_the_exact_suffix_at_the_span_boundary) {
     ScopedTlsRawSendLoop guard;
     REQUIRE(guard.init());

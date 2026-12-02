@@ -210,16 +210,16 @@ def main():
         source = "src/runtime/buffered_send_vector.cc"
         check(compiler, root, overlay, source=source)
         for before, after in [
-            ("source + range_int{offset}.index()", "source + kStep"),
-            ("++message.msg_iov;", "/* leave the previous span selected */"),
-            ("n = unsent;", "n = 0;"),
+            ("source + position.index()", "source + kStep"),
+            ("if (after == 0) ++next_index;", "/* leave the previous span selected */"),
+            ("unsent -= kStep;", "unsent = 0;"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/buffered_send_vector.h",
                            before, after)
             check(compiler, root, overlay, "Buffered send cursor violates suffix contract", source=source)
             probe.unlink()
         probe = mutate(root / "include", overlay, "rut/runtime/buffered_send_vector.h",
-                       "second_source == parts[1].iov_base && ", "")
+                       "second_source == parts[1].iov_base &&", "true &&")
         check(compiler, root, overlay, "Buffered send spans disagree with pinned sources", source=source)
         probe.unlink()
         probe = mutate(root / "include", overlay, "rut/jit/yield_contract.h",

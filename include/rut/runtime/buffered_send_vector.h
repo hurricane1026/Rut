@@ -12,68 +12,122 @@ struct BufferedSendVector {
     iovec parts[2]{};
     const u8* first_source = nullptr;
     const u8* second_source = nullptr;
-    u32 first_size = 0;
-    u32 total_size = 0;
+    i64 first_size = 0;
+    i64 total_size = 0;
+
+    constexpr void clear() {
+        first_source = second_source = nullptr;
+        first_size = total_size = 0;
+        message = {};
+        parts[0] = {};
+        parts[1] = {};
+    }
+
+    template <detail::RangeSetSource First, detail::RangeSetSource Second>
     [[nodiscard]] constexpr bool bind(const u8* first,
-                                      u32 first_len,
+                                      First first_len,
                                       const u8* second,
-                                      u32 second_len) {
+                                      Second second_len) {
+        range_int<0> admitted_first;
+        range_int<0> admitted_second;
+        if (!admitted_first.try_set(first_len) || !admitted_second.try_set(second_len)) {
+            clear();
+            return false;
+        }
+        return bind(first, admitted_first.value(), second, admitted_second.value());
+    }
+
+    [[nodiscard]] constexpr bool bind(const u8* first,
+                                      i64 first_len,
+                                      const u8* second,
+                                      i64 second_len) {
+        size_t first_native = 0;
+        size_t second_native = 0;
+        i64 total = 0;
+        if (first_len < 0 || second_len < 0 || (first_len != 0 && !first) ||
+            (second_len != 0 && !second) || add_overflow(first_len, 0, &first_native) ||
+            add_overflow(second_len, 0, &second_native) ||
+            add_overflow(first_len, second_len, &total)) {
+            clear();
+            return false;
+        }
         first_source = first;
         second_source = second;
         first_size = first_len;
-        const auto total = range_int(first_len) + range_int(second_len);
-        if (!total.to(&total_size)) {
-            first_source = nullptr;
-            second_source = nullptr;
-            first_size = 0;
-            total_size = 0;
-            message = {};
-            parts[0] = {};
-            parts[1] = {};
-            return false;
-        }
+        total_size = total;
         message = {};
-        parts[0] = {const_cast<u8*>(first), first_len};
-        parts[1] = {const_cast<u8*>(second), second_len};
+        parts[0] = {const_cast<u8*>(first), first_native};
+        parts[1] = {const_cast<u8*>(second), second_native};
         message.msg_iov = parts;
         message.msg_iovlen = 2;
         return true;
     }
-    [[nodiscard]] constexpr bool matches(const u8* first, u32 total) const {
-        u32 second_size;
-        return first != nullptr && first_source == first && first_size == parts[0].iov_len &&
-               second_source == parts[1].iov_base && total_size == total &&
-               message.msg_iov == parts && message.msg_iovlen == 2 && parts[0].iov_base == first &&
-               parts[0].iov_len != 0 && parts[1].iov_base != nullptr && parts[1].iov_len != 0 &&
-               !sub_overflow(total, parts[0].iov_len, &second_size) &&
+
+    [[nodiscard]] constexpr bool matches(const u8* first, i64 total) const {
+        i64 second_size = 0;
+        return first != nullptr && first_source == first && first_size >= 0 &&
+               first_size == parts[0].iov_len && second_source == parts[1].iov_base &&
+               total_size == total && message.msg_iov == parts && message.msg_iovlen == 2 &&
+               parts[0].iov_base == first && parts[0].iov_len != 0 &&
+               parts[1].iov_base != nullptr && parts[1].iov_len != 0 &&
+               !sub_overflow(total, first_size, &second_size) && second_size >= 0 &&
                parts[1].iov_len == second_size;
     }
-    [[nodiscard]] constexpr bool advance(u32 n) {
-        while (n && message.msg_iovlen) {
-            auto& part = *message.msg_iov;
-            const auto requested = range_int{n};
-            const size_t kStep =
-                part.iov_len < requested.to_u64() ? part.iov_len : requested.to_u64();
-            const bool kFirst = &part == parts;
-            const u8* source = kFirst ? first_source : second_source;
-            u32 original_size = first_size;
-            if (!kFirst && !(range_int{total_size} - range_int{first_size}).to(&original_size))
+
+    [[nodiscard]] constexpr bool advance(i64 n) {
+        if (n < 0 || first_size < 0 || total_size < first_size) return false;
+        u32 index = 0;
+        if (message.msg_iov == parts && message.msg_iovlen == 2)
+            index = 0;
+        else if (message.msg_iov == parts + 1 && message.msg_iovlen == 1)
+            index = 1;
+        else if (message.msg_iov == parts + 2 && message.msg_iovlen == 0)
+            index = 2;
+        else
+            return false;
+        const i64 original[2] = {first_size, total_size - first_size};
+        const u8* sources[2] = {first_source, second_source};
+        i64 remaining[2]{};
+        for (u32 i = 0; i < 2; ++i) {
+            range_int<0> admitted;
+            if (!admitted.try_set(parts[i].iov_len) || admitted.value() > original[i] ||
+                (original[i] != 0 && !sources[i]) || (i < index && admitted.value() != 0) ||
+                (i > index && admitted.value() != original[i]))
                 return false;
-            size_t remaining;
-            u32 offset;
-            u32 unsent;
-            if (sub_overflow(part.iov_len, kStep, &remaining) ||
-                sub_overflow(original_size, remaining, &offset) || sub_overflow(n, kStep, &unsent))
-                return false;
-            part.iov_len = remaining;
-            part.iov_base = const_cast<u8*>(source + range_int{offset}.index());
-            n = unsent;
-            if (part.iov_len == 0) {
-                ++message.msg_iov;
-                --message.msg_iovlen;
-            }
+            remaining[i] = admitted.value();
+            const i64 offset = original[i] - remaining[i];
+            range_int<0> position;
+            if (!position.try_set(offset)) return false;
+            const u8* expected = offset == 0 ? sources[i] : sources[i] + position.index();
+            if (parts[i].iov_base != expected) return false;
         }
-        return n == 0;
+        i64 available = 0;
+        if (add_overflow(remaining[0], remaining[1], &available) || n > available) return false;
+        if (n == 0) return true;
+        iovec next_parts[2] = {parts[0], parts[1]};
+        i64 unsent = n;
+        u32 next_index = index;
+        while (unsent != 0 && next_index < 2) {
+            const i64 kStep = unsent < remaining[next_index] ? unsent : remaining[next_index];
+            const i64 after = remaining[next_index] - kStep;
+            const i64 offset = original[next_index] - after;
+            range_int<0> position;
+            if (!position.try_set(offset)) return false;
+            size_t native_remaining = 0;
+            if (add_overflow(after, 0, &native_remaining)) return false;
+            const u8* source = sources[next_index];
+            next_parts[next_index].iov_base =
+                const_cast<u8*>(offset == 0 ? source : source + position.index());
+            next_parts[next_index].iov_len = native_remaining;
+            unsent -= kStep;
+            if (after == 0) ++next_index;
+        }
+        if (unsent != 0) return false;
+        parts[0] = next_parts[0];
+        parts[1] = next_parts[1];
+        message.msg_iov = parts + next_index;
+        message.msg_iovlen = next_index == 0 ? 2 : next_index == 1 ? 1 : 0;
+        return true;
     }
 };
 }  // namespace rut

@@ -1208,7 +1208,8 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // Six i64-backed checked slice buffers add 48 bytes, two chunk parsers add 24,
     // the relay owner adds 8, nine deadline ledgers add 36, six logical counters
     // add 24, and alignment/padding adds 12: 152 bytes in either build.
-    CHECK_EQ(sizeof(Connection), 6664u);
+    // BufferedSendVector's two i64 lengths add 8 bytes to the connection slot.
+    CHECK_EQ(sizeof(Connection), 6672u);
 }
 
 TEST(iouring_idle_trim,

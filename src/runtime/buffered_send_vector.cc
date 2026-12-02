@@ -70,15 +70,15 @@ consteval bool vector_binding_contract() {
     v.parts[0].iov_len = 1;
     v.parts[1].iov_len = 3;
     if (v.matches(first, 4)) return false;
-    if (!v.bind(nullptr, 2, second, 2)) return false;
-    return !v.matches(nullptr, 4);
+    if (v.bind(nullptr, 2, second, 2)) return false;
+    return !v.matches(nullptr, 4) && v.first_source == nullptr && v.total_size == 0;
 }
 
 consteval bool vector_overflow_is_reported() {
     u8 first[2]{};
     u8 second[2]{};
     BufferedSendVector v{};
-    if (v.bind(first, UINT32_MAX, second, 1)) return false;
+    if (v.bind(first, INT64_MAX, second, 1)) return false;
     if (!v.bind(first, 2, second, 2)) return false;
     v.parts[0].iov_len = 4;
     return !v.advance(1) && v.parts[0].iov_len == 4 && v.parts[0].iov_base == first;

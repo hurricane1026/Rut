@@ -2275,7 +2275,9 @@ u32 IoUringBackend::wait(IoEvent* events,
             }
             if (cqe->res > 0 && ss.remaining > 0) {
                 u32 nw = static_cast<u32>(cqe->res);
-                if (!advance_send_bytes(&ss.offset, &ss.remaining, nw) ||
+                u32 next_offset = ss.offset;
+                u32 next_remaining = ss.remaining;
+                if (!advance_send_bytes(&next_offset, &next_remaining, nw) ||
                     (ss.vector && !ss.vector->advance(nw))) {
                     // A completion may never claim bytes outside the submitted
                     // range.  Clear the state and emit one terminal failure;
@@ -2296,6 +2298,8 @@ u32 IoUringBackend::wait(IoEvent* events,
                     count++;
                     continue;
                 }
+                ss.offset = next_offset;
+                ss.remaining = next_remaining;
                 if (type == IoEventType::UpstreamSend && conns && conn_id < max_conns) {
                     Connection& c = conns[conn_id];
                     if ((c.upstream_write_idle_armed || c.upstream_write_idle_expiry_pending) &&
