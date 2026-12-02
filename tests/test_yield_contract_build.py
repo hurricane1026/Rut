@@ -81,7 +81,7 @@ def main():
         check(compiler, root, overlay, source=source)
         for before, after in [
             ("(node == chain.tail && tail_pinned)", "false"),
-            ('chain.size = u32(range_int{chain.size}.template to<i64>() - range_int{kUsed}.template to<i64>());',
+            ('chain.size -= kUsed;',
              "chain.size = 0;"),
             ("chain.head = node->next;", "chain.head = nullptr;"),
         ]:
@@ -103,7 +103,7 @@ def main():
         for before, after in [
             ('tail->len = u32(range_int{tail->len}.template to<i64>() + range_int{n}.template to<i64>());',
              "tail->len = n;"),
-            ('size = u32(range_int{size}.template to<i64>() + range_int{n}.template to<i64>());',
+            ('size += range_int{n}.value();',
              "size = tail->len - tail->offset;"),
             ("if (tail->dirty_end < tail->len) tail->dirty_end = tail->len;",
              "tail->dirty_end = tail->len;"),
