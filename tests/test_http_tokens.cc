@@ -87,6 +87,11 @@ TEST(http_tokens, origin_lists_validate_all_entries_and_credentials) {
     CHECK(http_origin_list_allows(lit_str("null"), lit_str("null"), true));
     CHECK(!http_origin_list_allows(list, lit_str("null"), false));
     CHECK(http_origin_list_allows(lit_str("http://[::1]:0"), lit_str("http://[::1]:0"), true));
+    CHECK(
+        http_origin_list_allows(lit_str("http://host:65535"), lit_str("http://host:65535"), true));
+    CHECK(http_origin_list_allows(
+        lit_str("http://host:0000065535"), lit_str("http://host:0000065535"), true));
+    CHECK(http_origin_list_allows(lit_str("http://host:0"), lit_str("http://host:0"), true));
     CHECK(http_origin_list_allows(lit_str("https://[2001:db8::1]"), {}, true));
     const char* invalid[] = {
         "",
@@ -106,6 +111,8 @@ TEST(http_tokens, origin_lists_validate_all_entries_and_credentials) {
         "http://host#x",
         "http://host:",
         "http://host:65536",
+        "http://[::1]:65536",
+        "http://host:99999999999999999999999999999",
         "http://host:-1",
         "http://host:80x",
         "http://.host",

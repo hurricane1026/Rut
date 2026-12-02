@@ -14021,17 +14021,16 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
         const bool has_port = colon != value.len.value();
         if (has_port) {
             if (colon + 1 == value.len.value()) return false;
-            u32 port = 0;
+            range_int<0, 65536> port;
             for (i64 i = colon + 1; i < value.len.value(); i++) {
                 const u8 c = byte_value(value.ptr[i]);
-                if (c < '0' || c > '9' || port > 6553u || (port == 6553u && c > '5')) return false;
-                range_int<0, 6554> prior;
+                if (c < '0' || c > '9') return false;
                 range_int<0, 10> digit;
-                if (!prior.try_set(port) || !digit.try_set(range_int{c}.template to<i64>() - '0'))
+                if (!digit.try_set(range_int{c}.value() - '0') ||
+                    !port.try_set((port.scaled_by<10>() + digit).value()))
                     return false;
-                port = (prior.template scaled_by<10>() + digit).template to<u32>();
             }
-            if (port == 0) return false;
+            if (port.value() == 0) return false;
         }
         const i64 host_len = has_port ? colon : value.len.value();
         for (i64 i = 0; i < host_len; i++) {
@@ -15551,21 +15550,18 @@ inline bool redirect_authority_syntax_valid(Str value, RedirectAuthorityView* ou
     }
     if (colon == 0) return false;
     const bool has_port = colon != value.len.value();
-    u32 parsed_port = 0;
+    range_int<0, 65536> parsed_port;
     if (has_port) {
         if (colon + 1 == value.len.value()) return false;
         for (i64 i = colon + 1; i < value.len.value(); i++) {
             const u8 c = byte_value(value.ptr[i]);
             if (c < '0' || c > '9') return false;
-            if (parsed_port > 6553u || (parsed_port == 6553u && c > '5')) return false;
-            range_int<0, 6554> prior;
             range_int<0, 10> digit;
-            if (!prior.try_set(parsed_port) ||
-                !digit.try_set(range_int{c}.template to<i64>() - '0'))
+            if (!digit.try_set(range_int{c}.value() - '0') ||
+                !parsed_port.try_set((parsed_port.scaled_by<10>() + digit).value()))
                 return false;
-            parsed_port = (prior.template scaled_by<10>() + digit).template to<u32>();
         }
-        if (parsed_port == 0) return false;
+        if (parsed_port.value() == 0) return false;
     }
     const i64 host_len = has_port ? colon : value.len.value();
     for (i64 i = 0; i < host_len; i++) {
@@ -15576,7 +15572,7 @@ inline bool redirect_authority_syntax_valid(Str value, RedirectAuthorityView* ou
     }
     out->value = value;
     out->has_port = has_port;
-    out->port = static_cast<u16>(parsed_port);
+    out->port = parsed_port.to<u16>();
     return true;
 }
 

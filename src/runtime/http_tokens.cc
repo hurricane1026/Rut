@@ -88,13 +88,13 @@ bool valid_origin(Str origin) {
     if (end == origin.len.value()) return true;
     if (origin.ptr[end] != ':') return false;
     if (++end == origin.len.value()) return false;
-    u16 port = 0;
+    range_int<0, 65536> port;
     for (; end < origin.len.value(); ++end) {
         using Digit = range_int<0, 10>;
         Digit digit;
         const auto byte = range_int{byte_value(origin.ptr[end])};
         if (!digit.try_set((byte - range_int<'0', '0' + 1>{}).value()) ||
-            !(range_int{port}.scaled_by<10>() + digit).to(&port))
+            !port.try_set((port.scaled_by<10>() + digit).value()))
             return false;
     }
     return true;

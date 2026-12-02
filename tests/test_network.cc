@@ -4469,6 +4469,8 @@ TEST(response_policy, paired_suppress_head_rejects_mismatch_and_invalid_original
         {"HEAD /head HTTP/1.1\r\nConnection: close\r\n\r\n", false, false},
         {"HEAD /head HTTP/1.1\r\nHost: a\r\nHost: b\r\nConnection: close\r\n\r\n", false, false},
         {"HEAD /head HTTP/1.1\r\nHost: a:0\r\nConnection: close\r\n\r\n", false, false},
+        {"HEAD /head HTTP/1.1\r\nHost: a:00000\r\nConnection: close\r\n\r\n", false, false},
+        {"HEAD /head HTTP/1.1\r\nHost: a:65536\r\nConnection: close\r\n\r\n", false, false},
         {"HEAD /head HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, x-extra\r\n\r\n", false, false},
         {"HEAD /head HTTP/1.1\r\nHost: a\r\nConnection: close, keep-alive\r\n\r\n", false, false},
         {"HEAD /head HTTP/1.1\r\nHost: a\r\nConnection: close\r\n"
@@ -4579,6 +4581,8 @@ TEST(response_policy, paired_suppress_head_admits_only_default_keepalive_or_exac
         bool exact_close;
     } vectors[] = {
         {"HEAD /head HTTP/1.1\r\nHost: a\r\n\r\n", true, 0, false},
+        {"HEAD /head HTTP/1.1\r\nHost: a:65535\r\n\r\n", true, 0, false},
+        {"HEAD /head HTTP/1.1\r\nHost: a:0000065535\r\n\r\n", true, 0, false},
         {"HEAD /head HTTP/1.1\r\nHost: a\r\nConnection: ClOsE\r\n\r\n", false, 1, true},
     };
     for (const auto& vector : vectors) {
@@ -7481,6 +7485,22 @@ TEST(redirect, h1_fixed_302_wire_dispatch_errors_and_h2_rejection_are_bounded) {
         CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
         CHECK_EQ(loop.backend.count_ops(MockOp::Send), 0u);
         loop.free_conn(*conn);
+    }
+}
+
+TEST(redirect, authority_port_range_preserves_output_on_failure) {
+    RedirectAuthorityView authority{};
+    REQUIRE(redirect_authority_syntax_valid(lit_str("example.test:0000065535"), &authority));
+    CHECK(authority.has_port);
+    CHECK_EQ(authority.port, 65535u);
+    const Str original = authority.value;
+    for (Str invalid : {lit_str("example.test:0"),
+                        lit_str("example.test:65536"),
+                        lit_str("example.test:999999999999999999999")}) {
+        CHECK_FALSE(redirect_authority_syntax_valid(invalid, &authority));
+        CHECK(authority.value.eq(original));
+        CHECK(authority.has_port);
+        CHECK_EQ(authority.port, 65535u);
     }
 }
 
@@ -23882,7 +23902,9 @@ TEST(request_admission, origin_connect_rejected_before_handler_or_upstream) {
     CHECK_NE(authority->resp_status, 204u);
     CHECK_EQ(pre_route_root_handler_calls, 0u);
     loop.close_conn(*authority);
-    for (const char* request : {"CONNECT foo~bar:443 HTTP/1.1\r\nHost: x\r\n\r\n",
+    for (const char* request : {"CONNECT example.test:65535 HTTP/1.1\r\nHost: x\r\n\r\n",
+                                "CONNECT [::1]:0000065535 HTTP/1.1\r\nHost: x\r\n\r\n",
+                                "CONNECT foo~bar:443 HTTP/1.1\r\nHost: x\r\n\r\n",
                                 "CONNECT foo!$&'()*+,;=:443 HTTP/1.1\r\nHost: x\r\n\r\n",
                                 "CONNECT foo%41bar:443 HTTP/1.1\r\nHost: x\r\n\r\n"}) {
         auto* reg_name = dispatch_unmatched_request(loop, local, request);
@@ -23891,8 +23913,12 @@ TEST(request_admission, origin_connect_rejected_before_handler_or_upstream) {
         CHECK_NE(reg_name->resp_status, 400u);
         loop.close_conn(*reg_name);
     }
-    for (const char* request : {"CONNECT foo%4:443 HTTP/1.1\r\nHost: x\r\n\r\n",
-                                "CONNECT foo%ZZbar:443 HTTP/1.1\r\nHost: x\r\n\r\n"}) {
+    for (const char* request :
+         {"CONNECT example.test:0 HTTP/1.1\r\nHost: x\r\n\r\n",
+          "CONNECT [::1]:65536 HTTP/1.1\r\nHost: x\r\n\r\n",
+          "CONNECT example.test:999999999999999999999 HTTP/1.1\r\nHost: x\r\n\r\n",
+          "CONNECT foo%4:443 HTTP/1.1\r\nHost: x\r\n\r\n",
+          "CONNECT foo%ZZbar:443 HTTP/1.1\r\nHost: x\r\n\r\n"}) {
         auto* invalid_reg_name = dispatch_unmatched_request(loop, local, request);
         REQUIRE(invalid_reg_name != nullptr);
         CHECK(invalid_reg_name->req_target_form_unsupported);

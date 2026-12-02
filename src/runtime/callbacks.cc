@@ -213,17 +213,16 @@ static bool connect_authority_target_is_valid(const u8* data, u32 start, u32 end
     if (host_end >= end || data[host_end] != ':') return false;
     host_end = wrapping_add(range_int{host_end}.template to<u32>(), u32{1});
     if (host_end == end) return false;
-    u32 port = 0;
+    range_int<0, 65536> port;
     for (; host_end < end; host_end++) {
         const u8 c = data[host_end];
         if (c < '0' || c > '9') return false;
-        range_int<0, 65536> prior;
         range_int<0, 10> digit;
-        if (!prior.try_set(port) || !digit.try_set(range_int{c}.to<i64>() - '0')) return false;
-        const auto next = prior.scaled_by<10>() + digit;
-        if (next.value() > 65535 || !next.to(&port)) return false;
+        if (!digit.try_set(range_int{c}.value() - '0') ||
+            !port.try_set((port.scaled_by<10>() + digit).value()))
+            return false;
     }
-    return port != 0;
+    return port.value() != 0;
 }
 
 void capture_request_metadata(Connection& conn) {
