@@ -9,7 +9,7 @@
 
 namespace rut {
 bool Es256Policy::load_jwks(
-    Str jwks, Str issuer, Str audience, const Str* approved_ids, u32 count) {
+    Str jwks, Str issuer, Str audience, const Str* approved_ids, i64 count) {
     if (!import_jwks(jwks, issuer, audience, approved_ids, count)) return false;
     revoked_count = 0;
     require_jti = false;
@@ -20,12 +20,12 @@ bool Es256Policy::load_jwks(
 }
 
 bool Es256Policy::import_jwks(
-    Str jwks, Str issuer, Str audience, const Str* approved_ids, u32 count) {
+    Str jwks, Str issuer, Str audience, const Str* approved_ids, i64 count) {
     if (key_set.valid() || !issuer.ptr || issuer.len.value() == 0 ||
         issuer.len.value() > kMaxName || !audience.ptr || audience.len.value() == 0 ||
         audience.len.value() > kMaxName)
         return false;
-    if (!approved_ids || count == 0 || count > Es256KeySet::kMaxKeys) return false;
+    if (!approved_ids || count <= 0 || count > Es256KeySet::kMaxKeys) return false;
     if (!key_set.load(jwks, approved_ids, count)) return false;
     char issuer_copy[kMaxName];
     char audience_copy[kMaxName];
@@ -117,9 +117,7 @@ bool Es256Policy::load(Str configuration) {
     // New-kid admission may start with no bootstrap keys; the authenticated
     // first refresh installs the initial verifier bank.
     if (!count) return remote_configuration.admit_new_kids;
-    u32 physical_count;
-    if (!range_int{count}.to(&physical_count)) return false;
-    return import_jwks(document.raw(jwks), issuer(), audience(), approved, physical_count);
+    return import_jwks(document.raw(jwks), issuer(), audience(), approved, count);
 }
 
 bool Es256Policy::permits(json::Document& document) const {
@@ -208,15 +206,13 @@ Es256Policy::Refresh Es256Policy::prepare_refresh(Str jwks, Es256KeySet& output)
             // algorithms in the same provider set are ignored, not admitted.
             if (member_equals(kty, "EC") && member_equals(alg, "ES256")) approved[selected++] = kId;
         } else {
-            for (u32 i = 0; i < key_set.size(); ++i) {
+            for (i64 i = 0; i < key_set.size(); ++i) {
                 if (kValue.eq(key_set.kid_at(i))) approved[selected++] = key_set.kid_at(i);
             }
         }
     }
     if (!selected) return Refresh::Empty;
-    u32 physical_selected;
-    if (!range_int{selected}.to(&physical_selected)) return Refresh::Invalid;
-    return output.load(jwks, approved, physical_selected) ? Refresh::Ready : Refresh::Invalid;
+    return output.load(jwks, approved, selected) ? Refresh::Ready : Refresh::Invalid;
 }
 
 bool Es256Policies::load(const Str* configuration_values, u32 configuration_count) {

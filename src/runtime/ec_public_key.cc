@@ -192,18 +192,19 @@ bool EcP256Sha256Verifier::verify(Str message, Str signature) {
                                          u32{64}) != 0;
 }
 
-bool Es256KeySet::load(Str jwks, const Str* approved_ids, u32 approved_count) {
-    if (valid() || !approved_ids || !approved_count || approved_count > kMaxKeys || !jwks.ptr ||
+bool Es256KeySet::load(Str jwks, const Str* approved_ids, i64 approved_count) {
+    range_int<1, kMaxKeys + 1> admitted;
+    if (valid() || !approved_ids || !admitted.try_set(approved_count) || !jwks.ptr ||
         jwks.len.value() <= 0 || jwks.len.value() > EcP256PublicKey::kMaxDerBytes)
         return false;
-    for (u32 i = 0; i < approved_count; ++i) {
+    for (i64 i = 0; i < admitted.value(); ++i) {
         if (!approved_ids[i].ptr || approved_ids[i].len.value() <= 0 ||
             approved_ids[i].len.value() > kMaxKidBytes)
             return false;
-        for (u32 j = 0; j < i; ++j)
+        for (i64 j = 0; j < i; ++j)
             if (approved_ids[i].eq(approved_ids[j])) return false;
     }
-    for (u32 i = 0; i < approved_count; ++i) {
+    for (i64 i = 0; i < admitted.value(); ++i) {
         if (!keys[i].load_es256_jwks(jwks, approved_ids[i])) {
             reset();
             return false;
@@ -214,15 +215,15 @@ bool Es256KeySet::load(Str jwks, const Str* approved_ids, u32 approved_count) {
             return false;
         }
         lengths[i] = id_length.value();
-        __builtin_memcpy(ids[i], approved_ids[i].ptr, id_length.to<u32>());
+        __builtin_memcpy(ids[i], approved_ids[i].ptr, id_length.to_u64());
     }
-    count = approved_count;
+    count = admitted;
     return true;
 }
 
 void Es256KeySet::reset() {
-    count = 0;
-    for (u32 i = 0; i < kMaxKeys; ++i) {
+    count = {};
+    for (i64 i = 0; i < kMaxKeys; ++i) {
         keys[i].reset();
         lengths[i] = 0;
     }
@@ -230,7 +231,7 @@ void Es256KeySet::reset() {
 
 bool Es256VerifierSet::init(const Es256KeySet& keys) {
     if (valid() || !keys.valid()) return false;
-    for (u32 i = 0; i < keys.count; ++i) {
+    for (i64 i = 0; i < keys.count.value(); ++i) {
         if (!verifiers[i].init(keys.keys[i])) {
             reset();
             return false;
@@ -248,8 +249,8 @@ bool Es256VerifierSet::init(const Es256KeySet& keys) {
 }
 
 void Es256VerifierSet::reset() {
-    count = 0;
-    for (u32 i = 0; i < Es256KeySet::kMaxKeys; ++i) {
+    count = {};
+    for (i64 i = 0; i < Es256KeySet::kMaxKeys; ++i) {
         verifiers[i].reset();
         lengths[i] = 0;
     }
@@ -257,7 +258,7 @@ void Es256VerifierSet::reset() {
 
 Es256VerifierSet::Selection Es256VerifierSet::select(Str kid) {
     if (!kid.ptr || kid.len.value() <= 0 || kid.len.value() > Es256KeySet::kMaxKidBytes) return {};
-    for (u32 i = 0; i < count; ++i)
+    for (i64 i = 0; i < count.value(); ++i)
         if (kid.eq({ids[i], lengths[i]})) return {&verifiers[i], {ids[i], lengths[i]}};
     return {};
 }

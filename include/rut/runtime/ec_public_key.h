@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 struct evp_pkey_st;
@@ -55,30 +56,33 @@ public:
 // an ES256 key; unrelated entries never acquire trust by appearing in the set.
 class Es256KeySet {
     friend class Es256VerifierSet;
-    static constexpr u32 kCapacity = 16;
+    static constexpr i64 kCapacity = 16;
+    using Count = range_int<0, kCapacity + 1>;
     EcP256PublicKey keys[kCapacity];
     char ids[kCapacity][128]{};
     i64 lengths[kCapacity]{};
-    u32 count = 0;
+    Count count;
 
 public:
-    static constexpr u32 kMaxKeys = kCapacity;
+    static constexpr i64 kMaxKeys = kCapacity;
     static constexpr u32 kMaxKidBytes = 128;
     Es256KeySet() = default;
     Es256KeySet(const Es256KeySet&) = delete;
     Es256KeySet& operator=(const Es256KeySet&) = delete;
-    [[nodiscard]] bool load(Str jwks, const Str* approved_ids, u32 count);
+    [[nodiscard]] bool load(Str jwks, const Str* approved_ids, i64 count);
     void reset();
-    [[nodiscard]] bool valid() const { return count != 0; }
-    [[nodiscard]] u32 size() const { return count; }
-    Str kid_at(u32 index) const { return index < count ? Str{ids[index], lengths[index]} : Str{}; }
+    [[nodiscard]] bool valid() const { return count.value() != 0; }
+    [[nodiscard]] i64 size() const { return count.value(); }
+    [[nodiscard]] Str kid_at(i64 index) const {
+        return index >= 0 && index < count.value() ? Str{ids[index], lengths[index]} : Str{};
+    }
 };
 
 class Es256VerifierSet {
     EcP256Sha256Verifier verifiers[Es256KeySet::kMaxKeys];
     char ids[Es256KeySet::kMaxKeys][Es256KeySet::kMaxKidBytes]{};
     i64 lengths[Es256KeySet::kMaxKeys]{};
-    u32 count = 0;
+    Es256KeySet::Count count;
 
 public:
     struct Selection {
@@ -90,8 +94,8 @@ public:
     Es256VerifierSet& operator=(const Es256VerifierSet&) = delete;
     [[nodiscard]] bool init(const Es256KeySet& keys);
     void reset();
-    [[nodiscard]] bool valid() const { return count != 0; }
-    [[nodiscard]] u32 size() const { return count; }
+    [[nodiscard]] bool valid() const { return count.value() != 0; }
+    [[nodiscard]] i64 size() const { return count.value(); }
     [[nodiscard]] Selection select(Str kid);
 };
 

@@ -205,7 +205,10 @@ TEST(ec_public_key, approved_subset_is_copied_exact_and_rolls_back_on_failure) {
     CHECK(!keys.load(document, invalid, 1));
     CHECK(!keys.valid());
     const Str approved[] = {lit_str("approved")};
+    CHECK_FALSE(keys.load(document, approved, -1));
     REQUIRE(keys.load(document, approved, 1));
+    CHECK(keys.kid_at(-1).empty());
+    CHECK(keys.kid_at(keys.size()).empty());
     Es256VerifierSet verifiers;
     REQUIRE(verifiers.init(keys));
     keys.reset();
