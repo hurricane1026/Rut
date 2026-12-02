@@ -222,29 +222,30 @@ struct Arena {
     }
 
     // Array bump alloc, value-initialized via placement new.
-    template <typename T>
-    [[nodiscard]] T* alloc_array(range_int<0> count) {
-        constexpr i64 kMaxCount = kMaxPayloadBytes / sizeof(T);
-        range_int<0, __int128_t{kMaxCount} + 1> admitted_count;
-        if (!admitted_count.try_set(count.value())) return nullptr;
-        const auto bytes = admitted_count.template scaled_by<sizeof(T)>();
-        if (!current) return nullptr;
-        auto* a = reinterpret_cast<T*>(alloc_aligned(bytes));
-        if (!a) return nullptr;
-        T* end = a + admitted_count.index();
-        for (T* p = a; p != end; ++p) {
-            // NOLINTNEXTLINE(bugprone-multi-level-implicit-pointer-conversion)
-            void* slot = p;
-            ::new (slot) T{};
+    template <typename T, i64 Begin = 0, __int128_t End = kI64ExclusiveEnd>
+        requires(Begin >= 0)
+    [[nodiscard]] T* alloc_array(range_int<Begin, End> count) {
+        constexpr auto kElementSize = range_constant<sizeof(T)>();
+        if constexpr (End - 1 <= kMaxPayloadBytes / sizeof(T)) {
+            return alloc_array_aligned<T>(count * kElementSize);
+        } else if constexpr (End - 1 <= INT64_MAX / sizeof(T)) {
+            const auto bytes = count * kElementSize;
+            AllocationSize admitted;
+            if (!admitted.try_set(bytes.value())) return nullptr;
+            return alloc_array_aligned<T>(admitted);
+        } else {
+            return alloc_array<T>(count.value());
         }
-        return a;
     }
 
     template <typename T, detail::RangeSetSource Count>
     [[nodiscard]] T* alloc_array(Count count) {
-        range_int<0> admitted;
-        if (!admitted.try_set(count)) return nullptr;
-        return alloc_array<T>(admitted);
+        constexpr auto kElementSize = range_constant<sizeof(T)>();
+        i64 bytes = 0;
+        AllocationSize admitted;
+        if (mul_overflow(count, kElementSize.value(), &bytes) || !admitted.try_set(bytes))
+            return nullptr;
+        return alloc_array_aligned<T>(admitted);
     }
 
     // Free all blocks except first, reset pointer. O(blocks).
@@ -299,6 +300,22 @@ struct Arena {
 private:
     static constexpr i64 kAllocationAlignment = 8;
     using AllocationSize = range_int<0, __int128_t{kMaxPayloadBytes} + 1>;
+
+    template <typename T>
+    [[nodiscard]] T* alloc_array_aligned(AllocationSize bytes) {
+        if (!current) return nullptr;
+        auto* a = reinterpret_cast<T*>(alloc_aligned(bytes));
+        if (!a) return nullptr;
+        // Every caller supplies the exact, unaligned count * sizeof(T).
+        const auto count = bytes.template divided_by<sizeof(T)>();
+        T* end = a + count.index();
+        for (T* p = a; p != end; ++p) {
+            // NOLINTNEXTLINE(bugprone-multi-level-implicit-pointer-conversion)
+            void* slot = p;
+            ::new (slot) T{};
+        }
+        return a;
+    }
 
     [[nodiscard]] void* alloc_aligned(AllocationSize request) {
         const auto kAlignedSize = align_up<kAllocationAlignment>(request);

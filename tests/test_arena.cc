@@ -94,6 +94,8 @@ TEST(arena, array_count_is_checked_and_wide_before_backend) {
     CHECK_EQ(arena.alloc_array<u8>(i64{-1}), nullptr);
     CHECK_EQ(arena.alloc_array<u8>(UINT64_MAX), nullptr);
     CHECK_EQ(arena.alloc_array<u64>(INT64_MAX), nullptr);
+    CHECK_EQ(arena.alloc_array<u64>(UINT64_MAX), nullptr);
+    CHECK_EQ(arena.alloc_array<u64>(u64{kArenaMaxBytes} / sizeof(u64)), nullptr);
     CHECK_EQ(arena.alloc_array<u8>(u64{kArenaMaxBytes} + 1), nullptr);
     CHECK_EQ(arena.backend.calls, 1u);
     CHECK_EQ(arena.alloc_array<u8>((u64{1} << 32) + 1), nullptr);
@@ -102,6 +104,41 @@ TEST(arena, array_count_is_checked_and_wide_before_backend) {
     CHECK_EQ(arena.space_allocated(), total);
     arena.destroy();
     CHECK_EQ(arena.backend.released, 128);
+}
+
+TEST(arena, array_bounded_count_and_raw_count_allocate_bytes) {
+    Arena<RecordingArenaBackend> arena;
+    REQUIRE(arena.init().has_value());
+    auto* bounded = arena.alloc_array<u64>(range_constant<3>());
+    REQUIRE(bounded != nullptr);
+    CHECK_EQ(bounded[0], 0u);
+    CHECK_EQ(bounded[2], 0u);
+    auto* raw = arena.alloc_array<u64>(u64{3});
+    REQUIRE(raw != nullptr);
+    CHECK_EQ(raw[0], 0u);
+    CHECK_EQ(raw[2], 0u);
+    range_int<0, kArenaMaxBytes> wider_count;
+    REQUIRE(wider_count.try_set(2));
+    REQUIRE(arena.alloc_array<u64>(wider_count) != nullptr);
+    REQUIRE(arena.alloc_array<u64>({}) != nullptr);
+    CHECK_EQ(arena.space_used(), 64u);
+    arena.destroy();
+}
+
+struct ThreeBytes {
+    u8 value[3] = {1, 2, 3};
+};
+
+TEST(arena, array_odd_element_size_uses_unaligned_byte_count) {
+    Arena<RecordingArenaBackend> arena;
+    REQUIRE(arena.init().has_value());
+    auto* values = arena.alloc_array<ThreeBytes>(u64{3});
+    REQUIRE(values != nullptr);
+    CHECK_EQ(values[0].value[0], 1u);
+    CHECK_EQ(values[2].value[2], 3u);
+    CHECK_EQ(arena.current->data()[9], 0u);
+    CHECK_EQ(arena.space_used(), 16u);
+    arena.destroy();
 }
 
 struct TotalOverflowBackend {
