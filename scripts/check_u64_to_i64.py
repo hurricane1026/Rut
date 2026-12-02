@@ -31,8 +31,11 @@ TU_EXTENSIONS = {'.cc', '.cpp', '.cxx', '.c++', '.c'}
 SOURCE_EXTENSIONS = TU_EXTENSIONS | {'.h', '.hh', '.hpp', '.hxx', '.inc'}
 CAST_FOLDERS = ('src', 'include', 'tests', 'testing', 'bench', 'helpers')
 NUMERIC_ACCUMULATOR_MESSAGE = 'Narrow radix accumulator requires checked range storage'
+SIGNED_BUFFER_MESSAGE = 'use i64 or range_int for buffer size and offset arithmetic'
 ARITHMETIC_MESSAGES = (ARITHMETIC_MESSAGE, NARROWING_MESSAGE)
-MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, STR_BOUND_MESSAGE, STR_NARROW_MESSAGE, EXPLICIT_I64_MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE, INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
+MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, SIGNED_BUFFER_MESSAGE, STR_BOUND_MESSAGE,
+            STR_NARROW_MESSAGE, EXPLICIT_I64_MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE,
+            INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
             ADDRESS_MESSAGE, BIT_CAST_MESSAGE, VOID_DISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
             *CAST_MESSAGES, *ARITHMETIC_MESSAGES)
 DIAGNOSTIC = re.compile(
@@ -160,6 +163,10 @@ def main():
                         help='fail on unannotated native arithmetic in the audit scope')
     parser.add_argument('--overflow-base',
                         help='audit checked arithmetic and mutable scalar references since the merge base')
+    parser.add_argument('--signed-buffer-base',
+                        help='reject unsigned 32-bit buffer arithmetic changed since this commit')
+    parser.add_argument('--signed-buffer-inventory', type=Path,
+                        help='write existing unsigned 32-bit buffer arithmetic diagnostics as JSONL')
     parser.add_argument('--range-cast-inventory', type=Path,
                         help='write all explicit narrowing casts derived from range_int::value()')
     parser.add_argument('--nodiscard-inventory', type=Path,
@@ -194,6 +201,12 @@ def main():
                         '-Xclang', '-verify', '-I', ROOT / 'include', '-std=c++23',
                         ROOT / 'scripts/clang/numeric_accumulator_cases.cc'], check=True)
 
+    signed_buffer_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-signed-buffer-arithmetic']
+    for char_flags in ((), ('-funsigned-char',)):
+        subprocess.run([args.clang, *char_flags, *load_plugin, *signed_buffer_check,
+                        '-Xclang', '-verify', '-I', ROOT / 'include', '-std=c++23',
+                        ROOT / 'scripts/clang/signed_buffer_arithmetic_cases.cc'], check=True)
+
     overflow_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-overflow-result']
     subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *overflow_check, '-Xclang', '-verify',
@@ -218,6 +231,8 @@ def main():
                     str(args.plugin.resolve()), *cast_check, '-Xclang', '-verify',
                     '-std=c++23', ROOT / 'scripts/clang/explicit_cast_style_cases.cc'], check=True)
     cast_changed = changed_source_lines(args.cast_base, cast_scope=True) if args.cast_base else {}
+    signed_buffer_changed = (changed_source_lines(args.signed_buffer_base)
+                             if args.signed_buffer_base else {})
     nodiscard_changed = (changed_source_lines(args.nodiscard_base, check_deleted_attributes=True)
                          if args.nodiscard_base else {})
     base = (subprocess.check_output(['git', 'merge-base', args.overflow_base, 'HEAD'],
@@ -275,7 +290,7 @@ def main():
                     '-Wno-error=format-security', '-fno-color-diagnostics',
                     '-fdiagnostics-print-source-range-info']
         if production:
-            compiler += [*check, *str_bound_check, *numeric_accumulator_check, *overflow_check, *arithmetic_check, *nodiscard_check, *address_check]
+            compiler += [*check, *str_bound_check, *numeric_accumulator_check, *signed_buffer_check, *overflow_check, *arithmetic_check, *nodiscard_check, *address_check]
         else:
             compiler += load_plugin
         run = subprocess.run([*compiler, *cast_check], cwd=cwd,
@@ -332,7 +347,24 @@ def main():
     nodiscard = [site for site in sites if site[-1] == NODISCARD_MESSAGE]
     mutable_references = [site for site in sites if site[-1] == MUTABLE_REFERENCE_MESSAGE]
     failures = [site for site in sites if site[-1] not in
-                (*ARITHMETIC_MESSAGES, *CAST_MESSAGES, NODISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE)]
+                (*ARITHMETIC_MESSAGES, *CAST_MESSAGES, NODISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE, SIGNED_BUFFER_MESSAGE)]
+    unsigned_buffer_sites = [site for site in sites if site[-1] == SIGNED_BUFFER_MESSAGE]
+    if args.signed_buffer_inventory:
+        args.signed_buffer_inventory.write_text(''.join(
+            row + '\n' for row in sorted(fingerprint(path, line, span)
+                                          for path, line, _, span, _ in unsigned_buffer_sites)
+        ))
+    for site in unsigned_buffer_sites:
+        path, line, _, span, _ = site
+        first, last = (span[0], span[2]) if span else (line, line)
+        if args.signed_buffer_base and any(
+            interval and interval.start <= last and first < interval.stop
+            for interval in signed_buffer_changed.get(path, ())
+        ):
+            failures.append(site)
+    enforced = sum(site[-1] == SIGNED_BUFFER_MESSAGE for site in failures)
+    print(f'{enforced} changed unsigned buffer arithmetic sites '
+          f'({len(unsigned_buffer_sites)} in production)')
     casts = [site for site in sites if site[-1] in CAST_MESSAGES]
     if args.cast_inventory:
         args.cast_inventory.write_text(''.join(

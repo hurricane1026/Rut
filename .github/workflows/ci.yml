@@ -277,6 +277,8 @@ jobs:
           # Inventory legacy casts and declarations from before their enforcement began.
           CAST_MIGRATION_BASE: 06e2acde2868e36ddb0e1c859b9aca7bd94a715b
           NODISCARD_MIGRATION_BASE: e8792155336985c02140a586c6c39ea14a0acb77
+          # Inventory existing u32 buffer arithmetic while enforcing subsequent changes.
+          SIGNED_BUFFER_MIGRATION_BASE: 54c64e69b2f22c45484b2bcaa71b6120577741a3
         run: |
           clang++-22 $(llvm-config-22 --cxxflags) -std=c++17 -fPIC -shared scripts/clang/check_u64_to_i64.cc \
             -lclang-cpp $(llvm-config-22 --ldflags --libs --system-libs) -o build/check_u64_to_i64.so
@@ -293,6 +295,7 @@ jobs:
             audit_args+=(--overflow-base "$OVERFLOW_BASE")
             cast_base=$(git merge-base HEAD "$OVERFLOW_BASE")
             nodiscard_base=$cast_base
+            signed_buffer_base=$cast_base
             if git merge-base --is-ancestor "$cast_base" "$CAST_MIGRATION_BASE" 2>/dev/null &&
                git merge-base --is-ancestor "$CAST_MIGRATION_BASE" HEAD; then
               cast_base=$CAST_MIGRATION_BASE
@@ -303,12 +306,18 @@ jobs:
               nodiscard_base=$NODISCARD_MIGRATION_BASE
             fi
             audit_args+=(--nodiscard-base "$nodiscard_base")
+            if git merge-base --is-ancestor "$signed_buffer_base" "$SIGNED_BUFFER_MIGRATION_BASE" 2>/dev/null &&
+               git merge-base --is-ancestor "$SIGNED_BUFFER_MIGRATION_BASE" HEAD; then
+              signed_buffer_base=$SIGNED_BUFFER_MIGRATION_BASE
+            fi
+            audit_args+=(--signed-buffer-base "$signed_buffer_base")
           fi
           python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so --clang clang-22 \
             --arithmetic-inventory integer-arithmetic.txt --range-cast-inventory range-casts.txt \
             --nodiscard-inventory nodiscard.txt --strict-bench-casts --cast-inventory explicit-casts.txt \
             --explicit-i64-inventory explicit-i64-conversions.txt \
             --diagnostic-inventory integer-policy-diagnostics.txt \
+            --signed-buffer-inventory unsigned-buffer-arithmetic.jsonl \
             "${audit_args[@]}"
       - name: Compare range_int code generation with native integers
         if: matrix.compiler == 'clang' && matrix.shard == 1
@@ -326,6 +335,7 @@ jobs:
             explicit-casts.txt
             explicit-i64-conversions.txt
             integer-policy-diagnostics.txt
+            unsigned-buffer-arithmetic.jsonl
             nodiscard.txt
           if-no-files-found: ignore
 

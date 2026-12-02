@@ -1671,6 +1671,215 @@ class NumericAccumulatorAction : public PluginASTAction {
     }
 };
 
+class SignedBufferArithmeticVisitor : public RecursiveASTVisitor<SignedBufferArithmeticVisitor> {
+    ASTContext& context;
+    llvm::SmallVector<std::pair<const Decl*, SourceRange>> buffer_amounts;
+    llvm::SmallVector<std::pair<const Decl*, SourceRange>> computations;
+    llvm::DenseMap<const Decl*, llvm::SmallVector<std::pair<const Decl*, SourceRange>, 2>> inputs;
+    llvm::DenseSet<unsigned> reported;
+
+    bool is_u32(QualType type) const {
+        type = type.getNonReferenceType();
+        return type->isUnsignedIntegerType() && !type->isEnumeralType() &&
+               context.getIntWidth(type) == 32;
+    }
+
+    static const ValueDecl* value(const Expr* expr) {
+        expr = expr->IgnoreParenImpCasts();
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) return ref->getDecl();
+        if (const auto* member = dyn_cast<MemberExpr>(expr)) return member->getMemberDecl();
+        return nullptr;
+    }
+
+    static bool arithmetic(BinaryOperatorKind kind) {
+        return kind == BO_Add || kind == BO_Sub || kind == BO_Mul || kind == BO_Div ||
+               kind == BO_Rem || kind == BO_AddAssign || kind == BO_SubAssign ||
+               kind == BO_MulAssign || kind == BO_DivAssign || kind == BO_RemAssign;
+    }
+
+    bool computes_amount(const Expr* expr) const {
+        expr = expr->IgnoreParenCasts();
+        if (expr->isTypeDependent() || expr->isValueDependent() ||
+            !expr->getType()->isIntegerType() || expr->getIntegerConstantExpr(context))
+            return false;
+        if (const auto* binary = dyn_cast<BinaryOperator>(expr))
+            return arithmetic(binary->getOpcode());
+        if (const auto* unary = dyn_cast<UnaryOperator>(expr))
+            return unary->isIncrementDecrementOp() || unary->getOpcode() == UO_Minus;
+        if (const auto* call = dyn_cast<CallExpr>(expr)) {
+            const auto* callee = call->getDirectCallee();
+            if (!callee) return false;
+            const auto name = callee->getQualifiedNameAsString();
+            return name == "rut::wrapping_add" || name == "rut::wrapping_sub" ||
+                   name == "rut::wrapping_mul";
+        }
+        return false;
+    }
+
+    void report(SourceRange range) {
+        auto& source = context.getSourceManager();
+        const auto location = source.getExpansionLoc(range.getBegin());
+        if (location.isInvalid() || source.isInSystemHeader(location) ||
+            !reported.insert(location.getRawEncoding()).second)
+            return;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(
+            DiagnosticsEngine::Warning,
+            "use i64 or range_int for buffer size and offset arithmetic");
+        diagnostics.Report(location, id) << range;
+    }
+
+    void mark_buffer_amount(const Expr* expr) {
+        expr = expr->IgnoreParenCasts();
+        if (expr->isTypeDependent() || expr->isValueDependent() || !is_u32(expr->getType())) return;
+        if (const auto* carrier = value(expr))
+            buffer_amounts.emplace_back(carrier->getCanonicalDecl(), expr->getSourceRange());
+        if (computes_amount(expr)) report(expr->getSourceRange());
+    }
+
+    void record_computation(const ValueDecl* carrier, SourceRange range) {
+        if (carrier && is_u32(carrier->getType()) &&
+            !context.getSourceManager().isInSystemHeader(range.getBegin()))
+            computations.emplace_back(carrier->getCanonicalDecl(), range);
+    }
+
+    void record_assignment(const ValueDecl* carrier, const Expr* input, SourceRange range) {
+        if (!carrier || !is_u32(carrier->getType()) ||
+            context.getSourceManager().isInSystemHeader(range.getBegin()))
+            return;
+        if (computes_amount(input)) record_computation(carrier, range);
+        if (const auto* from = value(input); from && is_u32(from->getType()))
+            inputs[carrier->getCanonicalDecl()].emplace_back(from->getCanonicalDecl(), range);
+    }
+
+public:
+    explicit SignedBufferArithmeticVisitor(ASTContext& context) : context(context) {}
+    bool shouldVisitTemplateInstantiations() const { return true; }
+
+    bool VisitVarDecl(const VarDecl* decl) {
+        if (decl->hasInit()) record_assignment(decl, decl->getInit(), decl->getSourceRange());
+        return true;
+    }
+
+    bool VisitBinaryOperator(const BinaryOperator* expr) {
+        const auto kind = expr->getOpcode();
+        const auto* left = expr->getLHS();
+        const auto* right = expr->getRHS();
+        if ((kind == BO_Add || kind == BO_Sub || kind == BO_AddAssign || kind == BO_SubAssign) &&
+            left->getType()->isPointerType())
+            mark_buffer_amount(right);
+        else if (kind == BO_Add && right->getType()->isPointerType())
+            mark_buffer_amount(left);
+        if (expr->isCompoundAssignmentOp() && arithmetic(kind))
+            record_computation(value(left), expr->getSourceRange());
+        else if (kind == BO_Assign)
+            record_assignment(value(left), right, expr->getSourceRange());
+        return true;
+    }
+
+    bool VisitUnaryOperator(const UnaryOperator* expr) {
+        if (expr->isIncrementDecrementOp())
+            record_computation(value(expr->getSubExpr()), expr->getSourceRange());
+        return true;
+    }
+
+    bool VisitArraySubscriptExpr(const ArraySubscriptExpr* expr) {
+        const auto base = expr->getBase()->getType();
+        if (base->isPointerType() && base->getPointeeType()->isAnyCharacterType())
+            mark_buffer_amount(expr->getIdx());
+        return true;
+    }
+
+    bool VisitCallExpr(const CallExpr* expr) {
+        const auto* callee = expr->getDirectCallee();
+        if (!callee || !callee->getIdentifier()) return true;
+        const auto name = callee->getName();
+        if (callee->getBuiltinID() && expr->getNumArgs() >= 3 &&
+            (name == "memcpy" || name == "__builtin_memcpy" || name == "memmove" ||
+             name == "__builtin_memmove" || name == "memcmp" || name == "__builtin_memcmp" ||
+             name == "memset" || name == "__builtin_memset"))
+            mark_buffer_amount(expr->getArg(2));
+        const auto* method = dyn_cast<CXXMethodDecl>(callee);
+        if (!method) return true;
+        const auto* record = method->getParent();
+        if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(record);
+            spec &&
+            spec->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::BasicBuffer") {
+            if (expr->getNumArgs() >= 2 && (name == "read" || name == "write" ||
+                                            name == "append_up_to_capacity" || name == "bind"))
+                mark_buffer_amount(expr->getArg(1));
+            if (expr->getNumArgs() == 1 &&
+                (name == "consume" || name == "commit" || name == "set_len"))
+                mark_buffer_amount(expr->getArg(0));
+        }
+        return true;
+    }
+
+    bool VisitCXXConstructExpr(const CXXConstructExpr* expr) {
+        const auto* record = expr->getConstructor()->getParent();
+        if (expr->getNumArgs() == 2 && record->getIdentifier() && record->getName() == "Str" &&
+            record->getQualifiedNameAsString() == "rut::Str")
+            mark_buffer_amount(expr->getArg(1));
+        return true;
+    }
+
+    void finish() {
+        // Walk backward from buffer uses through copies, then report each
+        // reachable computation and the uses it feeds. A new copy or use can
+        // bring an older computation into the gate's changed-line scope.
+        llvm::DenseSet<const Decl*> used;
+        llvm::DenseMap<const Decl*, llvm::SmallVector<std::pair<const Decl*, SourceRange>, 2>>
+            consumers;
+        llvm::SmallVector<const Decl*> pending;
+        for (const auto& item : buffer_amounts)
+            if (used.insert(item.first).second) pending.push_back(item.first);
+        while (!pending.empty()) {
+            const auto* carrier = pending.pop_back_val();
+            const auto found = inputs.find(carrier);
+            if (found == inputs.end()) continue;
+            for (const auto& [input, range] : found->second) {
+                consumers[input].emplace_back(carrier, range);
+                if (used.insert(input).second) pending.push_back(input);
+            }
+        }
+        llvm::DenseSet<const Decl*> computed;
+        for (const auto& [carrier, range] : computations) {
+            if (!used.contains(carrier)) continue;
+            if (computed.insert(carrier).second) pending.push_back(carrier);
+            report(range);
+        }
+        while (!pending.empty()) {
+            const auto* carrier = pending.pop_back_val();
+            const auto found = consumers.find(carrier);
+            if (found == consumers.end()) continue;
+            for (const auto& [consumer, range] : found->second) {
+                report(range);
+                if (computed.insert(consumer).second) pending.push_back(consumer);
+            }
+        }
+        for (const auto& [carrier, range] : buffer_amounts)
+            if (computed.contains(carrier)) report(range);
+    }
+};
+
+class SignedBufferArithmeticConsumer : public ASTConsumer {
+    void HandleTranslationUnit(ASTContext& context) override {
+        SignedBufferArithmeticVisitor visitor(context);
+        visitor.TraverseDecl(context.getTranslationUnitDecl());
+        visitor.finish();
+    }
+};
+
+class SignedBufferArithmeticAction : public PluginASTAction {
+    std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
+        return std::make_unique<SignedBufferArithmeticConsumer>();
+    }
+
+    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>&) override {
+        return true;
+    }
+};
+
 class ExplicitCastStyleVisitor : public RecursiveASTVisitor<ExplicitCastStyleVisitor> {
     ASTContext& context;
 
@@ -1741,3 +1950,6 @@ static FrontendPluginRegistry::Add<StrBoundAction> str_bound_registration(
 
 static FrontendPluginRegistry::Add<NumericAccumulatorAction> numeric_accumulator_registration(
     "rut-numeric-accumulator", "Detect narrow checked radix state");
+
+static FrontendPluginRegistry::Add<SignedBufferArithmeticAction> signed_buffer_registration(
+    "rut-signed-buffer-arithmetic", "Use signed bounded buffer lengths and offsets");
