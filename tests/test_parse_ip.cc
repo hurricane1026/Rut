@@ -90,6 +90,27 @@ TEST(parse_ip, bounded_unterminated_spans_end_at_a_guard_page) {
     REQUIRE_EQ(munmap(memory, kPage * 2), 0);
 }
 
+TEST(parse_ip, cidr_prefix_boundaries_keep_existing_output_order) {
+    u32 expected = 0;
+    REQUIRE(parse_ipv4_address(lit_str("1.2.3.4"), expected));
+    const Str valid[] = {lit_str("1.2.3.4/0"), lit_str("1.2.3.4/32")};
+    for (const auto text : valid) {
+        u32 ip = 0;
+        u8 prefix = 99;
+        REQUIRE(parse_ipv4_cidr(text, ip, prefix));
+        CHECK_EQ(ip, expected);
+        CHECK_EQ(prefix, text.eq(lit_str("1.2.3.4/0")) ? 0u : 32u);
+    }
+    const Str invalid[] = {lit_str("1.2.3.4/33"), lit_str("1.2.3.4/00")};
+    for (const auto text : invalid) {
+        u32 ip = 0;
+        u8 prefix = 99;
+        CHECK_FALSE(parse_ipv4_cidr(text, ip, prefix));
+        CHECK_EQ(ip, expected);
+        CHECK_EQ(prefix, 99u);
+    }
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }

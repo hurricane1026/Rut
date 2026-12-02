@@ -23136,24 +23136,26 @@ static FrontendResult<HirModule*> analyze_file_internal(
         u32 octets[4] = {0, 0, 0, 0};
         u32 octet_idx = 0;
         u32 digit_count = 0;
-        u32 cur = 0;
+        range_int<0, 256> cur;
         for (i64 i = 0; i < len; i++) {
             const char c = s[i];
             if (c == '.') {
                 if (digit_count == 0 || octet_idx >= 3) return false;
-                octets[octet_idx++] = cur;
-                cur = 0;
+                octets[octet_idx++] = cur.to<u32>();
+                cur = {};
                 digit_count = 0;
                 continue;
             }
             if (c < '0' || c > '9') return false;
-            cur = cur * 10 + static_cast<u32>(c - '0');
-            if (cur > 255) return false;
+            range_int<0, 10> digit;
+            if (!digit.try_set((range_int{byte_value(c)} - range_int<'0', '0' + 1>{}).value()) ||
+                !cur.try_set((cur.scaled_by<10>() + digit).value()))
+                return false;
             digit_count++;
             if (digit_count > 3) return false;
         }
         if (digit_count == 0 || octet_idx != 3) return false;
-        octets[3] = cur;
+        octets[3] = cur.to<u32>();
         *out_ip = (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3];
         return true;
     };
@@ -23231,18 +23233,21 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 if (lit.ptr[k] == ':') colon_idx = k;
             if (colon_idx == -1 || colon_idx + 1 == lit.len.value()) return false;
             const Str host_part = {lit.ptr, colon_idx};
-            u32 port_value = 0;
+            range_int<0, 65536> port_value;
             for (i64 k = colon_idx + 1; k < lit.len.value(); k++) {
                 const char c = lit.ptr[k];
                 if (c < '0' || c > '9') return false;
-                port_value = port_value * 10 + static_cast<u32>(c - '0');
-                if (port_value > 0xffffu) return false;
+                range_int<0, 10> digit;
+                if (!digit.try_set(
+                        (range_int{byte_value(c)} - range_int<'0', '0' + 1>{}).value()) ||
+                    !port_value.try_set((port_value.scaled_by<10>() + digit).value()))
+                    return false;
             }
-            if (port_value == 0) return false;
+            if (port_value.value() == 0) return false;
             u32 ip = 0;
             if (!parse_ipv4(host_part.ptr, host_part.len.value(), &ip)) return false;
             out_ip = ip;
-            out_port = static_cast<u16>(port_value);
+            out_port = port_value.to<u16>();
             return true;
         };
 
@@ -23288,19 +23293,22 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         FrontendError::UnsupportedSyntax, item.upstream.addr_span, lit);
                 }
                 host_part = {lit.ptr, colon_idx};
-                port_value = 0;
+                range_int<0, 65536> parsed_port;
                 for (i64 k = colon_idx + 1; k < lit.len.value(); k++) {
                     const char c = lit.ptr[k];
                     if (c < '0' || c > '9') {
                         return frontend_error(
                             FrontendError::UnsupportedSyntax, item.upstream.addr_span, lit);
                     }
-                    port_value = port_value * 10 + static_cast<u32>(c - '0');
-                    if (port_value > 0xffffu) {
+                    range_int<0, 10> digit;
+                    if (!digit.try_set(
+                            (range_int{byte_value(c)} - range_int<'0', '0' + 1>{}).value()) ||
+                        !parsed_port.try_set((parsed_port.scaled_by<10>() + digit).value())) {
                         return frontend_error(
                             FrontendError::UnsupportedSyntax, item.upstream.addr_span, lit);
                     }
                 }
+                port_value = parsed_port.to<u32>();
             }
             if (port_value == 0 || port_value > 0xffffu) {
                 // Point the detail at "port" when dict-form made the

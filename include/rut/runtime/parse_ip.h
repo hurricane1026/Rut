@@ -12,14 +12,17 @@ inline bool parse_ipv4_address(Str text, u32& output) {
     i64 pos = 0;
     for (u32 part = 0; part < 4; ++part) {
         const i64 kStart = pos;
-        u32 value = 0;
+        range_int<0, 256> value;
         while (pos < text.len.value() && text.ptr[pos] >= '0' && text.ptr[pos] <= '9') {
             if (pos - kStart == 3) return false;
-            value = value * 10 + static_cast<u32>(text.ptr[pos++] - '0');
-            if (value > 255) return false;
+            range_int<0, 10> digit;
+            if (!digit.try_set(
+                    (range_int{byte_value(text.ptr[pos++])} - range_int<'0', '0' + 1>{}).value()) ||
+                !value.try_set((value.scaled_by<10>() + digit).value()))
+                return false;
         }
         if (pos == kStart || (pos - kStart > 1 && text.ptr[kStart] == '0')) return false;
-        octets[part] = static_cast<u8>(value);
+        octets[part] = value.to<u8>();
         if (part != 3) {
             if (pos == text.len.value() || text.ptr[pos] != '.') return false;
             ++pos;
@@ -52,13 +55,16 @@ inline bool parse_ipv4_cidr(Str text, u32& out_ip_net, u8& out_prefix_len) {
     if (prefix_len > 2) return false;
     const char* p = text.ptr + slash + 1;
     if (prefix_len == 2 && p[0] == '0') return false;
-    u32 prefix = 0;
+    range_int<0, 100> prefix;
     for (u32 i = 0; i < prefix_len; ++i) {
         if (p[i] < '0' || p[i] > '9') return false;
-        prefix = prefix * 10u + static_cast<u32>(p[i] - '0');
+        range_int<0, 10> digit;
+        if (!digit.try_set((range_int{byte_value(p[i])} - range_int<'0', '0' + 1>{}).value()) ||
+            !prefix.try_set((prefix.scaled_by<10>() + digit).value()))
+            return false;
     }
-    if (prefix > 32) return false;
-    out_prefix_len = static_cast<u8>(prefix);
+    if (prefix.value() > 32) return false;
+    out_prefix_len = prefix.to<u8>();
     return true;
 }
 
