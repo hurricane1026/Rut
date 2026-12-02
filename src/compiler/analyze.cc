@@ -3786,7 +3786,8 @@ static FrontendResult<void> analyze_guard_fail_body(const AstStatement& stmt,
                                                     const HirModule& mod,
                                                     const HirLocal* locals,
                                                     u32 local_count,
-                                                    const MatchPayloadBinding* binding);
+                                                    const MatchPayloadBinding* binding,
+                                                    bool allow_loop_exit = false);
 static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                                   HirRoute* route,
                                                   const HirModule& mod,
@@ -18017,7 +18018,8 @@ static FrontendResult<void> analyze_guard_fail_body(const AstStatement& stmt,
                                                     const HirModule& mod,
                                                     const HirLocal* locals,
                                                     u32 local_count,
-                                                    const MatchPayloadBinding* binding) {
+                                                    const MatchPayloadBinding* binding,
+                                                    bool allow_loop_exit) {
     if (stmt.kind == AstStmtKind::Block) {
         FixedVec<HirLocal, HirRoute::kMaxLocals> scoped_locals;
         for (u32 i = 0; i < local_count; i++) {
@@ -18121,8 +18123,14 @@ static FrontendResult<void> analyze_guard_fail_body(const AstStatement& stmt,
                 continue;
             }
             if (!is_last) return frontend_error(FrontendError::UnsupportedSyntax, inner.span);
-            auto result = analyze_guard_fail_body(
-                inner, body, route, mod, scoped_locals.data, scoped_locals.len, binding);
+            auto result = analyze_guard_fail_body(inner,
+                                                  body,
+                                                  route,
+                                                  mod,
+                                                  scoped_locals.data,
+                                                  scoped_locals.len,
+                                                  binding,
+                                                  allow_loop_exit);
             if (result && body->iteration_timer_locals) {
                 for (u32 li = 0; li < body->locals.len; ++li) {
                     const auto& local = body->locals[li];
@@ -18148,6 +18156,12 @@ static FrontendResult<void> analyze_guard_fail_body(const AstStatement& stmt,
             return result;
         }
         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+    }
+    if (allow_loop_exit && body->iteration_timer_locals &&
+        (stmt.kind == AstStmtKind::Break || stmt.kind == AstStmtKind::Continue)) {
+        body->body_kind = stmt.kind == AstStmtKind::Break ? HirGuardBody::BodyKind::LoopBreak
+                                                          : HirGuardBody::BodyKind::LoopContinue;
+        return {};
     }
     if (stmt.kind == AstStmtKind::If) {
         body->body_kind = HirGuardBody::BodyKind::If;
@@ -21916,6 +21930,12 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 }
                 if (branch.kind == AstStmtKind::Block && branch.block_stmts.len != 0) {
                     const auto& last = *branch.block_stmts[branch.block_stmts.len - 1];
+                    if (last.kind == AstStmtKind::Break || last.kind == AstStmtKind::Continue) {
+                        *kind = last.kind == AstStmtKind::Break
+                                    ? HirForLoopIf::BranchKind::Break
+                                    : HirForLoopIf::BranchKind::Continue;
+                        return true;
+                    }
                     if (is_ast_hir_terminator(last) || last.kind == AstStmtKind::If) {
                         *kind = HirForLoopIf::BranchKind::Term;
                         return true;
@@ -21956,7 +21976,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                       HirForLoopIf::BranchKind kind,
                                       HirTerminator* term,
                                       u32* body_index) -> FrontendResult<void> {
-                if (kind != HirForLoopIf::BranchKind::Term) return {};
+                if (branch.kind == AstStmtKind::Break || branch.kind == AstStmtKind::Continue)
+                    return {};
                 if (is_ast_hir_terminator(branch)) {
                     auto analyzed = analyze_term(branch, mod);
                     if (!analyzed) return core::make_unexpected(analyzed.error());
@@ -21973,14 +21994,22 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                                         mod,
                                                         route->locals.data,
                                                         route->locals.len,
-                                                        nullptr);
-                if (!analyzed) return core::make_unexpected(analyzed.error());
+                                                        nullptr,
+                                                        /*allow_loop_exit=*/true);
+                if (!analyzed) {
+                    if (kind != HirForLoopIf::BranchKind::Term &&
+                        !stored.fail_body.iteration_timer_locals)
+                        return frontend_error(FrontendError::UnsupportedSyntax,
+                                              branch.span,
+                                              kForLoopNestedLoopControlDetail);
+                    return core::make_unexpected(analyzed.error());
+                }
                 if (!stored.fail_body.iteration_timer_locals)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax,
                         branch.span,
                         lit_str("compound loop if branches require direct timer operations "
-                                "and a returning terminator"));
+                                "and a return, break or continue terminator"));
                 *body_index = loop.body.guards.len;
                 if (!loop.body.guards.push(stored))
                     return frontend_error(

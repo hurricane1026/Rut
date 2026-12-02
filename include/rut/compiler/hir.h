@@ -1031,6 +1031,8 @@ struct HirGuardBody {
     enum class BodyKind : u8 {
         Direct,
         If,
+        LoopBreak,
+        LoopContinue,
     };
 
     static constexpr u32 kMaxLocals = 4;
@@ -1135,9 +1137,9 @@ struct HirAssign {
 struct HirForLoopIf {
     // How a branch leaves the loop body: a route terminator, or static loop
     // control (`break` / `continue`). Every branch must be one of these, so the
-    // step always ends its iteration; only `Term` branches lower to their own
-    // block sequence, while loop control jumps to the unrolled loop-exit or
-    // next-iteration block.
+    // step always ends its iteration. Compound timer branches own a block
+    // sequence before their return or unrolled loop-control target; plain
+    // break/continue branches jump directly to that target.
     enum class BranchKind : u8 {
         Term,
         Break,
@@ -1153,7 +1155,7 @@ struct HirForLoopIf {
     HirTerminator else_term{};
     i64 then_assign_index = 0xffffffffu;
     i64 else_assign_index = 0xffffffffu;
-    // Compound returning timer branches reuse the owning loop's bounded
+    // Compound timer branches reuse the owning loop's bounded
     // guard-body storage; these entries have no Guard step of their own.
     u32 then_body_index = 0xffffffffu;
     u32 else_body_index = 0xffffffffu;

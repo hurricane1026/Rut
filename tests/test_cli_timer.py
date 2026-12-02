@@ -164,6 +164,16 @@ def main():
             'route POST "/loop_guard_fire" { for n in [1, 2] { match n { '
             '1 => { let h = callback.schedule(after: 100) guard n == 2 else { return 403 } '
             'h.cancel() return 500 } _ => return 500 } } return 500 }\n'
+            'route POST "/loop_effect_control" { for n in [1, 2, 3] { '
+            'if n == 2 { let h = callback.schedule(after: n * 100) guard h.scheduled else { return 503 } '
+            'h.cancel() break } else { let h = callback.schedule(after: n * 100) h.cancel() continue } '
+            '} return 204 }\n'
+            'route POST "/loop_effect_nested" { for a in [1, 2] { for b in [1, 2] { '
+            'if b == 1 { let h = callback.schedule(after: a * 100 + b) h.cancel() break } '
+            'else { let h = callback.schedule(after: a * 100 + b) h.cancel() continue } } } return 204 }\n'
+            'route POST "/loop_effect_outer" { let h = callback.schedule(after: 1000) '
+            'for n in [1, 2, 3] { if n == 1 { let ok = h.reschedule(after: n * 100) '
+            'guard ok else { return 503 } continue } else { h.cancel() break } } return 204 }\n'
             'route POST "/loop_fire" { for n in [1, 2, 3] { '
             'let h = callback.schedule(after: 20) guard h.scheduled && h.error == "" '
             'else { return 503 } } return 204 }\n'
@@ -280,7 +290,8 @@ def main():
                     assert starts() == stopped
                     for route in ("/loop_cancel", "/loop_control", "/loop_outer", "/loop_nested",
                                   "/loop_fail", "/loop_fail_skip", "/loop_fail_nested", "/loop_fail_outer",
-                                  "/loop_if_continue", "/loop_if_nested", "/loop_match_outer", "/loop_match_payload", "/loop_body_guard", "/loop_body_guard_fail"):
+                                  "/loop_if_continue", "/loop_if_nested", "/loop_match_outer", "/loop_match_payload", "/loop_body_guard", "/loop_body_guard_fail",
+                                  "/loop_effect_control", "/loop_effect_nested", "/loop_effect_outer"):
                         connection.request("POST", route)
                         response = connection.getresponse()
                         response.read()

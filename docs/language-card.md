@@ -2052,8 +2052,12 @@ when the compound branch ends with a return, or a final `if` whose branches
 return. The same local types and four-entry limit apply. A selected branch
 executes its bindings once and then ends the request; the other branch has no
 timer effects. The opposite branch may use a direct `break` or `continue`.
-Compound branches ending with `break`/`continue` remain unsupported. Loop
-guards and compound timer-if branches share two body slots per loop; each compound branch uses one slot. Their
+Loop-if branches may also end a timer sequence with a direct `break` or
+`continue`. Operations run once in the selected branch before leaving the
+innermost loop or advancing its iteration. Earlier boolean timer-body guards
+may return a failure status. The same bounds apply, and no statements may
+follow the loop-control statement. Loop guards and compound timer-if branches
+share two body slots per loop; each compound branch uses one slot. Their
 initializer and return blocks count toward the existing unroll budget.
 Loop `match` arms support a terminal sequence of direct timer bindings and
 method statements, followed by a return or a final returning `if`. Patterns,
@@ -2071,7 +2075,8 @@ Bindings, method statements and these checks share the four-entry body/arm
 budget. Each check also uses two blocks from the existing unroll budget.
 Guard-let/match conditions, timer calls inside the condition, and richer failure
 bodies remain unsupported in this profile. A nested `match` in the timer
-sequence or loop control ending that sequence also remains unsupported.
+sequence, or loop control ending a match-arm or guard-failure sequence,
+remains unsupported.
 Loops cannot be combined with wait in the same route.
 
 ```swift
@@ -2116,6 +2121,21 @@ for delay in [100, 200] {
     }
 }
 return 404
+```
+
+```swift
+for delay in [100, 200, 300] {
+    if delay == 200 {
+        let h = refresh.schedule(after: delay)
+        h.cancel()
+        break
+    } else {
+        let h = refresh.schedule(after: delay)
+        h.cancel()
+        continue
+    }
+}
+return 204
 ```
 
 Operations nested inside other expressions and WebSocket callbacks remain rejected. Any fallible locals must be explicitly recovered. Handles cannot

@@ -2092,7 +2092,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             return non_wildcard + guard.fail_match_count;
         };
         auto emit_guard_fail = [&](const HirGuard& guard,
-                                   const ForLoopCtx* ctx = nullptr) -> FrontendResult<void> {
+                                   const ForLoopCtx* ctx = nullptr,
+                                   u32 loop_target = 0xffffffffu) -> FrontendResult<void> {
             if (guard.fail_kind == HirGuard::FailKind::Term) {
                 MirBlock fail_block{};
                 fail_block.label = fail_label();
@@ -2219,6 +2220,19 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     set_term_from_hir(&else_block.term, guard.fail_body.else_term, body_ctx);
                     if (!fn.blocks.push(else_block))
                         return frontend_error(FrontendError::TooManyItems, fn.span);
+                } else if (guard.fail_body.body_kind == HirGuardBody::BodyKind::LoopBreak ||
+                           guard.fail_body.body_kind == HirGuardBody::BodyKind::LoopContinue) {
+                    if (loop_target == 0xffffffffu)
+                        return frontend_error(FrontendError::UnsupportedSyntax, guard.span);
+                    fail_block.term.kind = MirTerminatorKind::Branch;
+                    fail_block.term.span = guard.span;
+                    fail_block.term.cond.kind = MirValueKind::BoolConst;
+                    fail_block.term.cond.type = MirTypeKind::Bool;
+                    fail_block.term.cond.bool_value = true;
+                    fail_block.term.then_block = loop_target;
+                    fail_block.term.else_block = loop_target;
+                    if (!fn.blocks.push(fail_block))
+                        return frontend_error(FrontendError::TooManyItems, guard.span);
                 } else {
                     set_term_from_hir(&fail_block.term, guard.fail_body.direct_term, body_ctx);
                     if (!fn.blocks.push(fail_block))
@@ -3514,8 +3528,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             };
             auto emit_if_branch = [&](const HirGuard* body,
                                       const HirTerminator& term,
-                                      const ForLoopCtx* ctx) -> FrontendResult<void> {
-                if (body != nullptr) return emit_guard_fail(*body, ctx);
+                                      const ForLoopCtx* ctx,
+                                      u32 loop_target = 0xffffffffu) -> FrontendResult<void> {
+                if (body != nullptr) return emit_guard_fail(*body, ctx, loop_target);
                 MirBlock block{};
                 block.label = cont_label();
                 set_term_from_hir(&block.term, term, ctx);
@@ -3628,10 +3643,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 const bool all_term = body_if.then_kind == HirForLoopIf::BranchKind::Term &&
                                       body_if.else_kind == HirForLoopIf::BranchKind::Term;
                 if (all_term) continue;
-                if (body_if.then_kind == HirForLoopIf::BranchKind::Term)
+                if (body_if.then_kind == HirForLoopIf::BranchKind::Term ||
+                    steps[si].then_body != nullptr)
                     cond_if_then_block[si] = reserve_blocks(
                         &fail_cursor, if_branch_blocks(steps[si].then_body), steps[si].span);
-                if (body_if.else_kind == HirForLoopIf::BranchKind::Term)
+                if (body_if.else_kind == HirForLoopIf::BranchKind::Term ||
+                    steps[si].else_body != nullptr)
                     cond_if_else_block[si] = reserve_blocks(
                         &fail_cursor, if_branch_blocks(steps[si].else_body), steps[si].span);
             }
@@ -3766,13 +3783,15 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             terminal_index + if_branch_blocks(steps[si].then_body);
                     } else {
                         block.term.then_block =
-                            body_if.then_kind == HirForLoopIf::BranchKind::Term
+                            (body_if.then_kind == HirForLoopIf::BranchKind::Term ||
+                             steps[si].then_body != nullptr)
                                 ? cond_if_then_block[si]
                                 : loop_control_target(
                                       steps[si],
                                       body_if.then_kind == HirForLoopIf::BranchKind::Break);
                         block.term.else_block =
-                            body_if.else_kind == HirForLoopIf::BranchKind::Term
+                            (body_if.else_kind == HirForLoopIf::BranchKind::Term ||
+                             steps[si].else_body != nullptr)
                                 ? cond_if_else_block[si]
                                 : loop_control_target(
                                       steps[si],
@@ -4182,12 +4201,24 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                       body_if.else_kind == HirForLoopIf::BranchKind::Term;
                 if (all_term) continue;
                 const ForLoopCtx* step_ctx = route_step_ctx(steps[si]);
-                if (body_if.then_kind == HirForLoopIf::BranchKind::Term) {
-                    auto branch = emit_if_branch(steps[si].then_body, body_if.then_term, step_ctx);
+                if (body_if.then_kind == HirForLoopIf::BranchKind::Term ||
+                    steps[si].then_body != nullptr) {
+                    auto branch = emit_if_branch(
+                        steps[si].then_body,
+                        body_if.then_term,
+                        step_ctx,
+                        loop_control_target(steps[si],
+                                            body_if.then_kind == HirForLoopIf::BranchKind::Break));
                     if (!branch) return core::make_unexpected(branch.error());
                 }
-                if (body_if.else_kind == HirForLoopIf::BranchKind::Term) {
-                    auto branch = emit_if_branch(steps[si].else_body, body_if.else_term, step_ctx);
+                if (body_if.else_kind == HirForLoopIf::BranchKind::Term ||
+                    steps[si].else_body != nullptr) {
+                    auto branch = emit_if_branch(
+                        steps[si].else_body,
+                        body_if.else_term,
+                        step_ctx,
+                        loop_control_target(steps[si],
+                                            body_if.else_kind == HirForLoopIf::BranchKind::Break));
                     if (!branch) return core::make_unexpected(branch.error());
                 }
             }

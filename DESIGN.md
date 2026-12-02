@@ -4867,8 +4867,15 @@ branches retain one block. Compound branches reserve their full initializer
 and return-block count before control targets are assigned, including when the
 opposite branch is a direct break/continue. Only the selected branch runs its
 timer operations. Guards and compound timer-if branches share the two existing
-body slots, preserving the compiler's inline memory bound. Compound branches
-ending in break/continue and loop/wait combinations remain rejected.
+body slots, preserving the compiler's inline memory bound. Compound timer-if
+branches may instead end with direct break/continue. Analysis enables these
+endings only for loop-if bodies with timer operations; match arms and guard
+failure bodies keep their returning contract. Their initializer blocks execute
+before a jump to the existing innermost-loop exit/next-iteration target. These
+branches own their reserved block sequence even though their exit kind is
+loop control; bare break/continue still jump directly. Continue paths retain
+later iterations during unrolling, and break skips the remaining inner
+iterations. Loop/wait combinations remain rejected.
 Loop-match arms store their terminal timer sequence in the final existing
 arm guard slot. The prelude guard count excludes this storage-only entry;
 pattern/arm guards and real prelude guards run before the sequence. The case
