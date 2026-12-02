@@ -10100,28 +10100,28 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
     // The gateway negotiates its client role independently of the downstream.
     // A retry snapshot already contains this canonical offer.
     if (conn.is_ws_terminate_route && conn.req_wants_upgrade && conn.retry_req_send_len == 0) {
-        const u32 kOldHeader = conn.req_header_end;
-        const u32 kOldTotal = conn.recv_buf.len();
-        const u32 kNewHeader = ws_rewrite_extensions(
-            conn.recv_slice, kOldHeader, kOldTotal, conn.recv_buf.capacity(), kWsDeflateOffer);
-        if (!kNewHeader) {
+        const auto kOldHeader = range_int{conn.req_header_end};
+        const i64 kOldTotal = conn.recv_buf.len();
+        const i64 kNewHeader = ws_rewrite_extensions(conn.recv_slice,
+                                                    kOldHeader.value(),
+                                                    kOldTotal,
+                                                    conn.recv_buf.capacity(),
+                                                    kWsDeflateOffer);
+        u32 header_end;
+        if (!kNewHeader || !range_int{kNewHeader}.to(&header_end)) {
             loop->close_conn(conn);
             return;
         }
-        const i64 new_total = range_int{kOldTotal}.template to<i64>() -
-                              range_int{kOldHeader}.template to<i64>() +
-                              range_int{kNewHeader}.template to<i64>();
-        if (new_total < 0 || new_total > static_cast<i64>(conn.recv_buf.capacity())) {
-            loop->close_conn(conn);
-            return;
+        if (conn.req_initial_send_len >= kOldHeader) {
+            const auto next = range_int{conn.req_initial_send_len} - kOldHeader +
+                              range_int{header_end};
+            if (!next.to(&conn.req_initial_send_len)) {
+                loop->close_conn(conn);
+                return;
+            }
         }
-        conn.recv_buf.set_len(static_cast<u32>(new_total));
-        conn.req_header_end = kNewHeader;
-        if (conn.req_initial_send_len >= kOldHeader)
-            conn.req_initial_send_len =
-                wrapping_add(wrapping_sub(range_int{conn.req_initial_send_len}.template to<u32>(),
-                                          range_int{kOldHeader}.template to<u32>()),
-                             range_int{kNewHeader}.template to<u32>());
+        conn.recv_buf.set_len(kOldTotal - kOldHeader.value() + kNewHeader);
+        conn.req_header_end = header_end;
     }
 #endif
     // Pick the request source. A retried fresh connect (after a reused socket died
@@ -17459,18 +17459,18 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 }
             }
             char extension[192]{};
-            const u32 kExtensionLength = ws_format_deflate_agreement(
+            const i64 kExtensionLength = ws_format_deflate_agreement(
                 conn.ws_downstream_deflate, extension, sizeof(extension));
             if (conn.ws_downstream_deflate.enabled && !kExtensionLength) {
                 loop->close_conn(conn);
                 return;
             }
-            const u32 kRewritten = ws_rewrite_extensions(conn.response_header_slice,
+            const i64 kRewritten = ws_rewrite_extensions(conn.response_header_slice,
                                                          conn.response_header_buf.len(),
                                                          conn.response_header_buf.len(),
                                                          conn.response_header_buf.capacity(),
                                                          {extension, kExtensionLength});
-            if (!kRewritten) {
+            if (!kRewritten || !range_int{kRewritten}.to(&upgrade_response_len)) {
                 loop->close_conn(conn);
                 return;
             }
@@ -17478,7 +17478,6 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             conn.ws_negotiated_subprotocol =
                 ws_selected_subprotocol(conn.response_header_buf.data(), kRewritten);
             upgrade_response = conn.response_header_buf.data();
-            upgrade_response_len = kRewritten;
         }
         conn.ws_upgrade_sent_len = upgrade_response_len;
         conn.ws_pre_tunnel_upstream_closed = false;

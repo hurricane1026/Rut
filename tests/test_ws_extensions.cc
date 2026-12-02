@@ -121,7 +121,7 @@ TEST(ws_extensions, canonical_values_round_trip_every_window_pair_without_overwr
             selected.server_window = server;
             selected.client_window = client;
             char value[192]{};
-            const u32 length = ws_format_deflate_agreement(selected, value, sizeof(value));
+            const i64 length = ws_format_deflate_agreement(selected, value, sizeof(value));
             REQUIRE(length != 0);
             Header header = extension({value, length});
             WsDeflateAgreement parsed{};
@@ -152,9 +152,9 @@ TEST(ws_extensions, header_rewrite_preserves_coalesced_frames_when_growing_or_sh
             const auto original = header + tail;
             std::vector<u8> buffer(1024, 0x5a);
             memcpy(buffer.data(), original.data(), original.size());
-            const u32 length = ws_rewrite_extensions(buffer.data(),
-                                                     static_cast<u32>(header.size()),
-                                                     static_cast<u32>(original.size()),
+            const i64 length = ws_rewrite_extensions(buffer.data(),
+                                                     header.size(),
+                                                     original.size(),
                                                      1024,
                                                      offer ? kWsDeflateOffer : Str{});
             REQUIRE(length != 0);
@@ -171,28 +171,37 @@ TEST(ws_extensions, header_rewrite_preserves_coalesced_frames_when_growing_or_sh
 TEST(ws_extensions, failed_header_rewrites_leave_the_original_request_intact) {
     const std::string original = "GET /ws HTTP/1.1\r\nHost: test\r\n\r\nEARLY";
     std::vector<u8> buffer(original.begin(), original.end());
-    const u32 header = static_cast<u32>(original.size()) - 5;
-    CHECK_EQ(ws_rewrite_extensions(buffer.data(),
-                                   header,
-                                   static_cast<u32>(buffer.size()),
-                                   static_cast<u32>(buffer.size()),
-                                   kWsDeflateOffer),
-             0u);
+    const i64 total = original.size();
+    const i64 header = total - 5;
+    CHECK_EQ(ws_rewrite_extensions(buffer.data(), header, total, total, kWsDeflateOffer), 0u);
     CHECK_EQ(memcmp(buffer.data(), original.data(), original.size()), 0);
-    CHECK_EQ(ws_rewrite_extensions(buffer.data(),
-                                   header,
-                                   static_cast<u32>(buffer.size()),
-                                   static_cast<u32>(buffer.size()),
-                                   lit_str("bad\r\nInjected: x")),
-             0u);
+    CHECK_EQ(
+        ws_rewrite_extensions(buffer.data(), header, total, total, lit_str("bad\r\nInjected: x")),
+        0u);
     CHECK_EQ(memcmp(buffer.data(), original.data(), original.size()), 0);
-    CHECK_EQ(ws_rewrite_extensions(buffer.data(),
-                                   header - 1,
-                                   static_cast<u32>(buffer.size()),
-                                   static_cast<u32>(buffer.size()),
-                                   {}),
-             0u);
+    CHECK_EQ(ws_rewrite_extensions(buffer.data(), header - 1, total, total, {}), 0u);
     CHECK_EQ(memcmp(buffer.data(), original.data(), original.size()), 0);
+}
+
+TEST(ws_extensions, invalid_signed_lengths_fail_before_mutation) {
+    WsDeflateAgreement selected{};
+    selected.enabled = true;
+    char output[] = "unchanged";
+    CHECK_FALSE(ws_select_deflate_offer(nullptr, -1, &selected));
+    CHECK_FALSE(ws_accept_deflate_response(nullptr, -1, &selected));
+    CHECK(selected.enabled);
+    CHECK_EQ(ws_format_deflate_agreement(selected, output, -1), 0);
+    CHECK_EQ(strcmp(output, "unchanged"), 0);
+
+    constexpr char kRequest[] = "GET / HTTP/1.1\r\n\r\n";
+    u8 request[sizeof(kRequest)]{};
+    memcpy(request, kRequest, sizeof(kRequest));
+    constexpr i64 kLength = sizeof(kRequest) - 1;
+    CHECK_EQ(ws_rewrite_extensions(request, -1, kLength, kLength, {}), 0);
+    CHECK_EQ(ws_rewrite_extensions(request, kLength, -1, kLength, {}), 0);
+    CHECK_EQ(ws_rewrite_extensions(request, kLength, kLength, -1, {}), 0);
+    CHECK(ws_selected_subprotocol(request, -1).empty());
+    CHECK_EQ(memcmp(request, kRequest, sizeof(kRequest)), 0);
 }
 
 int main(int argc, char** argv) {

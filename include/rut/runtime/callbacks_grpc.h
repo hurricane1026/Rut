@@ -629,7 +629,7 @@ void grpc_response_headers(
                 if (filtered_n == Http2Conn::kMaxHeadersPerReq)
                     x->failure = 13;
                 else {
-                    const u32 kLength = ws_format_deflate_agreement(
+                    const i64 kLength = ws_format_deflate_agreement(
                         x->ws->callback.ws_downstream_deflate, extension, sizeof(extension));
                     if (!kLength)
                         x->failure = 13;
