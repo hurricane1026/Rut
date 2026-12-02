@@ -279,17 +279,19 @@ TEST(password_gateway, terminal_handler_abandons_pending_task) {
 
 TEST(password_gateway, generation_change_and_deadline_are_not_replaceable) {
     PasswordGateway gateway;
+    using ClockMs = PasswordRequest::ClockMs;
     REQUIRE(gateway.start().has_value());
-    CHECK(gateway.verify(1, 0, lit_str("password"), kRecord, 10, 100).status ==
+    CHECK(gateway.verify(1, 0, lit_str("password"), kRecord, ClockMs::constant<10>(), 100).status ==
           PasswordRequestStatus::Unavailable);
-    CHECK(gateway.verify(1, 1, lit_str("password"), kRecord, 10, 100).status ==
+    CHECK(gateway.verify(1, 1, lit_str("password"), kRecord, ClockMs::constant<10>(), 100).status ==
           PasswordRequestStatus::Pending);
-    CHECK(gateway.verify(1, 1, lit_str("changed"), kRecord, 110, 60000).status ==
-          PasswordRequestStatus::TimedOut);
+    CHECK(
+        gateway.verify(1, 1, lit_str("changed"), kRecord, ClockMs::constant<110>(), 60000).status ==
+        PasswordRequestStatus::TimedOut);
     CHECK(gateway.active_requests() == 0);
-    CHECK(gateway.verify(2, 1, lit_str("password"), kRecord, 10, 100).status ==
+    CHECK(gateway.verify(2, 1, lit_str("password"), kRecord, ClockMs::constant<10>(), 100).status ==
           PasswordRequestStatus::Pending);
-    CHECK(gateway.verify(2, 2, lit_str("wrong"), kRecord, 20, 100).status ==
+    CHECK(gateway.verify(2, 2, lit_str("wrong"), kRecord, ClockMs::constant<20>(), 100).status ==
           PasswordRequestStatus::Pending);
     CHECK(gateway.active_requests() == 1);
     gateway.cancel(2);
