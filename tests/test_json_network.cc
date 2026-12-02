@@ -2391,7 +2391,7 @@ route "/empty-config" {
             {{"date", 4}, {auth.date.data(), static_cast<u32>(auth.date.size())}},
             {{"digest", 6}, {auth.digest.data(), static_cast<u32>(auth.digest.size())}},
         };
-        const u32 headers_len = http2_write_headers(initial + initial_len,
+        const i64 headers_len = http2_write_headers(initial + initial_len,
                                                     sizeof(initial) - initial_len,
                                                     1,
                                                     headers,
@@ -2626,7 +2626,7 @@ route "/partial" {
         {{"date", 4}, {previous.date.data(), static_cast<u32>(previous.date.size())}},
         {{"digest", 6}, {previous.digest.data(), static_cast<u32>(previous.digest.size())}},
     };
-    const u32 headers_len = http2_write_headers(initial + initial_len,
+    const i64 headers_len = http2_write_headers(initial + initial_len,
                                                 sizeof(initial) - initial_len,
                                                 1,
                                                 headers,

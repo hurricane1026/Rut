@@ -254,7 +254,7 @@ namespace {
 }
 }  // namespace
 
-[[nodiscard]] u32 http2_write_headers(
+[[nodiscard]] i64 http2_write_headers(
     u8* out, i64 out_cap, u32 stream_id, const hpack::Header* hs, u32 n, bool end_stream) {
     if (out_cap < kFrameHeaderSize) return 0;
     i64 o = kFrameHeaderSize;
@@ -284,7 +284,7 @@ namespace {
     h.flags = flags;
     h.stream_id = stream_id;
     if (write_frame_header(out, h) != kFrameHeaderSize) return 0;
-    return (kFrameHeader + payload).to<u32>();
+    return (kFrameHeader + payload).value();
 }
 
 [[nodiscard]] u32 http2_write_data(
@@ -358,17 +358,16 @@ namespace {
     u8 hblock[8192];
     // A pending dynamic table size update (from a peer SETTINGS_HEADER_TABLE_SIZE
     // change) MUST lead the header block, before any field (RFC 7541 §4.2).
-    const auto pending = range_int(enc.emit_pending_size_update(hblock));
+    const i64 pending = enc.emit_pending_size_update(hblock);
     char sbuf[3];
     sbuf[0] = last_decimal_digit(status / 100);
     sbuf[1] = last_decimal_digit(status / 10);
     sbuf[2] = last_decimal_digit(status);
-    const i64 kStatusEncoded =
-        enc.encode(hblock + pending.index(), Str{":status", 7}, Str{sbuf, 3});
+    const i64 kStatusEncoded = enc.encode(hblock + pending, Str{":status", 7}, Str{sbuf, 3});
     constexpr auto kCapacity =
         range_int<sizeof(hblock), sizeof(hblock) + 1>::constant<sizeof(hblock)>();
-    if (kStatusEncoded < 0 || kStatusEncoded > (kCapacity - pending).value()) return 0;
-    i64 hb = pending.value() + kStatusEncoded;
+    if (kStatusEncoded < 0 || kStatusEncoded > kCapacity.value() - pending) return 0;
+    i64 hb = pending + kStatusEncoded;
     // HPACK literal overhead beyond raw name+value bytes: one field-line prefix
     // octet plus the actual length-prefix width for each name and value. The peer
     // (or an upstream we proxy) can

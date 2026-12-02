@@ -146,7 +146,7 @@ struct Encoder {
     // If a size update is armed, write the §6.3 instruction into out and disarm.
     // Returns octets written (0 if none pending). MUST be called at the very
     // start of each header block, before any field is encoded.
-    [[nodiscard]] u32 emit_pending_size_update(u8* out);
+    [[nodiscard]] i64 emit_pending_size_update(u8* out);
 
     // Encode one header field into out, possibly emitting an index and growing
     // the dynamic table. Returns octets written, or -1 for invalid table metadata.

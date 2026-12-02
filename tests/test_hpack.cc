@@ -554,12 +554,15 @@ TEST(hpack_encoder, shrink_then_grow_signals_minimum_size) {
     // The next block leads with the size updates. A correct encoder signals 0
     // first (decoder evicts its entry) then 4096; signalling only 4096 would
     // leave dec.nent == 1 and desync.
-    u32 bp = enc.emit_pending_size_update(block);
+    i64 bp = enc.emit_pending_size_update(block);
     REQUIRE(bp >= 2u);                // two §6.3 updates: 0 then 4096
     CHECK_EQ(block[0] & 0xe0, 0x20);  // first instruction is a size update
     bp += enc.encode(block + bp, cstr(":status"), cstr("200"));
     n = 0;
-    REQUIRE(hpack::decode_header_block(dec, block, bp, scratch, sizeof(scratch), out, 8, &n));
+    u32 encoded_len;
+    REQUIRE(range_int{bp}.to(&encoded_len));
+    REQUIRE(
+        hpack::decode_header_block(dec, block, encoded_len, scratch, sizeof(scratch), out, 8, &n));
     CHECK_EQ(n, 1u);
     CHECK(hdr_is(out[0], ":status", "200"));
     CHECK_EQ(dec.nent, 0u);         // decoder evicted at the signalled shrink
@@ -589,7 +592,7 @@ TEST(hpack_encoder, honors_peer_table_size_with_size_update) {
     hpack::DynamicTable dec;
     dec.init(0);
     u8 block[256];
-    u32 bp = enc.emit_pending_size_update(block);
+    i64 bp = enc.emit_pending_size_update(block);
     REQUIRE(bp >= 1u);
     CHECK_EQ(block[0] & 0xe0, 0x20);        // 001xxxxx
     CHECK_EQ(enc.pending_size_update, -1);  // disarmed after emit
@@ -597,7 +600,10 @@ TEST(hpack_encoder, honors_peer_table_size_with_size_update) {
     u8 scratch[256];
     hpack::Header out[8];
     u32 n = 0;
-    REQUIRE(hpack::decode_header_block(dec, block, bp, scratch, sizeof(scratch), out, 8, &n));
+    u32 encoded_len;
+    REQUIRE(range_int{bp}.to(&encoded_len));
+    REQUIRE(
+        hpack::decode_header_block(dec, block, encoded_len, scratch, sizeof(scratch), out, 8, &n));
     CHECK_EQ(n, 1u);
     CHECK(hdr_is(out[0], ":status", "200"));
 

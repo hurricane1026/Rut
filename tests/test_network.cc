@@ -12400,7 +12400,7 @@ TEST(http2, rst_parked_owner_releases_gate_for_next_headers) {
             {{":authority", 10}, {"example.test", 12}},
             {{":path", 5}, {path, static_cast<u32>(strlen(path))}},
         };
-        const u32 written = http2_write_headers(
+        const i64 written = http2_write_headers(
             input + input_len, sizeof(input) - input_len, stream_id, headers, 4, true);
         REQUIRE_GT(written, 0u);
         input_len += written;
@@ -12489,7 +12489,7 @@ TEST(http2, bodyless_then_bodyful_coalesced_h2_responses) {
             {{":authority", 10}, {"example.test", 12}},
             {{":path", 5}, {path, static_cast<u32>(strlen(path))}},
         };
-        const u32 written = http2_write_headers(
+        const i64 written = http2_write_headers(
             input + input_len, sizeof(input) - input_len, stream_id, headers, 4, true);
         REQUIRE_GT(written, 0u);
         input_len += written;
@@ -13286,7 +13286,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_peer_reset) {
             {{":authority", 10}, {"example.test", 12}},
             {{":path", 5}, {path, static_cast<u32>(strlen(path))}},
         };
-        const u32 written = http2_write_headers(
+        const i64 written = http2_write_headers(
             input + input_len, sizeof(input) - input_len, stream_id, headers, 4, true);
         REQUIRE_GT(written, 0u);
         input_len += written;
@@ -13382,7 +13382,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_invalid_window_update) {
             {{":authority", 10}, {"example.test", 12}},
             {{":path", 5}, {path, static_cast<u32>(strlen(path))}},
         };
-        const u32 written = http2_write_headers(
+        const i64 written = http2_write_headers(
             input + input_len, sizeof(input) - input_len, stream_id, headers, 4, true);
         REQUIRE_GT(written, 0u);
         input_len += written;
@@ -28789,7 +28789,7 @@ TEST(unmatched_local_response, h2_outer_callback_closes_and_discards_the_complet
                 {{":authority", 10}, {"x", 1}},
                 {{":path", 5}, {path, static_cast<u32>(strlen(path))}},
             };
-            const u32 written = http2_write_headers(
+            const i64 written = http2_write_headers(
                 input + input_len, sizeof(input) - input_len, stream_id, headers, 4, true);
             REQUIRE_GT(written, 0u);
             input_len += written;

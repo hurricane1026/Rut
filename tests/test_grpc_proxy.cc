@@ -4186,7 +4186,7 @@ TEST(grpc_proxy, rejected_response_data_returns_connection_credit) {
         u8 output[128];
         i64 written = 0;
         const i64 kInitialWindow = h.conn_recv_window;
-        const u32 kHeaderLength = http2_write_headers(input, sizeof(input), 1, headers, 3, false);
+        const i64 kHeaderLength = http2_write_headers(input, sizeof(input), 1, headers, 3, false);
         REQUIRE_GT(kHeaderLength, 0u);
         REQUIRE_FALSE(h.process(input, kHeaderLength, output, sizeof(output), &written).close);
         REQUIRE(x.has_response_length);
@@ -4273,9 +4273,10 @@ TEST(grpc_proxy, encoded_terminal_response_releases_stream_slot_for_queued_rpc) 
     terminal->request_end_sent = true;
     terminal->request_headers_sent = true;
     const hpack::Header request[] = {{{":method", 7}, {"POST", 4}}, {{":path", 5}, {"/", 1}}};
-    queued->request_headers_len = http2_write_headers(
+    const i64 queued_header_length = http2_write_headers(
         queued->request_headers, sizeof(queued->request_headers), 3, request, 2, false);
-    REQUIRE(queued->request_headers_len > 0);
+    REQUIRE(queued_header_length > 0);
+    REQUIRE(range_int{queued_header_length}.to(&queued->request_headers_len));
     REQUIRE(grpc_attach(upstream_h2, terminal));
     REQUIRE(grpc_attach(upstream_h2, queued));
     REQUIRE(grpc_attach(downstream_h2, terminal));
@@ -4284,7 +4285,7 @@ TEST(grpc_proxy, encoded_terminal_response_releases_stream_slot_for_queued_rpc) 
     const hpack::Header response[] = {{{":status", 7}, {"200", 3}},
                                       {{"content-type", 12}, {"application/grpc", 16}},
                                       {{"grpc-status", 11}, {"0", 1}}};
-    const u32 response_len = http2_write_headers(recv, sizeof(recv), 1, response, 3, true);
+    const i64 response_len = http2_write_headers(recv, sizeof(recv), 1, response, 3, true);
     upstream.recv_buf.commit(response_len);
     const u8 partial_frame[] = {0, 0, 8};
     REQUIRE_EQ(upstream.recv_buf.write(partial_frame, sizeof(partial_frame)),

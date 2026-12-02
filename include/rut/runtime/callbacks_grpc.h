@@ -150,7 +150,7 @@ inline void grpc_detach(Http2Conn& h, GrpcExchange* x) {
     *micros = static_cast<u64>(n);
     return true;
 }
-[[nodiscard]] inline u32 grpc_error_headers(u8* out, i64 cap, u32 sid, u8 code, bool started) {
+[[nodiscard]] inline i64 grpc_error_headers(u8* out, i64 cap, u32 sid, u8 code, bool started) {
     char status[2] = {static_cast<char>('0' + code / 10), static_cast<char>('0' + code % 10)};
     const Str value = code >= 10 ? Str{status, 2} : Str{status + 1, 1};
     const hpack::Header hs[] = {{{":status", 7}, {"200", 3}},
@@ -161,7 +161,7 @@ inline void grpc_detach(Http2Conn& h, GrpcExchange* x) {
 
 // Extended CONNECT failures are ordinary HTTP before acceptance and a stream
 // reset afterward. They must never acquire gRPC trailers or reset sibling streams.
-[[nodiscard]] inline u32 h2_websocket_error(u8* out, i64 cap, u32 sid, u8 failure, bool started) {
+[[nodiscard]] inline i64 h2_websocket_error(u8* out, i64 cap, u32 sid, u8 failure, bool started) {
     if (started) return cap >= 13 ? write_rst_stream(out, sid, Http2Error::Cancel) : 0;
     const Str kStatus = failure == 14  ? Str{"503", 3}
                         : failure == 4 ? Str{"504", 3}
@@ -649,12 +649,13 @@ void grpc_response_headers(
                                                       sizeof(x->response_headers));
                 if (!range_int{kWritten}.to(&x->response_headers_len)) x->failure = 13;
             } else {
-                x->response_headers_len = http2_write_headers(x->response_headers,
-                                                              sizeof(x->response_headers),
-                                                              x->downstream_stream,
-                                                              filtered,
-                                                              filtered_n,
-                                                              end);
+                const i64 kWritten = http2_write_headers(x->response_headers,
+                                                         sizeof(x->response_headers),
+                                                         x->downstream_stream,
+                                                         filtered,
+                                                         filtered_n,
+                                                         end);
+                if (!range_int{kWritten}.to(&x->response_headers_len)) x->failure = 13;
             }
         }
         if (!x->response_headers_len) x->failure = 13;
@@ -731,13 +732,13 @@ void grpc_response_headers(
         grpc_detach_upstream_exchange(dispatch->loop, h, *x);
         return;
     }
-    x->response_headers_len = http2_write_headers(x->response_headers,
-                                                  sizeof(x->response_headers),
-                                                  x->downstream_stream,
-                                                  filtered,
-                                                  filtered_n,
-                                                  backend_terminal);
-    if (!x->response_headers_len) {
+    const i64 kWritten = http2_write_headers(x->response_headers,
+                                             sizeof(x->response_headers),
+                                             x->downstream_stream,
+                                             filtered,
+                                             filtered_n,
+                                             backend_terminal);
+    if (!kWritten || !range_int{kWritten}.to(&x->response_headers_len)) {
         x->failure = 8;
         x->response_end = true;
         grpc_detach_upstream_exchange(dispatch->loop, h, *x);
@@ -779,13 +780,13 @@ void grpc_response_trailers(
         if (!grpc_response_header_allowed(hs[i])) continue;
         if (filtered_n < Http2Conn::kMaxHeadersPerReq) filtered[filtered_n++] = hs[i];
     }
-    x->response_trailers_len = http2_write_headers(x->response_trailers,
-                                                   sizeof(x->response_trailers),
-                                                   x->downstream_stream,
-                                                   filtered,
-                                                   filtered_n,
-                                                   true);
-    if (!x->response_trailers_len) {
+    const i64 kWritten = http2_write_headers(x->response_trailers,
+                                             sizeof(x->response_trailers),
+                                             x->downstream_stream,
+                                             filtered,
+                                             filtered_n,
+                                             true);
+    if (!kWritten || !range_int{kWritten}.to(&x->response_trailers_len)) {
         x->failure = 8;
         x->response_end = true;
         grpc_detach_upstream_exchange(dispatch->loop, h, *x);
@@ -1493,20 +1494,20 @@ template <typename Loop>
             if (grpc_request_header_allowed(kNormalized)) filtered[filtered_n++] = kNormalized;
         }
     }
-    x->request_headers_len = kHttp1 ? ws_build_h1_handshake(*opening_request,
-                                                            x->request_headers,
-                                                            sizeof(x->request_headers),
-                                                            x->ws_offers,
-                                                            sizeof(x->ws_offers),
-                                                            &x->ws_offers_len)
-                                    : (filtered_n ? http2_write_headers(x->request_headers,
-                                                                        sizeof(x->request_headers),
-                                                                        usid,
-                                                                        filtered,
-                                                                        filtered_n,
-                                                                        false)
-                                                  : 0);
-    if (!x->request_headers_len) {
+    const i64 kWritten = kHttp1 ? ws_build_h1_handshake(*opening_request,
+                                                        x->request_headers,
+                                                        sizeof(x->request_headers),
+                                                        x->ws_offers,
+                                                        sizeof(x->ws_offers),
+                                                        &x->ws_offers_len)
+                                : (filtered_n ? http2_write_headers(x->request_headers,
+                                                                    sizeof(x->request_headers),
+                                                                    usid,
+                                                                    filtered,
+                                                                    filtered_n,
+                                                                    false)
+                                              : 0);
+    if (!kWritten || !range_int{kWritten}.to(&x->request_headers_len)) {
         stream->state = Http2StreamState::Closed;
         grpc_release_backend_active(*x);
         ws_h2_destroy(loop->pool, x->ws);
@@ -1810,9 +1811,9 @@ void grpc_request_trailers(void* ctx, Http2Conn& h, u32 sid, const hpack::Header
             grpc_detach_upstream_exchange(d->loop, *x->upstream->h2, *x);
             return;
         }
-        x->request_trailers_len = http2_write_headers(
+        const i64 kWritten = http2_write_headers(
             x->request_trailers, sizeof(x->request_trailers), x->upstream_stream, hs, n, true);
-        if (!x->request_trailers_len) {
+        if (!kWritten || !range_int{kWritten}.to(&x->request_trailers_len)) {
             x->failure = 8;
             grpc_detach_upstream_exchange(d->loop, *x->upstream->h2, *x);
             return;

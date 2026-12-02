@@ -771,7 +771,7 @@ void DynamicTable::init(u32 settings_max) {
     return true;
 }
 
-[[nodiscard]] u32 Encoder::emit_pending_size_update(u8* out) {
+[[nodiscard]] i64 Encoder::emit_pending_size_update(u8* out) {
     if (pending_size_update < 0) return 0;
     // §6.3 dynamic table size update: pattern 001 (0x20) + 5-bit prefix integer.
     // Signal the smallest size reached first (so the decoder evicts identically),
@@ -787,7 +787,7 @@ void DynamicTable::init(u32 settings_max) {
     pending_min_size = -1;
     // A 32-bit prefix integer uses at most six octets, including its first byte.
     constexpr auto kMaxPair = range_int<12, 13>{};
-    return (range_int(first) + range_int(final)).min(kMaxPair).to<u32>();
+    return (range_int(first) + range_int(final)).min(kMaxPair).value();
 }
 
 }  // namespace rut::hpack
