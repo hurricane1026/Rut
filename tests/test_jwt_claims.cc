@@ -473,6 +473,8 @@ TEST(oauth_client, resource_request_preserves_identifier_and_rejects_unsafe_uris
                           lit_str("https://127.0.0.1:443/"),
                           lit_str("https://[::1]/a"),
                           lit_str("https://[2001:db8::1]:65535/?a=b?c=d"),
+                          lit_str("https://[::1]:0000065535/"),
+                          lit_str("https://host:0000065535/"),
                           lit_str("https://api.example.test/!$&'()*+,;=:@~_-.09")};
     for (const Str kUri : kValid) {
         json::Writer writer{bytes};
@@ -512,6 +514,9 @@ TEST(oauth_client, resource_request_preserves_identifier_and_rejects_unsafe_uris
                             lit_str("https://[::1]:0/"),
                             lit_str("https://host:/"),
                             lit_str("https://host:65536/"),
+                            lit_str("https://host:0000065536/"),
+                            lit_str("https://host:0000000000/"),
+                            lit_str("https://[::1]:0000065536/"),
                             lit_str("https://host:999999999999/"),
                             lit_str("https://host:-1/"),
                             lit_str("https://host:x/"),

@@ -93,16 +93,17 @@ bool resource_identifier_valid(Str resource) {
     }
     if (port < end) {
         if (++port == end) return false;
-        u32 number = 0;
+        range_int<0, 65536> number;
         for (; port < end; ++port) {
             const char kByte = resource.ptr[port];
             if (kByte < '0' || kByte > '9') return false;
-            const i64 next_number = range_int{number}.template to<i64>() * 10 +
-                                    range_int{kByte - '0'}.template to<i64>();
-            if (next_number > 65535) return false;
-            number = static_cast<u32>(next_number);
+            range_int<0, 10> digit;
+            const auto code = range_int{byte_value(kByte)};
+            if (!digit.try_set((code - range_int<'0', '0' + 1>{}).value()) ||
+                !number.try_set((number.scaled_by<10>() + digit).value()))
+                return false;
         }
-        if (!number) return false;
+        if (number.value() == 0) return false;
     }
     // RFC 3986 pchar plus path/query separators; percent escapes are preserved,
     // not decoded. No userinfo, fragment, raw control, Unicode or backslash.

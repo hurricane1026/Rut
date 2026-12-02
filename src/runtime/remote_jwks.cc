@@ -34,13 +34,13 @@ template <i64 Max, typename T>
     return true;
 }
 
-template <typename T>
-[[nodiscard]] bool append_decimal_digit(char byte, T* value) {
+template <i64 Begin, __int128_t End>
+[[nodiscard]] bool append_decimal_digit(char byte, range_int<Begin, End>* value) {
     using Digit = range_int<0, 10>;
     Digit digit;
     const auto code = range_int{byte_value(byte)};
     return digit.try_set((code - range_int<'0', '0' + 1>{}).value()) &&
-           (range_int{*value}.template scaled_by<10>() + digit).to(value);
+           value->try_set((value->template scaled_by<10>() + digit).value());
 }
 
 HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
@@ -78,10 +78,10 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
     }
     if (!label || value[host_end - 1] == '-') return false;
     if (host_end < authority_end) {
-        u16 port = 0;
+        range_int<0, 65536> port;
         for (i64 i = host_end + 1; i < authority_end; ++i)
             if (!append_decimal_digit(value[i], &port)) return false;
-        if (!port) return false;
+        if (port.value() == 0) return false;
     }
     const auto hex = [](char byte) {
         return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') ||
@@ -427,7 +427,7 @@ bool jwks_response_etag(const ParsedResponse& response, Str& entity_tag) {
 u32 jwks_response_retry_after(const ParsedResponse& response, u32 cap_seconds) {
     if (!cap_seconds || (response.status_code != 429 && response.status_code != 503)) return 0;
     bool seen = false;
-    u32 delay = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> delay;
     for (u32 i = 0; i < response.header_count; ++i) {
         const auto& kHeader = response.headers[i];
         if (!http_header_name_eq_ci(kHeader.name.ptr, kHeader.name.len.value(), "Retry-After", 11))
@@ -440,7 +440,7 @@ u32 jwks_response_retry_after(const ParsedResponse& response, u32 cap_seconds) {
         for (i64 j = 0; j < kValue.len.value(); ++j)
             if (!append_decimal_digit(kValue.ptr[j], &delay)) return 0;
     }
-    return delay < cap_seconds ? delay : cap_seconds;
+    return delay.value() < cap_seconds ? delay.to<u32>() : cap_seconds;
 }
 [[nodiscard]] bool jwks_cache_fresh(u64 now, u64 last_success, u32 max_age_seconds) {
     if (!now || !last_success || now < last_success) return false;
@@ -1072,12 +1072,12 @@ bool JwksFetch::advance_dns_https(u64 now) {
         const auto& header = response.headers[i];
         if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "Age", 3)) continue;
         if (seen_age || !header.value.len.value() || header.value.len.value() > 10) return false;
-        u32 age = 0;
+        range_int<0, __int128_t{UINT32_MAX} + 1> age;
         for (i64 j = 0; j < header.value.len.value(); ++j) {
             if (!append_decimal_digit(header.value.ptr[j], &age)) return false;
         }
-        if (age && age >= result.ttl_seconds) return false;
-        if (!(range_int{result.ttl_seconds} - range_int{age}).to(&result.ttl_seconds)) return false;
+        if (age.value() != 0 && age.value() >= result.ttl_seconds) return false;
+        if (!(range_int{result.ttl_seconds} - age).to(&result.ttl_seconds)) return false;
         seen_age = true;
     }
     return accept_dns_result(result, now);
