@@ -1267,17 +1267,19 @@ inline bool pre_route_strict_local_response_wire_is_admitted(const Connection& c
     for (i64 i = 0; i < request.path.len.value(); i++)
         if (request.path.ptr[i] == '?' || request.path.ptr[i] == '#') return false;
 
-    u32 host_count = 0;
-    u32 connection_count = 0;
-    for (u32 i = 0; i < request.header_count; i++) {
+    bool host_seen = false;
+    bool connection_seen = false;
+    for (i64 i = 0; i < request.header_count; i++) {
         const Header& header = request.headers[i];
         if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "host", 4)) {
-            if (++host_count != 1 || header.value.len.value() == 0) return false;
+            if (host_seen || header.value.len.value() == 0) return false;
+            host_seen = true;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "connection", 10)) {
-            if (++connection_count != 1 || header.value.len.value() != 5 ||
+            if (connection_seen || header.value.len.value() != 5 ||
                 !http_header_name_eq_ci(header.value.ptr, header.value.len.value(), "close", 5))
                 return false;
+            connection_seen = true;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "content-length", 14) ||
                    http_header_name_eq_ci(
@@ -1288,7 +1290,7 @@ inline bool pre_route_strict_local_response_wire_is_admitted(const Connection& c
             return false;
         }
     }
-    return host_count == 1 && connection_count == 1;
+    return host_seen && connection_seen;
 }
 
 inline bool pre_route_strict_local_response_request_is_admitted(const Connection& conn,
