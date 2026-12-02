@@ -232,7 +232,7 @@ void emit_child_descent(EmitCtx& c, ArtChildRef child_ref, u32 depth) {
         LLVMValueRef eq =
             LLVMBuildICmp(c.builder, LLVMIntEQ, actual, LLVMConstInt(ty, expected, 0), "edge_eq");
         emit_check_or_break(c, eq, "edge_chunk_ok");
-        k += range_int{kWidth}.to<i64>();
+        k += range_int{kWidth}.value();
     }
 
     // A terminal inside a request segment is not a route match. Keep descending:
