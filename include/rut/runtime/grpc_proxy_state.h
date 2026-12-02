@@ -50,8 +50,8 @@ struct GrpcExchange {
     u32* backend_active;
     bool slot_held;
     u16 upstream_id;
-    u32 upload_len;
-    u32 download_len;
+    i64 upload_len;
+    i64 download_len;
     u64 response_bytes;
     i64 expected_response_bytes;
     u32 request_headers_len;
@@ -91,7 +91,9 @@ struct GrpcExchange {
         backend_active = nullptr;
         slot_held = false;
         upstream_id = 0;
-        upload_len = download_len = response_bytes = expected_response_bytes = 0;
+        upload_len = download_len = 0;
+        response_bytes = 0;
+        expected_response_bytes = 0;
         request_headers_len = request_trailers_len = 0;
         response_headers_len = response_trailers_len = 0;
         has_response_length = false;
@@ -100,6 +102,18 @@ struct GrpcExchange {
         response_mutation_overflow = false;
     }
 };
+
+[[nodiscard]] inline bool grpc_pop(u8* buf, i64* len, i64 n) {
+    if (!len) return false;
+    range_int<0, GrpcExchange::kWindow + 1> available;
+    range_int<0> consumed;
+    if (!available.try_set(*len) || !consumed.try_set(n) || consumed.value() > available.value())
+        return false;
+    const auto remaining = (available - consumed).max(range_constant<0>());
+    if (remaining.value()) __builtin_memmove(buf, buf + consumed.index(), remaining.to_u64());
+    *len = remaining.value();
+    return true;
+}
 
 // The same bounded index belongs to downstream and upstream HTTP/2 sessions.
 // Only upstream sessions join the shard-local pool; mappings keep stream IDs

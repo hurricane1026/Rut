@@ -212,13 +212,14 @@ void Http2Conn::init_client() {
     return s;
 }
 
-[[nodiscard]] bool Http2Conn::consume_data(u32 stream_id, u32 len) {
+[[nodiscard]] bool Http2Conn::consume_data(u32 stream_id, i64 len) {
     // A completed stream can still own delivered bytes awaiting downstream I/O.
     Http2Stream* s = nullptr;
     for (u32 i = 0; i < nstreams; i++)
         if (streams[i].id == stream_id) s = &streams[i];
     if (!s || !s->manual_window) return false;
-    const auto consumed = range_int(len);
+    range_int<0, __int128_t{UINT32_MAX} + 1> consumed;
+    if (!consumed.try_set(len)) return false;
     u32 unconsumed;
     u32 stream_credit;
     u32 conn_credit;

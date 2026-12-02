@@ -259,10 +259,13 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client) {
     auto& session = *exchange.ws;
     auto& c = session.callback;
     if (!ws_h2_valid_output(session, 0) || !ws_h2_valid_output(session, 1)) return false;
+    auto& length = from_client ? exchange.upload_len : exchange.download_len;
+    range_int<0, GrpcExchange::kWindow + 1> input_size;
+    if (!input_size.try_set(length)) return false;
     if (!c.ws_session_started) return true;
     const u32 kIndex = from_client ? 0 : 1;
-    auto& length = from_client ? exchange.upload_len : exchange.download_len;
     u8* input = from_client ? exchange.upload : exchange.download;
+    const u32 parser_length = input_size.to<u32>();
     auto& inspector = from_client ? c.ws_c2u : c.ws_u2c;
     u32 consumed = 0;
     if (!c.ws_closing) {
@@ -272,7 +275,7 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client) {
         u32 produced = 0;
         const auto kStatus = ws_inspect(inspector,
                                         input,
-                                        length,
+                                        parser_length,
                                         from_client ? c.ws_c2u_out : c.ws_u2c_out,
                                         session.output_capacity(),
                                         from_client ? c.ws_c2u_msg : c.ws_u2c_msg,
@@ -300,7 +303,7 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client) {
         u8 ping[kWsMaxControlPayload];
         u32 ping_length = 0;
         const auto kStatus =
-            ws_read_closing(inspector, input, length, ping, &ping_length, &consumed);
+            ws_read_closing(inspector, input, parser_length, ping, &ping_length, &consumed);
         if (kStatus == WsClosingRead::Error) return false;
         if (inspector.received_close && !c.ws_record_peer_close(from_client, inspector))
             return false;
@@ -318,9 +321,7 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client) {
         }
     }
     if (consumed) {
-        const auto consumed_bytes = range_int{consumed};
-        if (!(range_int{length} - consumed_bytes).to(&length)) return false;
-        if (length) __builtin_memmove(input, input + consumed_bytes.index(), length);
+        if (!grpc_pop(input, &length, consumed)) return false;
         Connection* owner = from_client ? exchange.downstream : exchange.upstream;
         if (owner && owner->h2 && !owner->h2->grpc.websocket_http1 &&
             !owner->h2->grpc.websocket_http1_downstream &&

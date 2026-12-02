@@ -233,6 +233,25 @@ TEST(http2_websocket, output_before_allocation_allows_only_empty_ledger) {
     }
 }
 
+TEST(http2_websocket, rejects_invalid_input_lengths_before_inspection) {
+    for (bool from_client : {false, true}) {
+        WsH2Fixture f;
+        REQUIRE(f.start());
+        REQUIRE(ws_h2_open(*f.x));
+        i64& length = from_client ? f.x->upload_len : f.x->download_len;
+        u8* data = from_client ? f.x->upload : f.x->download;
+        data[0] = 0x5a;
+        length = -1;
+        CHECK_FALSE(ws_h2_process(*f.x, from_client));
+        CHECK_EQ(length, -1);
+        CHECK_EQ(data[0], 0x5au);
+        length = GrpcExchange::kWindow + 1;
+        CHECK_FALSE(ws_h2_process(*f.x, from_client));
+        CHECK_EQ(length, GrpcExchange::kWindow + 1);
+        CHECK_EQ(data[0], 0x5au);
+    }
+}
+
 TEST(http2_websocket, accepted_message_limit_cannot_be_enlarged_after_allocation) {
     for (bool from_client : {false, true}) {
         WsH2Fixture f;
@@ -243,7 +262,7 @@ TEST(http2_websocket, accepted_message_limit_cannot_be_enlarged_after_allocation
         f.x->ws->callback.ws_max_message_size = kWsMaxMessageCapacity;
         u8* message = from_client ? f.x->ws->callback.ws_c2u_msg : f.x->ws->callback.ws_u2c_msg;
         u8* input = from_client ? f.x->upload : f.x->download;
-        u32& input_length = from_client ? f.x->upload_len : f.x->download_len;
+        i64& input_length = from_client ? f.x->upload_len : f.x->download_len;
         const u32 index = from_client ? 0 : 1;
         message[0] = 0xa5;
         const u8 mask[] = {1, 2, 3, 4};
@@ -3777,6 +3796,11 @@ TEST(http2_client, manual_credit_and_closed_stream_custody) {
     REQUIRE(second);
     CHECK(second != stream);  // closed does not imply the delivered bytes were released
     CHECK(!c.consume_data(1, 5));
+    CHECK_FALSE(c.consume_data(1, -1));
+    CHECK_FALSE(c.consume_data(1, INT64_MAX));
+    CHECK_EQ(stream->recv_unconsumed, 4u);
+    CHECK_EQ(stream->recv_credit, 0u);
+    CHECK_EQ(c.conn_recv_credit, 0u);
     c.conn_recv_credit = UINT32_MAX;
     CHECK_FALSE(c.consume_data(1, 1));
     CHECK_EQ(stream->recv_unconsumed, 4u);
@@ -3951,6 +3975,54 @@ TEST(h2_serving, partial_frame_promotion_failure_preserves_owned_slice) {
     CHECK_EQ(conn.recv_buf.len(), sizeof(partial));
     CHECK_EQ(__builtin_memcmp(conn.recv_buf.data(), partial, sizeof(partial)), 0);
     loop.pool.free(conn.recv_slice);
+}
+
+TEST(grpc_contract, pop_rejects_invalid_lengths_without_mutation) {
+    u8 data[] = {1, 2, 3, 4};
+    i64 length = 4;
+    CHECK_FALSE(grpc_pop(data, &length, -1));
+    CHECK_FALSE(grpc_pop(data, &length, 5));
+    CHECK_FALSE(grpc_pop(data, &length, INT64_MAX));
+    CHECK_EQ(length, 4);
+    CHECK_EQ(data[0], 1u);
+    CHECK_EQ(data[3], 4u);
+    length = -1;
+    CHECK_FALSE(grpc_pop(data, &length, 0));
+    CHECK_EQ(length, -1);
+    length = GrpcExchange::kWindow + 1;
+    CHECK_FALSE(grpc_pop(data, &length, 0));
+    CHECK_EQ(length, GrpcExchange::kWindow + 1);
+    CHECK_EQ(data[0], 1u);
+    length = 4;
+    CHECK(grpc_pop(data, &length, 2));
+    CHECK_EQ(length, 2);
+    CHECK_EQ(data[0], 3u);
+    CHECK_EQ(data[1], 4u);
+}
+
+TEST(grpc_contract, bounded_output_rejects_negative_inputs) {
+    i64 amount = 17;
+    CHECK_FALSE(grpc_output_bounded_amount(-1, 4, &amount));
+    CHECK_FALSE(grpc_output_bounded_amount(4, -1, &amount));
+    CHECK_EQ(amount, 17);
+    CHECK(grpc_output_bounded_amount(8, 4, &amount));
+    CHECK_EQ(amount, 4);
+}
+
+TEST(grpc_contract, invalid_buffer_length_fails_before_output) {
+    GrpcExchange exchange{};
+    exchange.init();
+    exchange.upload_len = -1;
+    i64 length = 99;
+    CHECK_EQ(grpc_output(exchange, true, &length), nullptr);
+    CHECK_EQ(length, 0);
+    CHECK_EQ(exchange.failure, 13u);
+    exchange.failure = 0;
+    exchange.download_len = GrpcExchange::kWindow + 1;
+    length = 99;
+    CHECK_EQ(grpc_output(exchange, false, &length), nullptr);
+    CHECK_EQ(length, 0);
+    CHECK_EQ(exchange.failure, 13u);
 }
 
 TEST(grpc_contract, invalid_output_consumption_preserves_buffer) {

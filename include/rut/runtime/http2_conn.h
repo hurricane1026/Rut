@@ -263,7 +263,7 @@ struct Http2Conn {
     void init_client();
     [[nodiscard]] Http2Stream* open_stream(u32 id);
     // Return previously delivered DATA credit. False on double-consume/overflow.
-    [[nodiscard]] bool consume_data(u32 stream_id, u32 len);
+    [[nodiscard]] bool consume_data(u32 stream_id, i64 len);
 
     // Consume as many complete frames (and the preface) as `in` holds, writing
     // any required control frames into out[0..out_cap). Partial trailing frames

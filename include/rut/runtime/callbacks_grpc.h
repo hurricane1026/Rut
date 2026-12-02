@@ -118,14 +118,7 @@ inline void grpc_detach(Http2Conn& h, GrpcExchange* x) {
         return;
     }
 }
-[[nodiscard]] inline bool grpc_pop(u8* buf, u32* len, u32 n) {
-    u32 remaining = 0;
-    if (sub_overflow(*len, n, &remaining)) return false;
-    if (remaining) __builtin_memmove(buf, buf + range_int{n}.index(), remaining);
-    *len = remaining;
-    return true;
-}
-inline bool grpc_timeout(Str value, u64* micros) {
+[[nodiscard]] inline bool grpc_timeout(Str value, u64* micros) {
     if (value.len.value() < 2 || value.len.value() > 9) return false;
     i64 n = 0;
     for (i64 i = 0; i + 1 < value.len.value(); i++) {
@@ -229,7 +222,7 @@ void grpc_observe(Loop* loop, GrpcExchange& x) {
         (void)loop->access_log->push(entry);
 }
 
-inline void grpc_discard_receive_data(Http2Conn& h, u32 stream_id, u32 len) {
+inline void grpc_discard_receive_data(Http2Conn& h, u32 stream_id, i64 len) {
     if (!len || h.grpc.websocket_http1 || h.grpc.websocket_http1_downstream) return;
     // The caller closes at a safe boundary after the parser releases its state.
     if (!h.consume_data(stream_id, len)) h.recv_credit_failed = true;
@@ -816,9 +809,11 @@ void grpc_response_data(void* ctx, Http2Conn& h, u32 sid, const u8* data, u32 le
         return;
     }
     constexpr i64 kCapacity = sizeof(x->download);
-    const auto kBuffered = range_int(x->download_len) + range_int(len);
+    range_int<0, kCapacity + 1> previous;
+    const bool kValidPrevious = previous.try_set(x->download_len);
+    const auto kBuffered = previous + range_int(len);
     u8 failure = 0;
-    if (kBuffered.value() > kCapacity) {
+    if (!kValidPrevious || kBuffered.value() > kCapacity) {
         failure = 8;
     } else if (!grpc_count_bytes(&x->response_bytes, len) ||
                (x->has_response_length &&
@@ -836,8 +831,8 @@ void grpc_response_data(void* ctx, Http2Conn& h, u32 sid, const u8* data, u32 le
         grpc_detach_upstream_exchange(dispatch->loop, h, *x);
         return;
     }
-    if (len) __builtin_memcpy(x->download + range_int{x->download_len}.index(), data, len);
-    x->download_len = kBuffered.min(range_int<kCapacity, kCapacity + 1>{}).to<u32>();
+    if (len) __builtin_memcpy(x->download + previous.index(), data, len);
+    x->download_len = kBuffered.value();
     if (x->ws && x->ws_accepted) {
         if (!ws_h2_process(*x, false)) x->failure = 13;
         if (end) ws_h2_eof(*x, false);
@@ -899,15 +894,18 @@ void grpc_response_reset(void* ctx, Http2Conn& h, u32 sid, Http2Error error) {
         }
         return ws_h2_output(x, from_client, length);
     }
-    *length = from_client ? x.upload_len : x.download_len;
+    range_int<0, GrpcExchange::kWindow + 1> buffered;
+    if (!buffered.try_set(from_client ? x.upload_len : x.download_len)) {
+        x.failure = 13;
+        *length = 0;
+        return nullptr;
+    }
+    *length = buffered.value();
     return from_client ? x.upload : x.download;
 }
-[[nodiscard]] inline bool grpc_output_bounded_amount(i64 length, u32 capacity, u32* out) {
-    if (!out || length < 0) return false;
-    const i64 bounded = length < capacity ? length : range_int{capacity}.value();
-    range_int<0, __int128_t{UINT32_MAX} + 1> physical;
-    if (!physical.try_set(bounded)) return false;
-    *out = physical.to<u32>();
+[[nodiscard]] inline bool grpc_output_bounded_amount(i64 length, i64 capacity, i64* out) {
+    if (!out || length < 0 || capacity < 0) return false;
+    *out = length < capacity ? length : capacity;
     return true;
 }
 inline void grpc_consume_output(GrpcExchange& x, bool from_client, i64 length) {
@@ -915,19 +913,16 @@ inline void grpc_consume_output(GrpcExchange& x, bool from_client, i64 length) {
         if (!ws_h2_consume_output(x, from_client, length) || !ws_h2_process(x, from_client))
             x.failure = 13;
     } else {
-        range_int<0, __int128_t{UINT32_MAX} + 1> physical_length;
-        if (!physical_length.try_set(length) ||
-            !grpc_pop(from_client ? x.upload : x.download,
+        if (!grpc_pop(from_client ? x.upload : x.download,
                       from_client ? &x.upload_len : &x.download_len,
-                      physical_length.to<u32>())) {
+                      length)) {
             x.failure = 13;
             return;
         }
         Connection* owner = from_client ? x.downstream : x.upstream;
         if (owner && owner->h2 && !owner->h2->grpc.websocket_http1 &&
             !owner->h2->grpc.websocket_http1_downstream &&
-            !owner->h2->consume_data(from_client ? x.downstream_stream : x.upstream_stream,
-                                     physical_length.to<u32>()))
+            !owner->h2->consume_data(from_client ? x.downstream_stream : x.upstream_stream, length))
             x.failure = 13;
     }
 }
@@ -1764,14 +1759,16 @@ void grpc_kick_downstream(Loop* loop, Connection& down) {
 template <typename Loop>
 void grpc_request_data(
     Loop* loop, Connection& down, GrpcExchange& x, const u8* data, u32 len, bool end) {
-    const bool kCounted = grpc_count_bytes(&x.request_bytes, len);
+    constexpr i64 kCapacity = sizeof(x.upload);
+    range_int<0, kCapacity + 1> previous;
+    const bool kValidPrevious = previous.try_set(x.upload_len);
+    const bool kCounted = kValidPrevious && grpc_count_bytes(&x.request_bytes, len);
     if (x.failure || !x.upstream) {
         if (!kCounted && !x.failure) x.failure = 13;
         if (!down.h2->consume_data(x.downstream_stream, len) && !x.failure) x.failure = 13;
         return;
     }
-    constexpr i64 kCapacity = sizeof(x.upload);
-    const auto kBuffered = range_int(x.upload_len) + range_int(len);
+    const auto kBuffered = previous + range_int(len);
     if (!kCounted || kBuffered.value() > kCapacity ||
         (x.has_request_length &&
          (x.expected_request_bytes < 0 ||
@@ -1783,8 +1780,8 @@ void grpc_request_data(
         grpc_detach_upstream_exchange(loop, *x.upstream->h2, x);
         return;
     }
-    if (len) __builtin_memcpy(x.upload + range_int{x.upload_len}.index(), data, len);
-    x.upload_len = kBuffered.min(range_int<kCapacity, kCapacity + 1>{}).to<u32>();
+    if (len) __builtin_memcpy(x.upload + previous.index(), data, len);
+    x.upload_len = kBuffered.value();
     if (x.ws) {
         if (!ws_h2_process(x, true)) x.failure = 13;
         if (end) ws_h2_eof(x, true);

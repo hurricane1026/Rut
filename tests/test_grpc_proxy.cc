@@ -4121,6 +4121,34 @@ TEST(grpc_proxy, response_content_length_is_validated_across_grpc_end_states) {
     run(terminal_headers, 4, true, nullptr, 0, false, nullptr, 0, 13, false);
 }
 
+TEST(grpc_proxy, invalid_upload_buffer_does_not_count_or_copy) {
+    for (i64 invalid : {i64{-1}, i64{GrpcExchange::kWindow + 1}}) {
+        GrpcDriveFixture loop;
+        Connection down;
+        Connection up;
+        down.reset();
+        up.reset();
+        Http2Conn downstream;
+        Http2Conn upstream;
+        downstream.init();
+        upstream.init_client();
+        down.h2 = &downstream;
+        up.h2 = &upstream;
+        GrpcExchange exchange;
+        exchange.init();
+        exchange.upstream = &up;
+        exchange.upload_len = invalid;
+        exchange.request_bytes = 7;
+        exchange.upload[0] = 0x5a;
+        const u8 byte = 0x7f;
+        grpc_request_data(&loop, down, exchange, &byte, 1, false);
+        CHECK_EQ(exchange.failure, 13u);
+        CHECK_EQ(exchange.request_bytes, 7u);
+        CHECK_EQ(exchange.upload_len, invalid);
+        CHECK_EQ(exchange.upload[0], 0x5au);
+    }
+}
+
 TEST(grpc_proxy, rejected_response_data_returns_connection_credit) {
     auto run = [&_tc](u32 buffered, bool corrupt_accounting) {
         GrpcDriveFixture loop;

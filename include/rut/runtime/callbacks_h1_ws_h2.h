@@ -159,13 +159,14 @@ void h1ws_h2_drive(Loop* loop, Connection& c) {
         i64 length = 0;
         const u8* output = grpc_output(*x, false, &length);
         if (length) {
-            u32 kAmount = 0;
-            if (!grpc_output_bounded_amount(length, c.send_buf.capacity_u32(), &kAmount)) {
+            i64 kAmount = 0;
+            if (!grpc_output_bounded_amount(length, c.send_buf.capacity(), &kAmount)) {
                 g.busy = false;
                 loop->close_conn(c);
                 return;
             }
-            if (!grpc_count_bytes(&x->staged_response_bytes, kAmount)) {
+            if (!grpc_count_bytes(&x->staged_response_bytes,
+                                  range_int(kAmount).max(range_constant<0>()).to_u64())) {
                 g.busy = false;
                 loop->close_conn(c);
                 return;
@@ -232,13 +233,14 @@ void h1ws_h2_received(void* lp, Connection& c, IoEvent ev) {
         return;
     }
     constexpr i64 kCapacity = sizeof(x->upload);
-    const auto kAvailable = range_int<kCapacity, kCapacity + 1>{} - range_int(x->upload_len);
-    if (kAvailable.value() < 0) {
+    range_int<0, kCapacity + 1> previous;
+    if (!previous.try_set(x->upload_len)) {
         loop->close_conn(c);
         return;
     }
+    const auto kAvailable = range_constant<kCapacity>() - previous;
     g.busy = true;
-    u32 length = kAvailable.max(range_int<0, 1>{}).to<u32>();
+    u32 length = kAvailable.to<u32>();
     if (length > c.recv_buf.len()) length = c.recv_buf.len();
     if (length) {
         const bool kEnd = g.websocket_http1_eof && length == c.recv_buf.len();
@@ -258,7 +260,7 @@ void h1ws_h2_received(void* lp, Connection& c, IoEvent ev) {
             x->request_end = true;
         if (x->upstream) grpc_drive_upstream(loop, *x->upstream);
     }
-    if (g.websocket_http1_eof || c.recv_buf.len() || x->upload_len == sizeof(x->upload)) {
+    if (g.websocket_http1_eof || c.recv_buf.len() || x->upload_len == kCapacity) {
         if (!h2ws_h1_pause(loop, c)) {
             g.busy = false;
             loop->close_conn(c);

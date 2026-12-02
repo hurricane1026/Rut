@@ -105,13 +105,21 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
         c.send_buf.append_up_to_capacity(x->request_headers, n);
         x->request_headers_sent = true;
     } else if (x->ws_accepted && output_len) {
-        if (!grpc_output_bounded_amount(output_len, c.send_buf.capacity_u32(), &n)) {
+        i64 amount = 0;
+        if (!grpc_output_bounded_amount(output_len, c.send_buf.capacity(), &amount)) {
             g.busy = false;
             loop->close_conn(c);
             return;
         }
-        c.send_buf.append_up_to_capacity(output, n);
-        grpc_consume_output(*x, true, n);
+        range_int<0, __int128_t{UINT32_MAX} + 1> send_amount;
+        if (!send_amount.try_set(amount)) {
+            g.busy = false;
+            loop->close_conn(c);
+            return;
+        }
+        n = send_amount.to<u32>();
+        c.send_buf.append_up_to_capacity(output, amount);
+        grpc_consume_output(*x, true, amount);
     } else if (x->ws_accepted && !x->upload_len && x->request_end && !x->request_end_sent) {
         if (c.tls_active) {
             if constexpr (requires { loop->submit_ws_tls_shutdown(c); }) {
@@ -316,10 +324,17 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
         c.is_ws_tunnel = x->ws_accepted;
         c.consume_request_receive_buffer(parser.header_end);
     }
-    while (g.websocket_http1_headers && !x->response_end && c.recv_buf.len() &&
-           x->download_len < sizeof(x->download)) {
+    constexpr i64 kDownloadCapacity = sizeof(x->download);
+    if (x->download_len < 0 || x->download_len > kDownloadCapacity) x->failure = 13;
+    while (g.websocket_http1_headers && !x->response_end && !x->failure && c.recv_buf.len() &&
+           x->download_len < kDownloadCapacity) {
         constexpr i64 kCapacity = sizeof(x->download);
-        const auto kAvailable = range_int<kCapacity, kCapacity + 1>{} - range_int(x->download_len);
+        range_int<0, kCapacity + 1> previous;
+        if (!previous.try_set(x->download_len)) {
+            x->failure = 13;
+            break;
+        }
+        const auto kAvailable = range_constant<kCapacity>() - previous;
         u32 n = kAvailable.max(range_int<0, 1>{}).to<u32>();
         if (n > c.recv_buf.len()) n = c.recv_buf.len();
         u32 consumed = n, start = 0, produced = n;
@@ -350,17 +365,16 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
                 break;
             }
         }
-        u32 buffered;
-        if (!(range_int(x->download_len) + range_int(produced)).to(&buffered) ||
-            buffered > kCapacity) {
+        const auto buffered = previous + range_int(produced);
+        if (buffered.value() > kCapacity) {
             x->failure = 13;
             break;
         }
         if (produced)
-            __builtin_memcpy(x->download + range_int{x->download_len}.template to<i64>(),
+            __builtin_memcpy(x->download + previous.index(),
                              c.recv_buf.data() + range_int{start}.template to<i64>(),
                              produced);
-        x->download_len = buffered;
+        x->download_len = buffered.value();
         if (x->ws && x->ws_accepted && !ws_h2_process(*x, false)) x->failure = 13;
         c.consume_request_receive_buffer(consumed);
         if (!x->ws_accepted && c.resp_body_mode == BodyMode::ContentLength &&
@@ -382,7 +396,7 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
     }
     Connection* down = x->downstream;
     if (g.websocket_http1_eof || c.recv_buf.len() || x->response_end ||
-        x->download_len == sizeof(x->download)) {
+        x->download_len == kDownloadCapacity) {
         if (!h2ws_h1_pause(loop, c)) {
             g.busy = false;
             loop->close_conn(c);
