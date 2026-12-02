@@ -10,8 +10,9 @@ inline constexpr u32 kUuidRequestBudget = 256 * 1024;
 // publishes a partial UUID. Reader injection keeps failure/vector tests local.
 template <typename ReadEntropy>
 bool generate_uuid(char (&out)[kUuidTextLength], ReadEntropy read_entropy) {
-    u8 bytes[16]{};
-    if (read_entropy(bytes, sizeof(bytes)) != i32{sizeof(bytes)}) return false;
+    constexpr i64 kEntropyBytes = 16;
+    u8 bytes[kEntropyBytes]{};
+    if (read_entropy(bytes, sizeof(bytes)) != kEntropyBytes) return false;
     // RFC 9562 UUID v4: 122 random bits, version 4, RFC variant 10xx.
     bytes[6] = static_cast<u8>((bytes[6] & 0x0f) | 0x40);
     bytes[8] = static_cast<u8>((bytes[8] & 0x3f) | 0x80);
