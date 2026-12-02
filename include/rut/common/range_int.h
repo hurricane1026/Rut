@@ -148,6 +148,17 @@ public:
         }
     }
 
+    // Set a value only when it does not exceed a bounded limit.
+    // The limit's upper bound proves the destination can store the value.
+    template <i64 ValueBegin, __int128_t ValueEnd, i64 LimitBegin, __int128_t LimitEnd>
+        requires(ValueBegin >= Begin && LimitEnd <= End)
+    [[nodiscard]] constexpr bool try_set_at_most(range_int<ValueBegin, ValueEnd> value,
+                                                 range_int<LimitBegin, LimitEnd> limit) {
+        if (value.value() > limit.value()) return false;
+        value_ = value.value();
+        return true;
+    }
+
     [[nodiscard]] constexpr bool try_set(bool) = delete;
     [[nodiscard]] constexpr bool try_set(char) = delete;
     [[nodiscard]] constexpr bool try_set(wchar_t) = delete;
@@ -248,6 +259,21 @@ public:
             constexpr i64 kMax = kLimit - 1;
             if (value_ < kMin || value_ > kMax) return false;
         }
+        *out = value_;
+        return true;
+    }
+
+    // Write only if the unsigned ABI type can represent the value.
+    template <typename T>
+        requires(__is_same(T, unsigned char) || __is_same(T, unsigned short) ||
+                 __is_same(T, unsigned int) || __is_same(T, unsigned long) ||
+                 __is_same(T, unsigned long long))
+    [[nodiscard]] constexpr bool try_to_unsigned(T* out) const {
+        constexpr auto kLimit = __int128_t{1} << (sizeof(T) * __CHAR_BIT__);
+        if constexpr (Begin < 0)
+            if (value_ < 0) return false;
+        if constexpr (End > kLimit)
+            if (value_ >= kLimit) return false;
         *out = value_;
         return true;
     }

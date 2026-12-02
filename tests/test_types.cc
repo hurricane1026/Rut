@@ -10,6 +10,23 @@
 
 using namespace rut;
 
+constexpr bool unsigned_abi_conversion_checks() {
+    unsigned int narrow = 17;
+    range_int<-1, 2> signed_value;
+    if (signed_value.try_to_unsigned(&narrow) || narrow != 17) return false;
+    if (!signed_value.try_set(1) || !signed_value.try_to_unsigned(&narrow) || narrow != 1)
+        return false;
+    range_int<0> wide;
+    if (!wide.try_set(UINT32_MAX) || !wide.try_to_unsigned(&narrow) || narrow != UINT32_MAX)
+        return false;
+    const auto above_u32 = range_int{UINT32_MAX} + range_int<1, 2>{};
+    if (!wide.try_set(above_u32.value())) return false;
+    if (wide.try_to_unsigned(&narrow) || narrow != UINT32_MAX) return false;
+    unsigned long long large = 0;
+    return wide.try_to_unsigned(&large) && large == (1ULL << 32);
+}
+static_assert(unsigned_abi_conversion_checks());
+
 template <i64 Alignment, typename T>
 concept CanAlignUp = requires(T value) { align_up<Alignment>(value); };
 
@@ -24,6 +41,27 @@ static_assert(align_up<3>(range_int<0, 1>{}).value() == 0);
 static_assert(align_up<3>(range_int<3, 4>{}).value() == 3);
 static_assert(align_up<3>(range_int<4, 5>{}).value() == 6);
 static_assert(align_up<8>(range_int<INT64_MAX - 7, INT64_MAX - 6>{}).value() == INT64_MAX - 7);
+
+template <typename Destination, typename Value, typename Limit>
+concept CanSetAtMost = requires(Destination destination, Value value, Limit limit) {
+    destination.try_set_at_most(value, limit);
+};
+static_assert(CanSetAtMost<range_int<0, 11>, range_int<0, 21>, range_int<0, 11>>);
+static_assert(!CanSetAtMost<range_int<0, 11>, range_int<-1, 21>, range_int<0, 11>>);
+static_assert(!CanSetAtMost<range_int<0, 11>, range_int<0, 21>, range_int<0, 12>>);
+
+constexpr bool bounded_limit_set_checks() {
+    range_int<0, 11> result;
+    if (!result.try_set(7)) return false;
+    range_int<0, 21> value;
+    if (!value.try_set(8)) return false;
+    if (result.try_set_at_most(value, range_int<6, 7>{})) return false;
+    if (result.value() != 7) return false;
+    if (!value.try_set(6)) return false;
+    if (!result.try_set_at_most(value, range_int<6, 7>{})) return false;
+    return result.value() == 6;
+}
+static_assert(bounded_limit_set_checks());
 
 TEST(range_int, align_up_checks_admission_before_rounding) {
     range_int<0, kI64ExclusiveEnd - 4095> input;

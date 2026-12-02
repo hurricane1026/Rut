@@ -11,11 +11,16 @@
 using namespace rut;
 using rut::test_fault::ScopedMemoryFault;
 
+static_assert(align_up<4096>(ArenaBytes::constant<kArenaMaxBytes>()).value() == kArenaMaxBytes);
+static_assert((ArenaBytes::constant<kArenaMaxBytes>() + ArenaBytes::constant<kArenaMaxBytes>())
+                  .value() == 2 * kArenaMaxBytes);
+
 struct ShortArenaBackend {
     alignas(16) u8 storage[64];
     u32 acquire_count = 0;
     u32 release_count = 0;
     i64 reported_size = 1;
+    i64 released_size = 0;
 
     ShortArenaBackend() {
         for (u8& byte : storage) byte = 0xa5;
@@ -27,7 +32,10 @@ struct ShortArenaBackend {
         ++acquire_count;
         return storage;
     }
-    void release(u8*, i64) { ++release_count; }
+    void release(u8*, i64 size) {
+        released_size = size;
+        ++release_count;
+    }
 };
 
 struct UndersizedArenaBackend {
@@ -71,6 +79,7 @@ TEST(arena, array_count_is_checked_and_wide_before_backend) {
     CHECK_EQ(arena.alloc_array<u8>(i64{-1}), nullptr);
     CHECK_EQ(arena.alloc_array<u8>(UINT64_MAX), nullptr);
     CHECK_EQ(arena.alloc_array<u64>(INT64_MAX), nullptr);
+    CHECK_EQ(arena.alloc_array<u8>(u64{kArenaMaxBytes} + 1), nullptr);
     CHECK_EQ(arena.backend.calls, 1u);
     CHECK_EQ(arena.alloc_array<u8>((u64{1} << 32) + 1), nullptr);
     CHECK_GT(arena.backend.requested, i64{1} << 32);
@@ -92,14 +101,14 @@ struct TotalOverflowBackend {
     void release(u8*, i64) { ++releases; }
 };
 
-TEST(arena, total_overflow_releases_block_without_publication) {
+TEST(arena, total_cap_releases_block_without_publication) {
     Arena<TotalOverflowBackend> arena;
     REQUIRE(arena.init().has_value());
     auto* original = arena.current;
-    REQUIRE(arena.total_allocated.try_set(INT64_MAX - 32));
+    REQUIRE(arena.total_allocated.try_set(kArenaMaxBytes - 32));
     CHECK_EQ(arena.alloc(128), nullptr);
     CHECK_EQ(arena.current, original);
-    CHECK_EQ(arena.total_allocated.value(), INT64_MAX - 32);
+    CHECK_EQ(arena.total_allocated.value(), kArenaMaxBytes - 32);
     CHECK_EQ(arena.backend.releases, 1u);
     for (u8 byte : arena.backend.storage[1]) CHECK_EQ(byte, 0);
     arena.destroy();
@@ -107,17 +116,21 @@ TEST(arena, total_overflow_releases_block_without_publication) {
     CHECK_EQ(arena.space_allocated(), 0u);
 }
 
-TEST(arena, mmap_default_rejects_out_of_signed_range) {
+TEST(arena, mmap_rejects_sizes_outside_cap) {
     MmapBackend backend;
     CHECK(!backend.init(UINT64_MAX).has_value());
     CHECK_EQ(backend.default_block_size.value(), 4096);
+    CHECK(backend.init(kArenaMaxBytes).has_value());
+    CHECK(!backend.init(u64{kArenaMaxBytes} + 1).has_value());
+    CHECK_EQ(backend.default_block_size.value(), kArenaMaxBytes);
+    REQUIRE(backend.init(4096).has_value());
     i64 reported = 42;
     errno = 0;
-    CHECK_EQ(backend.acquire(INT64_MAX, &reported), nullptr);
+    CHECK_EQ(backend.acquire(kArenaMaxBytes + 1, &reported), nullptr);
     CHECK_EQ(errno, EOVERFLOW);
     CHECK_EQ(reported, 42);
     errno = 0;
-    CHECK_EQ(backend.acquire(INT64_MAX - 4094, &reported), nullptr);
+    CHECK_EQ(backend.acquire(INT64_MAX, &reported), nullptr);
     CHECK_EQ(errno, EOVERFLOW);
     CHECK_EQ(reported, 42);
     const i64 invalid_sizes[] = {-1, -INT64_MAX - 1};
@@ -139,6 +152,10 @@ TEST(arena, mmap_default_rejects_out_of_signed_range) {
     CHECK_EQ(errno, EOVERFLOW);
     memory[0] = 0x5a;
     CHECK_EQ(memory[0], 0x5a);
+    errno = 0;
+    backend.release(memory, kArenaMaxBytes + 1);
+    CHECK_EQ(errno, EOVERFLOW);
+    CHECK_EQ(memory[0], 0x5a);
     backend.release(memory, reported);
 #ifdef __linux__
     unsigned char resident = 0;
@@ -153,6 +170,17 @@ TEST(block, short_backend_block_is_rejected_before_header_write) {
     CHECK(!arena.init().has_value());
     CHECK_EQ(arena.backend.acquire_count, 1u);
     CHECK_EQ(arena.backend.release_count, 1u);
+    CHECK_EQ(arena.current, nullptr);
+    CHECK_EQ(arena.total_allocated.value(), 0);
+    for (u8 byte : arena.backend.storage) CHECK_EQ(byte, 0xa5);
+}
+
+TEST(block, backend_over_cap_block_size_is_rejected) {
+    Arena<ShortArenaBackend> arena;
+    arena.backend.reported_size = kArenaMaxBytes + 1;
+    CHECK(!arena.init().has_value());
+    CHECK_EQ(arena.backend.release_count, 1u);
+    CHECK_EQ(arena.backend.released_size, kArenaMaxBytes + 1);
     CHECK_EQ(arena.current, nullptr);
     CHECK_EQ(arena.total_allocated.value(), 0);
     for (u8 byte : arena.backend.storage) CHECK_EQ(byte, 0xa5);
@@ -361,6 +389,8 @@ TEST(arena, requests_outside_signed_block_range_do_not_acquire_or_advance) {
     auto* first = arena.current;
     constexpr i64 kSignedMax = INT64_MAX;
     CHECK_EQ(arena.alloc(-1), nullptr);
+    CHECK_EQ(arena.alloc(kArenaMaxBytes + 1), nullptr);
+    CHECK_EQ(arena.alloc(kArenaMaxBytes), nullptr);  // Block header exceeds the cap.
     CHECK_EQ(arena.alloc(kSignedMax), nullptr);      // Alignment exceeds i64.
     CHECK_EQ(arena.alloc(kSignedMax - 7), nullptr);  // Block header exceeds i64.
     CHECK_EQ(arena.alloc(u64{kSignedMax}), nullptr);
@@ -671,13 +701,20 @@ TEST(arena, space_used_reports_invalid_accounting) {
     const i64 corrupted = -1;
     __builtin_memcpy(&block.used, &corrupted, sizeof(corrupted));
     CHECK_EQ(arena.space_used(), MmapArena::kInvalidSpaceUsed);
+    REQUIRE(block.used.try_set(0));
+    const i64 too_large = kArenaMaxBytes + 1;
+    __builtin_memcpy(&block.size, &too_large, sizeof(too_large));
+    CHECK_EQ(arena.space_used(), MmapArena::kInvalidSpaceUsed);
+    REQUIRE(block.size.try_set(MmapArena::Block::kHeaderSize));
+    __builtin_memcpy(&block.used, &too_large, sizeof(too_large));
+    CHECK_EQ(arena.space_used(), MmapArena::kInvalidSpaceUsed);
 }
-TEST(arena, space_used_sum_overflow_is_rejected) {
+TEST(arena, space_used_sum_over_cap_is_rejected) {
     MmapArena arena;
     MmapArena::Block first{};
     MmapArena::Block second{};
-    REQUIRE(first.size.try_set(INT64_MAX));
-    REQUIRE(first.used.try_set(INT64_MAX - MmapArena::Block::kHeaderSize));
+    REQUIRE(first.size.try_set(kArenaMaxBytes));
+    REQUIRE(first.used.try_set(kArenaMaxBytes - MmapArena::Block::kHeaderSize));
     REQUIRE(second.size.try_set(128));
     REQUIRE(second.used.try_set(64));
     second.prev = &first;
