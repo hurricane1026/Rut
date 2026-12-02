@@ -86,17 +86,16 @@ inline bool h2_prepare_forward_request(Connection& conn,
                                        const RouteConfig* config = nullptr) {
     if (synth_len > out_cap) return false;
     __builtin_memmove(out, synth, synth_len);
-    u32 header_end = 0;
-    for (u32 i = 0; range_int{i}.template to<i64>() + 3 < range_int{synth_len}.template to<i64>();
-         i++) {
-        if (out[i] == '\r' && out[range_int{i}.template to<i64>() + 1] == '\n' &&
-            out[range_int{i}.template to<i64>() + 2] == '\r' &&
-            out[range_int{i}.template to<i64>() + 3] == '\n') {
-            header_end = wrapping_add(range_int{i}.template to<u32>(), u32{4});
+    const i64 length = range_int{synth_len}.value();
+    i64 header_end_wide = 0;
+    for (i64 i = 0; i < length - 3; ++i) {
+        if (out[i] == '\r' && out[i + 1] == '\n' && out[i + 2] == '\r' && out[i + 3] == '\n') {
+            header_end_wide = i + 4;
             break;
         }
     }
-    if (header_end == 0) return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> header_end;
+    if (header_end_wide == 0 || !header_end.try_set(header_end_wide)) return false;
 
     u8* saved_slice = conn.recv_slice;
     const u32 saved_slice_capacity = conn.recv_slice_capacity;
@@ -106,7 +105,7 @@ inline bool h2_prepare_forward_request(Connection& conn,
     const RequestTransferEncoding saved_transfer_encoding = conn.req_client_transfer_encoding;
     conn.bind_request_receive_buffer(out, out_cap);
     conn.recv_buf.commit(synth_len);
-    conn.req_header_end = header_end;
+    conn.req_header_end = header_end.to<u32>();
     conn.req_initial_send_len = synth_len;
     conn.req_client_transfer_encoding = RequestTransferEncoding::None;
     bool ok = h2_apply_forward_request_overrides(conn, config);

@@ -88778,6 +88778,19 @@ TEST(http2, forward_request_applies_jit_path_and_header_overrides) {
              static_cast<u8>(RequestTransferEncoding::Unsupported));
 }
 
+TEST(http2, forward_request_scanner_rejects_short_or_incomplete_headers) {
+    Connection conn;
+    conn.reset();
+    const u8 input[] = {'\r', '\n', '\r', '\n'};
+    u8 output[sizeof(input)]{};
+    for (u32 length = 0; length < sizeof(input); ++length) {
+        u32 output_length = 99;
+        CHECK_FALSE(h2_prepare_forward_request(
+            conn, input, length, output, sizeof(output), &output_length));
+        CHECK_EQ(output_length, 99u);
+    }
+}
+
 TEST(http2, forward_request_rejects_unrepresentable_overrides) {
     Connection conn;
     conn.reset();
