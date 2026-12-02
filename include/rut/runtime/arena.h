@@ -53,8 +53,7 @@ public:
             errno = EOVERFLOW;
             return nullptr;
         }
-        constexpr auto kPadding = range_int<4095, 4096>{};
-        const auto aligned = (admitted + kPadding).divided_by<4096>().scaled_by<4096>();
+        const auto aligned = align_up<4096>(admitted);
         size_t native_size = 0;
         if (!to_native_size(aligned.value(), &native_size)) {
             errno = EOVERFLOW;
@@ -279,12 +278,7 @@ private:
     using AllocationSize = range_int<0, kI64ExclusiveEnd - (kAllocationAlignment - 1)>;
 
     [[nodiscard]] void* alloc_aligned(AllocationSize request) {
-        constexpr auto kPadding =
-            range_int<kAllocationAlignment - 1,
-                      kAllocationAlignment>::constant<kAllocationAlignment - 1>();
-        const auto padded = request + kPadding;
-        const auto kAlignedSize = padded.template divided_by<kAllocationAlignment>()
-                                      .template scaled_by<kAllocationAlignment>();
+        const auto kAlignedSize = align_up<kAllocationAlignment>(request);
         if (kAlignedSize.value() <= current->remaining()) {
             i64 next_used = 0;
             if (add_overflow(current->used.value(), kAlignedSize.value(), &next_used))

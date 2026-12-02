@@ -10,6 +10,33 @@
 
 using namespace rut;
 
+template <i64 Alignment, typename T>
+concept CanAlignUp = requires(T value) { align_up<Alignment>(value); };
+
+static_assert(CanAlignUp<1, range_int<0>>);
+static_assert(CanAlignUp<3, range_int<0, kI64ExclusiveEnd - 2>>);
+static_assert(!CanAlignUp<0, range_int<0>>);
+static_assert(!CanAlignUp<-1, range_int<0>>);
+static_assert(!CanAlignUp<INT64_MIN, range_int<0>>);
+static_assert(!CanAlignUp<3, range_int<-1, 10>>);
+static_assert(!CanAlignUp<3, range_int<0, kI64ExclusiveEnd - 1>>);
+static_assert(align_up<3>(range_int<0, 1>{}).value() == 0);
+static_assert(align_up<3>(range_int<3, 4>{}).value() == 3);
+static_assert(align_up<3>(range_int<4, 5>{}).value() == 6);
+static_assert(align_up<8>(range_int<INT64_MAX - 7, INT64_MAX - 6>{}).value() == INT64_MAX - 7);
+
+TEST(range_int, align_up_checks_admission_before_rounding) {
+    range_int<0, kI64ExclusiveEnd - 4095> input;
+    REQUIRE(input.try_set(INT64_MAX - 4095));
+    CHECK_EQ(align_up<4096>(input).value(), INT64_MAX - 4095);
+    CHECK_FALSE(input.try_set(INT64_MAX - 4094));
+    CHECK_EQ(input.value(), INT64_MAX - 4095);
+    CHECK_FALSE(input.try_set(-1));
+    CHECK_EQ(input.value(), INT64_MAX - 4095);
+    REQUIRE(input.try_set(4097));
+    CHECK_EQ(align_up<4096>(input).value(), 8192);
+}
+
 TEST(byte_span, checks_pool_boundaries) {
     const char bytes[10]{};
     const char* pool = bytes + 1;

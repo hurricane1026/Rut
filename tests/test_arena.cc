@@ -116,6 +116,10 @@ TEST(arena, mmap_default_rejects_out_of_signed_range) {
     CHECK_EQ(backend.acquire(INT64_MAX, &reported), nullptr);
     CHECK_EQ(errno, EOVERFLOW);
     CHECK_EQ(reported, 42);
+    errno = 0;
+    CHECK_EQ(backend.acquire(INT64_MAX - 4094, &reported), nullptr);
+    CHECK_EQ(errno, EOVERFLOW);
+    CHECK_EQ(reported, 42);
     const i64 invalid_sizes[] = {-1, -INT64_MAX - 1};
     for (const i64 invalid : invalid_sizes) {
         errno = 0;

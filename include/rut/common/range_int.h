@@ -280,6 +280,16 @@ public:
     }
 };
 
+// Round a nonnegative range up to a positive alignment. The entire input range
+// must admit adding Alignment - 1 without i64 overflow, even for already
+// aligned values; zero rounds to zero. The result retains its proven bounds.
+template <i64 Alignment, i64 Begin, __int128_t End>
+    requires(Alignment > 0 && Begin >= 0 && End <= kI64ExclusiveEnd - (__int128_t{Alignment} - 1))
+[[nodiscard]] constexpr auto align_up(range_int<Begin, End> value) {
+    constexpr auto kPadding = range_int<Alignment - 1, Alignment>{};
+    return (value + kPadding).template divided_by<Alignment>().template scaled_by<Alignment>();
+}
+
 // Constructing from a native integer carries exactly the source type's range.
 template <detail::RangeSource T>
 range_int(T) -> range_int<detail::kRangeSourceBegin<T>, detail::kRangeSourceEnd<T>>;
