@@ -99,10 +99,10 @@ concept WideVectorApi = requires {
 static_assert(WideVectorApi<BufferedSendVector>, "Buffered send violates wide byte domain");
 
 // Wide metadata is tested without dereferencing or advancing across a fake span.
-consteval bool vector_wide_domain_contract() {
+[[nodiscard]] consteval bool vector_wide_domain_contract() {
     u8 first[2]{};
     u8 second[2]{};
-    constexpr i64 kWide = i64{UINT32_MAX} + 1;
+    constexpr i64 kWide = (range_int{UINT32_MAX} + range_int<1, 2>{}).value();
     BufferedSendVector v{};
     if (!v.bind(first, kWide, second, 1) || v.first_size != kWide || v.total_size != kWide + 1 ||
         !v.matches(first, kWide + 1))

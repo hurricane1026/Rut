@@ -124,10 +124,14 @@ struct BufferedSendVector {
             if (after == 0) ++next_index;
         }
         if (unsent != 0) return false;
+        range_int<0, 3> published_index;
+        if (!published_index.try_set(next_index)) return false;
         parts[0] = next_parts[0];
         parts[1] = next_parts[1];
-        message.msg_iov = parts + next_index;
-        message.msg_iovlen = next_index == 0 ? 2 : next_index == 1 ? 1 : 0;
+        message.msg_iov = parts + published_index.index();
+        message.msg_iovlen = published_index.value() == 0   ? 2
+                             : published_index.value() == 1 ? 1
+                                                            : 0;
         return true;
     }
 };
