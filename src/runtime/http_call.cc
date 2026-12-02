@@ -269,12 +269,12 @@ void HttpCallWorker::stop() {
     storage.destroy();
     slots = nullptr;
 }
-void HttpCallWorker::cancel(u32 connection, u64 generation) {
+void HttpCallWorker::cancel(ConnectionId connection_id, u64 generation) {
     if (!started) return;
     for (u32 i = 0; i < kCapacity; ++i) {
         auto& slot = slots[i];
         u32 state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
-        if (state == Empty || slot.connection != connection ||
+        if (state == Empty || slot.connection_id.value() != connection_id.value() ||
             (generation && slot.generation != generation))
             continue;
         while (
@@ -284,31 +284,32 @@ void HttpCallWorker::cancel(u32 connection, u64 generation) {
         }
     }
 }
-[[nodiscard]] HttpCallReply HttpCallWorker::call(u32 connection,
+[[nodiscard]] HttpCallReply HttpCallWorker::call(ConnectionId connection_id,
                                                  u64 generation,
                                                  const HttpsEndpoint& endpoint,
                                                  Str request,
                                                  u64 now,
-                                                 u32 timeout) {
+                                                 TimeoutMs timeout_ms) {
     HttpCallReply reply;
-    if (!started || !generation || !now || !timeout || timeout > 60000) return reply;
+    if (!started || !generation || !now) return reply;
     Slot* found = nullptr;
     for (u32 i = 0; i < kCapacity; ++i) {
         auto& slot = slots[i];
         const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
-        if (state == Empty || state == Cancelled || slot.connection != connection) continue;
+        if (state == Empty || state == Cancelled ||
+            slot.connection_id.value() != connection_id.value())
+            continue;
         if (slot.generation == generation)
             found = &slot;
         else
-            cancel(connection, slot.generation);
+            cancel(connection_id, slot.generation);
     }
-    using Milliseconds = range_int<0, UINT32_MAX + 1LL>;
-    Milliseconds elapsed_ms;
+    range_int<0, kMaxTimeoutMs> elapsed_ms;
     if (found) {
         u64 elapsed;
-        if (now < found->started || sub_overflow(now, found->started, &elapsed) ||
-            elapsed >= found->timeout || !elapsed_ms.try_set(elapsed)) {
-            cancel(connection, generation);
+        if (sub_overflow(now, found->started, &elapsed) || !elapsed_ms.try_set(elapsed) ||
+            elapsed_ms.value() >= found->timeout_ms.value()) {
+            cancel(connection_id, generation);
             reply.status = -2;
             return reply;
         }
@@ -329,10 +330,10 @@ void HttpCallWorker::cancel(u32 connection, u64 generation) {
                 return reply;
             }
             slot.endpoint = endpoint;
-            slot.connection = connection;
+            slot.connection_id = connection_id;
             slot.generation = generation;
             slot.started = now;
-            slot.timeout = timeout;
+            slot.timeout_ms = timeout_ms;
             slot.reply = {};
             found = &slot;
             __atomic_store_n(&slot.state, u32{Queued}, __ATOMIC_RELEASE);
@@ -345,7 +346,7 @@ void HttpCallWorker::cancel(u32 connection, u64 generation) {
     }
     reply.status = INT32_MIN;
     // Any existing slot with elapsed >= timeout returned above.
-    const auto kRemaining = range_int{found->timeout} - elapsed_ms;
+    const auto kRemaining = found->timeout_ms - elapsed_ms;
     reply.retry_ms = kRemaining.min(range_int<10, 11>{}).max(range_int<0, 1>{}).to<u32>();
     return reply;
 }
@@ -382,7 +383,7 @@ void HttpCallWorker::run() {
                 fetch.~HttpsFetch();
                 ::new (&fetch) HttpsFetch();
                 if (!fetch.init_callout(slot.endpoint, {slot.request, slot.length}) ||
-                    !fetch.start(slot.started, slot.timeout))
+                    !fetch.start(slot.started, slot.timeout_ms.to<u32>()))
                     fetch.cancel();
             }
             fetch.advance(jwt_monotonic_ms());

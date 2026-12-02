@@ -84,7 +84,8 @@ void PasswordGateway::stop() {
 }
 void PasswordGateway::cancel(u32 connection) {
     net_clients.cancel(connection);
-    http_calls.cancel(connection);
+    HttpCallWorker::ConnectionId connection_id;
+    if (connection_id.try_set(connection)) http_calls.cancel(connection_id);
     forward_auth.cancel(connection);
     for (auto& entry : entries) {
         if (!entry.active || entry.connection != connection) continue;
@@ -94,7 +95,8 @@ void PasswordGateway::cancel(u32 connection) {
 }
 void PasswordGateway::cancel_request(u32 connection, u64 generation) {
     net_clients.cancel(connection, generation);
-    http_calls.cancel(connection, generation);
+    HttpCallWorker::ConnectionId connection_id;
+    if (connection_id.try_set(connection)) http_calls.cancel(connection_id, generation);
     forward_auth.cancel(connection, generation);
     for (auto& entry : entries) {
         if (!entry.active || entry.connection != connection || entry.generation != generation)
@@ -206,8 +208,11 @@ HttpCallReply http_call_for_request(void* connection,
     const auto generation = auth_request_generation(connection);
     if (!generation) return {};
     const auto& conn = *static_cast<ConnectionBase*>(connection);
+    HttpCallWorker::ConnectionId connection_id;
+    HttpCallWorker::TimeoutMs timeout;
+    if (!connection_id.try_set(conn.id) || !timeout.try_set(timeout_ms)) return {};
     auto reply = current_gateway->http_calls.call(
-        conn.id, generation, endpoint, request, monotonic_us() / 1000, timeout_ms);
+        connection_id, generation, endpoint, request, monotonic_us() / 1000, timeout);
     if (reply.status == NetReply::kPending) current_pending = true;
     return reply;
 }

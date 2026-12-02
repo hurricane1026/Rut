@@ -1166,15 +1166,35 @@ TEST(https_fetch, callout_worker_deadline_capacity_cancellation_and_owned_result
     const auto endpoint = origin.endpoint();
     const auto request = lit_str(R"({"method":"GET"})");
     const auto now = jwt_monotonic_ms();
-    for (u32 i = 1; i <= HttpCallWorker::kCapacity; ++i)
-        CHECK_EQ(worker.call(i, 1, endpoint, request, now, 3000).status,
+    using ConnectionId = HttpCallWorker::ConnectionId;
+    using TimeoutMs = HttpCallWorker::TimeoutMs;
+    constexpr auto kFirst = ConnectionId::constant<1>();
+    constexpr auto kTimeout = TimeoutMs::constant<3000>();
+    for (u32 i = 1; i <= HttpCallWorker::kCapacity; ++i) {
+        ConnectionId connection_id;
+        REQUIRE(connection_id.try_set(i));
+        CHECK_EQ(worker.call(connection_id, 1, endpoint, request, now, kTimeout).status,
                  static_cast<i32>(0x80000000u));
-    CHECK_EQ(worker.call(100, 1, endpoint, request, now, 3000).status, -3);
-    CHECK_EQ(worker.call(1, 1, endpoint, {}, now + 3000, 60000).status, -2);
-    for (u32 i = 2; i <= HttpCallWorker::kCapacity; ++i) worker.cancel(i);
+    }
+    CHECK_EQ(worker.call(ConnectionId::constant<100>(), 1, endpoint, request, now, kTimeout).status,
+             -3);
+    CHECK_EQ(worker
+                 .call(kFirst,
+                       1,
+                       endpoint,
+                       {},
+                       now + 3000,
+                       TimeoutMs::constant<HttpCallWorker::kMaxTimeoutMs>())
+                 .status,
+             -2);
+    for (u32 i = 2; i <= HttpCallWorker::kCapacity; ++i) {
+        ConnectionId connection_id;
+        REQUIRE(connection_id.try_set(i));
+        worker.cancel(connection_id);
+    }
     HttpCallReply reply;
     for (u32 i = 0; i < 3000; ++i) {
-        reply = worker.call(1, 2, endpoint, request, jwt_monotonic_ms(), 3000);
+        reply = worker.call(kFirst, 2, endpoint, request, jwt_monotonic_ms(), kTimeout);
         if (reply.status == 0) break;
         CHECK(reply.status == -3 || reply.status == static_cast<i32>(0x80000000u));
         usleep(1000);
@@ -1184,7 +1204,7 @@ TEST(https_fetch, callout_worker_deadline_capacity_cancellation_and_owned_result
     CHECK(strstr(reply.document, "\"status\":403") != nullptr);
     CHECK(strstr(reply.document, "\"x-role\":[\"reader\",\"writer\"]") != nullptr);
     worker.stop();
-    CHECK_EQ(worker.call(1, 3, endpoint, request, jwt_monotonic_ms(), 3000).status, -1);
+    CHECK_EQ(worker.call(kFirst, 3, endpoint, request, jwt_monotonic_ms(), kTimeout).status, -1);
     REQUIRE(worker.start().has_value());
     worker.stop();
 }
