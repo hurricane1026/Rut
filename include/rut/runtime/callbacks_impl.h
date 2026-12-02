@@ -917,15 +917,8 @@ void on_probe_response(void* lp, Connection& conn, IoEvent ev) {
             (target->hc_unhealthy_statuses.empty() && !target->hc_thresholds.classified()) ||
             status != ParseStatus::Complete || resp.status_code >= 200 || resp.status_code == 101)
             break;
-        const u32 remaining =
-            wrapping_sub(range_int{conn.upstream_recv_buf.len()}.template to<u32>(),
-                         range_int{parser.header_end}.template to<u32>());
-        const u8* src =
-            conn.upstream_recv_buf.data() + range_int{parser.header_end}.template to<i64>();
-        conn.upstream_recv_buf.reset();
-        __builtin_memmove(conn.upstream_recv_buf.write_ptr(), src, remaining);
-        conn.upstream_recv_buf.commit(remaining);
-        if (remaining == 0) {
+        conn.upstream_recv_buf.consume(parser.header_end);
+        if (conn.upstream_recv_buf.len() == 0) {
             if (ev.result <= 0) break;
             if (!loop->submit_recv_upstream(conn)) free_probe_conn(loop, conn);
             return;
