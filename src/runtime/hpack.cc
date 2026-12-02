@@ -181,7 +181,7 @@ constexpr HuffFsm kFsm = build_fsm();
 
 }  // namespace
 
-[[nodiscard]] u32 decode_integer(const u8* in, u32 len, u8 prefix_bits, u32* out) {
+[[nodiscard]] u32 decode_u32_integer(const u8* in, u32 len, u8 prefix_bits, u32* out) {
     if (len == 0 || prefix_bits == 0 || prefix_bits > 8) return 0;
     // RUT_INTEGER_RANGE: the validated prefix is at most one octet.
     const u32 kMask = ~(~u32{0} << prefix_bits);
@@ -294,7 +294,7 @@ constexpr HuffFsm kFsm = build_fsm();
     if (len == 0) return 0;
     const bool kHuffman = (in[0] & 0x80) != 0;
     u32 slen = 0;
-    const u32 kHdr = decode_integer(in, len, 7, &slen);
+    const u32 kHdr = decode_u32_integer(in, len, 7, &slen);
     if (kHdr == 0) return 0;
     const auto kConsumed = range_int(kHdr) + range_int(slen);
     if (kConsumed.value() > len) return 0;  // truncated payload
@@ -619,7 +619,7 @@ void DynamicTable::init(u32 settings_max) {
         if (kByte & 0x80) {
             // §6.1 Indexed Header Field.
             u32 idx = 0;
-            const u32 kC = decode_integer(in + pos, input_length, 7, &idx);
+            const u32 kC = decode_u32_integer(in + pos, input_length, 7, &idx);
             if (kC == 0 || idx == 0) return false;
             pos += range_int{kC}.template to<i64>();
             Str name, value;
@@ -631,7 +631,7 @@ void DynamicTable::init(u32 settings_max) {
         if (kByte & 0x20 && !(kByte & 0x40)) {
             // §6.3 Dynamic Table Size Update (001xxxxx).
             u32 sz = 0;
-            const u32 kC = decode_integer(in + pos, input_length, 5, &sz);
+            const u32 kC = decode_u32_integer(in + pos, input_length, 5, &sz);
             if (kC == 0 || sz > dyn.hard_max) return false;
             pos += range_int{kC}.template to<i64>();
             if (!dyn_set_max_size(dyn, sz)) return false;
@@ -642,7 +642,7 @@ void DynamicTable::init(u32 settings_max) {
         const bool kIncremental = (kByte & 0x40) != 0;
         const u8 kPrefix = kIncremental ? 6 : 4;
         u32 nidx = 0;
-        const u32 kNc = decode_integer(in + pos, input_length, kPrefix, &nidx);
+        const u32 kNc = decode_u32_integer(in + pos, input_length, kPrefix, &nidx);
         if (kNc == 0) return false;
         pos += range_int{kNc}.template to<i64>();
 

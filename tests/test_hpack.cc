@@ -25,7 +25,7 @@ TEST(hpack_int, c1_1_small_value_5bit) {
     CHECK_EQ(n, 1u);
     CHECK_EQ(buf[0], 0x0a);
     u32 v = 0;
-    CHECK_EQ(hpack::decode_integer(buf, n, 5, &v), 1u);
+    CHECK_EQ(hpack::decode_u32_integer(buf, n, 5, &v), 1u);
     CHECK_EQ(v, 10u);
 }
 
@@ -37,7 +37,7 @@ TEST(hpack_int, c1_2_multibyte_5bit) {
     const u8 want[] = {0x1f, 0x9a, 0x0a};
     CHECK(bytes_eq(buf, want, 3));
     u32 v = 0;
-    CHECK_EQ(hpack::decode_integer(buf, n, 5, &v), 3u);
+    CHECK_EQ(hpack::decode_u32_integer(buf, n, 5, &v), 3u);
     CHECK_EQ(v, 1337u);
 }
 
@@ -48,7 +48,7 @@ TEST(hpack_int, c1_3_full_byte_prefix) {
     CHECK_EQ(n, 1u);
     CHECK_EQ(buf[0], 0x2a);
     u32 v = 0;
-    CHECK_EQ(hpack::decode_integer(buf, n, 8, &v), 1u);
+    CHECK_EQ(hpack::decode_u32_integer(buf, n, 8, &v), 1u);
     CHECK_EQ(v, 42u);
 }
 
@@ -59,7 +59,7 @@ TEST(hpack_int, prefix_flag_bits_preserved) {
     CHECK_EQ(n, 1u);
     CHECK_EQ(buf[0], 0xc2);
     u32 v = 0;
-    CHECK_EQ(hpack::decode_integer(buf, n, 6, &v), 1u);
+    CHECK_EQ(hpack::decode_u32_integer(buf, n, 6, &v), 1u);
     CHECK_EQ(v, 2u);
 }
 
@@ -69,7 +69,7 @@ TEST(hpack_int, roundtrip_boundaries) {
         u8 buf[8];
         u32 n = hpack::encode_integer(buf, vals[k], 5, 0x00);
         u32 v = 0;
-        CHECK_EQ(hpack::decode_integer(buf, n, 5, &v), n);
+        CHECK_EQ(hpack::decode_u32_integer(buf, n, 5, &v), n);
         CHECK_EQ(v, vals[k]);
     }
 }
@@ -78,7 +78,7 @@ TEST(hpack_int, decode_truncated_is_error) {
     // First octet says "continuation follows" but no more bytes.
     u8 buf[1] = {0x1f};
     u32 v = 0;
-    CHECK_EQ(hpack::decode_integer(buf, 1, 5, &v), 0u);
+    CHECK_EQ(hpack::decode_u32_integer(buf, 1, 5, &v), 0u);
 }
 
 TEST(hpack_int, rejects_invalid_prefix_width_without_publishing) {
@@ -86,7 +86,7 @@ TEST(hpack_int, rejects_invalid_prefix_width_without_publishing) {
     for (const u8 width : invalid_widths) {
         u8 bytes[6] = {42};
         u32 value = 123;
-        CHECK_EQ(hpack::decode_integer(bytes, sizeof(bytes), width, &value), 0u);
+        CHECK_EQ(hpack::decode_u32_integer(bytes, sizeof(bytes), width, &value), 0u);
         CHECK_EQ(value, 123u);
         CHECK_EQ(hpack::encode_integer(bytes, 1, width, 0), 0u);
         CHECK_EQ(bytes[0], 42);
@@ -97,7 +97,7 @@ TEST(hpack_int, decode_overflow_is_error) {
     // A continuation that pushes the value past 32 bits must fail.
     u8 buf[] = {0x1f, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10};
     u32 v = 0;
-    CHECK_EQ(hpack::decode_integer(buf, sizeof(buf), 5, &v), 0u);
+    CHECK_EQ(hpack::decode_u32_integer(buf, sizeof(buf), 5, &v), 0u);
 }
 
 // === Huffman (RFC 7541 §5.2 / App. B, examples C.4 / C.6) ===

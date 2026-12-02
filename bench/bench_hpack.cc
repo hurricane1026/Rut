@@ -117,9 +117,9 @@ int main() {
             bench::do_not_optimize(&n);
             bench::do_not_optimize(out);
         });
-        b.run("decode_integer(1337)", [&] {
+        b.run("decode_u32_integer(1337)", [&] {
             u32 v = 0;
-            u32 n = hpack::decode_integer(enc, enc_n, 5, &v);
+            u32 n = hpack::decode_u32_integer(enc, enc_n, 5, &v);
             bench::do_not_optimize(&n);
             bench::do_not_optimize(&v);
         });
