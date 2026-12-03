@@ -136,11 +136,12 @@ struct FlatMirShape {
     u32 tuple_struct_indices[kMaxMirTupleSlots]{};
 };
 
+[[nodiscard]]
 static FrontendResult<const rir::Type*> rir_type_for_flat_shape(
     const FlatMirShape& shape,
     const VariantLoweringInfo* variant_infos,
     TupleLoweringInfo* tuple_infos,
-    u32* tuple_info_count,
+    i64* tuple_info_count,
     const rir::StructDef* const* user_struct_defs,
     rir::Builder& b,
     Span span);
@@ -572,22 +573,36 @@ static FlatMirShape resolved_payload_shape(const MirModule& mir, const VariantLo
     return out;
 }
 
-static bool build_indexed_name(MmapArena& arena, Str prefix, u32 index, Str* out) {
+[[nodiscard]] static bool build_indexed_name(MmapArena& arena, Str prefix, i64 index, Str* out) {
+    range_int<0, UINT32_MAX + 1LL> bounded_index;
+    range_int<0, 55> prefix_length;
+    if (!bounded_index.try_set(index) || !prefix_length.try_set(prefix.len.value()) ||
+        (prefix_length.value() != 0 && !prefix.ptr))
+        return false;
     char buf[64];
-    if (prefix.len.value() > 54 || (prefix.len.value() != 0 && !prefix.ptr)) return false;
-    i64 pos = 0;
-    for (i64 i = 0; i < prefix.len.value(); i++) buf[pos++] = prefix.ptr[i];
-    char tmp[16];
-    u32 tn = 0;
-    u32 n = index;
+    if (prefix_length.value() != 0) __builtin_memcpy(buf, prefix.ptr, prefix_length.index());
+    range_int<0, 65> pos = prefix_length;
+    char tmp[10];
+    range_int<0, 11> digits_used;
+    i64 n = bounded_index.value();
+    constexpr char digits[] = "0123456789";
     do {
-        tmp[tn++] = static_cast<char>('0' + (n % 10));
+        if (digits_used.value() >= 10) return false;
+        tmp[digits_used.index()] =
+            digits[bounded_remainder<10>(range_int{n}.max(range_constant<0>()).to_u64()).index()];
+        if (!digits_used.try_set((digits_used + range_constant<1>()).value())) return false;
         n /= 10;
     } while (n != 0);
-    while (tn > 0) buf[pos++] = tmp[--tn];
-    return copy_str(arena, {buf, pos}, out);
+    while (digits_used.value() != 0) {
+        if (!digits_used.try_set((digits_used - range_constant<1>()).value())) return false;
+        if (pos.value() >= 64) return false;
+        buf[pos.index()] = tmp[digits_used.index()];
+        if (!pos.try_set((pos + range_constant<1>()).value())) return false;
+    }
+    return copy_str(arena, {buf, pos.value()}, out);
 }
 
+[[nodiscard]]
 static FrontendResult<const TupleLoweringInfo*> get_or_create_tuple_lowering(
     u32 tuple_len,
     const MirTypeKind* tuple_types,
@@ -596,10 +611,13 @@ static FrontendResult<const TupleLoweringInfo*> get_or_create_tuple_lowering(
     const VariantLoweringInfo* variant_infos,
     const rir::StructDef* const* user_struct_defs,
     TupleLoweringInfo* tuple_infos,
-    u32* tuple_info_count,
+    i64* tuple_info_count,
     rir::Builder& b,
     Span span) {
-    for (u32 i = 0; i < *tuple_info_count; i++) {
+    range_int<0, 65> tuple_count;
+    if (!tuple_info_count || !tuple_count.try_set(*tuple_info_count))
+        return frontend_error(FrontendError::TooManyItems, span);
+    for (i64 i = 0; i < tuple_count.value(); i++) {
         if (same_tuple_shape(tuple_infos[i],
                              tuple_len,
                              tuple_types,
@@ -607,8 +625,8 @@ static FrontendResult<const TupleLoweringInfo*> get_or_create_tuple_lowering(
                              tuple_struct_indices))
             return &tuple_infos[i];
     }
-    if (*tuple_info_count >= 64) return frontend_error(FrontendError::TooManyItems, span);
-    auto& info = tuple_infos[*tuple_info_count];
+    if (tuple_count.value() >= 64) return frontend_error(FrontendError::TooManyItems, span);
+    auto& info = tuple_infos[tuple_count.index()];
     info.tuple_len = tuple_len;
     for (u32 i = 0; i < tuple_len; i++) {
         info.tuple_types[i] = tuple_types[i];
@@ -635,10 +653,14 @@ static FrontendResult<const TupleLoweringInfo*> get_or_create_tuple_lowering(
     if (!struct_ty) return frontend_error(FrontendError::OutOfMemory, span);
     info.struct_def = sd.value();
     info.struct_type = struct_ty.value();
-    (*tuple_info_count)++;
+    range_int<0, 64> final_count;
+    if (!final_count.try_set(*tuple_info_count))
+        return frontend_error(FrontendError::TooManyItems, span);
+    *tuple_info_count = (final_count + range_constant<1>()).value();
     return &info;
 }
 
+[[nodiscard]]
 static FrontendResult<const rir::Type*> rir_type_for_shape(
     MirTypeKind type,
     u32 variant_index,
@@ -649,7 +671,7 @@ static FrontendResult<const rir::Type*> rir_type_for_shape(
     const u32* tuple_struct_indices,
     const VariantLoweringInfo* variant_infos,
     TupleLoweringInfo* tuple_infos,
-    u32* tuple_info_count,
+    i64* tuple_info_count,
     const rir::StructDef* const* user_struct_defs,
     rir::Builder& b,
     Span span) {
@@ -721,11 +743,12 @@ static FrontendResult<const rir::Type*> rir_type_for_shape(
     return frontend_error(FrontendError::UnsupportedSyntax, span);
 }
 
+[[nodiscard]]
 static FrontendResult<const rir::Type*> rir_type_for_flat_shape(
     const FlatMirShape& shape,
     const VariantLoweringInfo* variant_infos,
     TupleLoweringInfo* tuple_infos,
-    u32* tuple_info_count,
+    i64* tuple_info_count,
     const rir::StructDef* const* user_struct_defs,
     rir::Builder& b,
     Span span) {
@@ -755,6 +778,7 @@ static FrontendResult<const rir::Type*> rir_type_for_flat_shape(
                               span);
 }
 
+[[nodiscard]]
 static FrontendResult<rir::ValueId> emit_eq_for_flat_shape(
     const FlatMirShape& shape,
     rir::ValueId lhs,
@@ -762,7 +786,7 @@ static FrontendResult<rir::ValueId> emit_eq_for_flat_shape(
     const MirModule& mir,
     const VariantLoweringInfo* variant_infos,
     TupleLoweringInfo* tuple_infos,
-    u32* tuple_info_count,
+    i64* tuple_info_count,
     ErrorLoweringInfo* error_scalar_infos,
     ErrorLoweringInfo* error_variant_infos,
     ErrorLoweringInfo* error_struct_infos,
@@ -770,6 +794,7 @@ static FrontendResult<rir::ValueId> emit_eq_for_flat_shape(
     rir::Builder& b,
     Span span);
 
+[[nodiscard]]
 static FrontendResult<rir::ValueId> emit_ord_for_flat_shape(
     const FlatMirShape& shape,
     rir::ValueId lhs,
@@ -777,7 +802,7 @@ static FrontendResult<rir::ValueId> emit_ord_for_flat_shape(
     const MirModule& mir,
     const VariantLoweringInfo* variant_infos,
     TupleLoweringInfo* tuple_infos,
-    u32* tuple_info_count,
+    i64* tuple_info_count,
     ErrorLoweringInfo* error_scalar_infos,
     ErrorLoweringInfo* error_variant_infos,
     ErrorLoweringInfo* error_struct_infos,
@@ -823,6 +848,7 @@ static FrontendResult<rir::ValueId> emit_eq_for_standard_error(rir::ValueId lhs,
     return result.value();
 }
 
+[[nodiscard]]
 static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
                                                       u32 variant_index,
                                                       u32 struct_index,
@@ -835,7 +861,7 @@ static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
                                                       const MirModule& mir,
                                                       const VariantLoweringInfo* variant_infos,
                                                       TupleLoweringInfo* tuple_infos,
-                                                      u32* tuple_info_count,
+                                                      i64* tuple_info_count,
                                                       ErrorLoweringInfo* error_scalar_infos,
                                                       ErrorLoweringInfo* error_variant_infos,
                                                       ErrorLoweringInfo* error_struct_infos,
@@ -1021,6 +1047,7 @@ static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
     return frontend_error(FrontendError::UnsupportedSyntax, span);
 }
 
+[[nodiscard]]
 static FrontendResult<rir::ValueId> emit_eq_for_flat_shape(
     const FlatMirShape& shape,
     rir::ValueId lhs,
@@ -1028,7 +1055,7 @@ static FrontendResult<rir::ValueId> emit_eq_for_flat_shape(
     const MirModule& mir,
     const VariantLoweringInfo* variant_infos,
     TupleLoweringInfo* tuple_infos,
-    u32* tuple_info_count,
+    i64* tuple_info_count,
     ErrorLoweringInfo* error_scalar_infos,
     ErrorLoweringInfo* error_variant_infos,
     ErrorLoweringInfo* error_struct_infos,
@@ -1056,6 +1083,7 @@ static FrontendResult<rir::ValueId> emit_eq_for_flat_shape(
                              span);
 }
 
+[[nodiscard]]
 static FrontendResult<rir::ValueId> emit_ord_for_shape(
     MirTypeKind type,
     u32 variant_index,
@@ -1069,7 +1097,7 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
     const MirModule& mir,
     const VariantLoweringInfo* variant_infos,
     TupleLoweringInfo* tuple_infos,
-    u32* tuple_info_count,
+    i64* tuple_info_count,
     ErrorLoweringInfo* error_scalar_infos,
     ErrorLoweringInfo* error_variant_infos,
     ErrorLoweringInfo* error_struct_infos,
@@ -1275,6 +1303,7 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
     return frontend_error(FrontendError::UnsupportedSyntax, span);
 }
 
+[[nodiscard]]
 static FrontendResult<rir::ValueId> emit_ord_for_flat_shape(
     const FlatMirShape& shape,
     rir::ValueId lhs,
@@ -1282,7 +1311,7 @@ static FrontendResult<rir::ValueId> emit_ord_for_flat_shape(
     const MirModule& mir,
     const VariantLoweringInfo* variant_infos,
     TupleLoweringInfo* tuple_infos,
-    u32* tuple_info_count,
+    i64* tuple_info_count,
     ErrorLoweringInfo* error_scalar_infos,
     ErrorLoweringInfo* error_variant_infos,
     ErrorLoweringInfo* error_struct_infos,
@@ -1312,12 +1341,13 @@ static FrontendResult<rir::ValueId> emit_ord_for_flat_shape(
                               less_than);
 }
 
+[[nodiscard]]
 static FrontendResult<rir::ValueId> materialize_local_init(
     const MirLocal& local,
     const MirModule& mir,
     const VariantLoweringInfo* variant_infos,
     TupleLoweringInfo* tuple_infos,
-    u32* tuple_info_count,
+    i64* tuple_info_count,
     ErrorLoweringInfo* error_scalar_infos,
     ErrorLoweringInfo* error_variant_infos,
     ErrorLoweringInfo* error_struct_infos,
@@ -1329,11 +1359,12 @@ static FrontendResult<rir::ValueId> materialize_local_init(
     Str func_name,
     Str source_name);
 
+[[nodiscard]]
 static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                       const MirModule& mir,
                                                       const VariantLoweringInfo* variant_infos,
                                                       TupleLoweringInfo* tuple_infos,
-                                                      u32* tuple_info_count,
+                                                      i64* tuple_info_count,
                                                       ErrorLoweringInfo* error_scalar_infos,
                                                       ErrorLoweringInfo* error_variant_infos,
                                                       ErrorLoweringInfo* error_struct_infos,
@@ -3563,12 +3594,13 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
     return locals[value.local_index];
 }
 
+[[nodiscard]]
 static FrontendResult<rir::ValueId> materialize_local_init(
     const MirLocal& local,
     const MirModule& mir,
     const VariantLoweringInfo* variant_infos,
     TupleLoweringInfo* tuple_infos,
-    u32* tuple_info_count,
+    i64* tuple_info_count,
     ErrorLoweringInfo* error_scalar_infos,
     ErrorLoweringInfo* error_variant_infos,
     ErrorLoweringInfo* error_struct_infos,
@@ -3827,11 +3859,12 @@ static FrontendResult<rir::ValueId> materialize_local_init(
     return wrapped.value();
 }
 
+[[nodiscard]]
 static FrontendResult<void> emit_term(const MirTerminator& term,
                                       const MirModule& mir,
                                       const VariantLoweringInfo* variant_infos,
                                       TupleLoweringInfo* tuple_infos,
-                                      u32* tuple_info_count,
+                                      i64* tuple_info_count,
                                       ErrorLoweringInfo* error_scalar_infos,
                                       ErrorLoweringInfo* error_variant_infos,
                                       ErrorLoweringInfo* error_struct_infos,
@@ -4905,7 +4938,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
 
     VariantLoweringInfo variant_infos[MirModule::kMaxVariants]{};
     TupleLoweringInfo tuple_infos[64]{};
-    u32 tuple_info_count = 0;
+    i64 tuple_info_count = 0;
     ErrorLoweringInfo error_scalar_infos[4]{};
     ErrorLoweringInfo error_variant_infos[MirModule::kMaxVariants]{};
     ErrorLoweringInfo error_struct_infos[MirModule::kMaxStructs]{};
