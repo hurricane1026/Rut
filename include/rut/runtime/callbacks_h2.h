@@ -876,18 +876,18 @@ inline bool h2_finalize_synth_body(Http2Conn& h2) {
 }
 
 template <typename Loop>
-bool h2_defer_until_data_end(H2Dispatch<Loop>& d,
-                             u32 stream_id,
-                             const hpack::Header* headers,
-                             i64 nheaders,
-                             const ParsedRequest& req,
-                             bool buffer_body,
-                             RouteAction action,
-                             const RouteConfig* route_config,
-                             const RouteEntry* route,
-                             const RouteParam* params,
-                             u32 param_count,
-                             u16 static_status) {
+[[nodiscard]] bool h2_defer_until_data_end(H2Dispatch<Loop>& d,
+                                           Http2WireStreamId stream_id,
+                                           const hpack::Header* headers,
+                                           i64 nheaders,
+                                           const ParsedRequest& req,
+                                           bool buffer_body,
+                                           RouteAction action,
+                                           const RouteConfig* route_config,
+                                           const RouteEntry* route,
+                                           const RouteParam* params,
+                                           i64 param_count,
+                                           u16 static_status) {
     Http2Conn* h2 = d.conn->h2;
     // One deferred request at a time, AND none while a wait/proxy stream is
     // suspended: both reuse pending_synth, so a second would corrupt the first.
@@ -943,13 +943,13 @@ bool h2_defer_until_data_end(H2Dispatch<Loop>& d,
             else if (headers[i].name.eq(Str{":path", 5}))
                 path = headers[i].value;
         }
-        const u32 kCapped = param_count > kMaxRouteParams ? kMaxRouteParams : param_count;
+        const i64 kCapped = param_count > kMaxRouteParams ? kMaxRouteParams : param_count;
         range_int<0, __int128_t{UINT32_MAX} + 1> method_length;
         u32 path_start = 0;
         if (!method_length.try_set(method.len.value()) ||
             !(method_length + range_int<1, 2>{}).to(&path_start))
             return false;
-        for (u32 i = 0; i < kCapped; i++) {
+        for (i64 i = 0; i < kCapped; i++) {
             const RouteParam& p = params[i];
             // Defensive: a trie-matched value is always within the raw path, so
             // this skip is unreachable in practice (no silent truncation).
@@ -1770,7 +1770,7 @@ void h2_finish_body(H2Dispatch<Loop>& d, u32 stream_id) {
 // the HEADERS frame's flag — false means a request body (DATA frames) follows.
 template <typename Loop>
 void h2_dispatch_request(H2Dispatch<Loop>& d,
-                         u32 stream_id,
+                         Http2WireStreamId stream_id,
                          const hpack::Header* headers,
                          i64 nheaders,
                          bool end_stream) {
@@ -1907,18 +1907,19 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     }
     if (!config) {
         if (!end_stream && req.has_content_length) {
-            h2_defer_until_data_end(d,
-                                    stream_id,
-                                    headers,
-                                    nheaders,
-                                    req,
-                                    /*buffer_body=*/false,
-                                    RouteAction::Static,
-                                    /*route_config=*/nullptr,
-                                    /*route=*/nullptr,
-                                    /*params=*/nullptr,
-                                    /*param_count=*/0,
-                                    /*static_status=*/200);
+            if (!h2_defer_until_data_end(d,
+                                         stream_id,
+                                         headers,
+                                         nheaders,
+                                         req,
+                                         /*buffer_body=*/false,
+                                         RouteAction::Static,
+                                         /*route_config=*/nullptr,
+                                         /*route=*/nullptr,
+                                         /*params=*/nullptr,
+                                         /*param_count=*/0,
+                                         /*static_status=*/200))
+                return;
             return;
         }
         h2_emit_status(d, stream_id, 200);  // route-less fallback (matches HTTP/1)
@@ -1963,18 +1964,19 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
             return;
         }
         if (!end_stream && req.has_content_length) {
-            h2_defer_until_data_end(d,
-                                    stream_id,
-                                    headers,
-                                    nheaders,
-                                    req,
-                                    /*buffer_body=*/false,
-                                    RouteAction::Static,
-                                    config,
-                                    /*route=*/nullptr,
-                                    /*params=*/nullptr,
-                                    /*param_count=*/0,
-                                    /*static_status=*/200);
+            if (!h2_defer_until_data_end(d,
+                                         stream_id,
+                                         headers,
+                                         nheaders,
+                                         req,
+                                         /*buffer_body=*/false,
+                                         RouteAction::Static,
+                                         config,
+                                         /*route=*/nullptr,
+                                         /*params=*/nullptr,
+                                         /*param_count=*/0,
+                                         /*static_status=*/200))
+                return;
             return;
         }
         h2_emit_status(d, stream_id, 200);  // default (matches HTTP/1 catchall)
@@ -2054,18 +2056,19 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     switch (route->action) {
         case RouteAction::Static:
             if (!end_stream && req.has_content_length) {
-                h2_defer_until_data_end(d,
-                                        stream_id,
-                                        headers,
-                                        nheaders,
-                                        req,
-                                        /*buffer_body=*/false,
-                                        RouteAction::Static,
-                                        config,
-                                        route,
-                                        params,
-                                        param_count,
-                                        route->status_code);
+                if (!h2_defer_until_data_end(d,
+                                             stream_id,
+                                             headers,
+                                             nheaders,
+                                             req,
+                                             /*buffer_body=*/false,
+                                             RouteAction::Static,
+                                             config,
+                                             route,
+                                             params,
+                                             param_count,
+                                             route->status_code))
+                    return;
                 return;
             }
             h2_emit_status(d, stream_id, route->status_code);
@@ -2082,19 +2085,20 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
             const bool buffer_forward_body = h2_should_buffer_forward_body(*route, req);
             if (!end_stream && (route->needs_req_body || buffer_forward_body ||
                                 (req.has_content_length && !grpc_request(req)))) {
-                h2_defer_until_data_end(
-                    d,
-                    stream_id,
-                    headers,
-                    nheaders,
-                    req,
-                    /*buffer_body=*/route->needs_req_body || buffer_forward_body,
-                    RouteAction::JitHandler,
-                    config,
-                    route,
-                    params,
-                    param_count,
-                    200);
+                if (!h2_defer_until_data_end(
+                        d,
+                        stream_id,
+                        headers,
+                        nheaders,
+                        req,
+                        /*buffer_body=*/route->needs_req_body || buffer_forward_body,
+                        RouteAction::JitHandler,
+                        config,
+                        route,
+                        params,
+                        param_count,
+                        200))
+                    return;
                 return;
             }
             // No body dependency to wait for — invoke now.
@@ -2154,18 +2158,19 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
             // content-length. Defer to drain DATA, then 503 (forwarding request
             // bodies over h2 is a follow-up); see h2_finish_body's Proxy branch.
             if (!end_stream) {
-                h2_defer_until_data_end(d,
-                                        stream_id,
-                                        headers,
-                                        nheaders,
-                                        req,
-                                        /*buffer_body=*/false,
-                                        RouteAction::Proxy,
-                                        config,
-                                        route,
-                                        params,
-                                        param_count,
-                                        200);
+                if (!h2_defer_until_data_end(d,
+                                             stream_id,
+                                             headers,
+                                             nheaders,
+                                             req,
+                                             /*buffer_body=*/false,
+                                             RouteAction::Proxy,
+                                             config,
+                                             route,
+                                             params,
+                                             param_count,
+                                             200))
+                    return;
                 return;
             }
             // No-body proxy: park the stream and forward to the h1 upstream,
