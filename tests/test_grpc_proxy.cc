@@ -2915,10 +2915,10 @@ TEST(grpc_proxy, resumed_jit_forward_snapshots_response_mutations) {
           static_cast<u8>(Connection::RespHeaderMutationMode::Set));
     CHECK(x->response_mutations[1].mode ==
           static_cast<u8>(Connection::RespHeaderMutationMode::Remove));
-    const char* first_name = reinterpret_cast<const char*>(x->response_mutation_storage +
-                                                           x->response_mutations[0].name_offset);
-    const char* first_value = reinterpret_cast<const char*>(x->response_mutation_storage +
-                                                            x->response_mutations[0].value_offset);
+    const char* first_name = reinterpret_cast<const char*>(
+        x->response_mutation_storage + x->response_mutations[0].name_offset.index());
+    const char* first_value = reinterpret_cast<const char*>(
+        x->response_mutation_storage + x->response_mutations[0].value_offset.index());
     const Str first_name_str{first_name, x->response_mutations[0].name_len};
     const Str first_value_str{first_value, x->response_mutations[0].value_len};
     CHECK(first_name_str.eq({"x-jit", 5}));
@@ -3994,11 +3994,12 @@ TEST(grpc_proxy, response_header_staging_failure_detaches_exchange) {
             state = state * 1664525u + 1013904223u;
             x.response_mutation_storage[offset + 14 + j] = alphabet[state % (sizeof(alphabet) - 1)];
         }
-        x.response_mutations[i] = {static_cast<u16>(offset),
-                                   14,
-                                   static_cast<u16>(offset + 14),
-                                   1010,
-                                   static_cast<u8>(Connection::RespHeaderMutationMode::Add)};
+        auto& mutation = x.response_mutations[i];
+        REQUIRE(mutation.name_offset.try_set(offset));
+        mutation.name_len = range_constant<14>();
+        REQUIRE(mutation.value_offset.try_set(offset + 14));
+        mutation.value_len = range_constant<1010>();
+        mutation.mode = static_cast<u8>(Connection::RespHeaderMutationMode::Add);
     }
     hpack::Header validated[64];
     validated[0] = headers[0];

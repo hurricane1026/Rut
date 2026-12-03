@@ -16,11 +16,12 @@ struct GrpcExchange {
     static constexpr i64 kWindow = 65535;
     static constexpr u32 kHeaders = 16384;
     static constexpr u32 kMaxResponseMutations = 16;
+    using MutationByteCount = range_int<0, kHeaders + 1>;
     struct ResponseMutation {
-        u16 name_offset;
-        u16 name_len;
-        u16 value_offset;
-        u16 value_len;
+        MutationByteCount name_offset;
+        MutationByteCount name_len;
+        MutationByteCount value_offset;
+        MutationByteCount value_len;
         u8 mode;
     };
     ConnectionBase* downstream;
@@ -59,7 +60,7 @@ struct GrpcExchange {
     u32 response_headers_len;
     u32 response_trailers_len;
     bool has_response_length;
-    u32 response_mutation_bytes;
+    MutationByteCount response_mutation_bytes;
     u8 response_mutation_count;
     bool response_mutation_overflow;
     ResponseMutation response_mutations[kMaxResponseMutations];
@@ -97,7 +98,7 @@ struct GrpcExchange {
         request_headers_len = request_trailers_len = 0;
         response_headers_len = response_trailers_len = 0;
         has_response_length = false;
-        response_mutation_bytes = 0;
+        response_mutation_bytes = {};
         response_mutation_count = 0;
         response_mutation_overflow = false;
     }

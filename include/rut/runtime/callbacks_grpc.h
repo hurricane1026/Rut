@@ -337,49 +337,37 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
         down.resp_header_mutation_count > GrpcExchange::kMaxResponseMutations)
         return false;
     x.response_mutation_count = down.resp_header_mutation_count;
-    x.response_mutation_bytes = 0;
-    for (u32 i = 0; i < x.response_mutation_count; i++) {
+    x.response_mutation_bytes = {};
+    constexpr auto kStorageSize = range_constant<GrpcExchange::kHeaders>();
+    for (i64 i = 0; i < x.response_mutation_count; i++) {
         const auto& source = down.resp_header_mutations[i];
-        range_int<0, __int128_t{GrpcExchange::kHeaders} + 1> name_len;
-        range_int<0, __int128_t{GrpcExchange::kHeaders} + 1> value_len;
+        GrpcExchange::MutationByteCount name_len;
+        GrpcExchange::MutationByteCount value_len;
         if (!name_len.try_set(source.name.len.value()) ||
             !value_len.try_set(source.value.len.value()))
             return false;
-        const auto kNeeded = name_len + value_len;
-        if (x.response_mutation_bytes > GrpcExchange::kHeaders) {
+        const auto kValueOffset = x.response_mutation_bytes + name_len;
+        const auto kEnd = kValueOffset + value_len;
+        if (kEnd > kStorageSize.value()) {
             x.response_mutation_overflow = true;
             return false;
         }
-        const auto kRemaining =
-            range_int<GrpcExchange::kHeaders, __int128_t{GrpcExchange::kHeaders} + 1>{} -
-            range_int{x.response_mutation_bytes};
-        if (kNeeded.value() > kRemaining.value()) {
-            x.response_mutation_overflow = true;
-            return false;
-        }
-        u32 name_end = 0;
-        u32 value_end = 0;
-        if (!(range_int{x.response_mutation_bytes} + name_len).to(&name_end) ||
-            !(range_int{name_end} + value_len).to(&value_end))
-            return false;
         auto& target = x.response_mutations[i];
-        target.name_offset = static_cast<u16>(x.response_mutation_bytes);
-        target.name_len = name_len.to<u16>();
-        for (u32 j = 0; j < name_len.to<u32>(); j++) {
+        target.name_offset = x.response_mutation_bytes;
+        target.name_len = name_len;
+        target.value_offset = kValueOffset.min(kStorageSize);
+        target.value_len = value_len;
+        u8* name_dst = x.response_mutation_storage + target.name_offset.index();
+        for (i64 j = 0; j < name_len.value(); j++) {
             char c = source.name.ptr[j];
             if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
-            x.response_mutation_storage[range_int{x.response_mutation_bytes}.template to<i64>() +
-                                        range_int{j}.template to<i64>()] = byte_value(c);
+            name_dst[j] = byte_value(c);
         }
-        x.response_mutation_bytes = name_end;
-        target.value_offset = static_cast<u16>(x.response_mutation_bytes);
-        target.value_len = value_len.to<u16>();
-        if (source.value.len.value())
-            __builtin_memcpy(x.response_mutation_storage +
-                                 range_int{x.response_mutation_bytes}.template to<i64>(),
+        if (value_len != 0)
+            __builtin_memcpy(x.response_mutation_storage + target.value_offset.index(),
                              source.value.ptr,
-                             source.value.len.value());
-        x.response_mutation_bytes = value_end;
+                             value_len.to_u64());
+        x.response_mutation_bytes = kEnd.min(kStorageSize);
         target.mode = static_cast<u8>(source.mode);
     }
     return true;
@@ -389,19 +377,18 @@ inline bool grpc_apply_response_mutations(GrpcExchange& x,
                                           hpack::Header* headers,
                                           u32* count,
                                           u32 capacity) {
-    for (u32 mi = 0; mi < x.response_mutation_count; mi++) {
+    for (i64 mi = 0; mi < x.response_mutation_count; mi++) {
         const auto& mutation = x.response_mutations[mi];
-        const char* name = reinterpret_cast<const char*>(
-            x.response_mutation_storage + range_int{mutation.name_offset}.template to<i64>());
-        const char* value = reinterpret_cast<const char*>(
-            x.response_mutation_storage + range_int{mutation.value_offset}.template to<i64>());
+        const char* name = reinterpret_cast<const char*>(x.response_mutation_storage +
+                                                         mutation.name_offset.index());
+        const char* value = reinterpret_cast<const char*>(x.response_mutation_storage +
+                                                          mutation.value_offset.index());
         const bool remove =
             mutation.mode == static_cast<u8>(Connection::RespHeaderMutationMode::Remove);
-        if (validate_response_header(
-                name,
-                range_int{mutation.name_len},
-                remove ? "" : value,
-                remove ? StrLength{} : StrLength{range_int{mutation.value_len}}) !=
+        if (validate_response_header(name,
+                                     mutation.name_len,
+                                     remove ? "" : value,
+                                     remove ? StrLength{} : StrLength{mutation.value_len}) !=
             HttpHeaderValidation::Ok)
             return false;
         if (mutation.mode != static_cast<u8>(Connection::RespHeaderMutationMode::Add)) {
@@ -409,7 +396,7 @@ inline bool grpc_apply_response_mutations(GrpcExchange& x,
                 if (!http_header_name_eq_ci(headers[i].name.ptr,
                                             headers[i].name.len.value(),
                                             name,
-                                            mutation.name_len)) {
+                                            mutation.name_len.value())) {
                     i++;
                     continue;
                 }
@@ -421,7 +408,7 @@ inline bool grpc_apply_response_mutations(GrpcExchange& x,
                 *count = wrapping_sub(range_int{*count}.template to<u32>(), u32{1});
             }
         }
-        if (!remove && !h2_is_prohibited_response_header(name, mutation.name_len)) {
+        if (!remove && !h2_is_prohibited_response_header(name, mutation.name_len.value())) {
             if (*count >= capacity) return false;
             headers[*count].name = {name, mutation.name_len};
             headers[*count].value = {value, mutation.value_len};
