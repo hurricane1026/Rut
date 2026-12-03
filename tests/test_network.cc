@@ -33877,10 +33877,10 @@ TEST(epoll_loop, clear_upstream_fd_noop) {
 
 TEST(util, scan_uri_no_space_with_query_returns_end) {
     const u8 uri[] = "/hello/world?mode=fast";
-    u32 canon_end = 0xffffffffu;
-    const u32 len = static_cast<u32>(__builtin_strlen(reinterpret_cast<const char*>(uri)));
-    CHECK_EQ(simd::scan_uri(uri, 0, len, &canon_end), len);
-    CHECK_EQ(canon_end, 12u);
+    i64 canon_end = -1;
+    constexpr auto kLength = range_constant<sizeof(uri) - 1>();
+    CHECK_EQ(simd::scan_uri(uri, range_constant<0>(), kLength, &canon_end), kLength.value());
+    CHECK_EQ(canon_end, 12);
 }
 
 #ifdef __linux__
