@@ -2202,7 +2202,7 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
                 reply(503, false);
                 return false;
             }
-            const u32 kNewHeader = new_header;
+            const decltype(conn.req_header_end) kNewHeader = new_header;
             const u32 kRemoved = wrapping_sub(range_int{kOldHeader}.template to<u32>(),
                                               range_int{kNewHeader}.template to<u32>());
             conn.req_header_end = kNewHeader;
