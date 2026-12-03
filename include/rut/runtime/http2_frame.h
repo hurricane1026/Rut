@@ -86,7 +86,7 @@ struct Http2FrameHeader {
 // bytes are available, Complete on success. Never Error: any 9 bytes form a
 // syntactically valid header (semantic checks happen at higher layers). The
 // reserved bit of the stream id is masked off per §4.1.
-[[nodiscard]] ParseStatus parse_frame_header(const u8* buf, u32 len, Http2FrameHeader* out);
+[[nodiscard]] ParseStatus parse_frame_header(const u8* buf, i64 len, Http2FrameHeader* out);
 
 // Write a 9-octet frame header into out (must hold >= kFrameHeaderSize bytes).
 // length is truncated to 24 bits and stream_id to 31 bits. Returns 9.
@@ -131,9 +131,10 @@ struct Http2Settings {
 // Apply a SETTINGS frame payload (the bytes after the frame header) onto `s`.
 // payload is a sequence of 6-octet (id:16, value:32) entries. Unknown ids are
 // ignored per §6.5.2. Returns the connection error code: NoError on success,
-// FrameSizeError if len is not a multiple of 6, ProtocolError/FlowControlError
+// FrameSizeError if len is negative, exceeds the frame limit, or is not a multiple
+// of 6, ProtocolError/FlowControlError
 // for out-of-range ENABLE_PUSH / INITIAL_WINDOW_SIZE / MAX_FRAME_SIZE values.
-[[nodiscard]] Http2Error parse_settings(const u8* payload, u32 len, Http2Settings* s);
+[[nodiscard]] Http2Error parse_settings(const u8* payload, i64 len, Http2Settings* s);
 
 // Serialize a SETTINGS frame (header + payload) advertising the given settings
 // into out (must hold kFrameHeaderSize + 6*entries). Only non-default values we

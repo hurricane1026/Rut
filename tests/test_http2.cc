@@ -53,6 +53,7 @@ TEST(http2_frame, parse_incomplete_header) {
     u8 buf[4] = {0, 0, 0, 0};
     Http2FrameHeader h;
     CHECK(parse_frame_header(buf, sizeof(buf), &h) == ParseStatus::Incomplete);
+    CHECK(parse_frame_header(buf, -1, &h) == ParseStatus::Incomplete);
 }
 
 TEST(http2_frame, write_truncates_oversized_fields) {
@@ -160,6 +161,10 @@ TEST(http2_settings, bad_length_is_frame_size_error) {
     s.set_defaults();
     u8 payload[] = {0x00, 0x04, 0x00};  // 3 bytes, not a multiple of 6
     CHECK(parse_settings(payload, sizeof(payload), &s) == Http2Error::FrameSizeError);
+    CHECK(parse_settings(payload, -6, &s) == Http2Error::FrameSizeError);
+    CHECK(parse_settings(payload,
+                         (range_constant<kMaxAllowedFrameSize>() + range_constant<3>()).value(),
+                         &s) == Http2Error::FrameSizeError);
 }
 
 TEST(http2_settings, invalid_values_rejected) {

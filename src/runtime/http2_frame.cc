@@ -1,5 +1,6 @@
 #include "rut/runtime/http2_frame.h"
 
+#include "rut/common/integer_types.h"
 #include "rut/common/range_int.h"
 #include <utility>
 
@@ -56,7 +57,7 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
                                               0x54, 0x50, 0x2f, 0x32, 0x2e, 0x30, 0x0d, 0x0a,
                                               0x0d, 0x0a, 0x53, 0x4d, 0x0d, 0x0a, 0x0d, 0x0a};
 
-[[nodiscard]] ParseStatus parse_frame_header(const u8* buf, u32 len, Http2FrameHeader* out) {
+[[nodiscard]] ParseStatus parse_frame_header(const u8* buf, i64 len, Http2FrameHeader* out) {
     if (len < kFrameHeaderSize) return ParseStatus::Incomplete;
     out->length = read_u24(buf);
     out->type = buf[3];
@@ -83,11 +84,12 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
     return ParseStatus::Complete;
 }
 
-[[nodiscard]] Http2Error parse_settings(const u8* payload, u32 len, Http2Settings* s) {
-    if (len % 6u != 0u) return Http2Error::FrameSizeError;
-    for (i64 i = 0; i < len; i += 6) {
-        const u16 kId = read_u16(payload + i);
-        const u32 kVal = read_u32(payload + i + 2);
+[[nodiscard]] Http2Error parse_settings(const u8* payload, i64 len, Http2Settings* s) {
+    range_int<0, range_constant<kMaxAllowedFrameSize>().value() + 1> payload_len;
+    if (!payload_len.try_set(len) || len % 6 != 0) return Http2Error::FrameSizeError;
+    for (i64 i = 0; i < payload_len.divided_by<6>().value(); ++i) {
+        const u16 kId = read_u16(payload);
+        const auto kVal = read_u32(payload + 2);
         switch (Http2SettingId{kId}) {
             case Http2SettingId::HeaderTableSize:
                 s->header_table_size = kVal;
@@ -122,6 +124,7 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
                 // Unknown setting — ignore (§6.5.2).
                 break;
         }
+        payload += range_constant<6>().index();
     }
     return Http2Error::NoError;
 }
