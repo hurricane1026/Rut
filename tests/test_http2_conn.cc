@@ -668,7 +668,8 @@ void on_data(
     cap->data_stream = sid;
     cap->data_end = end_stream;
     cap->data_len = len;
-    for (i64 i = 0; i < len && i < 256; i++) cap->data[i] = static_cast<char>(data[i]);
+    const auto copy_size = range_int{len}.max(range_constant<0>()).min(range_constant<256>());
+    if (copy_size != 0) __builtin_memcpy(cap->data, data, copy_size.to_u64());
 }
 
 void on_reset(void* ctx, Http2Conn&, u32 sid, Http2Error err) {
