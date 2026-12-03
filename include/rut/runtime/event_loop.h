@@ -683,6 +683,7 @@ public:
     }
 
     using BackgroundWaitMilliseconds = u32;  // RUT_32BIT: ABI backend timeout milliseconds.
+    static constexpr i64 kBackgroundInfiniteWait = range_constant<UINT32_MAX>().value();
 
     [[nodiscard]] i64 background_timer_wait_ms(i64 limit) const {
         range_int<0, __int128_t{UINT32_MAX} + 1> bounded_limit;
@@ -697,7 +698,8 @@ public:
         const u64 whole_ms = remaining / 1'000'000;
         // epoll takes a signed millisecond timeout. Saturate before rounding.
         range_int<0, INT32_MAX> bounded_ms;
-        if (!bounded_ms.try_set(whole_ms)) return limit < INT32_MAX ? kLimit : i64{INT32_MAX};
+        constexpr i64 kMaxSignedWait = range_constant<INT32_MAX>().value();
+        if (!bounded_ms.try_set(whole_ms)) return limit < kMaxSignedWait ? kLimit : kMaxSignedWait;
         range_int<0, 2> round_up;
         if (!round_up.try_set(remaining % 1'000'000 != 0 ? 1u : 0u)) return kLimit;
         const i64 ms = (bounded_ms + round_up).value();

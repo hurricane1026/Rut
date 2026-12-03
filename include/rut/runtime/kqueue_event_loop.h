@@ -282,8 +282,9 @@ public:
                 config_ptr && *config_ptr && (*config_ptr)->jwks_fetch_busy(shard_id);
             const bool can_block =
                 !this->has_ready_jit_handlers() && this->prepare_background_wait();
-            const i64 wait_ms =
-                can_block ? this->background_timer_wait_ms(fetch_busy ? 10 : i64{UINT32_MAX}) : 0;
+            const i64 wait_ms = can_block ? this->background_timer_wait_ms(
+                                                fetch_busy ? 10 : this->kBackgroundInfiniteWait)
+                                          : 0;
             range_int<0, __int128_t{UINT32_MAX} + 1> bounded_wait;
             const BackgroundWaitMilliseconds backend_wait_ms =
                 bounded_wait.try_set(wait_ms) ? bounded_wait.to<BackgroundWaitMilliseconds>() : 0;
