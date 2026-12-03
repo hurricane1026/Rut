@@ -98,8 +98,8 @@ struct VariantLoweringInfo {
     rir::StructDef* payload_tuple_struct_def = nullptr;
     u32 payload_tuple_len = 0;
     MirTypeKind payload_tuple_types[kMaxMirTupleSlots]{};
-    u32 payload_tuple_variant_indices[kMaxMirTupleSlots]{};
-    u32 payload_tuple_struct_indices[kMaxMirTupleSlots]{};
+    MirCompactIndex payload_tuple_variant_indices[kMaxMirTupleSlots]{};
+    MirCompactIndex payload_tuple_struct_indices[kMaxMirTupleSlots]{};
     u32 payload_variant_index = 0xffffffffu;
     u32 payload_struct_index = 0xffffffffu;
     u32 payload_shape_index = 0xffffffffu;
@@ -120,8 +120,8 @@ struct TupleLoweringInfo {
     rir::StructDef* struct_def = nullptr;
     u32 tuple_len = 0;
     MirTypeKind tuple_types[kMaxMirTupleSlots]{};
-    u32 tuple_variant_indices[kMaxMirTupleSlots]{};
-    u32 tuple_struct_indices[kMaxMirTupleSlots]{};
+    MirCompactIndex tuple_variant_indices[kMaxMirTupleSlots]{};
+    MirCompactIndex tuple_struct_indices[kMaxMirTupleSlots]{};
 };
 
 struct FlatMirShape {
@@ -132,8 +132,8 @@ struct FlatMirShape {
     u32 collected_struct_index = 0xffffffffu;
     u32 tuple_len = 0;
     MirTypeKind tuple_types[kMaxMirTupleSlots]{};
-    u32 tuple_variant_indices[kMaxMirTupleSlots]{};
-    u32 tuple_struct_indices[kMaxMirTupleSlots]{};
+    MirCompactIndex tuple_variant_indices[kMaxMirTupleSlots]{};
+    MirCompactIndex tuple_struct_indices[kMaxMirTupleSlots]{};
 };
 
 [[nodiscard]]
@@ -341,8 +341,8 @@ static bool copy_str(MmapArena& arena, Str src, Str* out) {
 static bool same_tuple_shape(const VariantLoweringInfo& info,
                              i64 tuple_len,
                              const MirTypeKind* tuple_types,
-                             const u32* tuple_variant_indices,
-                             const u32* tuple_struct_indices) {
+                             const MirCompactIndex* tuple_variant_indices,
+                             const MirCompactIndex* tuple_struct_indices) {
     if (tuple_len < 0 || tuple_len > kMaxMirTupleSlots || info.payload_tuple_len != tuple_len)
         return false;
     for (i64 i = 0; i < tuple_len; i++) {
@@ -367,8 +367,8 @@ static bool same_tuple_shape(const VariantLoweringInfo& info,
 static bool same_tuple_shape(const TupleLoweringInfo& info,
                              i64 tuple_len,
                              const MirTypeKind* tuple_types,
-                             const u32* tuple_variant_indices,
-                             const u32* tuple_struct_indices) {
+                             const MirCompactIndex* tuple_variant_indices,
+                             const MirCompactIndex* tuple_struct_indices) {
     if (tuple_len < 0 || tuple_len > kMaxMirTupleSlots || info.tuple_len != tuple_len) return false;
     for (i64 i = 0; i < tuple_len; i++) {
         if (info.tuple_types[i] != tuple_types[i]) return false;
@@ -411,12 +411,12 @@ static FlatMirShape fallback_shape(const MirValue& value) {
 static bool instance_fully_concrete(const MirModule& mir,
                                     i64 arg_count,
                                     const MirTypeKind* arg_types,
-                                    const u32* shape_indices) {
+                                    const MirCompactIndex* shape_indices) {
     static_assert(MirStruct::kMaxTypeParams == MirVariant::kMaxTypeParams);
     range_int<0, range_constant<MirStruct::kMaxTypeParams>().value() + 1> count;
     if (!count.try_set(arg_count)) return false;
     for (i64 ai = 0; ai < count.value(); ai++) {
-        if (!instance_arg_concrete(mir, arg_types[ai], shape_indices[ai])) return false;
+        if (!instance_arg_concrete(mir, arg_types[ai], shape_indices[ai].value())) return false;
     }
     return true;
 }
@@ -498,14 +498,18 @@ static FlatMirShape fallback_payload_shape(const VariantLoweringInfo& info) {
 [[nodiscard]]
 static FlatMirShape tuple_elem_shape(i64 index,
                                      const MirTypeKind* tuple_types,
-                                     const u32* tuple_variant_indices,
-                                     const u32* tuple_struct_indices) {
+                                     const MirCompactIndex* tuple_variant_indices,
+                                     const MirCompactIndex* tuple_struct_indices) {
     FlatMirShape out{};
     range_int<0, range_constant<kMaxMirTupleSlots>().value()> slot;
     if (!slot.try_set(index)) return out;
     out.type = tuple_types[slot.index()];
-    if (out.type == MirTypeKind::Variant) out.variant_index = tuple_variant_indices[slot.index()];
-    if (out.type == MirTypeKind::Struct) out.struct_index = tuple_struct_indices[slot.index()];
+    if (out.type == MirTypeKind::Variant)
+        out.variant_index =
+            tuple_variant_indices[slot.index()].range().to<decltype(out.variant_index)>();
+    if (out.type == MirTypeKind::Struct)
+        out.struct_index =
+            tuple_struct_indices[slot.index()].range().to<decltype(out.struct_index)>();
     return out;
 }
 
@@ -532,8 +536,8 @@ static void expand_flat_shape(const MirModule& mir, i64 shape_index, FlatMirShap
         if (!elem.carrier_ready) return;
         if (elem.type == MirTypeKind::Tuple) return;
         out->tuple_types[i] = elem.type;
-        out->tuple_variant_indices[i] = elem.variant_index;
-        out->tuple_struct_indices[i] = elem.struct_index;
+        out->tuple_variant_indices[i].set(range_int{elem.variant_index});
+        out->tuple_struct_indices[i].set(range_int{elem.struct_index});
     }
     return;
 }
@@ -601,8 +605,8 @@ static FlatMirShape resolved_payload_shape(const MirModule& mir, const VariantLo
 static FrontendResult<const TupleLoweringInfo*> get_or_create_tuple_lowering(
     i64 tuple_len,
     const MirTypeKind* tuple_types,
-    const u32* tuple_variant_indices,
-    const u32* tuple_struct_indices,
+    const MirCompactIndex* tuple_variant_indices,
+    const MirCompactIndex* tuple_struct_indices,
     const VariantLoweringInfo* variant_infos,
     const rir::StructDef* const* user_struct_defs,
     TupleLoweringInfo* tuple_infos,
@@ -664,8 +668,8 @@ static FrontendResult<const rir::Type*> rir_type_for_shape(
     i64 struct_index,
     i64 tuple_len,
     const MirTypeKind* tuple_types,
-    const u32* tuple_variant_indices,
-    const u32* tuple_struct_indices,
+    const MirCompactIndex* tuple_variant_indices,
+    const MirCompactIndex* tuple_struct_indices,
     const VariantLoweringInfo* variant_infos,
     TupleLoweringInfo* tuple_infos,
     i64* tuple_info_count,
@@ -861,8 +865,8 @@ static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
                                                       i64 struct_index,
                                                       i64 tuple_len,
                                                       const MirTypeKind* tuple_types,
-                                                      const u32* tuple_variant_indices,
-                                                      const u32* tuple_struct_indices,
+                                                      const MirCompactIndex* tuple_variant_indices,
+                                                      const MirCompactIndex* tuple_struct_indices,
                                                       rir::ValueId lhs,
                                                       rir::ValueId rhs,
                                                       const MirModule& mir,
@@ -1106,8 +1110,8 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
     i64 struct_index,
     i64 tuple_len,
     const MirTypeKind* tuple_types,
-    const u32* tuple_variant_indices,
-    const u32* tuple_struct_indices,
+    const MirCompactIndex* tuple_variant_indices,
+    const MirCompactIndex* tuple_struct_indices,
     rir::ValueId lhs,
     rir::ValueId rhs,
     const MirModule& mir,
@@ -5093,7 +5097,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             return true;
         }
         rir::FieldDef fields[MirStruct::kMaxFields]{};
-        for (u32 fi = 0; fi < mir.structs[index.index()].fields.len; fi++) {
+        for (i64 fi = 0; fi < mir.structs[index.index()].fields.len; fi++) {
             const auto& field = mir.structs[index.index()].fields[fi];
             const rir::Type* field_ty = nullptr;
             if (field.is_error_type) {

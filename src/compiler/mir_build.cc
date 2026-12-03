@@ -322,46 +322,30 @@ static MirTypeKind mir_type_kind(HirTypeKind kind) {
                                             : MirTypeKind::Unknown;
 }
 
-static bool expand_hir_flat_shape(const HirModule& module,
-                                  u32 shape_index,
-                                  MirTypeKind* type,
-                                  u32* variant_index,
-                                  u32* struct_index,
-                                  u32* tuple_len,
-                                  MirTypeKind* tuple_types,
-                                  u32* tuple_variant_indices,
-                                  u32* tuple_struct_indices) {
-    if (shape_index == 0xffffffffu || shape_index >= module.type_shapes.len) return false;
-    const auto& shape = module.type_shapes[shape_index];
-    *type = mir_type_kind(shape.type);
-    *variant_index = shape.variant_index;
-    *struct_index = shape.struct_index;
-    *tuple_len = shape.tuple_len;
-    if (shape.type != HirTypeKind::Tuple) return true;
+static void expand_hir_flat_shape(const HirModule& module, i64 shape_index, MirValue* out) {
+    range_int<0, range_constant<HirModule::kMaxTypeShapes>().value()> index;
+    if (!index.try_set(shape_index) || shape_index >= module.type_shapes.len) return;
+    const auto& shape = module.type_shapes[index.index()];
+    out->type = mir_type_kind(shape.type);
+    out->variant_index = shape.variant_index;
+    out->struct_index = shape.struct_index;
+    out->tuple_len = shape.tuple_len;
+    if (shape.type != HirTypeKind::Tuple) return;
     for (u32 i = 0; i < shape.tuple_len; i++) {
         const u32 elem_index = shape.tuple_elem_shape_indices[i];
-        if (elem_index >= module.type_shapes.len) return false;
+        if (elem_index >= module.type_shapes.len) return;
         const auto& elem = module.type_shapes[elem_index];
-        if (elem.type == HirTypeKind::Tuple) return false;
-        tuple_types[i] = mir_type_kind(elem.type);
-        tuple_variant_indices[i] = elem.variant_index;
-        tuple_struct_indices[i] = elem.struct_index;
+        if (elem.type == HirTypeKind::Tuple) return;
+        out->tuple_types[i] = mir_type_kind(elem.type);
+        out->tuple_variant_indices[i].set(range_int{elem.variant_index});
+        out->tuple_struct_indices[i].set(range_int{elem.struct_index});
     }
-    return true;
 }
 
 static void apply_expr_shape_if_available(const HirModule& module,
                                           const HirExpr& expr,
                                           MirValue* out) {
-    expand_hir_flat_shape(module,
-                          expr.shape_index,
-                          &out->type,
-                          &out->variant_index,
-                          &out->struct_index,
-                          &out->tuple_len,
-                          out->tuple_types,
-                          out->tuple_variant_indices,
-                          out->tuple_struct_indices);
+    expand_hir_flat_shape(module, expr.shape_index, out);
 }
 
 static bool shape_carrier_ready(const MirModule& mir,
@@ -416,20 +400,26 @@ static bool shape_slot_carrier_ready(const MirModule& mir,
     return true;
 }
 
-static bool instance_arg_concrete(const MirModule& mir, MirTypeKind type, u32 shape_index) {
-    if (shape_index != 0xffffffffu) {
-        if (shape_index >= mir.type_shapes.len) return false;
-        return mir.type_shapes[shape_index].is_concrete;
+[[nodiscard]] static bool instance_arg_concrete(const MirModule& mir,
+                                                MirTypeKind type,
+                                                i64 shape_index) {
+    if (shape_index != 0xffffffffLL) {
+        range_int<0, range_constant<MirModule::kMaxTypeShapes>().value()> index;
+        if (!index.try_set(shape_index) || shape_index >= mir.type_shapes.len) return false;
+        return mir.type_shapes[index.index()].is_concrete;
     }
     return type != MirTypeKind::Unknown;
 }
 
-static bool instance_fully_concrete(const MirModule& mir,
-                                    u32 arg_count,
-                                    const MirTypeKind* arg_types,
-                                    const u32* shape_indices) {
-    for (u32 ai = 0; ai < arg_count; ai++) {
-        if (!instance_arg_concrete(mir, arg_types[ai], shape_indices[ai])) return false;
+[[nodiscard]] static bool instance_fully_concrete(const MirModule& mir,
+                                                  i64 arg_count,
+                                                  const MirTypeKind* arg_types,
+                                                  const MirCompactIndex* shape_indices) {
+    static_assert(MirStruct::kMaxTypeParams == MirVariant::kMaxTypeParams);
+    range_int<0, range_constant<MirStruct::kMaxTypeParams>().value() + 1> count;
+    if (!count.try_set(arg_count)) return false;
+    for (i64 ai = 0; ai < count.value(); ai++) {
+        if (!instance_arg_concrete(mir, arg_types[ai], shape_indices[ai].value())) return false;
     }
     return true;
 }
@@ -682,18 +672,10 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.tuple_len = expr.tuple_len;
         for (u32 i = 0; i < expr.tuple_len; i++) {
             v.tuple_types[i] = mir_type_kind(expr.tuple_types[i]);
-            v.tuple_variant_indices[i] = expr.tuple_variant_indices[i];
-            v.tuple_struct_indices[i] = expr.tuple_struct_indices[i];
+            v.tuple_variant_indices[i].set(range_int{expr.tuple_variant_indices[i]});
+            v.tuple_struct_indices[i].set(range_int{expr.tuple_struct_indices[i]});
         }
-        expand_hir_flat_shape(module,
-                              expr.shape_index,
-                              &v.type,
-                              &v.variant_index,
-                              &v.struct_index,
-                              &v.tuple_len,
-                              v.tuple_types,
-                              v.tuple_variant_indices,
-                              v.tuple_struct_indices);
+        expand_hir_flat_shape(module, expr.shape_index, &v);
         for (u32 i = 0; i < expr.args.len; i++) {
             auto elem = mir_value(*expr.args[i], module, fn, ctx);
             if (!elem) return core::make_unexpected(elem.error());
@@ -777,8 +759,8 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.tuple_len = expr.tuple_len;
         for (u32 i = 0; i < expr.tuple_len; i++) {
             v.tuple_types[i] = mir_type_kind(expr.tuple_types[i]);
-            v.tuple_variant_indices[i] = expr.tuple_variant_indices[i];
-            v.tuple_struct_indices[i] = expr.tuple_struct_indices[i];
+            v.tuple_variant_indices[i].set(range_int{expr.tuple_variant_indices[i]});
+            v.tuple_struct_indices[i].set(range_int{expr.tuple_struct_indices[i]});
         }
         v.error_struct_index = expr.error_struct_index;
         v.error_variant_index = expr.error_variant_index;
@@ -1688,7 +1670,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
         for (u32 ai = 0; ai < st.instance_type_arg_count; ai++) {
             st.instance_type_args[ai] = mir_type_kind(module.structs[i].instance_type_args[ai]);
             st.instance_generic_indices[ai] = module.structs[i].instance_generic_indices[ai];
-            st.instance_shape_indices[ai] = module.structs[i].instance_shape_indices[ai];
+            st.instance_shape_indices[ai].set(
+                range_int{module.structs[i].instance_shape_indices[ai]});
         }
         for (u32 fi = 0; fi < module.structs[i].fields.len; fi++) {
             MirStruct::FieldDecl field{};
@@ -1702,10 +1685,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             field.tuple_len = module.structs[i].fields[fi].tuple_len;
             for (u32 ti = 0; ti < field.tuple_len; ti++) {
                 field.tuple_types[ti] = mir_type_kind(module.structs[i].fields[fi].tuple_types[ti]);
-                field.tuple_variant_indices[ti] =
-                    module.structs[i].fields[fi].tuple_variant_indices[ti];
-                field.tuple_struct_indices[ti] =
-                    module.structs[i].fields[fi].tuple_struct_indices[ti];
+                field.tuple_variant_indices[ti].set(
+                    range_int{module.structs[i].fields[fi].tuple_variant_indices[ti]});
+                field.tuple_struct_indices[ti].set(
+                    range_int{module.structs[i].fields[fi].tuple_struct_indices[ti]});
             }
             if (!st.fields.push(field)) return frontend_error(FrontendError::TooManyItems, st.span);
         }
@@ -1723,7 +1706,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             variant.instance_type_args[ai] =
                 mir_type_kind(module.variants[i].instance_type_args[ai]);
             variant.instance_generic_indices[ai] = module.variants[i].instance_generic_indices[ai];
-            variant.instance_shape_indices[ai] = module.variants[i].instance_shape_indices[ai];
+            variant.instance_shape_indices[ai].set(
+                range_int{module.variants[i].instance_shape_indices[ai]});
         }
         for (u32 ci = 0; ci < module.variants[i].cases.len; ci++) {
             MirVariant::CaseDecl case_decl{};
@@ -1737,10 +1721,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             for (u32 ti = 0; ti < case_decl.payload_tuple_len; ti++) {
                 case_decl.payload_tuple_types[ti] =
                     mir_type_kind(module.variants[i].cases[ci].payload_tuple_types[ti]);
-                case_decl.payload_tuple_variant_indices[ti] =
-                    module.variants[i].cases[ci].payload_tuple_variant_indices[ti];
-                case_decl.payload_tuple_struct_indices[ti] =
-                    module.variants[i].cases[ci].payload_tuple_struct_indices[ti];
+                case_decl.payload_tuple_variant_indices[ti].set(
+                    range_int{module.variants[i].cases[ci].payload_tuple_variant_indices[ti]});
+                case_decl.payload_tuple_struct_indices[ti].set(
+                    range_int{module.variants[i].cases[ci].payload_tuple_struct_indices[ti]});
             }
             if (!variant.cases.push(case_decl))
                 return frontend_error(FrontendError::TooManyItems, variant.span);
@@ -1889,8 +1873,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             local.tuple_len = source_route.locals[li].tuple_len;
             for (u32 ti = 0; ti < local.tuple_len; ti++) {
                 local.tuple_types[ti] = mir_type_kind(source_route.locals[li].tuple_types[ti]);
-                local.tuple_variant_indices[ti] = source_route.locals[li].tuple_variant_indices[ti];
-                local.tuple_struct_indices[ti] = source_route.locals[li].tuple_struct_indices[ti];
+                local.tuple_variant_indices[ti].set(
+                    range_int{source_route.locals[li].tuple_variant_indices[ti]});
+                local.tuple_struct_indices[ti].set(
+                    range_int{source_route.locals[li].tuple_struct_indices[ti]});
             }
             local.error_struct_index = source_route.locals[li].error_struct_index;
             local.error_variant_index = source_route.locals[li].error_variant_index;

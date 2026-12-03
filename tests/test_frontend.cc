@@ -16232,7 +16232,7 @@ route GET "/users" { let state = wrap(proto.Result<proto.Box<proto.Result<i32>>>
         if (variant.template_variant_index == 0xffffffffu) continue;
         bool variant_fully_instantiated = variant.instance_type_arg_count != 0;
         for (u32 ai = 0; variant_fully_instantiated && ai < variant.instance_type_arg_count; ai++) {
-            if (variant.instance_shape_indices[ai] == 0xffffffffu)
+            if (variant.instance_shape_indices[ai].value() == 0xffffffffu)
                 variant_fully_instantiated = false;
         }
         if (!variant_fully_instantiated) continue;
@@ -16246,7 +16246,7 @@ route GET "/users" { let state = wrap(proto.Result<proto.Box<proto.Result<i32>>>
         bool payload_fully_instantiated = payload_struct.instance_type_arg_count != 0;
         for (u32 ai = 0; payload_fully_instantiated && ai < payload_struct.instance_type_arg_count;
              ai++) {
-            if (payload_struct.instance_shape_indices[ai] == 0xffffffffu)
+            if (payload_struct.instance_shape_indices[ai].value() == 0xffffffffu)
                 payload_fully_instantiated = false;
         }
         if (!payload_fully_instantiated) continue;
@@ -18603,10 +18603,10 @@ route GET "/users" {
     CHECK_EQ(mir->variants[1].template_variant_index, 0u);
     CHECK_EQ(mir->variants[1].instance_type_arg_count, 1u);
     CHECK_EQ(mir->variants[1].instance_type_args[0], MirTypeKind::Tuple);
-    CHECK_NE(mir->variants[1].instance_shape_indices[0], 0xffffffffu);
-    REQUIRE(mir->variants[1].instance_shape_indices[0] < mir->type_shapes.len);
-    CHECK(mir->type_shapes[mir->variants[1].instance_shape_indices[0]].is_concrete);
-    CHECK(mir->type_shapes[mir->variants[1].instance_shape_indices[0]].carrier_ready);
+    CHECK_NE(mir->variants[1].instance_shape_indices[0].value(), 0xffffffffu);
+    REQUIRE(mir->variants[1].instance_shape_indices[0].value() < mir->type_shapes.len);
+    CHECK(mir->type_shapes[mir->variants[1].instance_shape_indices[0].value()].is_concrete);
+    CHECK(mir->type_shapes[mir->variants[1].instance_shape_indices[0].value()].carrier_ready);
 }
 TEST(frontend, named_errors_aggregate_into_hidden_error_variant) {
     const char* src =
@@ -19217,10 +19217,10 @@ route GET "/users" {
     CHECK_EQ(mir->structs[2].template_struct_index, 1u);
     CHECK_EQ(mir->structs[2].instance_type_arg_count, 1u);
     CHECK_EQ(mir->structs[2].instance_type_args[0], MirTypeKind::Tuple);
-    CHECK_NE(mir->structs[2].instance_shape_indices[0], 0xffffffffu);
-    REQUIRE(mir->structs[2].instance_shape_indices[0] < mir->type_shapes.len);
-    CHECK(mir->type_shapes[mir->structs[2].instance_shape_indices[0]].is_concrete);
-    CHECK(mir->type_shapes[mir->structs[2].instance_shape_indices[0]].carrier_ready);
+    CHECK_NE(mir->structs[2].instance_shape_indices[0].value(), 0xffffffffu);
+    REQUIRE(mir->structs[2].instance_shape_indices[0].value() < mir->type_shapes.len);
+    CHECK(mir->type_shapes[mir->structs[2].instance_shape_indices[0].value()].is_concrete);
+    CHECK(mir->type_shapes[mir->structs[2].instance_shape_indices[0].value()].carrier_ready);
 }
 TEST(frontend, concrete_generic_type_refs_are_supported_in_let_types) {
     const auto src = R"rut(
