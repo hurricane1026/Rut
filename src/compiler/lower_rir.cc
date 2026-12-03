@@ -1332,7 +1332,7 @@ static FrontendResult<rir::ValueId> materialize_local_init(
     const rir::StructDef* const* user_struct_defs,
     rir::Builder& b,
     const rir::ValueId* locals,
-    u32 local_count,
+    i64 local_count,
     Str func_name,
     Str source_name);
 
@@ -1348,8 +1348,10 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                       const rir::StructDef* const* user_struct_defs,
                                                       rir::Builder& b,
                                                       const rir::ValueId* locals,
-                                                      u32 local_count,
+                                                      i64 local_count,
                                                       Span span) {
+    if (local_count < 0 || local_count > MirFunction::kMaxLocals)
+        return frontend_error(FrontendError::UnsupportedSyntax, span);
     auto make_inner_type = [&](const FlatMirShape& shape) -> FrontendResult<const rir::Type*> {
         return rir_type_for_flat_shape(
             shape, variant_infos, tuple_infos, tuple_info_count, user_struct_defs, b, span);
@@ -3585,9 +3587,11 @@ static FrontendResult<rir::ValueId> materialize_local_init(
     const rir::StructDef* const* user_struct_defs,
     rir::Builder& b,
     const rir::ValueId* locals,
-    u32 local_count,
+    i64 local_count,
     Str func_name,
     Str source_name) {
+    if (local_count < 0 || local_count > MirFunction::kMaxLocals)
+        return frontend_error(FrontendError::UnsupportedSyntax, local.span);
     const auto local_shape = resolved_shape(mir, local);
     auto make_inner_type = [&](const FlatMirShape& shape,
                                Span span) -> FrontendResult<const rir::Type*> {
@@ -3850,7 +3854,9 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                       rir::Function* fn,
                                       const rir::BlockId* block_ids,
                                       const rir::ValueId* locals,
-                                      u32 local_count) {
+                                      i64 local_count) {
+    if (local_count < 0 || local_count > MirFunction::kMaxLocals)
+        return frontend_error(FrontendError::UnsupportedSyntax, term.span);
     if (term.kind == MirTerminatorKind::Branch) {
         rir::ValueId cond_id{};
         if (term.use_cmp) {
