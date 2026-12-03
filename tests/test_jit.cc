@@ -9566,6 +9566,24 @@ TEST(helpers, req_header_case_insensitive) {
     CHECK(has == 0);
 }
 
+TEST(helpers, request_header_abi_keeps_first_or_rejects_duplicate) {
+    const u8 req[] = "GET / HTTP/1.1\r\nX-Tag: first\r\nx-tag: second\r\nEmpty: \r\n\r\n";
+    u8 has = 0;
+    const char* value = nullptr;
+    decltype(HttpParser::header_end) length = 0;
+    rut_helper_req_header(req, sizeof(req) - 1, "x-tag", 5, &has, &value, &length);
+    CHECK_EQ(has, 1);
+    CHECK_EQ(length, 5);
+    CHECK(__builtin_memcmp(value, "first", 5) == 0);
+    rut_helper_req_unique_header(req, sizeof(req) - 1, "x-tag", 5, &has, &value, &length);
+    CHECK_EQ(has, 0);
+    CHECK(value == nullptr);
+    CHECK_EQ(length, 0);
+    rut_helper_req_unique_header(req, sizeof(req) - 1, "empty", 5, &has, &value, &length);
+    CHECK_EQ(has, 1);
+    CHECK_EQ(length, 0);
+}
+
 TEST(helpers, req_authorization_duplicate_is_ambiguous) {
     static const char req[] =
         "GET / HTTP/1.1\r\n"
@@ -30775,6 +30793,56 @@ TEST(jit, hs256_issue_with_id_and_scope_codegen_rejects_malformed_seventh_operan
     CHECK_FALSE(codegen(tc.mod).ok);
     fn->values[result.id].type = original_result;
     tc.destroy();
+}
+
+TEST(jit, password_header_helper_validates_lengths_and_requires_unique_header) {
+    constexpr char record[] =
+        "$rut-pbkdf2-sha256$600000$000102030405060708090a0b0c0d0e0f$"
+        "3bc37118e625093e9b79ed08930ea7af7389591233fdd92dddf369371e60dbc0";
+    constexpr char header[] = "X-Password";
+    const u8 request[] = "GET / HTTP/1.1\r\nX-Password: secret\r\n\r\n";
+    const u8 duplicate[] = "GET / HTTP/1.1\r\nX-Password: secret\r\nx-password: other\r\n\r\n";
+    const u8 missing[] = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+    const u8 malformed[] = "GET / HTTP/1.1\r\nX-Password: secret";
+    CHECK_EQ(
+        rut_helper_password_verify_header(
+            nullptr, request, sizeof(request) - 1, header, -1, record, sizeof(record) - 1, 1000),
+        0xffffffffu);
+    CHECK_EQ(
+        rut_helper_password_verify_header(
+            nullptr, request, sizeof(request) - 1, header, sizeof(header) - 1, record, -1, 1000),
+        0xffffffffu);
+    CHECK_EQ(
+        rut_helper_password_verify_header(
+            nullptr, request, sizeof(request) - 1, header, 129, record, sizeof(record) - 1, 1000),
+        0xffffffffu);
+    CHECK_EQ(rut_helper_password_verify_header(nullptr,
+                                               duplicate,
+                                               sizeof(duplicate) - 1,
+                                               header,
+                                               sizeof(header) - 1,
+                                               record,
+                                               sizeof(record) - 1,
+                                               1000),
+             0u);
+    CHECK_EQ(rut_helper_password_verify_header(nullptr,
+                                               missing,
+                                               sizeof(missing) - 1,
+                                               header,
+                                               sizeof(header) - 1,
+                                               record,
+                                               sizeof(record) - 1,
+                                               1000),
+             0u);
+    CHECK_EQ(rut_helper_password_verify_header(nullptr,
+                                               malformed,
+                                               sizeof(malformed) - 1,
+                                               header,
+                                               sizeof(header) - 1,
+                                               record,
+                                               sizeof(record) - 1,
+                                               1000),
+             0u);
 }
 
 TEST(jit, password_header_prefix_suspends_before_effects_and_resumes_once) {

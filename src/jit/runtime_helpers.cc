@@ -37,7 +37,9 @@
 #include "rut/runtime/oauth_introspection.h"
 #include "rut/runtime/parse_integer.h"
 #include "rut/runtime/parse_ip.h"
+#include "rut/runtime/password.h"
 #include "rut/runtime/password_gateway.h"
+#include "rut/runtime/password_request.h"
 #include "rut/runtime/regex_capture.h"
 #include "rut/runtime/request_body_override.h"
 #include "rut/runtime/route_params.h"
@@ -362,53 +364,48 @@ u8 rut_helper_req_method(const u8* req_data, u32 req_len) {
     return static_cast<u8>(HttpMethod::Unknown);
 }
 
-static void lookup_req_header(const u8* req_data,
-                              u32 req_len,
-                              const char* name,
-                              u32 name_len,
-                              u8* out_has_value,
-                              const char** out_ptr,
-                              u32* out_len,
-                              bool unique) {
+[[nodiscard]] static bool lookup_req_header(const u8* req_data,
+                                            decltype(ParseCache::len) req_len,
+                                            const char* name,
+                                            i64 name_len,
+                                            Str* value,
+                                            bool unique) {
+    *value = {};
+    const ParseCache& pc = parse_cached(req_data, req_len);
+    if (!pc.ok) return false;
+    bool found = false;
+    for (i64 i = 0; i < pc.req.header_count; ++i) {
+        const auto& header = pc.req.headers[i];
+        if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), name, name_len))
+            continue;
+        if (found) {
+            *value = {};
+            return false;
+        }
+        found = true;
+        *value = header.value;
+        if (!unique) return true;
+    }
+    return found;
+}
+
+static void lookup_req_header_abi(const u8* req_data,
+                                  decltype(ParseCache::len) req_len,
+                                  const char* name,
+                                  decltype(ParseCache::len) name_len,
+                                  u8* out_has_value,
+                                  const char** out_ptr,
+                                  decltype(ParseCache::len)* out_len,
+                                  bool unique) {
     *out_has_value = 0;
     *out_ptr = nullptr;
     *out_len = 0;
-
-    const ParseCache& pc = parse_cached(req_data, req_len);
-    if (!pc.ok) return;
-    const ParsedRequest& req = pc.req;
-
-    // Linear scan through parsed headers (case-insensitive name match).
-    for (u32 i = 0; i < req.header_count; i++) {
-        auto& h = req.headers[i];
-        if (h.name.len.value() != name_len) continue;
-        bool match = true;
-        for (u32 j = 0; j < name_len; j++) {
-            u8 a = static_cast<u8>(h.name.ptr[j]);
-            u8 b = static_cast<u8>(name[j]);
-            // ASCII case-insensitive comparison
-            if (a >= 'A' && a <= 'Z') a += 'a' - 'A';
-            if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
-            if (a != b) {
-                match = false;
-                break;
-            }
-        }
-        if (match) {
-            if (*out_has_value != 0) {
-                *out_has_value = 0;
-                *out_ptr = nullptr;
-                *out_len = 0;
-                return;
-            }
-            u32 physical_length = 0;
-            if (!h.value.len.to(&physical_length)) return;
-            *out_has_value = 1;
-            *out_ptr = h.value.ptr;
-            *out_len = physical_length;
-            if (!unique) return;
-        }
-    }
+    Str value;
+    if (!lookup_req_header(req_data, req_len, name, name_len, &value, unique) ||
+        !value.len.to(out_len))
+        return;
+    *out_has_value = 1;
+    *out_ptr = value.ptr;
 }
 
 void rut_helper_req_header(const u8* req_data,
@@ -418,14 +415,14 @@ void rut_helper_req_header(const u8* req_data,
                            u8* out_has_value,
                            const char** out_ptr,
                            u32* out_len) {
-    lookup_req_header(req_data,
-                      req_len,
-                      name,
-                      name_len,
-                      out_has_value,
-                      out_ptr,
-                      out_len,
-                      http_header_name_eq_ci(name, name_len, "Authorization", 13));
+    lookup_req_header_abi(req_data,
+                          req_len,
+                          name,
+                          name_len,
+                          out_has_value,
+                          out_ptr,
+                          out_len,
+                          http_header_name_eq_ci(name, name_len, "Authorization", 13));
 }
 
 i32 rut_helper_req_header_count(const u8* req_data, u32 req_len, const char* name, u32 name_len) {
@@ -691,26 +688,21 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(void* connection,
                                                     const char* record,
                                                     i64 record_length,
                                                     u32 timeout_ms) {
-    u32 header_len = 0;
-    u32 record_len = 0;
-    if (!narrow_helper_len(header_length, &header_len) ||
-        !narrow_helper_len(record_length, &record_len))
-        return 0xffffffffu;
-    if (!password_header_policy_valid({header, header_len}, {record, record_len}, timeout_ms))
-        return 0xffffffffu;
-    u8 present = 0;
-    const char* password = nullptr;
-    u32 password_length = 0;
-    rut_helper_req_unique_header(
-        data, length, header, header_len, &present, &password, &password_length);
-    if (!present || password_length == 0 || password_length > kPasswordMaxBytes) return 0;
-    const auto reply = verify_password_for_request(
-        connection, {password, password_length}, {record, record_len}, timeout_ms);
-    if (reply.status == PasswordRequestStatus::Pending)
-        return (u64{reply.retry_ms} << 32) | 0x80000000u;
-    if (reply.status == PasswordRequestStatus::Matched) return 1;
-    if (reply.status == PasswordRequestStatus::Rejected) return 0;
-    if (reply.status == PasswordRequestStatus::TimedOut) return 0xfffffffeu;
+    if (header_length < 0 || record_length < 0) return 0xffffffffu;
+    const Str kHeaderView{header, header_length};
+    const Str kRecordView{record, record_length};
+    if (!password_header_policy_valid(kHeaderView, kRecordView, timeout_ms)) return 0xffffffffu;
+    Str password;
+    if (!lookup_req_header(
+            data, length, kHeaderView.ptr, kHeaderView.len.value(), &password, true) ||
+        password.len.value() == 0 || password.len.value() > kPasswordMaxBytes)
+        return 0;
+    const auto kReply = verify_password_for_request(connection, password, kRecordView, timeout_ms);
+    if (kReply.status == PasswordRequestStatus::Pending)
+        return (u64{kReply.retry_ms} << 32) | 0x80000000u;
+    if (kReply.status == PasswordRequestStatus::Matched) return 1;
+    if (kReply.status == PasswordRequestStatus::Rejected) return 0;
+    if (kReply.status == PasswordRequestStatus::TimedOut) return 0xfffffffeu;
     return 0xffffffffu;
 }
 
@@ -721,7 +713,7 @@ void rut_helper_req_unique_header(const u8* req_data,
                                   u8* out_has_value,
                                   const char** out_ptr,
                                   u32* out_len) {
-    lookup_req_header(req_data, req_len, name, name_len, out_has_value, out_ptr, out_len, true);
+    lookup_req_header_abi(req_data, req_len, name, name_len, out_has_value, out_ptr, out_len, true);
 }
 
 namespace {
