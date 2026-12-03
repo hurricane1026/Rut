@@ -443,10 +443,13 @@ inline bool request_connection_restates_default_persistence(const Connection& c)
 // Raw re-parse counterpart: accumulates one Connection field of a request that
 // the caller has already pinned to HTTP/1.1. Returns false once the fields can
 // no longer be the default persistence shape.
-inline bool request_connection_field_restates_default_persistence(const Header& header,
-                                                                  u32* connection_count) {
-    return ++*connection_count == 1 &&
-           http_connection_value_is_exact_keep_alive(header.value.ptr, header.value.len.value());
+[[nodiscard]] inline bool request_connection_field_restates_default_persistence(
+    const Header& header, decltype(ParsedRequest::header_count)* connection_count) {
+    if (*connection_count != 0 ||
+        !http_connection_value_is_exact_keep_alive(header.value.ptr, header.value.len.value()))
+        return false;
+    *connection_count = 1;
+    return true;
 }
 
 inline bool response_read_deadline_default_persistence_is_stable(const Connection& c) {

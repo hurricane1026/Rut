@@ -5178,6 +5178,24 @@ TEST(target_transform, h1_transform_precedes_request_policy_materialization) {
     loop.free_conn(*conn);
 }
 
+TEST(response_read_deadline, connection_field_count_updates_only_for_first_valid_value) {
+    Header header{};
+    header.value = lit_str("keep-alive");
+    decltype(ParsedRequest::header_count) count = 0;
+    CHECK(request_connection_field_restates_default_persistence(header, &count));
+    CHECK_EQ(count, 1);
+    CHECK_FALSE(request_connection_field_restates_default_persistence(header, &count));
+    CHECK_EQ(count, 1);
+    count = 0;
+    header.value = lit_str("close");
+    CHECK_FALSE(request_connection_field_restates_default_persistence(header, &count));
+    CHECK_EQ(count, 0);
+    count = ~decltype(ParsedRequest::header_count){0};
+    header.value = lit_str("keep-alive");
+    CHECK_FALSE(request_connection_field_restates_default_persistence(header, &count));
+    CHECK_EQ(count, ~decltype(ParsedRequest::header_count){0});
+}
+
 TEST(response_read_deadline, bodyless_complete_owner_preserves_transparent_id0) {
     Connection conn{};
     conn.response_read_deadline_profile =
