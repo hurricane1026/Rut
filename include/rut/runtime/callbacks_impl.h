@@ -4656,90 +4656,69 @@ inline bool build_h1_forward_response_headers(Connection& conn,
             return false;
     }
 
+    // The admitted upstream span is at most UINT32_MAX bytes; every cursor
+    // remains within that span, leaving ample room for delimiter lookahead.
+    const i64 kHeaderLen = range_int{header_len}.template to<i64>();
     const u8* data = conn.upstream_recv_buf.data();
     auto write = [&](const void* src, i64 len) {
-        range_int<0, __int128_t{UINT32_MAX} + 1> size;
-        if (!size.try_set(len)) return false;
-        const u32 physical_len = size.to<u32>();
-        return conn.response_header_buf.write(src, physical_len) == physical_len;
+        return conn.response_header_buf.write(src, len) == len;
     };
     auto connection_value_nominates =
-        [&](const u8* value, u32 value_len, const char* name, u32 name_len) {
-            u32 pos = 0;
+        [&](const u8* value, i64 value_len, const char* name, i64 name_len) {
+            i64 pos = 0;
             while (pos < value_len) {
                 while (pos < value_len &&
                        (value[pos] == ',' || value[pos] == ' ' || value[pos] == '\t'))
-                    pos = wrapping_add(range_int{pos}.template to<u32>(), u32{1});
-                const u32 start = pos;
-                while (pos < value_len && value[pos] != ',')
-                    pos = wrapping_add(range_int{pos}.template to<u32>(), u32{1});
-                u32 end = pos;
-                while (end > start &&
-                       (value[wrapping_sub(range_int{end}.template to<u32>(), u32{1})] == ' ' ||
-                        value[wrapping_sub(range_int{end}.template to<u32>(), u32{1})] == '\t'))
-                    end = wrapping_sub(range_int{end}.template to<u32>(), u32{1});
+                    pos = pos + 1;
+                const i64 start = pos;
+                while (pos < value_len && value[pos] != ',') pos = pos + 1;
+                i64 end = pos;
+                while (end > start && (value[end - 1] == ' ' || value[end - 1] == '\t'))
+                    end = end - 1;
                 if (end > start &&
                     http_header_name_eq_ci(
-                        reinterpret_cast<const char*>(value + range_int{start}.template to<i64>()),
-                        wrapping_sub(range_int{end}.template to<u32>(),
-                                     range_int{start}.template to<u32>()),
-                        name,
-                        name_len))
+                        reinterpret_cast<const char*>(value + start), end - start, name, name_len))
                     return true;
             }
             return false;
         };
-    auto upstream_connection_nominates = [&](const char* name, u32 name_len) {
+    auto upstream_connection_nominates = [&](const char* name, i64 name_len) {
         // A successful 101 switches to a raw tunnel, whose Connection/Upgrade
         // handshake must remain byte-compatible with the upstream response.
         if (conn.resp_status == 101) return false;
-        u32 line_start = 0;
-        while (range_int{line_start}.template to<i64>() + 1 < header_len &&
-               (data[line_start] != '\r' ||
-                data[wrapping_add(range_int{line_start}.template to<u32>(), u32{1})] != '\n'))
-            line_start = wrapping_add(range_int{line_start}.template to<u32>(), u32{1});
-        if (range_int{line_start}.template to<i64>() + 1 >= header_len) return false;
-        line_start = wrapping_add(range_int{line_start}.template to<u32>(), u32{2});
-        while (range_int{line_start}.template to<i64>() + 1 < header_len &&
-               (data[line_start] != '\r' ||
-                data[wrapping_add(range_int{line_start}.template to<u32>(), u32{1})] != '\n')) {
-            u32 line_end = line_start;
-            while (range_int{line_end}.template to<i64>() + 1 < header_len &&
-                   (data[line_end] != '\r' ||
-                    data[wrapping_add(range_int{line_end}.template to<u32>(), u32{1})] != '\n'))
-                line_end = wrapping_add(range_int{line_end}.template to<u32>(), u32{1});
-            if (range_int{line_end}.template to<i64>() + 1 >= header_len) return false;
-            u32 colon = line_start;
-            while (colon < line_end && data[colon] != ':')
-                colon = wrapping_add(range_int{colon}.template to<u32>(), u32{1});
+        i64 line_start = 0;
+        while (line_start + 1 < kHeaderLen &&
+               (data[line_start] != '\r' || data[line_start + 1] != '\n'))
+            line_start = line_start + 1;
+        if (line_start + 1 >= kHeaderLen) return false;
+        line_start = line_start + 2;
+        while (line_start + 1 < kHeaderLen &&
+               (data[line_start] != '\r' || data[line_start + 1] != '\n')) {
+            i64 line_end = line_start;
+            while (line_end + 1 < kHeaderLen &&
+                   (data[line_end] != '\r' || data[line_end + 1] != '\n'))
+                line_end = line_end + 1;
+            if (line_end + 1 >= kHeaderLen) return false;
+            i64 colon = line_start;
+            while (colon < line_end && data[colon] != ':') colon = colon + 1;
             if (colon == line_end) return false;
-            u32 field_name_end = colon;
-            while (
-                field_name_end > line_start &&
-                (data[wrapping_sub(range_int{field_name_end}.template to<u32>(), u32{1})] == ' ' ||
-                 data[wrapping_sub(range_int{field_name_end}.template to<u32>(), u32{1})] == '\t'))
-                field_name_end = wrapping_sub(range_int{field_name_end}.template to<u32>(), u32{1});
-            if (http_header_name_eq_ci(
-                    reinterpret_cast<const char*>(data + range_int{line_start}.template to<i64>()),
-                    wrapping_sub(range_int{field_name_end}.template to<u32>(),
-                                 range_int{line_start}.template to<u32>()),
-                    "connection",
-                    10) &&
-                connection_value_nominates(
-                    data + range_int{colon}.template to<i64>() + 1,
-                    wrapping_sub(wrapping_sub(range_int{line_end}.template to<u32>(),
-                                              range_int{colon}.template to<u32>()),
-                                 u32{1}),
-                    name,
-                    name_len))
+            i64 field_name_end = colon;
+            while (field_name_end > line_start &&
+                   (data[field_name_end - 1] == ' ' || data[field_name_end - 1] == '\t'))
+                field_name_end = field_name_end - 1;
+            if (http_header_name_eq_ci(reinterpret_cast<const char*>(data + line_start),
+                                       field_name_end - line_start,
+                                       "connection",
+                                       10) &&
+                connection_value_nominates(data + colon + 1, line_end - colon - 1, name, name_len))
                 return true;
-            line_start = wrapping_add(range_int{line_end}.template to<u32>(), u32{2});
+            line_start = line_end + 2;
         }
         return false;
     };
     const bool nominated_framing = upstream_connection_nominates("content-length", 14) ||
                                    upstream_connection_nominates("transfer-encoding", 17);
-    auto base_suppressed = [&](const char* name, u32 name_len) {
+    auto base_suppressed = [&](const char* name, i64 name_len) {
         const bool framing = http_header_name_eq_ci(name, name_len, "content-length", 14) ||
                              http_header_name_eq_ci(name, name_len, "transfer-encoding", 17);
         // Even a malformed upstream Connection nomination must not strip the
@@ -4759,7 +4738,7 @@ inline bool build_h1_forward_response_headers(Connection& conn,
         }
         return false;
     };
-    auto nominated_mutation = [&](const u8* token, u32 token_len) {
+    auto nominated_mutation = [&](const u8* token, i64 token_len) {
         for (u32 i = 0; i < conn.resp_header_mutation_count; i++) {
             const auto& mutation = conn.resp_header_mutations[i];
             // A final Remove has no emitted mutation, but it still removes the
@@ -4776,117 +4755,81 @@ inline bool build_h1_forward_response_headers(Connection& conn,
         }
         return false;
     };
-    auto connection_nominates_mutation = [&](const u8* value, u32 value_len) {
-        u32 pos = 0;
+    auto connection_nominates_mutation = [&](const u8* value, i64 value_len) {
+        i64 pos = 0;
         while (pos < value_len) {
             while (pos < value_len &&
                    (value[pos] == ',' || value[pos] == ' ' || value[pos] == '\t'))
-                pos = wrapping_add(range_int{pos}.template to<u32>(), u32{1});
-            const u32 start = pos;
-            while (pos < value_len && value[pos] != ',')
-                pos = wrapping_add(range_int{pos}.template to<u32>(), u32{1});
-            u32 end = pos;
-            while (end > start &&
-                   (value[wrapping_sub(range_int{end}.template to<u32>(), u32{1})] == ' ' ||
-                    value[wrapping_sub(range_int{end}.template to<u32>(), u32{1})] == '\t'))
-                end = wrapping_sub(range_int{end}.template to<u32>(), u32{1});
-            if (end > start &&
-                nominated_mutation(value + range_int{start}.template to<i64>(),
-                                   wrapping_sub(range_int{end}.template to<u32>(),
-                                                range_int{start}.template to<u32>())))
-                return true;
+                pos = pos + 1;
+            const i64 start = pos;
+            while (pos < value_len && value[pos] != ',') pos = pos + 1;
+            i64 end = pos;
+            while (end > start && (value[end - 1] == ' ' || value[end - 1] == '\t')) end = end - 1;
+            if (end > start && nominated_mutation(value + start, end - start)) return true;
         }
         return false;
     };
-    auto write_filtered_connection = [&](const u8* value, u32 value_len) {
+    auto write_filtered_connection = [&](const u8* value, i64 value_len) {
         static constexpr char kConnection[] = "Connection: ";
         static constexpr char kCommaSpace[] = ", ";
         static constexpr char kCrLf[] = "\r\n";
         bool wrote_header = false;
-        u32 pos = 0;
+        i64 pos = 0;
         while (pos < value_len) {
             while (pos < value_len &&
                    (value[pos] == ',' || value[pos] == ' ' || value[pos] == '\t'))
-                pos = wrapping_add(range_int{pos}.template to<u32>(), u32{1});
-            const u32 start = pos;
-            while (pos < value_len && value[pos] != ',')
-                pos = wrapping_add(range_int{pos}.template to<u32>(), u32{1});
-            u32 end = pos;
-            while (end > start &&
-                   (value[wrapping_sub(range_int{end}.template to<u32>(), u32{1})] == ' ' ||
-                    value[wrapping_sub(range_int{end}.template to<u32>(), u32{1})] == '\t'))
-                end = wrapping_sub(range_int{end}.template to<u32>(), u32{1});
-            if (end == start ||
-                nominated_mutation(value + range_int{start}.template to<i64>(),
-                                   wrapping_sub(range_int{end}.template to<u32>(),
-                                                range_int{start}.template to<u32>())))
-                continue;
+                pos = pos + 1;
+            const i64 start = pos;
+            while (pos < value_len && value[pos] != ',') pos = pos + 1;
+            i64 end = pos;
+            while (end > start && (value[end - 1] == ' ' || value[end - 1] == '\t')) end = end - 1;
+            if (end == start || nominated_mutation(value + start, end - start)) continue;
             if (!wrote_header) {
                 if (!write(kConnection, sizeof(kConnection) - 1)) return false;
                 wrote_header = true;
             } else if (!write(kCommaSpace, sizeof(kCommaSpace) - 1)) {
                 return false;
             }
-            if (!write(value + range_int{start}.template to<i64>(),
-                       wrapping_sub(range_int{end}.template to<u32>(),
-                                    range_int{start}.template to<u32>())))
-                return false;
+            if (!write(value + start, end - start)) return false;
         }
         return !wrote_header || write(kCrLf, sizeof(kCrLf) - 1);
     };
 
     conn.response_header_buf.reset();
-    u32 line_start = 0;
-    u32 line_end = 0;
-    while (range_int{line_end}.template to<i64>() + 1 < header_len &&
-           (data[line_end] != '\r' ||
-            data[wrapping_add(range_int{line_end}.template to<u32>(), u32{1})] != '\n'))
-        line_end = wrapping_add(range_int{line_end}.template to<u32>(), u32{1});
-    if (range_int{line_end}.template to<i64>() + 1 >= header_len ||
-        !write(data, wrapping_add(range_int{line_end}.template to<u32>(), u32{2})))
-        return false;
-    line_start = wrapping_add(range_int{line_end}.template to<u32>(), u32{2});
-    while (range_int{line_start}.template to<i64>() + 1 < header_len &&
-           (data[line_start] != '\r' ||
-            data[wrapping_add(range_int{line_start}.template to<u32>(), u32{1})] != '\n')) {
+    i64 line_start = 0;
+    i64 line_end = 0;
+    while (line_end + 1 < kHeaderLen && (data[line_end] != '\r' || data[line_end + 1] != '\n'))
+        line_end = line_end + 1;
+    if (line_end + 1 >= kHeaderLen || !write(data, line_end + 2)) return false;
+    line_start = line_end + 2;
+    while (line_start + 1 < kHeaderLen &&
+           (data[line_start] != '\r' || data[line_start + 1] != '\n')) {
         line_end = line_start;
-        while (range_int{line_end}.template to<i64>() + 1 < header_len &&
-               (data[line_end] != '\r' ||
-                data[wrapping_add(range_int{line_end}.template to<u32>(), u32{1})] != '\n'))
-            line_end = wrapping_add(range_int{line_end}.template to<u32>(), u32{1});
-        if (range_int{line_end}.template to<i64>() + 1 >= header_len) return false;
-        u32 colon = line_start;
+        while (line_end + 1 < kHeaderLen && (data[line_end] != '\r' || data[line_end + 1] != '\n'))
+            line_end = line_end + 1;
+        if (line_end + 1 >= kHeaderLen) return false;
+        i64 colon = line_start;
         while (colon < line_end && data[colon] != ':') colon++;
         if (colon == line_end) return false;
-        u32 name_end = colon;
-        while (name_end > line_start &&
-               (data[wrapping_sub(range_int{name_end}.template to<u32>(), u32{1})] == ' ' ||
-                data[wrapping_sub(range_int{name_end}.template to<u32>(), u32{1})] == '\t'))
-            name_end = wrapping_sub(range_int{name_end}.template to<u32>(), u32{1});
-        const bool is_connection = http_header_name_eq_ci(
-            reinterpret_cast<const char*>(data + range_int{line_start}.template to<i64>()),
-            wrapping_sub(range_int{name_end}.template to<u32>(),
-                         range_int{line_start}.template to<u32>()),
-            "connection",
-            10);
-        if (!base_suppressed(
-                reinterpret_cast<const char*>(data + range_int{line_start}.template to<i64>()),
-                wrapping_sub(range_int{name_end}.template to<u32>(),
-                             range_int{line_start}.template to<u32>()))) {
-            const u8* value = data + range_int{colon}.template to<i64>() + 1;
-            const u32 value_len = wrapping_sub(wrapping_sub(range_int{line_end}.template to<u32>(),
-                                                            range_int{colon}.template to<u32>()),
-                                               u32{1});
+        i64 name_end = colon;
+        while (name_end > line_start && (data[name_end - 1] == ' ' || data[name_end - 1] == '\t'))
+            name_end = name_end - 1;
+        const bool is_connection =
+            http_header_name_eq_ci(reinterpret_cast<const char*>(data + line_start),
+                                   name_end - line_start,
+                                   "connection",
+                                   10);
+        if (!base_suppressed(reinterpret_cast<const char*>(data + line_start),
+                             name_end - line_start)) {
+            const u8* value = data + colon + 1;
+            const i64 value_len = line_end - colon - 1;
             if (is_connection && connection_nominates_mutation(value, value_len)) {
                 if (!write_filtered_connection(value, value_len)) return false;
-            } else if (!write(data + range_int{line_start}.template to<i64>(),
-                              wrapping_sub(
-                                  wrapping_add(range_int{line_end}.template to<u32>(), u32{2}),
-                                  range_int{line_start}.template to<u32>()))) {
+            } else if (!write(data + line_start, line_end + 2 - line_start)) {
                 return false;
             }
         }
-        line_start = wrapping_add(range_int{line_end}.template to<u32>(), u32{2});
+        line_start = line_end + 2;
     }
 
     static const char kColonSpace[] = ": ";
