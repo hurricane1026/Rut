@@ -291,10 +291,10 @@ namespace {
     return (kFrameHeader + payload).value();
 }
 
-[[nodiscard]] u32 http2_write_data(
-    u8* out, u32 stream_id, const u8* data, u32 len, bool end_stream) {
+[[nodiscard]] i64 http2_write_data(
+    u8* out, i64 out_cap, Http2WireStreamId stream_id, const u8* data, i64 len, bool end_stream) {
     range_int<0, range_int{kMaxAllowedFrameSize}.template to<i64>() + 1> payload;
-    if (!payload.try_set(len)) return 0;
+    if (!payload.try_set(len) || (kFrameHeader + payload).value() > out_cap) return 0;
     Http2FrameHeader h;
     h.length = payload;
     h.type = std::to_underlying(Http2FrameType::Data);
@@ -302,8 +302,8 @@ namespace {
     h.stream_id = stream_id;
     if (write_frame_header(out, h) != kFrameHeaderSize) return 0;
     u8* const body = out + kFrameHeader.index();
-    for (u32 i = 0; i < len; i++) body[i] = data[i];
-    return (kFrameHeader + payload).to<u32>();
+    for (i64 i = 0; i < payload.value(); i++) body[i] = data[i];
+    return (kFrameHeader + payload).value();
 }
 
 namespace {
@@ -445,10 +445,14 @@ namespace {
     if (headers_only || body_len == 0) return headers_size.value();
     range_int<0, 1LL << 24> bounded_body_len;
     if (!bounded_body_len.try_set(body_len)) return 0;
-    const auto wire_body_len = bounded_body_len.to<Http2WireFrameLength>();
-    const auto data_size = range_int{http2_write_data(
-        out + headers_size.index(), stream_id, body, wire_body_len, /*end_stream=*/true)};
-    return (headers_size + data_size).value();
+    const i64 data_size = http2_write_data(out + headers_size.index(),
+                                           out_cap - headers_size.value(),
+                                           stream_id,
+                                           body,
+                                           bounded_body_len.value(),
+                                           true);
+    if (data_size == 0) return 0;
+    return (headers_size + kFrameHeader + bounded_body_len).value();
 }
 
 [[nodiscard]] i64 http2_write_response_headers(u8* out,

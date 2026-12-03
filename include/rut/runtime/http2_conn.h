@@ -289,10 +289,10 @@ struct Http2Conn {
                                       i64 n,
                                       bool end_stream);
 
-// Write a DATA frame for data[0..len) on stream_id into out (must hold
-// kFrameHeaderSize + len). Returns octets written.
-[[nodiscard]] u32 http2_write_data(
-    u8* out, u32 stream_id, const u8* data, u32 len, bool end_stream);
+// Write a DATA frame into the bounded output span. Returns octets written,
+// or 0 if the input length or output capacity is invalid.
+[[nodiscard]] i64 http2_write_data(
+    u8* out, i64 out_cap, Http2WireStreamId stream_id, const u8* data, i64 len, bool end_stream);
 
 // Serialize a complete response for stream_id into out using the connection's
 // dynamic-indexing encoder: a HEADERS frame (:status, the `nhdrs` caller-

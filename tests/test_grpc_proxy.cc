@@ -2784,8 +2784,12 @@ TEST(grpc_proxy, timer_resume_forward_uses_http2_exchange_and_replays_buffered_d
                              &open));
     down->pending_handler_fn = &grpc_jit_forward;
     down->handler_state = 1;
-    const u32 frame_len = http2_write_data(
-        down->recv_buf.write_ptr(), 1, reinterpret_cast<const u8*>("abc"), 3, true);
+    const i64 frame_len = http2_write_data(down->recv_buf.write_ptr(),
+                                           down->recv_buf.write_avail(),
+                                           1,
+                                           reinterpret_cast<const u8*>("abc"),
+                                           3,
+                                           true);
     down->recv_buf.commit(frame_len);
     h2_resume_jit_handler(&loop, *down);
     CHECK_EQ(down->h2->async_stream, 0u);
@@ -4193,7 +4197,7 @@ TEST(grpc_proxy, rejected_response_data_returns_connection_credit) {
         REQUIRE(x.has_response_length);
 
         const u8 byte = 'x';
-        const u32 kFrameLength = http2_write_data(input, 1, &byte, 1, false);
+        const i64 kFrameLength = http2_write_data(input, sizeof(input), 1, &byte, 1, false);
         if (buffered) {
             REQUIRE_FALSE(h.process(input, kFrameLength, output, sizeof(output), &written).close);
             REQUIRE_EQ(x.download_len, buffered);

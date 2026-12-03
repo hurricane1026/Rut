@@ -20164,7 +20164,7 @@ TEST(shard, serves_http2_jit_forward_after_timer_resume) {
         {{"x-token", 7}, {"trusted", 7}},
     };
     n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 6, /*end_stream=*/false);
-    n += http2_write_data(out + n, 1, reinterpret_cast<const u8*>(""), 0, true);
+    n += http2_write_data(out + n, sizeof(out) - n, 1, reinterpret_cast<const u8*>(""), 0, true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -20281,7 +20281,12 @@ TEST(shard, serves_http2_proxy_rejects_request_body) {
     u8 out[512];
     u32 n = h2_client_prologue(out);
     n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 4, /*end_stream=*/false);
-    n += http2_write_data(out + n, 1, reinterpret_cast<const u8*>("body"), 4, /*end_stream=*/true);
+    n += http2_write_data(out + n,
+                          sizeof(out) - n,
+                          1,
+                          reinterpret_cast<const u8*>("body"),
+                          4,
+                          /*end_stream=*/true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -20332,7 +20337,8 @@ TEST(shard, serves_http2_jit_forward_rejects_request_body) {
     u8 out[512];
     u32 n = h2_client_prologue(out);
     n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 4, /*end_stream=*/false);
-    n += http2_write_data(out + n, 1, reinterpret_cast<const u8*>("body"), 4, true);
+    n +=
+        http2_write_data(out + n, sizeof(out) - n, 1, reinterpret_cast<const u8*>("body"), 4, true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -20389,7 +20395,7 @@ TEST(shard, serves_http2_jit_forward_accepts_deferred_empty_data) {
     u8 out[512];
     u32 n = h2_client_prologue(out);
     n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 4, /*end_stream=*/false);
-    n += http2_write_data(out + n, 1, reinterpret_cast<const u8*>(""), 0, true);
+    n += http2_write_data(out + n, sizeof(out) - n, 1, reinterpret_cast<const u8*>(""), 0, true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -22830,7 +22836,12 @@ TEST(shard, serves_http2_request_body) {
         {{"content-length", 14}, {"4", 1}},
     };
     n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 5, /*end_stream=*/false);
-    n += http2_write_data(out + n, 1, reinterpret_cast<const u8*>("ping"), 4, /*end_stream=*/true);
+    n += http2_write_data(out + n,
+                          sizeof(out) - n,
+                          1,
+                          reinterpret_cast<const u8*>("ping"),
+                          4,
+                          /*end_stream=*/true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -22902,8 +22913,12 @@ TEST(shard, serves_http2_head_with_deferred_request_body) {
     };
     request_len += http2_write_headers(
         request + request_len, sizeof(request) - request_len, 1, head_headers, 5, false);
-    request_len +=
-        http2_write_data(request + request_len, 1, reinterpret_cast<const u8*>("ping"), 4, true);
+    request_len += http2_write_data(request + request_len,
+                                    sizeof(request) - request_len,
+                                    1,
+                                    reinterpret_cast<const u8*>("ping"),
+                                    4,
+                                    true);
     REQUIRE(write_all_fd(c, request, request_len));
 
     u8 response[4096];
@@ -22940,8 +22955,12 @@ TEST(shard, serves_http2_head_with_deferred_request_body) {
         {{"content-length", 14}, {"4", 1}},
     };
     request_len += http2_write_headers(request, sizeof(request), 3, get_headers, 5, false);
-    request_len +=
-        http2_write_data(request + request_len, 3, reinterpret_cast<const u8*>("ping"), 4, true);
+    request_len += http2_write_data(request + request_len,
+                                    sizeof(request) - request_len,
+                                    3,
+                                    reinterpret_cast<const u8*>("ping"),
+                                    4,
+                                    true);
     REQUIRE(write_all_fd(c, request, request_len));
     for (int attempt = 0; attempt < 8 && total < sizeof(response); attempt++) {
         const i32 got = recv_timeout(
@@ -23003,7 +23022,12 @@ TEST(shard, serves_http2_body_defer_blocks_concurrent_async) {
     };
     n += http2_write_headers(out + n, sizeof(out) - n, 1, up, 5, /*end_stream=*/false);
     n += h2_client_get(out + n, sizeof(out) - n, 3, "/api", 4);
-    n += http2_write_data(out + n, 1, reinterpret_cast<const u8*>("ping"), 4, /*end_stream=*/true);
+    n += http2_write_data(out + n,
+                          sizeof(out) - n,
+                          1,
+                          reinterpret_cast<const u8*>("ping"),
+                          4,
+                          /*end_stream=*/true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -23055,7 +23079,12 @@ TEST(shard, serves_http2_request_body_with_synthesized_content_length) {
         {{":authority", 10}, {"localhost", 9}},
     };
     n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 4, /*end_stream=*/false);
-    n += http2_write_data(out + n, 1, reinterpret_cast<const u8*>("ping"), 4, /*end_stream=*/true);
+    n += http2_write_data(out + n,
+                          sizeof(out) - n,
+                          1,
+                          reinterpret_cast<const u8*>("ping"),
+                          4,
+                          /*end_stream=*/true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -23163,8 +23192,18 @@ TEST(shard, serves_http2_request_body_too_large) {
     n += http2_write_headers(big + n, sizeof(big) - n, 1, hs, 4, /*end_stream=*/false);
     static u8 body[10000];
     for (u32 i = 0; i < sizeof(body); i++) body[i] = 'a';
-    n += http2_write_data(big + n, 1, body, sizeof(body), /*end_stream=*/false);
-    n += http2_write_data(big + n, 1, body, sizeof(body), /*end_stream=*/true);
+    n += http2_write_data(big + n,
+                          sizeof(big) - n,
+                          1,
+                          body,
+                          sizeof(body),
+                          /*end_stream=*/false);
+    n += http2_write_data(big + n,
+                          sizeof(big) - n,
+                          1,
+                          body,
+                          sizeof(body),
+                          /*end_stream=*/true);
     REQUIRE(write_all_fd(c, big, n));
 
     u8 resp[4096];
@@ -23215,8 +23254,18 @@ TEST(shard, serves_http2_large_body_for_jit_that_ignores_body) {
     n += http2_write_headers(req + n, sizeof(req) - n, 1, hs, 4, /*end_stream=*/false);
     static u8 body[10000];
     for (u32 i = 0; i < sizeof(body); i++) body[i] = 'a';
-    n += http2_write_data(req + n, 1, body, sizeof(body), /*end_stream=*/false);
-    n += http2_write_data(req + n, 1, body, sizeof(body), /*end_stream=*/true);
+    n += http2_write_data(req + n,
+                          sizeof(req) - n,
+                          1,
+                          body,
+                          sizeof(body),
+                          /*end_stream=*/false);
+    n += http2_write_data(req + n,
+                          sizeof(req) - n,
+                          1,
+                          body,
+                          sizeof(body),
+                          /*end_stream=*/true);
     REQUIRE(write_all_fd(c, req, n));
 
     u8 resp[4096];
@@ -23265,7 +23314,12 @@ TEST(shard, rejects_http2_content_length_mismatch_on_body_agnostic_jit_route) {
         {{"content-length", 14}, {"4", 1}},
     };
     n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 4, /*end_stream=*/false);
-    n += http2_write_data(out + n, 1, reinterpret_cast<const u8*>("abc"), 3, /*end_stream=*/true);
+    n += http2_write_data(out + n,
+                          sizeof(out) - n,
+                          1,
+                          reinterpret_cast<const u8*>("abc"),
+                          3,
+                          /*end_stream=*/true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -23314,7 +23368,12 @@ TEST(shard, rejects_http2_content_length_mismatch_on_static_route) {
         {{"content-length", 14}, {"4", 1}},
     };
     n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 4, /*end_stream=*/false);
-    n += http2_write_data(out + n, 1, reinterpret_cast<const u8*>("abc"), 3, /*end_stream=*/true);
+    n += http2_write_data(out + n,
+                          sizeof(out) - n,
+                          1,
+                          reinterpret_cast<const u8*>("abc"),
+                          3,
+                          /*end_stream=*/true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];

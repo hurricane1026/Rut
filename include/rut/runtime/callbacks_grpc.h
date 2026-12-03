@@ -1060,7 +1060,17 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
                     continue;
                 }
                 const u32 amount = admitted_amount.to<u32>();
-                n = http2_write_data(out, x->upstream_stream, output, amount, false);
+                if (!range_int{http2_write_data(out,
+                                                conn.send_buf.write_avail(),
+                                                x->upstream_stream,
+                                                output,
+                                                amount,
+                                                false)}
+                         .to(&n)) {
+                    x->failure = 13;
+                    continue;
+                }
+                if (n == 0) continue;
                 grpc_consume_output(*x, true, amount);
                 stream->send_window -= static_cast<i32>(amount);
                 h.conn_send_window -= range_int{amount}.template to<i64>();
@@ -1069,8 +1079,17 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
                 if (x->request_trailers_len) {
                     n = x->request_trailers_len;
                     __builtin_memcpy(out, x->request_trailers, n);
-                } else
-                    n = http2_write_data(out, x->upstream_stream, nullptr, 0, true);
+                } else if (!range_int{http2_write_data(out,
+                                                       conn.send_buf.write_avail(),
+                                                       x->upstream_stream,
+                                                       nullptr,
+                                                       0,
+                                                       true)}
+                                .to(&n)) {
+                    x->failure = 13;
+                    continue;
+                }
+                if (n == 0) continue;
                 x->request_end_sent = true;
                 stream->state = stream->state == Http2StreamState::HalfClosedRemote
                                     ? Http2StreamState::Closed
@@ -1664,7 +1683,8 @@ template <typename Loop>
                     done = n != 0;
                 } else {
                     n = http2_write_data(
-                        out, x->downstream_stream, output, admitted_amount.to<u32>(), false);
+                        out, cap, x->downstream_stream, output, admitted_amount.value(), false);
+                    if (n == 0) continue;
                     grpc_consume_output(*x, false, admitted_amount.value());
                     stream->send_window = (range_int(stream->send_window) - admitted_amount)
                                               .max(range_int<0, 1>{})
@@ -1678,7 +1698,7 @@ template <typename Loop>
             } else if (x->websocket && x->response_headers_sent && !output_len &&
                        !x->download_len && x->response_end && !x->response_end_sent &&
                        cap >= kFrameHeaderSize) {
-                n = http2_write_data(out, x->downstream_stream, nullptr, 0, true);
+                n = http2_write_data(out, cap, x->downstream_stream, nullptr, 0, true);
                 done = x->request_end_sent || !x->ws_accepted;
                 // Keep the mapping for a peer that has not half-closed yet.
                 if (!done) {
