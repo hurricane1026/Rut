@@ -731,18 +731,17 @@ bool apply_request_body_override(ConnectionBase& conn, Str body) {
         conn.recv_buf.is_released() || conn.req_header_end == 0 ||
         conn.req_body_mode != BodyMode::ContentLength || conn.req_body_remaining != 0)
         return false;
-    const u32 total = conn.recv_buf.len();
-    const u32 old_header_end = conn.req_header_end;
-    if (conn.req_content_length < 0 ||
-        conn.req_content_length > range_int{total} - range_int{old_header_end})
+    const i64 total = conn.recv_buf.len();
+    const i64 old_header_end = conn.req_header_end;
+    request_body_override_detail::ParserSize bounded_total, bounded_header;
+    if (!bounded_total.try_set(total) || !bounded_header.try_set(old_header_end) ||
+        conn.req_content_length < 0 || conn.req_content_length > bounded_total - bounded_header)
         return false;
-    const u32 old_body_len = range_int(conn.req_content_length)
-                                 .max(range_int(u32{0}))
-                                 .min(range_int(UINT32_MAX))
-                                 .to<u32>();
-    if (old_header_end > total || old_body_len > total - old_header_end ||
-        conn.req_initial_send_len < old_header_end ||
-        conn.req_initial_send_len - old_header_end < old_body_len)
+    const i64 old_body_len = conn.req_content_length;
+    range_int<0, kI64ExclusiveEnd> initial_send;
+    if (!initial_send.try_set(conn.req_initial_send_len) ||
+        initial_send.value() < bounded_header.value() ||
+        initial_send - bounded_header < old_body_len)
         return false;
     u8* data = conn.recv_slice;
     if (data == nullptr || data != conn.recv_buf.data()) return false;
@@ -753,15 +752,15 @@ bool apply_request_body_override(ConnectionBase& conn, Str body) {
     if (!conn.snapshot_response_mutations_before_request_rewrite()) return false;
     range_int<0, __int128_t{kMaxForwardBodyOverride} + 1> body_length;
     if (!body_length.try_set(body.len.value())) return false;
-    u32 new_total = total;
-    u32 new_header_end = old_header_end;
+    i64 new_total = total;
+    i64 new_header_end = old_header_end;
     if (!replace_h1_body_in_place(
-            data, &new_total, conn.recv_buf.capacity_u32(), &new_header_end, old_body_len, body))
+            data, &new_total, conn.recv_buf.capacity(), &new_header_end, old_body_len, body))
         return false;
-    u32 initial_send_len = 0;
-    if (!(range_int{new_header_end} + body_length).to(&initial_send_len)) return false;
+    if (!bounded_header.try_set(new_header_end)) return false;
+    const i64 initial_send_len = (bounded_header + body_length).value();
     conn.recv_buf.set_len(new_total);
-    conn.req_header_end = new_header_end;
+    conn.req_header_end = bounded_header.to<decltype(conn.req_header_end)>();
     conn.req_content_length = body.len.value();
     conn.req_initial_send_len = initial_send_len;
     // The pinned snapshot still holds the pre-rewrite request, so a reused-socket

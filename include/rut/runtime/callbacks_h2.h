@@ -111,17 +111,15 @@ inline bool h2_prepare_forward_request(Connection& conn,
     bool ok = h2_apply_forward_request_overrides(conn, config);
     if (conn.req_body_override_failed) ok = false;
     if (ok && conn.req_body_overridden) {
-        u32 length = conn.recv_buf.len();
-        u32 header_end_after_overrides = conn.req_header_end;
-        ok = replace_h1_body_in_place(out,
-                                      &length,
-                                      out_cap,
-                                      &header_end_after_overrides,
-                                      0xffffffffu,
-                                      conn.req_body_override);
+        i64 length = conn.recv_buf.len();
+        i64 header_end_after_overrides = conn.req_header_end;
+        ok = replace_h1_body_in_place(
+            out, &length, out_cap, &header_end_after_overrides, -1, conn.req_body_override);
         if (ok) {
-            conn.recv_buf.set_len(length);
-            conn.req_header_end = header_end_after_overrides;
+            if (!range_int{header_end_after_overrides}.to(&conn.req_header_end))
+                ok = false;
+            else
+                conn.recv_buf.set_len(length);
         }
     }
     if (ok) *out_len = conn.recv_buf.len();

@@ -4273,8 +4273,10 @@ TEST(http_parser, request_body_override_rewrites_length_and_preserves_tail) {
     char buffer[256];
     const char* same = "POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabc";
     memcpy(buffer, same, strlen(same));
-    u32 total = static_cast<u32>(strlen(same));
-    u32 header_end = request_header_end(buffer);
+    range_int<0, 1000> input_length;
+    REQUIRE(input_length.try_set(strlen(same)));
+    i64 total = input_length.value();
+    i64 header_end = request_header_end(buffer);
     REQUIRE(header_end != 0);
     REQUIRE(replace_h1_body_in_place(
         reinterpret_cast<u8*>(buffer), &total, sizeof(buffer), &header_end, 3, lit_str("xyz")));
@@ -4322,8 +4324,8 @@ TEST(http_parser, request_body_override_bounds_intermediate_header_expansion) {
     char buffer[128];
     for (u32 i = 0; i < u32{sizeof(buffer)}; i++) buffer[i] = char{0x5a};
     memcpy(buffer, raw, raw_len);
-    u32 total = raw_len;
-    u32 header_end = request_header_end(buffer);
+    i64 total = raw_len;
+    i64 header_end = request_header_end(buffer);
     REQUIRE(header_end != 0);
     CHECK(!replace_h1_body_in_place(
         reinterpret_cast<u8*>(buffer), &total, raw_len, &header_end, 3, lit_str("")));
@@ -4339,6 +4341,45 @@ TEST(http_parser, request_body_override_bounds_intermediate_header_expansion) {
     CHECK_EQ(buffer[raw_len + 1], static_cast<char>(0x5a));
 }
 
+TEST(http_parser, request_body_override_preserves_64k_body_limit) {
+    const char* raw = "POST /x HTTP/1.1\r\nContent-Length: 1\r\n\r\na";
+    char buffer[66000];
+    char body[65536];
+    memset(body, 'z', sizeof(body));
+    const auto length = strlen(raw);
+    memcpy(buffer, raw, length);
+    i64 header_end = request_header_end(buffer);
+    i64 total = header_end + 1;
+    CHECK(!replace_h1_body_in_place(
+        reinterpret_cast<u8*>(buffer), &total, sizeof(buffer), &header_end, -1, {body, 65537}));
+    CHECK(memcmp(buffer, raw, length) == 0);
+    REQUIRE(replace_h1_body_in_place(
+        reinterpret_cast<u8*>(buffer), &total, sizeof(buffer), &header_end, -1, {body, 65536}));
+    CHECK_EQ(total - header_end, 65536);
+    CHECK(memcmp(buffer + header_end, body, sizeof(body)) == 0);
+}
+
+TEST(http_parser, request_body_override_rejects_invalid_signed_extents_without_mutation) {
+    const char* raw = "POST /x HTTP/1.1\r\nContent-Length: 1\r\n\r\na";
+    char buffer[128];
+    const auto length = strlen(raw);
+    memcpy(buffer, raw, length);
+    const i64 original_header_end = request_header_end(buffer);
+    i64 total = -1;
+    i64 header_end = original_header_end;
+    CHECK(!replace_h1_body_in_place(
+        reinterpret_cast<u8*>(buffer), &total, sizeof(buffer), &header_end, -1, lit_str("z")));
+    CHECK_EQ(total, -1);
+    CHECK_EQ(header_end, original_header_end);
+    CHECK(memcmp(buffer, raw, length) == 0);
+    total = original_header_end + 1;
+    CHECK(!replace_h1_body_in_place(
+        reinterpret_cast<u8*>(buffer), &total, total - 1, &header_end, -1, lit_str("z")));
+    CHECK(memcmp(buffer, raw, length) == 0);
+    CHECK_EQ(total, original_header_end + 1);
+    CHECK_EQ(header_end, original_header_end);
+}
+
 TEST(http_parser, request_body_override_rejects_ambiguous_or_oversized_frames) {
     char buffer[128];
     const char* duplicate =
@@ -4350,18 +4391,22 @@ TEST(http_parser, request_body_override_rejects_ambiguous_or_oversized_frames) {
     const char* invalid[] = {duplicate, chunked, missing};
     for (const char* raw : invalid) {
         memcpy(buffer, raw, strlen(raw));
-        u32 total = static_cast<u32>(strlen(raw));
-        u32 header_end = request_header_end(buffer);
+        range_int<0, 1000> input_length;
+        REQUIRE(input_length.try_set(strlen(raw)));
+        i64 total = input_length.value();
+        i64 header_end = request_header_end(buffer);
         CHECK(!replace_h1_body_in_place(reinterpret_cast<u8*>(buffer),
                                         &total,
                                         sizeof(buffer),
                                         &header_end,
-                                        0xffffffffu,
+                                        -1,
                                         lit_str("sanitized")));
     }
     memcpy(buffer, valid, strlen(valid));
-    u32 total = static_cast<u32>(strlen(valid));
-    u32 header_end = request_header_end(buffer);
+    range_int<0, 1000> input_length;
+    REQUIRE(input_length.try_set(strlen(valid)));
+    i64 total = input_length.value();
+    i64 header_end = request_header_end(buffer);
     CHECK(!replace_h1_body_in_place(reinterpret_cast<u8*>(buffer),
                                     &total,
                                     sizeof(buffer),

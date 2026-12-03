@@ -88854,6 +88854,21 @@ TEST(http2, forward_request_applies_jit_path_and_header_overrides) {
              static_cast<u8>(RequestTransferEncoding::Unsupported));
 }
 
+TEST(http2, forward_request_applies_body_override) {
+    Connection conn;
+    conn.reset();
+    conn.req_body_overridden = true;
+    conn.req_body_override = lit_str("replaced");
+    const u8 request[] = "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\na";
+    u8 out[256]{};
+    decltype(HttpParser::header_end) out_len = 0;
+    REQUIRE(
+        h2_prepare_forward_request(conn, request, sizeof(request) - 1, out, sizeof(out), &out_len));
+    const char expected[] = "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 8\r\n\r\nreplaced";
+    CHECK_EQ(out_len, sizeof(expected) - 1);
+    CHECK(__builtin_memcmp(out, expected, sizeof(expected) - 1) == 0);
+}
+
 TEST(http2, forward_request_scanner_rejects_short_or_incomplete_headers) {
     Connection conn;
     conn.reset();
