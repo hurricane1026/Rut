@@ -10196,14 +10196,17 @@ static bool ws_typed_json_scalar(const HirExpr& expr, json::Op op, Str& path) {
            ws_typed_json_path(*expr.args[0], path);
 }
 
+[[nodiscard]]
 static FrontendResult<u32> lower_ws_typed_condition(const HirExpr& expr,
                                                     WsVerdict verdict,
                                                     HirWsHandler& handler,
                                                     bool is_operand,
                                                     bool negate,
-                                                    u32 depth = 0) {
-    if (depth >= HirWsHandler::kMaxConditionNodes)
+                                                    i64 depth = 0) {
+    range_int<0, range_constant<HirWsHandler::kMaxConditionNodes>().value()> admitted_depth;
+    if (!admitted_depth.try_set(depth))
         return frontend_error(FrontendError::TooManyItems, expr.span);
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     if (expr.type != HirTypeKind::Bool || expr.may_nil || expr.may_error)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
     WsLenGuard node{};
@@ -10216,7 +10219,7 @@ static FrontendResult<u32> lower_ws_typed_condition(const HirExpr& expr,
         return handler.len_guards.len - 1;
     };
     const auto kChild = [&](const HirExpr& value, bool invert = false) {
-        return lower_ws_typed_condition(value, verdict, handler, true, invert, depth + 1);
+        return lower_ws_typed_condition(value, verdict, handler, true, invert, next_depth);
     };
     ConstValue known{};
     if (const_eval_expr(expr, nullptr, 0, &known, 0) && known.type == HirTypeKind::Bool) {
@@ -10282,7 +10285,7 @@ static FrontendResult<u32> lower_ws_typed_condition(const HirExpr& expr,
         }
         if (literal->kind == HirExprKind::BoolLit)
             return lower_ws_typed_condition(
-                *value, verdict, handler, is_operand, negate != !literal->bool_value, depth + 1);
+                *value, verdict, handler, is_operand, negate != !literal->bool_value, next_depth);
         // Keep equality as one node so each operand is evaluated exactly once.
         auto a = kChild(*expr.lhs);
         if (!a) return core::make_unexpected(a.error());
@@ -10435,6 +10438,7 @@ static FrontendResult<u32> analyze_ws_typed_condition(const AstExpr& expr,
 
 // Store a bounded condition tree in postorder. Only roots are source guards; children
 // are evaluated by short-circuit branches in the message-handler JIT.
+[[nodiscard]]
 static FrontendResult<u32> analyze_message_condition(const AstExpr& cond,
                                                      WsVerdict verdict,
                                                      HirRoute& route,
@@ -10443,10 +10447,12 @@ static FrontendResult<u32> analyze_message_condition(const AstExpr& cond,
                                                      WsCallbackScope& scope,
                                                      bool is_operand = false,
                                                      bool negate = false,
-                                                     u32 depth = 0) {
+                                                     i64 depth = 0) {
     auto& handler = route.ws_handler;
-    if (depth >= HirWsHandler::kMaxConditionNodes)
+    range_int<0, range_constant<HirWsHandler::kMaxConditionNodes>().value()> admitted_depth;
+    if (!admitted_depth.try_set(depth))
         return frontend_error(FrontendError::TooManyItems, cond.span);
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     // The ordinary parser desugars !x, !=, <= and >= to (predicate == false).
     // Explicit Optional<Bool> == false is an equality, not a logical negation:
     // a non-Bool JSON value must fail it, and !Optional<Bool> stays unsupported.
@@ -10456,17 +10462,17 @@ static FrontendResult<u32> analyze_message_condition(const AstExpr& cond,
     if (cond.kind == AstExprKind::Eq && cond.lhs && cond.rhs &&
         cond.rhs->kind == AstExprKind::BoolLit && !cond.rhs->bool_value && !kOptionalBoolEquality) {
         return analyze_message_condition(
-            *cond.lhs, verdict, route, mod, documents, scope, is_operand, !negate, depth + 1);
+            *cond.lhs, verdict, route, mod, documents, scope, is_operand, !negate, next_depth);
     }
     WsLenGuard node{};
     if (cond.kind == AstExprKind::And || cond.kind == AstExprKind::Or) {
         if (!cond.lhs || !cond.rhs)
             return frontend_error(FrontendError::UnsupportedSyntax, cond.span);
         auto lhs = analyze_message_condition(
-            *cond.lhs, verdict, route, mod, documents, scope, true, false, depth + 1);
+            *cond.lhs, verdict, route, mod, documents, scope, true, false, next_depth);
         if (!lhs) return core::make_unexpected(lhs.error());
         auto rhs = analyze_message_condition(
-            *cond.rhs, verdict, route, mod, documents, scope, true, false, depth + 1);
+            *cond.rhs, verdict, route, mod, documents, scope, true, false, next_depth);
         if (!rhs) return core::make_unexpected(rhs.error());
         node.accessor =
             cond.kind == AstExprKind::And ? WsLenGuard::Accessor::And : WsLenGuard::Accessor::Or;
@@ -10744,10 +10750,14 @@ static FrontendResult<HirExpr> analyze_ws_proven_value(const AstExpr& expr,
 // Helper inlining copies expression trees. Match only the concrete expression
 // forms accepted by the bounded message projection/selector lowerers, never an
 // arbitrary optional computation. No pointer identity or generated local survives.
-static bool ws_same_json_helper_expr(const HirExpr& a, const HirExpr& b, u32 depth = 0) {
-    if (depth >= HirWsHandler::kMaxConditionNodes || a.kind != b.kind || a.type != b.type ||
+[[nodiscard]] static bool ws_same_json_helper_expr(const HirExpr& a,
+                                                   const HirExpr& b,
+                                                   i64 depth = 0) {
+    range_int<0, range_constant<HirWsHandler::kMaxConditionNodes>().value()> admitted_depth;
+    if (!admitted_depth.try_set(depth) || a.kind != b.kind || a.type != b.type ||
         a.may_nil != b.may_nil || a.may_error != b.may_error)
         return false;
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     const auto kKind = a.kind;
     if (kKind != HirExprKind::BoolLit && kKind != HirExprKind::IntLit &&
         kKind != HirExprKind::StrLit && kKind != HirExprKind::BytesLit &&
@@ -10763,7 +10773,7 @@ static bool ws_same_json_helper_expr(const HirExpr& a, const HirExpr& b, u32 dep
         return false;
     const auto kSame = [&](const HirExpr* lhs, const HirExpr* rhs) {
         if (!lhs || !rhs) return lhs == rhs;
-        return ws_same_json_helper_expr(*lhs, *rhs, depth + 1);
+        return ws_same_json_helper_expr(*lhs, *rhs, next_depth);
     };
     if (!kSame(a.lhs, b.lhs) || !kSame(a.rhs, b.rhs)) return false;
     for (u32 i = 0; i < a.args.len; ++i)
@@ -10793,11 +10803,13 @@ static const WsJsonBinding* ws_json_helper_proof(const HirExpr& source,
 // Successful ordinary optional bindings can occur in helper selectors and
 // literal pointer arguments. Replace only their scoped ValueOf proofs; JSON
 // proofs keep their dedicated projection representation.
-static FrontendResult<HirExpr> ws_resolve_value_proofs(const HirExpr& value,
-                                                       WsJsonHelperProofs& proofs,
-                                                       u32 depth = 0) {
-    if (depth >= HirWsHandler::kMaxConditionNodes)
+[[nodiscard]] static FrontendResult<HirExpr> ws_resolve_value_proofs(const HirExpr& value,
+                                                                     WsJsonHelperProofs& proofs,
+                                                                     i64 depth = 0) {
+    range_int<0, range_constant<HirWsHandler::kMaxConditionNodes>().value()> admitted_depth;
+    if (!admitted_depth.try_set(depth))
         return frontend_error(FrontendError::TooManyItems, value.span);
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     if (value.kind == HirExprKind::ValueOf && value.lhs) {
         const auto* proof = ws_json_helper_proof(*value.lhs, proofs);
         if (proof && proof->kind == WsJsonBinding::Kind::Value && proof->value)
@@ -10806,7 +10818,7 @@ static FrontendResult<HirExpr> ws_resolve_value_proofs(const HirExpr& value,
     HirExpr result = value;
     const auto kChild = [&](const HirExpr* child) -> FrontendResult<HirExpr*> {
         if (!child) return static_cast<HirExpr*>(nullptr);
-        auto resolved = ws_resolve_value_proofs(*child, proofs, depth + 1);
+        auto resolved = ws_resolve_value_proofs(*child, proofs, next_depth);
         if (!resolved) return core::make_unexpected(resolved.error());
         if (!proofs.retained.push(resolved.value()))
             return frontend_error(FrontendError::OutOfMemory, child->span);
@@ -10829,12 +10841,14 @@ static FrontendResult<HirExpr> ws_resolve_value_proofs(const HirExpr& value,
 // Only earlier proven, immutable message projections may supply Json arguments.
 // Mutations, fallback expressions and helper control flow cannot masquerade as
 // a root-relative projection. Bound depth independently of helper nesting.
-static FrontendResult<Str> ws_json_proof_path(const HirExpr& value,
-                                              const HirModule& mod,
-                                              const WsJsonHelperProofs& proofs,
-                                              u32 depth = 0) {
-    if (depth >= HirWsHandler::kMaxConditionNodes)
+[[nodiscard]] static FrontendResult<Str> ws_json_proof_path(const HirExpr& value,
+                                                            const HirModule& mod,
+                                                            const WsJsonHelperProofs& proofs,
+                                                            i64 depth = 0) {
+    range_int<0, range_constant<HirWsHandler::kMaxConditionNodes>().value()> admitted_depth;
+    if (!admitted_depth.try_set(depth))
         return frontend_error(FrontendError::UnsupportedSyntax, value.span);
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     if (value.kind == HirExprKind::ValueOf && value.lhs && value.type == HirTypeKind::Json &&
         !value.may_nil && !value.may_error) {
         const auto* proof = ws_json_helper_proof(*value.lhs, proofs);
@@ -10854,7 +10868,7 @@ static FrontendResult<Str> ws_json_proof_path(const HirExpr& value,
     if (value.int_value != u8(json::Op::Get) || value.args.len != 2 || !value.args[1] ||
         value.args[1]->kind != HirExprKind::StrLit)
         return frontend_error(FrontendError::UnsupportedSyntax, value.span);
-    auto source = ws_json_proof_path(*value.args[0], mod, proofs, depth + 1);
+    auto source = ws_json_proof_path(*value.args[0], mod, proofs, next_depth);
     if (!source) return core::make_unexpected(source.error());
     return ws_json_append_path(source.value(), value.args[1]->str_value, value.span, mod);
 }
@@ -10863,6 +10877,7 @@ static FrontendResult<Str> ws_json_proof_path(const HirExpr& value,
 // selector runs once; its rejected path returns absence without extracting JSON.
 // This compact fast path denotes one immutable projection. Different value
 // alternatives use continuation specialization below, without a runtime value slot.
+[[nodiscard]]
 static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
                                                   WsVerdict verdict,
                                                   HirRoute& route,
@@ -10870,9 +10885,11 @@ static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
                                                   WsJsonBinding& binding,
                                                   WsJsonHelperProofs& proofs,
                                                   bool is_operand = false,
-                                                  u32 depth = 0) {
-    if (depth >= HirWsHandler::kMaxConditionNodes)
+                                                  i64 depth = 0) {
+    range_int<0, range_constant<HirWsHandler::kMaxConditionNodes>().value()> admitted_depth;
+    if (!admitted_depth.try_set(depth))
         return frontend_error(FrontendError::TooManyItems, value.span);
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     if (value.may_error) return frontend_error(FrontendError::UnsupportedSyntax, value.span);
     if (value.kind == HirExprKind::IfElse && value.lhs && value.rhs && value.args.len == 1 &&
         value.args[0]) {
@@ -10889,7 +10906,7 @@ static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
         if (value.lhs->kind == HirExprKind::HasValue && value.lhs->lhs) {
             WsJsonBinding selected{};
             condition = lower_ws_json_optional(
-                *value.lhs->lhs, verdict, route, mod, selected, proofs, true, depth + 1);
+                *value.lhs->lhs, verdict, route, mod, selected, proofs, true, next_depth);
             if (!condition) return core::make_unexpected(condition.error());
             if (kNilThen) {
                 route.ws_handler.len_guards[condition.value()].negate ^= true;
@@ -10900,7 +10917,7 @@ static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
             auto resolved = ws_resolve_value_proofs(*value.lhs, proofs);
             if (!resolved) return core::make_unexpected(resolved.error());
             condition = lower_ws_typed_condition(
-                resolved.value(), verdict, route.ws_handler, true, kNilThen, depth + 1);
+                resolved.value(), verdict, route.ws_handler, true, kNilThen, next_depth);
             if (!condition) return core::make_unexpected(condition.error());
         }
         auto present = lower_ws_json_optional(kNilThen ? *value.args[0] : *value.rhs,
@@ -10910,7 +10927,7 @@ static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
                                               binding,
                                               proofs,
                                               true,
-                                              depth + 1);
+                                              next_depth);
         proofs.entries.len = kSavedProofs;
         if (!present) return core::make_unexpected(present.error());
         WsLenGuard node{};
