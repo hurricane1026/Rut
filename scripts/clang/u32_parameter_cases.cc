@@ -19,7 +19,8 @@ using Callback = void (*)(unsigned bound);  // expected-warning {{32-bit unsigne
 void macro_argument(WIDTH_ARGUMENT);  // expected-warning {{32-bit unsigned parameter requires a named ABI or protocol type}}
 
 enum class Tag : unsigned { A };
-void ordinary(i64 length, range_int<0, 256> count, Tag tag, bool flag);
+void ordinary(i64 length, range_int<0, 256> count, Tag tag, bool flag, char32_t code_point);
+void rejected_overload(unsigned value) = delete;
 
 using PduField = unsigned;  // RUT_32BIT: PROTOCOL field in the sample packet.
 using WireField = PduField;

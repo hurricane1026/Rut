@@ -375,6 +375,10 @@ jobs:
             --strict-u32-parameters-in src/runtime/memory_http_cache_store.cc \
             --strict-u32-parameters-in include/rut/runtime/memory_http_cache_store.h \
             --strict-u32-parameters-in include/rut/runtime/buffered_send_vector.h \
+            --strict-u32-parameters-in include/rut/runtime/response_body_chain.h \
+            --strict-u32-parameters-in src/runtime/response_body_chain.cc \
+            --strict-u32-parameters-in include/rut/common/types.h \
+            --strict-u32-parameters-in include/rut/common/range_int.h \
             "${audit_args[@]}"
       - name: Compare range_int code generation with native integers
         if: matrix.compiler == 'clang' && matrix.shard == 1

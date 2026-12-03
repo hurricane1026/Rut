@@ -2072,7 +2072,7 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
                 type = array->getElementType();
             } else {
                 return type->isUnsignedIntegerType() && !type->isBooleanType() &&
-                       context.getIntWidth(type) == 32;
+                       !type->isAnyCharacterType() && context.getIntWidth(type) == 32;
             }
         }
         return false;
@@ -2115,8 +2115,10 @@ public:
     bool VisitParmVarDecl(const ParmVarDecl* parameter) {
         const auto& source = context.getSourceManager();
         const auto loc = source.getExpansionLoc(parameter->getLocation());
+        const auto* function = dyn_cast<FunctionDecl>(parameter->getDeclContext());
         Aliases aliases;
         if (loc.isInvalid() || parameter->isImplicit() || source.isInSystemHeader(loc) ||
+            (function && function->isDeleted()) ||
             !has_unmarked_u32(parameter->getOriginalType(), aliases) ||
             !reported.insert(loc.getRawEncoding()).second)
             return true;
