@@ -175,6 +175,8 @@ struct UpstreamTarget {
 
 // Single route entry: matches method + path prefix → action.
 struct RouteEntry {
+    using NativeWsPolicyCount = u32;  // RUT_32BIT: ABI Serialized native RouteEntry layout.
+
     static constexpr u32 kMaxPathLen = 128;
 
     char host[254]{};
@@ -220,11 +222,11 @@ struct RouteEntry {
     Str ws_subprotocol{};  // empty = optional negotiation; otherwise required exact token
     // RFC 6455 status the handler's `message.close(code)` verdict puts on the wire (1000 default).
     WsClosePolicy ws_close_policies[kWsMaxClosePolicies]{};
-    u32 ws_close_policy_count = 0;
+    NativeWsPolicyCount ws_close_policy_count = 0;
     Str ws_close_reason{};
     u16 ws_close_code = 1000;
     WsTextRewrite ws_forward_texts[kWsMaxForwardTexts]{};
-    u32 ws_forward_text_count = 0;
+    NativeWsPolicyCount ws_forward_text_count = 0;
     WsTextRewrite ws_forward_text{};  // immutable replacement for ForwardText verdicts
     // Nonzero only for the bounded static direct-forward timeout preflight.
     // Resolves through the same pinned RouteConfig as this RouteEntry.
@@ -1399,9 +1401,9 @@ public:
                                         WsTextRewrite forward_text = {},
                                         Str close_reason = {},
                                         const WsClosePolicy* close_policies = nullptr,
-                                        u32 close_policy_count = 0,
+                                        i64 close_policy_count = 0,
                                         const WsTextRewrite* forward_texts = nullptr,
-                                        u32 forward_text_count = 0,
+                                        i64 forward_text_count = 0,
                                         Str subprotocol = {});
 
     // Attach terminate-mode metadata to an already registered HTTP JIT route.
@@ -1417,9 +1419,9 @@ public:
                                                   WsTextRewrite forward_text = {},
                                                   Str close_reason = {},
                                                   const WsClosePolicy* close_policies = nullptr,
-                                                  u32 close_policy_count = 0,
+                                                  i64 close_policy_count = 0,
                                                   const WsTextRewrite* forward_texts = nullptr,
-                                                  u32 forward_text_count = 0,
+                                                  i64 forward_text_count = 0,
                                                   Str subprotocol = {});
 
     // Set a route's rate limit to a single token-bucket rule (`max` per
@@ -1527,15 +1529,18 @@ public:
     bool add_static(const char* path, u8 method, u16 status);
 
 private:
+    using WsClosePolicyCount = range_int<0, kWsMaxClosePolicies + 1>;
+    using WsForwardTextCount = range_int<0, kWsMaxForwardTexts + 1>;
+
     [[nodiscard]] static bool ws_terminate_metadata_valid(WsMessageHandlerFn handler,
                                                           i64 max_message_size,
                                                           u16 close_code,
                                                           WsTextRewrite forward_text,
                                                           Str close_reason,
                                                           const WsClosePolicy* close_policies,
-                                                          u32 close_policy_count,
+                                                          WsClosePolicyCount close_policy_count,
                                                           const WsTextRewrite* forward_texts,
-                                                          u32 forward_text_count,
+                                                          WsForwardTextCount forward_text_count,
                                                           Str subprotocol);
 
     static void set_ws_terminate_metadata(RouteEntry& route,
@@ -1545,9 +1550,9 @@ private:
                                           WsTextRewrite forward_text,
                                           Str close_reason,
                                           const WsClosePolicy* close_policies,
-                                          u32 close_policy_count,
+                                          WsClosePolicyCount close_policy_count,
                                           const WsTextRewrite* forward_texts,
-                                          u32 forward_text_count,
+                                          WsForwardTextCount forward_text_count,
                                           Str subprotocol);
 
     friend bool register_jit_routes(RouteConfig& cfg,

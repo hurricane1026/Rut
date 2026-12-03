@@ -4967,6 +4967,35 @@ TEST(serve_loader, attach_ws_terminate_to_jit_is_exact_and_fail_atomic) {
         config.attach_ws_terminate_to_jit(2, "/ws", 'G', upstream.value(), handler, capacity));
     CHECK_FALSE(
         config.attach_ws_terminate_to_jit(0, "/ws", 'G', upstream.value(), handler, capacity + 1));
+    constexpr i64 invalid_counts[] = {-1, i64{UINT32_MAX} + 1};
+    const WsClosePolicy close_policy{1000, {}};
+    const WsTextRewrite rewrite{};
+    for (i64 count : invalid_counts) {
+        CHECK_FALSE(config.add_ws_terminate("/proxy",
+                                            'G',
+                                            upstream.value(),
+                                            handler,
+                                            capacity,
+                                            1000,
+                                            {},
+                                            {},
+                                            &close_policy,
+                                            count));
+        CHECK_FALSE(config.attach_ws_terminate_to_jit(0,
+                                                      "/ws",
+                                                      'G',
+                                                      upstream.value(),
+                                                      handler,
+                                                      capacity,
+                                                      1000,
+                                                      {},
+                                                      {},
+                                                      nullptr,
+                                                      0,
+                                                      &rewrite,
+                                                      count));
+    }
+    CHECK_EQ(config.route_count, 2u);
     CHECK_FALSE(config.routes[0].ws_terminate);
     CHECK(config.routes[0].ws_frame_handler == nullptr);
     CHECK(config.add_ws_terminate("/proxy", 'G', upstream.value(), handler, capacity));

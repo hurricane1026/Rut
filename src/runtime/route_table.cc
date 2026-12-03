@@ -455,24 +455,27 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
     [[maybe_unused]] WsTextRewrite forward_text,
     [[maybe_unused]] Str close_reason,
     [[maybe_unused]] const WsClosePolicy* close_policies,
-    [[maybe_unused]] u32 close_policy_count,
+    [[maybe_unused]] i64 close_policy_count,
     [[maybe_unused]] const WsTextRewrite* forward_texts,
-    [[maybe_unused]] u32 forward_text_count,
+    [[maybe_unused]] i64 forward_text_count,
     [[maybe_unused]] Str subprotocol) {
 #if !RUT_ENABLE_WEBSOCKET
     // The 101/tunnel path is compiled out in this build — a terminate route could
     // never enter terminate mode, so fail loud instead of publishing an unusable route.
     return false;
 #else
-    if (!ws_terminate_metadata_valid(handler,
+    WsClosePolicyCount close_count;
+    WsForwardTextCount forward_count;
+    if (!close_count.try_set(close_policy_count) || !forward_count.try_set(forward_text_count) ||
+        !ws_terminate_metadata_valid(handler,
                                      max_message_size,
                                      close_code,
                                      forward_text,
                                      close_reason,
                                      close_policies,
-                                     close_policy_count,
+                                     close_count,
                                      forward_texts,
-                                     forward_text_count,
+                                     forward_count,
                                      subprotocol))
         return false;
     range_int<1, kWsMaxMessageCapacity + 1> size;
@@ -486,9 +489,9 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
                               forward_text,
                               close_reason,
                               close_policies,
-                              close_policy_count,
+                              close_count,
                               forward_texts,
-                              forward_text_count,
+                              forward_count,
                               subprotocol);
     return true;
 #endif
@@ -505,23 +508,26 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
     [[maybe_unused]] WsTextRewrite forward_text,
     [[maybe_unused]] Str close_reason,
     [[maybe_unused]] const WsClosePolicy* close_policies,
-    [[maybe_unused]] u32 close_policy_count,
+    [[maybe_unused]] i64 close_policy_count,
     [[maybe_unused]] const WsTextRewrite* forward_texts,
-    [[maybe_unused]] u32 forward_text_count,
+    [[maybe_unused]] i64 forward_text_count,
     [[maybe_unused]] Str subprotocol) {
 #if !RUT_ENABLE_WEBSOCKET
     return false;
 #else
+    WsClosePolicyCount close_count;
+    WsForwardTextCount forward_count;
     if (route_index >= route_count || path == nullptr || upstream_id >= upstream_count ||
+        !close_count.try_set(close_policy_count) || !forward_count.try_set(forward_text_count) ||
         !ws_terminate_metadata_valid(handler,
                                      max_message_size,
                                      close_code,
                                      forward_text,
                                      close_reason,
                                      close_policies,
-                                     close_policy_count,
+                                     close_count,
                                      forward_texts,
-                                     forward_text_count,
+                                     forward_count,
                                      subprotocol))
         return false;
     RouteEntry& route = routes[route_index];
@@ -545,9 +551,9 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
                               forward_text,
                               close_reason,
                               close_policies,
-                              close_policy_count,
+                              close_count,
                               forward_texts,
-                              forward_text_count,
+                              forward_count,
                               subprotocol);
     return true;
 #endif
@@ -751,9 +757,9 @@ bool RouteConfig::add_static(const char* path, u8 method, u16 status) {
                                                             WsTextRewrite forward_text,
                                                             Str close_reason,
                                                             const WsClosePolicy* close_policies,
-                                                            u32 close_policy_count,
+                                                            WsClosePolicyCount close_policy_count,
                                                             const WsTextRewrite* forward_texts,
-                                                            u32 forward_text_count,
+                                                            WsForwardTextCount forward_text_count,
                                                             Str subprotocol) {
     if (subprotocol.len.value() > SlicePool::kSliceSize ||
         (subprotocol.len.value() != 0 && !ws_valid_subprotocol(subprotocol)))
@@ -761,16 +767,15 @@ bool RouteConfig::add_static(const char* path, u8 method, u16 status) {
     range_int<1, kWsMaxMessageCapacity + 1> size;
     if (handler == nullptr || !size.try_set(max_message_size) ||
         !ws_valid_text_rewrite(forward_text, size.to_u64()) || !ws_valid_close_code(close_code) ||
-        !ws_valid_close_reason(close_reason) || close_policy_count > kWsMaxClosePolicies ||
+        !ws_valid_close_reason(close_reason) ||
         (close_policy_count != 0 && close_policies == nullptr) ||
-        forward_text_count > kWsMaxForwardTexts ||
         (forward_text_count != 0 && forward_texts == nullptr))
         return false;
-    for (u32 i = 0; i < close_policy_count; i++)
+    for (i64 i = 0; i < close_policy_count.value(); i++)
         if (!ws_valid_close_code(close_policies[i].code) ||
             !ws_valid_close_reason(close_policies[i].reason))
             return false;
-    for (u32 i = 0; i < forward_text_count; i++)
+    for (i64 i = 0; i < forward_text_count.value(); i++)
         if (!ws_valid_text_rewrite(forward_texts[i], size.to_u64())) return false;
     return true;
 }
@@ -782,9 +787,9 @@ void RouteConfig::set_ws_terminate_metadata(RouteEntry& route,
                                             WsTextRewrite forward_text,
                                             Str close_reason,
                                             const WsClosePolicy* close_policies,
-                                            u32 close_policy_count,
+                                            WsClosePolicyCount close_policy_count,
                                             const WsTextRewrite* forward_texts,
-                                            u32 forward_text_count,
+                                            WsForwardTextCount forward_text_count,
                                             Str subprotocol) {
     route.ws_terminate = true;
     route.ws_frame_handler = handler;
@@ -792,11 +797,13 @@ void RouteConfig::set_ws_terminate_metadata(RouteEntry& route,
     route.ws_subprotocol = subprotocol;
     route.ws_close_code = close_code;
     route.ws_close_reason = close_reason;
-    route.ws_close_policy_count = close_policy_count;
-    for (u32 i = 0; i < close_policy_count; i++) route.ws_close_policies[i] = close_policies[i];
+    route.ws_close_policy_count = close_policy_count.to<RouteEntry::NativeWsPolicyCount>();
+    for (i64 i = 0; i < close_policy_count.value(); i++)
+        route.ws_close_policies[i] = close_policies[i];
     route.ws_forward_text = forward_text;
-    route.ws_forward_text_count = forward_text_count;
-    for (u32 i = 0; i < forward_text_count; i++) route.ws_forward_texts[i] = forward_texts[i];
+    route.ws_forward_text_count = forward_text_count.to<RouteEntry::NativeWsPolicyCount>();
+    for (i64 i = 0; i < forward_text_count.value(); i++)
+        route.ws_forward_texts[i] = forward_texts[i];
 }
 
 bool RouteConfig::add_verified_jit_handler(const char* path,
