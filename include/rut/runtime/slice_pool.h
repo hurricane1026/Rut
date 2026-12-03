@@ -301,7 +301,7 @@ struct SlicePool {
     // Receive borrowers expose only bytes committed by recv. A normal bulk
     // borrower still clears all deferred bytes before exposing this storage.
     u8* alloc_bulk_for_overwrite() {
-        u32 previous_dirty = 0;
+        BulkDirtyLength previous_dirty;
         return alloc_bulk_impl(&previous_dirty);
     }
 
@@ -501,14 +501,18 @@ private:
         return index.value() < slices && out->try_set(index.value());
     }
 
-    void clear_bulk_bytes(u8* ptr, u32 dirty) {
+    using BulkDirtyLength = range_int<0, range_constant<kBulkSliceSize>().value() + 1>;
+
+    void clear_bulk_bytes(u8* ptr, i64 dirty) {
+        BulkDirtyLength length;
+        if (!length.try_set(dirty)) length = range_constant<kBulkSliceSize>();
         // This diagnostic counter stops counting once full.
-        if (!try_add_to(&study_body_bulk_clear_bytes, dirty))
+        if (!try_add_to(&study_body_bulk_clear_bytes, length.to_u64()))
             study_body_bulk_clear_bytes = UINT64_MAX;
-        __builtin_memset(ptr, 0, dirty);
+        __builtin_memset(ptr, 0, length.index());
     }
 
-    u8* alloc_bulk_impl(u32* previous_dirty) {
+    [[nodiscard]] u8* alloc_bulk_impl(BulkDirtyLength* previous_dirty) {
         if (bulk_max_count == 0) return nullptr;
         if (bulk_base == nullptr && !map_bulk()) return nullptr;
         if (bulk_free_top == 0) return nullptr;
@@ -522,22 +526,23 @@ private:
         if (study_adaptive_cache && study_bulk_borrowed >= 128) study_bulk_burst = true;
         u8* const ptr = bulk_base + range_int{idx}.scaled_by<kBulkSliceSize>().index();
         if ((entry & kDeferredBodyClear) != 0) {
-            u32 dirty = 0;
+            BulkDirtyExtent dirty = 0;
             __builtin_memcpy(&dirty, ptr, sizeof(dirty));
             // A malformed cache marker falls back to a full scrub.
             if (dirty < sizeof(u32) || dirty > kBulkSliceSize) dirty = kBulkSliceSize;
-            if (previous_dirty)
-                *previous_dirty = dirty;
-            else
+            if (previous_dirty) {
+                if (!previous_dirty->try_set(dirty))
+                    *previous_dirty = range_constant<kBulkSliceSize>();
+            } else
                 clear_bulk_bytes(ptr, dirty);
         }
         return ptr;
     }
 
-    u8* alloc_response_body_bulk(u32& previous_dirty) {
-        previous_dirty = 0;
+    [[nodiscard]] u8* alloc_response_body_bulk(BulkDirtyLength* previous_dirty) {
+        *previous_dirty = {};
         if (!study_body_pool_reuse) return alloc_bulk();
-        return alloc_bulk_impl(&previous_dirty);
+        return alloc_bulk_impl(previous_dirty);
     }
 
     void free_response_body_written(u8* ptr, i64 written) {

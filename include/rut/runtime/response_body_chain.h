@@ -124,9 +124,9 @@ struct ResponseBodyChain {
             // Appends arrive one receive at a time, so judge by what the body
             // has proven: once it outgrew `bulk_after` (or this append alone
             // needs more than one slice), prefer one bulk node over slices.
-            u32 previous_dirty = 0;
+            SlicePool::BulkDirtyLength previous_dirty;
             u8* raw = (missing > kPayload || size >= bulk_after)
-                          ? pool.alloc_response_body_bulk(previous_dirty)
+                          ? pool.alloc_response_body_bulk(&previous_dirty)
                           : nullptr;
             if (!raw) raw = pool.alloc();
             auto* node = reinterpret_cast<Node*>(raw);
@@ -142,10 +142,9 @@ struct ResponseBodyChain {
             }
             node->next = nullptr;
             node->len = node->offset = 0;
-            node->dirty_end = previous_dirty > header_size()
-                                  ? u32(range_int{previous_dirty}.template to<i64>() -
-                                        range_int{header_size()}.template to<i64>())
-                                  : 0;
+            node->dirty_end = (previous_dirty - range_constant<kHeader>())
+                                  .max(range_constant<0>())
+                                  .to<decltype(node->dirty_end)>();
             if (last)
                 last->next = node;
             else
@@ -226,9 +225,9 @@ struct ResponseBodyChain {
         }
         if (owner && owner != &pool) return false;
         const bool reuse = size >= bulk_after && recycled != nullptr;
-        u32 previous_dirty = 0;
+        SlicePool::BulkDirtyLength previous_dirty;
         u8* raw = reuse                ? reinterpret_cast<u8*>(recycled)
-                  : size >= bulk_after ? pool.alloc_response_body_bulk(previous_dirty)
+                  : size >= bulk_after ? pool.alloc_response_body_bulk(&previous_dirty)
                                        : nullptr;
         if (!raw) raw = pool.alloc();
         auto* node = reinterpret_cast<Node*>(raw);
@@ -236,10 +235,9 @@ struct ResponseBodyChain {
         if (reuse)
             recycled = nullptr;
         else
-            node->dirty_end = previous_dirty > header_size()
-                                  ? u32(range_int{previous_dirty}.template to<i64>() -
-                                        range_int{header_size()}.template to<i64>())
-                                  : 0;
+            node->dirty_end = (previous_dirty - range_constant<kHeader>())
+                                  .max(range_constant<0>())
+                                  .to<decltype(node->dirty_end)>();
         node->next = nullptr;
         node->len = node->offset = 0;
         if (tail)
