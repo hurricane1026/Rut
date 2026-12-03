@@ -344,7 +344,7 @@ using Http2WireStreamId = u32;  // RUT_32BIT: PROTOCOL HTTP/2 stream identifier 
 // Extended CONNECT is accepted only when an explicit protocol output is supplied.
 // Callers must additionally check local SETTINGS negotiation and END_STREAM.
 [[nodiscard]] bool h2_headers_to_request(const hpack::Header* hs,
-                                         u32 n,
+                                         i64 n,
                                          ParsedRequest* req,
                                          Str* protocol = nullptr);
 

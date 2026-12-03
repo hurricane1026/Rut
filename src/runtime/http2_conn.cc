@@ -614,7 +614,7 @@ namespace {
 }  // namespace
 
 [[nodiscard]] bool h2_headers_to_request(const hpack::Header* hs,
-                                         u32 n,
+                                         i64 n,
                                          ParsedRequest* req,
                                          Str* protocol) {
     req->reset();
@@ -622,6 +622,7 @@ namespace {
     req->version = HttpVersion::Http11;  // h2 maps to HTTP/1.1 semantics
     req->keep_alive = true;              // h2 connections persist
     req->transfer_encoding = RequestTransferEncoding::None;
+    if (n < 0 || (n != 0 && hs == nullptr)) return false;
 
     bool have_method = false;
     bool have_path = false;
@@ -637,7 +638,7 @@ namespace {
     // when a later validation error makes the block malformed, exact routing
     // must still see a fragment in any supplied :path value before a 400 can be
     // staged. The values are HPACK-decoded bounded views owned by this block.
-    for (u32 i = 0; i < n; i++) {
+    for (i64 i = 0; i < n; i++) {
         if (hs[i].name.ptr == nullptr || hs[i].name.len.value() <= 0 ||
             !h2_str_eq(hs[i].name, ":path"))
             continue;
@@ -646,7 +647,7 @@ namespace {
         for (i64 byte = 0; byte < value.len.value(); byte++)
             req->target_has_fragment |= value.ptr[byte] == '#';
     }
-    for (u32 i = 0; i < n; i++) {
+    for (i64 i = 0; i < n; i++) {
         const Str kName = hs[i].name;
         const Str kValue = hs[i].value;
         if (kName.len.value() <= 0 || kName.ptr == nullptr) return false;

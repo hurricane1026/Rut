@@ -1265,6 +1265,15 @@ bool req_has_header(const ParsedRequest& r, const char* name, const char* value)
 }
 }  // namespace
 
+TEST(h2_request, negative_header_count_resets_outputs) {
+    ParsedRequest req;
+    req.target_has_fragment = true;
+    Str protocol{"old", 3};
+    CHECK_FALSE(h2_headers_to_request(nullptr, -1, &req, &protocol));
+    CHECK_FALSE(req.target_has_fragment);
+    CHECK_EQ(protocol.len.value(), 0);
+}
+
 TEST(h2_request, basic_get_maps_method_path_authority) {
     hpack::Header hs[] = {
         {{":method", 7}, {"GET", 3}},
