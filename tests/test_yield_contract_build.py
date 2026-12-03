@@ -101,14 +101,14 @@ def main():
             check(compiler, root, overlay, "Buffered response violates retained byte accounting", source=source)
             probe.unlink()
         for before, after in [
-            ('tail->len = u32(range_int{tail->len}.template to<i64>() + range_int{n}.template to<i64>());',
-             "tail->len = n;"),
-            ('size += range_int{n}.value();',
+            ("tail->len = tail_size.to<detail::PhysicalExtent>();",
+             "tail->len = received.to<detail::PhysicalExtent>();"),
+            ("size = next.value();",
              "size = tail->len - tail->offset;"),
             ("if (tail->dirty_end < tail->len) tail->dirty_end = tail->len;",
              "tail->dirty_end = tail->len;"),
-            ('tail->len = u32(range_int{tail->len}.template to<i64>() + range_int{n}.template to<i64>());',
-             'tail->offset = 0; tail->len = u32(range_int{tail->len}.template to<i64>() + range_int{n}.template to<i64>());'),
+            ("tail->len = tail_size.to<detail::PhysicalExtent>();",
+             "tail->offset = 0; tail->len = tail_size.to<detail::PhysicalExtent>();"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/response_body_chain.h",
                            before, after)
@@ -217,7 +217,8 @@ def main():
         check(compiler, root, overlay, source=source)
         for before, after in [
             ("source + position.index()", "source + kStep"),
-            ("if (after == 0) ++next_index;", "/* leave the previous span selected */"),
+            ("if (after == 0) next_index = cursor + range_constant<1>();",
+             "/* leave the previous span selected */"),
             ("unsent -= kStep;", "unsent = 0;"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/buffered_send_vector.h",
