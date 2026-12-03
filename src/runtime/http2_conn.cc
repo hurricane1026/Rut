@@ -421,8 +421,11 @@ namespace {
     }
 
     const bool kEndOnHeaders = headers_only ? end_stream : (body_len == 0);
-    if (!headers_only && body_len > kMaxAllowedFrameSize) return 0;
-    const i64 data_size_with_header = kFrameHeader.value() + body_len;
+    i64 data_size_with_header = 0;
+    if (!headers_only && body_len > 0) {
+        if (body_len > kMaxAllowedFrameSize) return 0;
+        data_size_with_header = kFrameHeader.value() + body_len;
+    }
     const i64 kNeed =
         kFrameHeader.value() + hb + (!headers_only && body_len > 0 ? data_size_with_header : 0);
     if (kNeed > out_cap) return 0;
