@@ -1362,13 +1362,17 @@ bool RouteConfig::add_redirect_policy_table(const RedirectPolicySpec* specs, u32
     return true;
 }
 
-core::Expected<u32, Error> RouteConfig::add_upstream(const char* name, u32 ip, u16 port) {
-    if (upstream_count >= kMaxUpstreams)
+[[nodiscard]] core::Expected<i64, Error> RouteConfig::add_upstream(const char* name,
+                                                                   IPv4AddressBits ip,
+                                                                   u16 port) {
+    range_int<0, kMaxUpstreams> index;
+    if (!index.try_set(upstream_count))
         return core::make_unexpected(Error::make(ENOSPC, Error::Source::RouteTable));
-    u32 idx = upstream_count++;
-    upstreams[idx].set_name(name);
-    upstreams[idx].set_addr(ip, port);
-    return idx;
+    auto& upstream = index.at(upstreams);
+    upstream.set_name(name);
+    upstream.set_addr(ip, port);
+    upstream_count = (index + range_constant<1>()).to<NativeMetadataSize>();
+    return index.value();
 }
 
 bool RouteConfig::dispatch_accepts_path_shape(const char* path) const {

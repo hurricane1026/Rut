@@ -69,6 +69,8 @@ enum class RouteAction : u8 {
     JitHandler,  // invoke JIT-compiled handler, may yield for I/O/timer
 };
 
+using IPv4AddressBits = u32;  // RUT_32BIT: PROTOCOL Packed IPv4 address and mask bits.
+
 // Upstream target — one named backend that may resolve to several
 // address:port endpoints. Each forward site selects its load-balancing policy;
 // a single-endpoint upstream is just addr_count == 1.
@@ -157,7 +159,7 @@ struct UpstreamTarget {
 
     // Append a backend endpoint from IP (host order) + port (host order).
     // Returns false if the backend list is full.
-    bool add_addr(u32 ip, u16 port) {
+    [[nodiscard]] bool add_addr(IPv4AddressBits ip, u16 port) {
         if (addr_count >= kMaxBackends) return false;
         weights[addr_count] = 1;
         struct sockaddr_in& a = addrs[addr_count++];
@@ -169,9 +171,9 @@ struct UpstreamTarget {
     }
 
     // Reset to a single backend endpoint (clears any existing list).
-    void set_addr(u32 ip, u16 port) {
+    void set_addr(IPv4AddressBits ip, u16 port) {
         addr_count = 0;
-        add_addr(ip, port);
+        [[maybe_unused]] const bool installed = add_addr(ip, port);
     }
 };
 
@@ -630,17 +632,17 @@ struct RouteConfig {
     //   2) allow exact IP / CIDR / range / port (if any allow rules exist:
     //      require at least one hit)
     //   3) default allow/deny policy (applies only when allow tables are empty)
-    u32 firewall_allow_ips[kMaxFirewallRules]{};
-    u32 firewall_deny_ips[kMaxFirewallRules]{};
+    IPv4AddressBits firewall_allow_ips[kMaxFirewallRules]{};
+    IPv4AddressBits firewall_deny_ips[kMaxFirewallRules]{};
     u16 firewall_allow_ports[kMaxFirewallRules]{};
     u16 firewall_deny_ports[kMaxFirewallRules]{};
     struct FirewallCidrRule {
-        u32 net_addr;
-        u32 mask;
+        IPv4AddressBits net_addr;
+        IPv4AddressBits mask;
     };
     struct FirewallRangeRule {
-        u32 start_ip;
-        u32 end_ip;
+        IPv4AddressBits start_ip;
+        IPv4AddressBits end_ip;
     };
     enum class FirewallDecision : u8 {
         AllowedDefault = 0,
@@ -1813,13 +1815,15 @@ public:
     }
 
     // Add an upstream target. Returns its index, or error if at capacity.
-    core::Expected<u32, Error> add_upstream(const char* name, u32 ip, u16 port);
+    [[nodiscard]] core::Expected<i64, Error> add_upstream(const char* name,
+                                                          IPv4AddressBits ip,
+                                                          u16 port);
 
     // Append an additional backend endpoint to an existing upstream (for
     // load balancing). `idx` must be a previously added upstream. Returns
     // false on a bad index or a full backend list.
-    bool add_upstream_backend(u32 idx, u32 ip, u16 port) {
-        if (idx >= upstream_count) return false;
+    [[nodiscard]] bool add_upstream_backend(i64 idx, IPv4AddressBits ip, u16 port) {
+        if (idx < 0 || idx >= upstream_count) return false;
         return upstreams[idx].add_addr(ip, port);
     }
 
@@ -1849,7 +1853,7 @@ private:
 public:
     // Firewall helpers.
     // `ip` is host-order IPv4 (for consistency with UpstreamTarget::set_addr).
-    bool add_firewall_allow_ip(u32 ip) {
+    [[nodiscard]] bool add_firewall_allow_ip(IPv4AddressBits ip) {
         for (i64 i = 0; i < firewall_allow_count; i++) {
             if (firewall_allow_ips[i] == ip) return true;
         }
@@ -1861,39 +1865,39 @@ public:
                 .to<NativeFirewallCount>();
         return true;
     }
-    bool add_firewall_allow_ip(Str ip_lit) {
-        u32 ip = 0;
-        if (!parse_ipv4_dotted(ip_lit, ip)) return false;
+    [[nodiscard]] bool add_firewall_allow_ip(Str ip_lit) {
+        IPv4AddressBits ip = 0;
+        if (!parse_ipv4_dotted(ip_lit, &ip)) return false;
         return add_firewall_allow_ip(ip);
     }
-    bool add_firewall_allow_ip(const char* ip_lit) {
+    [[nodiscard]] bool add_firewall_allow_ip(const char* ip_lit) {
         if (!ip_lit) return false;
         return add_firewall_allow_ip(cstr_as_str(ip_lit));
     }
     // `ip_network_order` uses in_addr.s_addr/getpeername representation.
-    bool add_firewall_allow_ip_network_order(u32 ip_network_order) {
+    [[nodiscard]] bool add_firewall_allow_ip_network_order(IPv4AddressBits ip_network_order) {
         return add_firewall_allow_ip(ntohl(ip_network_order));
     }
-    bool remove_firewall_allow_ip(u32 ip) {
+    [[nodiscard]] bool remove_firewall_allow_ip(IPv4AddressBits ip) {
         for (i64 i = 0; i < firewall_allow_count; i++) {
             if (firewall_allow_ips[i] != ip) continue;
             return erase_firewall_rule(firewall_allow_ips, &firewall_allow_count, i);
         }
         return false;
     }
-    bool remove_firewall_allow_ip(Str ip_lit) {
-        u32 ip = 0;
-        if (!parse_ipv4_dotted(ip_lit, ip)) return false;
+    [[nodiscard]] bool remove_firewall_allow_ip(Str ip_lit) {
+        IPv4AddressBits ip = 0;
+        if (!parse_ipv4_dotted(ip_lit, &ip)) return false;
         return remove_firewall_allow_ip(ip);
     }
-    bool remove_firewall_allow_ip(const char* ip_lit) {
+    [[nodiscard]] bool remove_firewall_allow_ip(const char* ip_lit) {
         if (!ip_lit) return false;
         return remove_firewall_allow_ip(cstr_as_str(ip_lit));
     }
-    bool remove_firewall_allow_ip_network_order(u32 ip_network_order) {
+    [[nodiscard]] bool remove_firewall_allow_ip_network_order(IPv4AddressBits ip_network_order) {
         return remove_firewall_allow_ip(ntohl(ip_network_order));
     }
-    bool add_firewall_deny_ip(u32 ip) {
+    [[nodiscard]] bool add_firewall_deny_ip(IPv4AddressBits ip) {
         for (i64 i = 0; i < firewall_deny_count; i++) {
             if (firewall_deny_ips[i] == ip) return true;
         }
@@ -1905,38 +1909,38 @@ public:
                 .to<NativeFirewallCount>();
         return true;
     }
-    bool add_firewall_deny_ip(Str ip_lit) {
-        u32 ip = 0;
-        if (!parse_ipv4_dotted(ip_lit, ip)) return false;
+    [[nodiscard]] bool add_firewall_deny_ip(Str ip_lit) {
+        IPv4AddressBits ip = 0;
+        if (!parse_ipv4_dotted(ip_lit, &ip)) return false;
         return add_firewall_deny_ip(ip);
     }
-    bool add_firewall_deny_ip(const char* ip_lit) {
+    [[nodiscard]] bool add_firewall_deny_ip(const char* ip_lit) {
         if (!ip_lit) return false;
         return add_firewall_deny_ip(cstr_as_str(ip_lit));
     }
-    bool add_firewall_deny_ip_network_order(u32 ip_network_order) {
+    [[nodiscard]] bool add_firewall_deny_ip_network_order(IPv4AddressBits ip_network_order) {
         return add_firewall_deny_ip(ntohl(ip_network_order));
     }
-    bool remove_firewall_deny_ip(u32 ip) {
+    [[nodiscard]] bool remove_firewall_deny_ip(IPv4AddressBits ip) {
         for (i64 i = 0; i < firewall_deny_count; i++) {
             if (firewall_deny_ips[i] != ip) continue;
             return erase_firewall_rule(firewall_deny_ips, &firewall_deny_count, i);
         }
         return false;
     }
-    bool remove_firewall_deny_ip(Str ip_lit) {
-        u32 ip = 0;
-        if (!parse_ipv4_dotted(ip_lit, ip)) return false;
+    [[nodiscard]] bool remove_firewall_deny_ip(Str ip_lit) {
+        IPv4AddressBits ip = 0;
+        if (!parse_ipv4_dotted(ip_lit, &ip)) return false;
         return remove_firewall_deny_ip(ip);
     }
-    bool remove_firewall_deny_ip(const char* ip_lit) {
+    [[nodiscard]] bool remove_firewall_deny_ip(const char* ip_lit) {
         if (!ip_lit) return false;
         return remove_firewall_deny_ip(cstr_as_str(ip_lit));
     }
-    bool remove_firewall_deny_ip_network_order(u32 ip_network_order) {
+    [[nodiscard]] bool remove_firewall_deny_ip_network_order(IPv4AddressBits ip_network_order) {
         return remove_firewall_deny_ip(ntohl(ip_network_order));
     }
-    bool add_firewall_allow_port(u16 port) {
+    [[nodiscard]] bool add_firewall_allow_port(u16 port) {
         if (port == 0) return false;
         for (i64 i = 0; i < firewall_allow_port_count; i++) {
             if (firewall_allow_ports[i] == port) return true;
@@ -1949,14 +1953,14 @@ public:
                 .to<NativeFirewallCount>();
         return true;
     }
-    bool remove_firewall_allow_port(u16 port) {
+    [[nodiscard]] bool remove_firewall_allow_port(u16 port) {
         for (i64 i = 0; i < firewall_allow_port_count; i++) {
             if (firewall_allow_ports[i] != port) continue;
             return erase_firewall_rule(firewall_allow_ports, &firewall_allow_port_count, i);
         }
         return false;
     }
-    bool add_firewall_deny_port(u16 port) {
+    [[nodiscard]] bool add_firewall_deny_port(u16 port) {
         if (port == 0) return false;
         for (i64 i = 0; i < firewall_deny_port_count; i++) {
             if (firewall_deny_ports[i] == port) return true;
@@ -1969,18 +1973,18 @@ public:
                 .to<NativeFirewallCount>();
         return true;
     }
-    bool remove_firewall_deny_port(u16 port) {
+    [[nodiscard]] bool remove_firewall_deny_port(u16 port) {
         for (i64 i = 0; i < firewall_deny_port_count; i++) {
             if (firewall_deny_ports[i] != port) continue;
             return erase_firewall_rule(firewall_deny_ports, &firewall_deny_port_count, i);
         }
         return false;
     }
-    bool add_firewall_allow_cidr(u32 ip, u8 prefix_len) {
+    [[nodiscard]] bool add_firewall_allow_cidr(IPv4AddressBits ip, u8 prefix_len) {
         if (prefix_len > 32) return false;
-        const u32 mask =
+        const IPv4AddressBits mask =
             prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
-        const u32 net_addr = ip & mask;
+        const IPv4AddressBits net_addr = ip & mask;
         for (i64 i = 0; i < firewall_allow_cidr_count; i++) {
             const auto& r = firewall_allow_cidrs[i];
             if (r.net_addr == net_addr && r.mask == mask) return true;
@@ -1993,20 +1997,21 @@ public:
                 .to<NativeFirewallCount>();
         return true;
     }
-    bool add_firewall_allow_cidr(Str cidr_lit) {
-        u32 ip = 0;
+    [[nodiscard]] bool add_firewall_allow_cidr(Str cidr_lit) {
+        IPv4AddressBits ip = 0;
         u8 prefix_len = 0;
-        if (!parse_ipv4_cidr(cidr_lit, ip, prefix_len)) return false;
+        if (!parse_ipv4_cidr(cidr_lit, &ip, &prefix_len)) return false;
         return add_firewall_allow_cidr(ip, prefix_len);
     }
-    bool add_firewall_allow_cidr(const char* cidr_lit) {
+    [[nodiscard]] bool add_firewall_allow_cidr(const char* cidr_lit) {
         if (!cidr_lit) return false;
         return add_firewall_allow_cidr(cstr_as_str(cidr_lit));
     }
-    bool add_firewall_allow_cidr_network_order(u32 ip_network_order, u8 prefix_len) {
+    [[nodiscard]] bool add_firewall_allow_cidr_network_order(IPv4AddressBits ip_network_order,
+                                                             u8 prefix_len) {
         return add_firewall_allow_cidr(ntohl(ip_network_order), prefix_len);
     }
-    bool add_firewall_allow_range(u32 start_ip, u32 end_ip) {
+    [[nodiscard]] bool add_firewall_allow_range(IPv4AddressBits start_ip, IPv4AddressBits end_ip) {
         if (start_ip > end_ip) return false;
         for (i64 i = 0; i < firewall_allow_range_count; i++) {
             const auto& r = firewall_allow_ranges[i];
@@ -2020,21 +2025,22 @@ public:
                 .to<NativeFirewallCount>();
         return true;
     }
-    bool add_firewall_allow_range(Str range_lit) {
-        u32 start_ip = 0;
-        u32 end_ip = 0;
-        if (!parse_ipv4_range(range_lit, start_ip, end_ip)) return false;
+    [[nodiscard]] bool add_firewall_allow_range(Str range_lit) {
+        IPv4AddressBits start_ip = 0;
+        IPv4AddressBits end_ip = 0;
+        if (!parse_ipv4_range(range_lit, &start_ip, &end_ip)) return false;
         return add_firewall_allow_range(start_ip, end_ip);
     }
-    bool add_firewall_allow_range(const char* range_lit) {
+    [[nodiscard]] bool add_firewall_allow_range(const char* range_lit) {
         if (!range_lit) return false;
         return add_firewall_allow_range(cstr_as_str(range_lit));
     }
-    bool add_firewall_allow_range_network_order(u32 start_ip_network_order,
-                                                u32 end_ip_network_order) {
+    [[nodiscard]] bool add_firewall_allow_range_network_order(
+        IPv4AddressBits start_ip_network_order, IPv4AddressBits end_ip_network_order) {
         return add_firewall_allow_range(ntohl(start_ip_network_order), ntohl(end_ip_network_order));
     }
-    bool remove_firewall_allow_range(u32 start_ip, u32 end_ip) {
+    [[nodiscard]] bool remove_firewall_allow_range(IPv4AddressBits start_ip,
+                                                   IPv4AddressBits end_ip) {
         if (start_ip > end_ip) return false;
         for (i64 i = 0; i < firewall_allow_range_count; i++) {
             const auto& r = firewall_allow_ranges[i];
@@ -2043,26 +2049,26 @@ public:
         }
         return false;
     }
-    bool remove_firewall_allow_range(Str range_lit) {
-        u32 start_ip = 0;
-        u32 end_ip = 0;
-        if (!parse_ipv4_range(range_lit, start_ip, end_ip)) return false;
+    [[nodiscard]] bool remove_firewall_allow_range(Str range_lit) {
+        IPv4AddressBits start_ip = 0;
+        IPv4AddressBits end_ip = 0;
+        if (!parse_ipv4_range(range_lit, &start_ip, &end_ip)) return false;
         return remove_firewall_allow_range(start_ip, end_ip);
     }
-    bool remove_firewall_allow_range(const char* range_lit) {
+    [[nodiscard]] bool remove_firewall_allow_range(const char* range_lit) {
         if (!range_lit) return false;
         return remove_firewall_allow_range(cstr_as_str(range_lit));
     }
-    bool remove_firewall_allow_range_network_order(u32 start_ip_network_order,
-                                                   u32 end_ip_network_order) {
+    [[nodiscard]] bool remove_firewall_allow_range_network_order(
+        IPv4AddressBits start_ip_network_order, IPv4AddressBits end_ip_network_order) {
         return remove_firewall_allow_range(ntohl(start_ip_network_order),
                                            ntohl(end_ip_network_order));
     }
-    bool remove_firewall_allow_cidr(u32 ip, u8 prefix_len) {
+    [[nodiscard]] bool remove_firewall_allow_cidr(IPv4AddressBits ip, u8 prefix_len) {
         if (prefix_len > 32) return false;
-        const u32 mask =
+        const IPv4AddressBits mask =
             prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
-        const u32 net_addr = ip & mask;
+        const IPv4AddressBits net_addr = ip & mask;
         for (i64 i = 0; i < firewall_allow_cidr_count; i++) {
             const auto& r = firewall_allow_cidrs[i];
             if (r.net_addr != net_addr || r.mask != mask) continue;
@@ -2070,24 +2076,25 @@ public:
         }
         return false;
     }
-    bool remove_firewall_allow_cidr(Str cidr_lit) {
-        u32 ip = 0;
+    [[nodiscard]] bool remove_firewall_allow_cidr(Str cidr_lit) {
+        IPv4AddressBits ip = 0;
         u8 prefix_len = 0;
-        if (!parse_ipv4_cidr(cidr_lit, ip, prefix_len)) return false;
+        if (!parse_ipv4_cidr(cidr_lit, &ip, &prefix_len)) return false;
         return remove_firewall_allow_cidr(ip, prefix_len);
     }
-    bool remove_firewall_allow_cidr(const char* cidr_lit) {
+    [[nodiscard]] bool remove_firewall_allow_cidr(const char* cidr_lit) {
         if (!cidr_lit) return false;
         return remove_firewall_allow_cidr(cstr_as_str(cidr_lit));
     }
-    bool remove_firewall_allow_cidr_network_order(u32 ip_network_order, u8 prefix_len) {
+    [[nodiscard]] bool remove_firewall_allow_cidr_network_order(IPv4AddressBits ip_network_order,
+                                                                u8 prefix_len) {
         return remove_firewall_allow_cidr(ntohl(ip_network_order), prefix_len);
     }
-    bool add_firewall_deny_cidr(u32 ip, u8 prefix_len) {
+    [[nodiscard]] bool add_firewall_deny_cidr(IPv4AddressBits ip, u8 prefix_len) {
         if (prefix_len > 32) return false;
-        const u32 mask =
+        const IPv4AddressBits mask =
             prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
-        const u32 net_addr = ip & mask;
+        const IPv4AddressBits net_addr = ip & mask;
         for (i64 i = 0; i < firewall_deny_cidr_count; i++) {
             const auto& r = firewall_deny_cidrs[i];
             if (r.net_addr == net_addr && r.mask == mask) return true;
@@ -2100,20 +2107,21 @@ public:
                 .to<NativeFirewallCount>();
         return true;
     }
-    bool add_firewall_deny_cidr(Str cidr_lit) {
-        u32 ip = 0;
+    [[nodiscard]] bool add_firewall_deny_cidr(Str cidr_lit) {
+        IPv4AddressBits ip = 0;
         u8 prefix_len = 0;
-        if (!parse_ipv4_cidr(cidr_lit, ip, prefix_len)) return false;
+        if (!parse_ipv4_cidr(cidr_lit, &ip, &prefix_len)) return false;
         return add_firewall_deny_cidr(ip, prefix_len);
     }
-    bool add_firewall_deny_cidr(const char* cidr_lit) {
+    [[nodiscard]] bool add_firewall_deny_cidr(const char* cidr_lit) {
         if (!cidr_lit) return false;
         return add_firewall_deny_cidr(cstr_as_str(cidr_lit));
     }
-    bool add_firewall_deny_cidr_network_order(u32 ip_network_order, u8 prefix_len) {
+    [[nodiscard]] bool add_firewall_deny_cidr_network_order(IPv4AddressBits ip_network_order,
+                                                            u8 prefix_len) {
         return add_firewall_deny_cidr(ntohl(ip_network_order), prefix_len);
     }
-    bool add_firewall_deny_range(u32 start_ip, u32 end_ip) {
+    [[nodiscard]] bool add_firewall_deny_range(IPv4AddressBits start_ip, IPv4AddressBits end_ip) {
         if (start_ip > end_ip) return false;
         for (i64 i = 0; i < firewall_deny_range_count; i++) {
             const auto& r = firewall_deny_ranges[i];
@@ -2127,21 +2135,22 @@ public:
                 .to<NativeFirewallCount>();
         return true;
     }
-    bool add_firewall_deny_range(Str range_lit) {
-        u32 start_ip = 0;
-        u32 end_ip = 0;
-        if (!parse_ipv4_range(range_lit, start_ip, end_ip)) return false;
+    [[nodiscard]] bool add_firewall_deny_range(Str range_lit) {
+        IPv4AddressBits start_ip = 0;
+        IPv4AddressBits end_ip = 0;
+        if (!parse_ipv4_range(range_lit, &start_ip, &end_ip)) return false;
         return add_firewall_deny_range(start_ip, end_ip);
     }
-    bool add_firewall_deny_range(const char* range_lit) {
+    [[nodiscard]] bool add_firewall_deny_range(const char* range_lit) {
         if (!range_lit) return false;
         return add_firewall_deny_range(cstr_as_str(range_lit));
     }
-    bool add_firewall_deny_range_network_order(u32 start_ip_network_order,
-                                               u32 end_ip_network_order) {
+    [[nodiscard]] bool add_firewall_deny_range_network_order(IPv4AddressBits start_ip_network_order,
+                                                             IPv4AddressBits end_ip_network_order) {
         return add_firewall_deny_range(ntohl(start_ip_network_order), ntohl(end_ip_network_order));
     }
-    bool remove_firewall_deny_range(u32 start_ip, u32 end_ip) {
+    [[nodiscard]] bool remove_firewall_deny_range(IPv4AddressBits start_ip,
+                                                  IPv4AddressBits end_ip) {
         if (start_ip > end_ip) return false;
         for (i64 i = 0; i < firewall_deny_range_count; i++) {
             const auto& r = firewall_deny_ranges[i];
@@ -2150,26 +2159,26 @@ public:
         }
         return false;
     }
-    bool remove_firewall_deny_range(Str range_lit) {
-        u32 start_ip = 0;
-        u32 end_ip = 0;
-        if (!parse_ipv4_range(range_lit, start_ip, end_ip)) return false;
+    [[nodiscard]] bool remove_firewall_deny_range(Str range_lit) {
+        IPv4AddressBits start_ip = 0;
+        IPv4AddressBits end_ip = 0;
+        if (!parse_ipv4_range(range_lit, &start_ip, &end_ip)) return false;
         return remove_firewall_deny_range(start_ip, end_ip);
     }
-    bool remove_firewall_deny_range(const char* range_lit) {
+    [[nodiscard]] bool remove_firewall_deny_range(const char* range_lit) {
         if (!range_lit) return false;
         return remove_firewall_deny_range(cstr_as_str(range_lit));
     }
-    bool remove_firewall_deny_range_network_order(u32 start_ip_network_order,
-                                                  u32 end_ip_network_order) {
+    [[nodiscard]] bool remove_firewall_deny_range_network_order(
+        IPv4AddressBits start_ip_network_order, IPv4AddressBits end_ip_network_order) {
         return remove_firewall_deny_range(ntohl(start_ip_network_order),
                                           ntohl(end_ip_network_order));
     }
-    bool remove_firewall_deny_cidr(u32 ip, u8 prefix_len) {
+    [[nodiscard]] bool remove_firewall_deny_cidr(IPv4AddressBits ip, u8 prefix_len) {
         if (prefix_len > 32) return false;
-        const u32 mask =
+        const IPv4AddressBits mask =
             prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
-        const u32 net_addr = ip & mask;
+        const IPv4AddressBits net_addr = ip & mask;
         for (i64 i = 0; i < firewall_deny_cidr_count; i++) {
             const auto& r = firewall_deny_cidrs[i];
             if (r.net_addr != net_addr || r.mask != mask) continue;
@@ -2177,17 +2186,18 @@ public:
         }
         return false;
     }
-    bool remove_firewall_deny_cidr(Str cidr_lit) {
-        u32 ip = 0;
+    [[nodiscard]] bool remove_firewall_deny_cidr(Str cidr_lit) {
+        IPv4AddressBits ip = 0;
         u8 prefix_len = 0;
-        if (!parse_ipv4_cidr(cidr_lit, ip, prefix_len)) return false;
+        if (!parse_ipv4_cidr(cidr_lit, &ip, &prefix_len)) return false;
         return remove_firewall_deny_cidr(ip, prefix_len);
     }
-    bool remove_firewall_deny_cidr(const char* cidr_lit) {
+    [[nodiscard]] bool remove_firewall_deny_cidr(const char* cidr_lit) {
         if (!cidr_lit) return false;
         return remove_firewall_deny_cidr(cstr_as_str(cidr_lit));
     }
-    bool remove_firewall_deny_cidr_network_order(u32 ip_network_order, u8 prefix_len) {
+    [[nodiscard]] bool remove_firewall_deny_cidr_network_order(IPv4AddressBits ip_network_order,
+                                                               u8 prefix_len) {
         return remove_firewall_deny_cidr(ntohl(ip_network_order), prefix_len);
     }
     void clear_firewall_allow_rules() {
@@ -2218,16 +2228,18 @@ public:
     void set_firewall_default_deny() { firewall_default_allow = false; }
     bool firewall_default_is_allow() const { return firewall_default_allow; }
 
-    FirewallDecision firewall_decision(u32 peer_addr, u16 peer_port) const {
+    [[nodiscard]] FirewallDecision firewall_decision(IPv4AddressBits peer_addr,
+                                                     u16 peer_port) const {
         return firewall_decision_impl(ntohl(peer_addr), true, peer_port);
     }
-    FirewallDecision firewall_decision(u32 peer_addr) const {
+    [[nodiscard]] FirewallDecision firewall_decision(IPv4AddressBits peer_addr) const {
         return firewall_decision_impl(ntohl(peer_addr), false, 0);
     }
-    FirewallDecision firewall_decision_host(u32 peer_host_addr) const {
+    [[nodiscard]] FirewallDecision firewall_decision_host(IPv4AddressBits peer_host_addr) const {
         return firewall_decision(htonl(peer_host_addr));
     }
-    FirewallDecision firewall_decision_host(u32 peer_host_addr, u16 peer_port) const {
+    [[nodiscard]] FirewallDecision firewall_decision_host(IPv4AddressBits peer_host_addr,
+                                                          u16 peer_port) const {
         return firewall_decision(htonl(peer_host_addr), peer_port);
     }
 
@@ -2235,26 +2247,27 @@ public:
     // It is converted to packed host-order u32 before matching:
     //   (a << 24) | (b << 16) | (c << 8) | d
     // Address-only overloads ignore port rule tables by design (legacy behavior).
-    bool firewall_allows_peer(u32 peer_addr) const {
+    [[nodiscard]] bool firewall_allows_peer(IPv4AddressBits peer_addr) const {
         const FirewallDecision d = firewall_decision(peer_addr);
         return firewall_decision_is_allow(d);
     }
-    bool firewall_allows_peer(u32 peer_addr, u16 peer_port) const {
+    [[nodiscard]] bool firewall_allows_peer(IPv4AddressBits peer_addr, u16 peer_port) const {
         const FirewallDecision d = firewall_decision(peer_addr, peer_port);
         return firewall_decision_is_allow(d);
     }
     // Convenience overload for host-order IPv4 callers.
-    bool firewall_allows_peer_host(u32 peer_host_addr) const {
+    [[nodiscard]] bool firewall_allows_peer_host(IPv4AddressBits peer_host_addr) const {
         return firewall_allows_peer(htonl(peer_host_addr));
     }
-    bool firewall_allows_peer_host(u32 peer_host_addr, u16 peer_port) const {
+    [[nodiscard]] bool firewall_allows_peer_host(IPv4AddressBits peer_host_addr,
+                                                 u16 peer_port) const {
         return firewall_allows_peer(htonl(peer_host_addr), peer_port);
     }
 
 private:
-    FirewallDecision firewall_decision_impl(u32 peer_host,
-                                            bool use_port_rules,
-                                            u16 peer_port) const {
+    [[nodiscard]] FirewallDecision firewall_decision_impl(IPv4AddressBits peer_host,
+                                                          bool use_port_rules,
+                                                          u16 peer_port) const {
         for (i64 i = 0; i < firewall_deny_count; i++) {
             if (firewall_deny_ips[i] == peer_host) return FirewallDecision::DeniedByIp;
         }
@@ -2300,69 +2313,85 @@ private:
     }
 
     static Str cstr_as_str(const char* s) {
-        u32 len = 0;
-        while (s[len]) len++;
-        return {s, len};
+        Str result;
+        if (!Str::try_make(s, __builtin_strlen(s), &result)) return {};
+        return result;
     }
 
-    static bool parse_ipv4_dotted(Str s, u32& out_ip) {
-        u32 octets[4] = {0, 0, 0, 0};
-        u32 octet_idx = 0;
-        u32 digit_count = 0;
-        u32 cur = 0;
-        for (i64 i = 0; i < s.len.value(); i++) {
+    [[nodiscard]] static bool parse_ipv4_dotted(Str s, IPv4AddressBits* out_ip) {
+        if (!s.ptr || !out_ip) return false;
+        u8 octets[4]{};
+        range_int<0, 4> octet;
+        range_int<0, 4> digit_count;
+        range_int<0, 256> current;
+        for (i64 i = 0; i < s.len.value(); ++i) {
             const char c = s.ptr[i];
             if (c == '.') {
-                if (digit_count == 0 || octet_idx >= 3) return false;
-                octets[octet_idx++] = cur;
-                cur = 0;
-                digit_count = 0;
+                if (digit_count == 0 || octet == 3) return false;
+                octet.at(octets) = current.to<u8>();
+                if (!octet.try_set((octet + range_constant<1>()).value())) return false;
+                current = {};
+                digit_count = {};
                 continue;
             }
-            if (c < '0' || c > '9') return false;
-            cur = u32(range_int{cur}.template to<i64>() * 10 +
-                      (range_int{c}.template to<i64>() - '0'));
-            if (cur > 255 || ++digit_count > 3) return false;
+            range_int<'0', '9' + 1> digit;
+            if (!digit.try_set(byte_value(c))) return false;
+            if (!digit_count.try_set((digit_count + range_constant<1>()).value()) ||
+                !current.try_set((current.scaled_by<10>() + digit - range_constant<'0'>()).value()))
+                return false;
         }
-        if (digit_count == 0 || octet_idx != 3) return false;
-        octets[3] = cur;
-        out_ip = (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3];
+        if (digit_count == 0 || octet != 3) return false;
+        octets[3] = current.to<u8>();
+        *out_ip = (range_int{octets[0]}.to<IPv4AddressBits>() << 24) |
+                  (range_int{octets[1]}.to<IPv4AddressBits>() << 16) |
+                  (range_int{octets[2]}.to<IPv4AddressBits>() << 8) | octets[3];
         return true;
     }
 
-    static bool parse_ipv4_cidr(Str s, u32& out_ip, u8& out_prefix_len) {
+    [[nodiscard]] static bool parse_ipv4_cidr(Str s, IPv4AddressBits* out_ip, u8* out_prefix_len) {
+        if (!s.ptr || !out_ip || !out_prefix_len) return false;
         i64 slash_idx = -1;
-        for (i64 i = 0; i < s.len.value(); i++) {
+        for (i64 i = 0; i < s.len.value(); ++i) {
             if (s.ptr[i] == '/') {
                 if (slash_idx != -1) return false;
                 slash_idx = i;
             }
         }
-        if (slash_idx == -1 || slash_idx == 0 || slash_idx + 1 >= s.len.value()) return false;
-        if (!parse_ipv4_dotted({s.ptr, slash_idx}, out_ip)) return false;
-        u32 prefix = 0;
-        for (i64 i = slash_idx + 1; i < s.len.value(); i++) {
-            const char c = s.ptr[i];
-            if (c < '0' || c > '9') return false;
-            prefix = u32(range_int{prefix}.template to<i64>() * 10 +
-                         (range_int{c}.template to<i64>() - '0'));
-            if (prefix > 32) return false;
+        if (slash_idx <= 0 || slash_idx + 1 >= s.len.value()) return false;
+        IPv4AddressBits address = 0;
+        if (!parse_ipv4_dotted({s.ptr, slash_idx}, &address)) return false;
+        range_int<0, 33> prefix;
+        for (i64 i = slash_idx + 1; i < s.len.value(); ++i) {
+            range_int<'0', '9' + 1> digit;
+            if (!digit.try_set(byte_value(s.ptr[i])) ||
+                !prefix.try_set((prefix.scaled_by<10>() + digit - range_constant<'0'>()).value()))
+                return false;
         }
-        out_prefix_len = static_cast<u8>(prefix);
+        *out_ip = address;
+        *out_prefix_len = prefix.to<u8>();
         return true;
     }
-    static bool parse_ipv4_range(Str s, u32& out_start_ip, u32& out_end_ip) {
+
+    [[nodiscard]] static bool parse_ipv4_range(Str s,
+                                               IPv4AddressBits* out_start_ip,
+                                               IPv4AddressBits* out_end_ip) {
+        if (!s.ptr || !out_start_ip || !out_end_ip) return false;
         i64 dash_idx = -1;
-        for (i64 i = 0; i < s.len.value(); i++) {
+        for (i64 i = 0; i < s.len.value(); ++i) {
             if (s.ptr[i] == '-') {
                 if (dash_idx != -1) return false;
                 dash_idx = i;
             }
         }
-        if (dash_idx == -1 || dash_idx == 0 || dash_idx + 1 >= s.len.value()) return false;
-        if (!parse_ipv4_dotted({s.ptr, dash_idx}, out_start_ip)) return false;
-        if (!parse_ipv4_dotted(s.slice(dash_idx + 1, s.len.value()), out_end_ip)) return false;
-        return out_start_ip <= out_end_ip;
+        if (dash_idx <= 0 || dash_idx + 1 >= s.len.value()) return false;
+        IPv4AddressBits first = 0;
+        IPv4AddressBits last = 0;
+        if (!parse_ipv4_dotted({s.ptr, dash_idx}, &first) ||
+            !parse_ipv4_dotted(s.slice(dash_idx + 1, s.len.value()), &last) || first > last)
+            return false;
+        *out_start_ip = first;
+        *out_end_ip = last;
+        return true;
     }
 
 public:
