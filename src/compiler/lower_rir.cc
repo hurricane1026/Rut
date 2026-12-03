@@ -1,5 +1,6 @@
 #include "rut/compiler/lower_rir.h"
 
+#include "rut/common/range_int.h"
 #include "rut/common/timer_status.h"
 #include "rut/common/types.h"
 #include "rut/common/ws_message.h"
@@ -4579,37 +4580,43 @@ static bool mir_forward_preflight_lowering_shape_valid(const MirModule& module,
            policy_bundle_valid;
 }
 
-static bool mir_has_http_call(const MirValue& value, u32 depth = 0) {
-    if (depth > 128) return true;
+[[nodiscard]] static bool mir_has_http_call(const MirValue& value, i64 depth = 0) {
+    range_int<0, 130> bounded_depth;
+    if (!bounded_depth.try_set(depth) || depth > 128) return true;
+    const auto next_depth = bounded_depth + range_constant<1>();
     if (value.kind == MirValueKind::BoundValue) return false;
     if (value.kind == MirValueKind::JsonOp &&
         (value.int_value == u8(json::Op::HttpCall) ||
          (value.int_value >= u8(json::Op::NetTcp) && value.int_value <= u8(json::Op::NetClose)) ||
          value.int_value == u8(json::Op::NetRelease)))
         return true;
-    if (value.lhs && mir_has_http_call(*value.lhs, depth + 1)) return true;
-    if (value.rhs && mir_has_http_call(*value.rhs, depth + 1)) return true;
+    if (value.lhs && mir_has_http_call(*value.lhs, next_depth.value())) return true;
+    if (value.rhs && mir_has_http_call(*value.rhs, next_depth.value())) return true;
     for (u32 i = 0; i < value.args.len; ++i)
-        if (value.args[i] && mir_has_http_call(*value.args[i], depth + 1)) return true;
+        if (value.args[i] && mir_has_http_call(*value.args[i], next_depth.value())) return true;
     for (u32 i = 0; i < value.field_inits.len; ++i)
-        if (value.field_inits[i].value && mir_has_http_call(*value.field_inits[i].value, depth + 1))
+        if (value.field_inits[i].value &&
+            mir_has_http_call(*value.field_inits[i].value, next_depth.value()))
             return true;
     return false;
 }
-static bool mir_has_timer_operation(const MirValue& value, u32 depth = 0) {
-    if (depth > 128) return true;
+[[nodiscard]] static bool mir_has_timer_operation(const MirValue& value, i64 depth = 0) {
+    range_int<0, 130> bounded_depth;
+    if (!bounded_depth.try_set(depth) || depth > 128) return true;
+    const auto next_depth = bounded_depth + range_constant<1>();
     if (value.kind == MirValueKind::BoundValue) return false;
     if (value.kind == MirValueKind::TimerSchedule ||
         value.kind == MirValueKind::TimerHandleCancel ||
         value.kind == MirValueKind::TimerHandleReschedule)
         return true;
-    if (value.lhs && mir_has_timer_operation(*value.lhs, depth + 1)) return true;
-    if (value.rhs && mir_has_timer_operation(*value.rhs, depth + 1)) return true;
+    if (value.lhs && mir_has_timer_operation(*value.lhs, next_depth.value())) return true;
+    if (value.rhs && mir_has_timer_operation(*value.rhs, next_depth.value())) return true;
     for (u32 i = 0; i < value.args.len; ++i)
-        if (value.args[i] && mir_has_timer_operation(*value.args[i], depth + 1)) return true;
+        if (value.args[i] && mir_has_timer_operation(*value.args[i], next_depth.value()))
+            return true;
     for (u32 i = 0; i < value.field_inits.len; ++i)
         if (value.field_inits[i].value &&
-            mir_has_timer_operation(*value.field_inits[i].value, depth + 1))
+            mir_has_timer_operation(*value.field_inits[i].value, next_depth.value()))
             return true;
     return false;
 }
