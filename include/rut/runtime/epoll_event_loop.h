@@ -395,7 +395,7 @@ public:
             const i64 wait_ms =
                 can_block ? this->background_timer_wait_ms(fetch_busy ? 10 : i64{UINT32_MAX}) : 0;
             range_int<0, __int128_t{UINT32_MAX} + 1> bounded_wait;
-            const u32 backend_wait_ms =
+            const BackgroundWaitMilliseconds backend_wait_ms =
                 bounded_wait.try_set(wait_ms) ? bounded_wait.to<BackgroundWaitMilliseconds>() : 0;
             const auto n = backend.wait(
                 events, kMaxEventsPerWait, conns, connection_capacity, backend_wait_ms);

@@ -531,7 +531,10 @@ u32 ws_build_h1_handshake(const ParsedRequest& request,
     return used.to<u32>();
 }
 
-i64 ws_restrict_subprotocol(u8* request, u32 header_len, u32 total_len, Str required_subprotocol) {
+i64 ws_restrict_subprotocol(u8* request,
+                            decltype(SlicePool::kSliceSize) header_len,
+                            decltype(SlicePool::kSliceSize) total_len,
+                            Str required_subprotocol) {
     if (request == nullptr || header_len > total_len || header_len < 4 ||
         total_len > SlicePool::kSliceSize || !ws_valid_subprotocol(required_subprotocol))
         return 0;

@@ -57,6 +57,9 @@ bool ws_h2_response_matches(const Header* headers, u32 count, const u8* storage,
 // Restrict validated request protocol fields to one required offer, without growing
 // the header or touching the coalesced WebSocket bytes. Returns the new header length.
 // The input must already have passed ws_prepare_handshake with this policy.
-i64 ws_restrict_subprotocol(u8* request, u32 header_len, u32 total_len, Str required_subprotocol);
+i64 ws_restrict_subprotocol(u8* request,
+                            decltype(SlicePool::kSliceSize) header_len,
+                            decltype(SlicePool::kSliceSize) total_len,
+                            Str required_subprotocol);
 
 }  // namespace rut
