@@ -139,9 +139,9 @@ TEST(http_cache, cache_control_max_age_saturates_without_narrowing_wrap) {
     CHECK(max.eligible);
     CHECK(just_over.eligible);
     CHECK(long_over.eligible);
-    CHECK_EQ(max.max_age, UINT32_MAX);
-    CHECK_EQ(just_over.max_age, UINT32_MAX);
-    CHECK_EQ(long_over.max_age, UINT32_MAX);
+    CHECK_EQ(max.max_age.value(), UINT32_MAX);
+    CHECK_EQ(just_over.max_age.value(), UINT32_MAX);
+    CHECK_EQ(long_over.max_age.value(), UINT32_MAX);
 }
 TEST(http_cache, variants_hosts_queries_routes_and_configurations_are_isolated) {
     auto cache = std::make_unique<HttpCache>();

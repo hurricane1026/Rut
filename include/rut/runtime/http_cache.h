@@ -1,11 +1,13 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/runtime/memory_http_cache_store.h"
 
 namespace rut {
 
 // HTTP semantics are independent of storage layout and eviction policy.
 using CacheIdentityWord = u32;  // RUT_32BIT: ABI Existing route and peer identity hash bytes.
+using CacheDeltaSeconds = range_int<0, __int128_t{UINT32_MAX} + 1>;
 
 struct HttpCachePolicy : HttpCacheStorage {
     static constexpr u32 kMaxTtl = 86400;
@@ -19,8 +21,8 @@ struct HttpCachePolicy : HttpCacheStorage {
         bool http10 = false;
         bool unsafe = false;
         bool only_cached = false;
-        u32 max_age = 0xffffffffu;
-        u32 min_fresh = 0;
+        CacheDeltaSeconds max_age = CacheDeltaSeconds::constant<UINT32_MAX>();
+        CacheDeltaSeconds min_fresh;
     };
     enum class Result : u8 { Bypass, Miss, Hit, OnlyCachedMiss };
     [[nodiscard]] static bool make_key(const u8* request,
@@ -50,7 +52,7 @@ class HttpResponseCache : public HttpCachePolicy {
 
 public:
     [[nodiscard]] Result begin(const Key& key,
-                               u32 ttl,
+                               i64 ttl,
                                u64 now_us,
                                bool keep_alive,
                                u8* output,
@@ -60,8 +62,9 @@ public:
         token = {};
         if (!written) return Result::Bypass;
         *written = 0;
-        if (!key.eligible || !ttl || ttl > kMaxTtl || !output)
-            return key.only_cached && ttl ? Result::OnlyCachedMiss : Result::Bypass;
+        range_int<1, kMaxTtl + 1> bounded_ttl;
+        if (!key.eligible || !bounded_ttl.try_set(ttl) || !output)
+            return key.only_cached && ttl > 0 ? Result::OnlyCachedMiss : Result::Bypass;
         const KeyView kStorageKey{key.bytes, key.len, key.hash, key.config, key.host};
         Record record;
         if (storage_.find(kStorageKey, record) &&
@@ -69,7 +72,7 @@ public:
             return Result::Hit;
         *written = 0;
         if (key.only_cached) return Result::OnlyCachedMiss;
-        token = storage_.reserve(kStorageKey, ttl, now_us);
+        token = storage_.reserve(kStorageKey, bounded_ttl.to<decltype(Fill::ttl)>(), now_us);
         return token.generation ? Result::Miss : Result::Bypass;
     }
     [[nodiscard]] bool commit(

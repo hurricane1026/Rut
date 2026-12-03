@@ -47,7 +47,7 @@ constexpr i64 kMaxBufferedResponse =
     }
     return text;
 }
-[[nodiscard]] bool decimal(Str text, u32* value) {
+[[nodiscard]] bool decimal(Str text, CacheDeltaSeconds* value) {
     text = trim(text);
     range_int<2, __int128_t{INT64_MAX} + 1> text_len;
     if (text.len.value() >= 2 && text.ptr[0] == '"' && text_len.try_set(text.len.value()) &&
@@ -56,8 +56,8 @@ constexpr i64 kMaxBufferedResponse =
         if (!text.try_set_len(text.len.value() - 2)) return false;
     }
     if (!text.len.value()) return false;
-    range_int<0, __int128_t{UINT32_MAX} + 1> result;
-    constexpr range_int<UINT32_MAX, UINT32_MAX + 1LL> kMax{};
+    CacheDeltaSeconds result;
+    constexpr auto kMax = range_constant<UINT32_MAX>();
     for (i64 i = 0; i < text.len.value(); ++i) {
         const char byte = text.ptr[i];
         if (byte < '0' || byte > '9') return false;
@@ -65,7 +65,7 @@ constexpr i64 kMaxBufferedResponse =
         const auto digit = bounded_remainder<16>(byte_value(byte));
         result = (result.scaled_by<10>() + digit).min(kMax);
     }
-    *value = result.to<u32>();
+    *value = result;
     return true;
 }
 struct Controls {
@@ -74,9 +74,9 @@ struct Controls {
     bool max_seen = false;
     bool shared_seen = false;
     bool min_seen = false;
-    u32 max_age = 0xffffffffu;
-    u32 shared_age = 0xffffffffu;
-    u32 min_fresh = 0;
+    CacheDeltaSeconds max_age = CacheDeltaSeconds::constant<UINT32_MAX>();
+    CacheDeltaSeconds shared_age = CacheDeltaSeconds::constant<UINT32_MAX>();
+    CacheDeltaSeconds min_fresh;
 };
 [[nodiscard]] bool controls(Str text, Controls& out, bool response) {
     i64 begin = 0;
@@ -105,7 +105,7 @@ struct Controls {
             if (valued) return false;
             out.only_cached = true;
         }
-        u32* target = nullptr;
+        CacheDeltaSeconds* target = nullptr;
         bool* seen = nullptr;
         if (eq(name, "max-age", 7)) {
             target = &out.max_age;
@@ -255,7 +255,7 @@ struct ResponseInfo {
         return false;
     info.header_end = parser.header_end;
     Controls policy;
-    u32 age = 0;
+    CacheDeltaSeconds age;
     bool age_seen = false, date_seen = false, expires_seen = false;
     HttpDateSeconds date, expires;
     for (u32 i = 0; i < response.header_count; ++i) {
@@ -292,9 +292,9 @@ struct ResponseInfo {
     if (policy.blocked || !date_seen || wall == 0 || !bounded_cap.try_set(cap)) return false;
     i64 lifetime = cap;
     if (policy.shared_seen)
-        lifetime = policy.shared_age;
+        lifetime = policy.shared_age.value();
     else if (policy.max_seen)
-        lifetime = policy.max_age;
+        lifetime = policy.max_age.value();
     else if (expires_seen)
         lifetime = (expires - date).value();
     const auto ttl = range_int(lifetime).max(range_int<0, 1>{}).min(bounded_cap);
@@ -302,7 +302,7 @@ struct ResponseInfo {
     const u64 kDateUs = date.scaled_by<1'000'000>().to_u64();
     u64 kApparent = 0;
     if (wall > kDateUs && sub_overflow(wall, kDateUs, &kApparent)) return false;
-    const u64 age_us = range_int(age).scaled_by<1'000'000>().to_u64();
+    const u64 age_us = age.scaled_by<1'000'000>().to_u64();
     u64 max_delay = 0;
     if (sub_overflow(~u64{0}, age_us, &max_delay) || delay > max_delay) return false;
     u64 kAge = 0;
@@ -467,9 +467,8 @@ struct ResponseInfo {
     if (kElapsed <= max_age && add_overflow(kElapsed, record.initial_age_us, &kAgeUs)) return false;
     const bool kFresh =
         now_us < record.expires_us && now_us >= record.stored_us &&
-        kAgeUs <= range_int(key.max_age).scaled_by<1'000'000>().to_u64() &&
-        key.min_fresh <= kMaxTtl &&
-        range_int(key.min_fresh).scaled_by<1'000'000>().to_u64() < ([&] {
+        kAgeUs <= key.max_age.scaled_by<1'000'000>().to_u64() && key.min_fresh <= kMaxTtl &&
+        key.min_fresh.scaled_by<1'000'000>().to_u64() < ([&] {
             u64 remaining = 0;
             return sub_overflow(record.expires_us, now_us, &remaining) ? 0 : remaining;
         }());
