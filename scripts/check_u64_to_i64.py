@@ -254,7 +254,8 @@ def main():
                     str(args.plugin.resolve()), *arithmetic_check, '-Xclang', '-verify',
                     '-isystem', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/integer_arithmetic_cases.cc'], check=True)
-    parameter_width_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-u32-parameters']
+    parameter_width_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-u32-parameters',
+                             '-Xclang', '-plugin-arg-rut-u32-parameters', '-Xclang', str(ROOT)]
     subprocess.run([args.clang, *load_plugin, *parameter_width_check, '-Xclang', '-verify',
                     '-isystem', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/u32_parameter_cases.cc'], check=True)

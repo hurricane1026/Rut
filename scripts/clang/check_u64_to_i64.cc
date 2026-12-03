@@ -1,5 +1,6 @@
 // Check native integer conversions after Clang resolves aliases and promotions.
 #include "clang/AST/ParentMapContext.h"
+#include "clang/AST/PrettyPrinter.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/TypeLoc.h"
 #include "clang/Analysis/CFG.h"
@@ -1995,8 +1996,23 @@ class ExplicitCastStyleAction : public PluginASTAction {
     }
 };
 
+class ParameterIdentityPaths final : public PrintingCallbacks {
+    llvm::StringRef checkout;
+
+public:
+    explicit ParameterIdentityPaths(llvm::StringRef checkout) : checkout(checkout) {}
+
+    std::string remapPath(llvm::StringRef path) const override {
+        auto relative = path;
+        if (!checkout.empty() && relative.consume_front(checkout) && relative.consume_front("/"))
+            return relative.str();
+        return path.str();
+    }
+};
+
 class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParameterWidthVisitor> {
     ASTContext& context;
+    ParameterIdentityPaths identity_paths;
     llvm::DenseSet<const ParmVarDecl*> reported;
     llvm::DenseSet<unsigned> reported_origins;
     const TypedefNameDecl* enclosing_alias = nullptr;
@@ -2005,25 +2021,26 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
     llvm::SmallString<32> parameter_identity(const ParmVarDecl& parameter) const {
         std::string name;
         llvm::raw_string_ostream key(name);
+        auto policy = context.getPrintingPolicy();
+        policy.Callbacks = &identity_paths;
         const auto* function = dyn_cast<FunctionDecl>(parameter.getDeclContext());
         if (function) {
-            key << "function\n"
-                << function->getQualifiedNameAsString() << '\n'
-                << function->getType().getCanonicalType().getAsString(context.getPrintingPolicy())
-                << '\n'
+            key << "function\n";
+            function->printQualifiedName(key, policy);
+            key << '\n'
+                << function->getType().getCanonicalType().getAsString(policy) << '\n'
                 << function->isThisDeclarationADefinition() << '\n';
         } else if (enclosing_alias) {
-            key << "type alias\n"
-                << enclosing_alias->getQualifiedNameAsString() << '\n'
-                << enclosing_alias->getUnderlyingType().getCanonicalType().getAsString(
-                       context.getPrintingPolicy())
+            key << "type alias\n";
+            enclosing_alias->printQualifiedName(key, policy);
+            key << '\n'
+                << enclosing_alias->getUnderlyingType().getCanonicalType().getAsString(policy)
                 << '\n';
         }
         key << parameter.getFunctionScopeDepth() << '\n'
             << parameter.getFunctionScopeIndex() << '\n'
             << parameter.getName() << '\n'
-            << parameter.getOriginalType().getCanonicalType().getAsString(
-                   context.getPrintingPolicy());
+            << parameter.getOriginalType().getCanonicalType().getAsString(policy);
         llvm::MD5 hash;
         hash.update(key.str());
         return hash.final().digest();
@@ -2100,7 +2117,8 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
     }
 
 public:
-    explicit UnsignedParameterWidthVisitor(ASTContext& context) : context(context) {}
+    UnsignedParameterWidthVisitor(ASTContext& context, llvm::StringRef checkout)
+        : context(context), identity_paths(checkout) {}
 
     bool TraverseTypeAliasDecl(TypeAliasDecl* alias) {
         llvm::SaveAndRestore<const TypedefNameDecl*> scope(enclosing_alias, alias);
@@ -2141,17 +2159,27 @@ public:
 };
 
 class UnsignedParameterWidthConsumer : public ASTConsumer {
+    std::string checkout;
+
+public:
+    explicit UnsignedParameterWidthConsumer(std::string checkout) : checkout(std::move(checkout)) {}
+
     void HandleTranslationUnit(ASTContext& context) override {
-        UnsignedParameterWidthVisitor(context).TraverseDecl(context.getTranslationUnitDecl());
+        UnsignedParameterWidthVisitor(context, checkout)
+            .TraverseDecl(context.getTranslationUnitDecl());
     }
 };
 
 class UnsignedParameterWidthAction : public PluginASTAction {
+    std::string checkout;
+
     std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
-        return std::make_unique<UnsignedParameterWidthConsumer>();
+        return std::make_unique<UnsignedParameterWidthConsumer>(checkout);
     }
 
-    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>&) override {
+    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>& args) override {
+        if (args.size() > 1) return false;
+        if (!args.empty()) checkout = args.front();
         return true;
     }
 };

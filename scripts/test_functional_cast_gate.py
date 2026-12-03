@@ -20,6 +20,32 @@ def run(command, cwd):
     return subprocess.run(command, cwd=cwd, text=True, capture_output=True)
 
 
+def check_parameter_identities_in_two_checkouts(root, clang, plugin):
+    observed = []
+    for name in ('checkout-one', 'checkout-two'):
+        checkout = root / name
+        checkout.mkdir()
+        source = checkout / 'probe.cc'
+        source.write_text('auto first = [] {};\n'
+                          'auto second = [] {};\n'
+                          'void operation(decltype(first), unsigned length);\n'
+                          'void operation(decltype(second), unsigned length);\n')
+        result = run([clang, '-std=c++23', '-fsyntax-only', '-Xclang', '-load',
+                      '-Xclang', str(plugin), '-Xclang', '-add-plugin', '-Xclang',
+                      'rut-u32-parameters', '-Xclang', '-plugin-arg-rut-u32-parameters',
+                      '-Xclang', str(checkout), str(source)], checkout)
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+        identities = [line.split(PARAMETER_MESSAGE, 1)[1]
+                      for line in result.stderr.splitlines() if PARAMETER_MESSAGE in line]
+        if len(identities) != 2 or len(set(identities)) != 2:
+            raise RuntimeError('distinct overloads with anonymous parameter types must retain '
+                               'distinct identities:\n' + result.stderr)
+        observed.append(identities)
+    if observed[0] != observed[1]:
+        raise RuntimeError(f'checkout location changed parameter identities: {observed}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('plugin', type=Path)
@@ -27,6 +53,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='rut-functional-cast-gate-') as tmp:
         root = Path(tmp)
+        check_parameter_identities_in_two_checkouts(root, args.clang, args.plugin.resolve())
         (root / 'src').mkdir()
         (root / 'build').mkdir()
         (root / 'bench').mkdir()
