@@ -652,8 +652,8 @@ static FrontendResult<const TupleLoweringInfo*> get_or_create_tuple_lowering(
 [[nodiscard]]
 static FrontendResult<const rir::Type*> rir_type_for_shape(
     MirTypeKind type,
-    u32 variant_index,
-    u32 struct_index,
+    i64 variant_index,
+    i64 struct_index,
     i64 tuple_len,
     const MirTypeKind* tuple_types,
     const u32* tuple_variant_indices,
@@ -701,9 +701,13 @@ static FrontendResult<const rir::Type*> rir_type_for_shape(
         if (!ty) return frontend_error(FrontendError::OutOfMemory, span);
         return ty.value();
     }
-    if (type == MirTypeKind::Variant && variant_index != 0xffffffffu &&
-        variant_infos[variant_index].struct_type != nullptr)
-        return variant_infos[variant_index].struct_type;
+    if (type == MirTypeKind::Variant && variant_index != 0xffffffffLL) {
+        range_int<0, range_constant<MirModule::kMaxVariants>().value()> index;
+        if (!index.try_set(variant_index))
+            return frontend_error(FrontendError::UnsupportedSyntax, span);
+        if (variant_infos[index.index()].struct_type != nullptr)
+            return variant_infos[index.index()].struct_type;
+    }
     if (type == MirTypeKind::Variant) {
         auto ty = b.make_type(rir::TypeKind::I32);
         if (!ty) return frontend_error(FrontendError::OutOfMemory, span);
@@ -723,11 +727,15 @@ static FrontendResult<const rir::Type*> rir_type_for_shape(
         if (!tuple_info) return core::make_unexpected(tuple_info.error());
         return tuple_info.value()->struct_type;
     }
-    if (type == MirTypeKind::Struct && struct_index != 0xffffffffu &&
-        user_struct_defs[struct_index] != nullptr) {
+    range_int<0, range_constant<MirModule::kMaxStructs>().value()> struct_slot;
+    if (type == MirTypeKind::Struct && struct_index != 0xffffffffLL &&
+        !struct_slot.try_set(struct_index))
+        return frontend_error(FrontendError::UnsupportedSyntax, span);
+    if (type == MirTypeKind::Struct && struct_index != 0xffffffffLL &&
+        user_struct_defs[struct_slot.index()] != nullptr) {
         auto ty = b.make_type(rir::TypeKind::Struct,
                               nullptr,
-                              const_cast<rir::StructDef*>(user_struct_defs[struct_index]));
+                              const_cast<rir::StructDef*>(user_struct_defs[struct_slot.index()]));
         if (!ty) return frontend_error(FrontendError::OutOfMemory, span);
         return ty.value();
     }
@@ -841,8 +849,8 @@ static FrontendResult<rir::ValueId> emit_eq_for_standard_error(rir::ValueId lhs,
 
 [[nodiscard]]
 static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
-                                                      u32 variant_index,
-                                                      u32 struct_index,
+                                                      i64 variant_index,
+                                                      i64 struct_index,
                                                       i64 tuple_len,
                                                       const MirTypeKind* tuple_types,
                                                       const u32* tuple_variant_indices,
@@ -861,6 +869,11 @@ static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
                                                       Span span) {
     range_int<0, range_constant<kMaxMirTupleSlots>().value() + 1> tuple_length;
     if (!tuple_length.try_set(tuple_len)) return frontend_error(FrontendError::TooManyItems, span);
+    range_int<0, range_constant<MirModule::kMaxStructs>().value()> struct_slot;
+    range_int<0, range_constant<MirModule::kMaxVariants>().value()> variant_slot;
+    if ((type == MirTypeKind::Struct && !struct_slot.try_set(struct_index)) ||
+        (type == MirTypeKind::Variant && !variant_slot.try_set(variant_index)))
+        return frontend_error(FrontendError::UnsupportedSyntax, span);
     if (type == MirTypeKind::Bool || type == MirTypeKind::I32 || type == MirTypeKind::I64 ||
         type == MirTypeKind::Str || type == MirTypeKind::Method || type == MirTypeKind::ByteSize ||
         type == MirTypeKind::IP) {
@@ -917,7 +930,7 @@ static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
             return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto result = b.emit_const_bool(true, {span.line, span.col});
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
-        const auto& st = mir.structs[struct_index];
+        const auto& st = mir.structs[struct_slot.index()];
         for (u32 i = 0; i < st.fields.len; i++) {
             const auto& field = st.fields[i];
             const auto field_shape = resolved_shape(mir, field);
@@ -977,7 +990,7 @@ static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
     if (type == MirTypeKind::Variant) {
         if (variant_index >= mir.variants.len)
             return frontend_error(FrontendError::UnsupportedSyntax, span);
-        if (variant_infos[variant_index].struct_type == nullptr) {
+        if (variant_infos[variant_slot.index()].struct_type == nullptr) {
             auto cmp = b.emit_cmp(rir::Opcode::CmpEq, lhs, rhs, {span.line, span.col});
             if (!cmp) return frontend_error(FrontendError::OutOfMemory, span);
             return cmp.value();
@@ -991,7 +1004,7 @@ static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
         auto result =
             b.emit_cmp(rir::Opcode::CmpEq, lhs_tag.value(), rhs_tag.value(), {span.line, span.col});
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
-        const auto& variant = mir.variants[variant_index];
+        const auto& variant = mir.variants[variant_slot.index()];
         for (u32 i = 0; i < variant.cases.len; i++) {
             const auto& c = variant.cases[i];
             if (!c.has_payload) continue;
@@ -1002,8 +1015,10 @@ static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
             auto case_match = b.emit_cmp(
                 rir::Opcode::CmpEq, lhs_tag.value(), case_tag.value(), {span.line, span.col});
             if (!case_match) return frontend_error(FrontendError::OutOfMemory, span);
-            auto payload_opt_ty = payload_opt_type(variant_infos[variant_index], payload_kind);
-            auto payload_inner_ty = payload_inner_type(variant_infos[variant_index], payload_kind);
+            auto payload_opt_ty =
+                payload_opt_type(variant_infos[variant_slot.index()], payload_kind);
+            auto payload_inner_ty =
+                payload_inner_type(variant_infos[variant_slot.index()], payload_kind);
             auto lhs_payload_opt = b.emit_struct_field(
                 lhs, payload_field_name(payload_kind), payload_opt_ty, {span.line, span.col});
             if (!lhs_payload_opt) return frontend_error(FrontendError::OutOfMemory, span);
@@ -1079,8 +1094,8 @@ static FrontendResult<rir::ValueId> emit_eq_for_flat_shape(
 [[nodiscard]]
 static FrontendResult<rir::ValueId> emit_ord_for_shape(
     MirTypeKind type,
-    u32 variant_index,
-    u32 struct_index,
+    i64 variant_index,
+    i64 struct_index,
     i64 tuple_len,
     const MirTypeKind* tuple_types,
     const u32* tuple_variant_indices,
@@ -1100,6 +1115,11 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
     bool less_than) {
     range_int<0, range_constant<kMaxMirTupleSlots>().value() + 1> tuple_length;
     if (!tuple_length.try_set(tuple_len)) return frontend_error(FrontendError::TooManyItems, span);
+    range_int<0, range_constant<MirModule::kMaxStructs>().value()> struct_slot;
+    range_int<0, range_constant<MirModule::kMaxVariants>().value()> variant_slot;
+    if ((type == MirTypeKind::Struct && !struct_slot.try_set(struct_index)) ||
+        (type == MirTypeKind::Variant && !variant_slot.try_set(variant_index)))
+        return frontend_error(FrontendError::UnsupportedSyntax, span);
     if (type == MirTypeKind::I32 || type == MirTypeKind::I64 || type == MirTypeKind::Str ||
         type == MirTypeKind::ByteSize) {
         auto op = less_than ? rir::Opcode::CmpLt : rir::Opcode::CmpGt;
@@ -1175,7 +1195,7 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
             return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto result = b.emit_const_bool(false, {span.line, span.col});
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
-        const auto& st = mir.structs[struct_index];
+        const auto& st = mir.structs[struct_slot.index()];
         for (i32 i = static_cast<i32>(st.fields.len) - 1; i >= 0; i--) {
             const auto& field = st.fields[i];
             const auto field_shape = resolved_shape(mir, field);
@@ -1233,7 +1253,7 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
     if (type == MirTypeKind::Variant) {
         if (variant_index >= mir.variants.len)
             return frontend_error(FrontendError::UnsupportedSyntax, span);
-        const auto& info = variant_infos[variant_index];
+        const auto& info = variant_infos[variant_slot.index()];
         auto i32_ty = b.make_type(rir::TypeKind::I32);
         if (!i32_ty) return frontend_error(FrontendError::OutOfMemory, span);
         if (info.struct_type == nullptr) {
@@ -1252,7 +1272,7 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
                                   {span.line, span.col});
         if (!initial) return frontend_error(FrontendError::OutOfMemory, span);
         auto result = initial.value();
-        const auto& variant = mir.variants[variant_index];
+        const auto& variant = mir.variants[variant_slot.index()];
         for (i32 i = static_cast<i32>(variant.cases.len) - 1; i >= 0; i--) {
             const auto& c = variant.cases[i];
             if (!c.has_payload) continue;
