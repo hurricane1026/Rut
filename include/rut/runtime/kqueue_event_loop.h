@@ -63,7 +63,7 @@ struct YieldHeap {
     // KqueueEventLoop always agree on capacity.
     static constexpr u32 kCap = kMaxConns + 256;
     Entry entries[kCap];
-    u32 size = 0;
+    i64 size = 0;
 
     void clear() { size = 0; }
     bool empty() const { return size == 0; }
@@ -71,13 +71,15 @@ struct YieldHeap {
 
     bool push(u64 deadline_ns, u32 handler_gen, u32 conn_id) {
         if (size >= kCap) return false;
-        u32 i = size++;
+        i64 i = size++;
         entries[i] = {deadline_ns, handler_gen, conn_id};
         sift_up(i);
         return true;
     }
 
-    u32 remove_by_conn(u32 conn_id) { return yield_heap::remove_by_conn(entries, size, conn_id); }
+    [[nodiscard]] i64 remove_by_conn(decltype(Entry::conn_id) conn_id) {
+        return yield_heap::remove_by_conn(entries, &size, conn_id);
+    }
 
     void pop() {
         if (size == 0) return;
@@ -86,9 +88,9 @@ struct YieldHeap {
     }
 
 private:
-    void sift_up(u32 i) {
+    void sift_up(i64 i) {
         while (i > 0) {
-            u32 parent = (i - 1) / 2;
+            i64 parent = (i - 1) / 2;
             if (entries[parent].deadline_ns <= entries[i].deadline_ns) break;
             Entry tmp = entries[parent];
             entries[parent] = entries[i];

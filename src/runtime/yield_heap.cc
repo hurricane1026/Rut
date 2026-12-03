@@ -21,8 +21,8 @@ consteval bool removal_preserves_timers() {
                     kDue[i], i, kCancel ? 0u : u32(1 + range_int{i % 2}.template to<i64>())};
                 if (!kCancel) expected_survivors |= u32{1u << i};
             }
-            u32 size = count;
-            const u32 kRemoved = remove_by_conn(entries, size, 0);
+            i64 size = count;
+            const i64 kRemoved = remove_by_conn(entries, &size, 0);
             if (size > count || kRemoved != u32(range_int{count}.template to<i64>() -
                                                 range_int{size}.template to<i64>()))
                 return false;

@@ -11,39 +11,45 @@ struct Entry {
     u32 conn_id;
 };
 
-constexpr void sift_down(Entry* entries, u32 size, u32 i) {
+// Callers own a heap bounded by their validated connection capacity plus 256;
+// every index is below that bound, so child calculations fit in i64.
+constexpr void sift_down(Entry* entries, i64 size, i64 i) {
+    i64 current = i;
     while (true) {
-        const u32 kLeft = u32(range_int{i}.template to<i64>() * 2 + 1);
-        const u32 kRight = u32(range_int{i}.template to<i64>() * 2 + 2);
-        u32 smallest = i;
+        const i64 kLeft = current * 2 + 1;
+        const i64 kRight = current * 2 + 2;
+        i64 smallest = current;
         if (kLeft < size && entries[kLeft].deadline_ns < entries[smallest].deadline_ns)
             smallest = kLeft;
         if (kRight < size && entries[kRight].deadline_ns < entries[smallest].deadline_ns)
             smallest = kRight;
-        if (smallest == i) break;
+        if (smallest == current) break;
         const Entry kSaved = entries[smallest];
-        entries[smallest] = entries[i];
-        entries[i] = kSaved;
-        i = smallest;
+        entries[smallest] = entries[current];
+        entries[current] = kSaved;
+        current = smallest;
     }
 }
 
 // Remove every entry with this conn_id in O(n). Compact before rebuilding
 // the heap: sifting during the scan can move another matching tail entry
 // into an already-scanned prefix and leave a stale timer behind.
-constexpr u32 remove_by_conn(Entry* entries, u32& size, u32 conn_id) {
-    u32 kept = 0;
-    for (u32 i = 0; i < size; ++i) {
-        if (entries[i].conn_id != conn_id) entries[kept++] = entries[i];
+[[nodiscard]] constexpr i64 remove_by_conn(Entry* entries,
+                                           i64* size,
+                                           decltype(Entry::conn_id) conn_id) {
+    i64 kept = 0;
+    i64 removed = 0;
+    for (i64 i = 0; i < *size; ++i) {
+        if (entries[i].conn_id != conn_id)
+            entries[kept++] = entries[i];
+        else
+            ++removed;
     }
-    const u32 kRemoved =
-        u32(range_int{size}.template to<i64>() - range_int{kept}.template to<i64>());
-    size = kept;
-    if (kRemoved > 0) {
-        for (u32 i = size / 2; i > 0; i = u32(range_int{i}.template to<i64>() - 1))
-            sift_down(entries, size, u32(range_int{i}.template to<i64>() - 1));
+    *size = kept;
+    if (removed > 0) {
+        for (i64 i = kept / 2; i > 0; --i) sift_down(entries, kept, i - 1);
     }
-    return kRemoved;
+    return removed;
 }
 
 }  // namespace rut::yield_heap

@@ -87,6 +87,12 @@ TEST(timer_model, bounded_wheel_sequences) {
         for (u32 trace = 0; trace < 9u * 9u * 9u * 9u; ++trace) replay(_tc, trace, 4, start);
 }
 
+TEST(timer_model, empty_heap_filter_accepts_null_storage) {
+    i64 size = 0;
+    CHECK_EQ(yield_heap::remove_by_conn(nullptr, &size, 1), 0);
+    CHECK_EQ(size, 0u);
+}
+
 TEST(timer_model, heap_matches_deadline_oracle) {
     epoll_yield::YieldHeap heap;
     REQUIRE(heap.init(64).has_value());

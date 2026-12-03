@@ -76,7 +76,7 @@ struct YieldHeap {
             .template to<u32>();
     MappedArray<Entry> entries;
     u32 capacity = 0;
-    u32 size = 0;
+    i64 size = 0;
 
     core::Expected<void, Error> init(u32 connection_count) {
         if (!validate_connection_capacity(connection_count))
@@ -107,36 +107,32 @@ struct YieldHeap {
 
     bool push(u64 deadline_ns, u32 handler_gen, u32 conn_id) {
         if (capacity == 0 ||
-            range_int{size}.template to<i64>() >=
-                range_int{capacity}.template to<i64>() + range_int{256}.template to<i64>())
+            size >= range_int{capacity}.template to<i64>() + range_int{256}.template to<i64>())
             return false;
-        u32 i = size++;
-        entries[i] = {deadline_ns, handler_gen, conn_id};
+        i64 i = size++;
+        entries.data()[i] = {deadline_ns, handler_gen, conn_id};
         sift_up(i);
         return true;
     }
 
-    u32 remove_by_conn(u32 conn_id) {
-        return yield_heap::remove_by_conn(entries.data(), size, conn_id);
+    [[nodiscard]] i64 remove_by_conn(decltype(Entry::conn_id) conn_id) {
+        return yield_heap::remove_by_conn(entries.data(), &size, conn_id);
     }
 
     void pop() {
         if (size == 0) return;
-        entries[0] = entries[--size];
+        entries[0] = entries.data()[--size];
         yield_heap::sift_down(entries.data(), size, 0);
     }
 
 private:
-    void sift_up(u32 i) {
+    void sift_up(i64 i) {
         while (i > 0) {
-            const u32 parent = (range_int{i} - range_int<1, 2>{})
-                                   .max(range_int<0, 1>{})
-                                   .template divided_by<2>()
-                                   .template to<u32>();
-            if (entries[parent].deadline_ns <= entries[i].deadline_ns) break;
-            Entry tmp = entries[parent];
-            entries[parent] = entries[i];
-            entries[i] = tmp;
+            const i64 parent = (i - 1) / 2;
+            if (entries.data()[parent].deadline_ns <= entries.data()[i].deadline_ns) break;
+            Entry tmp = entries.data()[parent];
+            entries.data()[parent] = entries.data()[i];
+            entries.data()[i] = tmp;
             i = parent;
         }
     }
