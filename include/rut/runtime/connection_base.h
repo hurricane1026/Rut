@@ -39,7 +39,7 @@ namespace rut {
 
 [[nodiscard]] inline i64 monotonic_us_i64() {
     i64 now = 0;
-    return try_u64_to_i64(monotonic_us(), &now) ? now : INT64_MAX;
+    return try_u64_to_i64(monotonic_us(), &now) ? now : 0;
 }
 
 struct H1TlsUpstream;

@@ -282,12 +282,15 @@ public:
                 config_ptr && *config_ptr && (*config_ptr)->jwks_fetch_busy(shard_id);
             const bool can_block =
                 !this->has_ready_jit_handlers() && this->prepare_background_wait();
-            u32 n = backend.wait(
-                events,
-                kMaxEventsPerWait,
-                conns,
-                kMaxConns,
-                can_block ? this->background_timer_wait_ms(fetch_busy ? 10 : i64{UINT32_MAX}) : 0u);
+            const i64 wait_ms =
+                can_block ? this->background_timer_wait_ms(fetch_busy ? 10 : i64{UINT32_MAX}) : 0;
+            range_int<0, __int128_t{UINT32_MAX} + 1> bounded_wait;
+            if (!bounded_wait.try_set(wait_ms)) return;
+            const auto n = backend.wait(events,
+                                        kMaxEventsPerWait,
+                                        conns,
+                                        kMaxConns,
+                                        bounded_wait.to<BackgroundWaitMilliseconds>());
             if (can_block) this->finish_background_wait();
             dispatch_batch(events, n);
             poll_command();

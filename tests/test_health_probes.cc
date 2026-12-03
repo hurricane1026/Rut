@@ -1837,8 +1837,10 @@ void write_idle_terminal_same_batch(rut::test::TestCase* _tc, bool timeout_first
         if (!found) usleep(1000);
     }
     REQUIRE(found);
-    u64 old = 0;
-    REQUIRE_FALSE(__builtin_sub_overflow(monotonic_us(), u64{2'000'000}, &old));
+    i64 old = 0;
+    u64 old_unsigned = 0;
+    REQUIRE_FALSE(__builtin_sub_overflow(monotonic_us(), u64{2'000'000}, &old_unsigned));
+    REQUIRE(try_u64_to_i64(old_unsigned, &old));
     c->upstream_write_idle_progress_us = old;
     rig.loop->timer.remove(c);
     rig.loop->timer.add(c, 0);

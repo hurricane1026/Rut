@@ -256,6 +256,11 @@ public:
                     1'000'000;
                 const i64 now = monotonic_us_i64();
                 const i64 progress = c.upstream_write_idle_progress_us;
+                if (now <= 0 || progress <= 0) {
+                    disarm_upstream_write_idle(c);
+                    expire_upstream_write_idle(&self(), c);
+                    continue;
+                }
                 const i64 elapsed_signed = now < progress ? 0 : now - progress;
                 if (elapsed_signed < limit) {
                     const i64 remaining = limit - elapsed_signed;
@@ -679,10 +684,10 @@ public:
 
     using BackgroundWaitMilliseconds = u32;  // RUT_32BIT: ABI backend timeout milliseconds.
 
-    [[nodiscard]] BackgroundWaitMilliseconds background_timer_wait_ms(i64 limit) const {
+    [[nodiscard]] i64 background_timer_wait_ms(i64 limit) const {
         range_int<0, __int128_t{UINT32_MAX} + 1> bounded_limit;
         if (!bounded_limit.try_set(limit)) return 0;
-        const BackgroundWaitMilliseconds kLimit = bounded_limit.to<BackgroundWaitMilliseconds>();
+        const i64 kLimit = bounded_limit.value();
         const u64 deadline = next_background_deadline();
         if (deadline == 0) return kLimit;
         const u64 now = monotonic_ns();
@@ -692,12 +697,10 @@ public:
         const u64 whole_ms = remaining / 1'000'000;
         // epoll takes a signed millisecond timeout. Saturate before rounding.
         range_int<0, INT32_MAX> bounded_ms;
-        if (!bounded_ms.try_set(whole_ms))
-            return limit < INT32_MAX ? kLimit : BackgroundWaitMilliseconds{INT32_MAX};
+        if (!bounded_ms.try_set(whole_ms)) return limit < INT32_MAX ? kLimit : i64{INT32_MAX};
         range_int<0, 2> round_up;
         if (!round_up.try_set(remaining % 1'000'000 != 0 ? 1u : 0u)) return kLimit;
-        const BackgroundWaitMilliseconds ms =
-            (bounded_ms + round_up).template to<BackgroundWaitMilliseconds>();
+        const i64 ms = (bounded_ms + round_up).value();
         return ms < limit ? ms : kLimit;
     }
 
