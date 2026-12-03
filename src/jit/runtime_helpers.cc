@@ -199,11 +199,11 @@ i32 rut_helper_req_connection_scalar(void* conn, i32 selector) {
 
 void rut_helper_req_routing_string(void* conn,
                                    const u8* data,
-                                   u32 length,
-                                   i32 selector,
+                                   JitRequestLength length,
+                                   JitRoutingSelector selector,
                                    u8* has,
                                    const char** out,
-                                   u32* out_length) {
+                                   JitStringLength* out_length) {
     *has = 0;
     *out = nullptr;
     *out_length = 0;
@@ -222,7 +222,7 @@ void rut_helper_req_routing_string(void* conn,
         if (!forward_target_valid(target)) return;
         range_int<0, 8193> target_length;
         if (!target_length.try_set(target.len.value())) return;
-        const u32 target_len = target_length.to<u32>();
+        const i64 target_len = target_length.value();
         const auto kRemaining = range_int<262144, 262145>{} - target_length;
         auto& arena = connection.json_arena;
         if (arena.backend.pool == nullptr || (!arena.current && !arena.init(arena.backend.pool)) ||
@@ -239,8 +239,10 @@ void rut_helper_req_routing_string(void* conn,
                     break;
                 }
         }
+        range_int<0, 8193> admitted_length;
+        if (!admitted_length.try_set(normalized_length)) return;
         *out = bytes;
-        *out_length = normalized_length;
+        *out_length = admitted_length.to<JitStringLength>();
     }
     *has = 1;
 }
@@ -248,7 +250,7 @@ void rut_helper_req_routing_string(void* conn,
 extern "C" void rut_helper_req_tls_client_cert_sha256(void* conn,
                                                       u8* out_has,
                                                       const char** out_ptr,
-                                                      u32* out_len) {
+                                                      JitStringLength* out_len) {
     *out_has = 0;
     *out_ptr = nullptr;
     *out_len = 0;
@@ -1424,19 +1426,22 @@ void rut_helper_req_query_string(const u8* req_data,
     *out_len = physical_length;
 }
 
-void rut_helper_req_param(
-    void* ctx, const char* name, u32 name_len, const char** out_ptr, u32* out_len) {
+void rut_helper_req_param(void* ctx,
+                          const char* name,
+                          JitLookupNameLength name_len,
+                          const char** out_ptr,
+                          JitStringLength* out_len) {
     *out_ptr = "";
     *out_len = 0;
     if (!ctx || !name) return;
     auto* hctx = static_cast<jit::HandlerCtx*>(ctx);
-    const u32 n =
+    const i64 n =
         hctx->route_param_count < kMaxRouteParams ? hctx->route_param_count : kMaxRouteParams;
-    for (u32 i = 0; i < n; i++) {
+    for (i64 i = 0; i < n; i++) {
         const RouteParam& p = hctx->route_params[i];
         if (p.name_len != name_len) continue;
         bool match = true;
-        for (u32 j = 0; j < name_len; j++) {
+        for (i64 j = 0; j < name_len; j++) {
             if (p.name[j] != name[j]) {
                 match = false;
                 break;

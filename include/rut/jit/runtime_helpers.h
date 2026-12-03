@@ -9,6 +9,7 @@ struct SlicePoolBackend;
 using SliceArena = Arena<SlicePoolBackend>;
 // Generated and native HTTP handler/helper calls carry request length as LLVM i32.
 using JitRequestLength = u32;     // RUT_32BIT: ABI generated HTTP handler request-length argument.
+using JitRoutingSelector = i32;   // RUT_32BIT: ABI generated routing-selector i32 argument.
 using JitHeaderCount = i32;       // RUT_32BIT: ABI generated header-count i32 return.
 using JitHeaderNameLength = u32;  // RUT_32BIT: ABI generated header-name i32 argument.
 using JitLookupNameLength = u32;  // RUT_32BIT: ABI generated lookup-name i32 argument.
@@ -100,15 +101,15 @@ void rut_helper_req_path_only(const rut::u8* req_data,
 rut::i32 rut_helper_req_connection_scalar(void* conn, rut::i32 selector);
 void rut_helper_req_routing_string(void* conn,
                                    const rut::u8* data,
-                                   rut::u32 length,
-                                   rut::i32 selector,
+                                   rut::JitRequestLength length,
+                                   rut::JitRoutingSelector selector,
                                    rut::u8* has,
                                    const char** out,
-                                   rut::u32* out_length);
+                                   rut::JitStringLength* out_length);
 void rut_helper_req_tls_client_cert_sha256(void* conn,
                                            rut::u8* out_has,
                                            const char** out_ptr,
-                                           rut::u32* out_len);
+                                           rut::JitStringLength* out_len);
 
 // Extract the declared request body bytes, bounded by Content-Length.
 // Returns an empty string if headers are incomplete, Content-Length is absent,
@@ -268,8 +269,11 @@ void rut_helper_req_query_string(const rut::u8* req_data,
 
 // Look up a route parameter captured by SegmentTrie route matching.
 // Returns an empty Str when the parameter is not present.
-void rut_helper_req_param(
-    void* ctx, const char* name, rut::u32 name_len, const char** out_ptr, rut::u32* out_len);
+void rut_helper_req_param(void* ctx,
+                          const char* name,
+                          rut::JitLookupNameLength name_len,
+                          const char** out_ptr,
+                          rut::JitStringLength* out_len);
 
 // Get remote address from Connection. Returns IPv4 in network order.
 rut::u32 rut_helper_req_remote_addr(void* conn);
