@@ -1246,11 +1246,13 @@ inline void h2_clear_async(Http2Conn& h2) {
 // Copy a synthesized h1 request into pending_synth (the per-connection stable
 // buffer) so it survives a suspension. Clamps to the buffer; a no-op when the
 // source already is pending_synth (the deferred-body path). Returns the length.
-inline u32 h2_stash_synth(Http2Conn& h2, const u8* synth, u32 synth_len) {
-    const u32 kN = synth_len <= Http2Conn::kBodySynthCap ? synth_len : Http2Conn::kBodySynthCap;
+inline auto h2_stash_synth(Http2Conn& h2, const u8* synth, i64 synth_len) {
+    const auto length = range_int{synth_len}
+                            .max(range_constant<0>())
+                            .min(range_constant<Http2Conn::kBodySynthCap>());
     if (synth != h2.pending_synth)
-        for (u32 i = 0; i < kN; i++) h2.pending_synth[i] = synth[i];
-    return kN;
+        for (i64 i = 0; i < length.value(); i++) h2.pending_synth[i] = synth[i];
+    return length;
 }
 
 // Park a timer-yielding handler's resume point on the connection's single async
@@ -1266,12 +1268,14 @@ bool h2_suspend_timer(H2Dispatch<Loop>& d,
                       const JitDispatchOutcome& o,
                       const RouteConfig* cfg,
                       const u8* synth,
-                      u32 synth_len,
+                      i64 synth_len,
                       bool request_body_followed,
                       bool request_forwardable,
                       bool is_head,
                       const ParsedRequest* open_request = nullptr,
                       bool body_buffered_for_forward = false) {
+    range_int<0, UINT32_MAX + 1LL> length;
+    if (!length.try_set(synth_len)) return false;
     Http2Conn* h2 = d.conn->h2;
     // Refuse if a stream is already suspended OR a body-reading request is deferred
     // — both reuse pending_synth, so a second would corrupt the first's bytes — OR
@@ -1282,18 +1286,20 @@ bool h2_suspend_timer(H2Dispatch<Loop>& d,
     // Pin the config epoch BEFORE storing cfg/route — a backpressured flush of the
     // suspending batch could otherwise let a hot reload reclaim them while parked.
     h2_async_epoch_enter(d.loop, *d.conn);
-    h2->async_synth_len = h2_stash_synth(*h2, synth, synth_len);
+    h2->async_synth_len = h2_stash_synth(*h2, synth, synth_len).to<decltype(h2->async_synth_len)>();
     // Immediate dispatch uses a stack synth. Preserve every request-backed
     // pointer retained across the yield, not just the raw request bytes.
-    d.conn->reanchor_request_overrides(synth, synth_len, h2->pending_synth);
-    d.conn->reanchor_response_mutations(synth, synth_len, h2->pending_synth);
+    d.conn->reanchor_request_overrides(
+        synth, length.to<decltype(h2->async_synth_len)>(), h2->pending_synth);
+    d.conn->reanchor_response_mutations(
+        synth, length.to<decltype(h2->async_synth_len)>(), h2->pending_synth);
     auto* ctx = d.conn->jit_ctx();
     for (u32 i = 0; i < ctx->route_param_count; i++) {
         auto& value = ctx->route_params[i].value;
         if (value == nullptr) continue;
         const auto* ptr = reinterpret_cast<const u8*>(value);
         if (ptr < synth || ptr + range_int{ctx->route_params[i].value_len}.template to<i64>() >
-                               synth + range_int{synth_len}.template to<i64>())
+                               synth + length.value())
             continue;
         value = reinterpret_cast<const char*>(h2->pending_synth + (ptr - synth));
     }
@@ -1326,9 +1332,11 @@ bool h2_suspend_proxy(H2Dispatch<Loop>& d,
                       const RouteConfig* cfg,
                       u16 upstream_id,
                       const u8* synth,
-                      u32 synth_len,
+                      i64 synth_len,
                       u32 cache_ttl = 0,
                       u32 cache_route = 0) {
+    range_int<0, UINT32_MAX + 1LL> length;
+    if (!length.try_set(synth_len)) return false;
     Http2Conn* h2 = d.conn->h2;
     // Refuse while another stream is suspended OR a body-reading request is
     // deferred — both reuse pending_synth (see h2_suspend_timer) — OR while
@@ -1338,7 +1346,7 @@ bool h2_suspend_proxy(H2Dispatch<Loop>& d,
         return false;
     // Pin the config epoch before storing cfg/route (see h2_suspend_timer).
     h2_async_epoch_enter(d.loop, *d.conn);
-    h2->async_synth_len = h2_stash_synth(*h2, synth, synth_len);
+    h2->async_synth_len = h2_stash_synth(*h2, synth, synth_len).to<decltype(h2->async_synth_len)>();
     h2->async_stream = stream_id;
     h2->async_is_head = false;
     h2->async_kind = H2AsyncKind::Proxy;
@@ -2956,7 +2964,8 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
             // The timer already owns the single async slot and its config epoch.
             // Convert it in place instead of calling h2_suspend_proxy (which
             // correctly refuses an occupied slot).
-            h2->async_synth_len = h2_stash_synth(*h2, forward_synth, forward_len);
+            h2->async_synth_len =
+                h2_stash_synth(*h2, forward_synth, forward_len).to<decltype(h2->async_synth_len)>();
             h2->async_synth_sent = 0;
             h2->async_is_head = false;
             h2->async_kind = H2AsyncKind::Proxy;

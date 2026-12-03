@@ -3182,6 +3182,14 @@ TEST(h2_serving, owned_response_rejects_invalid_signed_lengths) {
                                         nullptr));
 }
 
+TEST(h2_serving, suspend_rejects_negative_synth_length) {
+    H2Dispatch<FakeH2Loop> d{nullptr, nullptr, nullptr, 0, 0, false};
+    JitDispatchOutcome outcome{};
+    CHECK_FALSE(
+        h2_suspend_timer(d, 1, nullptr, outcome, nullptr, nullptr, -1, false, false, false));
+    CHECK_FALSE(h2_suspend_proxy(d, 1, nullptr, 0, nullptr, -1));
+}
+
 TEST(h2_serving, deferred_forward_rejects_invalid_synth_length) {
     H2Dispatch<FakeH2Loop> d{nullptr, nullptr, nullptr, 0, 0, false};
     ParsedRequest req{};
