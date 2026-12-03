@@ -389,6 +389,8 @@ jobs:
             --strict-u32-parameters-in include/rut/common/strict_local_response.h \
             --strict-u32-parameters-in include/rut/runtime/callbacks_h2.h \
             --strict-u32-parameters-in include/rut/runtime/slice_pool.h \
+            --strict-u32-parameters-in include/rut/runtime/ws_h2.h \
+            --strict-u32-parameters-in src/runtime/ws_h2.cc \
             "${audit_args[@]}"
       - name: Compare range_int code generation with native integers
         if: matrix.compiler == 'clang' && matrix.shard == 1
