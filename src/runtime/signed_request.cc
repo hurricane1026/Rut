@@ -206,16 +206,13 @@ bool signed_request_hmac_sha256_valid(Str method,
                                       Str trusted_key_id,
                                       Str trusted_secret,
                                       i64 unix_seconds) {
+    using CryptoSpanSize = decltype(rut_crypto_span_v1::len);
+    range_int<0, range_constant<kMaxBody>().value() + 1> body_len;
+    range_int<1, 4097> secret_len;
     if (!supported_method(method) || !valid_target(request_target) || !trusted_key_id.ptr ||
-        !valid_key_id(trusted_key_id) || !trusted_secret.ptr || trusted_secret.len.value() <= 0 ||
-        trusted_secret.len.value() > 4096 || (!raw_body.ptr && raw_body.len.value()) ||
-        raw_body.len.value() > kMaxBody)
-        return false;
-
-    u32 body_len = 0;
-    u32 secret_len = 0;
-    if (!crypto_len(raw_body.len.value(), &body_len) ||
-        !crypto_len(trusted_secret.len.value(), &secret_len))
+        !valid_key_id(trusted_key_id) || !trusted_secret.ptr ||
+        !secret_len.try_set(trusted_secret.len.value()) ||
+        (!raw_body.ptr && raw_body.len.value()) || !body_len.try_set(raw_body.len.value()))
         return false;
 
     AuthFields fields{};
@@ -233,7 +230,7 @@ bool signed_request_hmac_sha256_valid(Str method,
     u32 body_hash_len = 0;
     if (!rut_crypto_digest_v1(RUT_CRYPTO_SHA256_V1,
                               reinterpret_cast<const u8*>(raw_body.ptr),
-                              body_len,
+                              body_len.to<CryptoSpanSize>(),
                               nullptr,
                               0,
                               0,
@@ -304,7 +301,7 @@ bool signed_request_hmac_sha256_valid(Str method,
                                    kParts,
                                    sizeof(kParts) / sizeof(kParts[0]),
                                    reinterpret_cast<const u8*>(trusted_secret.ptr),
-                                   secret_len,
+                                   secret_len.to<CryptoSpanSize>(),
                                    1,
                                    mac,
                                    sizeof(mac),
