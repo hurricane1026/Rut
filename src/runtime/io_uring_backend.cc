@@ -1027,18 +1027,27 @@ void IoUringBackend::probe_nop_inject_result() {
     __atomic_store_n(cq_head, head.advanced_by(1).value, __ATOMIC_RELEASE);
 }
 
-bool IoUringBackend::add_send_after_direct_write(i32 fd,
-                                                 u32 conn_id,
-                                                 const u8* buf,
-                                                 u32 len,
-                                                 u32 written,
-                                                 u32 generation,
-                                                 BufferedSendVector* vector,
-                                                 u32 extra_flags) {
-    if (vector && !vector->matches(buf, len)) return false;
-    if (conn_id >= connection_capacity || !send_result_fits(len) || written > len ||
-        (written == len && !nop_inject_result))
+[[nodiscard]] bool IoUringBackend::add_send_after_direct_write(decltype(io_uring_sqe::fd) fd,
+                                                               i64 connection,
+                                                               const u8* buf,
+                                                               i64 length,
+                                                               i64 already_written,
+                                                               i64 generation_value,
+                                                               BufferedSendVector* vector,
+                                                               i64 flags_value) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_conn, bounded_generation, bounded_flags;
+    range_int<0, __int128_t{INT32_MAX} + 1> bounded_length, bounded_written;
+    if (!bounded_conn.try_set(connection) || connection >= connection_capacity ||
+        !bounded_length.try_set(length) || !bounded_written.try_set(already_written) ||
+        already_written > length || !bounded_generation.try_set(generation_value) ||
+        !bounded_flags.try_set(flags_value) || (already_written == length && !nop_inject_result) ||
+        (vector && !vector->matches(buf, length)))
         return false;
+    const auto conn_id = bounded_conn.to<decltype(UpstreamEventToken::conn_id)>();
+    const auto len = bounded_length.to<decltype(SendState::remaining)>();
+    const auto written = bounded_written.to<decltype(SendState::offset)>();
+    const auto generation = bounded_generation.to<decltype(SendState::generation)>();
+    const auto extra_flags = bounded_flags.to<decltype(SendState::msg_flags)>();
     io_uring_sqe* sqe = get_sqe();
     if (!sqe) return false;
     if (vector && written != len && !vector->advance(written)) return false;
