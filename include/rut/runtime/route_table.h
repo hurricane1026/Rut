@@ -128,13 +128,13 @@ struct UpstreamTarget {
         if (addr_count == 0 || addr_count > kMaxBackends ||
             (static_cast<u32>(failover_mask) >> addr_count) != 0)
             return false;
-        for (u32 i = 0; i < addr_count; ++i)
-            for (u32 j = 0; j < i; ++j)
+        for (i64 i = 0; i < addr_count; ++i)
+            for (i64 j = 0; j < i; ++j)
                 if (addrs[i].sin_addr.s_addr == addrs[j].sin_addr.s_addr &&
                     addrs[i].sin_port == addrs[j].sin_port)
                     return false;
         bool regular = false, backup = false;
-        for (u32 i = 0; i < addr_count; ++i) {
+        for (i64 i = 0; i < addr_count; ++i) {
             if (weights[i] == 0) continue;
             if (failover_mask & (1u << i))
                 backup = true;
@@ -234,21 +234,22 @@ struct RouteEntry {
     u16 preflight_forward_policy_bundle_id = 0;
 };
 
-inline u64 rate_limit_id_mix(u64 hash, const void* data, u32 len) {
+[[nodiscard]] inline u64 rate_limit_id_mix(u64 hash, const void* data, i64 len) {
     const auto* bytes = static_cast<const u8*>(data);
-    for (u32 i = 0; i < len; i++) {
+    for (i64 i = 0; i < len; i++) {
         hash ^= bytes[i];
         hash *= 1099511628211ull;
     }
     return hash;
 }
 
-inline u64 rate_limit_id_mix_u32(u64 hash, u32 value) {
+using RateLimitHashWord = u32;  // RUT_32BIT: ABI stable legacy rate-limit identity bytes.
+[[nodiscard]] inline u64 rate_limit_id_mix_u32(u64 hash, RateLimitHashWord value) {
     return rate_limit_id_mix(hash, &value, sizeof(value));
 }
 
 [[nodiscard]] inline u64 rate_limit_id_mix_u64_le(u64 hash, u64 value) {
-    for (u32 i = 0; i < 8; i++) {
+    for (i64 i = 0; i < 8; i++) {
         const u8 encoded = bounded_remainder<256>(value).to<u8>();
         hash = rate_limit_id_mix(hash, &encoded, 1);
         value >>= 8;
@@ -274,11 +275,11 @@ inline u8 rate_limit_header_name_lower(u8 c) {
         lhs.scope != rhs.scope || lhs.emit_interval_us != rhs.emit_interval_us ||
         lhs.tau_us != rhs.tau_us || lhs.key.count != rhs.key.count)
         return false;
-    for (u32 i = 0; i < lhs.key.count; i++) {
+    for (i64 i = 0; i < lhs.key.count; i++) {
         const auto& a = lhs.key.comps[i];
         const auto& b = rhs.key.comps[i];
         if (a.kind != b.kind || a.name_len != b.name_len) return false;
-        for (u32 j = 0; j < a.name_len; j++) {
+        for (i64 j = 0; j < a.name_len; j++) {
             const u8 lhs = a.kind == RateLimitKeyKind::Header
                                ? rate_limit_header_name_lower(static_cast<u8>(a.name[j]))
                                : static_cast<u8>(a.name[j]);
@@ -305,7 +306,9 @@ inline u8 rate_limit_header_name_lower(u8 c) {
     return hash == 0 ? 1 : hash;
 }
 
-inline u64 rate_limit_rule_id(u64 route_id, const RateLimitRule& rule, u32 duplicate_rank) {
+[[nodiscard]] inline u64 rate_limit_rule_id(u64 route_id,
+                                            const RateLimitRule& rule,
+                                            RateLimitHashWord duplicate_rank) {
     if (rule.max < 0 || rule.window_sec < 0 || rule.burst < 0) return 0;
     u64 hash = route_id;
     const bool legacy = rule.max >= 0 && rule.max <= UINT32_MAX && rule.window_sec >= 0 &&
@@ -340,13 +343,13 @@ inline u64 rate_limit_rule_id(u64 route_id, const RateLimitRule& rule, u32 dupli
     hash = rate_limit_id_mix(hash, &rule.emit_interval_us, sizeof(rule.emit_interval_us));
     hash = rate_limit_id_mix(hash, &rule.tau_us, sizeof(rule.tau_us));
     hash = rate_limit_id_mix(hash, &rule.key.count, sizeof(rule.key.count));
-    for (u32 i = 0; i < rule.key.count; i++) {
+    for (i64 i = 0; i < rule.key.count; i++) {
         const auto& component = rule.key.comps[i];
         const u8 kind = static_cast<u8>(component.kind);
         hash = rate_limit_id_mix(hash, &kind, sizeof(kind));
         hash = rate_limit_id_mix(hash, &component.name_len, sizeof(component.name_len));
         if (component.kind == RateLimitKeyKind::Header) {
-            for (u32 j = 0; j < component.name_len; j++) {
+            for (i64 j = 0; j < component.name_len; j++) {
                 const u8 c = rate_limit_header_name_lower(static_cast<u8>(component.name[j]));
                 hash = rate_limit_id_mix(hash, &c, sizeof(c));
             }
@@ -358,10 +361,10 @@ inline u64 rate_limit_rule_id(u64 route_id, const RateLimitRule& rule, u32 dupli
     return hash == 0 ? 1 : hash;
 }
 
-inline bool rate_limit_route_shape_valid(const RouteEntry& route) {
+[[nodiscard]] inline bool rate_limit_route_shape_valid(const RouteEntry& route) {
     if (route.path_len >= RouteEntry::kMaxPathLen || route.rate_limit.count > kMaxRateLimitRules)
         return false;
-    for (u32 i = 0; i < route.rate_limit.count; i++) {
+    for (i64 i = 0; i < route.rate_limit.count; i++) {
         const auto& rule = route.rate_limit.rules[i];
         if (rule.scope != RateLimitScope::Shard && rule.scope != RateLimitScope::Global)
             return false;
@@ -382,7 +385,7 @@ inline bool rate_limit_route_shape_valid(const RouteEntry& route) {
                 return false;
         }
         if (rule.key.count > kMaxRateLimitKeyComponents) return false;
-        for (u32 j = 0; j < rule.key.count; j++) {
+        for (i64 j = 0; j < rule.key.count; j++) {
             const auto& component = rule.key.comps[j];
             if (component.kind < RateLimitKeyKind::Ip || component.kind > RateLimitKeyKind::Param ||
                 component.name_len > RateLimitKeyComponent::kMaxName ||
@@ -393,19 +396,22 @@ inline bool rate_limit_route_shape_valid(const RouteEntry& route) {
     return true;
 }
 
-inline bool rate_limit_route_ids_match(const RouteEntry& route) {
+[[nodiscard]] inline bool rate_limit_route_ids_match(const RouteEntry& route) {
     if (!rate_limit_route_shape_valid(route)) return false;
     u64 expected[kMaxRateLimitRules]{};
     const u64 route_id = rate_limit_route_id(route);
-    for (u32 i = 0; i < route.rate_limit.count; i++) {
-        u32 duplicate_rank = 0;
-        for (u32 previous = 0; previous < i; previous++)
+    for (i64 i = 0; i < route.rate_limit.count; i++) {
+        i64 duplicate_rank = 0;
+        for (i64 previous = 0; previous < i; previous++)
             if (rate_limit_rule_identity_equal(route.rate_limit.rules[previous],
                                                route.rate_limit.rules[i]))
                 duplicate_rank++;
-        expected[i] = rate_limit_rule_id(route_id, route.rate_limit.rules[i], duplicate_rank);
+        range_int<0, __int128_t{kMaxRateLimitRules} + 1> bounded_rank;
+        if (!bounded_rank.try_set(duplicate_rank)) return false;
+        expected[i] = rate_limit_rule_id(
+            route_id, route.rate_limit.rules[i], bounded_rank.to<RateLimitHashWord>());
     }
-    for (u32 i = 0; i < kMaxRateLimitRules; i++)
+    for (i64 i = 0; i < kMaxRateLimitRules; i++)
         if (route.rate_limit_ids[i] != expected[i]) return false;
     return true;
 }
@@ -2416,9 +2422,9 @@ public:
         if (out_param_count) *out_param_count = 0;
         if (canon.ptr == nullptr) return nullptr;
         if (host_scope_count != 0 && host.len.value() != 0) {
-            u32 winner = kMaxHostScopes;
+            i64 winner = kMaxHostScopes;
             i64 score = 0;
-            for (u32 i = 0; i < host_scope_count; i++) {
+            for (i64 i = 0; i < host_scope_count; i++) {
                 const auto& scope = host_scopes[i];
                 const i64 kScore = route_host_match_score({scope.name, scope.length}, host);
                 if (kScore <= score) continue;

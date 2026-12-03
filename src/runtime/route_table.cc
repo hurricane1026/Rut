@@ -613,16 +613,18 @@ bool RouteConfig::refresh_route_rate_limit_ids(u32 idx) {
     if (idx >= route_count) return false;
     RouteEntry& route = routes[idx];
     if (!rate_limit_route_shape_valid(route)) return false;
-    for (u32 i = 0; i < kMaxRateLimitRules; i++) route.rate_limit_ids[i] = 0;
+    for (i64 i = 0; i < kMaxRateLimitRules; i++) route.rate_limit_ids[i] = 0;
     const u64 route_id = rate_limit_route_id(route);
-    for (u32 i = 0; i < route.rate_limit.count; i++) {
-        u32 duplicate_rank = 0;
-        for (u32 previous = 0; previous < i; previous++)
+    for (i64 i = 0; i < route.rate_limit.count; i++) {
+        i64 duplicate_rank = 0;
+        for (i64 previous = 0; previous < i; previous++)
             if (rate_limit_rule_identity_equal(route.rate_limit.rules[previous],
                                                route.rate_limit.rules[i]))
                 duplicate_rank++;
-        route.rate_limit_ids[i] =
-            rate_limit_rule_id(route_id, route.rate_limit.rules[i], duplicate_rank);
+        range_int<0, __int128_t{kMaxRateLimitRules} + 1> bounded_rank;
+        if (!bounded_rank.try_set(duplicate_rank)) return false;
+        route.rate_limit_ids[i] = rate_limit_rule_id(
+            route_id, route.rate_limit.rules[i], bounded_rank.to<RateLimitHashWord>());
     }
     return true;
 }
