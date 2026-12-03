@@ -379,6 +379,12 @@ jobs:
             --strict-u32-parameters-in src/runtime/response_body_chain.cc \
             --strict-u32-parameters-in include/rut/common/types.h \
             --strict-u32-parameters-in include/rut/common/range_int.h \
+            --strict-u32-parameters-in src/runtime/hpack.cc \
+            --strict-u32-parameters-in include/rut/runtime/hpack.h \
+            --strict-u32-parameters-in src/runtime/http2_conn.cc \
+            --strict-u32-parameters-in include/rut/runtime/http2_conn.h \
+            --strict-u32-parameters-in src/runtime/http2_frame.cc \
+            --strict-u32-parameters-in include/rut/runtime/http2_frame.h \
             "${audit_args[@]}"
       - name: Compare range_int code generation with native integers
         if: matrix.compiler == 'clang' && matrix.shard == 1
