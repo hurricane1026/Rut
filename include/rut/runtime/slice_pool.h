@@ -235,9 +235,8 @@ struct SlicePool {
             }
             bulk_free = static_cast<u32*>(bulk_free_mem);
 
-            const u32 words =
-                (range_int{bulk_max_count} + range_int<63, 64>{}).divided_by<64>().to<u32>();
-            bulk_in_use_size = range_int{words}.scaled_by<sizeof(*bulk_in_use)>().to_u64();
+            const auto words = (range_int{bulk_max_count} + range_int<63, 64>{}).divided_by<64>();
+            bulk_in_use_size = words.scaled_by<sizeof(*bulk_in_use)>().to_u64();
             void* bulk_in_use_mem = mmap(nullptr,
                                          bulk_in_use_size,
                                          PROT_READ | PROT_WRITE,
@@ -263,11 +262,10 @@ struct SlicePool {
         if (prealloc > 0) {
             if (prealloc > n) prealloc = n;
             // Round up to kGrowStep for mprotect alignment.
-            const u32 steps =
+            const auto steps =
                 (range_int{prealloc} + range_int<__int128_t{kGrowStep} - 1, kGrowStep>{})
-                    .divided_by<kGrowStep>()
-                    .to<u32>();
-            for (u32 s = 0; s < steps && count < max_count; s++) {
+                    .divided_by<kGrowStep>();
+            for (i64 s = 0; s < steps.value() && count < max_count; s++) {
                 if (!grow()) {
                     destroy();
                     return core::make_unexpected(Error::from_errno(Error::Source::SlicePool));
@@ -454,19 +452,20 @@ struct SlicePool {
     // and an active bulk loan prevents shrink. Eight slots = 2 MiB per tick.
     void study_trim_bulk_idle_cache() {
         if (!study_adaptive_cache || study_bulk_borrowed != 0) return;
-        for (u32 n = 0; n != 8 && bulk_cached_count > study_bulk_cache_limit; ++n) {
-            u32 position;
-            if (!(range_int{bulk_free_top} - range_int{bulk_cached_count}).to(&position))
+        for (i64 n = 0; n != 8 && bulk_cached_count > study_bulk_cache_limit; ++n) {
+            range_int<0, __int128_t{UINT32_MAX} + 1> position;
+            if (!position.try_set(
+                    (range_int{bulk_free_top} - range_int{bulk_cached_count}).value()))
                 RUT_TRAP("SlicePool cached bulk count exceeds free count");
-            const u32 idx = bulk_free[position] & ~kDeferredBodyClear;
-            u8* ptr = bulk_base + range_int{idx}.scaled_by<kBulkSliceSize>().index();
+            const auto idx = range_int{bulk_free[position.index()] & ~kDeferredBodyClear};
+            u8* ptr = bulk_base + idx.scaled_by<kBulkSliceSize>().index();
 #ifdef __linux__
             if (madvise(ptr, kBulkSliceSize, MADV_DONTNEED) != 0)
                 clear_bulk_bytes(ptr, kBulkSliceSize);
 #else
             clear_bulk_bytes(ptr, kBulkSliceSize);
 #endif
-            bulk_free[position] = idx;
+            bulk_free[position.index()] = idx.to<PackedSliceIndex>();
             --bulk_cached_count;
         }
         if (bulk_cached_count <= study_bulk_cache_limit) study_bulk_burst = false;
