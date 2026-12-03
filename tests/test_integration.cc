@@ -2774,7 +2774,7 @@ TEST(http2_synth, combines_split_cookie_fields) {
         {{"cookie", 6}, {"sid=xyz", 7}},
     };
     u8 out[512];
-    const u32 kLen = h2_synth_h1_request(hs, 5, out, sizeof(out));
+    const i64 kLen = h2_synth_h1_request(hs, 5, out, sizeof(out));
     REQUIRE(kLen > 0);
     Str s{reinterpret_cast<const char*>(out), kLen};
     auto count = [&](const char* sub) {

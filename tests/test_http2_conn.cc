@@ -2268,6 +2268,9 @@ TEST(h2_serving, synth_request_respects_exact_and_insufficient_capacity) {
     CHECK_EQ(output[sizeof(expected) - 1], 0xa5);
 
     __builtin_memset(output, 0xa5, sizeof(output));
+    CHECK_EQ(h2_synth_h1_request(headers, -1, output, sizeof(output)), 0);
+    CHECK_EQ(h2_synth_h1_request(headers, 6, output, -1), 0);
+    CHECK_EQ(output[0], 0xa5);
     CHECK_EQ(h2_synth_h1_request(headers, 6, output, sizeof(expected) - 2), 0);
     CHECK_EQ(output[sizeof(expected) - 2], 0xa5);
     __builtin_memset(output, 0xa5, sizeof(output));

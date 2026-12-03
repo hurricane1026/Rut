@@ -17620,7 +17620,7 @@ TEST(rate_limit_key, extractor_normalization_matches_h1_and_h2) {
                                         {{"cookie", 6}, {"SID=rotating", 12}},
                                         {{"cookie", 6}, {"sid=fixed \t", 11}}};
     u8 synth[512]{};
-    const u32 synth_len = h2_synth_h1_request(h2_headers, 5, synth, sizeof synth - 1);
+    const i64 synth_len = h2_synth_h1_request(h2_headers, 5, synth, sizeof synth - 1);
     REQUIRE(synth_len > 0);
     synth[synth_len] = 0;
     RateLimitKeyInput h2 = make_key_input(

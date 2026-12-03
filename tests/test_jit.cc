@@ -4758,14 +4758,17 @@ route GET "/" {
                                         {{"cookie", 6}, {"sid=ok", 6}},
                                         {{"cookie", 6}, {"sid=ok", 6}}};
     u8 synth[512]{};
-    const u32 synth_len = h2_synth_h1_request(h2_headers, 4, synth, sizeof(synth));
-    REQUIRE(synth_len > 0);
-    auto h2_result = HandlerResult::unpack(handler(nullptr, nullptr, synth, synth_len, nullptr));
+    const i64 synth_len = h2_synth_h1_request(h2_headers, 4, synth, sizeof(synth));
+    range_int<1, sizeof(synth) + 1> admitted_synth_len;
+    REQUIRE(admitted_synth_len.try_set(synth_len));
+    const auto jit_synth_len = admitted_synth_len.to<decltype(Http2Conn::async_synth_len)>();
+    auto h2_result =
+        HandlerResult::unpack(handler(nullptr, nullptr, synth, jit_synth_len, nullptr));
     CHECK_EQ(h2_result.status_code, 401);
     u8 has = 0;
     const char* ptr = nullptr;
     u32 len = 0;
-    rut_helper_req_cookie(synth, synth_len, "sid", 3, &has, &ptr, &len);
+    rut_helper_req_cookie(synth, jit_synth_len, "sid", 3, &has, &ptr, &len);
     CHECK_EQ(has, 1u);
     CHECK((Str{ptr, len}.eq(lit_str("ok"))));
     engine.shutdown();

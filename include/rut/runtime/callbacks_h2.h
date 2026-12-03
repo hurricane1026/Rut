@@ -554,11 +554,13 @@ void h2_emit_rate_limit(H2Dispatch<Loop>& d,
 // Synthesize a minimal HTTP/1 request from decoded h2 headers into out, so a JIT
 // handler's parse-cache prime (which parses raw HTTP/1 bytes) sees the request.
 // Returns the byte length, or 0 on missing pseudo-headers / overflow.
-inline u32 h2_synth_h1_request(const hpack::Header* hs, u32 n, u8* out, u32 cap) {
+inline i64 h2_synth_h1_request(const hpack::Header* hs, i64 n, u8* out, i64 cap) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> capacity;
+    if (n < 0 || !capacity.try_set(cap)) return 0;
     Str method{nullptr, 0};
     Str path{nullptr, 0};
     Str authority{nullptr, 0};
-    for (u32 i = 0; i < n; i++) {
+    for (i64 i = 0; i < n; i++) {
         if (hs[i].name.eq(Str{":method", 7}))
             method = hs[i].value;
         else if (hs[i].name.eq(Str{":path", 5}))
@@ -573,7 +575,7 @@ inline u32 h2_synth_h1_request(const hpack::Header* hs, u32 n, u8* out, u32 cap)
         decltype(o) size;
         if (!size.try_set(len)) return false;
         const auto kStart = o;
-        if (!o.try_set_at_most(o + size, range_int{cap})) return false;
+        if (!o.try_set_at_most(o + size, capacity)) return false;
         u8* cursor = out + kStart.index();
         const u8* const kEnd = out + o.index();
         while (cursor < kEnd) {
@@ -589,7 +591,7 @@ inline u32 h2_synth_h1_request(const hpack::Header* hs, u32 n, u8* out, u32 cap)
     if (authority.len.value() > 0 &&
         (!put("host: ", 6) || !put(authority.ptr, authority.len.value()) || !put("\r\n", 2)))
         return 0;
-    for (u32 i = 0; i < n; i++) {
+    for (i64 i = 0; i < n; i++) {
         if (hs[i].name.len.value() > 0 && hs[i].name.ptr[0] == ':') continue;  // pseudo-headers
         if (hs[i].name.eq(Str{"cookie", 6})) continue;                         // combined below
         // When :authority is present it already produced the Host line above; drop
@@ -607,7 +609,7 @@ inline u32 h2_synth_h1_request(const hpack::Header* hs, u32 n, u8* out, u32 cap)
     // full value instead of just the first field. Emitted after the other headers
     // (a second pass) so an interleaved header can't split the cookie line.
     bool cookie_open = false;
-    for (u32 i = 0; i < n; i++) {
+    for (i64 i = 0; i < n; i++) {
         if (!hs[i].name.eq(Str{"cookie", 6})) continue;
         if (!put(cookie_open ? "; " : "cookie: ", cookie_open ? 2 : 8) ||
             !put(hs[i].value.ptr, hs[i].value.len.value()))
@@ -616,7 +618,7 @@ inline u32 h2_synth_h1_request(const hpack::Header* hs, u32 n, u8* out, u32 cap)
     }
     if (cookie_open && !put("\r\n", 2)) return 0;
     if (!put("\r\n", 2)) return 0;
-    return o.to<decltype(cap)>();
+    return o.value();
 }
 
 // Route-match values point into the HPACK decoder scratch, while JIT execution
@@ -908,7 +910,7 @@ template <typename Loop>
     // default deferrals just count DATA octets and validate Content-Length, so
     // they never serialize the header list — that avoids a spurious 400 when a
     // large-but-legal h2 header block exceeds the HTTP/1 synth cap.
-    u32 synth_len = 0;
+    i64 synth_len = 0;
     if (action == RouteAction::JitHandler) {
         synth_len =
             h2_synth_h1_request(headers, nheaders, h2->pending_synth, Http2Conn::kBodySynthCap);
@@ -2020,7 +2022,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     // does not re-charge, so each request is metered exactly once.
     if (route->rate_limit.count > 0) {
         u8 rl_synth[8192];
-        const u32 kRlLen = h2_synth_h1_request(headers, nheaders, rl_synth, sizeof(rl_synth));
+        const i64 kRlLen = h2_synth_h1_request(headers, nheaders, rl_synth, sizeof(rl_synth));
         if (kRlLen == 0 && rate_limit_needs_req_buf(route->rate_limit)) {
             // The HTTP/1 synthesis overflowed the scratch buffer (header block too
             // large), so a header/cookie key would extract empty and collapse
@@ -2034,7 +2036,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
         RateLimitKeyInput key_in;
         key_in.peer_addr = d.conn->peer_addr;
         key_in.req_buf = kRlLen ? rl_synth : nullptr;
-        key_in.req_header_end = range_int{kRlLen}.template to<i64>();
+        key_in.req_header_end = kRlLen;
         key_in.path = req.path.ptr;  // :path fallback for query keys on overflow
         key_in.path_len = range_int{req.path.len.value()}.template to<i64>();
         key_in.path_is_trusted = true;  // decoded and validated HTTP/2 :path
@@ -2110,8 +2112,9 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
             }
             // No body dependency to wait for — invoke now.
             u8 synth[Http2Conn::kBodySynthCap];
-            const u32 kSynthLen = h2_synth_h1_request(headers, nheaders, synth, sizeof(synth));
-            if (kSynthLen == 0) {
+            range_int<1, sizeof(synth) + 1> synth_length;
+            if (!synth_length.try_set(
+                    h2_synth_h1_request(headers, nheaders, synth, sizeof(synth)))) {
                 h2_emit_status(d, stream_id, 400);
                 return;
             }
@@ -2125,7 +2128,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
                            kStableParamCount,
                            config,
                            synth,
-                           kSynthLen,
+                           synth_length.to<decltype(Http2Conn::async_synth_len)>(),
                            !end_stream,
                            h2_proxy_request_forwardable(headers, nheaders),
                            kIsHead,
@@ -2190,8 +2193,9 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
                     return;
                 }
                 u8 synth[Http2Conn::kBodySynthCap];
-                const u32 kSynthLen = h2_synth_h1_request(headers, nheaders, synth, sizeof(synth));
-                if (kSynthLen == 0) {
+                range_int<1, sizeof(synth) + 1> synth_length;
+                if (!synth_length.try_set(
+                        h2_synth_h1_request(headers, nheaders, synth, sizeof(synth)))) {
                     h2_emit_status(d, stream_id, 400);
                     return;
                 }
@@ -2200,7 +2204,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
                                       config,
                                       route->upstream_id,
                                       synth,
-                                      kSynthLen,
+                                      synth_length.to<decltype(Http2Conn::async_synth_len)>(),
                                       route->http_cache_ttl,
                                       static_cast<u32>(route - config->routes)))
                     h2_emit_status(d, stream_id, 503);  // a stream is already suspended
