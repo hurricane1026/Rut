@@ -10,7 +10,7 @@
 namespace rut {
 inline void attach_response_body_files([[maybe_unused]] RouteConfig& cfg) {
 #ifdef __linux__
-    for (u32 i = 0; i < cfg.response_body_count; ++i) {
+    for (i64 i = 0; i < cfg.response_body_count; ++i) {
         auto& body = cfg.response_bodies[i];
         if (body.file_ref != 0 || body.len < RouteConfig::kFileBodyMinLen) continue;
         const int fd = memfd_create("rut-response-body", MFD_CLOEXEC | MFD_ALLOW_SEALING);
@@ -32,7 +32,7 @@ inline void attach_response_body_files([[maybe_unused]] RouteConfig& cfg) {
 }
 
 inline void close_response_body_files(RouteConfig& cfg) {
-    for (u32 i = 0; i < cfg.response_body_count; ++i) {
+    for (i64 i = 0; i < cfg.response_body_count; ++i) {
         auto& body = cfg.response_bodies[i];
         if (body.file_ref == 0) continue;
         ::close(body.file_fd());

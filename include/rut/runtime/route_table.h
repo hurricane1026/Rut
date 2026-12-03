@@ -733,7 +733,8 @@ struct RouteConfig {
         [[nodiscard]] i32 file_fd() const { return static_cast<i32>(file_ref) - 1; }
     };
     ResponseBody response_bodies[kMaxResponseBodies];
-    u32 response_body_count = 0;
+    using NativeResponseBodyCount = u32;  // RUT_32BIT: ABI Native route metadata layout.
+    NativeResponseBodyCount response_body_count = 0;
     char body_pool[kResponseBodyPoolBytes];
     u32 body_pool_used = 0;
 
