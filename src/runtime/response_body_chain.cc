@@ -100,14 +100,13 @@ consteval bool pinned_commit_contract(bool receive_first, u32 sent, u32 received
     if (consume_head(chain, &pending, true) || pending != 0) return false;
     if (!receive_first) chain.commit(received);
 
-    const u32 kExpectedLen = u32(2LL + range_int{received}.template to<i64>());
+    const i64 kExpectedLen = (range_constant<2>() + range_int{received}).value();
     return chain.head == (sent < 2 ? &prefix : &tail) && chain.tail == &tail &&
            (sent >= 2 || prefix.next == &tail) && prefix.len == 3 &&
-           prefix.offset == u32(1LL + range_int{sent < 2 ? sent : 2}.template to<i64>()) &&
+           prefix.offset == (range_constant<1>() + range_int{sent < 2 ? sent : 2}).value() &&
            tail.next == nullptr && tail.len == kExpectedLen &&
-           tail.offset == (sent > 2 ? u32(range_int{sent}.template to<i64>() - 2) : 0) &&
-           chain.size == u32(4 - range_int{sent}.template to<i64>() +
-                             range_int{received}.template to<i64>()) &&
+           tail.offset == (sent > 2 ? (range_int{sent} - range_constant<2>()).value() : 0) &&
+           chain.size == (range_constant<4>() - range_int{sent} + range_int{received}).value() &&
            tail.dirty_end == (dirty > kExpectedLen ? dirty : kExpectedLen);
 }
 
