@@ -3999,7 +3999,7 @@ TEST(grpc_proxy, response_header_staging_failure_detaches_exchange) {
         mutation.name_len = range_constant<14>();
         REQUIRE(mutation.value_offset.try_set(offset + 14));
         mutation.value_len = range_constant<1010>();
-        mutation.mode = static_cast<u8>(Connection::RespHeaderMutationMode::Add);
+        mutation.mode = u8(Connection::RespHeaderMutationMode::Add);
     }
     hpack::Header validated[64];
     validated[0] = headers[0];
