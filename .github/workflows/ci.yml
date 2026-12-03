@@ -397,6 +397,7 @@ jobs:
             --strict-u32-parameters-in src/runtime/ws_h2.cc \
             --strict-u32-parameters-in include/rut/runtime/http_parser.h \
             --strict-u32-parameters-in src/runtime/http_parser.cc \
+            --strict-u32-parameters-in src/compiler/lower_rir.cc \
             "${audit_args[@]}"
       - name: Compare range_int code generation with native integers
         if: matrix.compiler == 'clang' && matrix.shard == 1
