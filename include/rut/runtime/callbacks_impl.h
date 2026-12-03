@@ -4346,13 +4346,15 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
             return;
         }
 
-        const u32 kRemaining = wrapping_sub(range_int{kSendLen}.template to<u32>(),
-                                            range_int{conn.send_progress}.template to<u32>());
+        const auto kRemaining =
+            (range_int{kSendLen} - range_int{conn.send_progress}).max(range_constant<0>());
         conn.transition_to_sending(&on_response_sent<Loop>);
         const u8* src =
             conn.local_body_send_len != 0 ? conn.local_body_cursor : conn.send_buf.data();
-        if (!client_send(
-                loop, conn, src + range_int{conn.send_progress}.template to<i64>(), kRemaining) &&
+        if (!client_send(loop,
+                         conn,
+                         src + range_int{conn.send_progress}.template to<i64>(),
+                         kRemaining.to<decltype(conn.send_progress)>()) &&
             conn.fd >= 0)
             loop->close_conn(conn);
         return;
