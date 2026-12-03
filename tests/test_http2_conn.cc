@@ -3162,6 +3162,23 @@ u64 h2_resume_local_status(void* raw_conn, jit::HandlerCtx*, const u8* req, u32,
 }
 }  // namespace
 
+TEST(h2_serving, owned_response_rejects_invalid_signed_lengths) {
+    H2Dispatch<FakeH2Loop> d{nullptr, nullptr, nullptr, 0, 0, false};
+    CHECK_FALSE(h2_stage_owned_response(
+        d, 1, 200, nullptr, 0, nullptr, -1, H2OutboundBodySource::RouteConfig, nullptr));
+    CHECK_FALSE(h2_stage_owned_response(
+        d, 1, 200, nullptr, -1, nullptr, 1, H2OutboundBodySource::RouteConfig, nullptr));
+    CHECK_FALSE(h2_stage_owned_response(d,
+                                        1,
+                                        200,
+                                        nullptr,
+                                        0,
+                                        nullptr,
+                                        (range_int{UINT32_MAX} + range_constant<1>()).value(),
+                                        H2OutboundBodySource::RouteConfig,
+                                        nullptr));
+}
+
 TEST(h2_serving, data_callback_rejects_invalid_lengths_without_mutation) {
     Http2Conn h2;
     h2.init();

@@ -362,13 +362,15 @@ bool h2_stage_owned_response(H2Dispatch<Loop>& d,
                              Http2WireStreamId stream_id,
                              u16 status,
                              const hpack::Header* hdrs,
-                             u32 nhdrs,
+                             i64 nhdrs,
                              const u8* body,
-                             u32 body_len,
+                             i64 body_len,
                              H2OutboundBodySource source,
                              const RouteConfig* cfg) {
+    range_int<1, UINT32_MAX + 1LL> length;
+    if (!length.try_set(body_len) || nhdrs < 0) return false;
     Http2Conn& h2 = *d.conn->h2;
-    if (body_len == 0 || !d.conn->epoch_held || h2.find_stream(stream_id) == nullptr) return false;
+    if (!d.conn->epoch_held || h2.find_stream(stream_id) == nullptr) return false;
     const bool queued = h2.outbound_stream != 0;
     if (d.resp_len < 0 || d.resp_len > d.resp_cap) {
         d.overflow = true;
@@ -431,7 +433,7 @@ bool h2_stage_owned_response(H2Dispatch<Loop>& d,
         h2.queued_stream = stream_id;
         h2.queued_config = cfg;
         h2.queued_body = body;
-        h2.queued_body_len = body_len;
+        h2.queued_body_len = length.to<decltype(h2.queued_body_len)>();
         h2.queued_body_offset = 0;
         h2.queued_final_staged = false;
         h2.queued_source = source;
@@ -442,7 +444,7 @@ bool h2_stage_owned_response(H2Dispatch<Loop>& d,
         h2.outbound_stream = stream_id;
         h2.outbound_config = cfg;
         h2.outbound_body = body;
-        h2.outbound_body_len = body_len;
+        h2.outbound_body_len = length.to<decltype(h2.outbound_body_len)>();
         h2.outbound_body_offset = 0;
         h2.outbound_final_staged = false;
         h2.outbound_source = source;
@@ -466,12 +468,12 @@ void h2_emit_response(H2Dispatch<Loop>& d,
                       Http2WireStreamId stream_id,
                       u16 status,
                       const hpack::Header* hdrs,
-                      u32 nhdrs,
+                      i64 nhdrs,
                       const u8* body,
-                      u32 body_len,
+                      i64 body_len,
                       bool allow_fallback = true) {
     auto enc = d.owned_hpack_pending ? d.owned_hpack_after : d.conn->h2->hpack_enc;
-    if (body_len != 0) {
+    if (body_len != 0 || nhdrs < 0) {
         d.overflow = true;
         return;
     }
