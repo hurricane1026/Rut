@@ -68,7 +68,7 @@ static_assert(kReqRawBytes >= 0 && kReqRawBytes + 18 * kReqHeaderCount <= kReqCa
 static_assert(kRespRawBytes >= 0 && kRespRawBytes + 18 * kRespHeaderCount <= kRespCapacity);
 constexpr auto kReqRawReported = range_constant<kReqRawBytes>().to_u64();
 constexpr auto kRespRawReported = range_constant<kRespRawBytes>().to_u64();
-// The HPACK primitive's existing u32 input and prefix carrier type.
+// The prefix-integer primitive retains its existing u32 carrier type.
 using HpackInteger = decltype(hpack::encode_integer(nullptr, 0, 0, 0));
 
 }  // namespace
@@ -89,13 +89,12 @@ int main() {
     const char* const kLongValue =
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/120.0 Safari/537.36";
-    constexpr HpackInteger kLongLen = 90;
+    constexpr i64 kLongLen = 90;
     static u8 huff_enc[256];
     const i64 huff_len =
         hpack::huffman_encoded_len(reinterpret_cast<const u8*>(kLongValue), kLongLen);
     range_int<0, sizeof(huff_enc) + 1> bounded_huff_len;
     if (!bounded_huff_len.try_set(huff_len)) return 1;
-    const HpackInteger huff_codec_len = bounded_huff_len.to<HpackInteger>();
     const u64 huff_reported_len = bounded_huff_len.to_u64();
     if (hpack::huffman_encode(huff_enc, reinterpret_cast<const u8*>(kLongValue), kLongLen) !=
         huff_len)
@@ -119,7 +118,7 @@ int main() {
         b.bytes_per_op(huff_reported_len);
         b.run("huffman_decode", [&] {
             u8 out[256];
-            auto n = hpack::huffman_decode(out, sizeof(out), huff_enc, huff_codec_len);
+            auto n = hpack::huffman_decode(out, sizeof(out), huff_enc, huff_len);
             bench::do_not_optimize(&n);
             bench::do_not_optimize(out);
         });

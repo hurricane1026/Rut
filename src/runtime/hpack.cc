@@ -228,20 +228,23 @@ constexpr HuffFsm kFsm = build_fsm();
     return i;
 }
 
-[[nodiscard]] i64 huffman_encoded_len(const u8* src, u32 len) {
-    // The longest HPACK code is 30 bits, so the full u32 input range fits in
-    // signed 64-bit arithmetic: UINT32_MAX * 30 < INT64_MAX.
+// Include the seven padding bits used by huffman_encoded_bytes_from_bits.
+static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
+
+[[nodiscard]] i64 huffman_encoded_len(const u8* src, i64 len) {
+    if (len < 0 || len > kMaxHuffmanInput || (len != 0 && !src)) return -1;
     i64 bits = 0;
-    for (u32 i = 0; i < len; i++) bits += range_int{kHuff[src[i]].bits}.template to<i64>();
+    for (i64 i = 0; i < len; i++) bits += range_int{kHuff[src[i]].bits}.template to<i64>();
 
     return huffman_encoded_bytes_from_bits(bits);
 }
 
-[[nodiscard]] i64 huffman_encode(u8* out, const u8* src, u32 len) {
+[[nodiscard]] i64 huffman_encode(u8* out, const u8* src, i64 len) {
+    if (len < 0 || len > kMaxHuffmanInput || (len != 0 && (!src || !out))) return -1;
     u64 acc = 0;    // bit accumulator, MSB-first
     i64 nbits = 0;  // valid bits in acc
     i64 o = 0;
-    for (u32 i = 0; i < len; i++) {
+    for (i64 i = 0; i < len; i++) {
         const HuffCode kEntry = kHuff[src[i]];
         acc = (acc << kEntry.bits) | kEntry.code;
         nbits += range_int{kEntry.bits}.template to<i64>();
@@ -260,19 +263,18 @@ constexpr HuffFsm kFsm = build_fsm();
     return o;
 }
 
-[[nodiscard]] i32 huffman_decode(u8* out, u32 cap, const u8* src, u32 len) {
-    // The signed result reports -1 on failure and otherwise carries the exact length.
-    const i32 limit = range_int{cap}.min(range_int<INT32_MAX, INT32_MAX + 1LL>{}).to<i32>();
+[[nodiscard]] i64 huffman_decode(u8* out, i64 cap, const u8* src, i64 len) {
+    if (len < 0 || cap < 0 || (len != 0 && !src) || (cap != 0 && !out)) return -1;
     i16 node = 0;
-    i32 o = 0;
-    for (u32 i = 0; i < len; i++) {
+    i64 o = 0;
+    for (i64 i = 0; i < len; i++) {
         const u8 kByte = src[i];
         // High nibble then low nibble — one FSM step each.
         const u32 kHi = kByte >> 4;
         if (kFsm.fail[node][kHi]) return -1;  // EOS symbol in the stream
         const u16 kHiSymbol = kFsm.sym[node][kHi];
         if (kHiSymbol < kNoHuffmanByte) {
-            if (o >= limit) return -1;
+            if (o >= cap) return -1;
             out[o++] = bounded_remainder<256>(kHiSymbol).to<u8>();
         }
         node = kFsm.next[node][kHi];
@@ -280,7 +282,7 @@ constexpr HuffFsm kFsm = build_fsm();
         if (kFsm.fail[node][kLo]) return -1;
         const u16 kLoSymbol = kFsm.sym[node][kLo];
         if (kLoSymbol < kNoHuffmanByte) {
-            if (o >= limit) return -1;
+            if (o >= cap) return -1;
             out[o++] = bounded_remainder<256>(kLoSymbol).to<u8>();
         }
         node = kFsm.next[node][kLo];
@@ -300,7 +302,9 @@ constexpr HuffFsm kFsm = build_fsm();
     if (kConsumed.value() > len) return 0;  // truncated payload
     const u8* data = in + range_int{kHdr}.index();
     if (kHuffman) {
-        const i32 kN = huffman_decode(out, cap, data, slen);
+        // Preserve the wire decoder's historical signed 32-bit output limit.
+        const i64 kLimit = range_int{cap}.min(range_constant<INT32_MAX>()).value();
+        const i64 kN = huffman_decode(out, kLimit, data, slen);
         if (!range_int(kN).to(out_len)) return 0;
     } else {
         if (slen > cap) return 0;

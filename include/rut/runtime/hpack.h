@@ -24,22 +24,25 @@ namespace rut::hpack {
 
 // --- Huffman (§5.2 / App. B) ---
 
-// Number of octets src[0..len) encodes to. The i64 result is exact for every
-// u32 input length; callers must check it before narrowing for a u32 field.
+// Number of octets needed for bits code bits; bits must be in [0, INT64_MAX - 7].
 [[nodiscard]] constexpr i64 huffman_encoded_bytes_from_bits(i64 bits) {
     return (bits + 7) / 8;
 }
 
-[[nodiscard]] i64 huffman_encoded_len(const u8* src, u32 len);
+// Reject negative lengths and lengths whose worst-case 30-bit codes cannot
+// be accumulated safely; return -1 for invalid input.
+[[nodiscard]] i64 huffman_encoded_len(const u8* src, i64 len);
 
 // Huffman-encode src[0..len) into out (must hold huffman_encoded_len(src,len)).
-// Pads the final octet with the EOS prefix (1-bits). Returns octets written.
-[[nodiscard]] i64 huffman_encode(u8* out, const u8* src, u32 len);
+// Pads the final octet with the EOS prefix (1-bits). Returns octets written,
+// or -1 for an invalid input length or a null nonempty span.
+[[nodiscard]] i64 huffman_encode(u8* out, const u8* src, i64 len);
 
 // Huffman-decode src[0..len) into out[0..cap). Returns the decoded length, or
 // -1 on error: capacity overflow, an EOS symbol in the stream, padding longer
-// than 7 bits, or padding that is not the EOS code prefix (§5.2).
-[[nodiscard]] i32 huffman_decode(u8* out, u32 cap, const u8* src, u32 len);
+// than 7 bits, padding that is not the EOS code prefix (§5.2), or an invalid
+// signed length or null nonempty span.
+[[nodiscard]] i64 huffman_decode(u8* out, i64 cap, const u8* src, i64 len);
 
 // --- String literal (§5.2) ---
 

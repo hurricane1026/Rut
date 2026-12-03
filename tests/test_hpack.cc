@@ -108,9 +108,9 @@ TEST(hpack_huffman, every_symbol_roundtrips) {
     for (u32 s = 0; s < 256; s++) {
         const u8 in = static_cast<u8>(s);
         u8 enc[8];
-        u32 n = hpack::huffman_encode(enc, &in, 1);
+        i64 n = hpack::huffman_encode(enc, &in, 1);
         u8 dec[8];
-        i32 d = hpack::huffman_decode(dec, sizeof(dec), enc, n);
+        i64 d = hpack::huffman_decode(dec, sizeof(dec), enc, n);
         CHECK_EQ(d, 1);
         CHECK_EQ(dec[0], in);
     }
@@ -120,9 +120,9 @@ TEST(hpack_huffman, all_bytes_stream_roundtrips) {
     u8 all[256];
     for (u32 i = 0; i < 256; i++) all[i] = static_cast<u8>(i);
     u8 enc[1024];
-    u32 n = hpack::huffman_encode(enc, all, 256);
+    i64 n = hpack::huffman_encode(enc, all, 256);
     u8 dec[256];
-    i32 d = hpack::huffman_decode(dec, sizeof(dec), enc, n);
+    i64 d = hpack::huffman_decode(dec, sizeof(dec), enc, n);
     CHECK_EQ(d, 256);
     CHECK(bytes_eq(dec, all, 256));
 }
@@ -142,11 +142,11 @@ TEST(hpack_huffman, rfc_c4_1_www_example_com) {
     const char* s = "www.example.com";
     const u8 want[] = {0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff};
     u8 enc[32];
-    u32 n = hpack::huffman_encode(enc, reinterpret_cast<const u8*>(s), 15);
+    i64 n = hpack::huffman_encode(enc, reinterpret_cast<const u8*>(s), 15);
     CHECK_EQ(n, sizeof(want));
     CHECK(bytes_eq(enc, want, n));
     u8 dec[32];
-    i32 d = hpack::huffman_decode(dec, sizeof(dec), want, sizeof(want));
+    i64 d = hpack::huffman_decode(dec, sizeof(dec), want, sizeof(want));
     CHECK_EQ(d, 15);
     CHECK(bytes_eq(dec, reinterpret_cast<const u8*>(s), 15));
 }
@@ -155,7 +155,7 @@ TEST(hpack_huffman, rfc_c4_2_no_cache) {
     const char* s = "no-cache";
     const u8 want[] = {0xa8, 0xeb, 0x10, 0x64, 0x9c, 0xbf};
     u8 enc[16];
-    u32 n = hpack::huffman_encode(enc, reinterpret_cast<const u8*>(s), 8);
+    i64 n = hpack::huffman_encode(enc, reinterpret_cast<const u8*>(s), 8);
     CHECK_EQ(n, sizeof(want));
     CHECK(bytes_eq(enc, want, n));
 }
@@ -164,13 +164,26 @@ TEST(hpack_huffman, rfc_c6_1_private) {
     const char* s = "private";
     const u8 want[] = {0xae, 0xc3, 0x77, 0x1a, 0x4b};
     u8 enc[16];
-    u32 n = hpack::huffman_encode(enc, reinterpret_cast<const u8*>(s), 7);
+    i64 n = hpack::huffman_encode(enc, reinterpret_cast<const u8*>(s), 7);
     CHECK_EQ(n, sizeof(want));
     CHECK(bytes_eq(enc, want, n));
     u8 dec[16];
-    i32 d = hpack::huffman_decode(dec, sizeof(dec), want, sizeof(want));
+    i64 d = hpack::huffman_decode(dec, sizeof(dec), want, sizeof(want));
     CHECK_EQ(d, 7);
     CHECK(bytes_eq(dec, reinterpret_cast<const u8*>(s), 7));
+}
+
+TEST(hpack_huffman, invalid_signed_spans_are_rejected_before_access) {
+    u8 byte = 0x5a;
+    CHECK_EQ(hpack::huffman_encoded_len(&byte, -1), -1);
+    CHECK_EQ(hpack::huffman_encoded_len(&byte, INT64_MAX), -1);
+    CHECK_EQ(hpack::huffman_encode(&byte, &byte, -1), -1);
+    CHECK_EQ(hpack::huffman_encode(&byte, &byte, INT64_MAX), -1);
+    CHECK_EQ(hpack::huffman_decode(&byte, -1, &byte, 1), -1);
+    CHECK_EQ(hpack::huffman_decode(&byte, 1, &byte, -1), -1);
+    CHECK_EQ(byte, 0x5a);
+    CHECK_EQ(hpack::huffman_encode(nullptr, nullptr, 0), 0);
+    CHECK_EQ(hpack::huffman_decode(nullptr, 0, nullptr, 0), 0);
 }
 
 TEST(hpack_huffman, decode_eos_symbol_is_error) {
