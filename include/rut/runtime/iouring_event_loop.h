@@ -2720,7 +2720,7 @@ public:
         using BitCount = range_int<0, 2>;
         const auto target_count = target != 0 ? BitCount::constant<1>() : BitCount::constant<0>();
         const auto cancel_count = cancel != 0 ? BitCount::constant<1>() : BitCount::constant<0>();
-        const u32 counted_owners = (target_count + cancel_count).template to<u32>();
+        const i64 counted_owners = (target_count + cancel_count).value();
         const bool exact_normal_successor =
             !c.upstream_episode_quarantined &&
             c.upstream_retiring_episode < kIoUserDataMaxUpstreamEpisode &&
