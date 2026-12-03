@@ -591,13 +591,16 @@ u32 ws_restrict_subprotocol(u8* request, u32 header_len, u32 total_len, Str requ
         read = next_value;
     }
     if (!selected) return 0;
-    u32 result;
-    u32 trailing;
+    i64 result;
+    i64 trailing;
     if (!range_int{write}.to(&result) ||
         !(range_int{total_len} - range_int{header_len}).to(&trailing))
         return 0;
     __builtin_memmove(request + write, request + range_int{header_len}.index(), trailing);
-    return result;
+    using HandshakeLength = u32;  // RUT_32BIT: ABI websocket handshake result length.
+    HandshakeLength bounded_result = 0;
+    if (!range_int{result}.to(&bounded_result)) return 0;
+    return bounded_result;
 }
 
 }  // namespace rut
