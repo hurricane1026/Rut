@@ -203,14 +203,14 @@ static bool copy_str_into_arena(MmapArena& arena, const char* src, u32 len, Str*
 
 static bool route_matches(const Engine::CompiledRoute& route,
                           const char* path,
-                          u32 path_len,
+                          i64 path_len,
                           RouteParam* out_params = nullptr,
                           u32* out_param_count = nullptr,
                           u32 out_param_cap = 0,
                           u32* out_depth = nullptr,
                           u32* out_static_segments = nullptr,
                           u64* out_static_mask = nullptr) {
-    u32 pi = 0;
+    i64 pi = 0;
     u32 ri = 0;
     u32 param_count = 0;
     u32 stored_param_count = 0;
@@ -226,12 +226,14 @@ static bool route_matches(const Engine::CompiledRoute& route,
             ri = name_start;
             while (ri < route.pattern_len && route.pattern[ri] != '/') ri++;
             const u32 name_len = ri - name_start;
-            const u32 param_start = pi;
+            const i64 param_start = pi;
             while (pi < path_len && path[pi] != '/' && path[pi] != '?' && path[pi] != '#') pi++;
             if (pi == param_start) return false;
             if (out_params && stored_param_count < out_param_cap) {
+                u32 value_len = 0;
+                if (!range_int{pi - param_start}.to(&value_len)) return false;
                 out_params[stored_param_count++] = {
-                    route.pattern + name_start, name_len, path + param_start, pi - param_start};
+                    route.pattern + name_start, name_len, path + param_start, value_len};
             }
             param_count++;
             continue;
@@ -257,7 +259,7 @@ static bool route_matches(const Engine::CompiledRoute& route,
 static const Engine::CompiledRoute* select_route_in_scope(const Engine& engine,
                                                           u8 method_key,
                                                           const char* path,
-                                                          u32 path_len,
+                                                          i64 path_len,
                                                           Str host_scope,
                                                           bool global_scope,
                                                           RouteParam* out_params,
@@ -322,7 +324,7 @@ static const Engine::CompiledRoute* select_route_in_scope(const Engine& engine,
 static const Engine::CompiledRoute* select_route(const Engine& engine,
                                                  u8 method_key,
                                                  const char* path,
-                                                 u32 path_len,
+                                                 i64 path_len,
                                                  Str request_host,
                                                  RouteParam* out_params = nullptr,
                                                  u32* out_param_count = nullptr,
@@ -1027,15 +1029,10 @@ SimulateResult simulate_one(Engine& engine, const CaptureEntry& entry) {
 
     result.method = log_method(req.method);
     const i64 visible_length = visible_path_len(req.path);
-    range_int<0, __int128_t{UINT32_MAX} + 1> physical_path;
-    if (!physical_path.try_set(visible_length)) {
-        result.verdict = Verdict::Failed;
-        return result;
-    }
-    const u32 kPathLen = physical_path.to<u32>();
-    u32 copy_len = kPathLen;
-    if (copy_len >= sizeof(result.path)) copy_len = sizeof(result.path) - 1;
-    for (u32 i = 0; i < copy_len; i++) result.path[i] = req.path.ptr[i];
+    constexpr i64 kDisplayPathCapacity = sizeof(result.path) - 1;
+    const i64 copy_len =
+        visible_length < kDisplayPathCapacity ? visible_length : kDisplayPathCapacity;
+    for (i64 i = 0; i < copy_len; i++) result.path[i] = req.path.ptr[i];
     result.path[copy_len] = '\0';
 
     Connection conn;
@@ -1062,7 +1059,7 @@ SimulateResult simulate_one(Engine& engine, const CaptureEntry& entry) {
     const auto* route = select_route(engine,
                                      http_route_method_key(req.method),
                                      req.path.ptr,
-                                     kPathLen,
+                                     visible_length,
                                      conn.routing_host(),
                                      route_params,
                                      &route_param_count,
