@@ -544,7 +544,7 @@ u32 ws_build_h1_handshake(const ParsedRequest& request,
     range_int<4, __int128_t{SlicePool::kSliceSize} + 1> bounded_header;
     if (!bounded_header.try_set(header_len)) return 0;
     const auto header_size = bounded_header;
-    const auto last = (bounded_header - range_constant<2>()).value();
+    const auto last = (bounded_header - range_constant<1>()).value();
     i64 read = 0;
     i64 write = 0;
     bool selected = false;
@@ -599,7 +599,8 @@ u32 ws_build_h1_handshake(const ParsedRequest& request,
     i64 result;
     i64 trailing;
     range_int<0, kI64ExclusiveEnd> checked_header;
-    if (!checked_header.try_set(header_len) || !range_int{write}.to(&result)) return 0;
+    if (!checked_header.try_set(header_len)) return 0;
+    result = write;
     trailing = total_len - header_len;
     __builtin_memmove(request + write, request + checked_header.index(), trailing);
     return result;
