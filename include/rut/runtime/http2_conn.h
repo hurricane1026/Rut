@@ -305,7 +305,7 @@ struct Http2Conn {
                                        u32 stream_id,
                                        u16 status,
                                        const hpack::Header* hdrs,
-                                       u32 nhdrs,
+                                       i64 nhdrs,
                                        const u8* body,
                                        i64 body_len);
 
@@ -315,7 +315,7 @@ struct Http2Conn {
                                                u32 stream_id,
                                                u16 status,
                                                const hpack::Header* hdrs,
-                                               u32 nhdrs,
+                                               i64 nhdrs,
                                                i64 body_len,
                                                bool end_stream);
 
@@ -325,7 +325,7 @@ struct Http2Conn {
                                                     u32 stream_id,
                                                     u16 status,
                                                     const hpack::Header* hdrs,
-                                                    u32 nhdrs,
+                                                    i64 nhdrs,
                                                     i64 representation_length);
 
 // --- Request bridge ---

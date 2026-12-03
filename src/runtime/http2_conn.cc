@@ -236,9 +236,11 @@ void Http2Conn::init_client() {
 // --- Response serialization ---
 
 namespace {
-[[nodiscard]] constexpr i64 hpack_string_length_octets(u32 value) {
+using HpackStringLength = range_int<0, UINT32_MAX + 1LL>;
+
+[[nodiscard]] constexpr i64 hpack_string_length_octets(HpackStringLength value) {
     constexpr auto kPrefixMax = (1 << 7) - 1;
-    const i64 kValue = range_int{value}.template to<i64>();
+    const i64 kValue = value.value();
     if (kValue < kPrefixMax) return 1;
     i64 n = 1;
     i64 remainder = kValue - kPrefixMax;
@@ -249,7 +251,8 @@ namespace {
     return n + 1;
 }
 
-[[nodiscard]] constexpr i64 hpack_field_overhead(u32 name_len, u32 value_len) {
+[[nodiscard]] constexpr i64 hpack_field_overhead(HpackStringLength name_len,
+                                                 HpackStringLength value_len) {
     return 1 + hpack_string_length_octets(name_len) + hpack_string_length_octets(value_len);
 }
 }  // namespace
@@ -271,8 +274,8 @@ namespace {
             !value_len.try_set(hs[i].value.len.value()))
             return 0;
         const auto field_size = name_len + value_len;
-        const i64 kWorst = o + field_size.template to<i64>() +
-                           hpack_field_overhead(name_len.to<u32>(), value_len.to<u32>());
+        const i64 kWorst =
+            o + field_size.template to<i64>() + hpack_field_overhead(name_len, value_len);
         if (kWorst > out_cap || kWorst - kFrameHeader.value() > kMaxAllowedFrameSize) return 0;
         const i64 kEncoded = hpack::encode_header(out + o, hs[i].name, hs[i].value);
         // kWorst is a complete write-before bound for encode_header.
@@ -334,12 +337,14 @@ namespace {
                                                    u32 stream_id,
                                                    u16 status,
                                                    const hpack::Header* hdrs,
-                                                   u32 nhdrs,
+                                                   i64 nhdrs,
                                                    const u8* body,
                                                    i64 body_len,
                                                    bool headers_only,
                                                    bool end_stream,
                                                    i64 advertised_length = -1) {
+    range_int<0, UINT32_MAX + 1LL> header_count;
+    if (!header_count.try_set(nhdrs)) return 0;
     // Encode the header block: :status, caller headers, then content-length when
     // there's a body. Sized for the bounded route-config header set + slack.
     u8 hblock[8192];
@@ -366,8 +371,11 @@ namespace {
     if (body_len < 0) return 0;
     const bool has_content_length = body_len > 0 || (headers_only && advertised_length >= 0);
     const i64 cl_value = headers_only && advertised_length >= 0 ? advertised_length : body_len;
-    const i64 kClReserve = has_content_length ? 14 + 19 + hpack_field_overhead(14, 19) : 0;
-    for (u32 i = 0; i < nhdrs; i++) {
+    const i64 kClReserve =
+        has_content_length
+            ? 14 + 19 + hpack_field_overhead(range_constant<14>(), range_constant<19>())
+            : 0;
+    for (i64 i = 0; i < header_count.value(); i++) {
         range_int<0, UINT32_MAX + 1LL> name_len;
         range_int<0, UINT32_MAX + 1LL> value_len;
         if (!name_len.try_set(hdrs[i].name.len.value()) ||
@@ -375,8 +383,7 @@ namespace {
             return 0;
         const auto field_size = name_len + value_len;
         const i64 kWorst = hb + field_size.template to<i64>() +
-                           hpack_field_overhead(name_len.to<u32>(), value_len.to<u32>()) +
-                           kClReserve;
+                           hpack_field_overhead(name_len, value_len) + kClReserve;
         if (kWorst > kCapacity.value()) return 0;
         // HTTP/2 header names MUST be lowercase (RFC 7540 §8.1.2); the route
         // config (or a proxied upstream) may hold mixed case (HTTP/1 tolerates it).
@@ -412,7 +419,8 @@ namespace {
         const auto kClLen = i64_to_dec(cl_value, clbuf);
         if (kClLen == 0) return 0;
         const auto field_size = range_int<14, 15>{} + range_int{kClLen};
-        const i64 kWorst = hb + field_size.template to<i64>() + hpack_field_overhead(14, kClLen);
+        const i64 kWorst = hb + field_size.template to<i64>() +
+                           hpack_field_overhead(range_constant<14>(), range_int{kClLen});
         if (kWorst > kCapacity.value()) return 0;  // (reserved above)
         const i64 kClEncoded =
             enc.encode(hblock + hb, Str{"content-length", 14}, Str{clbuf, kClLen});
@@ -461,7 +469,7 @@ namespace {
                                                u32 stream_id,
                                                u16 status,
                                                const hpack::Header* hdrs,
-                                               u32 nhdrs,
+                                               i64 nhdrs,
                                                i64 body_len,
                                                bool end_stream) {
     if (body_len < 0 || (body_len != 0 && end_stream)) return 0;
@@ -478,7 +486,7 @@ namespace {
                                                     u32 stream_id,
                                                     u16 status,
                                                     const hpack::Header* hdrs,
-                                                    u32 nhdrs,
+                                                    i64 nhdrs,
                                                     i64 representation_length) {
     if (representation_length < 0) return 0;
     auto staged = enc;
@@ -504,7 +512,7 @@ namespace {
                                        u32 stream_id,
                                        u16 status,
                                        const hpack::Header* hdrs,
-                                       u32 nhdrs,
+                                       i64 nhdrs,
                                        const u8* body,
                                        i64 body_len) {
     if (body_len < 0 || body_len > kMaxAllowedFrameSize) return 0;

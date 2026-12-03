@@ -2560,6 +2560,20 @@ TEST(http2_conn, invalid_body_lengths_leave_output_and_encoder_unchanged) {
     for (u8 value : output) CHECK_EQ(value, 0x5au);
 }
 
+TEST(http2_conn, negative_response_header_count_preserves_output_and_encoder) {
+    hpack::Encoder enc;
+    enc.init(4096);
+    u8 original[sizeof(enc)];
+    __builtin_memcpy(original, &enc, sizeof(enc));
+    u8 output[64];
+    __builtin_memset(output, 0x5a, sizeof(output));
+    CHECK_EQ(http2_write_response(output, sizeof(output), enc, 1, 200, nullptr, -1, nullptr, 0), 0);
+    CHECK_EQ(
+        http2_write_response_headers(output, sizeof(output), enc, 1, 200, nullptr, -1, 0, true), 0);
+    CHECK_EQ(__builtin_memcmp(original, &enc, sizeof(enc)), 0);
+    for (u8 value : output) CHECK_EQ(value, 0x5a);
+}
+
 // A header name too long to lowercase in http2_write_response's stack buffer must
 // be rejected (return 0 → the proxy answers 502) if it contains uppercase, rather
 // than forwarding an invalid uppercase HTTP/2 name. An all-lowercase long name is
