@@ -7,6 +7,8 @@ template <typename Backend>
 struct Arena;
 struct SlicePoolBackend;
 using SliceArena = Arena<SlicePoolBackend>;
+// Generated and native HTTP handler/helper calls carry request length as LLVM i32.
+using JitRequestLength = u32;  // RUT_32BIT: ABI generated HTTP handler request-length argument.
 struct CacheLocalState;
 struct CacheNotifyMessage;
 enum class CacheNotifyApplyResult : u8;
@@ -122,10 +124,10 @@ void rut_helper_req_http_version(const rut::u8* req_data,
 // Read parsed request flags. flag=0 returns keep-alive, flag=1 returns chunked,
 // flag=2 returns whether Content-Length was present, flag=3 returns HTTP/1.0,
 // flag=4 returns HTTP/1.1.
-rut::u8 rut_helper_req_flag(const rut::u8* req_data, rut::u32 req_len, rut::u8 flag);
+rut::u8 rut_helper_req_flag(const rut::u8* req_data, rut::JitRequestLength req_len, rut::u8 flag);
 
 // Extract HTTP method from raw request. Returns HttpMethod enum value.
-rut::u8 rut_helper_req_method(const rut::u8* req_data, rut::u32 req_len);
+rut::u8 rut_helper_req_method(const rut::u8* req_data, rut::JitRequestLength req_len);
 
 // Look up a request header by name (case-insensitive).
 // Returns Optional(Str): *out_has_value = 1 if found, 0 if not.
@@ -274,7 +276,7 @@ rut::u64 rut_helper_req_content_length(const rut::u8* req_data, rut::u32 req_len
 // req_* helpers in that invocation share a single parse instead of each
 // re-parsing the request. Priming on every entry also prevents a reused
 // request buffer from aliasing a previous request's cached parse.
-void rut_helper_parse_prime(const rut::u8* req_data, rut::u32 req_len);
+void rut_helper_parse_prime(const rut::u8* req_data, rut::JitRequestLength req_len);
 
 // Clear the primed parse cache at handler exit so a primed parse never
 // outlives its invocation (see rut_helper_parse_prime). The JIT emits one

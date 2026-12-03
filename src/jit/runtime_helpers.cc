@@ -166,7 +166,7 @@ const ParseCache& parse_cached(const u8* data, u32 len) {
 
 }  // namespace
 
-void rut_helper_parse_prime(const u8* req_data, u32 req_len) {
+void rut_helper_parse_prime(const u8* req_data, JitRequestLength req_len) {
     t_time_cache.valid = false;  // fresh "now" per invocation
     // Parse once for this invocation and mark the cache primed so the
     // following req_* helper calls reuse it.
@@ -345,7 +345,7 @@ void rut_helper_req_http_version(const u8* req_data,
     }
 }
 
-u8 rut_helper_req_flag(const u8* req_data, u32 req_len, u8 flag) {
+u8 rut_helper_req_flag(const u8* req_data, JitRequestLength req_len, u8 flag) {
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return 0;
     const ParsedRequest& req = pc.req;
@@ -357,7 +357,7 @@ u8 rut_helper_req_flag(const u8* req_data, u32 req_len, u8 flag) {
     return 0;
 }
 
-u8 rut_helper_req_method(const u8* req_data, u32 req_len) {
+u8 rut_helper_req_method(const u8* req_data, JitRequestLength req_len) {
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (pc.ok) return static_cast<u8>(pc.req.method);
 
