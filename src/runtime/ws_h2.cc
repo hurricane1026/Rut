@@ -155,14 +155,16 @@ bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, P
 [[nodiscard]] bool ws_h2_accept(WsH2Session& session,
                                 SlicePool& pool,
                                 const Header* headers,
-                                u32 count) {
+                                i64 count) {
+    range_int<0, UINT32_MAX + 1LL> header_count;
+    if (!header_count.try_set(count)) return false;
     auto& c = session.callback;
     if (session.ready || !ws_accept_deflate_response(headers, count, &c.ws_upstream_deflate))
         return false;
     range_int<1, kWsMaxMessageCapacity + 1> message_cap;
     if (!message_cap.try_set(c.ws_max_message_size)) return false;
     Str selected{};
-    for (u32 i = 0; i < count; ++i)
+    for (i64 i = 0; i < header_count.value(); ++i)
         if (header_is(headers[i].name, lit_str("sec-websocket-protocol")))
             selected = headers[i].value;
     if (c.ws_subprotocol.len.value() && !selected.eq(c.ws_subprotocol)) return false;
@@ -242,10 +244,11 @@ bool ws_h2_open(GrpcExchange& exchange) {
     return true;
 }
 
-[[nodiscard]] static bool ws_h2_valid_output(const WsH2Session& session, u32 index) {
-    if (index >= 2) return false;
-    const i64 length = session.output_length[index];
-    const i64 offset = session.output_offset[index];
+[[nodiscard]] static bool ws_h2_valid_output(const WsH2Session& session, i64 index) {
+    range_int<0, 2> slot;
+    if (!slot.try_set(index)) return false;
+    const i64 length = session.output_length[slot.index()];
+    const i64 offset = session.output_offset[slot.index()];
     if (session.output_capacity() == 0) return !session.ready && length == 0 && offset == 0;
     if (session.output_capacity() != SlicePool::kSliceSize &&
         session.output_capacity() != SlicePool::kBulkSliceSize)

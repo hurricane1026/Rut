@@ -6,7 +6,7 @@ namespace rut {
 struct GrpcExchange;
 struct RouteEntry;
 struct WsH2Session;
-[[nodiscard]] bool ws_h2_accept(WsH2Session&, SlicePool&, const Header*, u32);
+[[nodiscard]] bool ws_h2_accept(WsH2Session&, SlicePool&, const Header*, i64);
 
 // A callback context belongs to one WebSocket stream, never to the multiplexed
 // socket. The embedded Connection supplies the existing helper ABI, peer facts,
@@ -19,7 +19,7 @@ struct WsH2Session {
 private:
     i64 output_capacity_ = 0;   // physical slice capacity fixed at allocation
     i64 message_capacity_ = 0;  // accepted message limit fixed at allocation
-    friend bool ws_h2_accept(WsH2Session&, SlicePool&, const Header*, u32);
+    friend bool ws_h2_accept(WsH2Session&, SlicePool&, const Header*, i64);
 
 public:
     [[nodiscard]] i64 output_capacity() const { return output_capacity_; }

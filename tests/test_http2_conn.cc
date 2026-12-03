@@ -95,6 +95,18 @@ struct WsH2Fixture {
     }
 };
 
+TEST(http2_websocket, accept_rejects_invalid_header_count_without_allocation) {
+    WsH2Fixture f;
+    f.x->ws = ws_h2_create(f.pool, f.route, *f.down);
+    REQUIRE(f.x->ws != nullptr);
+    const auto available = f.pool.available();
+    CHECK_FALSE(ws_h2_accept(*f.x->ws, f.pool, nullptr, -1));
+    CHECK_FALSE(ws_h2_accept(
+        *f.x->ws, f.pool, nullptr, (range_int{UINT32_MAX} + range_constant<1>()).value()));
+    CHECK_FALSE(f.x->ws->ready);
+    CHECK_EQ(f.pool.available(), available);
+}
+
 TEST(http2_websocket, stream_context_waits_for_acceptance_and_owns_peer_facts) {
     WsH2Fixture f;
     REQUIRE(f.start());
