@@ -10786,7 +10786,7 @@ void h2_proxy_finish(Loop* loop,
             h2_proxy_fail(loop, conn, 502);
             return;
         }
-        http_cache_complete(conn, conn.upstream_recv_buf.data(), static_cast<u32>(total_len));
+        http_cache_complete(conn, conn.upstream_recv_buf.data(), total_len);
     }
     constexpr u32 kMaxForwardHeaders =
         wrapping_add(range_int{kMaxHeaders}.template to<u32>(),
