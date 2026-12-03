@@ -3603,10 +3603,10 @@ static FrontendResult<HirExpr> analyze_expr(const AstExpr& expr,
                                             const HirLocal* locals,
                                             u32 local_count,
                                             const MatchPayloadBinding* binding);
-static bool is_static_for_iter_expr(const HirExpr& expr,
-                                    const HirLocal* locals,
-                                    u32 local_count,
-                                    u32 depth = 0);
+[[nodiscard]] static bool is_static_for_iter_expr(const HirExpr& expr,
+                                                  const HirLocal* locals,
+                                                  i64 local_count,
+                                                  i64 depth = 0);
 static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                                                        HirRoute* route,
                                                        const HirModule& mod,
@@ -14039,31 +14039,43 @@ static FrontendResult<HirExpr> analyze_expr(const AstExpr& expr,
     return result;
 }
 
-static bool is_static_for_iter_expr(const HirExpr& expr,
-                                    const HirLocal* locals,
-                                    u32 local_count,
-                                    u32 depth) {
-    if (depth > local_count + HirRoute::kMaxLocals) return false;
+[[nodiscard]] static bool is_static_for_iter_expr(const HirExpr& expr,
+                                                  const HirLocal* locals,
+                                                  i64 local_count,
+                                                  i64 depth) {
+    constexpr i64 kMaxLocals = range_constant<HirRoute::kMaxLocals>().value();
+    range_int<0, kMaxLocals + 1> count;
+    range_int<0, kMaxLocals * 2 + 1> admitted_depth;
+    if (!count.try_set(local_count) || !admitted_depth.try_set(depth) ||
+        depth > (count + range_constant<kMaxLocals>()).value())
+        return false;
     if (expr.kind == HirExprKind::ArrayLit) return true;
     if (expr.kind != HirExprKind::LocalRef) return false;
-    for (u32 i = 0; i < local_count; i++) {
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
+    for (i64 i = 0; i < count.value(); i++) {
         if (locals[i].ref_index == expr.local_index)
-            return is_static_for_iter_expr(locals[i].init, locals, local_count, depth + 1);
+            return is_static_for_iter_expr(locals[i].init, locals, local_count, next_depth);
     }
     return false;
 }
 
-static bool static_for_iter_len(
-    const HirExpr& expr, const HirLocal* locals, u32 local_count, u32 depth, u32* len) {
-    if (depth > local_count + HirRoute::kMaxLocals) return false;
+[[nodiscard]] static bool static_for_iter_len(
+    const HirExpr& expr, const HirLocal* locals, i64 local_count, i64 depth, i64* len) {
+    constexpr i64 kMaxLocals = range_constant<HirRoute::kMaxLocals>().value();
+    range_int<0, kMaxLocals + 1> count;
+    range_int<0, kMaxLocals * 2 + 1> admitted_depth;
+    if (!count.try_set(local_count) || !admitted_depth.try_set(depth) ||
+        depth > (count + range_constant<kMaxLocals>()).value())
+        return false;
     if (expr.kind == HirExprKind::ArrayLit) {
         *len = expr.args.len;
         return true;
     }
     if (expr.kind != HirExprKind::LocalRef) return false;
-    for (u32 i = 0; i < local_count; i++) {
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
+    for (i64 i = 0; i < count.value(); i++) {
         if (locals[i].ref_index == expr.local_index)
-            return static_for_iter_len(locals[i].init, locals, local_count, depth + 1, len);
+            return static_for_iter_len(locals[i].init, locals, local_count, next_depth, len);
     }
     return false;
 }
@@ -22547,7 +22559,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             if (!loop.body.steps.push(step))
                 return frontend_error(FrontendError::TooManyItems, bstmt.span);
             const HirForLoop& nested_loop = route->for_loops[nested.value()];
-            u32 nested_iter_len = 0;
+            i64 nested_iter_len = 0;
             if (nested_loop.body.has_term &&
                 static_for_iter_len(nested_loop.iter_expr,
                                     route->locals.data,
