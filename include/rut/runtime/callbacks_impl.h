@@ -516,7 +516,9 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
         total += range_int{weights[i]}.template to<i64>();
         if (best == count || current[i] > current[best]) best = i;
     }
-    range_int<0, 524281> bounded_total;
+    constexpr i64 kMaxWeight = UINT16_MAX;
+    constexpr i64 kMaxWeightedTotal = i64{UpstreamTarget::kMaxBackends} * kMaxWeight + 1;
+    range_int<0, kMaxWeightedTotal> bounded_total;
     if (!bounded_total.try_set(total) ||
         !(range_int{current[best]} - bounded_total).to(&current[best]))
         return count;
