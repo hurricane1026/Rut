@@ -1966,7 +1966,8 @@ u32 IoUringBackend::wait(IoEvent* events,
                  response_deadline_copy_owner(conn, target.episode, aux));
             const i64 copy_begin = logical_commit ? conn.buffered_response_len() : 0;
             const bool committed = logical_commit && conn.response_body_tail.commit(cqe->res);
-            i32 direct_result = logical_commit && !committed ? -EOVERFLOW : cqe->res;
+            auto direct_result = range_int{cqe->res};
+            if (logical_commit && !committed) direct_result = range_constant<-EOVERFLOW>();
             if (committed) {
                 events[count].copy_witness =
                     deadline_copy_eligible ? IoEventCopyWitness::Full : IoEventCopyWitness::Invalid;
@@ -1991,14 +1992,14 @@ u32 IoUringBackend::wait(IoEvent* events,
             // release was frozen, just like a natural canceled receive target.
             if (cqe->res > 0 && conn.response_read_deadline_post_commit_terminal_pending &&
                 conn.upstream_recv_cancel_inflight && conn.upstream_recv_terminal_stale) {
-                direct_result = -ECANCELED;
+                direct_result = range_constant<-ECANCELED>();
                 events[count].copy_witness = IoEventCopyWitness::None;
             }
             conn.chain_direct_recv_owner = {};
             conn.upstream_recv_direct_armed = false;
             events[count].conn_id = conn_id;
             events[count].type = type;
-            events[count].result = direct_result;
+            events[count].result = direct_result.to<decltype(events[count].result)>();
             events[count].buf_id = 0;
             events[count].has_buf = 0;
             events[count].more = 0;
