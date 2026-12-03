@@ -413,7 +413,11 @@ struct IoUringBackend {
 
     // Submit a connect to upstream.
     // Returns false if SQ is full (no SQE submitted).
-    bool add_connect(i32 fd, u32 conn_id, const void* addr, u32 addr_len, u32 upstream_episode = 1);
+    [[nodiscard]] bool add_connect(decltype(io_uring_sqe::fd) fd,
+                                   i64 conn_id,
+                                   const void* addr,
+                                   i64 addr_len,
+                                   i64 upstream_episode = 1);
 
     // Submit IORING_OP_TIMEOUT for a JIT handler yield. ms granularity —
     // the timespec storage lives on the Connection because the kernel

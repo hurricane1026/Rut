@@ -383,6 +383,18 @@ TEST(slice_pool_discard, refuses_free_misaligned_foreign_and_bulk_pointers) {
 // Real loop: trim, reuse, activity, non-whitelisted states
 // ---------------------------------------------------------------------------
 
+TEST(iouring_connect, invalid_signed_inputs_fail_before_reserving_sqe) {
+    IoUringBackend backend{};
+    backend.connection_capacity = 1;
+    CHECK_FALSE(backend.add_connect(-1, -1, nullptr, 0, 1));
+    CHECK_FALSE(backend.add_connect(-1, 1LL << 32, nullptr, 0, 1));
+    CHECK_FALSE(backend.add_connect(-1, 0, nullptr, -1, 1));
+    CHECK_FALSE(backend.add_connect(-1, 0, nullptr, 1LL << 32, 1));
+    CHECK_FALSE(backend.add_connect(-1, 0, nullptr, 0, -1));
+    CHECK_FALSE(backend.add_connect(-1, 0, nullptr, 0, 1LL << 32));
+    CHECK_EQ(backend.pending, 0);
+}
+
 TEST(iouring_idle_trim, connection_json_arena_uses_pool_and_quotes_escapes) {
     TrimRig r;
     if (!r.init(2, false)) SKIP("io_uring or process_madvise unavailable");

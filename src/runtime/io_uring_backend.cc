@@ -1103,9 +1103,16 @@ bool IoUringBackend::add_send_upstream(
     return true;
 }
 
-bool IoUringBackend::add_connect(
-    i32 fd, u32 conn_id, const void* addr, u32 addr_len, u32 upstream_episode) {
-    if (conn_id >= connection_capacity || !valid_upstream_episode(upstream_episode)) return false;
+[[nodiscard]] bool IoUringBackend::add_connect(decltype(io_uring_sqe::fd) fd,
+                                               i64 conn_id,
+                                               const void* addr,
+                                               i64 addr_len,
+                                               i64 upstream_episode) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_conn, bounded_address;
+    range_int<1, __int128_t{kIoUserDataMaxUpstreamEpisode} + 1> bounded_episode;
+    if (!bounded_conn.try_set(conn_id) || conn_id >= connection_capacity ||
+        !bounded_address.try_set(addr_len) || !bounded_episode.try_set(upstream_episode))
+        return false;
     io_uring_sqe* sqe = get_sqe_flushing();
     if (!sqe) return false;
 
@@ -1113,9 +1120,11 @@ bool IoUringBackend::add_connect(
     sqe->opcode = IORING_OP_CONNECT;
     sqe->fd = fd;
     sqe->addr = reinterpret_cast<u64>(addr);
-    sqe->off = addr_len;  // connect uses off field for addrlen
+    sqe->off = bounded_address.to_u64();  // connect uses off field for addrlen
     sqe->user_data =
-        encode_upstream_user_data(conn_id, IoEventType::UpstreamConnect, upstream_episode);
+        encode_upstream_user_data(bounded_conn.to<decltype(UpstreamEventToken::conn_id)>(),
+                                  IoEventType::UpstreamConnect,
+                                  bounded_episode.to<decltype(UpstreamEventToken::episode)>());
 
     sqe_advance_tail(sq_tail);
     pending++;
