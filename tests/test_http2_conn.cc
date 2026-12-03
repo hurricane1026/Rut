@@ -3182,6 +3182,20 @@ TEST(h2_serving, owned_response_rejects_invalid_signed_lengths) {
                                         nullptr));
 }
 
+TEST(h2_serving, deferred_forward_rejects_invalid_synth_length) {
+    H2Dispatch<FakeH2Loop> d{nullptr, nullptr, nullptr, 0, 0, false};
+    ParsedRequest req{};
+    CHECK_FALSE(h2_defer_prepared_forward(d, 1, req, nullptr, 0, nullptr, -1));
+    CHECK_FALSE(h2_defer_prepared_forward(
+        d,
+        1,
+        req,
+        nullptr,
+        0,
+        nullptr,
+        (range_constant<Http2Conn::kBodySynthCap>() + range_constant<1>()).value()));
+}
+
 TEST(h2_serving, data_callback_rejects_invalid_lengths_without_mutation) {
     Http2Conn h2;
     h2.init();

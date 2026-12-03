@@ -996,15 +996,16 @@ bool h2_defer_prepared_forward(H2Dispatch<Loop>& d,
                                const RouteConfig* cfg,
                                u16 upstream_id,
                                const u8* synth,
-                               u32 synth_len,
+                               i64 synth_len,
                                bool replace_owned_async = false) {
+    range_int<0, range_constant<Http2Conn::kBodySynthCap>().value() + 1> length;
+    if (!length.try_set(synth_len)) return false;
     Http2Conn* h2 = d.conn->h2;
     const bool async_conflict =
         h2->async_stream != 0 && (!replace_owned_async || h2->async_stream != stream_id);
-    if (h2->pending_stream != 0 || async_conflict || d.conn->h2_proxy_synth_quarantined ||
-        synth_len > Http2Conn::kBodySynthCap)
+    if (h2->pending_stream != 0 || async_conflict || d.conn->h2_proxy_synth_quarantined)
         return false;
-    for (u32 i = 0; i < synth_len; i++) h2->pending_synth[i] = synth[i];
+    for (i64 i = 0; i < length.value(); i++) h2->pending_synth[i] = synth[i];
     h2->pending_stream = stream_id;
     h2->pending_is_head = req.method == HttpMethod::HEAD;
     h2->pending_body_start = synth_len;
