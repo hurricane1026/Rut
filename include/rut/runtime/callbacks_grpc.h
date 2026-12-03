@@ -66,7 +66,7 @@ template <typename Loop>
 void h1ws_h2_received(void*, Connection&, IoEvent);
 [[nodiscard]] inline i64 h1ws_h2_response(Connection&, const hpack::Header*, i64, bool, u8*, i64);
 
-inline GrpcExchange* grpc_find(Http2Conn& h, u32 id) {
+[[nodiscard]] inline GrpcExchange* grpc_find(Http2Conn& h, Http2WireStreamId id) {
     for (auto* x : h.grpc.streams)
         if (x && (h.grpc.upstream ? x->upstream_stream : x->downstream_stream) == id) return x;
     return nullptr;

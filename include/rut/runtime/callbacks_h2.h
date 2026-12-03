@@ -32,7 +32,7 @@
 #include <string.h>  // memmove
 
 namespace rut {
-inline u16 h2_forward_failure_status(Http2Conn& h2, Http2WireStreamId sid) {
+[[nodiscard]] inline u16 h2_forward_failure_status(Http2Conn& h2, Http2WireStreamId sid) {
     const auto* stream = h2.find_stream(sid);
     return stream && stream->websocket_open_error ? stream->websocket_open_error : 503;
 }
@@ -176,7 +176,7 @@ struct H2Dispatch {
           close_after_process(close_after_process_) {}
 };
 
-inline GrpcExchange* grpc_find(Http2Conn&, Http2WireStreamId);
+[[nodiscard]] inline GrpcExchange* grpc_find(Http2Conn&, Http2WireStreamId);
 template <typename Loop>
 [[nodiscard]] bool grpc_start(Loop*,
                               Connection&,
@@ -1446,7 +1446,7 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
 
     JitDispatchOutcome kOutcome =
         invoke_jit_handler(route->fn,
-                           static_cast<void*>(d.conn),
+                           d.conn,
                            *ctx,
                            synth,
                            bounded_synth.to<decltype(Http2Conn::async_synth_len)>(),
