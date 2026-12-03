@@ -32,7 +32,7 @@
 #include <string.h>  // memmove
 
 namespace rut {
-inline u16 h2_forward_failure_status(Http2Conn& h2, u32 sid) {
+inline u16 h2_forward_failure_status(Http2Conn& h2, Http2WireStreamId sid) {
     const auto* stream = h2.find_stream(sid);
     return stream && stream->websocket_open_error ? stream->websocket_open_error : 503;
 }
@@ -173,11 +173,11 @@ struct H2Dispatch {
           close_after_process(close_after_process_) {}
 };
 
-inline GrpcExchange* grpc_find(Http2Conn&, u32);
+inline GrpcExchange* grpc_find(Http2Conn&, Http2WireStreamId);
 template <typename Loop>
 bool grpc_start(Loop*,
                 Connection&,
-                u32,
+                Http2WireStreamId,
                 const RouteConfig*,
                 u16,
                 const hpack::Header*,
@@ -210,7 +210,7 @@ void grpc_refresh_timer(Loop*, Connection&);
 // the engine's stream state), and after kMaxStreams slots have ever been used
 // alloc_stream — which only reuses Closed slots — starts refusing new streams on a
 // long-lived keep-alive connection even though none are active.
-inline void h2_close_stream(Http2Conn* h2, u32 stream_id) {
+inline void h2_close_stream(Http2Conn* h2, Http2WireStreamId stream_id) {
     if (Http2Stream* s = h2->find_stream(stream_id)) {
         // We've serialized our END_STREAM response. If the peer already finished
         // its side (HalfClosedRemote), the stream is fully closed and its slot is
@@ -359,7 +359,7 @@ enum class H2PumpStatus : u8 { Blocked, Produced, Invalid };
 
 template <typename Loop>
 bool h2_stage_owned_response(H2Dispatch<Loop>& d,
-                             u32 stream_id,
+                             Http2WireStreamId stream_id,
                              u16 status,
                              const hpack::Header* hdrs,
                              u32 nhdrs,
@@ -463,7 +463,7 @@ inline void h2_commit_owned_hpack(H2Dispatch<Loop>& d) {
 
 template <typename Loop>
 void h2_emit_response(H2Dispatch<Loop>& d,
-                      u32 stream_id,
+                      Http2WireStreamId stream_id,
                       u16 status,
                       const hpack::Header* hdrs,
                       u32 nhdrs,
@@ -522,12 +522,14 @@ void h2_emit_response(H2Dispatch<Loop>& d,
 
 // Append a status-only response (HEADERS with :status, END_STREAM).
 template <typename Loop>
-void h2_emit_status(H2Dispatch<Loop>& d, u32 stream_id, u16 status) {
+void h2_emit_status(H2Dispatch<Loop>& d, Http2WireStreamId stream_id, u16 status) {
     h2_emit_response(d, stream_id, status, nullptr, 0, nullptr, 0);
 }
 
 template <typename Loop>
-void h2_emit_rate_limit(H2Dispatch<Loop>& d, u32 stream_id, const RateLimitDecision& decision) {
+void h2_emit_rate_limit(H2Dispatch<Loop>& d,
+                        Http2WireStreamId stream_id,
+                        const RateLimitDecision& decision) {
     if (!decision.retry_known) {
         h2_emit_status(d, stream_id, 429);
         return;
@@ -740,7 +742,7 @@ inline void h2_clear_async(Http2Conn& h2);
 
 template <typename Loop>
 [[nodiscard]] bool h2_park_local_outcome(H2Dispatch<Loop>& d,
-                                         u32 stream_id,
+                                         Http2WireStreamId stream_id,
                                          const JitDispatchOutcome& o,
                                          const RouteConfig* cfg,
                                          bool is_head,
@@ -982,7 +984,7 @@ template <typename Loop>
 // still use the existing no-body proxy path without invoking the handler twice.
 template <typename Loop>
 bool h2_defer_prepared_forward(H2Dispatch<Loop>& d,
-                               u32 stream_id,
+                               Http2WireStreamId stream_id,
                                const ParsedRequest& req,
                                const RouteConfig* cfg,
                                u16 upstream_id,
@@ -1023,7 +1025,7 @@ bool h2_defer_prepared_forward(H2Dispatch<Loop>& d,
 // response. Shared by the immediate and async-resume paths.
 template <typename Loop>
 void h2_emit_outcome(H2Dispatch<Loop>& d,
-                     u32 stream_id,
+                     Http2WireStreamId stream_id,
                      const JitDispatchOutcome& o,
                      const RouteConfig* cfg,
                      bool is_head) {
@@ -1251,7 +1253,7 @@ inline u32 h2_stash_synth(Http2Conn& h2, const u8* synth, u32 synth_len) {
 // answers 503.
 template <typename Loop>
 bool h2_suspend_timer(H2Dispatch<Loop>& d,
-                      u32 stream_id,
+                      Http2WireStreamId stream_id,
                       jit::HandlerFn fn,
                       const JitDispatchOutcome& o,
                       const RouteConfig* cfg,
@@ -1312,7 +1314,7 @@ bool h2_suspend_timer(H2Dispatch<Loop>& d,
 // batch flushes. Returns false when a stream is already suspended → caller 503s.
 template <typename Loop>
 bool h2_suspend_proxy(H2Dispatch<Loop>& d,
-                      u32 stream_id,
+                      Http2WireStreamId stream_id,
                       const RouteConfig* cfg,
                       u16 upstream_id,
                       const u8* synth,
@@ -1359,7 +1361,7 @@ struct H2PasswordTaskGuard {
 // not supported over h2 yet → 503.
 template <typename Loop>
 void h2_invoke_emit(H2Dispatch<Loop>& d,
-                    u32 stream_id,
+                    Http2WireStreamId stream_id,
                     const RouteEntry* route,
                     const RouteParam* params,
                     i64 param_count,
@@ -1600,7 +1602,7 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
 // pending_synth holds headers plus DATA; otherwise it holds only headers and
 // pending_body_len is used for Content-Length validation.
 template <typename Loop>
-void h2_finish_body(H2Dispatch<Loop>& d, u32 stream_id) {
+void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
     if (d.close_after_process) return;
     Http2Conn* h2 = d.conn->h2;
     if (h2->pending_overflow) {
@@ -2267,7 +2269,10 @@ void h2_on_data_cb(void* ctx,
 // cancelled. The timer/upstream are armed only AFTER process() returns, so at RST
 // time there is no in-flight I/O to undo; the config epoch pinned for the suspend
 // is released by the post-process path once async_stream is clear.
-inline void h2_on_reset_cb(void* ctx, Http2Conn& c, u32 stream_id, Http2Error /*err*/) {
+inline void h2_on_reset_cb(void* ctx,
+                           Http2Conn& c,
+                           Http2WireStreamId stream_id,
+                           Http2Error /*err*/) {
     (void)ctx;
     if (c.async_stream != 0 && c.async_stream == stream_id) h2_clear_async(c);
     if (c.pending_stream == stream_id) h2_clear_pending(c);
@@ -2282,7 +2287,7 @@ inline void h2_on_reset_cb(void* ctx, Http2Conn& c, u32 stream_id, Http2Error /*
 }
 
 template <typename Loop>
-void h2_on_reset_dispatch_cb(void* ctx, Http2Conn& c, u32 stream_id, Http2Error err) {
+void h2_on_reset_dispatch_cb(void* ctx, Http2Conn& c, Http2WireStreamId stream_id, Http2Error err) {
     auto* d = static_cast<H2Dispatch<Loop>*>(ctx);
     if (auto* passwords = request_password_gateway(d->loop))
         passwords->cancel_request(d->conn->id, password_h2_generation(stream_id));
@@ -2408,7 +2413,7 @@ void on_h2_sent(void* lp, Connection& conn, IoEvent ev) {
     if (conn.h2) h2ws_open_sessions(loop, conn);
     if (conn.h2 && conn.h2->outbound_stream != 0) {
         if (conn.h2->outbound_final_staged) {
-            const u32 stream_id = conn.h2->outbound_stream;
+            const Http2WireStreamId stream_id = conn.h2->outbound_stream;
             h2_close_stream(conn.h2, stream_id);
             if (conn.h2->queued_stream != 0) {
                 h2_promote_queued(*conn.h2);
