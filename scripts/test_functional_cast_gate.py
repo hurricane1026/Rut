@@ -11,6 +11,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MESSAGE = 'narrowing numeric functional casts are prohibited'
+ARITHMETIC_MESSAGE = 'integer arithmetic result may not fit the destination'
 
 
 def run(command, cwd):
@@ -38,7 +39,11 @@ def main():
                           'constexpr I a = 24, b = 8;\n'
                           'constexpr U old_value = U{\n'
                           '    a - b\n'
-                          '};\n')
+                          '};\n'
+                          'U legacy_arithmetic(I value) {\n'
+                          '    return value +\n'
+                          '         1;\n'
+                          '}\n')
         bench = root / 'bench' / 'probe.cc'
         bench.write_text("using U = unsigned; constexpr U zero = U{'0'};\n")
         commands = [{'directory': str(root), 'file': str(source),
@@ -54,7 +59,8 @@ def main():
         driver = [sys.executable, str(root / 'scripts' / 'check_u64_to_i64.py'),
                   str(root / 'build'), str(args.plugin.resolve()), '--clang', args.clang,
                   '--jobs', '1', '--cast-base', 'HEAD', '--functional-cast-base', 'HEAD',
-                  '--strict-bench-casts']
+                  '--arithmetic-narrowing-base', 'HEAD', '--strict-bench-casts']
+        original_source = source.read_text()
         baseline = run(driver, root)
         if baseline.returncode or f'0 prohibited casts (1 found): {MESSAGE}' not in baseline.stdout:
             raise RuntimeError('existing functional baseline or safe bench literal failed:\n' +
@@ -73,7 +79,20 @@ def main():
         strict = run(driver, root)
         if strict.returncode != 1 or f'1 prohibited casts (2 found): {MESSAGE}' not in strict.stdout:
             raise RuntimeError('strict bench cast did not fail:\n' + strict.stdout + strict.stderr)
-    print('Functional cast driver selftest passed: baseline, changed cast and operand, strict bench')
+        bench.write_text(bench.read_text().split('using I =')[0])
+        source.write_text(original_source.replace('         1;', '         2;'))
+        arithmetic = run(driver, root)
+        if arithmetic.returncode != 1 or not any(
+            row.startswith('src/probe.cc:7:') and row.endswith(ARITHMETIC_MESSAGE)
+            for row in arithmetic.stdout.splitlines()
+        ):
+            raise RuntimeError('changed arithmetic operand did not fail:\n' +
+                               arithmetic.stdout + arithmetic.stderr)
+        source.write_text(original_source.replace('U legacy_arithmetic', 'I legacy_arithmetic'))
+        widened = run(driver, root)
+        if widened.returncode:
+            raise RuntimeError('widened arithmetic was rejected:\n' + widened.stdout + widened.stderr)
+    print('Numeric conversion driver selftest passed: baseline, changed casts and arithmetic, strict bench')
 
 
 if __name__ == '__main__':

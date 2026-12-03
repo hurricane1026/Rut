@@ -164,6 +164,8 @@ def main():
                         help='write native arithmetic sites that need a proof')
     parser.add_argument('--require-arithmetic-proofs', action='store_true',
                         help='fail on unannotated native arithmetic in the audit scope')
+    parser.add_argument('--arithmetic-narrowing-base',
+                        help='reject arithmetic results narrowed on lines changed since this commit')
     parser.add_argument('--overflow-base',
                         help='audit checked arithmetic and mutable scalar references since the merge base')
     parser.add_argument('--signed-buffer-base',
@@ -240,6 +242,8 @@ def main():
                                if args.functional_cast_base else cast_changed)
     signed_buffer_changed = (changed_source_lines(args.signed_buffer_base)
                              if args.signed_buffer_base else {})
+    narrowing_changed = (changed_source_lines(args.arithmetic_narrowing_base)
+                         if args.arithmetic_narrowing_base else {})
     nodiscard_changed = (changed_source_lines(args.nodiscard_base, check_deleted_attributes=True)
                          if args.nodiscard_base else {})
     base = (subprocess.check_output(['git', 'merge-base', args.overflow_base, 'HEAD'],
@@ -430,9 +434,14 @@ def main():
         note = next((entry.strip().decode() for entry in lines[max(0, line - 2):line]
                      if RANGE_COMMENT.search(entry)), None)
         rows.append(f'{path.relative_to(ROOT)}:{line}:{col}: {note or message}\n')
-        if args.require_arithmetic_proofs and not note and (
+        first, last = (span[0], span[2]) if span else (line, line)
+        enforce_narrowing = message == NARROWING_MESSAGE and any(
+            interval and interval.start <= last and first < interval.stop
+            for interval in narrowing_changed.get(path, ())
+        )
+        if enforce_narrowing or (args.require_arithmetic_proofs and not note and (
             not base or any(line in interval for interval in changed.get(path, ()))
-        ):
+        )):
             failures.append((path, line, col, span, message))
     if args.arithmetic_inventory:
         args.arithmetic_inventory.write_text(''.join(rows))

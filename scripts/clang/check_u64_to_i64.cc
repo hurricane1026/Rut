@@ -644,15 +644,11 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         return result;
     }
 
-    void report(SourceLocation loc, bool narrowing = false) const {
+    void report(SourceLocation loc) const {
         if (context.getSourceManager().isInSystemHeader(loc)) return;
         auto& diagnostics = context.getDiagnostics();
-        const auto id = narrowing
-                            ? diagnostics.getCustomDiagID(
-                                  DiagnosticsEngine::Warning,
-                                  "integer arithmetic result may not fit the destination")
-                            : diagnostics.getCustomDiagID(DiagnosticsEngine::Warning,
-                                                          "integer arithmetic needs a range proof");
+        const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning,
+                                                    "integer arithmetic needs a range proof");
         diagnostics.Report(loc, id);
     }
 
@@ -843,8 +839,13 @@ public:
         if (!op || !arithmetic(op->getOpcode()) || !op->getType()->isIntegerType() ||
             !cast->getType()->isIntegerType())
             return true;
-        if (!fits(expr_range(op, op->getType()), type_range(cast->getType())))
-            report(cast->getExprLoc(), true);
+        if (!fits(expr_range(op, op->getType()), type_range(cast->getType()))) {
+            auto& diagnostics = context.getDiagnostics();
+            const auto id = diagnostics.getCustomDiagID(
+                DiagnosticsEngine::Warning,
+                "integer arithmetic result may not fit the destination");
+            diagnostics.Report(cast->getExprLoc(), id) << cast->getSourceRange();
+        }
         return true;
     }
 
