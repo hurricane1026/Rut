@@ -21,7 +21,7 @@ bool bytes_eq(const u8* a, const u8* b, u32 n) {
 TEST(hpack_int, c1_1_small_value_5bit) {
     // C.1.1: 10 encoded with a 5-bit prefix fits in the prefix → 0x0a.
     u8 buf[8];
-    u32 n = hpack::encode_integer(buf, 10, 5, 0x00);
+    i64 n = hpack::encode_integer(buf, 10, 5, 0x00);
     CHECK_EQ(n, 1u);
     CHECK_EQ(buf[0], 0x0a);
     i64 v = 0;
@@ -32,7 +32,7 @@ TEST(hpack_int, c1_1_small_value_5bit) {
 TEST(hpack_int, c1_2_multibyte_5bit) {
     // C.1.2: 1337 with a 5-bit prefix → 0x1f 0x9a 0x0a.
     u8 buf[8];
-    u32 n = hpack::encode_integer(buf, 1337, 5, 0x00);
+    i64 n = hpack::encode_integer(buf, 1337, 5, 0x00);
     CHECK_EQ(n, 3u);
     const u8 want[] = {0x1f, 0x9a, 0x0a};
     CHECK(bytes_eq(buf, want, 3));
@@ -44,7 +44,7 @@ TEST(hpack_int, c1_2_multibyte_5bit) {
 TEST(hpack_int, c1_3_full_byte_prefix) {
     // C.1.3: 42 with an 8-bit prefix → 0x2a.
     u8 buf[8];
-    u32 n = hpack::encode_integer(buf, 42, 8, 0x00);
+    i64 n = hpack::encode_integer(buf, 42, 8, 0x00);
     CHECK_EQ(n, 1u);
     CHECK_EQ(buf[0], 0x2a);
     i64 v = 0;
@@ -55,7 +55,7 @@ TEST(hpack_int, c1_3_full_byte_prefix) {
 TEST(hpack_int, prefix_flag_bits_preserved) {
     // The high (8 - prefix_bits) bits carry representation flags untouched.
     u8 buf[8];
-    u32 n = hpack::encode_integer(buf, 2, 6, 0xc0);
+    i64 n = hpack::encode_integer(buf, 2, 6, 0xc0);
     CHECK_EQ(n, 1u);
     CHECK_EQ(buf[0], 0xc2);
     i64 v = 0;
@@ -67,7 +67,7 @@ TEST(hpack_int, roundtrip_boundaries) {
     const u32 vals[] = {0, 30, 31, 32, 127, 128, 16383, 16384, 0xfffffffeu, 0xffffffffu};
     for (u32 k = 0; k < sizeof(vals) / sizeof(vals[0]); k++) {
         u8 buf[8];
-        u32 n = hpack::encode_integer(buf, vals[k], 5, 0x00);
+        i64 n = hpack::encode_integer(buf, vals[k], 5, 0x00);
         i64 v = 0;
         CHECK_EQ(hpack::decode_u32_integer(buf, n, 5, &v), n);
         CHECK_EQ(v, vals[k]);
@@ -91,6 +91,15 @@ TEST(hpack_int, rejects_invalid_prefix_width_without_publishing) {
         CHECK_EQ(hpack::encode_integer(bytes, 1, width, 0), 0u);
         CHECK_EQ(bytes[0], 42);
     }
+}
+
+TEST(hpack_int, encode_rejects_out_of_range_value_without_writes) {
+    u8 output[8] = {0x5a};
+    CHECK_EQ(hpack::encode_integer(output, -1, 5, 0), 0);
+    CHECK_EQ(
+        hpack::encode_integer(output, (range_int{UINT32_MAX} + range_constant<1>()).value(), 5, 0),
+        0);
+    CHECK_EQ(output[0], 0x5a);
 }
 
 TEST(hpack_int, negative_length_preserves_output) {

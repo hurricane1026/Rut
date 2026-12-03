@@ -208,23 +208,28 @@ constexpr HuffFsm kFsm = build_fsm();
     return i;
 }
 
-[[nodiscard]] u32 encode_integer(u8* out, u32 value, u8 prefix_bits, u8 prefix_top) {
-    if (prefix_bits == 0 || prefix_bits > 8) return 0;
+[[nodiscard]] i64 encode_integer(u8* out, i64 value, u8 prefix_bits, u8 prefix_top) {
+    range_int<0, UINT32_MAX + 1LL> bounded_value;
+    if (!bounded_value.try_set(value) || prefix_bits == 0 || prefix_bits > 8) return 0;
     // RUT_INTEGER_RANGE: the validated prefix is at most one octet.
     const u32 kMask = ~(~u32{0} << prefix_bits);
     if (value < kMask) {
-        out[0] = bounded_remainder<256>(range_int{prefix_top}.to_u64() | value).to<u8>();
+        out[0] = bounded_remainder<256>(range_int{prefix_top}.to_u64() | bounded_value.to_u64())
+                     .to<u8>();
         return 1;
     }
     out[0] = bounded_remainder<256>(range_int{prefix_top}.to_u64() | kMask).to<u8>();
-    const auto kRemainder = range_int(value) - range_int(kMask);
-    u32 remainder = kRemainder.max(range_int<0, 1>{}).to<u32>();
-    u32 i = 1;
+    const auto kRemainder = bounded_value - range_int(kMask);
+    i64 remainder = kRemainder.max(range_int<0, 1>{}).value();
+    i64 i = 1;
     while (remainder >= 128) {
-        out[i++] = (bounded_remainder<128>(remainder) + range_int<128, 129>{}).to<u8>();
+        out[i++] = (bounded_remainder<128>(range_int{remainder}.max(range_constant<0>()).to_u64()) +
+                    range_int<128, 129>{})
+                       .to<u8>();
         remainder >>= 7;
     }
-    out[i++] = bounded_remainder<128>(remainder).to<u8>();
+    out[i++] =
+        bounded_remainder<128>(range_int{remainder}.max(range_constant<0>()).to_u64()).to<u8>();
     return i;
 }
 
@@ -330,8 +335,8 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
         const i64 kN = huffman_encode(out + kHdr, src, len);
         return kHdr + kN;
     }
-    const auto header =
-        range_int{encode_integer(out, length.to<decltype(encoded_length)>(), 7, 0x00)};  // H=0
+    range_int<0, 7> header;
+    if (!header.try_set(encode_integer(out, length.value(), 7, 0x00))) return 0;  // H=0
     u8* const data = out + header.index();
     for (i64 i = 0; i < length.value(); i++) data[i] = src[i];
     return (header + length).value();
@@ -796,17 +801,18 @@ void DynamicTable::init(u32 settings_max) {
     // Signal the smallest size reached first (so the decoder evicts identically),
     // then the final size when it differs.
     const auto final_size = range_int(pending_size_update).max(range_int<0, 1>{});
-    u32 first = 0;
+    range_int<0, 7> first;
     if (pending_min_size >= 0 && pending_min_size != pending_size_update) {
         const auto minimum_size = range_int(pending_min_size).max(range_int<0, 1>{});
-        first = encode_integer(out, minimum_size.to<u32>(), 5, 0x20);
+        if (!first.try_set(encode_integer(out, minimum_size.value(), 5, 0x20))) return 0;
     }
-    const u32 final = encode_integer(out + range_int{first}.index(), final_size.to<u32>(), 5, 0x20);
+    range_int<0, 7> final;
+    if (!final.try_set(encode_integer(out + first.index(), final_size.value(), 5, 0x20))) return 0;
     pending_size_update = -1;
     pending_min_size = -1;
     // A 32-bit prefix integer uses at most six octets, including its first byte.
     constexpr auto kMaxPair = range_int<12, 13>{};
-    return (range_int(first) + range_int(final)).min(kMaxPair).value();
+    return (first + final).min(kMaxPair).value();
 }
 
 }  // namespace rut::hpack

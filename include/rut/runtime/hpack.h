@@ -19,8 +19,8 @@ namespace rut::hpack {
 // Encode `value` with prefix_bits into out (needs up to 6 octets). prefix_top
 // supplies the high (8 - prefix_bits) flag bits OR'd into the first octet; its
 // low prefix_bits MUST be zero. Returns octets written, or 0 if the prefix
-// is outside [1, 8].
-[[nodiscard]] u32 encode_integer(u8* out, u32 value, u8 prefix_bits, u8 prefix_top);
+// is outside [1, 8] or value is outside [0, UINT32_MAX].
+[[nodiscard]] i64 encode_integer(u8* out, i64 value, u8 prefix_bits, u8 prefix_top);
 
 // --- Huffman (§5.2 / App. B) ---
 
