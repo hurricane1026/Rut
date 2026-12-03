@@ -243,9 +243,14 @@ struct EpollBackend {
     // Try immediate send. If partial/EAGAIN, register EPOLLOUT. more_follows
     // adds MSG_MORE (also on the continuation): the caller sends more of the
     // same stream from this send's completion.
-    bool add_send(i32 fd, u32 conn_id, const u8* buf, u32 len, bool more_follows = false);
-    bool add_send_upstream(i32 fd, u32 conn_id, const u8* buf, u32 len, u32 upstream_episode);
-    bool add_send_tls(Connection& c, const u8* buf, u32 len);
+    [[nodiscard]] bool add_send(decltype(Connection::fd) fd,
+                                i64 connection,
+                                const u8* buf,
+                                i64 length,
+                                bool more_follows = false);
+    [[nodiscard]] bool add_send_upstream(
+        decltype(Connection::fd) fd, i64 connection, const u8* buf, i64 length, i64 episode);
+    [[nodiscard]] bool add_send_tls(Connection& c, const u8* buf, i64 length);
     bool add_tls_shutdown(Connection& c);
 
     // Register fd for connect completion (EPOLLOUT).

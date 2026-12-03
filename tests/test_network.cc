@@ -34006,6 +34006,28 @@ TEST(epoll_episode, invalid_upstream_registration_has_no_side_effects) {
     backend.shutdown();
 }
 
+TEST(epoll_send, signed_registration_rejects_out_of_range_inputs) {
+    EpollBackend backend{};
+    REQUIRE(backend.init(0, -1).has_value());
+    Connection connection{};
+    connection.reset();
+    connection.id = 0;
+    const i64 too_large = i64{1} << 32;
+    CHECK_FALSE(backend.add_send(-1, -1, nullptr, 0));
+    CHECK_FALSE(backend.add_send(-1, 0, nullptr, -1));
+    CHECK_FALSE(backend.add_send(-1, 0, nullptr, too_large));
+    CHECK_FALSE(backend.add_send_upstream(-1, too_large, nullptr, 0, 1));
+    CHECK_FALSE(backend.add_send_upstream(-1, 0, nullptr, too_large, 1));
+    CHECK_FALSE(backend.add_send_upstream(-1, 0, nullptr, 0, -1));
+    CHECK_FALSE(backend.add_send_tls(connection, nullptr, too_large));
+    CHECK_EQ(backend.pending_count, 0u);
+    CHECK_EQ(backend.send_state[0].src, nullptr);
+    CHECK_EQ(backend.upstream_send_state[0].src, nullptr);
+    CHECK_EQ(backend.downstream_fd_map[0], -1);
+    CHECK_EQ(backend.upstream_fd_map[0], -1);
+    backend.shutdown();
+}
+
 TEST(epoll_episode_lifecycle, clean_begin_and_strict_preconditions) {
     EpollBackend backend{};
     REQUIRE(backend.init(0, -1).has_value());

@@ -695,11 +695,17 @@ void EpollBackend::pause_upstream_recv(u32 conn_id,
                     upstream_episode);
 }
 
-bool EpollBackend::add_send_upstream(
-    i32 fd, u32 conn_id, const u8* buf, u32 len, u32 upstream_episode) {
-    if (conn_id >= connection_capacity || !send_result_fits(len) ||
-        !valid_upstream_episode(upstream_episode))
+[[nodiscard]] bool EpollBackend::add_send_upstream(
+    decltype(Connection::fd) fd, i64 connection, const u8* buf, i64 length, i64 episode) {
+    range_int<0, kMaxConnectionCapacity> id;
+    range_int<0, __int128_t{INT32_MAX} + 1> bytes;
+    range_int<1, __int128_t{kIoUserDataMaxUpstreamEpisode} + 1> owner;
+    if (!id.try_set(connection) || connection >= connection_capacity || !bytes.try_set(length) ||
+        !owner.try_set(episode))
         return false;
+    const auto conn_id = id.to<decltype(IoEvent::conn_id)>();
+    const auto len = bytes.to<decltype(SendState::remaining)>();
+    const auto upstream_episode = owner.to<decltype(IoEvent::upstream_episode)>();
 
     auto& state = upstream_send_state[conn_id];
     if (state.remaining || state.src || state.fd >= 0) return false;
@@ -727,12 +733,12 @@ bool EpollBackend::add_send_upstream(
     // its completion slot without needing a separate reservation counter.
     ssize_t nw = send(fd, buf, len, MSG_NOSIGNAL);
 
-    if (nw == range_int{len}.template to<ssize_t>()) {
+    if (nw == bytes.to<ssize_t>()) {
         return queue_pending_completion(pending_completions,
                                         pending_count,
                                         conn_id,
                                         IoEventType::UpstreamSend,
-                                        static_cast<i32>(nw),
+                                        bytes.to<decltype(IoEvent::result)>(),
                                         0,
                                         upstream_episode);
     }
@@ -833,8 +839,14 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
     return true;
 }
 
-bool EpollBackend::add_send(i32 fd, u32 conn_id, const u8* buf, u32 len, bool more_follows) {
-    if (conn_id >= connection_capacity || !send_result_fits(len)) return false;
+[[nodiscard]] bool EpollBackend::add_send(
+    decltype(Connection::fd) fd, i64 connection, const u8* buf, i64 length, bool more_follows) {
+    range_int<0, kMaxConnectionCapacity> id;
+    range_int<0, __int128_t{INT32_MAX} + 1> bytes;
+    if (!id.try_set(connection) || connection >= connection_capacity || !bytes.try_set(length))
+        return false;
+    const auto conn_id = id.to<decltype(IoEvent::conn_id)>();
+    const auto len = bytes.to<decltype(SendState::remaining)>();
 
     const u32 extra_flags = more_follows ? static_cast<u32>(MSG_MORE) : 0u;
     auto& state = send_state[conn_id];
@@ -863,9 +875,12 @@ bool EpollBackend::add_send(i32 fd, u32 conn_id, const u8* buf, u32 len, bool mo
     // producer can append; partial/EAGAIN uses epoll and consumes no slot.
     ssize_t nw = send(fd, buf, len, MSG_NOSIGNAL | extra_flags);
 
-    if (nw == range_int{len}.template to<ssize_t>()) {
-        return queue_pending_completion(
-            pending_completions, pending_count, conn_id, IoEventType::Send, static_cast<i32>(nw));
+    if (nw == bytes.to<ssize_t>()) {
+        return queue_pending_completion(pending_completions,
+                                        pending_count,
+                                        conn_id,
+                                        IoEventType::Send,
+                                        bytes.to<decltype(IoEvent::result)>());
     }
 
     if (nw < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
@@ -907,11 +922,13 @@ bool EpollBackend::add_send(i32 fd, u32 conn_id, const u8* buf, u32 len, bool mo
     return true;
 }
 
-bool EpollBackend::add_send_tls(Connection& c, const u8* buf, u32 len) {
-    if (connection_capacity == 0 || c.id >= connection_capacity || !send_result_fits(len))
-        return false;
+[[nodiscard]] bool EpollBackend::add_send_tls(Connection& c, const u8* buf, i64 length) {
+    if (connection_capacity == 0 || c.id >= connection_capacity) return false;
+    if (!c.tls_active || !c.tls) return add_send(c.fd, c.id, buf, length);
 
-    if (!c.tls_active || !c.tls) return add_send(c.fd, c.id, buf, len);
+    range_int<0, __int128_t{INT32_MAX} + 1> bytes;
+    if (!bytes.try_set(length)) return false;
+    const auto len = bytes.to<decltype(SendState::remaining)>();
 
     auto& state = send_state[c.id];
     if (state.remaining || state.src || state.fd >= 0) return false;
@@ -994,8 +1011,11 @@ bool EpollBackend::add_send_tls(Connection& c, const u8* buf, u32 len) {
             pending_completions, pending_count, c.id, IoEventType::Send, map_tls_error(ssl, nw));
     }
 
-    return queue_pending_completion(
-        pending_completions, pending_count, c.id, IoEventType::Send, static_cast<i32>(len));
+    return queue_pending_completion(pending_completions,
+                                    pending_count,
+                                    c.id,
+                                    IoEventType::Send,
+                                    bytes.to<decltype(IoEvent::result)>());
 }
 
 bool EpollBackend::add_tls_shutdown(Connection& c) {
