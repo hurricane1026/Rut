@@ -172,6 +172,49 @@ def main():
         ):
             raise RuntimeError('changed decltype dependency did not fail semantic comparison:\n' +
                                indirect.stdout + indirect.stderr)
+        # Multiple parameters and repeated declarations can share one macro
+        # expansion location and even one semantic identity. Both compile units
+        # include the same expansion, which must be counted only once per TU.
+        macro = root / 'src' / 'macro.h'
+        macro.write_text('#define PARAMETER_GROUP void pair(unsigned a, unsigned b); '
+                         'void duplicate(unsigned); void duplicate(unsigned);\n'
+                         'PARAMETER_GROUP\n')
+        source.write_text(original_source + '#include "macro.h"\n')
+        second = root / 'src' / 'second.cc'
+        second.write_text('#include "macro.h"\n')
+        commands.append({'directory': str(root), 'file': str(second),
+                         'arguments': [args.clang, '-std=c++23', '-c', str(second),
+                                       '-o', str(root / 'build' / 'second.o')]})
+        (root / 'build' / 'compile_commands.json').write_text(json.dumps(commands))
+        for command in (['git', 'add', 'src'],
+                        ['git', '-c', 'commit.gpgsign=false', '-c', 'user.name=Gate Probe',
+                         '-c', 'user.email=gate@invalid', 'commit', '-qm', 'macro baseline']):
+            result = run(command, root)
+            if result.returncode:
+                raise RuntimeError(result.stderr)
+        macro_snapshot = run([*driver, '--write-u32-parameter-baseline', str(semantic_baseline),
+                              '--u32-parameter-inventory', str(inventory)], root)
+        rows = [json.loads(row) for row in inventory.read_text().splitlines()]
+        macro_rows = [row for row in rows if row['path'] == 'src/macro.h']
+        budget = json.loads(semantic_baseline.read_text())
+        if macro_snapshot.returncode or len(macro_rows) != 4:
+            raise RuntimeError('macro parameters were collapsed or multiplied across TUs:\n' +
+                               macro_snapshot.stdout + macro_snapshot.stderr)
+        repeated = [key for key, count in budget.items()
+                    if key.startswith('src/macro.h:') and count == 2]
+        if len(repeated) != 1:
+            raise RuntimeError(f'macro semantic baseline lost repeated identity: {budget}')
+        budget[repeated[0]] = 1
+        semantic_baseline.write_text(json.dumps(budget))
+        partial = run([*driver, '--u32-parameter-baseline', str(semantic_baseline),
+                       '--u32-parameter-inventory', str(inventory)], root)
+        rows = [json.loads(row) for row in inventory.read_text().splitlines()]
+        repeated_rows = [row for row in rows if row.get('identity') == repeated[0]]
+        if (partial.returncode != 1 or len(repeated_rows) != 2 or
+                sum(row['rejected'] for row in repeated_rows) != 1 or
+                '5 unmarked unsigned 32-bit parameter declarations, 1 rejected' not in partial.stdout):
+            raise RuntimeError('partial macro budget did not reject exactly one parameter:\n' +
+                               partial.stdout + partial.stderr)
     print('Numeric gate selftest passed: changed casts, arithmetic, parameters, and strict coverage')
 
 

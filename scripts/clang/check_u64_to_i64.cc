@@ -1997,7 +1997,7 @@ class ExplicitCastStyleAction : public PluginASTAction {
 
 class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParameterWidthVisitor> {
     ASTContext& context;
-    llvm::DenseSet<unsigned> reported;
+    llvm::DenseSet<const ParmVarDecl*> reported;
     llvm::DenseSet<unsigned> reported_origins;
     const TypedefNameDecl* enclosing_alias = nullptr;
     using Aliases = llvm::SmallVector<const TypedefNameDecl*, 4>;
@@ -2118,9 +2118,10 @@ public:
         const auto* function = dyn_cast<FunctionDecl>(parameter->getDeclContext());
         Aliases aliases;
         if (loc.isInvalid() || parameter->isImplicit() || source.isInSystemHeader(loc) ||
-            (function && function->isDeleted()) ||
+            (function && (function->isDeleted() || function->getTemplateSpecializationKind() ==
+                                                       TSK_ImplicitInstantiation)) ||
             !has_unmarked_u32(parameter->getOriginalType(), aliases) ||
-            !reported.insert(loc.getRawEncoding()).second)
+            !reported.insert(parameter).second)
             return true;
         auto& diagnostics = context.getDiagnostics();
         const auto id = diagnostics.getCustomDiagID(

@@ -348,7 +348,7 @@ def main():
                                    for message in MESSAGES):
             raise RuntimeError(f'Could not read Clang audit diagnostics\n{run.stderr}')
         sites = set()
-        parameter_keys = defaultdict(set)
+        parameter_keys = defaultdict(Counter)
         for filename, line, column, first, start, last, end, message, identity in diagnostics:
             path = (cwd / filename).resolve()
             line = int(line)
@@ -368,7 +368,7 @@ def main():
             if message == UNSIGNED_PARAMETER_MESSAGE:
                 if not identity:
                     raise RuntimeError(f'Missing Clang identity for unsigned parameter at {path}:{line}')
-                parameter_keys[site].add(f'{path.relative_to(ROOT)}:{identity}')
+                parameter_keys[site][f'{path.relative_to(ROOT)}:{identity}'] += 1
         covered = set()
         if production and strict_parameter_files:
             if input_file in strict_parameter_files:
@@ -383,13 +383,13 @@ def main():
 
     sites = set()
     covered = set()
-    parameter_keys = defaultdict(set)
+    parameter_keys = defaultdict(Counter)
     with ThreadPoolExecutor(max_workers=args.jobs) as workers:
         for observed_sites, observed_files, observed_keys in workers.map(inspect, sorted(commands)):
             sites.update(observed_sites)
             covered.update(observed_files)
             for site, keys in observed_keys.items():
-                parameter_keys[site].update(keys)
+                parameter_keys[site] |= keys
     sites = sorted(sites)
     uncovered = strict_parameter_files - covered
     for path in sorted(uncovered):
@@ -423,7 +423,7 @@ def main():
                 (*ARITHMETIC_MESSAGES, *CAST_MESSAGES, NODISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
                  SIGNED_BUFFER_MESSAGE, *PARAMETER_MESSAGES)]
     parameters = [site for site in sites if site[-1] in PARAMETER_MESSAGES]
-    current_parameter_counts = Counter(key for keys in parameter_keys.values() for key in keys)
+    current_parameter_counts = sum(parameter_keys.values(), Counter())
     if args.write_u32_parameter_baseline and not uncovered:
         args.write_u32_parameter_baseline.write_text(
             json.dumps(current_parameter_counts, sort_keys=True, indent=2) + '\n')
@@ -436,29 +436,36 @@ def main():
     for site in parameters:
         path, line, column, span, message = site
         first, last = (span[0], span[2]) if span else (line, line)
-        rejected = args.strict_u32_parameters or path in strict_parameter_files or any(
+        changed_or_strict = args.strict_u32_parameters or path in strict_parameter_files or any(
             interval and interval.start <= last and first < interval.stop
             for interval in parameter_changed.get(path, ())
         )
-        if args.u32_parameter_baseline:
-            for identity in sorted(parameter_keys.get(site, ())):
-                if parameter_budget[identity] > 0:
-                    parameter_budget[identity] -= 1
-                else:
-                    rejected = True
-        if rejected:
-            failures.append(site)
-            rejected_parameters += message == UNSIGNED_PARAMETER_MESSAGE
-            rejected_origins += message == PARAMETER_ORIGIN_MESSAGE
-        if args.u32_parameter_inventory and message == UNSIGNED_PARAMETER_MESSAGE:
-            lines = source_lines(path)
-            declaration = expression_text(lines, span) if span else lines[line - 1]
-            parameter_rows.append(json.dumps(dict(path=str(path.relative_to(ROOT)), line=line,
-                                                  column=column, declaration=declaration.decode(
-                                                      errors='replace'), rejected=rejected)))
+        if message == PARAMETER_ORIGIN_MESSAGE:
+            if changed_or_strict:
+                failures.append(site)
+                rejected_origins += 1
+            continue
+        for identity, count in sorted(parameter_keys[site].items()):
+            for _ in range(count):
+                rejected = changed_or_strict
+                if args.u32_parameter_baseline:
+                    if parameter_budget[identity] > 0:
+                        parameter_budget[identity] -= 1
+                    else:
+                        rejected = True
+                if rejected:
+                    failures.append(site)
+                    rejected_parameters += 1
+                if args.u32_parameter_inventory:
+                    lines = source_lines(path)
+                    declaration = expression_text(lines, span) if span else lines[line - 1]
+                    parameter_rows.append(json.dumps(dict(path=str(path.relative_to(ROOT)), line=line,
+                                                          column=column, identity=identity,
+                                                          declaration=declaration.decode(
+                                                              errors='replace'), rejected=rejected)))
     if args.u32_parameter_inventory:
         args.u32_parameter_inventory.write_text(''.join(row + '\n' for row in parameter_rows))
-    print(f'{sum(site[-1] == UNSIGNED_PARAMETER_MESSAGE for site in parameters)} '
+    print(f'{sum(current_parameter_counts.values())} '
           'unmarked unsigned 32-bit parameter declarations, '
           f'{rejected_parameters} rejected and {rejected_origins} changed type sources rejected')
     unsigned_buffer_sites = [site for site in sites if site[-1] == SIGNED_BUFFER_MESSAGE]
