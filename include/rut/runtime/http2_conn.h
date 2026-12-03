@@ -82,8 +82,12 @@ struct Http2Conn {
                                i64 nheaders,
                                bool end_stream);
     // Delivered per DATA frame (may be called multiple times per stream).
-    using OnData =
-        void (*)(void* ctx, Http2Conn& c, u32 stream_id, const u8* data, u32 len, bool end_stream);
+    using OnData = void (*)(void* ctx,
+                            Http2Conn& c,
+                            Http2WireStreamId stream_id,
+                            const u8* data,
+                            i64 len,
+                            bool end_stream);
     // Delivered when a stream is reset by the peer (RST_STREAM).
     using OnReset = void (*)(void* ctx, Http2Conn& c, u32 stream_id, Http2Error error);
 

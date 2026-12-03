@@ -785,7 +785,10 @@ void grpc_response_trailers(
     grpc_release_slot(dispatch->loop, *x);
 }
 template <typename Loop>
-void grpc_response_data(void* ctx, Http2Conn& h, u32 sid, const u8* data, u32 len, bool end) {
+void grpc_response_data(
+    void* ctx, Http2Conn& h, Http2WireStreamId sid, const u8* data, i64 len, bool end) {
+    range_int<0, range_constant<kMaxAllowedFrameSize>().value() + 1> length;
+    if (!length.try_set(len)) return;
     auto* dispatch = static_cast<GrpcClientDispatch<Loop>*>(ctx);
     auto* x = grpc_find(h, sid);
     if (!x) {
@@ -795,11 +798,11 @@ void grpc_response_data(void* ctx, Http2Conn& h, u32 sid, const u8* data, u32 le
     constexpr i64 kCapacity = sizeof(x->download);
     range_int<0, kCapacity + 1> previous;
     const bool kValidPrevious = previous.try_set(x->download_len);
-    const auto kBuffered = previous + range_int(len);
+    const auto kBuffered = previous + length;
     u8 failure = 0;
     if (!kValidPrevious || kBuffered.value() > kCapacity) {
         failure = 8;
-    } else if (!grpc_count_bytes(&x->response_bytes, len) ||
+    } else if (!grpc_count_bytes(&x->response_bytes, length.to_u64()) ||
                (x->has_response_length &&
                 (x->expected_response_bytes < 0 ||
                  x->response_bytes >
@@ -1752,17 +1755,19 @@ void grpc_kick_downstream(Loop* loop, Connection& down) {
 
 template <typename Loop>
 void grpc_request_data(
-    Loop* loop, Connection& down, GrpcExchange& x, const u8* data, u32 len, bool end) {
+    Loop* loop, Connection& down, GrpcExchange& x, const u8* data, i64 len, bool end) {
+    range_int<0, range_constant<kMaxAllowedFrameSize>().value() + 1> length;
+    if (!length.try_set(len)) return;
     constexpr i64 kCapacity = sizeof(x.upload);
     range_int<0, kCapacity + 1> previous;
     const bool kValidPrevious = previous.try_set(x.upload_len);
-    const bool kCounted = kValidPrevious && grpc_count_bytes(&x.request_bytes, len);
+    const bool kCounted = kValidPrevious && grpc_count_bytes(&x.request_bytes, length.to_u64());
     if (x.failure || !x.upstream) {
         if (!kCounted && !x.failure) x.failure = 13;
         if (!down.h2->consume_data(x.downstream_stream, len) && !x.failure) x.failure = 13;
         return;
     }
-    const auto kBuffered = previous + range_int(len);
+    const auto kBuffered = previous + length;
     if (!kCounted || kBuffered.value() > kCapacity ||
         (x.has_request_length &&
          (x.expected_request_bytes < 0 ||

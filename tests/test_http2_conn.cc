@@ -622,7 +622,7 @@ struct Capture {
     u32 data_calls;
     u32 data_stream;
     char data[256];
-    u32 data_len;
+    i64 data_len;
     bool data_end;
 
     u32 reset_calls;
@@ -649,13 +649,14 @@ void on_headers(
     }
 }
 
-void on_data(void* ctx, Http2Conn&, u32 sid, const u8* data, u32 len, bool end_stream) {
+void on_data(
+    void* ctx, Http2Conn&, Http2WireStreamId sid, const u8* data, i64 len, bool end_stream) {
     auto* cap = static_cast<Capture*>(ctx);
     cap->data_calls++;
     cap->data_stream = sid;
     cap->data_end = end_stream;
     cap->data_len = len;
-    for (u32 i = 0; i < len && i < 256; i++) cap->data[i] = static_cast<char>(data[i]);
+    for (i64 i = 0; i < len && i < 256; i++) cap->data[i] = static_cast<char>(data[i]);
 }
 
 void on_reset(void* ctx, Http2Conn&, u32 sid, Http2Error err) {
@@ -3160,6 +3161,29 @@ u64 h2_resume_local_status(void* raw_conn, jit::HandlerCtx*, const u8* req, u32,
     return jit::HandlerResult::make_status(207).pack();
 }
 }  // namespace
+
+TEST(h2_serving, data_callback_rejects_invalid_lengths_without_mutation) {
+    Http2Conn h2;
+    h2.init();
+    Connection conn;
+    conn.reset();
+    FakeH2Loop loop;
+    u8 response[32]{};
+    H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
+    conn.h2 = &h2;
+    h2.pending_stream = 1;
+    h2.pending_body_len = 7;
+    h2.pending_buffer_body = true;
+    h2.pending_synth_len = 0;
+    const u8 byte = 'x';
+    h2_on_data_cb<FakeH2Loop>(&d, h2, 1, &byte, -1, true);
+    h2_on_data_cb<FakeH2Loop>(
+        &d, h2, 1, &byte, (range_int{kMaxAllowedFrameSize} + range_constant<1>()).value(), true);
+    CHECK_EQ(h2.pending_body_len, 7);
+    CHECK_EQ(h2.pending_synth_len, 0);
+    CHECK_EQ(h2.pending_stream, 1);
+    CHECK_FALSE(h2.pending_overflow);
+}
 
 TEST(h2_serving, timer_resume_parks_grpc_local_result_and_preserves_mutation_alias) {
     for (const u32 actual : {3u, 2u, 4u}) {

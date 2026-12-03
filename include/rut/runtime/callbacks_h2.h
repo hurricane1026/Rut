@@ -191,7 +191,7 @@ template <typename Loop>
 template <typename Loop>
 void grpc_release(Loop*, GrpcExchange*, bool);
 template <typename Loop>
-void grpc_request_data(Loop*, Connection&, GrpcExchange&, const u8*, u32, bool);
+void grpc_request_data(Loop*, Connection&, GrpcExchange&, const u8*, i64, bool);
 template <typename Loop>
 void grpc_request_trailers(void*, Http2Conn&, Http2WireStreamId, const hpack::Header*, i64, bool);
 template <typename Loop>
@@ -2213,8 +2213,14 @@ void h2_on_headers_cb(void* ctx,
 // the matched handler reads req.body, and finalize at END_STREAM. DATA for any
 // other stream is ignored (flow control already ran).
 template <typename Loop>
-void h2_on_data_cb(
-    void* ctx, Http2Conn& c, u32 stream_id, const u8* data, u32 len, bool end_stream) {
+void h2_on_data_cb(void* ctx,
+                   Http2Conn& c,
+                   Http2WireStreamId stream_id,
+                   const u8* data,
+                   i64 len,
+                   bool end_stream) {
+    range_int<0, range_constant<kMaxAllowedFrameSize>().value() + 1> length;
+    if (!length.try_set(len)) return;
     auto* d = static_cast<H2Dispatch<Loop>*>(ctx);
     if (d->close_after_process) return;
     if constexpr (requires {
@@ -2227,17 +2233,17 @@ void h2_on_data_cb(
         }
     }
     if (c.pending_stream != stream_id) return;
-    if (range_int{len}.template to<i64>() > INT64_MAX - c.pending_body_len) {
+    if (length.value() > INT64_MAX - c.pending_body_len) {
         c.pending_overflow = true;
     } else {
-        c.pending_body_len += range_int{len}.template to<i64>();
+        c.pending_body_len += length.value();
     }
     if (c.pending_buffer_body) {
         range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1> offset;
         if (!offset.try_set(c.pending_synth_len)) {
             c.pending_overflow = true;
         } else {
-            const auto next = offset + range_int{len};
+            const auto next = offset + length;
             if (next.value() > Http2Conn::kBodySynthCap) {
                 c.pending_overflow = true;
             } else {
