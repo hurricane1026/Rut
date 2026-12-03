@@ -6578,25 +6578,28 @@ inline bool fixed_upload_head_timeout_response_is_stable(const Connection& conn,
         parsed.chunked || parsed.headers_truncated)
         return false;
 
-    u32 server_count = 0;
-    u32 date_count = 0;
-    u32 content_type_count = 0;
-    u32 connection_count = 0;
-    for (u32 i = 0; i < parsed.header_count; ++i) {
+    decltype(parsed.header_count) server_count = 0;
+    decltype(parsed.header_count) date_count = 0;
+    decltype(parsed.header_count) content_type_count = 0;
+    decltype(parsed.header_count) connection_count = 0;
+    for (decltype(parsed.header_count) i = 0; i < parsed.header_count; ++i) {
         const Header& header = parsed.headers[i];
         if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "server", 6)) {
-            ++server_count;
+            if (server_count != 0) return false;
+            server_count = 1;
             if (header.value.len.value() != policy.server.len.value() ||
                 (policy.server.len.value() != 0 &&
                  __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len.value()) !=
                      0))
                 return false;
         } else if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "date", 4)) {
-            ++date_count;
+            if (date_count != 0) return false;
+            date_count = 1;
             if (header.value.len.value() != 29) return false;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "content-type", 12)) {
-            ++content_type_count;
+            if (content_type_count != 0) return false;
+            content_type_count = 1;
             if (header.value.len.value() != policy.content_type.len.value() ||
                 (policy.content_type.len.value() != 0 &&
                  __builtin_memcmp(header.value.ptr,
@@ -6605,7 +6608,8 @@ inline bool fixed_upload_head_timeout_response_is_stable(const Connection& conn,
                 return false;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "connection", 10)) {
-            ++connection_count;
+            if (connection_count != 0) return false;
+            connection_count = 1;
             if (header.value.len.value() != 10 ||
                 __builtin_memcmp(header.value.ptr, "keep-alive", 10) != 0)
                 return false;
@@ -13836,8 +13840,8 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
         (id4_route ? (req.upgrade && upgrade_value_nonempty)
                    : (req.upgrade || upgrade_value_nonempty)))
         return false;
-    u32 host_count = 0;
-    u32 connection_count = 0;
+    decltype(req.header_count) host_count = 0;
+    decltype(req.header_count) connection_count = 0;
     // Set only for ID4 when the single `Connection` header carries a
     // case-insensitive `close` token among its comma-separated,
     // OWS-trimmed tokens (each of which -- other than a genuine `upgrade`
@@ -13853,14 +13857,16 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
     // of the raw-presence `conn.req_client_has_expect` cache field.
     bool expect_semantically_present = false;
     const Header* host = nullptr;
-    for (u32 i = 0; i < req.header_count; i++) {
+    for (decltype(req.header_count) i = 0; i < req.header_count; i++) {
         const Header& header = req.headers[i];
         const Str name = header.name;
         if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
-            if (++host_count > 1) return false;
+            if (host_count != 0) return false;
+            host_count = 1;
             host = &header;
         } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "connection", 10)) {
-            connection_count++;
+            // Count each field once, so connection_count stays bounded by req.header_count.
+            ++connection_count;
             if (id4_route) {
                 // ID4's ordinary serializer path
                 // (`apply_preserve_host_lowercase_request_policy`) admits
@@ -14280,25 +14286,27 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
         request.version != HttpVersion::Http11 || request.path.ptr == nullptr ||
         request.path.len.value() == 0 || request.path.ptr[0] != '/')
         return ResponseReadDeadlineProfile::None;
-    u32 host_count = 0;
-    u32 connection_count = 0;
-    u32 connection_keep_alive_count = 0;
-    for (u32 i = 0; i < request.header_count; ++i) {
+    decltype(request.header_count) host_count = 0;
+    decltype(request.header_count) connection_count = 0;
+    decltype(request.header_count) connection_keep_alive_count = 0;
+    for (decltype(request.header_count) i = 0; i < request.header_count; ++i) {
         const Str name = request.headers[i].name;
         if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
-            if (++host_count > 1 || request.headers[i].value.len.value() == 0)
+            if (host_count != 0 || request.headers[i].value.len.value() == 0)
                 return ResponseReadDeadlineProfile::None;
+            host_count = 1;
         } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "connection", 10)) {
+            if (connection_count != 0) return ResponseReadDeadlineProfile::None;
             const Header& header = request.headers[i];
             if (http_connection_value_is_exact_keep_alive(header.value.ptr,
                                                           header.value.len.value())) {
-                ++connection_keep_alive_count;
+                connection_keep_alive_count = 1;
             } else if (header.value.len.value() != 5 ||
                        !http_header_name_eq_ci(
                            header.value.ptr, header.value.len.value(), "close", 5)) {
                 return ResponseReadDeadlineProfile::None;
             }
-            if (++connection_count > 1) return ResponseReadDeadlineProfile::None;
+            connection_count = 1;
         } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "content-length", 14) ||
                    http_header_name_eq_ci(name.ptr, name.len.value(), "transfer-encoding", 17) ||
                    http_header_name_eq_ci(name.ptr, name.len.value(), "te", 2) ||
@@ -14691,29 +14699,32 @@ inline bool fixed_upload_head_preconnect_failure_response_is_stable(
         parsed.chunked || parsed.headers_truncated)
         return false;
 
-    u32 server_count = 0;
-    u32 date_count = 0;
-    u32 content_type_count = 0;
-    u32 connection_count = 0;
+    decltype(parsed.header_count) server_count = 0;
+    decltype(parsed.header_count) date_count = 0;
+    decltype(parsed.header_count) content_type_count = 0;
+    decltype(parsed.header_count) connection_count = 0;
     const bool keep_alive = conn.keep_alive && conn.req_client_keep_alive;
-    for (u32 i = 0; i < parsed.header_count; ++i) {
+    for (decltype(parsed.header_count) i = 0; i < parsed.header_count; ++i) {
         const Header& header = parsed.headers[i];
         if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "server", 6)) {
-            ++server_count;
+            if (server_count != 0) return false;
+            server_count = 1;
             if (header.value.len.value() != policy.server.len.value() ||
                 (policy.server.len.value() != 0 &&
                  __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len.value()) !=
                      0))
                 return false;
         } else if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "date", 4)) {
-            ++date_count;
+            if (date_count != 0) return false;
+            date_count = 1;
             if (require_normalized_date
                     ? !response_read_deadline_http_date_is_normalized(header.value)
                     : header.value.len.value() != 29)
                 return false;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "content-type", 12)) {
-            ++content_type_count;
+            if (content_type_count != 0) return false;
+            content_type_count = 1;
             if (header.value.len.value() != policy.content_type.len.value() ||
                 (policy.content_type.len.value() != 0 &&
                  __builtin_memcmp(header.value.ptr,
@@ -14722,7 +14733,8 @@ inline bool fixed_upload_head_preconnect_failure_response_is_stable(
                 return false;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "connection", 10)) {
-            ++connection_count;
+            if (connection_count != 0) return false;
+            connection_count = 1;
             const char* expected = keep_alive ? "keep-alive" : "close";
             const u32 expected_len = keep_alive ? 10u : 5u;
             if (header.value.len.value() != expected_len ||
@@ -15585,16 +15597,18 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
         return false;
     if (target_len == 0 || out_req->path.ptr[0] != '/') return false;
 
-    u32 host_count = 0;
-    u32 connection_count = 0;
+    decltype(out_req->header_count) host_count = 0;
+    decltype(out_req->header_count) connection_count = 0;
     const Header* host = nullptr;
-    for (u32 i = 0; i < out_req->header_count; i++) {
+    for (decltype(out_req->header_count) i = 0; i < out_req->header_count; i++) {
         const Header& header = out_req->headers[i];
         if (redirect_name_eq(header.name, "host", 4)) {
-            if (++host_count > 1) return false;
+            if (host_count != 0) return false;
+            host_count = 1;
             host = &header;
         } else if (redirect_name_eq(header.name, "connection", 10)) {
-            if (++connection_count > 1 || !redirect_connection_close(header.value)) return false;
+            if (connection_count != 0 || !redirect_connection_close(header.value)) return false;
+            connection_count = 1;
         } else if (redirect_name_eq(header.name, "content-length", 14) ||
                    redirect_name_eq(header.name, "transfer-encoding", 17) ||
                    redirect_name_eq(header.name, "te", 2) ||
@@ -16168,22 +16182,24 @@ inline bool build_strict_response_headers(
         const u8 c = byte_value(resp.reason.ptr[i]);
         if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
     }
-    u32 connection_count = 0;
-    u32 content_type_count = 0;
+    decltype(resp.header_count) connection_count = 0;
+    decltype(resp.header_count) content_type_count = 0;
     Str content_type{};
-    for (u32 i = 0; i < resp.header_count; i++) {
+    for (decltype(resp.header_count) i = 0; i < resp.header_count; i++) {
         const Header& header = resp.headers[i];
         const Str name = header.name;
         if (response_policy_name_eq(name, "connection", 10)) {
             // The policy always synthesizes the sole downstream Connection
             // field. Consume at most one upstream field; duplicate hop-by-hop
             // metadata is ambiguous and remains fail-closed.
-            if (++connection_count > 1) return false;
+            if (connection_count != 0) return false;
+            connection_count = 1;
         } else if (response_policy_name_eq(name, "content-type", 12)) {
             // Validate the complete typed-field inventory before applying the
             // hide policy so malformed or duplicate metadata never disappears.
-            if (++content_type_count > 1 || !response_policy_safe_content_type(header.value))
+            if (content_type_count != 0 || !response_policy_safe_content_type(header.value))
                 return false;
+            content_type_count = 1;
             content_type = header.value;
         } else if (strict_response_forbidden(name)) {
             return false;
@@ -16232,7 +16248,7 @@ inline bool build_strict_response_headers(
     const bool effective_keep_alive = conn.keep_alive && policy_keep_alive;
     conn.keep_alive = effective_keep_alive;
     if (!put_lit(effective_keep_alive ? "keep-alive\r\n" : "close\r\n")) return false;
-    for (u32 i = 0; i < resp.header_count; i++) {
+    for (decltype(resp.header_count) i = 0; i < resp.header_count; i++) {
         const Header& h = resp.headers[i];
         if (response_policy_name_eq(h.name, "connection", 10) ||
             response_policy_name_eq(h.name, "date", 4) ||

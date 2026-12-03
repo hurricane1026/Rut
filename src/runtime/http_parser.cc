@@ -371,7 +371,7 @@ ParseStatus HttpParser::parse(const u8* buf, u32 len, ParsedRequest* req) {
     // We check bounds at each step and return Incomplete if needed.
     u32 pos = 0;
     // Declare loop variables here so goto doesn't jump over them.
-    u32 hdr_count = 0;
+    decltype(req->header_count) hdr_count = 0;
     Header* headers = req->headers;
 
     // --- Request line: METHOD SP URI SP HTTP/1.x CRLF ---
@@ -636,7 +636,7 @@ ParseStatus HttpResponseParser::parse(const u8* buf, u32 len, ParsedResponse* re
 
     resp->reset();
     u32 pos = 0;
-    u32 hdr_count = 0;
+    decltype(resp->header_count) hdr_count = 0;
     Header* headers = resp->headers;
 
     // --- Status line: HTTP/1.x SP NNN SP reason CRLF ---
