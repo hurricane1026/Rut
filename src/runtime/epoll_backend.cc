@@ -1032,9 +1032,19 @@ bool EpollBackend::add_tls_shutdown(Connection& c) {
         pending_completions, pending_count, c.id, IoEventType::Send, kRegistered);
 }
 
-bool EpollBackend::add_connect(
-    i32 fd, u32 conn_id, const void* addr, u32 addr_len, u32 upstream_episode) {
-    if (conn_id >= connection_capacity || !valid_upstream_episode(upstream_episode)) return false;
+[[nodiscard]] bool EpollBackend::add_connect(decltype(Connection::fd) fd,
+                                             i64 connection,
+                                             const void* addr,
+                                             i64 address_length,
+                                             i64 episode) {
+    range_int<0, kMaxConnectionCapacity> id;
+    range_int<1, __int128_t{kIoUserDataMaxUpstreamEpisode} + 1> owner;
+    socklen_t native_length = 0;
+    if (!id.try_set(connection) || connection >= connection_capacity || !owner.try_set(episode) ||
+        !range_int{address_length}.try_to_unsigned(&native_length))
+        return false;
+    const auto conn_id = id.to<decltype(IoEvent::conn_id)>();
+    const auto upstream_episode = owner.to<decltype(IoEvent::upstream_episode)>();
 
     // Immediate connect results need one synthetic completion; reserve it
     // before changing the map or entering the kernel.
@@ -1045,7 +1055,7 @@ bool EpollBackend::add_connect(
     if (conn_id < connection_capacity) upstream_fd_map[conn_id] = fd;
     // A fresh socket is never registered, whatever number it reuses.
     reset_fd_interest(fd_interest[slot]);
-    i32 rc = connect(fd, static_cast<const struct sockaddr*>(addr), addr_len);
+    const auto rc = connect(fd, reinterpret_cast<const sockaddr*>(addr), native_length);
     if (rc == 0) {
         if (set_fd_interest(fd_interest.data(),
                             connection_capacity,

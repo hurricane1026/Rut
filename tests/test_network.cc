@@ -33990,6 +33990,12 @@ TEST(epoll_episode, invalid_upstream_registration_has_no_side_effects) {
     CHECK_FALSE(backend.add_recv_upstream(-1, 0, 0));
     CHECK_FALSE(backend.add_send_upstream(-1, 0, nullptr, 1, kInvalidUpstreamEventEpisode));
     CHECK_FALSE(backend.add_connect(-1, 0, nullptr, 0, 0));
+    const i64 too_large = i64{1} << 32;
+    CHECK_FALSE(backend.add_connect(-1, -1, nullptr, 0, 1));
+    CHECK_FALSE(backend.add_connect(-1, too_large, nullptr, 0, 1));
+    CHECK_FALSE(backend.add_connect(-1, 0, nullptr, -1, 1));
+    CHECK_FALSE(backend.add_connect(-1, 0, nullptr, too_large, 1));
+    CHECK_FALSE(backend.add_connect(-1, 0, nullptr, 0, -1));
     CHECK_EQ(backend.upstream_fd_map[0], -1);
     CHECK_EQ(backend.pending_count, pending_before);
     CHECK_EQ(backend.upstream_send_state[0].src, before.src);

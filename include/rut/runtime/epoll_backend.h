@@ -249,7 +249,11 @@ struct EpollBackend {
     bool add_tls_shutdown(Connection& c);
 
     // Register fd for connect completion (EPOLLOUT).
-    bool add_connect(i32 fd, u32 conn_id, const void* addr, u32 addr_len, u32 upstream_episode);
+    [[nodiscard]] bool add_connect(decltype(Connection::fd) fd,
+                                   i64 connection,
+                                   const void* addr,
+                                   i64 address_length,
+                                   i64 episode);
 
     // Remove fd from epoll.
     u32 cancel(i32 fd,
