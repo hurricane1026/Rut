@@ -1,5 +1,7 @@
 #include "rut/jit/jit_engine.h"
 
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/jit/native_helper_symbols.h"
 #include "rut/jit/runtime_helpers.h"
 #include "rut/platform/write.h"
@@ -15,6 +17,7 @@
 #include <llvm-c/Target.h>
 #include <llvm-c/TargetMachine.h>
 #include <llvm-c/Transforms/PassBuilder.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -120,21 +123,42 @@ static bool extract_regex_pattern(LLVMValueRef global, const char** out_ptr, u32
     return true;
 }
 
-JitEngine::RegexSlot* JitEngine::alloc_regex_slot() {
-    if (regex_slot_count == regex_slot_cap) {
-        u32 next_cap = regex_slot_cap ? regex_slot_cap * 2 : 16;
-        size_t bytes = size_t{next_cap} * sizeof(RegexSlot*);
+[[nodiscard]] JitEngine::RegexSlot* JitEngine::alloc_regex_slot() {
+    if (regex_slot_count > regex_slot_cap) return nullptr;
+    range_int<0, UINT32_MAX> count;
+    if (!count.try_set(regex_slot_count)) return nullptr;
+    const bool kGrow = regex_slot_count == regex_slot_cap;
+    decltype(regex_slot_cap) next_cap = regex_slot_cap;
+    size_t bytes = 0;
+    if (kGrow) {
+        if (regex_slot_cap) {
+            if (!range_int{regex_slot_cap}.scaled_by<2>().to(&next_cap)) return nullptr;
+        } else {
+            next_cap = 16;
+        }
+        if (mul_overflow(next_cap, sizeof(RegexSlot*), &bytes)) return nullptr;
+    }
+
+    auto* slot = reinterpret_cast<RegexSlot*>(calloc(1, sizeof(RegexSlot)));
+    if (!slot) return nullptr;
+    if (kGrow) {
         auto** next =
             static_cast<RegexSlot**>(realloc(reinterpret_cast<void*>(regex_slots), bytes));
-        if (!next) return nullptr;
-        for (u32 i = regex_slot_cap; i < next_cap; i++) next[i] = nullptr;
+        if (!next) {
+            free(slot);
+            return nullptr;
+        }
+        auto** cursor = next + range_int{regex_slot_cap}.index();
+        RegexSlot* const* const kEnd = next + range_int{next_cap}.index();
+        while (cursor < kEnd) {
+            *cursor = nullptr;
+            cursor += range_constant<1>().index();
+        }
         regex_slots = next;
         regex_slot_cap = next_cap;
     }
-
-    auto* slot = static_cast<RegexSlot*>(calloc(1, sizeof(RegexSlot)));
-    if (!slot) return nullptr;
-    regex_slots[regex_slot_count++] = slot;
+    regex_slots[count.index()] = slot;
+    regex_slot_count = (count + range_constant<1>()).to<decltype(regex_slot_count)>();
     return slot;
 }
 

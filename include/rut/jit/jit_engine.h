@@ -74,7 +74,7 @@ struct JitEngine {
     // Compile an LLVM IR module to native code.
     // Always takes ownership of both mod and ctx regardless of return value.
     bool compile(LLVMModuleRef mod, LLVMContextRef ctx);
-    RegexSlot* alloc_regex_slot();
+    [[nodiscard]] RegexSlot* alloc_regex_slot();
     bool prepare_regex_symbols(LLVMModuleRef mod, u32* out_start_count);
     void rollback_regex_symbols(u32 start_count);
 

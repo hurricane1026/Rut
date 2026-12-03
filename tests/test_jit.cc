@@ -9218,6 +9218,30 @@ TEST(jit, guard_path_regex_match) {
     tc.destroy();
 }
 
+TEST(jit, regex_slot_growth_preserves_entries_and_rejects_overflow) {
+    JitEngine engine;
+    auto* first = engine.alloc_regex_slot();
+    REQUIRE(first != nullptr);
+    CHECK_EQ(engine.regex_slot_count, 1u);
+    CHECK_EQ(engine.regex_slot_cap, 16u);
+    for (i64 i = 1; i < 17; ++i) REQUIRE(engine.alloc_regex_slot() != nullptr);
+    CHECK_EQ(engine.regex_slot_count, 17u);
+    CHECK_EQ(engine.regex_slot_cap, 32u);
+    CHECK_EQ(engine.regex_slots[0], first);
+    engine.shutdown();
+
+    JitEngine exhausted;
+    exhausted.regex_slot_count = 0x80000000u;
+    exhausted.regex_slot_cap = 0x80000000u;
+    CHECK(exhausted.alloc_regex_slot() == nullptr);
+    CHECK(exhausted.regex_slots == nullptr);
+    CHECK_EQ(exhausted.regex_slot_count, 0x80000000u);
+    CHECK_EQ(exhausted.regex_slot_cap, 0x80000000u);
+    exhausted.regex_slot_count = 0;
+    exhausted.regex_slot_cap = 0;
+    exhausted.shutdown();
+}
+
 TEST(jit, duplicate_regex_literals_share_one_db_symbol) {
     TestContext tc;
     REQUIRE(tc.init());
