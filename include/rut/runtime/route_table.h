@@ -73,22 +73,24 @@ enum class RouteAction : u8 {
 // address:port endpoints. Each forward site selects its load-balancing policy;
 // a single-endpoint upstream is just addr_count == 1.
 struct UpstreamTarget {
+    using NativeUpstreamSize = u32;  // RUT_32BIT: ABI Serialized native upstream sizes.
+
     static constexpr u32 kMaxUpstreamNameLen = 32;
     static constexpr u32 kMaxBackends = 8;  // endpoints per upstream (LB pool)
 
     struct sockaddr_in addrs[kMaxBackends];
-    u32 addr_count;
+    NativeUpstreamSize addr_count;
     // Nonempty only for a native artifact awaiting cold-start DNS resolution.
     char dns_host[254]{};
     u16 dns_port = 0;
     u16 weights[kMaxBackends]{1, 1, 1, 1, 1, 1, 1, 1};
     // Short name for logging/debugging (e.g., "api-v1")
     char name[kMaxUpstreamNameLen];
-    u32 name_len;
+    NativeUpstreamSize name_len;
     // Max concurrent in-flight proxied requests to this backend (0 = unlimited).
     // Enforced cluster-wide via the shared UpstreamConcurrency gauge; over the
     // cap the runtime answers 503 before connecting.
-    u32 max_inflight = 0;
+    NativeUpstreamSize max_inflight = 0;
     u8 failover_mask = 0;
     u8 minimum_healthy_weight_percent = 0;
     u8 connect_attempts = 3;
@@ -106,11 +108,11 @@ struct UpstreamTarget {
     bool hc_enabled = false;
     char hc_host[261]{};
     char hc_https_sni[254]{};
-    u32 hc_https_sni_len = 0;
+    NativeUpstreamSize hc_https_sni_len = 0;
     ActiveHealthHeaders hc_headers{};
-    u32 hc_host_len = 0;
+    NativeUpstreamSize hc_host_len = 0;
     char hc_path[64];
-    u32 hc_path_len = 0;
+    NativeUpstreamSize hc_path_len = 0;
     u32 hc_interval_ms = 0;
     u32 hc_unhealthy_interval_ms = 0;
     u8 hc_concurrency = 0;  // 0 retains the existing scheduling behavior
@@ -175,6 +177,7 @@ struct UpstreamTarget {
 
 // Single route entry: matches method + path prefix → action.
 struct RouteEntry {
+    using NativeRouteSize = u32;  // RUT_32BIT: ABI Serialized native RouteEntry lengths and limits.
     using NativeWsPolicyCount = u32;  // RUT_32BIT: ABI Serialized native RouteEntry layout.
 
     static constexpr u32 kMaxPathLen = 128;
@@ -184,7 +187,7 @@ struct RouteEntry {
 
     // Match criteria
     char path[kMaxPathLen];  // path prefix (e.g., "/api/v1/")
-    u32 path_len;
+    NativeRouteSize path_len;
     u8 method;  // route method key: 0 = any, 1..9 = full HTTP method
 
     // Action
@@ -208,7 +211,7 @@ struct RouteEntry {
     // Per-route client-send byte rate (bytes/sec, 0 = unlimited). The runtime
     // paces the response so it isn't sent faster than this.
     u32 throttle_down_bps = 0;
-    u32 request_body_limit = 0;
+    NativeRouteSize request_body_limit = 0;
     u32 http_cache_ttl = 0;
     // WebSocket TERMINATE mode (Proxy or guarded JIT routes). When `ws_terminate` is set, a 101
     // upgrade enters frame-inspection mode instead of the raw passthrough tunnel: each
@@ -218,7 +221,7 @@ struct RouteEntry {
     WsMessageHandlerFn ws_frame_handler = nullptr;
     WsMessageHandlerFn ws_open_handler = nullptr;
     WsMessageHandlerFn ws_close_handler = nullptr;
-    u32 ws_max_message_size = 0;
+    NativeRouteSize ws_max_message_size = 0;
     Str ws_subprotocol{};  // empty = optional negotiation; otherwise required exact token
     // RFC 6455 status the handler's `message.close(code)` verdict puts on the wire (1000 default).
     WsClosePolicy ws_close_policies[kWsMaxClosePolicies]{};
@@ -557,8 +560,9 @@ struct RouteConfig {
     // speedup on saas-shaped configs (PR #50 round 2 bench).
     ArtTrie art_state{ArtMatchMode::SegmentPrefix};
 
+    using NativeMetadataSize = u32;  // RUT_32BIT: ABI Serialized native route table sizes.
     UpstreamTarget upstreams[kMaxUpstreams];
-    u32 upstream_count = 0;
+    NativeMetadataSize upstream_count = 0;
 
     // Background periodic tasks: `timer name, every: D {...}`. Each holds the
     // compiled handler + interval; the shard event loop fires them on schedule
@@ -567,7 +571,7 @@ struct RouteConfig {
     static constexpr u32 kMaxTimers = 16;
     struct TimerEntry {
         char name[32];
-        u32 name_len = 0;
+        NativeMetadataSize name_len = 0;
         jit::HandlerFn fn = nullptr;
         u32 interval_ms = 0;  // Zero registers a manual callback without an automatic deadline.
         bool one_shot = false;
@@ -575,7 +579,7 @@ struct RouteConfig {
         i32 shard = -1;
     };
     TimerEntry timers[kMaxTimers];
-    u32 timer_count = 0;
+    NativeMetadataSize timer_count = 0;
     i64 timer_generation = 0;  // Identity of this immutable timer table.
 
     // A shard-pinned timer whose selector is >= the configured shard count can
@@ -608,11 +612,11 @@ struct RouteConfig {
     static constexpr u32 kMaxCacheCapacity = 1u << 22;
     struct CacheInstanceEntry {
         char name[32];
-        u32 name_len = 0;
-        u32 capacity = 0;
+        NativeMetadataSize name_len = 0;
+        NativeMetadataSize capacity = 0;
     };
     CacheInstanceEntry cache_instances[kMaxCacheInstances];
-    u32 cache_instance_count = 0;
+    NativeMetadataSize cache_instance_count = 0;
 
     bool add_cache_instance(const char* name, u32 name_len, u32 capacity);
 
@@ -730,7 +734,7 @@ struct RouteConfig {
     // with it during RCU swap.
     struct ResponseBody {
         const char* data;
-        u32 len;
+        NativeMetadataSize len;
         // Sealed memfd holding the same bytes, stored as fd + 1 (0 = none, so
         // zeroed configs never name fd 0). Set by the loader for large bodies
         // so plaintext responses can sendfile() them instead of copying.
@@ -741,7 +745,7 @@ struct RouteConfig {
     using NativeResponseBodyCount = u32;  // RUT_32BIT: ABI Native route metadata layout.
     NativeResponseBodyCount response_body_count = 0;
     char body_pool[kResponseBodyPoolBytes];
-    u32 body_pool_used = 0;
+    NativeMetadataSize body_pool_used = 0;
 
     // Header entries point into header_bytes_pool; the pool is a
     // bump-allocated char buffer shared by all keys and values. Each
@@ -750,7 +754,7 @@ struct RouteConfig {
     // those arrays described by HeaderSetRef.
     struct HeaderEntry {
         const char* data;
-        u32 len;
+        NativeMetadataSize len;
     };
     struct HeaderSetRef {
         u16 offset;  // into header_keys / header_values
@@ -758,50 +762,50 @@ struct RouteConfig {
     };
     HeaderEntry header_keys[kMaxHeaderPoolEntries];
     HeaderEntry header_values[kMaxHeaderPoolEntries];
-    u32 header_pool_used = 0;
+    NativeMetadataSize header_pool_used = 0;
     HeaderSetRef response_header_sets[kMaxResponseHeaderSets];
-    u32 response_header_set_count = 0;
+    NativeMetadataSize response_header_set_count = 0;
     char header_bytes_pool[kResponseHeaderBytesPoolBytes];
-    u32 header_bytes_pool_used = 0;
+    NativeMetadataSize header_bytes_pool_used = 0;
     ForwardResponsePolicySpec response_policies[kMaxResponsePolicies]{};
-    u32 response_policy_count = 0;
+    NativeMetadataSize response_policy_count = 0;
     char response_policy_bytes[kResponsePolicyBytesPoolBytes];
-    u32 response_policy_bytes_used = 0;
+    NativeMetadataSize response_policy_bytes_used = 0;
     ForwardFailurePolicySpec failure_policies[kMaxForwardFailurePolicies]{};
-    u32 failure_policy_count = 0;
+    NativeMetadataSize failure_policy_count = 0;
     char failure_policy_bytes[kFailurePolicyBytesPoolBytes];
-    u32 failure_policy_bytes_used = 0;
+    NativeMetadataSize failure_policy_bytes_used = 0;
     ForwardPolicyBundle policy_bundles[kMaxForwardPolicyBundles]{};
-    u32 policy_bundle_count = 0;
+    NativeMetadataSize policy_bundle_count = 0;
     ForwardTargetTransformSpec target_transforms[kMaxForwardTargetTransforms]{};
-    u32 target_transform_count = 0;
+    NativeMetadataSize target_transform_count = 0;
     char target_transform_bytes[kForwardTargetTransformBytes];
-    u32 target_transform_bytes_used = 0;
+    NativeMetadataSize target_transform_bytes_used = 0;
     RedirectPolicySpec redirect_policies[kMaxRedirectPolicies]{};
-    u32 redirect_policy_count = 0;
+    NativeMetadataSize redirect_policy_count = 0;
     char redirect_policy_bytes[kRedirectPolicyBytesPoolBytes];
-    u32 redirect_policy_bytes_used = 0;
+    NativeMetadataSize redirect_policy_bytes_used = 0;
     StrictLocalResponsePolicySpec strict_local_response_policies[kMaxStrictLocalResponsePolicies]{};
-    u32 strict_local_response_policy_count = 0;
+    NativeMetadataSize strict_local_response_policy_count = 0;
     // Concrete-method responses selected before exact/prefix/unmatched routing.
     // Slot zero (ANY) is reserved and must remain neutral.
     u16 pre_route_policy_ids[kStrictLocalResponseMethodSlots]{};
     u16 unmatched_policy_ids[kStrictLocalResponseMethodSlots]{};
     ExactStrictLocalResponseBinding
         exact_strict_local_response_bindings[kMaxExactStrictLocalResponseBindings]{};
-    u32 exact_strict_local_response_binding_count = 0;
+    NativeMetadataSize exact_strict_local_response_binding_count = 0;
     char strict_local_response_bytes[kStrictLocalResponseBytesPoolBytes];
-    u32 strict_local_response_bytes_used = 0;
+    NativeMetadataSize strict_local_response_bytes_used = 0;
     Str rs256_configurations[Rs256Policies::kMaxPolicies]{};
-    u32 rs256_configuration_count = 0;
+    NativeMetadataSize rs256_configuration_count = 0;
     char rs256_configuration_bytes[Rs256Policy::kMaxText * Rs256Policies::kMaxPolicies]{};
-    u32 rs256_configuration_bytes_used = 0;
+    NativeMetadataSize rs256_configuration_bytes_used = 0;
 
     bool add_rs256_configuration(Str value);
     Str es256_configurations[Es256Policies::kMaxPolicies]{};
-    u32 es256_configuration_count = 0;
+    NativeMetadataSize es256_configuration_count = 0;
     char es256_configuration_bytes[Es256Policy::kMaxText * Es256Policies::kMaxPolicies]{};
-    u32 es256_configuration_bytes_used = 0;
+    NativeMetadataSize es256_configuration_bytes_used = 0;
 
     bool add_es256_configuration(Str value);
     bool activate_rs256(u32 shard) const {
