@@ -5,6 +5,7 @@
 #include "clang/Analysis/CFG.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendPluginRegistry.h"
+#include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -1896,7 +1897,59 @@ public:
     explicit ExplicitCastStyleVisitor(ASTContext& context) : context(context) {}
 
     bool VisitExplicitCastExpr(const ExplicitCastExpr* cast) {
-        if (!isa<CXXStaticCastExpr, CStyleCastExpr>(cast)) return true;
+        const auto* functional = dyn_cast<CXXFunctionalCastExpr>(cast);
+        bool narrowing = false;
+        if (functional && !cast->isTypeDependent() && !cast->isValueDependent()) {
+            const Expr* operand = functional->getSubExpr();
+            if (const auto* init = dyn_cast<InitListExpr>(operand)) {
+                if (init->getNumInits() != 1) return true;
+                operand = init->getInit(0);
+            }
+            operand = operand->IgnoreParenImpCasts();
+            const QualType source_type = operand->getType();
+            const QualType target_type = cast->getType();
+            const bool source_int = source_type->isIntegerType() && !source_type->isBooleanType();
+            const bool target_int = target_type->isIntegerType() && !target_type->isBooleanType();
+            const bool source_float = source_type->isRealFloatingType();
+            const bool target_float = target_type->isRealFloatingType();
+            if (source_int && target_int) {
+                const unsigned source_bits = context.getIntWidth(source_type);
+                const unsigned target_bits = context.getIntWidth(target_type);
+                const bool source_signed = source_type->isSignedIntegerType();
+                const bool target_signed = target_type->isSignedIntegerType();
+                narrowing = source_signed == target_signed ? source_bits > target_bits
+                            : source_signed                ? true
+                                                           : source_bits >= target_bits;
+                // Preserve conventional typed literals such as u32{0}; only a
+                // single integer or character literal qualifies, never a compound expression.
+                if (narrowing) {
+                    const unsigned available = target_bits - (target_signed ? 1 : 0);
+                    if (const auto* literal = dyn_cast<IntegerLiteral>(operand)) {
+                        if (literal->getValue().getActiveBits() <= available) narrowing = false;
+                    } else if (const auto* literal = dyn_cast<CharacterLiteral>(operand)) {
+                        if (llvm::APInt(64, literal->getValue()).getActiveBits() <= available)
+                            narrowing = false;
+                    }
+                }
+            } else if (source_float && target_int) {
+                narrowing = true;
+            } else if (source_int && target_float) {
+                const auto& semantics = context.getFloatTypeSemantics(target_type);
+                const unsigned bits =
+                    context.getIntWidth(source_type) - (source_type->isSignedIntegerType() ? 1 : 0);
+                narrowing = bits > llvm::APFloat::semanticsPrecision(semantics);
+            } else if (source_float && target_float) {
+                const auto& source_semantics = context.getFloatTypeSemantics(source_type);
+                const auto& target_semantics = context.getFloatTypeSemantics(target_type);
+                narrowing = llvm::APFloat::semanticsPrecision(source_semantics) >
+                                llvm::APFloat::semanticsPrecision(target_semantics) ||
+                            llvm::APFloat::semanticsMinExponent(source_semantics) <
+                                llvm::APFloat::semanticsMinExponent(target_semantics) ||
+                            llvm::APFloat::semanticsMaxExponent(source_semantics) >
+                                llvm::APFloat::semanticsMaxExponent(target_semantics);
+            }
+        }
+        if (!narrowing && !isa<CXXStaticCastExpr, CStyleCastExpr>(cast)) return true;
         const auto& source = context.getSourceManager();
         auto loc = source.getSpellingLoc(cast->getBeginLoc());
         if (!loc.isFileID() || source.isWrittenInScratchSpace(loc))
@@ -1904,7 +1957,10 @@ public:
         if (loc.isInvalid() || source.isInSystemHeader(loc)) return true;
 
         auto& diagnostics = context.getDiagnostics();
-        const auto id = isa<CXXStaticCastExpr>(cast)
+        const auto id = narrowing ? diagnostics.getCustomDiagID(
+                                        DiagnosticsEngine::Warning,
+                                        "narrowing numeric functional casts are prohibited")
+                        : isa<CXXStaticCastExpr>(cast)
                             ? diagnostics.getCustomDiagID(DiagnosticsEngine::Warning,
                                                           "static_cast is prohibited")
                             : diagnostics.getCustomDiagID(DiagnosticsEngine::Warning,
@@ -1952,7 +2008,7 @@ static FrontendPluginRegistry::Add<AddressAdditionAction> address_addition_regis
     "rut-address-addition", "Require bounded offsets or explicit raw-span address validation");
 
 static FrontendPluginRegistry::Add<ExplicitCastStyleAction> cast_style_registration(
-    "rut-explicit-cast-style", "Prohibit static_cast and C-style casts");
+    "rut-explicit-cast-style", "Prohibit explicit and narrowing numeric casts");
 
 static FrontendPluginRegistry::Add<StrBoundAction> str_bound_registration(
     "rut-str-bound", "Require signed or checked Str length bounds");

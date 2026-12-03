@@ -301,6 +301,7 @@ jobs:
           OVERFLOW_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           # Inventory legacy casts and declarations from before their enforcement began.
           CAST_MIGRATION_BASE: 06e2acde2868e36ddb0e1c859b9aca7bd94a715b
+          FUNCTIONAL_CAST_MIGRATION_BASE: f3f727b3f88336fb0cf15a6d61e4b35dea5e6b8a
           NODISCARD_MIGRATION_BASE: e8792155336985c02140a586c6c39ea14a0acb77
           # Inventory existing u32 buffer arithmetic while enforcing subsequent changes.
           SIGNED_BUFFER_MIGRATION_BASE: 54c64e69b2f22c45484b2bcaa71b6120577741a3
@@ -309,6 +310,7 @@ jobs:
             -lclang-cpp $(llvm-config-22 --ldflags --libs --system-libs) -o build/check_u64_to_i64.so
           python3 scripts/test_str_bound_gate.py build/check_u64_to_i64.so --clang clang-22
           python3 scripts/test_numeric_storage_gate.py build/check_u64_to_i64.so --clang clang-22
+          python3 scripts/test_functional_cast_gate.py build/check_u64_to_i64.so --clang clang-22
           audit_args=()
           if [[ -n "$OVERFLOW_BASE" && ! "$OVERFLOW_BASE" =~ ^0+$ ]]; then
             if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
@@ -326,6 +328,12 @@ jobs:
               cast_base=$CAST_MIGRATION_BASE
             fi
             audit_args+=(--cast-base "$cast_base")
+            functional_cast_base=$cast_base
+            if git merge-base --is-ancestor "$functional_cast_base" "$FUNCTIONAL_CAST_MIGRATION_BASE" 2>/dev/null &&
+               git merge-base --is-ancestor "$FUNCTIONAL_CAST_MIGRATION_BASE" HEAD; then
+              functional_cast_base=$FUNCTIONAL_CAST_MIGRATION_BASE
+            fi
+            audit_args+=(--functional-cast-base "$functional_cast_base")
             if git merge-base --is-ancestor "$nodiscard_base" "$NODISCARD_MIGRATION_BASE" 2>/dev/null &&
                git merge-base --is-ancestor "$NODISCARD_MIGRATION_BASE" HEAD; then
               nodiscard_base=$NODISCARD_MIGRATION_BASE

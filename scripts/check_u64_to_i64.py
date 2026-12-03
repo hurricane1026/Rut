@@ -26,7 +26,9 @@ BIT_CAST_MESSAGE = 'use a value conversion for integer or enum bit casts'
 NODISCARD_MESSAGE = 'non-void functions require [[nodiscard]]'
 MUTABLE_REFERENCE_MESSAGE = 'use a pointer for a mutable scalar parameter'
 VOID_DISCARD_MESSAGE = 'void cast discards a [[nodiscard]] result'
-CAST_MESSAGES = ('static_cast is prohibited', 'C-style casts are prohibited')
+FUNCTIONAL_CAST_MESSAGE = 'narrowing numeric functional casts are prohibited'
+CAST_MESSAGES = ('static_cast is prohibited', 'C-style casts are prohibited',
+                 FUNCTIONAL_CAST_MESSAGE)
 TU_EXTENSIONS = {'.cc', '.cpp', '.cxx', '.c++', '.c'}
 SOURCE_EXTENSIONS = TU_EXTENSIONS | {'.h', '.hh', '.hpp', '.hxx', '.inc'}
 CAST_FOLDERS = ('src', 'include', 'tests', 'testing', 'bench', 'helpers')
@@ -174,6 +176,8 @@ def main():
                         help='report declarations that are missing [[nodiscard]]')
     parser.add_argument('--nodiscard-base', help='require [[nodiscard]] on declarations changed since this commit')
     parser.add_argument('--cast-base', help='fail on casts changed since this commit instead of all casts')
+    parser.add_argument('--functional-cast-base',
+                        help='separate migration boundary for narrowing functional casts')
     parser.add_argument('--strict-bench-casts', action='store_true',
                         help='scan all tracked benchmark sources and reject every cast in bench/')
     parser.add_argument('--cast-inventory', type=Path, help='write all static_cast and C-style cast sites')
@@ -232,6 +236,8 @@ def main():
                     str(args.plugin.resolve()), *cast_check, '-Xclang', '-verify',
                     '-std=c++23', ROOT / 'scripts/clang/explicit_cast_style_cases.cc'], check=True)
     cast_changed = changed_source_lines(args.cast_base, path_filter=in_cast_scope) if args.cast_base else {}
+    functional_cast_changed = (changed_source_lines(args.functional_cast_base, path_filter=in_cast_scope)
+                               if args.functional_cast_base else cast_changed)
     signed_buffer_changed = (changed_source_lines(args.signed_buffer_base)
                              if args.signed_buffer_base else {})
     nodiscard_changed = (changed_source_lines(args.nodiscard_base, check_deleted_attributes=True)
@@ -375,9 +381,12 @@ def main():
     for site in casts:
         path, line, _, span, _ = site
         first, last = (span[0], span[2]) if span else (line, line)
-        strict = not args.cast_base or (args.strict_bench_casts and path.is_relative_to(ROOT / 'bench'))
+        functional = site[-1] == FUNCTIONAL_CAST_MESSAGE
+        base = args.functional_cast_base if functional and args.functional_cast_base else args.cast_base
+        changed_lines = functional_cast_changed if functional else cast_changed
+        strict = not base or (args.strict_bench_casts and path.is_relative_to(ROOT / 'bench'))
         if strict or any(interval and interval.start <= last and first < interval.stop
-                                     for interval in cast_changed.get(path, ())):
+                                     for interval in changed_lines.get(path, ())):
             failures.append(site)
     for message in CAST_MESSAGES:
         total = sum(site[-1] == message for site in casts)

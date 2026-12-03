@@ -38,3 +38,41 @@ Count pasted_macro_user(int n) {
     // expected-warning@+1 {{static_cast is prohibited}}
     return CAST_NAME<Count>(n);
 }
+
+using i64 = long long;
+using u64 = unsigned long long;
+constexpr i64 kSlice = 16384;
+constexpr i64 kPayload = 16360;
+// expected-warning@+1 {{narrowing numeric functional casts are prohibited}}
+constexpr Count kHeader = Count{kSlice - kPayload};
+// expected-warning@+2 {{narrowing numeric functional casts are prohibited}}
+Count narrow_paren(i64 value) {
+    return Count(value);
+}
+// expected-warning@+2 {{narrowing numeric functional casts are prohibited}}
+Count narrow_alias(u64 value) {
+    return Count(value);
+}
+// expected-warning@+2 {{narrowing numeric functional casts are prohibited}}
+float narrow_float(double value) {
+    return float(value);
+}
+// expected-warning@+2 {{narrowing numeric functional casts are prohibited}}
+int narrow_float_to_int(double value) {
+    return int(value);
+}
+constexpr Count kZero = Count{0};
+constexpr Count kAsciiZero = Count{'0'};
+constexpr i64 kOne = i64{1};
+Count same_width(Count value) {
+    return Count{value};
+}
+i64 widen_signed(int value) {
+    return i64(value);
+}
+struct Box {
+    explicit Box(i64) {}
+};
+Box class_constructor(i64 value) {
+    return Box(value);
+}
