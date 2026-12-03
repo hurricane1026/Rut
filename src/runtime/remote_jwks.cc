@@ -456,42 +456,58 @@ u16 read16(const u8* data) {
 // Only previously decoded label boundaries are legal compression targets. This
 // cold JWKS profile intentionally rejects arbitrary DNS packet offsets.
 [[nodiscard]] bool jwks_dns_name(
-    const u8* packet, u32 length, u32* offset, bool (&known)[512], char (&out)[254]) {
-    const auto wire_size = range_int{length};
-    u32 at = *offset, used = 0, jumps = 0, compressed_end = 0;
-    auto* output = reinterpret_cast<u8*>(out);
-    for (u32 labels = 0; labels < 128; ++labels) {
-        if (at >= length) return false;
-        const u32 start = at;
-        const u32 count = range_int{packet[at++]}.to<u32>();
+    const u8* packet, i64 length, i64* offset, bool (&known)[512], char (&out)[254]) {
+    using PacketOffset = range_int<0, 513>;
+    PacketOffset wire_size, initial;
+    if (!wire_size.try_set(length) || !initial.try_set(*offset) || initial.value() >= length)
+        return false;
+    const u8* cursor = packet + initial.index();
+    const u8* const limit = packet + wire_size.index();
+    auto* const kOutput = reinterpret_cast<u8*>(out);
+    u8* output = kOutput;
+    const u8* compressed_end = nullptr;
+    range_int<0, 17> jumps;
+    for (i64 labels = 0; labels < 128; ++labels) {
+        if (cursor >= limit) return false;
+        PacketOffset start;
+        if (!start.try_set(cursor - packet)) return false;
+        const u8 count = *cursor;
+        cursor += range_constant<1>().index();
         if ((count & 0xc0) == 0xc0) {
-            if (at >= length || ++jumps > 16) return false;
-            const auto high = bounded_remainder<64>(count).scaled_by<256>();
-            const u32 target = (high + range_int{packet[at++]}).to<u32>();
-            if (target < 12 || target >= start || !known[target]) return false;
-            known[start] = true;
-            if (compressed_end == 0) compressed_end = at;
-            at = target;
+            if (cursor >= limit || !jumps.try_set((jumps + range_constant<1>()).value()))
+                return false;
+            const auto target = bounded_remainder<64>(count).scaled_by<256>() + range_int{*cursor};
+            cursor += range_constant<1>().index();
+            if (target < 12 || target.value() >= start.value() || !known[target.index()])
+                return false;
+            known[start.index()] = true;
+            if (!compressed_end) compressed_end = cursor;
+            cursor = packet + target.index();
             continue;
         }
         if (count & 0xc0) return false;
         if (!count) {
-            if (!used) return false;
-            known[start] = true;
-            *offset = compressed_end == 0 ? at : compressed_end;
-            output[used] = 0;
+            if (output == kOutput) return false;
+            known[start.index()] = true;
+            *offset = (compressed_end ? compressed_end : cursor) - packet;
+            *output = 0;
             return true;
         }
         range_int<1, 64> label_size;
-        if (!label_size.try_set(count)) return false;
-        const auto last = range_int{at} + (label_size - range_int<1, 2>{});
-        const auto expanded_size = range_int{used} + label_size + range_int{u8{used != 0}};
-        if (last.value() >= wire_size.value() || expanded_size.to_u64() >= sizeof(out) ||
-            packet[at] == '-' || packet[last.index()] == '-')
+        range_int<0, 254> used;
+        if (!label_size.try_set(count) || !used.try_set(output - kOutput)) return false;
+        const auto expanded = used + label_size + range_int{u8{output != kOutput}};
+        if (label_size.value() > limit - cursor || expanded.value() >= sizeof(out) ||
+            *cursor == '-' || cursor[(label_size - range_constant<1>()).index()] == '-')
             return false;
-        if (used) output[used++] = '.';
-        for (u32 i = 0; i < count; ++i) {
-            const u8 byte = packet[at++];
+        if (output != kOutput) {
+            *output = '.';
+            output += range_constant<1>().index();
+        }
+        const u8* const label_end = cursor + label_size.index();
+        while (cursor < label_end) {
+            const u8 byte = *cursor;
+            cursor += range_constant<1>().index();
             using Uppercase = range_int<'A', 'Z' + 1>;
             Uppercase upper;
             const u8 value = upper.try_set(byte)
@@ -499,9 +515,10 @@ u16 read16(const u8* data) {
                                  : byte;
             if ((value < 'a' || value > 'z') && (value < '0' || value > '9') && value != '-')
                 return false;
-            output[used++] = value;
+            *output = value;
+            output += range_constant<1>().index();
         }
-        known[start] = true;
+        known[start.index()] = true;
     }
     return false;
 }
@@ -606,9 +623,10 @@ bool jwks_dns_answer(Str packet,
         read16(bytes + 4) != 1 || read16(bytes + 8) || read16(bytes + 10) ||
         memcmp(packet.ptr + 12, query.ptr + 12, (query_size - range_int<12, 13>{}).to_u64()) != 0)
         return false;
-    const u32 answers = read16(bytes + 6);
-    constexpr u32 kMaxAnswers = 8;
-    if (!answers || answers > kMaxAnswers ||
+    constexpr i64 kMaxAnswers = 8;
+    static_assert(kMaxAnswers <= range_constant<RemoteJwks::kMaxDnsAddresses>().value());
+    range_int<1, kMaxAnswers + 1> answers;
+    if (!answers.try_set(read16(bytes + 6)) ||
         configuration.allowed_count > RemoteJwks::kMaxDnsAddresses)
         return false;
     const auto query_tail = query_size - range_int<4, 5>{};
@@ -618,11 +636,13 @@ bool jwks_dns_answer(Str packet,
     if (!configuration.dns_dual_stack && kAaaa != configuration.dns_aaaa) return false;
     bool boundaries[512]{};
     char current[254]{};
-    u32 question_end = 12;
-    if (!jwks_dns_name(bytes, packet_size.to<u32>(), &question_end, boundaries, current) ||
-        question_end != query_tail.to<u32>())
+    i64 question_end = 12;
+    if (!jwks_dns_name(bytes, packet_size.value(), &question_end, boundaries, current) ||
+        question_end != query_tail.value())
         return false;
-    const u8* question_tail = bytes + range_int{question_end}.index();
+    range_int<0, 513> question_offset;
+    if (!question_offset.try_set(question_end)) return false;
+    const u8* question_tail = bytes + question_offset.index();
     if (read16(question_tail) != kRecordType || read16(question_tail + 2) != 1) return false;
     struct Record {
         char owner[254]{};
@@ -632,14 +652,16 @@ bool jwks_dns_answer(Str packet,
         bool used = false;
     };
     Record records[kMaxAnswers]{};
-    u32 offset = query_size.to<u32>();
+    Record* const record_end = records + answers.index();
+    i64 offset = query_size.value();
     u32 min_ttl = ~u32{0};
     const auto wire_size = packet_size;
-    for (u32 i = 0; i < answers; ++i) {
-        auto& record = records[i];
-        if (!jwks_dns_name(bytes, packet_size.to<u32>(), &offset, boundaries, record.owner))
+    for (Record* item = records; item < record_end; item += range_constant<1>().index()) {
+        auto& record = *item;
+        if (!jwks_dns_name(bytes, packet_size.value(), &offset, boundaries, record.owner))
             return false;
-        const auto cursor = range_int{offset};
+        range_int<0, 513> cursor;
+        if (!cursor.try_set(offset)) return false;
         auto record_data = cursor;
         const i64 record_data_value = (cursor + range_int<10, 11>{}).value();
         if (record_data_value < 0 || record_data_value > wire_size ||
@@ -650,19 +672,19 @@ bool jwks_dns_answer(Str packet,
         const u32 ttl =
             (range_int{read16(fields + 4)}.scaled_by<65536>() + range_int{read16(fields + 6)})
                 .to<u32>();
-        const u32 size = read16(fields + 8);
+        const auto size = range_int{read16(fields + 8)};
         if (read16(fields + 2) != 1 || !ttl || (ttl & 0x80000000u)) return false;
         if (ttl < min_ttl) min_ttl = ttl;
-        offset = record_data.to<u32>();
+        offset = record_data.value();
         auto end = record_data;
-        const i64 record_end = (record_data + range_int{size}).value();
+        const i64 record_end = (record_data + size).value();
         if (record_end < 0 || record_end > wire_size || !end.try_set(record_end)) return false;
         if (record.type == 5) {
-            if (!jwks_dns_name(bytes, packet_size.to<u32>(), &offset, boundaries, record.target) ||
+            if (!jwks_dns_name(bytes, packet_size.value(), &offset, boundaries, record.target) ||
                 offset != end.value())
                 return false;
         } else if (record.type == kRecordType) {
-            const u32 expected_size = kAaaa ? 16 : 4;
+            const i64 expected_size = kAaaa ? 16 : 4;
             const int family = kAaaa ? AF_INET6 : AF_INET;
             if (size != expected_size ||
                 !inet_ntop(
@@ -672,42 +694,47 @@ bool jwks_dns_answer(Str packet,
             for (u32 n = 0; n < configuration.allowed_count; ++n)
                 allowed |= ctext(record.address).eq(ctext(configuration.allowed_addresses[n]));
             if (!allowed) return false;
-            offset = end.to<u32>();
+            offset = end.value();
         } else {
             return false;
         }
     }
     if (offset != packet.len.value()) return false;
-    for (u32 depth = 0; depth <= 4; ++depth) {
-        u32 alias = answers;
+    for (i64 depth = 0; depth < 5; ++depth) {
+        Record* alias = nullptr;
         JwksDnsAddresses selected;
-        for (u32 i = 0; i < answers; ++i) {
-            auto& record = records[i];
+        auto* selected_end = selected.values;
+        for (Record* item = records; item < record_end; item += range_constant<1>().index()) {
+            auto& record = *item;
             if (strcmp(record.owner, current) != 0) continue;
             if (record.used) return false;
             record.used = true;
             if (record.type == 5) {
-                if (alias != answers) return false;
-                alias = i;
+                if (alias) return false;
+                alias = item;
             } else {
                 bool duplicate = false;
-                for (u32 n = 0; n < selected.count; ++n)
-                    duplicate |= strcmp(selected.values[n], record.address) == 0;
-                if (!duplicate)
-                    __builtin_memcpy(
-                        selected.values[selected.count++], record.address, sizeof(record.address));
+                for (auto* address = selected.values; address < selected_end;
+                     address += range_constant<1>().index())
+                    duplicate |= strcmp(*address, record.address) == 0;
+                if (!duplicate) {
+                    __builtin_memcpy(*selected_end, record.address, sizeof(record.address));
+                    selected_end += range_constant<1>().index();
+                }
             }
         }
-        if (selected.count) {
-            if (alias != answers) return false;
-            for (u32 i = 0; i < answers; ++i)
-                if (!records[i].used) return false;
+        if (selected_end != selected.values) {
+            range_int<1, kMaxAnswers + 1> selected_count;
+            if (alias || !selected_count.try_set(selected_end - selected.values)) return false;
+            selected.count = selected_count.to<decltype(selected.count)>();
+            for (Record* item = records; item < record_end; item += range_constant<1>().index())
+                if (!item->used) return false;
             selected.ttl_seconds = min_ttl;
             addresses = selected;
             return true;
         }
-        if (alias == answers || depth == 4) return false;
-        __builtin_memcpy(current, records[alias].target, sizeof(current));
+        if (!alias || depth == 4) return false;
+        __builtin_memcpy(current, alias->target, sizeof(current));
     }
     return false;
 }
