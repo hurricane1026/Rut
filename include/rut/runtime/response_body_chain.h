@@ -297,10 +297,21 @@ struct ResponseBodyChain {
 
     // Record bytes a direct recv wrote straight into write_ptr()'s
     // destination (n <= the write_avail() observed when it was armed).
-    constexpr void commit(u32 n) {
-        tail->len = u32(range_int{tail->len}.template to<i64>() + range_int{n}.template to<i64>());
+    [[nodiscard]] constexpr bool commit(i64 n) {
+        using BodySize = range_int<0, __int128_t{kMaxBody} + 1>;
+        BodySize received;
+        BodySize current;
+        BodySize tail_size;
+        if (!tail || !received.try_set(n) || !current.try_set(size) ||
+            (owner && n > write_avail(*owner)))
+            return false;
+        const auto next = current + received;
+        if (next > kMaxBody || !tail_size.try_set((range_int{tail->len} + received).value()))
+            return false;
+        tail->len = tail_size.to<detail::PhysicalExtent>();
         if (tail->dirty_end < tail->len) tail->dirty_end = tail->len;
-        size += range_int{n}.value();
+        size = next.value();
+        return true;
     }
 
     // Record physical writes before deciding whether their CQE still owns a

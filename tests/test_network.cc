@@ -18380,7 +18380,7 @@ TEST(response_body_chain, consumed_tail_stays_allocated_until_direct_receive_set
         if (received) {
             __builtin_memset(destination, 0x6b, 16u);
             REQUIRE(chain.record_direct_write(target, destination, 16u, pool));
-            chain.commit(16u);
+            REQUIRE(chain.commit(16u));
             chain.consume(0);
             REQUIRE_EQ(chain.size, 16u);
             CHECK_EQ(chain.data(), destination);

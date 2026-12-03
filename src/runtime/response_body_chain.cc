@@ -30,7 +30,9 @@ namespace {
 
 // Compare the real detach sequence with positions in a flat five-byte suffix.
 // The head already has a consumed prefix; the last node may still belong to recv.
-consteval bool consume_contract(u32 requested, bool pinned) {
+[[nodiscard]] consteval bool consume_contract(i64 requested, bool pinned) {
+    range_int<0, 7> request;
+    if (!request.try_set(requested)) return false;
     ResponseBodyChain::Node nodes[3]{};
     nodes[0].offset = 1;
     nodes[0].len = 3;
@@ -43,24 +45,22 @@ consteval bool consume_contract(u32 requested, bool pinned) {
     chain.tail = &nodes[2];
     chain.size = 5;
     i64 pending = requested;
-    const u32 kUsed = requested < 5 ? requested : 5;
+    const auto used = request.min(range_constant<5>());
+    const i64 kUsed = used.value();
     // Nodes end at positions 2, 3 and 5 in the unsent suffix.
-    const u32 kRetired = u32(range_int{u32(kUsed >= 2)}.template to<i64>() +
-                             range_int{u32(kUsed >= 3)}.template to<i64>() +
-                             range_int{u32(kUsed == 5 && !pinned)}.template to<i64>());
-    for (u32 i = 0; i < kRetired; ++i) {
+    const auto retired = range_int{u8{kUsed >= 2}} + range_int{u8{kUsed >= 3}} +
+                         range_int{u8{kUsed == 5 && !pinned}};
+    for (i64 i = 0; i < retired.value(); ++i) {
         if (consume_head(chain, &pending, pinned) != &nodes[i]) return false;
     }
     if (consume_head(chain, &pending, pinned) != nullptr ||
-        chain.size != u32(5LL - range_int{kUsed}.template to<i64>()) ||
-        pending !=
-            u32(range_int{requested}.template to<i64>() - range_int{kUsed}.template to<i64>()) ||
+        chain.size != (range_constant<5>() - used).value() || pending != (request - used).value() ||
         chain.tail != &nodes[2])
         return false;
-    if (chain.head != (kRetired == 3 ? nullptr : &nodes[kRetired])) return false;
-    if (nodes[0].offset != u32(1LL + range_int{kUsed < 2 ? kUsed : 2}.template to<i64>()) ||
+    if (chain.head != (retired == 3 ? nullptr : &nodes[retired.index()])) return false;
+    if (nodes[0].offset != (range_constant<1>() + used.min(range_constant<2>())).value() ||
         nodes[1].offset != (kUsed >= 3 ? 1u : 0u) ||
-        nodes[2].offset != (kUsed > 3 ? u32(range_int{kUsed}.template to<i64>() - 3LL) : 0))
+        nodes[2].offset != (used - range_constant<3>()).max(range_constant<0>()).value())
         return false;
     if (pinned && kUsed == 5) {
         i64 zero = 0;
@@ -73,7 +73,7 @@ consteval bool consume_contract(u32 requested, bool pinned) {
 
 static_assert(
     [] {
-        for (u32 request = 0; request <= 6; ++request)
+        for (i64 request = 0; request < 7; ++request)
             if (!consume_contract(request, true) || !consume_contract(request, false)) return false;
         return true;
     }(),
@@ -81,40 +81,49 @@ static_assert(
 
 // A send covers only the bytes visible when it was armed. Receiving into its
 // pinned tail before or after that send completes must leave the same suffix.
-consteval bool pinned_commit_contract(bool receive_first, u32 sent, u32 received, u32 dirty) {
+[[nodiscard]] consteval bool pinned_commit_contract(bool receive_first,
+                                                    i64 send_count,
+                                                    i64 receive_count,
+                                                    i64 dirty_count) {
+    range_int<0, 5> sent;
+    range_int<0, 3> received;
+    range_int<2, 6> dirty;
+    if (!sent.try_set(send_count) || !received.try_set(receive_count) ||
+        !dirty.try_set(dirty_count))
+        return false;
     ResponseBodyChain::Node prefix{};
     ResponseBodyChain::Node tail{};
     prefix.next = &tail;
     prefix.len = prefix.dirty_end = 3;
     prefix.offset = 1;
     tail.len = 2;
-    tail.dirty_end = dirty;
+    tail.dirty_end = dirty.to<detail::PhysicalExtent>();
     ResponseBodyChain chain{};
     chain.head = &prefix;
     chain.tail = &tail;
     chain.size = 4;
 
-    if (receive_first) chain.commit(received);
-    i64 pending = sent;
+    if (receive_first && !chain.commit(received.value())) return false;
+    i64 pending = sent.value();
     if (sent >= 2 && consume_head(chain, &pending, true) != &prefix) return false;
     if (consume_head(chain, &pending, true) || pending != 0) return false;
-    if (!receive_first) chain.commit(received);
+    if (!receive_first && !chain.commit(received.value())) return false;
 
-    const i64 kExpectedLen = (range_constant<2>() + range_int{received}).value();
+    const i64 kExpectedLen = (range_constant<2>() + received).value();
     return chain.head == (sent < 2 ? &prefix : &tail) && chain.tail == &tail &&
            (sent >= 2 || prefix.next == &tail) && prefix.len == 3 &&
-           prefix.offset == (range_constant<1>() + range_int{sent < 2 ? sent : 2}).value() &&
+           prefix.offset == (range_constant<1>() + sent.min(range_constant<2>())).value() &&
            tail.next == nullptr && tail.len == kExpectedLen &&
-           tail.offset == (sent > 2 ? (range_int{sent} - range_constant<2>()).value() : 0) &&
-           chain.size == (range_constant<4>() - range_int{sent} + range_int{received}).value() &&
-           tail.dirty_end == (dirty > kExpectedLen ? dirty : kExpectedLen);
+           tail.offset == (sent - range_constant<2>()).max(range_constant<0>()).value() &&
+           chain.size == (range_constant<4>() - sent + received).value() &&
+           tail.dirty_end == (dirty > kExpectedLen ? dirty.value() : kExpectedLen);
 }
 
 static_assert(
     [] {
-        for (u32 sent = 0; sent <= 4; ++sent)
-            for (u32 received = 0; received <= 2; ++received)
-                for (u32 dirty = 2; dirty <= 5; ++dirty)
+        for (i64 sent = 0; sent < 5; ++sent)
+            for (i64 received = 0; received < 3; ++received)
+                for (i64 dirty = 2; dirty < 6; ++dirty)
                     if (!pinned_commit_contract(false, sent, received, dirty) ||
                         !pinned_commit_contract(true, sent, received, dirty))
                         return false;
