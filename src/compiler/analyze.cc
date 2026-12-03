@@ -1807,15 +1807,17 @@ static bool type_param_constraints_have_associated_type(
     return false;
 }
 
+[[nodiscard]]
 static bool impl_matches_type(const HirModule& mod,
                               const HirImpl& impl,
                               HirTypeKind type,
-                              u32 struct_index) {
+                              i64 struct_index) {
     if (impl.type != type) return false;
     if (type == HirTypeKind::Struct) {
         if (!impl.is_generic_template) return impl.struct_index == struct_index;
-        if (struct_index >= mod.structs.len) return false;
-        return mod.structs[struct_index].template_struct_index == impl.struct_index;
+        range_int<0, range_constant<HirModule::kMaxStructs>().value()> index;
+        if (!index.try_set(struct_index) || struct_index >= mod.structs.len) return false;
+        return mod.structs[index.index()].template_struct_index == impl.struct_index;
     }
     return impl.struct_index == 0xffffffffu;
 }
@@ -1849,9 +1851,10 @@ static FrontendResult<bool> fill_impl_generic_bindings(const HirModule& mod,
     return true;
 }
 
+[[nodiscard]]
 static const HirImpl* find_impl_for_type(const HirModule& mod,
                                          HirTypeKind type,
-                                         u32 struct_index,
+                                         i64 struct_index,
                                          Str method_name) {
     const HirImpl* match = nullptr;
     for (u32 i = 0; i < mod.impls.len; i++) {
@@ -1939,26 +1942,29 @@ static FrontendResult<Str> make_protocol_default_function_name(HirGeneratedNames
     return store_generated_name(&store, segments, 4);
 }
 
+[[nodiscard]]
 static bool impl_targets_overlap(const HirModule& mod,
                                  const HirImpl& impl,
                                  HirTypeKind type,
-                                 u32 struct_index,
+                                 i64 struct_index,
                                  bool is_generic_template) {
     if (impl.type != type) return false;
     if (type != HirTypeKind::Struct) return impl.struct_index == 0xffffffffu;
     if (impl.is_generic_template && is_generic_template) return impl.struct_index == struct_index;
     if (!impl.is_generic_template && !is_generic_template) return impl.struct_index == struct_index;
     if (impl.is_generic_template) {
-        if (struct_index >= mod.structs.len) return false;
-        return mod.structs[struct_index].template_struct_index == impl.struct_index;
+        range_int<0, range_constant<HirModule::kMaxStructs>().value()> index;
+        if (!index.try_set(struct_index) || struct_index >= mod.structs.len) return false;
+        return mod.structs[index.index()].template_struct_index == impl.struct_index;
     }
     if (impl.struct_index >= mod.structs.len) return false;
     return mod.structs[impl.struct_index].template_struct_index == struct_index;
 }
 
+[[nodiscard]]
 static bool impl_matches_exact_target(const HirImpl& impl,
                                       HirTypeKind type,
-                                      u32 struct_index,
+                                      i64 struct_index,
                                       bool is_generic_template) {
     return impl.type == type && impl.struct_index == struct_index &&
            impl.is_generic_template == is_generic_template;
