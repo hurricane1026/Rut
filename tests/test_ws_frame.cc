@@ -274,7 +274,7 @@ WsFrameHeader mh(WsOpcode op, bool fin, i64 len) {
 struct FeedResult {
     WsMessageStatus st;
     WsOpcode opcode;
-    u64 total;
+    i64 total;
 };
 FeedResult feed(WsMessageAssembler& m, WsOpcode op, bool fin, i64 len, u64 max) {
     FeedResult r{};
@@ -296,11 +296,34 @@ TEST(ws_message, single_unfragmented_text) {
 TEST(ws_message, unbounded_fragment_lengths_cannot_overflow) {
     WsMessageAssembler m;
     CHECK(feed(m, WsOpcode::Binary, false, INT64_MAX, 0).st == WsMessageStatus::NeedMore);
-    CHECK(feed(m, WsOpcode::Continuation, false, INT64_MAX, 0).st == WsMessageStatus::NeedMore);
-    CHECK(feed(m, WsOpcode::Continuation, true, 2, 0).st == WsMessageStatus::Error);
+    CHECK(feed(m, WsOpcode::Continuation, true, 0, 0).st == WsMessageStatus::Complete);
+    CHECK(feed(m, WsOpcode::Binary, false, INT64_MAX, 0).st == WsMessageStatus::NeedMore);
+    CHECK(feed(m, WsOpcode::Continuation, true, 1, 0).st == WsMessageStatus::Error);
     CHECK(!m.in_fragmented);
     CHECK(feed(m, static_cast<WsOpcode>(3), true, 0, 0).st == WsMessageStatus::Error);
     CHECK(feed(m, WsOpcode::Binary, true, -1, 0).st == WsMessageStatus::Error);
+}
+
+TEST(ws_message, overflow_resets_state_without_publishing_outputs) {
+    WsMessageAssembler message;
+    message.in_fragmented = true;
+    message.message_opcode = WsOpcode::Binary;
+    message.accumulated_len = INT64_MAX;
+    WsOpcode opcode = WsOpcode::Ping;
+    i64 total = 123;
+    CHECK(ws_message_feed(message, mh(WsOpcode::Continuation, true, 1), 0, &opcode, &total) ==
+          WsMessageStatus::Error);
+    CHECK(!message.in_fragmented);
+    CHECK_EQ(message.accumulated_len, 0);
+    CHECK_EQ(opcode, WsOpcode::Ping);
+    CHECK_EQ(total, 123);
+
+    message.in_fragmented = true;
+    message.accumulated_len = -1;
+    CHECK(ws_message_feed(message, mh(WsOpcode::Continuation, true, 0), 0, &opcode, &total) ==
+          WsMessageStatus::Error);
+    CHECK(!message.in_fragmented);
+    CHECK_EQ(total, 123);
 }
 
 TEST(ws_message, cap_reduced_between_fragments_cannot_underflow) {
@@ -359,9 +382,9 @@ TEST(ws_message, max_message_size_across_fragments) {
 }
 
 TEST(ws_message, max_message_size_overflow_safe) {
-    // payload_len near u64 max must not wrap past the cap check.
+    // The maximum legal frame length must not wrap past the cap check.
     WsMessageAssembler m;
-    CHECK(feed(m, WsOpcode::Text, true, ~0ull, 1024).st == WsMessageStatus::Error);
+    CHECK(feed(m, WsOpcode::Text, true, INT64_MAX, 1024).st == WsMessageStatus::Error);
 }
 
 TEST(ws_frame, rsv1_requires_negotiation_and_only_marks_initial_data_fragments) {
@@ -421,7 +444,7 @@ TEST(ws_frame, negotiated_compression_never_permits_reserved_bits_or_compressed_
     continuation.opcode = WsOpcode::Continuation;
     continuation.compressed = true;
     WsOpcode output{};
-    u64 length = 0;
+    i64 length = 0;
     CHECK(ws_message_feed(message, continuation, 64, &output, &length) == WsMessageStatus::Error);
 }
 

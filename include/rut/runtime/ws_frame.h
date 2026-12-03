@@ -100,7 +100,7 @@ enum class WsMessageStatus : u8 {
 struct WsMessageAssembler {
     bool in_fragmented = false;                // mid-way through a fragmented message
     WsOpcode message_opcode = WsOpcode::Text;  // opcode of the message being assembled
-    u64 accumulated_len = 0;                   // payload bytes seen so far this message
+    i64 accumulated_len = 0;                   // payload bytes seen so far this message
 
     void reset() {
         in_fragmented = false;
@@ -116,6 +116,6 @@ struct WsMessageAssembler {
                                               const WsFrameHeader& h,
                                               u64 max_message_size,
                                               WsOpcode* out_opcode,
-                                              u64* out_total_len);
+                                              i64* out_total_len);
 
 }  // namespace rut

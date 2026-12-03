@@ -155,7 +155,7 @@ WsMessageStatus ws_message_feed(WsMessageAssembler& m,
                                 const WsFrameHeader& h,
                                 u64 max_message_size,
                                 WsOpcode* out_opcode,
-                                u64* out_total_len) {
+                                i64* out_total_len) {
     // Control frames are handled per-frame, never reassembled (§5.4).
     if (!ws_opcode_valid(h.opcode) || ws_opcode_is_control(h.opcode) || h.payload_len < 0)
         return WsMessageStatus::Error;
@@ -171,10 +171,11 @@ WsMessageStatus ws_message_feed(WsMessageAssembler& m,
         m.in_fragmented = true;
     }
 
-    // RUT_INTEGER_RANGE: an unbounded message may use the full u64 accumulator.
-    u64 total = 0;
-    if (add_overflow(m.accumulated_len, h.payload_len, &total) ||
-        (max_message_size != 0 && total > max_message_size)) {
+    i64 total = 0;
+    range_int<0> checked_total;
+    if (m.accumulated_len < 0 || add_overflow(m.accumulated_len, h.payload_len, &total) ||
+        !checked_total.try_set(total) ||
+        (max_message_size != 0 && checked_total.to_u64() > max_message_size)) {
         m.reset();
         return WsMessageStatus::Error;
     }

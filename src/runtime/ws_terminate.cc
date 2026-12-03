@@ -819,7 +819,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
                 const auto wire_limit = ws_deflate_wire_limit(kDecodedLimit);
                 WsDeflateWireBytes remaining_wire;
                 if (!st.decoder || !remaining_wire.try_set((wire_limit - frame_payload).value()) ||
-                    st.assembler.accumulated_len > remaining_wire.to_u64())
+                    st.assembler.accumulated_len > remaining_wire.value())
                     return WsInspectStatus::Error;
             } else {
                 const auto total = st.message_len + frame_payload;
@@ -983,7 +983,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
         st.partial_payload_len = {};
 
         WsOpcode msg_op;
-        u64 total;
+        i64 total;
         const WsMessageStatus kMessageStatus = ws_message_feed(
             st.assembler,
             h,
@@ -994,16 +994,19 @@ WsInspectStatus ws_inspect(WsInspector& st,
         if (!kCompressed) st.message_len = message_total;
 
         if (kMessageStatus == WsMessageStatus::NeedMore) continue;  // awaiting more fragments
-        if (kCompressed) total = st.message_len.to_u64();
+        if (kCompressed) total = st.message_len.value();
+        WsBufferedBytes completed_length;
+        if (!completed_length.try_set(total)) return WsInspectStatus::Error;
+        const u64 kMessageLength = completed_length.to_u64();
 
         // §8.1: a complete Text message must be valid UTF-8, or the connection fails.
-        if (msg_op == WsOpcode::Text && !utf8_valid(msg_buf, total)) {
+        if (msg_op == WsOpcode::Text && !utf8_valid(msg_buf, kMessageLength)) {
             return WsInspectStatus::Error;
         }
 
         // Message complete — invoke the handler and act on its verdict.
         if (st.dynamic_output) *st.dynamic_output = {};
-        const WsFrameAction action = handler(ctx, msg_op, msg_buf, total, st.from_client);
+        const WsFrameAction action = handler(ctx, msg_op, msg_buf, kMessageLength, st.from_client);
         WsHandlerOutput published{};
         if (action == WsFrameAction::ForwardDynamic || action == WsFrameAction::CloseDynamic) {
             if (st.forward_text.source != WsTextSource::Dynamic || !st.dynamic_output ||
@@ -1031,8 +1034,14 @@ WsInspectStatus ws_inspect(WsInspector& st,
 #endif
         if (action == WsFrameAction::Forward) {
             // Re-serialize the whole message as a single (unfragmented) frame.
-            if (!emit_frame(
-                    out, out_cap, produced, msg_op, msg_buf, total, st.masked, st.mask_rng)) {
+            if (!emit_frame(out,
+                            out_cap,
+                            produced,
+                            msg_op,
+                            msg_buf,
+                            kMessageLength,
+                            st.masked,
+                            st.mask_rng)) {
                 return WsInspectStatus::Error;
             }
         } else if (action == WsFrameAction::ForwardDynamic) {
@@ -1069,7 +1078,8 @@ WsInspectStatus ws_inspect(WsInspector& st,
             const auto output_size = payload_size + prefix_len + suffix_len;
             if (rewrite.source == WsTextSource::Dynamic ||
                 !ws_valid_text_rewrite(rewrite, st.max_message_size) ||
-                (rewrite.source == WsTextSource::MessageText && !utf8_valid(msg_buf, total)) ||
+                (rewrite.source == WsTextSource::MessageText &&
+                 !utf8_valid(msg_buf, kMessageLength)) ||
                 output_size.value() > kWsMaxMessageCapacity ||
                 (st.max_message_size != 0 && output_size.to_u64() > st.max_message_size))
                 return WsInspectStatus::Error;
@@ -1082,7 +1092,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
                                                           out_cap,
                                                           produced,
                                                           msg_buf,
-                                                          total,
+                                                          kMessageLength,
                                                           rewrite.source_path,
                                                           rewrite.prefix,
                                                           rewrite.suffix,
@@ -1095,7 +1105,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
                                                      out_cap,
                                                      produced,
                                                      msg_buf,
-                                                     total,
+                                                     kMessageLength,
                                                      rewrite.source_path,
                                                      rewrite.prefix,
                                                      rewrite.suffix,
@@ -1108,7 +1118,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
                                                         out_cap,
                                                         produced,
                                                         msg_buf,
-                                                        total,
+                                                        kMessageLength,
                                                         rewrite.source_path,
                                                         rewrite.prefix,
                                                         rewrite.suffix,
@@ -1260,7 +1270,7 @@ WsClosingRead ws_read_closing(
         if ((header.opcode == WsOpcode::Continuation) != st.assembler.in_fragmented ||
             !frame_payload.try_set(header.payload_len) ||
             !remaining_wire.try_set((limit - frame_payload).value()) ||
-            st.assembler.accumulated_len > remaining_wire.to_u64())
+            st.assembler.accumulated_len > remaining_wire.value())
             return WsClosingRead::Error;
         st.compressed_message = kCompressed;
         const i64 kHeaderLen = st.partial_data_frame ? 0 : header.header_len;
@@ -1280,7 +1290,7 @@ WsClosingRead ws_read_closing(
         st.partial_data_frame = false;
         st.partial_payload_len = {};
         WsOpcode opcode;
-        u64 total = 0;
+        i64 total = 0;
         if (ws_message_feed(st.assembler, header, limit.to_u64(), &opcode, &total) ==
             WsMessageStatus::Error)
             return WsClosingRead::Error;
