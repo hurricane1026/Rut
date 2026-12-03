@@ -396,11 +396,15 @@ static FlatMirShape fallback_shape(const MirValue& value) {
     return type != MirTypeKind::Unknown;
 }
 
+[[nodiscard]]
 static bool instance_fully_concrete(const MirModule& mir,
-                                    u32 arg_count,
+                                    i64 arg_count,
                                     const MirTypeKind* arg_types,
                                     const u32* shape_indices) {
-    for (u32 ai = 0; ai < arg_count; ai++) {
+    static_assert(MirStruct::kMaxTypeParams == MirVariant::kMaxTypeParams);
+    range_int<0, range_constant<MirStruct::kMaxTypeParams>().value() + 1> count;
+    if (!count.try_set(arg_count)) return false;
+    for (i64 ai = 0; ai < count.value(); ai++) {
         if (!instance_arg_concrete(mir, arg_types[ai], shape_indices[ai])) return false;
     }
     return true;
