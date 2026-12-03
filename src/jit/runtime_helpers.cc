@@ -934,7 +934,7 @@ void rut_helper_req_set_target_transform(void* conn, u32 transform_id) {
 }
 
 static void record_req_header(
-    void* conn, const char* name, u32 nlen, const char* val, u32 vlen, bool append) {
+    void* conn, const char* name, i64 nlen, const char* val, i64 vlen, bool append) {
     auto* c = static_cast<ConnectionBase*>(conn);
     // Bounded record. The DSL frontend caps + dedupes entries so overflow is
     // unreachable from compiled .rut, but a direct-RIR route can emit more than the
@@ -1049,9 +1049,9 @@ void rut_helper_req_remove_header(void* conn, const char* name, JitHeaderNameLen
         c->req_header_remove_mask |= static_cast<u16>(1u << index);
 }
 
-static bool ascii_header_name_eq(Str h, const char* name, u32 name_len) {
+[[nodiscard]] static bool ascii_header_name_eq(Str h, const char* name, i64 name_len) {
     if (h.len.value() != name_len) return false;
-    for (u32 j = 0; j < name_len; j++) {
+    for (i64 j = 0; j < name_len; j++) {
         u8 a = static_cast<u8>(h.ptr[j]);
         u8 b = static_cast<u8>(name[j]);
         if (a >= 'A' && a <= 'Z') a += 'a' - 'A';
@@ -1063,9 +1063,9 @@ static bool ascii_header_name_eq(Str h, const char* name, u32 name_len) {
 
 static void record_resp_header(void* conn,
                                const char* name,
-                               u32 nlen,
+                               i64 nlen,
                                const char* val,
-                               u32 vlen,
+                               i64 vlen,
                                Connection::RespHeaderMutationMode mode) {
     if (conn == nullptr) return;
     auto* c = static_cast<Connection*>(conn);
@@ -1159,12 +1159,12 @@ void rut_helper_resp_header(void* conn,
 
 static void req_cookie_impl(bool unique,
                             const u8* req_data,
-                            u32 req_len,
+                            JitRequestLength req_len,
                             const char* name,
-                            u32 name_len,
+                            i64 name_len,
                             u8* out_has_value,
                             const char** out_ptr,
-                            u32* out_len) {
+                            JitStringLength* out_len) {
     *out_has_value = 0;
     *out_ptr = nullptr;
     *out_len = 0;
@@ -1174,7 +1174,7 @@ static void req_cookie_impl(bool unique,
     if (!pc.ok) return;
     const ParsedRequest& req = pc.req;
 
-    for (u32 i = 0; i < req.header_count; i++) {
+    for (i64 i = 0; i < req.header_count; i++) {
         const auto& h = req.headers[i];
         if (!ascii_header_name_eq(h.name, "Cookie", 6)) continue;
         const char* p = h.value.ptr;
