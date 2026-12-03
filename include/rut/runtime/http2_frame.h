@@ -75,10 +75,13 @@ enum class Http2SettingId : u16 {
     EnableConnectProtocol = 0x8,  // RFC 8441; opt in to Extended CONNECT
 };
 
+using Http2WireFrameLength = u32;  // RUT_32BIT: PROTOCOL 24-bit wire field.
+using Http2WireStreamId = u32;     // RUT_32BIT: PROTOCOL HTTP/2 stream identifier field.
+
 struct Http2FrameHeader {
-    u32 length;     // 24-bit payload length (excludes the 9-octet header)
-    u32 stream_id;  // 31-bit; reserved bit always masked off
-    u8 type;        // Http2FrameType (kept as u8 — unknown types are valid)
+    range_int<0, 1LL << 24> length;  // 24-bit payload length (excludes frame header)
+    Http2WireStreamId stream_id;     // 31-bit; reserved bit always masked off
+    u8 type;                         // Http2FrameType (kept as u8 — unknown types are valid)
     u8 flags;
 };
 
@@ -89,7 +92,8 @@ struct Http2FrameHeader {
 [[nodiscard]] ParseStatus parse_frame_header(const u8* buf, i64 len, Http2FrameHeader* out);
 
 // Write a 9-octet frame header into out (must hold >= kFrameHeaderSize bytes).
-// length is truncated to 24 bits and stream_id to 31 bits. Returns 9.
+// length is already constrained to 24 bits; stream_id is masked to 31 bits.
+// Returns 9.
 using Http2FrameHeaderBytes = decltype(range_constant<kFrameHeaderSize>());
 [[nodiscard]] Http2FrameHeaderBytes write_frame_header(u8* out, const Http2FrameHeader& h);
 

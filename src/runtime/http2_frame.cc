@@ -11,10 +11,9 @@ namespace {
 constexpr auto kHeaderLength = Http2FrameHeaderBytes{};
 
 // Big-endian readers/writers. HTTP/2 integers are network byte order.
-[[nodiscard]] u32 read_u24(const u8* p) {
-    return (range_int{p[0]}.scaled_by<(1 << 16)>() + range_int{p[1]}.scaled_by<(1 << 8)>() +
-            range_int{p[2]})
-        .to<u32>();
+[[nodiscard]] auto read_u24(const u8* p) {
+    return range_int{p[0]}.scaled_by<(1 << 16)>() + range_int{p[1]}.scaled_by<(1 << 8)>() +
+           range_int{p[2]};
 }
 [[nodiscard]] u32 read_u32(const u8* p) {
     return (range_int{p[0]}.scaled_by<(1 << 24)>() + range_int{p[1]}.scaled_by<(1 << 16)>() +
@@ -41,7 +40,11 @@ void write_u16(u8* p, u16 v) {
 }
 
 // Emit a frame header into out and return the byte just past it.
-[[nodiscard]] u8* emit_header(u8* out, u32 length, Http2FrameType type, u8 flags, u32 stream_id) {
+[[nodiscard]] u8* emit_header(u8* out,
+                              decltype(Http2FrameHeader::length) length,
+                              Http2FrameType type,
+                              u8 flags,
+                              Http2WireStreamId stream_id) {
     Http2FrameHeader h;
     h.length = length;
     h.type = std::to_underlying(type);
@@ -68,7 +71,7 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
 }
 
 [[nodiscard]] Http2FrameHeaderBytes write_frame_header(u8* out, const Http2FrameHeader& h) {
-    write_u24(out, h.length & 0xffffffu);
+    write_u24(out, h.length.to<Http2WireFrameLength>());
     out[3] = h.type;
     out[4] = h.flags;
     write_u32(out + 5, h.stream_id & 0x7fffffffu);
@@ -152,21 +155,23 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
         append(Http2SettingId::MaxFrameSize, s.max_frame_size);
 
     const auto payload = range_int(count).scaled_by<6>();
-    Http2FrameHeader header{payload.to<u32>(), 0, std::to_underlying(Http2FrameType::Settings), 0};
+    Http2FrameHeader header{payload, 0, std::to_underlying(Http2FrameType::Settings), 0};
     if (write_frame_header(out, header) != kFrameHeaderSize) return {};
     return kHeaderLength + payload;
 }
 
 [[nodiscard]] Http2FrameHeaderBytes write_settings_ack(u8* out) {
-    return write_frame_header(
-        out,
-        Http2FrameHeader{0, 0, std::to_underlying(Http2FrameType::Settings), http2_flag::kAck});
+    return write_frame_header(out,
+                              Http2FrameHeader{range_constant<0>(),
+                                               0,
+                                               std::to_underlying(Http2FrameType::Settings),
+                                               http2_flag::kAck});
 }
 
 [[nodiscard]] i64 write_goaway(u8* out,
                                decltype(Http2FrameHeader::stream_id) last_stream_id,
                                Http2Error error) {
-    u8* p = emit_header(out, 8, Http2FrameType::Goaway, 0, 0);
+    u8* p = emit_header(out, range_constant<8>(), Http2FrameType::Goaway, 0, 0);
     write_u32(p, last_stream_id & 0x7fffffffu);
     write_u32(p + 4, std::to_underlying(error));
     return (kHeaderLength + range_int<8, 9>{}).value();
@@ -175,7 +180,7 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
 [[nodiscard]] i64 write_window_update(u8* out,
                                       decltype(Http2FrameHeader::stream_id) stream_id,
                                       Http2WindowIncrement increment) {
-    u8* p = emit_header(out, 4, Http2FrameType::WindowUpdate, 0, stream_id);
+    u8* p = emit_header(out, range_constant<4>(), Http2FrameType::WindowUpdate, 0, stream_id);
     write_u32(p, increment & 0x7fffffffu);
     return (kHeaderLength + range_int<4, 5>{}).value();
 }
@@ -183,7 +188,7 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
 [[nodiscard]] Http2RstStreamBytes write_rst_stream(u8* out,
                                                    decltype(Http2FrameHeader::stream_id) stream_id,
                                                    Http2Error error) {
-    u8* p = emit_header(out, 4, Http2FrameType::RstStream, 0, stream_id);
+    u8* p = emit_header(out, range_constant<4>(), Http2FrameType::RstStream, 0, stream_id);
     write_u32(p, std::to_underlying(error));
     return kHeaderLength + range_int<4, 5>{};
 }

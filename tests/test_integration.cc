@@ -10988,14 +10988,14 @@ u16 h2_status_for_stream(const u8* buf, u32 len, u32 stream_id) {
     while (pos + kFrameHeaderSize <= len) {
         Http2FrameHeader h;
         parse_frame_header(buf + pos, len - pos, &h);
-        if (pos + kFrameHeaderSize + h.length > len) break;
+        if (pos + kFrameHeaderSize + h.length.value() > len) break;
         if (h.type == static_cast<u8>(Http2FrameType::Headers)) {
             hpack::Header hs[32];
             u8 scratch[4096];
             i64 nh = 0;
             if (hpack::decode_header_block(dyn,
                                            buf + pos + kFrameHeaderSize,
-                                           h.length,
+                                           h.length.value(),
                                            scratch,
                                            sizeof(scratch),
                                            hs,
@@ -11011,7 +11011,7 @@ u16 h2_status_for_stream(const u8* buf, u32 len, u32 stream_id) {
                 }
             }
         }
-        pos += kFrameHeaderSize + h.length;
+        pos += kFrameHeaderSize + h.length.value();
     }
     return 0;
 }
@@ -11033,14 +11033,14 @@ bool h2_response_has_header(
     while (pos + kFrameHeaderSize <= len) {
         Http2FrameHeader h;
         parse_frame_header(buf + pos, len - pos, &h);
-        if (pos + kFrameHeaderSize + h.length > len) break;
+        if (pos + kFrameHeaderSize + h.length.value() > len) break;
         if (h.type == static_cast<u8>(Http2FrameType::Headers)) {
             hpack::Header hs[32];
             u8 scratch[4096];
             i64 nh = 0;
             if (hpack::decode_header_block(dyn,
                                            buf + pos + kFrameHeaderSize,
-                                           h.length,
+                                           h.length.value(),
                                            scratch,
                                            sizeof(scratch),
                                            hs,
@@ -11052,7 +11052,7 @@ bool h2_response_has_header(
                         return true;
             }
         }
-        pos += kFrameHeaderSize + h.length;
+        pos += kFrameHeaderSize + h.length.value();
     }
     return false;
 }
@@ -11064,12 +11064,12 @@ u32 h2_body_for_stream(const u8* buf, u32 len, u32 stream_id, u8* out, u32 cap) 
     while (pos + kFrameHeaderSize <= len) {
         Http2FrameHeader h;
         parse_frame_header(buf + pos, len - pos, &h);
-        if (pos + kFrameHeaderSize + h.length > len) break;
+        if (pos + kFrameHeaderSize + h.length.value() > len) break;
         if (h.type == static_cast<u8>(Http2FrameType::Data) && h.stream_id == stream_id) {
-            for (u32 i = 0; i < h.length && blen < cap; i++)
+            for (i64 i = 0; i < h.length.value() && blen < cap; i++)
                 out[blen++] = buf[pos + kFrameHeaderSize + i];
         }
-        pos += kFrameHeaderSize + h.length;
+        pos += kFrameHeaderSize + h.length.value();
     }
     return blen;
 }
@@ -11078,11 +11078,11 @@ bool h2_has_data_frame_for_stream(const u8* buf, u32 len, u32 stream_id) {
     for (u32 pos = 0; pos + kFrameHeaderSize <= len;) {
         Http2FrameHeader h;
         if (parse_frame_header(buf + pos, len - pos, &h) != ParseStatus::Complete ||
-            pos + kFrameHeaderSize + h.length > len)
+            pos + kFrameHeaderSize + h.length.value() > len)
             break;
         if (h.type == static_cast<u8>(Http2FrameType::Data) && h.stream_id == stream_id)
             return true;
-        pos += kFrameHeaderSize + h.length;
+        pos += kFrameHeaderSize + h.length.value();
     }
     return false;
 }
@@ -11091,13 +11091,13 @@ bool h2_headers_end_stream_for_stream(const u8* buf, u32 len, u32 stream_id) {
     for (u32 pos = 0; pos + kFrameHeaderSize <= len;) {
         Http2FrameHeader h;
         if (parse_frame_header(buf + pos, len - pos, &h) != ParseStatus::Complete ||
-            pos + kFrameHeaderSize + h.length > len)
+            pos + kFrameHeaderSize + h.length.value() > len)
             break;
         if (h.type == static_cast<u8>(Http2FrameType::Headers) && h.stream_id == stream_id) {
             constexpr u8 kTerminalFlags = http2_flag::kEndHeaders | http2_flag::kEndStream;
             return (h.flags & kTerminalFlags) == kTerminalFlags;
         }
-        pos += kFrameHeaderSize + h.length;
+        pos += kFrameHeaderSize + h.length.value();
     }
     return false;
 }
@@ -11106,14 +11106,14 @@ bool h2_stream_response_complete(const u8* buf, u32 len, u32 stream_id) {
     for (u32 pos = 0; pos + kFrameHeaderSize <= len;) {
         Http2FrameHeader h;
         if (parse_frame_header(buf + pos, len - pos, &h) != ParseStatus::Complete ||
-            pos + kFrameHeaderSize + h.length > len)
+            pos + kFrameHeaderSize + h.length.value() > len)
             break;
         if (h.stream_id == stream_id &&
             (h.type == static_cast<u8>(Http2FrameType::Headers) ||
              h.type == static_cast<u8>(Http2FrameType::Data)) &&
             (h.flags & http2_flag::kEndStream) != 0)
             return true;
-        pos += kFrameHeaderSize + h.length;
+        pos += kFrameHeaderSize + h.length.value();
     }
     return false;
 }
@@ -11122,15 +11122,15 @@ u32 h2_stream_reset_error(const u8* buf, u32 len, u32 stream_id) {
     for (u32 pos = 0; pos + kFrameHeaderSize <= len;) {
         Http2FrameHeader h{};
         if (parse_frame_header(buf + pos, len - pos, &h) != ParseStatus::Complete ||
-            pos + kFrameHeaderSize + h.length > len)
+            pos + kFrameHeaderSize + h.length.value() > len)
             break;
         if (h.type == static_cast<u8>(Http2FrameType::RstStream) && h.stream_id == stream_id &&
-            h.length == 4) {
+            h.length.value() == 4) {
             const u8* p = buf + pos + kFrameHeaderSize;
             return (static_cast<u32>(p[0]) << 24) | (static_cast<u32>(p[1]) << 16) |
                    (static_cast<u32>(p[2]) << 8) | p[3];
         }
-        pos += kFrameHeaderSize + h.length;
+        pos += kFrameHeaderSize + h.length.value();
     }
     return 0;
 }
@@ -11157,7 +11157,7 @@ void dump_h2_tls_read_failure(const char* label,
     for (u32 pos = 0; pos + kFrameHeaderSize <= frames_len;) {
         Http2FrameHeader h{};
         if (parse_frame_header(frames + pos, frames_len - pos, &h) != ParseStatus::Complete ||
-            pos + kFrameHeaderSize + h.length > frames_len)
+            pos + kFrameHeaderSize + h.length.value() > frames_len)
             break;
         const u8* payload = frames + pos + kFrameHeaderSize;
         if (h.type == static_cast<u8>(Http2FrameType::RstStream) && h.length == 4) {
@@ -11168,7 +11168,7 @@ void dump_h2_tls_read_failure(const char* label,
                     "  frame type=RST_STREAM stream=%u flags=%u len=%u error=%u\n",
                     h.stream_id,
                     h.flags,
-                    h.length,
+                    h.length.to<Http2WireFrameLength>(),
                     error);
         } else if (h.type == static_cast<u8>(Http2FrameType::Goaway) && h.length >= 8) {
             const u32 last_stream = (static_cast<u32>(payload[0]) << 24) |
@@ -11180,7 +11180,7 @@ void dump_h2_tls_read_failure(const char* label,
             fprintf(stderr,
                     "  frame type=GOAWAY last_stream=%u len=%u error=%u\n",
                     last_stream,
-                    h.length,
+                    h.length.to<Http2WireFrameLength>(),
                     error);
         } else {
             fprintf(stderr,
@@ -11188,9 +11188,9 @@ void dump_h2_tls_read_failure(const char* label,
                     h.type,
                     h.stream_id,
                     h.flags,
-                    h.length);
+                    h.length.to<Http2WireFrameLength>());
         }
-        pos += kFrameHeaderSize + h.length;
+        pos += kFrameHeaderSize + h.length.value();
     }
 }
 
@@ -13809,15 +13809,15 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
             Http2FrameHeader h{};
             if (parse_frame_header(response_bytes + pos, response_len - pos, &h) !=
                     ParseStatus::Complete ||
-                pos + kFrameHeaderSize + h.length > response_len)
+                pos + kFrameHeaderSize + h.length.value() > response_len)
                 break;
             fprintf(stderr,
                     "mTLS H2 frame type=%u flags=%u stream=%u length=%u\n",
                     h.type,
                     h.flags,
                     h.stream_id,
-                    h.length);
-            pos += kFrameHeaderSize + h.length;
+                    h.length.to<Http2WireFrameLength>());
+            pos += kFrameHeaderSize + h.length.value();
         }
     }
     CHECK_EQ(stream5_status, 403u);
@@ -16967,7 +16967,7 @@ TEST(shard, serves_http2_jit_handler_head_and_get_multiplexed) {
     for (u32 pos = 0; pos + kFrameHeaderSize <= total;) {
         Http2FrameHeader frame;
         if (parse_frame_header(resp + pos, total - pos, &frame) != ParseStatus::Complete ||
-            pos + kFrameHeaderSize + frame.length > total)
+            pos + kFrameHeaderSize + frame.length.value() > total)
             break;
         if (frame.type == static_cast<u8>(Http2FrameType::Headers) && frame.stream_id == 1)
             head_end_stream = (frame.flags & (http2_flag::kEndHeaders | http2_flag::kEndStream)) ==
@@ -16976,7 +16976,7 @@ TEST(shard, serves_http2_jit_handler_head_and_get_multiplexed) {
             head_data = true;
         if (frame.type == static_cast<u8>(Http2FrameType::Data) && frame.stream_id == 3)
             get_data = true;
-        pos += kFrameHeaderSize + frame.length;
+        pos += kFrameHeaderSize + frame.length.value();
     }
     CHECK(head_end_stream);
     CHECK_FALSE(head_data);
@@ -22923,11 +22923,11 @@ TEST(shard, serves_http2_head_with_deferred_request_body) {
     for (u32 pos = 0; pos + kFrameHeaderSize <= total;) {
         Http2FrameHeader frame;
         if (parse_frame_header(response + pos, total - pos, &frame) != ParseStatus::Complete ||
-            pos + kFrameHeaderSize + frame.length > total)
+            pos + kFrameHeaderSize + frame.length.value() > total)
             break;
         if (frame.type == static_cast<u8>(Http2FrameType::Headers) && frame.stream_id == 1)
             head_headers_end_stream = (frame.flags & http2_flag::kEndStream) != 0;
-        pos += kFrameHeaderSize + frame.length;
+        pos += kFrameHeaderSize + frame.length.value();
     }
     CHECK(head_headers_end_stream);
 
@@ -38358,7 +38358,7 @@ u32 h2_extract_status(const u8* buf, u32 len) {
     while (pos + kFrameHeaderSize <= len) {
         Http2FrameHeader h;
         parse_frame_header(buf + pos, len - pos, &h);
-        if (pos + kFrameHeaderSize + h.length > len) break;
+        if (pos + kFrameHeaderSize + h.length.value() > len) break;
         if (h.type == static_cast<u8>(Http2FrameType::Headers)) {
             hpack::DynamicTable dyn;
             dyn.init(4096);
@@ -38367,7 +38367,7 @@ u32 h2_extract_status(const u8* buf, u32 len) {
             i64 nh = 0;
             if (hpack::decode_header_block(dyn,
                                            buf + pos + kFrameHeaderSize,
-                                           h.length,
+                                           h.length.value(),
                                            scratch,
                                            sizeof(scratch),
                                            hs,
@@ -38383,7 +38383,7 @@ u32 h2_extract_status(const u8* buf, u32 len) {
             }
             return 0;
         }
-        pos += kFrameHeaderSize + h.length;
+        pos += kFrameHeaderSize + h.length.value();
     }
     return 0;
 }

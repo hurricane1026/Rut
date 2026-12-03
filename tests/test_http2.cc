@@ -12,7 +12,7 @@ namespace {
     u32 length, Http2FrameType type, u8 flags, u32 stream_id, Http2FrameHeader* out) {
     u8 buf[kFrameHeaderSize];
     Http2FrameHeader in;
-    in.length = length;
+    if (!in.length.try_set(length)) return ParseStatus::Error;
     in.type = static_cast<u8>(type);
     in.flags = flags;
     in.stream_id = stream_id;
@@ -56,11 +56,13 @@ TEST(http2_frame, parse_incomplete_header) {
     CHECK(parse_frame_header(buf, -1, &h) == ParseStatus::Incomplete);
 }
 
-TEST(http2_frame, write_truncates_oversized_fields) {
-    // length beyond 24 bits and stream id beyond 31 bits are masked on write.
+TEST(http2_frame, frame_length_rejects_out_of_range) {
+    // Length is constrained before writing; stream id still masks the reserved bit.
     u8 buf[kFrameHeaderSize];
     Http2FrameHeader in;
-    in.length = 0xff000001u;  // -> 0x000001 after 24-bit mask
+    REQUIRE(in.length.try_set(range_constant<1>().value()));
+    CHECK_FALSE(in.length.try_set(range_constant<1LL << 24>().value()));
+    CHECK_FALSE(in.length.try_set(range_constant<-1>().value()));
     in.type = static_cast<u8>(Http2FrameType::Ping);
     in.flags = 0;
     in.stream_id = 0xffffffffu;  // -> 0x7fffffff after 31-bit mask
@@ -199,7 +201,7 @@ TEST(http2_settings, serialize_then_parse_nondefaults) {
 
     Http2Settings parsed;
     parsed.set_defaults();
-    CHECK(parse_settings(buf + kFrameHeaderSize, h.length, &parsed) == Http2Error::NoError);
+    CHECK(parse_settings(buf + kFrameHeaderSize, h.length.value(), &parsed) == Http2Error::NoError);
     CHECK_EQ(parsed.initial_window_size, 1048576u);
     CHECK_EQ(parsed.max_frame_size, 32768u);
     CHECK_EQ(parsed.max_concurrent_streams, 128u);

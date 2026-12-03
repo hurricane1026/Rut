@@ -283,7 +283,7 @@ namespace {
     u8 flags = http2_flag::kEndHeaders;
     if (end_stream) flags |= http2_flag::kEndStream;
     Http2FrameHeader h;
-    h.length = payload.to<u32>();
+    h.length = payload;
     h.type = std::to_underlying(Http2FrameType::Headers);
     h.flags = flags;
     h.stream_id = stream_id;
@@ -296,7 +296,7 @@ namespace {
     range_int<0, range_int{kMaxAllowedFrameSize}.template to<i64>() + 1> payload;
     if (!payload.try_set(len)) return 0;
     Http2FrameHeader h;
-    h.length = len;
+    h.length = payload;
     h.type = std::to_underlying(Http2FrameType::Data);
     h.flags = end_stream ? http2_flag::kEndStream : 0;
     h.stream_id = stream_id;
@@ -433,7 +433,7 @@ namespace {
     if (!header_bytes.try_set(hb)) return 0;
 
     Http2FrameHeader h;
-    h.length = header_bytes.to<u32>();
+    h.length = header_bytes;
     h.type = std::to_underlying(Http2FrameType::Headers);
     h.flags = http2_flag::kEndHeaders;
     if (kEndOnHeaders) h.flags |= http2_flag::kEndStream;
@@ -443,8 +443,9 @@ namespace {
     for (u32 i = 0; i < header_bytes.to<u32>(); i++) block[i] = hblock[i];
     const auto headers_size = kFrameHeader + header_bytes;
     if (headers_only || body_len == 0) return headers_size.value();
-    decltype(Http2FrameHeader::length) wire_body_len = 0;
-    if (!range_int{body_len}.to(&wire_body_len)) return 0;
+    range_int<0, 1LL << 24> bounded_body_len;
+    if (!bounded_body_len.try_set(body_len)) return 0;
+    const auto wire_body_len = bounded_body_len.to<Http2WireFrameLength>();
     const auto data_size = range_int{http2_write_data(
         out + headers_size.index(), stream_id, body, wire_body_len, /*end_stream=*/true)};
     return (headers_size + data_size).value();
@@ -956,7 +957,7 @@ struct FrameResult {
             }
             const auto old_window = range_int{c.peer_settings.initial_window_size};
             Http2Settings parsed_settings = c.peer_settings;
-            const Http2Error kErr = parse_settings(payload, h.length, &parsed_settings);
+            const Http2Error kErr = parse_settings(payload, h.length.value(), &parsed_settings);
             if (kErr != Http2Error::NoError) return kErr;
             // Adjust live stream send windows by the INITIAL_WINDOW_SIZE delta.
             const auto delta = range_int{parsed_settings.initial_window_size} - old_window;
@@ -992,7 +993,7 @@ struct FrameResult {
         case Http2FrameType::Headers: {
             if (h.stream_id == 0 || (h.stream_id & 1u) == 0) return Http2Error::ProtocolError;
             const u8* p = payload;
-            u32 n = h.length;
+            Http2WireFrameLength n = h.length.to<Http2WireFrameLength>();
             u8 pad = 0;
             if (h.flags & http2_flag::kPadded) {
                 if (n < 1) return Http2Error::ProtocolError;
@@ -1101,7 +1102,7 @@ struct FrameResult {
             // A CONTINUATION with no HEADERS awaiting it is a connection error
             // (§6.10). (A mismatched stream id was already rejected at the top.)
             if (c.cont_stream == 0) return Http2Error::ProtocolError;
-            const Http2Error kAe = append_fragment(c, payload, h.length);
+            const Http2Error kAe = append_fragment(c, payload, h.length.to<Http2WireFrameLength>());
             if (kAe != Http2Error::NoError) return kAe;
             if (h.flags & http2_flag::kEndHeaders) {
                 Http2Stream* s = c.find_stream(h.stream_id);
@@ -1152,13 +1153,15 @@ struct FrameResult {
                 // Still replenish the connection window for the consumed octets.
                 c.conn_recv_window = current.template to<i64>();
                 if (h.length > 0 &&
-                    !w.emit<kShortControlFrame>(write_window_update, u32{0}, h.length))
+                    !w.emit<kShortControlFrame>(write_window_update,
+                                                Http2WireStreamId{0},
+                                                h.length.to<Http2WireFrameLength>()))
                     return Http2Error::InternalError;
                 return Http2Error::NoError;
             }
 
             const u8* p = payload;
-            u32 n = h.length;
+            Http2WireFrameLength n = h.length.to<Http2WireFrameLength>();
             u8 pad = 0;
             if (h.flags & http2_flag::kPadded) {
                 if (n < 1) return Http2Error::ProtocolError;
@@ -1208,12 +1211,16 @@ struct FrameResult {
             // Auto-replenish for legacy body-buffering handlers.
             if (!(range_int(s->recv_window) + frame_payload).to(&s->recv_window))
                 return Http2Error::FlowControlError;
-            if (!connection_window_add(c.conn_recv_window, h.length, &c.conn_recv_window))
+            if (!connection_window_add(
+                    c.conn_recv_window, h.length.to<Http2WireFrameLength>(), &c.conn_recv_window))
                 return Http2Error::FlowControlError;
             if (h.length > 0) {
-                if (!w.emit<kShortControlFrame>(write_window_update, u32{0}, h.length) ||
+                if (!w.emit<kShortControlFrame>(write_window_update,
+                                                Http2WireStreamId{0},
+                                                h.length.to<Http2WireFrameLength>()) ||
                     (!kEndStream &&
-                     !w.emit<kShortControlFrame>(write_window_update, h.stream_id, h.length)))
+                     !w.emit<kShortControlFrame>(
+                         write_window_update, h.stream_id, h.length.to<Http2WireFrameLength>())))
                     return Http2Error::InternalError;
             }
             return Http2Error::NoError;
@@ -1258,7 +1265,7 @@ struct FrameResult {
             if (!(h.flags & http2_flag::kAck)) {
                 if (!w.emit<kLongControlFrame>([&](u8* out) {
                         const Http2FrameHeader ack{
-                            .length = 8,
+                            .length = range_constant<8>(),
                             .stream_id = 0,
                             .type = std::to_underlying(Http2FrameType::Ping),
                             .flags = http2_flag::kAck,

@@ -278,7 +278,7 @@ int main() {
         b.print_header();
         u8 fh[kFrameHeaderSize];
         Http2FrameHeader h;
-        h.length = 16384;
+        h.length = range_constant<16384>();
         constexpr u8 kDataFrame = 0;
         static_assert(Http2FrameType{kDataFrame} == Http2FrameType::Data);
         h.type = kDataFrame;

@@ -327,7 +327,7 @@ enum class H2PumpStatus : u8 { Blocked, Produced, Invalid };
         return 0;
     }
     Http2FrameHeader frame{};
-    frame.length = payload.to<u32>();
+    frame.length = payload;
     frame.type = static_cast<u8>(Http2FrameType::Data);
     frame.flags = (n == kRemaining) ? http2_flag::kEndStream : 0;
     frame.stream_id = h2.outbound_stream;

@@ -402,7 +402,7 @@ TEST(json_network, large_dynamic_body_allocation_failure_is_transactional) {
     i64 decoded_count = 0;
     REQUIRE(hpack::decode_header_block(decoded,
                                        response + kFrameHeaderSize,
-                                       frame.length,
+                                       frame.length.value(),
                                        scratch,
                                        sizeof(scratch),
                                        headers,
@@ -617,7 +617,7 @@ route GET "/custom" {
         REQUIRE_EQ(parse_frame_header(wire, dispatch.resp_len, &frame), ParseStatus::Complete);
         REQUIRE_EQ(frame.type, static_cast<u8>(Http2FrameType::Headers));
         REQUIRE((frame.flags & http2_flag::kEndHeaders) != 0);
-        REQUIRE_EQ(kFrameHeaderSize + frame.length, dispatch.resp_len);
+        REQUIRE_EQ(kFrameHeaderSize + frame.length.value(), dispatch.resp_len);
         hpack::DynamicTable decoder{};
         decoder.init(kDefaultHeaderTableSize);
         hpack::Header headers[16]{};
@@ -625,7 +625,7 @@ route GET "/custom" {
         i64 header_count = 0;
         REQUIRE(hpack::decode_header_block(decoder,
                                            wire + kFrameHeaderSize,
-                                           frame.length,
+                                           frame.length.value(),
                                            header_storage,
                                            sizeof(header_storage),
                                            headers,
@@ -2138,7 +2138,7 @@ static u16 signed_request_h2_status(const u8* data, u32 len, u32 stream_id) {
     while (pos + kFrameHeaderSize <= len) {
         Http2FrameHeader frame{};
         if (parse_frame_header(data + pos, len - pos, &frame) != ParseStatus::Complete) return 0;
-        const u32 total = kFrameHeaderSize + frame.length;
+        const i64 total = kFrameHeaderSize + frame.length.value();
         if (total > len - pos) return 0;
         if (frame.type == static_cast<u8>(Http2FrameType::Headers) &&
             frame.stream_id == stream_id) {
@@ -2147,7 +2147,7 @@ static u16 signed_request_h2_status(const u8* data, u32 len, u32 stream_id) {
             i64 count = 0;
             if (!hpack::decode_header_block(dyn,
                                             data + pos + kFrameHeaderSize,
-                                            frame.length,
+                                            frame.length.value(),
                                             scratch,
                                             sizeof(scratch),
                                             headers,
@@ -2416,7 +2416,7 @@ route "/empty-config" {
 
         const std::string prefix = "first=one";
         Http2FrameHeader data_header{};
-        data_header.length = prefix.size();
+        REQUIRE(data_header.length.try_set(prefix.size()));
         data_header.type = static_cast<u8>(Http2FrameType::Data);
         data_header.stream_id = 1;
         u8 data_frame[256]{};
@@ -2432,7 +2432,7 @@ route "/empty-config" {
                  0u);
 
         const std::string suffix = body.substr(prefix.size());
-        data_header.length = suffix.size();
+        REQUIRE(data_header.length.try_set(suffix.size()));
         data_header.flags = http2_flag::kEndStream;
         write_frame_header(data_frame, data_header);
         __builtin_memcpy(data_frame + kFrameHeaderSize, suffix.data(), suffix.size());
@@ -2643,7 +2643,7 @@ route "/partial" {
             &h2_loop, *h2_conn, make_ev(h2_conn_id, IoEventType::Send, h2_conn->send_buf.len()));
     const std::string prefix = "first=one";
     Http2FrameHeader data_header{};
-    data_header.length = prefix.size();
+    REQUIRE(data_header.length.try_set(prefix.size()));
     data_header.type = static_cast<u8>(Http2FrameType::Data);
     data_header.stream_id = 1;
     u8 data_frame[256]{};
@@ -2655,7 +2655,7 @@ route "/partial" {
     CHECK_EQ(h2.pending_stream, 1u);
     CHECK_EQ(signed_request_h2_status(h2_conn->send_buf.data(), h2_conn->send_buf.len(), 1), 0u);
     const std::string suffix = body.substr(prefix.size());
-    data_header.length = suffix.size();
+    REQUIRE(data_header.length.try_set(suffix.size()));
     data_header.flags = http2_flag::kEndStream;
     write_frame_header(data_frame, data_header);
     __builtin_memcpy(data_frame + kFrameHeaderSize, suffix.data(), suffix.size());

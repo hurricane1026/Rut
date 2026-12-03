@@ -843,7 +843,7 @@ static u16 h2_staged_status(const u8* data, u32 len, u32 stream_id) {
     while (pos + kFrameHeaderSize <= len) {
         Http2FrameHeader frame;
         if (parse_frame_header(data + pos, len - pos, &frame) != ParseStatus::Complete) return 0;
-        const u32 frame_total = kFrameHeaderSize + frame.length;
+        const i64 frame_total = kFrameHeaderSize + frame.length.value();
         if (frame_total < kFrameHeaderSize || frame_total > len - pos) return 0;
         if (frame.type == static_cast<u8>(Http2FrameType::Headers) &&
             frame.stream_id == stream_id) {
@@ -852,7 +852,7 @@ static u16 h2_staged_status(const u8* data, u32 len, u32 stream_id) {
             i64 count = 0;
             if (!hpack::decode_header_block(dyn,
                                             data + pos + kFrameHeaderSize,
-                                            frame.length,
+                                            frame.length.value(),
                                             scratch,
                                             sizeof(scratch),
                                             headers,
@@ -8079,7 +8079,7 @@ TEST(response_read_timeout,
         [&](Http2FrameType type, u8 flags, u32 stream_id, const u8* payload, u32 payload_len) {
             REQUIRE(input_len + kFrameHeaderSize + payload_len <= sizeof(input));
             Http2FrameHeader header{};
-            header.length = payload_len;
+            REQUIRE(header.length.try_set(payload_len));
             header.type = static_cast<u8>(type);
             header.flags = flags;
             header.stream_id = stream_id;
@@ -8233,16 +8233,16 @@ TEST(http2, timer_resume_owned_body_commits_hpack_for_next_response) {
     REQUIRE_EQ(first.type, static_cast<u8>(Http2FrameType::Headers));
     CHECK((first.flags & http2_flag::kEndStream) == 0);
     Http2FrameHeader first_data{};
-    REQUIRE_EQ(parse_frame_header(conn->send_buf.data() + kFrameHeaderSize + first.length,
-                                  conn->send_buf.len() - kFrameHeaderSize - first.length,
+    REQUIRE_EQ(parse_frame_header(conn->send_buf.data() + kFrameHeaderSize + first.length.value(),
+                                  conn->send_buf.len() - kFrameHeaderSize - first.length.value(),
                                   &first_data),
                ParseStatus::Complete);
     REQUIRE_EQ(first_data.type, static_cast<u8>(Http2FrameType::Data));
     CHECK_EQ(first_data.length, sizeof(kBody) - 1);
-    CHECK_EQ(
-        memcmp(
-            conn->send_buf.data() + 2 * kFrameHeaderSize + first.length, kBody, sizeof(kBody) - 1),
-        0);
+    CHECK_EQ(memcmp(conn->send_buf.data() + 2 * kFrameHeaderSize + first.length.value(),
+                    kBody,
+                    sizeof(kBody) - 1),
+             0);
     hpack::DynamicTable decoded;
     decoded.init(kDefaultHeaderTableSize);
     hpack::Header headers[16];
@@ -8250,7 +8250,7 @@ TEST(http2, timer_resume_owned_body_commits_hpack_for_next_response) {
     i64 decoded_count = 0;
     REQUIRE(hpack::decode_header_block(decoded,
                                        conn->send_buf.data() + kFrameHeaderSize,
-                                       first.length,
+                                       first.length.value(),
                                        scratch,
                                        sizeof(scratch),
                                        headers,
@@ -8278,7 +8278,7 @@ TEST(http2, timer_resume_owned_body_commits_hpack_for_next_response) {
     decoded_count = 0;
     REQUIRE(hpack::decode_header_block(decoded,
                                        next.resp + kFrameHeaderSize,
-                                       second.length,
+                                       second.length.value(),
                                        scratch,
                                        sizeof(scratch),
                                        headers,
@@ -10601,7 +10601,7 @@ TEST(http2, response_headers_body_length_is_transactional_and_nonterminal) {
     CHECK_EQ(h.stream_id, 3u);
     CHECK((h.flags & http2_flag::kEndHeaders) != 0);
     CHECK((h.flags & http2_flag::kEndStream) == 0);
-    CHECK_EQ(n, kFrameHeaderSize + h.length);
+    CHECK_EQ(n, kFrameHeaderSize + h.length.value());
 
     hpack::DynamicTable decoded;
     decoded.init(kDefaultHeaderTableSize);
@@ -10610,7 +10610,7 @@ TEST(http2, response_headers_body_length_is_transactional_and_nonterminal) {
     i64 decoded_count = 0;
     REQUIRE(hpack::decode_header_block(decoded,
                                        first + kFrameHeaderSize,
-                                       h.length,
+                                       h.length.value(),
                                        decoded_scratch,
                                        sizeof(decoded_scratch),
                                        decoded_headers,
@@ -10696,7 +10696,7 @@ static void h2_reset_capture(void* opaque, Http2Conn&, u32 stream_id, Http2Error
 TEST(http2, local_stream_window_errors_notify_reset_once) {
     auto make_window_update = [](u8* out, u32 stream_id, u32 increment) {
         Http2FrameHeader h{};
-        h.length = 4;
+        h.length = range_constant<4>();
         h.type = static_cast<u8>(Http2FrameType::WindowUpdate);
         h.stream_id = stream_id;
         write_frame_header(out, h);
@@ -10824,7 +10824,7 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
         [&](Http2FrameType type, u8 flags, u32 stream_id, const u8* payload, u32 payload_len) {
             REQUIRE(input_len + kFrameHeaderSize + payload_len <= sizeof(input));
             Http2FrameHeader header{};
-            header.length = payload_len;
+            REQUIRE(header.length.try_set(payload_len));
             header.type = static_cast<u8>(type);
             header.flags = flags;
             header.stream_id = stream_id;
@@ -10874,7 +10874,7 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
         Http2FrameHeader frame{};
         REQUIRE_EQ(parse_frame_header(output + pos, output_len - pos, &frame),
                    ParseStatus::Complete);
-        REQUIRE_LE(pos + kFrameHeaderSize + frame.length, output_len);
+        REQUIRE_LE(pos + kFrameHeaderSize + frame.length.value(), output_len);
         if (frame.type == static_cast<u8>(Http2FrameType::RstStream) &&
             (frame.stream_id == 3 || frame.stream_id == 5)) {
             REQUIRE_EQ(frame.length, 4u);
@@ -10883,7 +10883,7 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
                 error[3] == static_cast<u8>(Http2Error::RefusedStream))
                 refused_count++;
         }
-        pos += kFrameHeaderSize + frame.length;
+        pos += kFrameHeaderSize + frame.length.value();
     }
     CHECK_EQ(refused_count, 2u);
 
@@ -10911,7 +10911,7 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     fragmented.hdr_block_len = split;
     u8 continuation_input[256]{};
     Http2FrameHeader continuation_header{};
-    continuation_header.length = block_len - split;
+    REQUIRE(continuation_header.length.try_set(block_len - split));
     continuation_header.type = static_cast<u8>(Http2FrameType::Continuation);
     continuation_header.flags = http2_flag::kEndHeaders;
     continuation_header.stream_id = 3;
@@ -10951,7 +10951,7 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     unowned.on_headers = &h2_owner_gate_headers;
     u8 unowned_input[256]{};
     Http2FrameHeader unowned_header{};
-    unowned_header.length = block_len;
+    REQUIRE(unowned_header.length.try_set(block_len));
     unowned_header.type = static_cast<u8>(Http2FrameType::Headers);
     unowned_header.flags = http2_flag::kEndHeaders;
     unowned_header.stream_id = 1;
@@ -11069,9 +11069,9 @@ TEST(http2, head_return_status_keeps_length_without_body_owners) {
         Http2FrameHeader frame{};
         REQUIRE_EQ(parse_frame_header(response + pos, dispatch.resp_len - pos, &frame),
                    ParseStatus::Complete);
-        REQUIRE_LE(pos + kFrameHeaderSize + frame.length, dispatch.resp_len);
+        REQUIRE_LE(pos + kFrameHeaderSize + frame.length.value(), dispatch.resp_len);
         has_data |= frame.type == static_cast<u8>(Http2FrameType::Data);
-        pos += kFrameHeaderSize + frame.length;
+        pos += kFrameHeaderSize + frame.length.value();
     }
     CHECK_FALSE(has_data);
 }
@@ -11110,7 +11110,7 @@ TEST(http2, configured_205_body_is_suppressed) {
                ParseStatus::Complete);
     CHECK_EQ(headers_frame.type, static_cast<u8>(Http2FrameType::Headers));
     CHECK((headers_frame.flags & http2_flag::kEndStream) != 0);
-    CHECK_EQ(dispatch.resp_len, kFrameHeaderSize + headers_frame.length);
+    CHECK_EQ(dispatch.resp_len, kFrameHeaderSize + headers_frame.length.value());
 }
 
 TEST(http2, flow_controlled_route_body_boundaries_and_window_resume) {
@@ -11163,10 +11163,12 @@ TEST(http2, flow_controlled_route_body_boundaries_and_window_resume) {
             REQUIRE_EQ(parse_frame_header(wire + cursor, dispatch.resp_len - cursor, &frame),
                        ParseStatus::Complete);
             REQUIRE_EQ(frame.type, static_cast<u8>(Http2FrameType::Data));
-            REQUIRE(cursor + kFrameHeaderSize + frame.length <= dispatch.resp_len);
-            CHECK_EQ(memcmp(wire + cursor + kFrameHeaderSize, body + body_seen, frame.length), 0);
-            body_seen += frame.length;
-            cursor += kFrameHeaderSize + frame.length;
+            REQUIRE(cursor + kFrameHeaderSize + frame.length.value() <= dispatch.resp_len);
+            CHECK_EQ(
+                memcmp(wire + cursor + kFrameHeaderSize, body + body_seen, frame.length.value()),
+                0);
+            body_seen += frame.length.value();
+            cursor += kFrameHeaderSize + frame.length.value();
         }
         CHECK_EQ(body_seen, body_len);
         CHECK_EQ(h2.outbound_body_offset, body_len);
@@ -11411,7 +11413,7 @@ TEST(http2, proxy_finish_preserves_body_after_upstream_teardown) {
     i64 decoded_count = 0;
     REQUIRE(hpack::decode_header_block(decoded,
                                        header_copy + kFrameHeaderSize,
-                                       headers_frame.length,
+                                       headers_frame.length.value(),
                                        decoded_scratch,
                                        sizeof(decoded_scratch),
                                        decoded_headers,
@@ -11439,7 +11441,7 @@ TEST(http2, proxy_finish_preserves_body_after_upstream_teardown) {
     memset(upstream, 'X', sizeof(upstream));
     u8 window_update[kFrameHeaderSize + 4]{};
     Http2FrameHeader update_header{};
-    update_header.length = 4;
+    update_header.length = range_constant<4>();
     update_header.type = static_cast<u8>(Http2FrameType::WindowUpdate);
     update_header.stream_id = 0;
     write_frame_header(window_update, update_header);
@@ -11455,7 +11457,7 @@ TEST(http2, proxy_finish_preserves_body_after_upstream_teardown) {
     REQUIRE_EQ(data_frame.type, static_cast<u8>(Http2FrameType::Data));
     CHECK((data_frame.flags & http2_flag::kEndStream) != 0);
     CHECK_EQ(data_frame.length, 9u);
-    REQUIRE_GE(conn->send_buf.len(), kFrameHeaderSize + data_frame.length);
+    REQUIRE_GE(conn->send_buf.len(), kFrameHeaderSize + data_frame.length.value());
     CHECK_EQ(memcmp(conn->send_buf.data() + kFrameHeaderSize, "proxybody", 9), 0);
     const u32 data_send_len = conn->send_buf.len();
     loop.inject_and_dispatch(make_ev(conn->id, IoEventType::Send, static_cast<i32>(data_send_len)));
@@ -11550,7 +11552,7 @@ TEST(http2, connect_fail_502_commits_chain_headers_only_for_connect_failure) {
     i64 count = 0;
     REQUIRE(hpack::decode_header_block(decoded,
                                        conn->send_buf.data() + kFrameHeaderSize,
-                                       frame.length,
+                                       frame.length.value(),
                                        scratch,
                                        sizeof(scratch),
                                        headers,
@@ -11618,7 +11620,7 @@ TEST(http2, ordinary_timeout_applies_committed_headers_only_before_response_byte
         i64 count = 0;
         REQUIRE(hpack::decode_header_block(decoded,
                                            conn->send_buf.data() + kFrameHeaderSize,
-                                           frame.length,
+                                           frame.length.value(),
                                            scratch,
                                            sizeof(scratch),
                                            headers,
@@ -11687,7 +11689,7 @@ TEST(http2, connect_fail_mutation_invalid_or_zero_count_overflow_is_500) {
         i64 count = 0;
         if (!hpack::decode_header_block(decoded,
                                         conn->send_buf.data() + kFrameHeaderSize,
-                                        frame.length,
+                                        frame.length.value(),
                                         scratch,
                                         sizeof(scratch),
                                         headers,
@@ -11695,7 +11697,7 @@ TEST(http2, connect_fail_mutation_invalid_or_zero_count_overflow_is_500) {
                                         &count)) {
             CHECK(hpack::decode_header_block(decoded,
                                              conn->send_buf.data() + kFrameHeaderSize,
-                                             frame.length,
+                                             frame.length.value(),
                                              scratch,
                                              sizeof(scratch),
                                              headers,
@@ -11766,7 +11768,7 @@ TEST(http2, proxy_finish_bodyless_and_head_preserve_framing_and_epoch) {
         i64 count = 0;
         REQUIRE(hpack::decode_header_block(decoded,
                                            conn->send_buf.data() + kFrameHeaderSize,
-                                           frame.length,
+                                           frame.length.value(),
                                            scratch,
                                            sizeof(scratch),
                                            headers,
@@ -11844,7 +11846,7 @@ TEST(http2, proxy_finish_guarded_failure_preserves_pending_synth) {
         i64 count = 0;
         REQUIRE(hpack::decode_header_block(decoded,
                                            conn->send_buf.data() + kFrameHeaderSize,
-                                           frame.length,
+                                           frame.length.value(),
                                            scratch,
                                            sizeof(scratch),
                                            headers,
@@ -11903,7 +11905,7 @@ struct H2InitialSubmitCaptureLoop : SmallLoop {
             i64 count = 0;
             if (hpack::decode_header_block(decoded,
                                            buf + kFrameHeaderSize,
-                                           frame.length,
+                                           frame.length.value(),
                                            scratch,
                                            sizeof(scratch),
                                            headers,
@@ -11913,7 +11915,7 @@ struct H2InitialSubmitCaptureLoop : SmallLoop {
                     saw_status_200 |=
                         headers[i].name.eq({":status", 7}) && headers[i].value.eq({"200", 3});
             }
-            const u32 data_offset = kFrameHeaderSize + frame.length;
+            const i64 data_offset = kFrameHeaderSize + frame.length.value();
             Http2FrameHeader data{};
             if (data_offset <= len &&
                 parse_frame_header(buf + data_offset, len - data_offset, &data) ==
@@ -12044,7 +12046,7 @@ TEST(http2, owned_response_data_submit_failure_after_headers_cqe_closes) {
     loop.backend.fail_send = true;
     u8 update[kFrameHeaderSize + 4]{};
     Http2FrameHeader update_header{};
-    update_header.length = 4;
+    update_header.length = range_constant<4>();
     update_header.type = static_cast<u8>(Http2FrameType::WindowUpdate);
     write_frame_header(update, update_header);
     update[kFrameHeaderSize + 3] = 9;
@@ -12222,13 +12224,13 @@ TEST(http2, rst_owner_processes_next_headers_after_parked_cancel) {
         block_len += hpack::encode_header(block + block_len, header.name, header.value);
     u8 input[512]{};
     Http2FrameHeader reset_header{};
-    reset_header.length = 4;
+    reset_header.length = range_constant<4>();
     reset_header.type = static_cast<u8>(Http2FrameType::RstStream);
     reset_header.stream_id = 1;
     write_frame_header(input, reset_header);
     memset(input + kFrameHeaderSize, 0, 4);
     Http2FrameHeader headers_header{};
-    headers_header.length = block_len;
+    REQUIRE(headers_header.length.try_set(block_len));
     headers_header.type = static_cast<u8>(Http2FrameType::Headers);
     headers_header.flags = http2_flag::kEndHeaders | http2_flag::kEndStream;
     headers_header.stream_id = 3;
@@ -12320,13 +12322,13 @@ TEST(http2, window_update_owner_processes_next_headers_after_local_reset) {
         block_len += hpack::encode_header(block + block_len, header.name, header.value);
     u8 input[512]{};
     Http2FrameHeader reset_header{};
-    reset_header.length = 4;
+    reset_header.length = range_constant<4>();
     reset_header.type = static_cast<u8>(Http2FrameType::WindowUpdate);
     reset_header.stream_id = 1;
     write_frame_header(input, reset_header);
     memset(input + kFrameHeaderSize, 0, 4);
     Http2FrameHeader headers_header{};
-    headers_header.length = block_len;
+    REQUIRE(headers_header.length.try_set(block_len));
     headers_header.type = static_cast<u8>(Http2FrameType::Headers);
     headers_header.flags = http2_flag::kEndHeaders | http2_flag::kEndStream;
     headers_header.stream_id = 3;
@@ -12407,7 +12409,7 @@ TEST(http2, rst_parked_owner_releases_gate_for_next_headers) {
     };
     append_headers(1, "/body");
     Http2FrameHeader reset{};
-    reset.length = 4;
+    reset.length = range_constant<4>();
     reset.type = static_cast<u8>(Http2FrameType::RstStream);
     reset.stream_id = 1;
     write_frame_header(input + input_len, reset);
@@ -12534,7 +12536,7 @@ TEST(http2, bodyless_then_bodyful_coalesced_h2_responses) {
             i64 decoded_count = 0;
             REQUIRE(hpack::decode_header_block(decoded,
                                                conn->send_buf.data() + cursor + kFrameHeaderSize,
-                                               frame.length,
+                                               frame.length.value(),
                                                decoded_scratch,
                                                sizeof(decoded_scratch),
                                                decoded_headers,
@@ -12553,7 +12555,7 @@ TEST(http2, bodyless_then_bodyful_coalesced_h2_responses) {
             i64 decoded_count = 0;
             REQUIRE(hpack::decode_header_block(decoded,
                                                conn->send_buf.data() + cursor + kFrameHeaderSize,
-                                               frame.length,
+                                               frame.length.value(),
                                                decoded_scratch,
                                                sizeof(decoded_scratch),
                                                decoded_headers,
@@ -12572,7 +12574,7 @@ TEST(http2, bodyless_then_bodyful_coalesced_h2_responses) {
             CHECK(status_200);
             CHECK(length_9000);
         }
-        cursor += kFrameHeaderSize + frame.length;
+        cursor += kFrameHeaderSize + frame.length.value();
     }
     CHECK(saw_first_headers);
     CHECK(saw_second_headers);
@@ -12588,14 +12590,14 @@ TEST(http2, bodyless_then_bodyful_coalesced_h2_responses) {
                        ParseStatus::Complete);
             if (frame.type == static_cast<u8>(Http2FrameType::Data) && frame.stream_id == 3) {
                 saw_data = true;
-                data_bytes += frame.length;
+                data_bytes += frame.length.value();
                 saw_data_end |= (frame.flags & http2_flag::kEndStream) != 0;
-                CHECK_EQ(
-                    memcmp(
-                        conn->send_buf.data() + data_cursor + kFrameHeaderSize, body, frame.length),
-                    0);
+                CHECK_EQ(memcmp(conn->send_buf.data() + data_cursor + kFrameHeaderSize,
+                                body,
+                                frame.length.to_u64()),
+                         0);
             }
-            data_cursor += kFrameHeaderSize + frame.length;
+            data_cursor += kFrameHeaderSize + frame.length.value();
         }
         loop.backend.inject(make_ev(conn_id, IoEventType::Send, static_cast<i32>(send_len)));
         count = loop.backend.wait(events, 8);
@@ -12673,7 +12675,7 @@ TEST(http2, pending_body_then_owned_body_preserves_wire_hpack_order) {
     input_len +=
         http2_write_headers(input + input_len, sizeof(input) - input_len, 3, owner, 4, true);
     Http2FrameHeader data_header{};
-    data_header.length = 1;
+    data_header.length = range_constant<1>();
     data_header.type = static_cast<u8>(Http2FrameType::Data);
     data_header.flags = http2_flag::kEndStream;
     data_header.stream_id = 1;
@@ -12705,7 +12707,7 @@ TEST(http2, pending_body_then_owned_body_preserves_wire_hpack_order) {
             i64 decoded_count = 0;
             REQUIRE(hpack::decode_header_block(decoded,
                                                conn->send_buf.data() + cursor + kFrameHeaderSize,
-                                               frame.length,
+                                               frame.length.value(),
                                                scratch,
                                                sizeof(scratch),
                                                decoded_headers,
@@ -12718,7 +12720,7 @@ TEST(http2, pending_body_then_owned_body_preserves_wire_hpack_order) {
                              decoded_headers[i].value.eq({"A", 1});
             }
         }
-        cursor += kFrameHeaderSize + frame.length;
+        cursor += kFrameHeaderSize + frame.length.value();
     }
     CHECK(saw_pending);
     CHECK(saw_owner);
@@ -12739,14 +12741,14 @@ TEST(http2, pending_body_then_owned_body_preserves_wire_hpack_order) {
                        ParseStatus::Complete);
             if (frame.type == static_cast<u8>(Http2FrameType::Data)) {
                 if (frame.stream_id == 1) {
-                    data_bytes_stream1 += frame.length;
+                    data_bytes_stream1 += frame.length.value();
                     data_end_stream1 |= (frame.flags & http2_flag::kEndStream) != 0;
                 } else if (frame.stream_id == 3) {
-                    data_bytes_stream3 += frame.length;
+                    data_bytes_stream3 += frame.length.value();
                     data_end_stream3 |= (frame.flags & http2_flag::kEndStream) != 0;
                 }
             }
-            cursor += kFrameHeaderSize + frame.length;
+            cursor += kFrameHeaderSize + frame.length.value();
         }
         const u32 send_len = conn->send_buf.len();
         loop.backend.inject(make_ev(conn_id, IoEventType::Send, static_cast<i32>(send_len)));
@@ -12762,7 +12764,7 @@ TEST(http2, pending_body_then_owned_body_preserves_wire_hpack_order) {
     CHECK_FALSE(conn->epoch_held);
 
     Http2FrameHeader reset{};
-    reset.length = 4;
+    reset.length = range_constant<4>();
     reset.type = static_cast<u8>(Http2FrameType::RstStream);
     reset.stream_id = 3;
     write_frame_header(input + input_len, reset);
@@ -12869,7 +12871,7 @@ TEST(http2, queued_owner_cross_batch_rst_and_window_update) {
                 REQUIRE(
                     hpack::decode_header_block(decoded,
                                                conn->send_buf.data() + cursor + kFrameHeaderSize,
-                                               frame.length,
+                                               frame.length.value(),
                                                decoded_scratch,
                                                sizeof(decoded_scratch),
                                                decoded_headers,
@@ -12882,7 +12884,7 @@ TEST(http2, queued_owner_cross_batch_rst_and_window_update) {
                                  decoded_headers[i].value.eq({"A", 1});
                 }
             }
-            cursor += kFrameHeaderSize + frame.length;
+            cursor += kFrameHeaderSize + frame.length.value();
         }
     };
     auto dispatch_recv = [&](const u8* data, u32 len) {
@@ -12926,7 +12928,7 @@ TEST(http2, queued_owner_cross_batch_rst_and_window_update) {
 
     u8 data[1 + kFrameHeaderSize]{};
     Http2FrameHeader data_header{};
-    data_header.length = 1;
+    data_header.length = range_constant<1>();
     data_header.type = static_cast<u8>(Http2FrameType::Data);
     data_header.flags = http2_flag::kEndStream;
     data_header.stream_id = 1;
@@ -12950,7 +12952,7 @@ TEST(http2, queued_owner_cross_batch_rst_and_window_update) {
 
     u8 reset[kFrameHeaderSize + 4]{};
     Http2FrameHeader reset_header{};
-    reset_header.length = 4;
+    reset_header.length = range_constant<4>();
     reset_header.type = static_cast<u8>(Http2FrameType::RstStream);
     reset_header.stream_id = 3;
     write_frame_header(reset, reset_header);
@@ -12964,7 +12966,7 @@ TEST(http2, queued_owner_cross_batch_rst_and_window_update) {
     u8 updates[2 * (kFrameHeaderSize + 4)]{};
     auto append_window_update = [](u8* out, u32 stream_id, u32 increment) {
         Http2FrameHeader header{};
-        header.length = 4;
+        header.length = range_constant<4>();
         header.type = static_cast<u8>(Http2FrameType::WindowUpdate);
         header.stream_id = stream_id;
         write_frame_header(out, header);
@@ -12987,15 +12989,16 @@ TEST(http2, queued_owner_cross_batch_rst_and_window_update) {
                        ParseStatus::Complete);
             if (frame.type == static_cast<u8>(Http2FrameType::Data)) {
                 CHECK_EQ(frame.stream_id, 1u);
-                REQUIRE_LE(data_bytes + frame.length, static_cast<u32>(sizeof(body)));
+                REQUIRE_LE(data_bytes + frame.length.value(),
+                           range_constant<sizeof(body)>().value());
                 CHECK_EQ(memcmp(conn->send_buf.data() + cursor + kFrameHeaderSize,
                                 body + data_bytes,
-                                frame.length),
+                                frame.length.to_u64()),
                          0);
-                data_bytes += frame.length;
+                data_bytes += frame.length.value();
                 data_end |= (frame.flags & http2_flag::kEndStream) != 0;
             }
-            cursor += kFrameHeaderSize + frame.length;
+            cursor += kFrameHeaderSize + frame.length.value();
         }
     };
     u32 final_sends = 0;
@@ -13096,7 +13099,7 @@ TEST(http2, queued_owner_cross_batch_queued_rst_and_window_update) {
                 REQUIRE(
                     hpack::decode_header_block(decoded,
                                                conn->send_buf.data() + cursor + kFrameHeaderSize,
-                                               frame.length,
+                                               frame.length.value(),
                                                decoded_scratch,
                                                sizeof(decoded_scratch),
                                                decoded_headers,
@@ -13109,7 +13112,7 @@ TEST(http2, queued_owner_cross_batch_queued_rst_and_window_update) {
                                  decoded_headers[i].value.eq({"A", 1});
                 }
             }
-            cursor += kFrameHeaderSize + frame.length;
+            cursor += kFrameHeaderSize + frame.length.value();
         }
     };
     auto dispatch_recv = [&](const u8* data, u32 len) {
@@ -13153,7 +13156,7 @@ TEST(http2, queued_owner_cross_batch_queued_rst_and_window_update) {
 
     u8 data[1 + kFrameHeaderSize]{};
     Http2FrameHeader data_header{};
-    data_header.length = 1;
+    data_header.length = range_constant<1>();
     data_header.type = static_cast<u8>(Http2FrameType::Data);
     data_header.flags = http2_flag::kEndStream;
     data_header.stream_id = 1;
@@ -13177,7 +13180,7 @@ TEST(http2, queued_owner_cross_batch_queued_rst_and_window_update) {
 
     u8 reset[kFrameHeaderSize + 4]{};
     Http2FrameHeader reset_header{};
-    reset_header.length = 4;
+    reset_header.length = range_constant<4>();
     reset_header.type = static_cast<u8>(Http2FrameType::RstStream);
     reset_header.stream_id = 1;
     write_frame_header(reset, reset_header);
@@ -13191,7 +13194,7 @@ TEST(http2, queued_owner_cross_batch_queued_rst_and_window_update) {
     u8 updates[2 * (kFrameHeaderSize + 4)]{};
     auto append_window_update = [](u8* out, u32 stream_id, u32 increment) {
         Http2FrameHeader header{};
-        header.length = 4;
+        header.length = range_constant<4>();
         header.type = static_cast<u8>(Http2FrameType::WindowUpdate);
         header.stream_id = stream_id;
         write_frame_header(out, header);
@@ -13214,15 +13217,16 @@ TEST(http2, queued_owner_cross_batch_queued_rst_and_window_update) {
                        ParseStatus::Complete);
             if (frame.type == static_cast<u8>(Http2FrameType::Data)) {
                 CHECK_EQ(frame.stream_id, 3u);
-                REQUIRE_LE(data_bytes + frame.length, static_cast<u32>(sizeof(body)));
+                REQUIRE_LE(data_bytes + frame.length.value(),
+                           range_constant<sizeof(body)>().value());
                 CHECK_EQ(memcmp(conn->send_buf.data() + cursor + kFrameHeaderSize,
                                 body + data_bytes,
-                                frame.length),
+                                frame.length.to_u64()),
                          0);
-                data_bytes += frame.length;
+                data_bytes += frame.length.value();
                 data_end |= (frame.flags & http2_flag::kEndStream) != 0;
             }
-            cursor += kFrameHeaderSize + frame.length;
+            cursor += kFrameHeaderSize + frame.length.value();
         }
     };
     u32 final_sends = 0;
@@ -13294,7 +13298,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_peer_reset) {
     append_headers(1, "/next");
     append_headers(3, "/body");
     Http2FrameHeader reset{};
-    reset.length = 4;
+    reset.length = range_constant<4>();
     reset.type = static_cast<u8>(Http2FrameType::RstStream);
     reset.stream_id = 3;
     write_frame_header(input + input_len, reset);
@@ -13328,7 +13332,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_peer_reset) {
         if (frame.stream_id == 3 && (frame.type == static_cast<u8>(Http2FrameType::Headers) ||
                                      frame.type == static_cast<u8>(Http2FrameType::Data)))
             saw_stream3_frame = true;
-        offset += kFrameHeaderSize + frame.length;
+        offset += kFrameHeaderSize + frame.length.value();
     }
     CHECK(saw_stream1_headers);
     CHECK_FALSE(saw_stream3_frame);
@@ -13390,7 +13394,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_invalid_window_update) {
     append_headers(1, "/next");
     append_headers(3, "/body");
     Http2FrameHeader reset{};
-    reset.length = 4;
+    reset.length = range_constant<4>();
     reset.type = static_cast<u8>(Http2FrameType::WindowUpdate);
     reset.stream_id = 3;
     write_frame_header(input + input_len, reset);
@@ -13424,7 +13428,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_invalid_window_update) {
         if (frame.stream_id == 3 && (frame.type == static_cast<u8>(Http2FrameType::Headers) ||
                                      frame.type == static_cast<u8>(Http2FrameType::Data)))
             saw_stream3_frame = true;
-        offset += kFrameHeaderSize + frame.length;
+        offset += kFrameHeaderSize + frame.length.value();
     }
     CHECK(saw_stream1_headers);
     CHECK_FALSE(saw_stream3_frame);
@@ -24399,7 +24403,7 @@ TEST(request_admission, h2_origin_connect_rejected_and_pending_owner_preserved) 
         i64 count = 0;
         REQUIRE(hpack::decode_header_block(decoded,
                                            response + kFrameHeaderSize,
-                                           frame.length,
+                                           frame.length.value(),
                                            scratch,
                                            sizeof(scratch),
                                            fields,
@@ -24452,7 +24456,7 @@ TEST(request_admission, h2_fragment_rejected_before_handler_or_upstream) {
         i64 count = 0;
         REQUIRE(hpack::decode_header_block(decoded,
                                            response + kFrameHeaderSize,
-                                           frame.length,
+                                           frame.length.value(),
                                            scratch,
                                            sizeof(scratch),
                                            fields,
@@ -24502,7 +24506,7 @@ TEST(request_admission, h2_pending_prepared_forward_fragment_keeps_owner) {
     i64 count = 0;
     REQUIRE(hpack::decode_header_block(decoded,
                                        response + kFrameHeaderSize,
-                                       frame.length,
+                                       frame.length.value(),
                                        scratch,
                                        sizeof(scratch),
                                        fields,
@@ -92416,7 +92420,7 @@ TEST(consistent_hash, grpc_invalid_key_is_trailers_only_with_protocol_status) {
             CHECK_EQ(frame.type, static_cast<u8>(Http2FrameType::Headers));
             CHECK((frame.flags & (http2_flag::kEndHeaders | http2_flag::kEndStream)) ==
                   (http2_flag::kEndHeaders | http2_flag::kEndStream));
-            CHECK_EQ(dispatch.resp_len, frame.length + kFrameHeaderSize);
+            CHECK_EQ(dispatch.resp_len, frame.length.value() + kFrameHeaderSize);
             hpack::DynamicTable decoder;
             decoder.init(kDefaultHeaderTableSize);
             hpack::Header headers[8];
@@ -92424,7 +92428,7 @@ TEST(consistent_hash, grpc_invalid_key_is_trailers_only_with_protocol_status) {
             i64 count = 0;
             REQUIRE(hpack::decode_header_block(decoder,
                                                wire + kFrameHeaderSize,
-                                               frame.length,
+                                               frame.length.value(),
                                                scratch,
                                                sizeof(scratch),
                                                headers,

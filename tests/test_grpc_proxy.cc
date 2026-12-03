@@ -3107,7 +3107,7 @@ TEST(grpc_proxy, terminal_response_releases_slot_while_downstream_send_is_blocke
     i64 decoded_count = 0;
     REQUIRE(hpack::decode_header_block(response_dyn,
                                        headers.response_headers + kFrameHeaderSize,
-                                       response_frame.length,
+                                       response_frame.length.value(),
                                        response_scratch,
                                        sizeof(response_scratch),
                                        decoded_headers,
@@ -4341,7 +4341,7 @@ TEST(grpc_proxy, upstream_settings_health_uses_actual_h2_processing_order) {
         CHECK_EQ(h2.peer_settings_seen, expect_settings_seen);
     };
     Http2FrameHeader invalid{};
-    invalid.length = 1;
+    invalid.length = range_constant<1>();
     invalid.type = static_cast<u8>(Http2FrameType::Settings);
     u8 bad[64]{};
     write_frame_header(bad, invalid);
@@ -4350,7 +4350,7 @@ TEST(grpc_proxy, upstream_settings_health_uses_actual_h2_processing_order) {
     CHECK_EQ(health->fails, 1u);
     u8 bad_value[64]{};
     Http2FrameHeader bad_value_header{};
-    bad_value_header.length = 6;
+    bad_value_header.length = range_constant<6>();
     bad_value_header.type = static_cast<u8>(Http2FrameType::Settings);
     write_frame_header(bad_value, bad_value_header);
     bad_value[9] = 0;

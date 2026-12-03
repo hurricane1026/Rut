@@ -326,7 +326,7 @@ struct PasswordH2Client {
         settings.set_defaults();
         const auto count = (range_constant<kClientPrefaceLen>() +
                             write_settings_frame(prologue + kClientPrefaceLen, settings))
-                               .to<decltype(Http2FrameHeader::length)>();
+                               .to<Http2WireFrameLength>();
         return send_all(fd, reinterpret_cast<const char*>(prologue), count);
     }
     bool send_request(u32 stream, Str path, Str password) {
@@ -349,7 +349,7 @@ struct PasswordH2Client {
                     i64 count = 0;
                     if (!hpack::decode_header_block(dynamic,
                                                     input + kFrameHeaderSize,
-                                                    header.length,
+                                                    header.length.value(),
                                                     decoded,
                                                     sizeof(decoded),
                                                     headers,
@@ -367,7 +367,7 @@ struct PasswordH2Client {
                                              (value.ptr[1] - '0') * 10 + value.ptr[2] - '0');
                     }
                 }
-                const u32 consumed = kFrameHeaderSize + header.length;
+                const i64 consumed = kFrameHeaderSize + header.length.value();
                 memmove(input, input + consumed, used - consumed);
                 used -= consumed;
                 if (statuses[stream] != 0) return statuses[stream] == status;
