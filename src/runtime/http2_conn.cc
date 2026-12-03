@@ -409,7 +409,7 @@ namespace {
     }
     if (has_content_length) {
         char clbuf[19];
-        const u32 kClLen = i64_to_dec(cl_value, clbuf);
+        const decltype(Http2FrameHeader::length) kClLen = i64_to_dec(cl_value, clbuf);
         if (kClLen == 0) return 0;
         const auto field_size = range_int<14, 15>{} + range_int{kClLen};
         const i64 kWorst = hb + field_size.template to<i64>() + hpack_field_overhead(14, kClLen);
