@@ -179,8 +179,8 @@ struct CacheRegistry {
     // while it changed across their descriptor reads — a reader can never
     // pair a generation with another publish's half-written descriptors.
     std::atomic<u32> generation{0};  // 0 = never published; odd = publishing
-    std::atomic<u32> count{0};
-    std::atomic<u32> capacities[kMaxInstances]{};
+    std::atomic<i64> count{0};
+    std::atomic<i64> capacities[kMaxInstances]{};
     std::atomic<u64> identities[kMaxInstances]{};  // FNV-1a of the decl name
     // Generation at which this slot's (identity, capacity) pair FIRST
     // appeared in an unbroken run of publishes. A shard that skipped
@@ -230,10 +230,11 @@ inline void cache_registry_unlock_writer(CacheRegistry& reg) {
 }
 
 inline void cache_registry_publish_locked(CacheRegistry& reg,
-                                          const u32* capacities,
+                                          const i64* capacities,
                                           const u64* identities,
-                                          u32 count,
+                                          i64 count,
                                           const void* owner) {
+    if (count < 0 || (count != 0 && (!capacities || !identities))) return;
     if (count > CacheRegistry::kMaxInstances) count = CacheRegistry::kMaxInstances;
     if (reg.seed.load(std::memory_order_relaxed) == 0) {
         // getrandom can be interrupted (EINTR) — retry; it only blocks
@@ -271,8 +272,8 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
     // state. A release-only store would order earlier writes, not these
     // later ones, and could expose a mixed snapshot under reordering.
     const u32 prev_gen = reg.generation.fetch_add(1, std::memory_order_acq_rel);  // odd
-    const u32 old_count = reg.count.load(std::memory_order_relaxed);
-    for (u32 i = 0; i < count; i++) {
+    const i64 old_count = reg.count.load(std::memory_order_relaxed);
+    for (i64 i = 0; i < count; i++) {
         // Same (identity, capacity) as the currently-published slot keeps
         // its birth generation (state persistence); anything else is born
         // at this publish.
@@ -289,9 +290,9 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
     reg.generation.store(prev_gen + 2, std::memory_order_release);
 }
 
-inline void cache_registry_publish(const u32* capacities,
+inline void cache_registry_publish(const i64* capacities,
                                    const u64* identities,
-                                   u32 count,
+                                   i64 count,
                                    const void* owner = nullptr) {
     auto& reg = cache_registry();
     cache_registry_lock_writer(reg);

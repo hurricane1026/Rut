@@ -63,6 +63,7 @@
 #endif
 #include <hs.h>
 #include <hs_common.h>
+#include <inttypes.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1622,15 +1623,15 @@ rut::CacheLocalState::ShardTables* shard_cache_tables() {
 
 struct CacheRegistrySnapshot {
     u32 generation;
-    u32 count;
+    i64 count;
     u64 seed;
-    u32 capacities[rut::CacheRegistry::kMaxInstances];
+    i64 capacities[rut::CacheRegistry::kMaxInstances];
     u64 identities[rut::CacheRegistry::kMaxInstances];
     u32 births[rut::CacheRegistry::kMaxInstances];
 
-    u32 resolve(u64 identity, u32 hint) const {
-        if (hint < count && identities[hint] == identity) return hint;
-        for (u32 i = 0; i < count; ++i) {
+    [[nodiscard]] i64 resolve(u64 identity, i64 hint) const {
+        if (hint >= 0 && hint < count && identities[hint] == identity) return hint;
+        for (i64 i = 0; i < count; ++i) {
             if (identities[i] == identity) return i;
         }
         return count;
@@ -1661,10 +1662,10 @@ bool read_cache_registry(CacheRegistrySnapshot& snapshot, bool* retryable = null
     return false;
 }
 
-rut::CacheTable* cache_table_for(rut::u32 instance,
-                                 rut::u64 expected_identity = 0,
-                                 u32 expected_birth = 0,
-                                 bool* registry_retryable = nullptr) {
+[[nodiscard]] rut::CacheTable* cache_table_for(i64 instance,
+                                               rut::u64 expected_identity = 0,
+                                               i64 expected_birth = 0,
+                                               bool* registry_retryable = nullptr) {
     rut::CacheLocalState::ShardTables* t_state_ptr = shard_cache_tables();
     if (t_state_ptr == nullptr) {
         log_cache_state_error_once();
@@ -1681,7 +1682,7 @@ rut::CacheTable* cache_table_for(rut::u32 instance,
         return nullptr;
     }
     const u32 gen = snapshot.generation;
-    const u32 live_count = snapshot.count;
+    const i64 live_count = snapshot.count;
     const auto* snap_caps = snapshot.capacities;
     const auto* snap_idents = snapshot.identities;
     const auto* snap_births = snapshot.births;
@@ -1714,13 +1715,14 @@ rut::CacheTable* cache_table_for(rut::u32 instance,
     // Resolve its compiled name identity inside THIS validated snapshot, before
     // touching a table; a separate registry lookup could race another publish.
     if (expected_identity != 0) instance = snapshot.resolve(expected_identity, instance);
-    if (instance >= live_count || (expected_birth != 0 && snap_births[instance] != expected_birth))
+    if (instance < 0 || instance >= live_count ||
+        (expected_birth != 0 && snap_births[instance] != expected_birth))
         return nullptr;
-    const rut::u32 cap = snap_caps[instance];
-    if (cap == 0) return nullptr;
+    const i64 cap = snap_caps[instance];
+    if (cap <= 0) return nullptr;
     rut::CacheTable& t = t_tables[instance];
     const auto rounded = rut::CacheTable::round_capacity(cap);
-    if (rounded >= rut::CacheTable::kMappedSlotEnd) return nullptr;
+    if (rounded == 0 || rounded >= rut::CacheTable::kMappedSlotEnd) return nullptr;
     if (t.slot_count.value() != rounded.value()) {
         if (!t.init(cap, snapshot.seed)) {
             // Fail VISIBLY (fixed-capacity axiom): a silent nullptr would
@@ -1730,7 +1732,8 @@ rut::CacheTable* cache_table_for(rut::u32 instance,
             if (!t_alloc_failed_logged[instance]) {
                 t_alloc_failed_logged[instance] = true;
                 fprintf(stderr,
-                        "rut: cache table mmap failed (instance %u, capacity %u) — cache ops "
+                        "rut: cache table mmap failed (instance %" PRId64 ", capacity %" PRId64
+                        ") — cache ops "
                         "degrade to miss/no-op on this shard\n",
                         instance,
                         cap);
@@ -1801,7 +1804,7 @@ u8 rut_helper_notify_cache_set_to_shard(u64 identity, u32 key, i64 value, i64 ta
     if (!dispatch || identity == 0) return 0;
     CacheRegistrySnapshot snapshot;
     if (!read_cache_registry(snapshot)) return 0;
-    const u32 instance = snapshot.resolve(identity, snapshot.count);
+    const i64 instance = snapshot.resolve(identity, snapshot.count);
     if (instance == snapshot.count) return 0;
     const rut::CacheNotifyMessage message{identity, value, snapshot.births[instance], key};
     return dispatch->send(shard, target_shard, message);

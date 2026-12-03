@@ -132,7 +132,7 @@ TEST(cache_table, reinit_resets_state) {
 
 TEST(cache_table, registry_publish_seeds_once) {
     cache_registry_set_seed(0xDEADBEEFu);
-    const u32 caps[2] = {64, 128};
+    const i64 caps[2] = {64, 128};
     const u64 idents[2] = {cache_instance_identity("a", 1), cache_instance_identity("b", 1)};
     cache_registry_publish(caps, idents, 2);
     auto& reg = cache_registry();
@@ -143,7 +143,7 @@ TEST(cache_table, registry_publish_seeds_once) {
 }
 
 TEST(cache_table, owned_publication_only_unpublishes_matching_owner) {
-    const u32 caps[1] = {64};
+    const i64 caps[1] = {64};
     const u64 identities[1] = {cache_instance_identity("owned", 5)};
     int first_owner = 0;
     int second_owner = 0;
@@ -158,8 +158,25 @@ TEST(cache_table, owned_publication_only_unpublishes_matching_owner) {
     CHECK(cache_registry().owner.load(std::memory_order_acquire) == nullptr);
 }
 
+TEST(cache_table, malformed_registry_inputs_leave_publication_intact) {
+    const i64 caps[] = {64};
+    const u64 identities[] = {cache_instance_identity("owned", 5)};
+    int owner = 0;
+    cache_registry_publish(caps, identities, 1, &owner);
+    auto& reg = cache_registry();
+    const auto generation = reg.generation.load(std::memory_order_acquire);
+    cache_registry_publish(caps, identities, -1);
+    cache_registry_publish(nullptr, identities, 1);
+    cache_registry_publish(caps, nullptr, 1);
+    CHECK_EQ(reg.generation.load(std::memory_order_acquire), generation);
+    CHECK_EQ(reg.count.load(std::memory_order_relaxed), 1);
+    CHECK_EQ(reg.capacities[0].load(std::memory_order_relaxed), caps[0]);
+    CHECK_EQ(reg.owner.load(std::memory_order_relaxed), &owner);
+    REQUIRE(cache_registry_unpublish_if_owner(&owner));
+}
+
 TEST(cache_table, owner_withdrawal_revalidates_under_writer_lock) {
-    const u32 caps[1] = {64};
+    const i64 caps[1] = {64};
     const u64 identities[1] = {cache_instance_identity("owned", 5)};
     int old_owner = 0;
     int new_owner = 0;

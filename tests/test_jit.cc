@@ -727,7 +727,7 @@ TEST(jit, websocket_message_inputs_reuse_general_expression_codegen) {
             CHECK(fn->values[input.id].type->kind == TypeKind::IP);
             tc.mod.cache_instance_count = 1;
             tc.mod.cache_instances[0] = {lit("input_fields"), 64};
-            const u32 caps[] = {64};
+            const i64 caps[] = {64};
             const u64 names[] = {cache_instance_identity("input_fields", 12)};
             cache_registry_publish(caps, names, 1);
             rut_helper_cache_set(0, connection->peer_addr, 42);
@@ -2702,7 +2702,7 @@ route GET "/users" {
     REQUIRE(handler != nullptr);
 
     cache_registry_set_seed(0x6CFAu);
-    const u32 caps[1] = {4096};
+    const i64 caps[1] = {4096};
     const u64 idents[1] = {cache_instance_identity("buckets", 7)};
     cache_registry_publish(caps, idents, 1);
 
@@ -3001,7 +3001,7 @@ route GET "/users" {
     // a deterministic seed and a distinct capacity so this test's tables
     // rebuild fresh even if another test touched the registry.
     cache_registry_set_seed(0x5EEDu);
-    const u32 caps[1] = {1024};
+    const i64 caps[1] = {1024};
     const u64 idents[1] = {cache_instance_identity("buckets", 7)};
     cache_registry_publish(caps, idents, 1);
 
@@ -3076,7 +3076,7 @@ route GET "/users" {
 
     cache_registry_set_seed(0xB4A4C4u);
     rut_helper_cache_reset_local_state();
-    const u32 caps[1] = {1024};
+    const i64 caps[1] = {1024};
     const u64 idents[1] = {cache_instance_identity("buckets", 7)};
     cache_registry_publish(caps, idents, 1);
 
@@ -3356,7 +3356,7 @@ route GET "/api/users" use chain access { return 200 }
 
 TEST(jit, cache_helpers_miss_and_out_of_range) {
     cache_registry_set_seed(0x5EEDu);
-    const u32 caps[1] = {64};
+    const i64 caps[1] = {64};
     const u64 idents[1] = {cache_instance_identity("buckets", 7)};
     cache_registry_publish(caps, idents, 1);
 
@@ -3410,7 +3410,7 @@ TEST(jit, cache_get_optionals_from_two_instances_merge_and_verify) {
 
 TEST(jit, cache_registry_identity_governs_persistence_across_publish) {
     cache_registry_set_seed(0x5EEDu);
-    const u32 caps[1] = {64};
+    const i64 caps[1] = {64};
     const u64 ident_a[1] = {cache_instance_identity("alpha", 5)};
     const u64 ident_b[1] = {cache_instance_identity("beta", 4)};
     cache_registry_publish(caps, ident_a, 1);
@@ -31948,7 +31948,7 @@ TEST(jit, bound_cache_helpers_keep_declaration_identity_across_reload) {
     rut_helper_cache_reset_local_state();
     const u64 alpha = cache_instance_identity("alpha", 5);
     const u64 beta = cache_instance_identity("beta", 4);
-    const u32 caps[] = {64, 64};
+    const i64 caps[] = {64, 64};
     const u64 initial[] = {alpha, beta};
     cache_registry_publish(caps, initial, 2);
     constexpr u32 kKey = 0x01020304u;

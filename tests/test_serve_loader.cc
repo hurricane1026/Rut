@@ -8208,7 +8208,7 @@ TEST(serve_loader, empty_program_loads_routeless) {
 
 TEST(serve_loader, cache_registry_changes_only_at_activation) {
     cache_registry_set_seed(0x5EEDu);
-    const u32 old_caps[1] = {64};
+    const i64 old_caps[1] = {64};
     const u64 old_ids[1] = {cache_instance_identity("old", 3)};
     cache_registry_publish(old_caps, old_ids, 1);
 

@@ -828,9 +828,9 @@ bool load_native_program(const char* source,
 }
 
 void activate_native_program(const NativeProgram& p) {
-    u32 caps[RouteConfig::kMaxCacheInstances]{};
+    i64 caps[RouteConfig::kMaxCacheInstances]{};
     u64 ids[RouteConfig::kMaxCacheInstances]{};
-    for (u32 i = 0; i < p.config.cache_instance_count; i++) {
+    for (i64 i = 0; i < p.config.cache_instance_count; i++) {
         const auto& e = p.config.cache_instances[i];
         caps[i] = e.capacity;
         ids[i] = cache_instance_identity(e.name, e.name_len);

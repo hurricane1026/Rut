@@ -421,12 +421,12 @@ inline bool register_jit_routes_for_internal_propagation(RouteConfig& cfg,
 // read. Call at the RouteConfig activation boundary, after every fallible
 // registration step succeeded — never while merely preparing a replacement.
 inline void cache_registry_publish_config(const RouteConfig& cfg, const void* owner = nullptr) {
-    u32 caps[RouteConfig::kMaxCacheInstances] = {};
+    i64 caps[RouteConfig::kMaxCacheInstances] = {};
     u64 idents[RouteConfig::kMaxCacheInstances] = {};
-    const u32 n = cfg.cache_instance_count < RouteConfig::kMaxCacheInstances
+    const i64 n = cfg.cache_instance_count < RouteConfig::kMaxCacheInstances
                       ? cfg.cache_instance_count
                       : RouteConfig::kMaxCacheInstances;
-    for (u32 i = 0; i < n; i++) {
+    for (i64 i = 0; i < n; i++) {
         caps[i] = cfg.cache_instances[i].capacity;
         idents[i] =
             cache_instance_identity(cfg.cache_instances[i].name, cfg.cache_instances[i].name_len);

@@ -25442,8 +25442,8 @@ route POST "/notify" {
 TEST(route, cache_notify_preserves_compatible_inflight_update_across_reload) {
     using namespace rut;
     const u64 identity = cache_instance_identity("notified", 8);
-    const u32 initial[] = {64};
-    const u32 resized[] = {128};
+    const i64 initial[] = {64};
+    const i64 resized[] = {128};
     const u32 key = 0x7f000001;
     i32 owner = 0;
     cache_registry_publish(initial, &identity, 1, &owner);
