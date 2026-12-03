@@ -24,7 +24,7 @@ json::Document& ws_json_document() {
     return document;
 }
 
-[[nodiscard]] bool ws_json_input(const u8* payload, u64 len, Str path, Str* input) {
+[[nodiscard]] bool ws_json_input(const u8* payload, i64 len, Str path, Str* input) {
     using JsonLength =
         range_int<0,
                   range_int<json::kMaxBytes, __int128_t{json::kMaxBytes} + 1>{}.template to<i64>() +
@@ -35,6 +35,11 @@ json::Document& ws_json_document() {
         return false;
     *input = {reinterpret_cast<const char*>(payload), length.value()};
     return true;
+}
+
+[[nodiscard]] bool ws_json_input_from_wire(const u8* payload, u64 len, Str path, Str* input) {
+    range_int<0, kI64ExclusiveEnd> checked_len;
+    return checked_len.try_set(len) && ws_json_input(payload, checked_len.value(), path, input);
 }
 
 [[nodiscard]] bool ws_json_suffix_matches(Str actual, Str suffix) {
@@ -52,7 +57,7 @@ json::Document& ws_json_document() {
     if (!output_len) return false;
     *output_len = 0;
     Str input;
-    if (!ws_json_input(payload, len, path, &input)) {
+    if (!ws_json_input_from_wire(payload, len, path, &input)) {
         document.source = {};
         return false;
     }
@@ -70,7 +75,7 @@ json::Document& ws_json_document() {
 bool ws_json_has_path(const u8* payload, u64 len, Str path) {
     // One bounded workspace per worker thread. Never narrow an unchecked message length.
     Str input;
-    if (!ws_json_input(payload, len, path, &input)) return false;
+    if (!ws_json_input_from_wire(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
     const bool kValid = document.parse(input);
     const bool kPresent = kValid && document.pointer(path) != json::kNone;
@@ -80,7 +85,7 @@ bool ws_json_has_path(const u8* payload, u64 len, Str path) {
 
 bool ws_json_string_at_path(const u8* payload, u64 len, Str path) {
     Str input;
-    if (!ws_json_input(payload, len, path, &input)) return false;
+    if (!ws_json_input_from_wire(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
     const i64 kId = kParsed ? document.pointer(path) : json::kNone;
@@ -93,7 +98,7 @@ WsJsonStringScanResult ws_json_scan_string_at_path(
     const u8* payload, u64 len, Str path, WsJsonStringScanner scanner, void* context) {
     json::Document& document = ws_json_document();
     Str input;
-    if (!scanner || !ws_json_input(payload, len, path, &input)) {
+    if (!scanner || !ws_json_input_from_wire(payload, len, path, &input)) {
         document.source = {};
         return WsJsonStringScanResult::Error;
     }
@@ -110,7 +115,7 @@ WsJsonStringScanResult ws_json_scan_string_at_path(
 bool ws_json_number_text_at_path(const u8* payload, u64 len, Str path) {
     json::Document& document = ws_json_document();
     Str input;
-    if (!ws_json_input(payload, len, path, &input)) {
+    if (!ws_json_input_from_wire(payload, len, path, &input)) {
         document.source = {};
         return false;
     }
@@ -125,7 +130,8 @@ bool ws_json_number_text_matches_at_path(
     const u8* payload, u64 len, Str path, Str expected, WsJsonStringMatch operation) {
     json::Document& document = ws_json_document();
     Str input;
-    if (!ws_json_input(payload, len, path, &input) || (!expected.ptr && expected.len.value())) {
+    if (!ws_json_input_from_wire(payload, len, path, &input) ||
+        (!expected.ptr && expected.len.value())) {
         document.source = {};
         return false;
     }
@@ -216,7 +222,8 @@ bool ws_json_string_equals_at_path(const u8* payload, u64 len, Str path, Str exp
 bool ws_json_string_matches_at_path(
     const u8* payload, u64 len, Str path, Str expected, WsJsonStringMatch operation) {
     Str input;
-    if (!ws_json_input(payload, len, path, &input) || (!expected.ptr && expected.len.value()))
+    if (!ws_json_input_from_wire(payload, len, path, &input) ||
+        (!expected.ptr && expected.len.value()))
         return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
@@ -259,7 +266,7 @@ bool ws_json_string_matches_at_path(
 
 bool ws_json_bool_at_path(const u8* payload, u64 len, Str path) {
     Str input;
-    if (!ws_json_input(payload, len, path, &input)) return false;
+    if (!ws_json_input_from_wire(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
     const i64 kId = kParsed ? document.pointer(path) : json::kNone;
@@ -270,7 +277,7 @@ bool ws_json_bool_at_path(const u8* payload, u64 len, Str path) {
 
 bool ws_json_bool_equals_at_path(const u8* payload, u64 len, Str path, bool expected) {
     Str input;
-    if (!ws_json_input(payload, len, path, &input)) return false;
+    if (!ws_json_input_from_wire(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
     const i64 kId = kParsed ? document.pointer(path) : json::kNone;
@@ -282,7 +289,7 @@ bool ws_json_bool_equals_at_path(const u8* payload, u64 len, Str path, bool expe
 
 bool ws_json_int_at_path(const u8* payload, u64 len, Str path) {
     Str input;
-    if (!ws_json_input(payload, len, path, &input)) return false;
+    if (!ws_json_input_from_wire(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
     const i64 kId = kParsed ? document.pointer(path) : json::kNone;
@@ -296,7 +303,7 @@ bool ws_json_int_at_path(const u8* payload, u64 len, Str path) {
 bool ws_json_int_compare_at_path(
     const u8* payload, u64 len, Str path, i64 expected, WsJsonIntComparison comparison) {
     Str input;
-    if (!ws_json_input(payload, len, path, &input)) return false;
+    if (!ws_json_input_from_wire(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
     const i64 kId = kParsed ? document.pointer(path) : json::kNone;
@@ -322,7 +329,8 @@ bool ws_json_int_compare_at_path(
 
 bool ws_json_kind_equals_at_path(const u8* payload, u64 len, Str path, Str expected) {
     Str input;
-    if (!ws_json_input(payload, len, path, &input) || (!expected.ptr && expected.len.value()))
+    if (!ws_json_input_from_wire(payload, len, path, &input) ||
+        (!expected.ptr && expected.len.value()))
         return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
@@ -357,7 +365,7 @@ bool ws_json_kind_equals_at_path(const u8* payload, u64 len, Str path, Str expec
 
 bool ws_json_count_at_path(const u8* payload, u64 len, Str path) {
     Str input;
-    if (!ws_json_input(payload, len, path, &input)) return false;
+    if (!ws_json_input_from_wire(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
     const i64 kId = kParsed ? document.pointer(path) : json::kNone;
@@ -371,7 +379,7 @@ bool ws_json_count_at_path(const u8* payload, u64 len, Str path) {
 bool ws_json_count_compare_at_path(
     const u8* payload, u64 len, Str path, i32 expected, WsJsonIntComparison comparison) {
     Str input;
-    if (!ws_json_input(payload, len, path, &input)) return false;
+    if (!ws_json_input_from_wire(payload, len, path, &input)) return false;
     json::Document& document = ws_json_document();
     const bool kParsed = document.parse(input);
     const i64 kId = kParsed ? document.pointer(path) : json::kNone;
@@ -529,7 +537,7 @@ bool decode_close_payload(const u8* payload, u32 len, u16& code, Str& reason) {
                                           const u64& mask_rng) {
     json::Document& document = ws_json_document();
     Str input;
-    if (!ws_json_input(payload, len, path, &input)) {
+    if (!ws_json_input_from_wire(payload, len, path, &input)) {
         document.source = {};
         return false;
     }
@@ -582,7 +590,7 @@ bool decode_close_payload(const u8* payload, u32 len, u16& code, Str& reason) {
                                                const u64& mask_rng) {
     json::Document& document = ws_json_document();
     Str input;
-    if (!ws_json_input(payload, len, path, &input)) {
+    if (!ws_json_input_from_wire(payload, len, path, &input)) {
         document.source = {};
         return false;
     }
