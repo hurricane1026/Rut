@@ -126,17 +126,19 @@ constexpr Str kReqHeaderMutationOrderDetail = lit_str(
 constexpr Str kWsTailDetail =
     lit_str("a WebSocket message handler must be the route's final top-level statement");
 
-static bool ws_prelude_contains_terminate(const AstStatement* stmt, u32 depth = 0) {
+[[nodiscard]] static bool ws_prelude_contains_terminate(const AstStatement* stmt, i64 depth = 0) {
     if (stmt == nullptr) return false;
     if (stmt->kind == AstStmtKind::WsTerminate) return true;
-    if (depth > 1024) return true;
-    if (ws_prelude_contains_terminate(stmt->then_stmt, depth + 1) ||
-        ws_prelude_contains_terminate(stmt->else_stmt, depth + 1))
+    range_int<0, 1025> admitted_depth;
+    if (!admitted_depth.try_set(depth)) return true;
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
+    if (ws_prelude_contains_terminate(stmt->then_stmt, next_depth) ||
+        ws_prelude_contains_terminate(stmt->else_stmt, next_depth))
         return true;
     for (u32 i = 0; i < stmt->block_stmts.len; i++)
-        if (ws_prelude_contains_terminate(stmt->block_stmts[i], depth + 1)) return true;
+        if (ws_prelude_contains_terminate(stmt->block_stmts[i], next_depth)) return true;
     for (u32 i = 0; i < stmt->match_arms.len; i++)
-        if (ws_prelude_contains_terminate(stmt->match_arms[i].stmt, depth + 1)) return true;
+        if (ws_prelude_contains_terminate(stmt->match_arms[i].stmt, next_depth)) return true;
     return false;
 }
 #endif
@@ -6547,36 +6549,40 @@ static bool uses_lexical_values(const HirRoute* route) {
     return route != nullptr && (route->is_ws_callback || route->is_lexical_helper);
 }
 
-static bool hir_has_resumable_call(const HirExpr& value, u32 depth = 0) {
-    if (depth > 128) return true;
+[[nodiscard]] static bool hir_has_resumable_call(const HirExpr& value, i64 depth = 0) {
+    range_int<0, 129> admitted_depth;
+    if (!admitted_depth.try_set(depth)) return true;
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     if (value.kind == HirExprKind::JsonOp &&
         (value.int_value == u8(json::Op::HttpCall) ||
          (value.int_value >= u8(json::Op::NetTcp) && value.int_value <= u8(json::Op::NetClose)) ||
          value.int_value == u8(json::Op::NetRelease)))
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
-    if (value.lhs && hir_has_resumable_call(*value.lhs, depth + 1)) return true;
-    if (value.rhs && hir_has_resumable_call(*value.rhs, depth + 1)) return true;
+    if (value.lhs && hir_has_resumable_call(*value.lhs, next_depth)) return true;
+    if (value.rhs && hir_has_resumable_call(*value.rhs, next_depth)) return true;
     for (u32 i = 0; i < value.args.len; ++i)
-        if (value.args[i] && hir_has_resumable_call(*value.args[i], depth + 1)) return true;
+        if (value.args[i] && hir_has_resumable_call(*value.args[i], next_depth)) return true;
     for (u32 i = 0; i < value.field_inits.len; ++i)
         if (value.field_inits[i].value &&
-            hir_has_resumable_call(*value.field_inits[i].value, depth + 1))
+            hir_has_resumable_call(*value.field_inits[i].value, next_depth))
             return true;
     return false;
 }
 
-static bool hir_has_net_error_query(const HirExpr& value, u32 depth = 0) {
+[[nodiscard]] static bool hir_has_net_error_query(const HirExpr& value, i64 depth = 0) {
     if (value.kind == HirExprKind::BoundValue) return false;
-    if (depth > 128) return true;
+    range_int<0, 129> admitted_depth;
+    if (!admitted_depth.try_set(depth)) return true;
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     if (value.kind == HirExprKind::JsonOp && value.int_value == u8(json::Op::NetError)) return true;
-    if (value.lhs && hir_has_net_error_query(*value.lhs, depth + 1)) return true;
-    if (value.rhs && hir_has_net_error_query(*value.rhs, depth + 1)) return true;
+    if (value.lhs && hir_has_net_error_query(*value.lhs, next_depth)) return true;
+    if (value.rhs && hir_has_net_error_query(*value.rhs, next_depth)) return true;
     for (u32 i = 0; i < value.args.len; ++i)
-        if (value.args[i] && hir_has_net_error_query(*value.args[i], depth + 1)) return true;
+        if (value.args[i] && hir_has_net_error_query(*value.args[i], next_depth)) return true;
     for (u32 i = 0; i < value.field_inits.len; ++i)
         if (value.field_inits[i].value &&
-            hir_has_net_error_query(*value.field_inits[i].value, depth + 1))
+            hir_has_net_error_query(*value.field_inits[i].value, next_depth))
             return true;
     return false;
 }
@@ -6608,8 +6614,10 @@ static FrontendResult<HirExpr> function_call_body(const HirFunction& fn,
 
 // Only proven immutable computations may be substituted at multiple/zero uses.
 // Unknown operations conservatively retain their evaluation at the call site.
-static bool call_argument_needs_evaluation(const HirExpr& value, u32 depth = 0) {
-    if (depth > 128) return true;
+[[nodiscard]] static bool call_argument_needs_evaluation(const HirExpr& value, i64 depth = 0) {
+    range_int<0, 129> admitted_depth;
+    if (!admitted_depth.try_set(depth)) return true;
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     if (value.kind == HirExprKind::BoundValue) return false;
     // Repeated projections of a constructed record/tuple must share one
     // evaluation rather than expanding the full constructor for every field.
@@ -6661,13 +6669,14 @@ static bool call_argument_needs_evaluation(const HirExpr& value, u32 depth = 0) 
         default:
             return true;
     }
-    if (value.lhs && call_argument_needs_evaluation(*value.lhs, depth + 1)) return true;
-    if (value.rhs && call_argument_needs_evaluation(*value.rhs, depth + 1)) return true;
+    if (value.lhs && call_argument_needs_evaluation(*value.lhs, next_depth)) return true;
+    if (value.rhs && call_argument_needs_evaluation(*value.rhs, next_depth)) return true;
     for (u32 i = 0; i < value.args.len; ++i)
-        if (value.args[i] && call_argument_needs_evaluation(*value.args[i], depth + 1)) return true;
+        if (value.args[i] && call_argument_needs_evaluation(*value.args[i], next_depth))
+            return true;
     for (u32 i = 0; i < value.field_inits.len; ++i)
         if (value.field_inits[i].value &&
-            call_argument_needs_evaluation(*value.field_inits[i].value, depth + 1))
+            call_argument_needs_evaluation(*value.field_inits[i].value, next_depth))
             return true;
     return false;
 }
