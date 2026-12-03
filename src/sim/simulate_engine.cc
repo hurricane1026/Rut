@@ -205,17 +205,17 @@ static bool copy_str_into_arena(MmapArena& arena, const char* src, u32 len, Str*
                                         const char* path,
                                         i64 path_len,
                                         RouteParam* out_params = nullptr,
-                                        u32* out_param_count = nullptr,
-                                        u32 out_param_cap = 0,
-                                        u32* out_depth = nullptr,
-                                        u32* out_static_segments = nullptr,
+                                        i64* out_param_count = nullptr,
+                                        i64 out_param_cap = 0,
+                                        i64* out_depth = nullptr,
+                                        i64* out_static_segments = nullptr,
                                         u64* out_static_mask = nullptr) {
     i64 pi = 0;
     u32 ri = 0;
-    u32 param_count = 0;
-    u32 stored_param_count = 0;
-    u32 depth = 0;
-    u32 static_segments = 0;
+    i64 param_count = 0;
+    i64 stored_param_count = 0;
+    i64 depth = 0;
+    i64 static_segments = 0;
     u64 static_mask = 0;
     while (ri < route.pattern_len) {
         const bool kParamSegment =
@@ -267,15 +267,15 @@ static bool copy_str_into_arena(MmapArena& arena, const char* src, u32 len, Str*
                                                                         Str host_scope,
                                                                         bool global_scope,
                                                                         RouteParam* out_params,
-                                                                        u32* out_param_count,
-                                                                        u32 out_param_cap) {
+                                                                        i64* out_param_count,
+                                                                        i64 out_param_cap) {
     const Engine::CompiledRoute* best = nullptr;
-    u32 best_depth = 0;
-    u32 best_static_segments = 0;
+    i64 best_depth = 0;
+    i64 best_static_segments = 0;
     u64 best_static_mask = 0;
     bool best_method_specific = false;
     RouteParam best_params[kMaxRouteParams]{};
-    u32 best_param_count = 0;
+    i64 best_param_count = 0;
 
     for (u32 i = 0; i < engine.route_count; i++) {
         const auto& route = engine.routes[i];
@@ -285,9 +285,9 @@ static bool copy_str_into_arena(MmapArena& arena, const char* src, u32 len, Str*
         if (route.method != 0 && route.method != method_key) continue;
         const bool method_specific = route.method != 0;
         RouteParam candidate_params[kMaxRouteParams]{};
-        u32 param_count = 0;
-        u32 depth = 0;
-        u32 static_segments = 0;
+        i64 param_count = 0;
+        i64 depth = 0;
+        i64 static_segments = 0;
         u64 static_mask = 0;
         if (route_matches(route,
                           path,
@@ -310,13 +310,13 @@ static bool copy_str_into_arena(MmapArena& arena, const char* src, u32 len, Str*
                 best_static_mask = static_mask;
                 best_method_specific = method_specific;
                 best_param_count = param_count < out_param_cap ? param_count : out_param_cap;
-                for (u32 j = 0; j < best_param_count; j++) best_params[j] = candidate_params[j];
+                for (i64 j = 0; j < best_param_count; j++) best_params[j] = candidate_params[j];
             }
         }
     }
     if (best) {
         if (out_params) {
-            for (u32 i = 0; i < best_param_count; i++) out_params[i] = best_params[i];
+            for (i64 i = 0; i < best_param_count; i++) out_params[i] = best_params[i];
         }
         if (out_param_count) *out_param_count = best_param_count;
         return best;
@@ -331,14 +331,14 @@ static bool copy_str_into_arena(MmapArena& arena, const char* src, u32 len, Str*
                                                                i64 path_len,
                                                                Str request_host,
                                                                RouteParam* out_params = nullptr,
-                                                               u32* out_param_count = nullptr,
-                                                               u32 out_param_cap = 0) {
+                                                               i64* out_param_count = nullptr,
+                                                               i64 out_param_cap = 0) {
     if (out_param_count) *out_param_count = 0;
     if (request_host.len.value() != 0) {
         const Engine::CompiledRoute* best = nullptr;
         i64 best_host_score = 0;
         RouteParam best_params[kMaxRouteParams]{};
-        u32 best_param_count = 0;
+        i64 best_param_count = 0;
         for (u32 i = 0; i < engine.route_count; i++) {
             const auto& first = engine.routes[i];
             if (first.host_len == 0) continue;
@@ -356,7 +356,7 @@ static bool copy_str_into_arena(MmapArena& arena, const char* src, u32 len, Str*
             const i64 host_score = route_host_match_score(scope, request_host);
             if (host_score == 0 || host_score <= best_host_score) continue;
             RouteParam scope_params[kMaxRouteParams]{};
-            u32 scope_param_count = 0;
+            i64 scope_param_count = 0;
             const auto* scope_route = select_route_in_scope(engine,
                                                             method_key,
                                                             path,
@@ -370,11 +370,11 @@ static bool copy_str_into_arena(MmapArena& arena, const char* src, u32 len, Str*
             best = scope_route;
             best_host_score = host_score;
             best_param_count = scope_param_count;
-            for (u32 j = 0; j < best_param_count; j++) best_params[j] = scope_params[j];
+            for (i64 j = 0; j < best_param_count; j++) best_params[j] = scope_params[j];
         }
         if (best) {
             if (out_params) {
-                for (u32 i = 0; i < best_param_count; i++) out_params[i] = best_params[i];
+                for (i64 i = 0; i < best_param_count; i++) out_params[i] = best_params[i];
             }
             if (out_param_count) *out_param_count = best_param_count;
             return best;
@@ -1059,7 +1059,7 @@ SimulateResult simulate_one(Engine& engine, const CaptureEntry& entry) {
     }
 
     RouteParam route_params[kMaxRouteParams]{};
-    u32 route_param_count = 0;
+    i64 route_param_count = 0;
     const auto* route = select_route(engine,
                                      http_route_method_key(req.method),
                                      req.path.ptr,
@@ -1093,8 +1093,13 @@ SimulateResult simulate_one(Engine& engine, const CaptureEntry& entry) {
     conn.json_arena.backend.pool = &json_pool;
     harness::HandlerExecution execution{};
     execution.init(route->fn, &conn, entry.raw_headers, entry.raw_header_len);
-    execution.frame.context.route_param_count = route_param_count;
-    for (u32 i = 0; i < route_param_count; i++)
+    decltype(execution.frame.context.route_param_count) route_param_count_u32 = 0;
+    if (!range_int{route_param_count}.to(&route_param_count_u32)) {
+        result.verdict = Verdict::Failed;
+        return result;
+    }
+    execution.frame.context.route_param_count = route_param_count_u32;
+    for (i64 i = 0; i < route_param_count; i++)
         execution.frame.context.route_params[i] = route_params[i];
 
     // Drive the handler's state machine to completion. Yields are the
