@@ -5,14 +5,6 @@
 
 namespace rut::simd {
 
-namespace {
-[[nodiscard]] bool block_position(i64 pos, u32 offset, u32 end, u32* result) {
-    range_int<0, __int128_t{UINT32_MAX} + 1> base;
-    range_int<0, 16> lane;
-    return base.try_set(pos) && lane.try_set(offset) && (base + lane).to(result) && *result <= end;
-}
-}  // namespace
-
 [[nodiscard]] i64 find_header_end(const u8* buf, ScanExtent length, ScanExtent from_offset) {
     const i64 len = length.value();
     const i64 from = from_offset.value();

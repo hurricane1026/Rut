@@ -138,8 +138,7 @@ static inline u64 neon_movemask(uint8x16_t v) {
             if (canon_end == end) {
                 const u64 qf_before_sp = qf_mask & pre_sp_nibbles;
                 canon_end = qf_before_sp
-                                ? static_cast<u32>(
-                                      pos + static_cast<i64>(__builtin_ctzll(qf_before_sp) >> 2))
+                                ? (pos + range_int{__builtin_ctzll(qf_before_sp) >> 2}.to<i64>())
                                 : (pos + range_int{sp_byte}.to<i64>());
             }
             *canon_end_out = canon_end;

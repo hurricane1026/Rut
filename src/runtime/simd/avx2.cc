@@ -17,12 +17,12 @@ namespace rut::simd {
         u32 mask = static_cast<u32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, vcr)));
         while (mask) {
             u32 bit = static_cast<u32>(__builtin_ctz(mask));
-            i64 idx = pos + static_cast<i64>(bit);
+            i64 idx = pos + range_int{bit}.to<i64>();
             if (idx + 3 < len && buf[idx + 1] == '\n' && buf[idx + 2] == '\r' &&
                 buf[idx + 3] == '\n') {
                 return idx + 4;
             }
-            mask &= static_cast<u32>(static_cast<i64>(mask) - 1);
+            mask &= ~(decltype(mask){1} << bit);
         }
         pos += 32;
     }
@@ -33,7 +33,7 @@ namespace rut::simd {
         int mask128 = _mm_movemask_epi8(_mm_cmpeq_epi8(chunk, vcr128));
         while (mask128) {
             u32 bit = static_cast<u32>(__builtin_ctz(static_cast<u32>(mask128)));
-            i64 idx = pos + static_cast<i64>(bit);
+            i64 idx = pos + range_int{bit}.to<i64>();
             if (idx + 3 < len && buf[idx + 1] == '\n' && buf[idx + 2] == '\r' &&
                 buf[idx + 3] == '\n')
                 return idx + 4;
@@ -156,7 +156,7 @@ namespace rut::simd {
         u32 mask = static_cast<u32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, vcolon)));
         if (mask) {
             u32 colon_pos = static_cast<u32>(__builtin_ctz(mask));
-            for (i64 j = pos; j < pos + static_cast<i64>(colon_pos); j++) {
+            for (i64 j = pos; j < pos + range_int{colon_pos}.to<i64>(); j++) {
                 if (!kTokenTable[buf[j]]) return -1;
             }
             return pos + range_int{colon_pos}.to<i64>();

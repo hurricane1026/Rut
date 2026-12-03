@@ -17,7 +17,7 @@ namespace rut::simd {
         u64 mask = _mm512_cmpeq_epi8_mask(chunk, vcr);
         while (mask) {
             u32 bit = static_cast<u32>(__builtin_ctzll(mask));
-            i64 idx = pos + static_cast<i64>(bit);
+            i64 idx = pos + range_int{bit}.to<i64>();
             if (idx + 3 < len && buf[idx + 1] == '\n' && buf[idx + 2] == '\r' &&
                 buf[idx + 3] == '\n') {
                 return idx + 4;
@@ -139,7 +139,7 @@ namespace rut::simd {
         u64 mask = _mm512_cmpeq_epi8_mask(chunk, vcolon);
         if (mask) {
             u32 colon_pos = static_cast<u32>(__builtin_ctzll(mask));
-            for (i64 j = pos; j < pos + static_cast<i64>(colon_pos); j++) {
+            for (i64 j = pos; j < pos + range_int{colon_pos}.to<i64>(); j++) {
                 if (!kTokenTable[buf[j]]) return -1;
             }
             return pos + range_int{colon_pos}.to<i64>();
