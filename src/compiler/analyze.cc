@@ -2090,19 +2090,21 @@ static bool ast_type_ref_contains_response(const AstTypeRef& ref) {
     return false;
 }
 
-static AstTypeRef get_ast_type_arg_ref(const AstTypeRef& ref, u32 index) {
-    if (index < ref.type_args.len && ref.type_args[index] != nullptr) return *ref.type_args[index];
+[[nodiscard]] static AstTypeRef get_ast_type_arg_ref(const AstTypeRef& ref, i64 index) {
+    if (index >= 0 && index < ref.type_args.len && ref.type_args[index] != nullptr)
+        return *ref.type_args[index];
     AstTypeRef out{};
-    if (index < ref.type_arg_names.len) out.name = ref.type_arg_names[index];
-    if (index < ref.type_arg_namespaces.len) out.namespace_name = ref.type_arg_namespaces[index];
+    if (index >= 0 && index < ref.type_arg_names.len) out.name = ref.type_arg_names[index];
+    if (index >= 0 && index < ref.type_arg_namespaces.len)
+        out.namespace_name = ref.type_arg_namespaces[index];
     return out;
 }
 
-static AstTypeRef get_ast_tuple_elem_ref(const AstTypeRef& ref, u32 index) {
-    if (index < ref.tuple_elem_types.len && ref.tuple_elem_types[index] != nullptr)
+[[nodiscard]] static AstTypeRef get_ast_tuple_elem_ref(const AstTypeRef& ref, i64 index) {
+    if (index >= 0 && index < ref.tuple_elem_types.len && ref.tuple_elem_types[index] != nullptr)
         return *ref.tuple_elem_types[index];
     AstTypeRef out{};
-    if (index < ref.tuple_elem_names.len) out.name = ref.tuple_elem_names[index];
+    if (index >= 0 && index < ref.tuple_elem_names.len) out.name = ref.tuple_elem_names[index];
     return out;
 }
 
@@ -2694,13 +2696,18 @@ static bool same_hir_type_shape(const HirExpr& lhs, const HirExpr& rhs) {
     return true;
 }
 
-static bool same_hir_shape_index(const HirModule& mod, u32 lhs_shape_index, u32 rhs_shape_index) {
+[[nodiscard]] static bool same_hir_shape_index(const HirModule& mod,
+                                               i64 lhs_shape_index,
+                                               i64 rhs_shape_index) {
     if (lhs_shape_index == rhs_shape_index) return true;
     if (lhs_shape_index == 0xffffffffu || rhs_shape_index == 0xffffffffu) return false;
-    if (lhs_shape_index >= mod.type_shapes.len || rhs_shape_index >= mod.type_shapes.len)
+    range_int<0, range_constant<HirModule::kMaxTypeShapes>().value()> lhs_index;
+    range_int<0, range_constant<HirModule::kMaxTypeShapes>().value()> rhs_index;
+    if (!lhs_index.try_set(lhs_shape_index) || !rhs_index.try_set(rhs_shape_index) ||
+        lhs_shape_index >= mod.type_shapes.len || rhs_shape_index >= mod.type_shapes.len)
         return false;
-    const auto& lhs = mod.type_shapes[lhs_shape_index];
-    const auto& rhs = mod.type_shapes[rhs_shape_index];
+    const auto& lhs = mod.type_shapes[lhs_index.index()];
+    const auto& rhs = mod.type_shapes[rhs_index.index()];
     if (lhs.type != rhs.type) return false;
     if (lhs.generic_index != rhs.generic_index) return false;
     if (lhs.variant_index != rhs.variant_index) return false;
