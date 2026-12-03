@@ -622,7 +622,7 @@ void rut_helper_regex_serialized_free(void* database, char* bytes, rut::u64 leng
 [[nodiscard]] rut::u8 rut_helper_str_concat(void* conn,
                                             void* arena,
                                             const rut::RawStr* parts,
-                                            rut::u32 count,
+                                            rut::i64 count,
                                             const char** out_ptr,
                                             rut::i64* out_size);
 

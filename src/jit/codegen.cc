@@ -2221,7 +2221,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     LLVMBuildGEP2(c.builder, array_ty, parts, indices, 2, "concat.part");
                 LLVMBuildStore(c.builder, c.get_value(inst.operand(i)), slot);
             }
-            LLVMTypeRef params[] = {c.ptr_ty, c.ptr_ty, c.ptr_ty, c.i32_ty, c.ptr_ty, c.ptr_ty};
+            LLVMTypeRef params[] = {c.ptr_ty, c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.ptr_ty};
             LLVMTypeRef type = LLVMFunctionType(c.i8_ty, params, 6, 0);
             LLVMValueRef helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_str_concat");
             if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_str_concat", type);
@@ -2230,7 +2230,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef args[] = {c.param_conn,
                                    c.param_arena,
                                    parts,
-                                   LLVMConstInt(c.i32_ty, inst.operand_count, 0),
+                                   LLVMConstInt(c.i64_ty, inst.operand_count, 0),
                                    ptr,
                                    len};
             LLVMValueRef result = LLVMBuildCall2(c.builder, type, helper, args, 6, "concat.ok");

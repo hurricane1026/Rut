@@ -31430,6 +31430,12 @@ TEST(helpers, string_concat_retains_bytes_and_never_turns_failure_into_empty_tex
     parts[0] = {reinterpret_cast<const char*>(1), 262145};
     CHECK_EQ(rut_helper_str_concat(conn.get(), nullptr, parts, 2, &output, &size), 0u);
     CHECK_EQ(rut_helper_str_concat(conn.get(), nullptr, parts, 65, &output, &size), 0u);
+    CHECK_EQ(rut_helper_str_concat(conn.get(), nullptr, parts, -1, &output, &size), 0u);
+    CHECK(output == nullptr);
+    CHECK_EQ(size, 0);
+    CHECK_EQ(rut_helper_str_concat(conn.get(), nullptr, parts, 1LL << 32, &output, &size), 0u);
+    CHECK(output == nullptr);
+    CHECK_EQ(size, 0);
     conn->json_arena.destroy();
     u8* held[8]{};
     for (auto& slice : held) {

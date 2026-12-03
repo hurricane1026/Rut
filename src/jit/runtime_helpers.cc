@@ -3084,15 +3084,15 @@ void rut_helper_regex_free(void* db) {
 }
 
 [[nodiscard]] u8 rut_helper_str_concat(
-    void* conn, void* arena, const RawStr* parts, u32 count, const char** out_ptr, i64* out_size) {
+    void* conn, void* arena, const RawStr* parts, i64 count, const char** out_ptr, i64* out_size) {
     if (!out_ptr || !out_size) return 0;
     *out_ptr = nullptr;
     *out_size = 0;
-    if (!parts || count == 0 || count > 64) return 0;
+    if (!parts || count <= 0 || count > 64) return 0;
     Str checked_parts[64]{};
     i64 size = 0;
     static constexpr i64 kBudget = 262144;
-    for (u32 i = 0; i < count; ++i) {
+    for (i64 i = 0; i < count; ++i) {
         if (!Str::try_make(parts[i].ptr, parts[i].len, &checked_parts[i]) ||
             (!checked_parts[i].ptr && checked_parts[i].len.value()) ||
             checked_parts[i].len.value() > kBudget - size)
@@ -3110,11 +3110,11 @@ void rut_helper_regex_free(void* db) {
         storage->space_used() > (range_int<262144, 262145>{} - physical_size).to_u64() ||
         (!storage->current && !storage->init(storage->backend.pool)))
         return 0;
-    void* raw_storage = storage->alloc(physical_size.to<u32>());
+    void* raw_storage = storage->alloc(physical_size);
     if (!raw_storage) return 0;
     auto* result = ::new (raw_storage) char[physical_size.index()];
     i64 offset = 0;
-    for (u32 i = 0; i < count; ++i) {
+    for (i64 i = 0; i < count; ++i) {
         if (checked_parts[i].len.value())
             __builtin_memcpy(result + offset, checked_parts[i].ptr, checked_parts[i].len.to_u64());
         offset += checked_parts[i].len.value();
