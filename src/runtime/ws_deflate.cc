@@ -110,7 +110,9 @@ WsDeflateCodec* ws_deflate_create(SlicePool& pool, WsDeflateOptions options) {
     codec->encoder.zalloc = codec_alloc;
     codec->encoder.zfree = codec_free;
     codec->encoder.opaque = codec;
-    const int kDecode = inflateInit2(&codec->decoder, -range_int{options.receive_window}.to<i32>());
+    // zlib takes an int; negating the validated 8..15 window selects raw DEFLATE.
+    const int kReceiveWindow = options.receive_window;
+    const int kDecode = inflateInit2(&codec->decoder, -kReceiveWindow);
     if (kDecode != Z_OK) {
         pool.free(kStorage);
         return nullptr;
