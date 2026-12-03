@@ -1,0 +1,82 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import check_32bit_types as gate
+import check_u64_to_i64 as policy
+
+
+class FixedWidthIntegerGateTest(unittest.TestCase):
+    def test_scans_members_aliases_and_disabled_code_but_ignores_literals(self):
+        source = b'''struct Example { u32 count; int32_t result; };
+#if 0
+rut::i32 disabled;
+#endif
+// u32 in a comment.
+/* i32 on
+   another line */
+auto s = "uint32_t // RUT_32BIT: ABI not a comment";
+auto raw = u8R"tag(first
+u32 inside a raw string)tag";
+auto digit_separator = 1'000; u32 actual;
+int u32_count;
+#include <some/u32.h>
+'''
+        self.assertEqual(
+            [(line, spelling) for line, _, spelling, _ in gate.type_sites(source)],
+            [(1, 'u32'), (1, 'int32_t'), (3, 'i32'), (11, 'u32')],
+        )
+
+    def test_only_a_named_alias_with_a_boundary_reason_is_exempt(self):
+        source = b'''using WireWord = rut::u32; // RUT_32BIT: PROTOCOL RFC field width.
+typedef int32_t KernelResult; // RUT_32BIT: ABI Kernel event layout.
+u32 field; // RUT_32BIT: ABI comment does not exempt a field.
+using MissingReason = i32; // RUT_32BIT: ABI
+using Other = u32; // RUT_32BIT: STYLE existing count.
+'''
+        self.assertEqual(
+            [reason for _, _, _, reason in gate.type_sites(source)],
+            ['RUT_32BIT: PROTOCOL RFC field width.', 'RUT_32BIT: ABI Kernel event layout.',
+             None, None, None],
+        )
+
+    def test_inventory_and_failure_distinguish_legacy_from_changed_uses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / 'include/example.h'
+            path.parent.mkdir()
+            path.write_text('u32 legacy_count;\n', encoding='utf-8')
+            subprocess.run(['git', 'init', '-q', str(root)], check=True)
+            subprocess.run(['git', '-C', directory, 'add', '.'], check=True)
+            commit = ['git', '-C', directory, '-c', 'user.name=Test',
+                      '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false',
+                      'commit', '-qam']
+            subprocess.run([*commit, 'Baseline'], check=True)
+            path.write_text('u32 legacy_count;\nu32 pre_gate_pr_count;\n', encoding='utf-8')
+            subprocess.run([*commit, 'Migration snapshot'], check=True)
+            path.write_text(
+                'u32 legacy_count;\n'
+                'u32 pre_gate_pr_count;\n'
+                'using WireWord = uint32_t; // RUT_32BIT: PROTOCOL Wire field width.\n'
+                'struct Entry { i32 new_count; };\n',
+                encoding='utf-8',
+            )
+            inventory = root / 'inventory.jsonl'
+            output = io.StringIO()
+            args = ['check_32bit_types.py', '--base', 'HEAD^', '--base', 'HEAD',
+                    '--inventory', str(inventory)]
+            with patch.object(gate, 'ROOT', root), patch.object(policy, 'ROOT', root), \
+                 patch.object(sys, 'argv', args), contextlib.redirect_stdout(output):
+                self.assertTrue(gate.main())
+            self.assertIn('include/example.h:4:16', output.getvalue())
+            self.assertEqual(
+                [json.loads(row)['status'] for row in inventory.read_text().splitlines()],
+                ['legacy', 'legacy', 'boundary', 'rejected'],
+            )

@@ -49,6 +49,31 @@ jobs:
         run: |
           python3 -m unittest discover -s tests -p 'test_ci_*.py'
           bash -n scripts/check_parse_integer_arch.sh
+      - name: Check explicit 32-bit integer types
+        env:
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          WIDTH_MIGRATION_BASE: 2fed172d19379923198cc3d431b86eba8e91a820
+        run: |
+          width_base=HEAD
+          if [[ -n "$EVENT_BASE" && ! "$EVENT_BASE" =~ ^0+$ ]]; then
+            if ! git cat-file -e "$EVENT_BASE^{commit}"; then
+              git fetch --no-tags origin "$EVENT_BASE"
+            fi
+            width_base=$(git merge-base HEAD "$EVENT_BASE")
+          fi
+          width_args=(--base "$width_base")
+          # During rollout, also exclude pre-gate PR lines when main has moved separately.
+          if git merge-base --is-ancestor "$WIDTH_MIGRATION_BASE" HEAD 2>/dev/null &&
+             ! git merge-base --is-ancestor "$WIDTH_MIGRATION_BASE" "$width_base"; then
+            width_args+=(--base "$WIDTH_MIGRATION_BASE")
+          fi
+          python3 scripts/check_32bit_types.py "${width_args[@]}" --inventory fixed-width-32-types.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fixed-width-32-types
+          path: fixed-width-32-types.jsonl
+          if-no-files-found: ignore
       - name: Select validation scope
         id: scope
         env:

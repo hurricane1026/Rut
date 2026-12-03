@@ -47,7 +47,9 @@ TRAP_BUILTIN = re.compile(rb'\b__builtin_(?:debug|verbose_)?trap\b')
 RANGE_COMMENT = re.compile(rb'//\s*RUT_INTEGER_RANGE:\s*\S')
 
 
-def changed_source_lines(base, *, check_deleted_attributes=False, cast_scope=False):
+def changed_source_lines(base, *, check_deleted_attributes=False, path_filter=None):
+    if path_filter is None:
+        path_filter = first_party
     # Git supplies the migration boundary. No inventory of exceptions is kept.
     names = subprocess.check_output(
         ['git', 'diff', '--name-only', '-z', '--no-renames', '--diff-filter=AM', base, '--'], cwd=ROOT
@@ -55,8 +57,7 @@ def changed_source_lines(base, *, check_deleted_attributes=False, cast_scope=Fal
     changes = {}
     for name in names.decode().split('\0'):
         path = ROOT / name
-        in_scope = in_cast_scope(path) if cast_scope else first_party(path)
-        if not in_scope or path.suffix not in SOURCE_EXTENSIONS:
+        if not path_filter(path) or path.suffix not in SOURCE_EXTENSIONS:
             continue
         patch = subprocess.check_output(
             ['git', 'diff', '--unified=0', '--no-ext-diff', '--no-renames', base, '--', name],
@@ -230,7 +231,7 @@ def main():
     subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *cast_check, '-Xclang', '-verify',
                     '-std=c++23', ROOT / 'scripts/clang/explicit_cast_style_cases.cc'], check=True)
-    cast_changed = changed_source_lines(args.cast_base, cast_scope=True) if args.cast_base else {}
+    cast_changed = changed_source_lines(args.cast_base, path_filter=in_cast_scope) if args.cast_base else {}
     signed_buffer_changed = (changed_source_lines(args.signed_buffer_base)
                              if args.signed_buffer_base else {})
     nodiscard_changed = (changed_source_lines(args.nodiscard_base, check_deleted_attributes=True)
