@@ -386,6 +386,7 @@ jobs:
             --strict-u32-parameters-in src/runtime/http2_frame.cc \
             --strict-u32-parameters-in include/rut/runtime/http2_frame.h \
             --strict-u32-parameters-in include/rut/common/byte_span.h \
+            --strict-u32-parameters-in include/rut/common/strict_local_response.h \
             "${audit_args[@]}"
       - name: Compare range_int code generation with native integers
         if: matrix.compiler == 'clang' && matrix.shard == 1

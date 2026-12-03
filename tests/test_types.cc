@@ -1,5 +1,6 @@
 // Tests for common/types.h: Str, FixedVec, ListNode
 #include "rut/common/byte_span.h"
+#include "rut/common/strict_local_response.h"
 #include "rut/common/types.h"
 #include "test.h"
 
@@ -111,6 +112,21 @@ TEST(byte_span, publishes_only_contained_offsets) {
     CHECK_EQ(offset, 1u);
     CHECK(byte_span_offset_within(buffer, 8u, buffer + 8, 0u, &offset));
     CHECK_EQ(offset, 8u);
+}
+
+TEST(strict_local_response, signed_counts_are_checked_before_indexing) {
+    const ExactStrictLocalResponseBinding bindings[kMaxExactStrictLocalResponseBindings]{};
+    const StrictLocalResponsePolicySpec policies[kMaxStrictLocalResponsePolicies]{};
+    const u16 method_ids[kStrictLocalResponseMethodSlots]{};
+    CHECK_FALSE(exact_strict_local_response_binding_range_is_neutral(bindings, -1));
+    CHECK_FALSE(strict_local_response_policy_table_valid(policies, -1, method_ids));
+    CHECK_FALSE(strict_local_response_policy_table_valid(policies, 0, method_ids, -1));
+    CHECK_FALSE(strict_local_response_source_table_valid(
+        policies, 0, method_ids, method_ids, bindings, -1));
+    CHECK_FALSE(strict_local_response_source_table_valid(
+        policies, 0, method_ids, method_ids, bindings, 0, -1));
+    CHECK(
+        strict_local_response_source_table_valid(policies, 0, method_ids, method_ids, bindings, 0));
 }
 
 #if UINTPTR_MAX > UINT32_MAX
