@@ -426,6 +426,21 @@ TEST(iouring_send, invalid_direct_write_inputs_fail_before_reserving_sqe) {
     CHECK_EQ(backend.pending, 0);
 }
 
+TEST(iouring_send, invalid_file_send_inputs_fail_before_reserving_sqe) {
+    IoUringBackend backend{};
+    backend.connection_capacity = 1;
+    bool wrote_all = true;
+    CHECK_FALSE(backend.add_send_file(0, -1, 0, 0, 1, 0, false, &wrote_all));
+    CHECK_FALSE(wrote_all);
+    CHECK_FALSE(backend.add_send_file(0, 0, 0, -1, 1));
+    CHECK_FALSE(backend.add_send_file(0, 0, 0, 1LL << 32, 1));
+    CHECK_FALSE(backend.add_send_file(0, 0, 0, 0, -1));
+    CHECK_FALSE(backend.add_send_file(0, 0, 0, 0, 0));
+    CHECK_FALSE(backend.add_send_file(0, 0, 0, 0, 1LL << 31));
+    CHECK_FALSE(backend.add_send_file(0, 0, 0, 0, 1, -1));
+    CHECK_EQ(backend.pending, 0);
+}
+
 TEST(iouring_idle_trim, connection_json_arena_uses_pool_and_quotes_escapes) {
     TrimRig r;
     if (!r.init(2, false)) SKIP("io_uring or process_madvise unavailable");

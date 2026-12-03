@@ -927,21 +927,28 @@ bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32
     return true;
 }
 
-bool IoUringBackend::add_send_file(i32 fd,
-                                   u32 conn_id,
-                                   i32 file_fd,
-                                   u32 file_off,
-                                   u32 len,
-                                   u32 generation,
-                                   bool shutdown_when_done,
-                                   bool* wrote_all,
-                                   bool allow_sync_completion) {
+[[nodiscard]] bool IoUringBackend::add_send_file(decltype(io_uring_sqe::fd) fd,
+                                                 i64 connection,
+                                                 decltype(io_uring_sqe::fd) file_fd,
+                                                 i64 file_offset,
+                                                 i64 length,
+                                                 i64 generation_value,
+                                                 bool shutdown_when_done,
+                                                 bool* wrote_all,
+                                                 bool allow_sync_completion) {
     if (wrote_all) *wrote_all = false;
-    if (conn_id >= connection_capacity || connection_capacity == 0 || fd < 0 || file_fd < 0 ||
-        len == 0 || !send_result_fits(len))
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_conn, bounded_offset, bounded_generation;
+    range_int<1, __int128_t{INT32_MAX} + 1> bounded_length;
+    if (!bounded_conn.try_set(connection) || connection >= connection_capacity || fd < 0 ||
+        file_fd < 0 || !bounded_offset.try_set(file_offset) || !bounded_length.try_set(length) ||
+        !bounded_generation.try_set(generation_value))
         return false;
+    const auto conn_id = bounded_conn.to<decltype(UpstreamEventToken::conn_id)>();
+    const auto file_off = bounded_offset.to<decltype(SendState::file_base)>();
+    const auto len = bounded_length.to<decltype(SendState::remaining)>();
+    const auto generation = bounded_generation.to<decltype(SendState::generation)>();
     off_t pos;
-    if (!range_int(file_off).try_to_signed(&pos)) return false;
+    if (!bounded_offset.try_to_signed(&pos)) return false;
     io_uring_sqe* sqe = get_sqe_flushing();
     if (!sqe) return false;  // the completion must stay accountable
     const ssize_t n = ::sendfile(fd, file_fd, &pos, len);

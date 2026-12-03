@@ -355,15 +355,15 @@ struct IoUringBackend {
     // is false because the caller is already inside a synchronous
     // completion) this always queues an SQE: an injected NOP when
     // nop_inject_result, otherwise the existing POLL_ADD path.
-    bool add_send_file(i32 fd,
-                       u32 conn_id,
-                       i32 file_fd,
-                       u32 file_off,
-                       u32 len,
-                       u32 generation = 0,
-                       bool shutdown_when_done = false,
-                       bool* wrote_all = nullptr,
-                       bool allow_sync_completion = true);
+    [[nodiscard]] bool add_send_file(decltype(io_uring_sqe::fd) fd,
+                                     i64 conn_id,
+                                     decltype(io_uring_sqe::fd) file_fd,
+                                     i64 file_off,
+                                     i64 len,
+                                     i64 generation = 0,
+                                     bool shutdown_when_done = false,
+                                     bool* wrote_all = nullptr,
+                                     bool allow_sync_completion = true);
 
     // Submit the currently staged SQ entries without waiting for a completion.
     // This is a bounded pressure-relief primitive: callers decide whether to
