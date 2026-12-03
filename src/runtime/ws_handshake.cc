@@ -531,18 +531,20 @@ u32 ws_build_h1_handshake(const ParsedRequest& request,
     return used.to<u32>();
 }
 
-i64 ws_restrict_subprotocol(u8* request,
-                            decltype(SlicePool::kSliceSize) header_len,
-                            decltype(SlicePool::kSliceSize) total_len,
-                            Str required_subprotocol) {
+[[nodiscard]] i64 ws_restrict_subprotocol(u8* request,
+                                          i64 header_len,
+                                          i64 total_len,
+                                          Str required_subprotocol) {
     if (request == nullptr || header_len > total_len || header_len < 4 ||
         total_len > SlicePool::kSliceSize || !ws_valid_subprotocol(required_subprotocol))
         return 0;
     u32 required_len = 0;
     if (!range_int(required_subprotocol.len.value()).to(&required_len)) return 0;
     const Str headers{reinterpret_cast<const char*>(request), header_len};
-    const auto header_size = range_int{header_len};
-    const auto last = (range_int{header_len} - range_int<1, 2>{}).value();
+    range_int<4, __int128_t{SlicePool::kSliceSize} + 1> bounded_header;
+    if (!bounded_header.try_set(header_len)) return 0;
+    const auto header_size = bounded_header;
+    const auto last = (bounded_header - range_constant<2>()).value();
     i64 read = 0;
     i64 write = 0;
     bool selected = false;
@@ -596,10 +598,10 @@ i64 ws_restrict_subprotocol(u8* request,
     if (!selected) return 0;
     i64 result;
     i64 trailing;
-    if (!range_int{write}.to(&result) ||
-        !(range_int{total_len} - range_int{header_len}).to(&trailing))
-        return 0;
-    __builtin_memmove(request + write, request + range_int{header_len}.index(), trailing);
+    range_int<0, kI64ExclusiveEnd> checked_header;
+    if (!checked_header.try_set(header_len) || !range_int{write}.to(&result)) return 0;
+    trailing = total_len - header_len;
+    __builtin_memmove(request + write, request + checked_header.index(), trailing);
     return result;
 }
 

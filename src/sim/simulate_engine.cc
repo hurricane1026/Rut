@@ -201,15 +201,15 @@ static bool copy_str_into_arena(MmapArena& arena, const char* src, u32 len, Str*
     return out->try_set_len(len);
 }
 
-static bool route_matches(const Engine::CompiledRoute& route,
-                          const char* path,
-                          i64 path_len,
-                          RouteParam* out_params = nullptr,
-                          u32* out_param_count = nullptr,
-                          u32 out_param_cap = 0,
-                          u32* out_depth = nullptr,
-                          u32* out_static_segments = nullptr,
-                          u64* out_static_mask = nullptr) {
+[[nodiscard]] static bool route_matches(const Engine::CompiledRoute& route,
+                                        const char* path,
+                                        i64 path_len,
+                                        RouteParam* out_params = nullptr,
+                                        u32* out_param_count = nullptr,
+                                        u32 out_param_cap = 0,
+                                        u32* out_depth = nullptr,
+                                        u32* out_static_segments = nullptr,
+                                        u64* out_static_mask = nullptr) {
     i64 pi = 0;
     u32 ri = 0;
     u32 param_count = 0;
@@ -260,15 +260,15 @@ static bool route_matches(const Engine::CompiledRoute& route,
     return true;
 }
 
-static const Engine::CompiledRoute* select_route_in_scope(const Engine& engine,
-                                                          u8 method_key,
-                                                          const char* path,
-                                                          i64 path_len,
-                                                          Str host_scope,
-                                                          bool global_scope,
-                                                          RouteParam* out_params,
-                                                          u32* out_param_count,
-                                                          u32 out_param_cap) {
+[[nodiscard]] static const Engine::CompiledRoute* select_route_in_scope(const Engine& engine,
+                                                                        u8 method_key,
+                                                                        const char* path,
+                                                                        i64 path_len,
+                                                                        Str host_scope,
+                                                                        bool global_scope,
+                                                                        RouteParam* out_params,
+                                                                        u32* out_param_count,
+                                                                        u32 out_param_cap) {
     const Engine::CompiledRoute* best = nullptr;
     u32 best_depth = 0;
     u32 best_static_segments = 0;
@@ -325,14 +325,14 @@ static const Engine::CompiledRoute* select_route_in_scope(const Engine& engine,
     return nullptr;
 }
 
-static const Engine::CompiledRoute* select_route(const Engine& engine,
-                                                 u8 method_key,
-                                                 const char* path,
-                                                 i64 path_len,
-                                                 Str request_host,
-                                                 RouteParam* out_params = nullptr,
-                                                 u32* out_param_count = nullptr,
-                                                 u32 out_param_cap = 0) {
+[[nodiscard]] static const Engine::CompiledRoute* select_route(const Engine& engine,
+                                                               u8 method_key,
+                                                               const char* path,
+                                                               i64 path_len,
+                                                               Str request_host,
+                                                               RouteParam* out_params = nullptr,
+                                                               u32* out_param_count = nullptr,
+                                                               u32 out_param_cap = 0) {
     if (out_param_count) *out_param_count = 0;
     if (request_host.len.value() != 0) {
         const Engine::CompiledRoute* best = nullptr;
