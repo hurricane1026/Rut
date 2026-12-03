@@ -323,28 +323,10 @@ static bool copy_str(MmapArena& arena, Str src, Str* out) {
     return true;
 }
 
-static bool build_route_name(MmapArena& arena, u32 index, Str* out) {
-    char buf[32];
-    buf[0] = 'r';
-    buf[1] = 'o';
-    buf[2] = 'u';
-    buf[3] = 't';
-    buf[4] = 'e';
-    buf[5] = '_';
-    u32 pos = 6;
-    char tmp[10];
-    u32 n = 0;
-    u32 v = index;
-    if (v == 0) {
-        tmp[n++] = '0';
-    } else {
-        while (v > 0) {
-            tmp[n++] = static_cast<char>('0' + (v % 10));
-            v /= 10;
-        }
-    }
-    while (n > 0) buf[pos++] = tmp[--n];
-    return copy_str(arena, {buf, pos}, out);
+[[nodiscard]] static bool build_indexed_name(MmapArena& arena, Str prefix, i64 index, Str* out);
+
+[[nodiscard]] static bool build_route_name(MmapArena& arena, i64 index, Str* out) {
+    return build_indexed_name(arena, lit("route_"), index, out);
 }
 
 static bool same_tuple_shape(const VariantLoweringInfo& info,
@@ -365,19 +347,10 @@ static bool same_tuple_shape(const VariantLoweringInfo& info,
     return true;
 }
 
-static bool build_tuple_field_name(MmapArena& arena, u32 index, Str* out) {
-    char buf[8];
-    u32 pos = 0;
-    buf[pos++] = '_';
-    u32 n = index + 1;
-    char tmp[4];
-    u32 tn = 0;
-    do {
-        tmp[tn++] = static_cast<char>('0' + (n % 10));
-        n /= 10;
-    } while (n != 0);
-    while (tn > 0) buf[pos++] = tmp[--tn];
-    return copy_str(arena, {buf, pos}, out);
+[[nodiscard]] static bool build_tuple_field_name(MmapArena& arena, i64 index, Str* out) {
+    range_int<0, range_constant<kMaxMirTupleSlots>().value()> slot;
+    if (!slot.try_set(index)) return false;
+    return build_indexed_name(arena, lit("_"), (slot + range_constant<1>()).value(), out);
 }
 
 static bool same_tuple_shape(const TupleLoweringInfo& info,
