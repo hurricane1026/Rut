@@ -261,9 +261,9 @@ struct Http2Conn {
     void init();
     // HTTP/2 prior-knowledge client. Caller writes the preface + our SETTINGS.
     void init_client();
-    [[nodiscard]] Http2Stream* open_stream(u32 id);
+    [[nodiscard]] Http2Stream* open_stream(Http2WireStreamId id);
     // Return previously delivered DATA credit. False on double-consume/overflow.
-    [[nodiscard]] bool consume_data(u32 stream_id, i64 len);
+    [[nodiscard]] bool consume_data(Http2WireStreamId stream_id, i64 len);
 
     // Consume as many complete frames (and the preface) as `in` holds, writing
     // any required control frames into out[0..out_cap). Partial trailing frames
@@ -273,7 +273,7 @@ struct Http2Conn {
         const u8* in, i64 len, u8* out, i64 out_cap, i64* out_written);
 
     // Look up a stream by id, or null.
-    [[nodiscard]] Http2Stream* find_stream(u32 id);
+    [[nodiscard]] Http2Stream* find_stream(Http2WireStreamId id);
 };
 
 // --- Response serialization (stateless; encoder never indexes) ---
@@ -302,7 +302,7 @@ struct Http2Conn {
 [[nodiscard]] i64 http2_write_response(u8* out,
                                        i64 out_cap,
                                        hpack::Encoder& enc,
-                                       u32 stream_id,
+                                       Http2WireStreamId stream_id,
                                        u16 status,
                                        const hpack::Header* hdrs,
                                        i64 nhdrs,
@@ -312,7 +312,7 @@ struct Http2Conn {
 [[nodiscard]] i64 http2_write_response_headers(u8* out,
                                                i64 out_cap,
                                                hpack::Encoder& enc,
-                                               u32 stream_id,
+                                               Http2WireStreamId stream_id,
                                                u16 status,
                                                const hpack::Header* hdrs,
                                                i64 nhdrs,
@@ -322,7 +322,7 @@ struct Http2Conn {
 [[nodiscard]] i64 http2_write_head_response_headers(u8* out,
                                                     i64 out_cap,
                                                     hpack::Encoder& enc,
-                                                    u32 stream_id,
+                                                    Http2WireStreamId stream_id,
                                                     u16 status,
                                                     const hpack::Header* hdrs,
                                                     i64 nhdrs,

@@ -160,7 +160,7 @@ void h2_clear_outbound(Http2Conn& h2) {
     h2.queued_source = H2OutboundBodySource::None;
 }
 
-[[nodiscard]] Http2Stream* Http2Conn::find_stream(u32 id) {
+[[nodiscard]] Http2Stream* Http2Conn::find_stream(Http2WireStreamId id) {
     for (u32 i = 0; i < nstreams; i++)
         if (streams[i].id == id && streams[i].state != Http2StreamState::Closed) return &streams[i];
     return nullptr;
@@ -170,7 +170,7 @@ namespace {
 
 // Reuse a Closed slot or grow; returns null when the table is full of live
 // streams (caller should RST_STREAM with REFUSED_STREAM).
-[[nodiscard]] Http2Stream* alloc_stream(Http2Conn& c, u32 id) {
+[[nodiscard]] Http2Stream* alloc_stream(Http2Conn& c, Http2WireStreamId id) {
     i32 send_window;
     i32 recv_window;
     if (!range_int(c.peer_settings.initial_window_size).to(&send_window) ||
@@ -205,14 +205,14 @@ void Http2Conn::init_client() {
     our_settings.enable_push = 0;
 }
 
-[[nodiscard]] Http2Stream* Http2Conn::open_stream(u32 id) {
+[[nodiscard]] Http2Stream* Http2Conn::open_stream(Http2WireStreamId id) {
     if (!client || peer_goaway || id == 0 || (id & 1u) == 0 || id <= last_stream_id) return nullptr;
     Http2Stream* s = alloc_stream(*this, id);
     if (s) last_stream_id = id;
     return s;
 }
 
-[[nodiscard]] bool Http2Conn::consume_data(u32 stream_id, i64 len) {
+[[nodiscard]] bool Http2Conn::consume_data(Http2WireStreamId stream_id, i64 len) {
     // A completed stream can still own delivered bytes awaiting downstream I/O.
     Http2Stream* s = nullptr;
     for (u32 i = 0; i < nstreams; i++)
@@ -334,7 +334,7 @@ namespace {
 [[nodiscard]] static i64 http2_write_response_impl(u8* out,
                                                    i64 out_cap,
                                                    hpack::Encoder& enc,
-                                                   u32 stream_id,
+                                                   Http2WireStreamId stream_id,
                                                    u16 status,
                                                    const hpack::Header* hdrs,
                                                    i64 nhdrs,
@@ -466,7 +466,7 @@ namespace {
 [[nodiscard]] i64 http2_write_response_headers(u8* out,
                                                i64 out_cap,
                                                hpack::Encoder& enc,
-                                               u32 stream_id,
+                                               Http2WireStreamId stream_id,
                                                u16 status,
                                                const hpack::Header* hdrs,
                                                i64 nhdrs,
@@ -483,7 +483,7 @@ namespace {
 [[nodiscard]] i64 http2_write_head_response_headers(u8* out,
                                                     i64 out_cap,
                                                     hpack::Encoder& enc,
-                                                    u32 stream_id,
+                                                    Http2WireStreamId stream_id,
                                                     u16 status,
                                                     const hpack::Header* hdrs,
                                                     i64 nhdrs,
@@ -509,7 +509,7 @@ namespace {
 [[nodiscard]] i64 http2_write_response(u8* out,
                                        i64 out_cap,
                                        hpack::Encoder& enc,
-                                       u32 stream_id,
+                                       Http2WireStreamId stream_id,
                                        u16 status,
                                        const hpack::Header* hdrs,
                                        i64 nhdrs,
@@ -769,7 +769,7 @@ struct OutWriter {
 
 // Decode the accumulated header block and deliver it; reset assembly state.
 [[nodiscard]] Http2Error finish_headers(
-    Http2Conn& c, u32 stream_id, bool end_stream, bool refuse, OutWriter& w) {
+    Http2Conn& c, Http2WireStreamId stream_id, bool end_stream, bool refuse, OutWriter& w) {
     hpack::Header hs[Http2Conn::kMaxHeadersPerReq];
     i64 nh = 0;
     if (!hpack::decode_header_block(c.hpack_dec,
@@ -855,7 +855,7 @@ struct OutWriter {
             }
         }
     }
-    const u32 stream_id = c.cont_stream;
+    const Http2WireStreamId stream_id = c.cont_stream;
     const bool end_stream = c.cont_end_stream;
     Http2Stream* stream = c.find_stream(stream_id);
     constexpr i64 kHeaderCountLimit = Http2Conn::kMaxHeadersPerReq;
@@ -887,7 +887,7 @@ struct OutWriter {
     return Http2Error::NoError;
 }
 
-void clear_pending_upload(Http2Conn& c, u32 stream_id) {
+void clear_pending_upload(Http2Conn& c, Http2WireStreamId stream_id) {
     if (c.pending_stream != stream_id) return;
     c.pending_stream = 0;
     c.pending_is_head = false;
@@ -923,7 +923,7 @@ void clear_pending_upload(Http2Conn& c, u32 stream_id) {
 }
 
 [[nodiscard]] Http2Error reset_known_stream(Http2Conn& c,
-                                            u32 stream_id,
+                                            Http2WireStreamId stream_id,
                                             Http2Error error,
                                             OutWriter& w) {
     Http2Stream* s = c.find_stream(stream_id);
