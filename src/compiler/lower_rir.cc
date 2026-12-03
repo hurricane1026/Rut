@@ -239,25 +239,33 @@ static const rir::Type* payload_opt_type(const VariantLoweringInfo& info, MirTyp
     return info.payload_i32_opt_type;
 }
 
-static ErrorLoweringInfo& error_info_for(MirTypeKind kind,
-                                         u32 variant_index,
-                                         u32 error_struct_index,
-                                         ErrorLoweringInfo* scalar_infos,
-                                         ErrorLoweringInfo* variant_infos,
-                                         ErrorLoweringInfo* struct_infos) {
-    if (error_struct_index != 0xffffffffu) return struct_infos[error_struct_index];
-    if (kind == MirTypeKind::Bool) return scalar_infos[0];
-    if (kind == MirTypeKind::I32) return scalar_infos[1];
-    if (kind == MirTypeKind::Str) return scalar_infos[2];
-    if (kind == MirTypeKind::Variant) return variant_infos[variant_index];
-    return scalar_infos[3];
+[[nodiscard]] static ErrorLoweringInfo* error_info_for(MirTypeKind kind,
+                                                       i64 variant_index,
+                                                       i64 error_struct_index,
+                                                       ErrorLoweringInfo* scalar_infos,
+                                                       ErrorLoweringInfo* variant_infos,
+                                                       ErrorLoweringInfo* struct_infos) {
+    if (error_struct_index != 0xffffffffLL) {
+        range_int<0, range_constant<MirModule::kMaxStructs>().value()> index;
+        if (!index.try_set(error_struct_index)) return nullptr;
+        return &struct_infos[index.index()];
+    }
+    if (kind == MirTypeKind::Bool) return &scalar_infos[0];
+    if (kind == MirTypeKind::I32) return &scalar_infos[1];
+    if (kind == MirTypeKind::Str) return &scalar_infos[2];
+    if (kind == MirTypeKind::Variant) {
+        range_int<0, range_constant<MirModule::kMaxVariants>().value()> index;
+        if (!index.try_set(variant_index)) return nullptr;
+        return &variant_infos[index.index()];
+    }
+    return &scalar_infos[3];
 }
 
-static ErrorLoweringInfo& error_info_for(const FlatMirShape& shape,
-                                         u32 error_struct_index,
-                                         ErrorLoweringInfo* scalar_infos,
-                                         ErrorLoweringInfo* variant_infos,
-                                         ErrorLoweringInfo* struct_infos) {
+[[nodiscard]] static ErrorLoweringInfo* error_info_for(const FlatMirShape& shape,
+                                                       i64 error_struct_index,
+                                                       ErrorLoweringInfo* scalar_infos,
+                                                       ErrorLoweringInfo* variant_infos,
+                                                       ErrorLoweringInfo* struct_infos) {
     return error_info_for(shape.type,
                           shape.variant_index,
                           error_struct_index,
@@ -2495,21 +2503,22 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      span);
         if (!lhs) return core::make_unexpected(lhs.error());
         const auto lhs_shape = resolved_shape(mir, *value.lhs);
-        auto& err_info = error_info_for(lhs_shape,
+        auto* err_info = error_info_for(lhs_shape,
                                         value.lhs->error_struct_index,
                                         error_scalar_infos,
                                         error_variant_infos,
                                         error_struct_infos);
+        if (!err_info) return frontend_error(FrontendError::UnsupportedSyntax, span);
         if (value.lhs->may_error && (value.str_value.eq(error_code_field_name()) ||
                                      value.str_value.eq(error_msg_field_name()) ||
                                      value.str_value.eq(error_file_field_name()) ||
                                      value.str_value.eq(error_func_field_name()) ||
                                      value.str_value.eq(error_line_field_name()))) {
             auto err = b.emit_struct_field(
-                lhs.value(), error_field_name(), err_info.error_opt_type, {span.line, span.col});
+                lhs.value(), error_field_name(), err_info->error_opt_type, {span.line, span.col});
             if (!err) return frontend_error(FrontendError::OutOfMemory, span);
             auto err_value =
-                b.emit_opt_unwrap(err.value(), err_info.error_type, {span.line, span.col});
+                b.emit_opt_unwrap(err.value(), err_info->error_type, {span.line, span.col});
             if (!err_value) return frontend_error(FrontendError::OutOfMemory, span);
             const auto field_shape = resolved_shape(mir, value);
             auto field_type = rir_type_for_flat_shape(field_shape,
@@ -2540,7 +2549,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             const auto field_shape = resolved_shape(mir, field);
             const rir::Type* field_type = nullptr;
             if (field.is_error_type)
-                field_type = err_info.error_type;
+                field_type = err_info->error_type;
             else {
                 auto ty = rir_type_for_flat_shape(field_shape,
                                                   variant_infos,
@@ -2602,13 +2611,14 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         auto inner = make_inner_type(value_shape);
         if (!inner) return core::make_unexpected(inner.error());
         if (value.lhs->may_error) {
-            auto& err_info = error_info_for(value_shape,
+            auto* err_info = error_info_for(value_shape,
                                             value.error_struct_index,
                                             error_scalar_infos,
                                             error_variant_infos,
                                             error_struct_infos);
+            if (!err_info) return frontend_error(FrontendError::UnsupportedSyntax, span);
             auto err = b.emit_struct_field(
-                lhs.value(), error_field_name(), err_info.error_opt_type, {span.line, span.col});
+                lhs.value(), error_field_name(), err_info->error_opt_type, {span.line, span.col});
             if (!err) return frontend_error(FrontendError::OutOfMemory, span);
             auto err_is_nil = b.emit_opt_is_nil(err.value(), {span.line, span.col});
             if (!err_is_nil) return frontend_error(FrontendError::OutOfMemory, span);
@@ -2619,7 +2629,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             if (!error_missing) return frontend_error(FrontendError::OutOfMemory, span);
             auto payload = b.emit_struct_field(lhs.value(),
                                                error_payload_field_name(),
-                                               err_info.payload_opt_type,
+                                               err_info->payload_opt_type,
                                                {span.line, span.col});
             if (!payload) return frontend_error(FrontendError::OutOfMemory, span);
             auto payload_nil = b.emit_opt_is_nil(payload.value(), {span.line, span.col});
@@ -2681,11 +2691,12 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                 if (!wrapped) return frontend_error(FrontendError::OutOfMemory, span);
                 return wrapped.value();
             }
-            auto& err_info = error_info_for(kValueShape,
+            auto* err_info = error_info_for(kValueShape,
                                             value.error_struct_index,
                                             error_scalar_infos,
                                             error_variant_infos,
                                             error_struct_infos);
+            if (!err_info) return frontend_error(FrontendError::UnsupportedSyntax, span);
             if (branch.may_error) {
                 if (branch.kind != MirValueKind::Error) return branch_id;
                 const i32 kTagValue = branch.error_variant_index != 0xffffffffu
@@ -2704,7 +2715,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                 rir::ValueId error_fields[] = {
                     code.value(), msg.value(), file.value(), func.value(), line.value()};
                 auto error_val = b.emit_struct_create(
-                    const_cast<rir::StructDef*>(err_info.error_type->struct_def),
+                    const_cast<rir::StructDef*>(err_info->error_type->struct_def),
                     error_fields,
                     5,
                     {span.line, span.col});
@@ -2712,23 +2723,23 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                 auto wrapped_err = b.emit_opt_wrap(error_val.value(), {span.line, span.col});
                 if (!wrapped_err) return frontend_error(FrontendError::OutOfMemory, span);
                 auto nil_payload =
-                    b.emit_opt_nil(err_info.payload_inner_type, {span.line, span.col});
+                    b.emit_opt_nil(err_info->payload_inner_type, {span.line, span.col});
                 if (!nil_payload) return frontend_error(FrontendError::OutOfMemory, span);
                 rir::ValueId fields[] = {wrapped_err.value(), nil_payload.value()};
                 auto created =
-                    b.emit_struct_create(err_info.struct_def, fields, 2, {span.line, span.col});
+                    b.emit_struct_create(err_info->struct_def, fields, 2, {span.line, span.col});
                 if (!created) return frontend_error(FrontendError::OutOfMemory, span);
                 return created.value();
             }
             rir::ValueId err{};
-            auto nil_err = b.emit_opt_nil(err_info.error_type, {span.line, span.col});
+            auto nil_err = b.emit_opt_nil(err_info->error_type, {span.line, span.col});
             if (!nil_err) return frontend_error(FrontendError::OutOfMemory, span);
             err = nil_err.value();
             rir::ValueId payload{};
             if (branch.may_nil) {
                 if (branch.kind == MirValueKind::Nil) {
                     auto nil_payload =
-                        b.emit_opt_nil(err_info.payload_inner_type, {span.line, span.col});
+                        b.emit_opt_nil(err_info->payload_inner_type, {span.line, span.col});
                     if (!nil_payload) return frontend_error(FrontendError::OutOfMemory, span);
                     payload = nil_payload.value();
                 } else {
@@ -2741,7 +2752,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             }
             rir::ValueId fields[] = {err, payload};
             auto created =
-                b.emit_struct_create(err_info.struct_def, fields, 2, {span.line, span.col});
+                b.emit_struct_create(err_info->struct_def, fields, 2, {span.line, span.col});
             if (!created) return frontend_error(FrontendError::OutOfMemory, span);
             return created.value();
         };
@@ -2824,11 +2835,12 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                         span);
         if (!else_v) return core::make_unexpected(else_v.error());
         if (value.may_error) {
-            auto& err_info = error_info_for(kValueShape,
+            auto* err_info = error_info_for(kValueShape,
                                             value.error_struct_index,
                                             error_scalar_infos,
                                             error_variant_infos,
                                             error_struct_infos);
+            if (!err_info) return frontend_error(FrontendError::UnsupportedSyntax, span);
             const bool kEagerMissingFallback =
                 value.lhs != nullptr && !value.is_pipe_conditional &&
                 (value.lhs->kind == MirValueKind::HasValue ||
@@ -2844,7 +2856,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             if (!kEagerMissingFallback) return selected.value();
             auto branch_has_error = [&](rir::ValueId branch_id) -> FrontendResult<rir::ValueId> {
                 auto err = b.emit_struct_field(
-                    branch_id, error_field_name(), err_info.error_opt_type, {span.line, span.col});
+                    branch_id, error_field_name(), err_info->error_opt_type, {span.line, span.col});
                 if (!err) return frontend_error(FrontendError::OutOfMemory, span);
                 auto err_is_nil = b.emit_opt_is_nil(err.value(), {span.line, span.col});
                 if (!err_is_nil) return frontend_error(FrontendError::OutOfMemory, span);
@@ -2902,13 +2914,14 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      span);
         if (!lhs) return core::make_unexpected(lhs.error());
         const auto lhs_shape = resolved_shape(mir, *value.lhs);
-        auto& err_info = error_info_for(lhs_shape,
+        auto* err_info = error_info_for(lhs_shape,
                                         value.lhs->error_struct_index,
                                         error_scalar_infos,
                                         error_variant_infos,
                                         error_struct_infos);
+        if (!err_info) return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto err = b.emit_struct_field(
-            lhs.value(), error_field_name(), err_info.error_opt_type, {span.line, span.col});
+            lhs.value(), error_field_name(), err_info->error_opt_type, {span.line, span.col});
         if (!err) return frontend_error(FrontendError::OutOfMemory, span);
         auto is_nil = b.emit_opt_is_nil(err.value(), {span.line, span.col});
         if (!is_nil) return frontend_error(FrontendError::OutOfMemory, span);
@@ -2931,20 +2944,21 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!lhs) return core::make_unexpected(lhs.error());
         if (value.lhs->may_error) {
             const auto lhs_shape = resolved_shape(mir, *value.lhs);
-            auto& err_info = error_info_for(lhs_shape,
+            auto* err_info = error_info_for(lhs_shape,
                                             value.lhs->error_struct_index,
                                             error_scalar_infos,
                                             error_variant_infos,
                                             error_struct_infos);
+            if (!err_info) return frontend_error(FrontendError::UnsupportedSyntax, span);
             auto err = b.emit_struct_field(
-                lhs.value(), error_field_name(), err_info.error_opt_type, {span.line, span.col});
+                lhs.value(), error_field_name(), err_info->error_opt_type, {span.line, span.col});
             if (!err) return frontend_error(FrontendError::OutOfMemory, span);
             auto err_is_nil = b.emit_opt_is_nil(err.value(), {span.line, span.col});
             if (!err_is_nil) return frontend_error(FrontendError::OutOfMemory, span);
             if (!value.lhs->may_nil) return err_is_nil.value();
             auto payload = b.emit_struct_field(lhs.value(),
                                                error_payload_field_name(),
-                                               err_info.payload_opt_type,
+                                               err_info->payload_opt_type,
                                                {span.line, span.col});
             if (!payload) return frontend_error(FrontendError::OutOfMemory, span);
             auto payload_is_nil = b.emit_opt_is_nil(payload.value(), {span.line, span.col});
@@ -2985,14 +2999,15 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!lhs) return core::make_unexpected(lhs.error());
         if (value.lhs->may_error) {
             const auto value_shape = resolved_shape(mir, value);
-            auto& err_info = error_info_for(value_shape,
+            auto* err_info = error_info_for(value_shape,
                                             value.error_struct_index,
                                             error_scalar_infos,
                                             error_variant_infos,
                                             error_struct_infos);
+            if (!err_info) return frontend_error(FrontendError::UnsupportedSyntax, span);
             auto payload = b.emit_struct_field(lhs.value(),
                                                error_payload_field_name(),
-                                               err_info.payload_opt_type,
+                                               err_info->payload_opt_type,
                                                {span.line, span.col});
             if (!payload) return frontend_error(FrontendError::OutOfMemory, span);
             auto inner = make_inner_type(resolved_shape(mir, value));
@@ -3027,21 +3042,22 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!inner) return core::make_unexpected(inner.error());
         if (value.may_error) {
             const auto value_shape = resolved_shape(mir, value);
-            auto& err_info = error_info_for(value_shape,
+            auto* err_info = error_info_for(value_shape,
                                             value.error_struct_index,
                                             error_scalar_infos,
                                             error_variant_infos,
                                             error_struct_infos);
+            if (!err_info) return frontend_error(FrontendError::UnsupportedSyntax, span);
             rir::ValueId err{};
             if (value.lhs->may_error) {
                 auto lhs_err = b.emit_struct_field(lhs.value(),
                                                    error_field_name(),
-                                                   err_info.error_opt_type,
+                                                   err_info->error_opt_type,
                                                    {span.line, span.col});
                 if (!lhs_err) return frontend_error(FrontendError::OutOfMemory, span);
                 err = lhs_err.value();
             } else {
-                auto nil_err = b.emit_opt_nil(err_info.error_type, {span.line, span.col});
+                auto nil_err = b.emit_opt_nil(err_info->error_type, {span.line, span.col});
                 if (!nil_err) return frontend_error(FrontendError::OutOfMemory, span);
                 err = nil_err.value();
             }
@@ -3049,7 +3065,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             if (!nil_payload) return frontend_error(FrontendError::OutOfMemory, span);
             rir::ValueId fields[] = {err, nil_payload.value()};
             auto created =
-                b.emit_struct_create(err_info.struct_def, fields, 2, {span.line, span.col});
+                b.emit_struct_create(err_info->struct_def, fields, 2, {span.line, span.col});
             if (!created) return frontend_error(FrontendError::OutOfMemory, span);
             return created.value();
         }
@@ -3682,11 +3698,12 @@ static FrontendResult<rir::ValueId> materialize_local_init(
         if (!inner) return core::make_unexpected(inner.error());
         auto payload_opt = b.make_type(rir::TypeKind::Optional, inner.value());
         if (!payload_opt) return frontend_error(FrontendError::OutOfMemory, local.span);
-        auto& err_info = error_info_for(local_shape,
+        auto* err_info = error_info_for(local_shape,
                                         local.error_struct_index,
                                         error_scalar_infos,
                                         error_variant_infos,
                                         error_struct_infos);
+        if (!err_info) return frontend_error(FrontendError::UnsupportedSyntax, local.span);
 
         if (local.init.may_error && local.init.kind != MirValueKind::Error) {
             auto init = materialize_value(local.init,
@@ -3779,7 +3796,7 @@ static FrontendResult<rir::ValueId> materialize_local_init(
                 if (!custom_error) return frontend_error(FrontendError::OutOfMemory, local.span);
                 auto extracted_err = b.emit_struct_field(custom_error.value(),
                                                          error_field_name(),
-                                                         err_info.error_type,
+                                                         err_info->error_type,
                                                          {local.span.line, local.span.col});
                 if (!extracted_err) return frontend_error(FrontendError::OutOfMemory, local.span);
                 err_value = extracted_err.value();
@@ -3789,12 +3806,12 @@ static FrontendResult<rir::ValueId> materialize_local_init(
             err = wrapped_err.value();
             if (payload.id == 0) {
                 auto nil_payload =
-                    b.emit_opt_nil(err_info.payload_inner_type, {local.span.line, local.span.col});
+                    b.emit_opt_nil(err_info->payload_inner_type, {local.span.line, local.span.col});
                 if (!nil_payload) return frontend_error(FrontendError::OutOfMemory, local.span);
                 payload = nil_payload.value();
             }
         } else {
-            auto nil_err = b.emit_opt_nil(err_info.error_type, {local.span.line, local.span.col});
+            auto nil_err = b.emit_opt_nil(err_info->error_type, {local.span.line, local.span.col});
             if (!nil_err) return frontend_error(FrontendError::OutOfMemory, local.span);
             err = nil_err.value();
             if (local.init.kind == MirValueKind::Nil) {
@@ -3827,8 +3844,8 @@ static FrontendResult<rir::ValueId> materialize_local_init(
         }
 
         rir::ValueId fields[] = {err, payload};
-        auto created =
-            b.emit_struct_create(err_info.struct_def, fields, 2, {local.span.line, local.span.col});
+        auto created = b.emit_struct_create(
+            err_info->struct_def, fields, 2, {local.span.line, local.span.col});
         if (!created) return frontend_error(FrontendError::OutOfMemory, local.span);
         return created.value();
     }
@@ -3952,14 +3969,15 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                 if (!cmp) return frontend_error(FrontendError::OutOfMemory, term.span);
                 cond_id = cmp.value();
             } else if (term.lhs.may_error && term.lhs.error_variant_index != 0xffffffffu) {
-                auto& err_info = error_info_for(lhs_shape,
+                auto* err_info = error_info_for(lhs_shape,
                                                 term.lhs.error_struct_index,
                                                 error_scalar_infos,
                                                 error_variant_infos,
                                                 error_struct_infos);
+                if (!err_info) return frontend_error(FrontendError::UnsupportedSyntax, term.span);
                 auto err = b.emit_struct_field(lhs.value(),
                                                error_field_name(),
-                                               err_info.error_opt_type,
+                                               err_info->error_opt_type,
                                                {term.span.line, term.span.col});
                 if (!err) return frontend_error(FrontendError::OutOfMemory, term.span);
                 auto err_is_nil = b.emit_opt_is_nil(err.value(), {term.span.line, term.span.col});
@@ -3972,7 +3990,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                             {term.span.line, term.span.col});
                 if (!has_error) return frontend_error(FrontendError::OutOfMemory, term.span);
                 auto err_value = b.emit_opt_unwrap(
-                    err.value(), err_info.error_type, {term.span.line, term.span.col});
+                    err.value(), err_info->error_type, {term.span.line, term.span.col});
                 if (!err_value) return frontend_error(FrontendError::OutOfMemory, term.span);
                 auto i32_ty = b.make_type(rir::TypeKind::I32);
                 if (!i32_ty) return frontend_error(FrontendError::OutOfMemory, term.span);
@@ -4041,21 +4059,22 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
             if (!cond) return core::make_unexpected(cond.error());
             if (term.cond.may_error) {
                 const auto cond_shape = resolved_shape(mir, term.cond);
-                auto& err_info = error_info_for(cond_shape,
+                auto* err_info = error_info_for(cond_shape,
                                                 term.cond.error_struct_index,
                                                 error_scalar_infos,
                                                 error_variant_infos,
                                                 error_struct_infos);
+                if (!err_info) return frontend_error(FrontendError::UnsupportedSyntax, term.span);
                 auto err = b.emit_struct_field(cond.value(),
                                                error_field_name(),
-                                               err_info.error_opt_type,
+                                               err_info->error_opt_type,
                                                {term.span.line, term.span.col});
                 if (!err) return frontend_error(FrontendError::OutOfMemory, term.span);
                 auto err_is_nil = b.emit_opt_is_nil(err.value(), {term.span.line, term.span.col});
                 if (!err_is_nil) return frontend_error(FrontendError::OutOfMemory, term.span);
                 auto payload = b.emit_struct_field(cond.value(),
                                                    error_payload_field_name(),
-                                                   err_info.payload_opt_type,
+                                                   err_info->payload_opt_type,
                                                    {term.span.line, term.span.col});
                 if (!payload) return frontend_error(FrontendError::OutOfMemory, term.span);
                 auto payload_block = b.create_block(fn, branch_cond_payload_label());
@@ -6392,14 +6411,18 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     return frontend_error(FrontendError::UnsupportedSyntax, local.span);
                 }
                 const auto local_shape = resolved_shape(mir, local);
-                auto& err_info = error_info_for(local_shape,
+                auto* err_info = error_info_for(local_shape,
                                                 local.error_struct_index,
                                                 error_scalar_infos,
                                                 error_variant_infos,
                                                 error_struct_infos);
+                if (!err_info) {
+                    out.destroy();
+                    return frontend_error(FrontendError::UnsupportedSyntax, local.span);
+                }
                 auto err = b.emit_struct_field(local_vals[local.ref_index],
                                                error_field_name(),
-                                               err_info.error_opt_type,
+                                               err_info->error_opt_type,
                                                {local.span.line, local.span.col});
                 if (!err) {
                     out.destroy();
