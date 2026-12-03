@@ -249,9 +249,7 @@ inline u64 rate_limit_id_mix_u32(u64 hash, u32 value) {
 
 [[nodiscard]] inline u64 rate_limit_id_mix_u64_le(u64 hash, u64 value) {
     for (u32 i = 0; i < 8; i++) {
-        range_int<0, 256> byte;
-        if (!byte.try_set(value & 0xffu)) return 0;
-        const u8 encoded = byte.to<u8>();
+        const u8 encoded = bounded_remainder<256>(value).to<u8>();
         hash = rate_limit_id_mix(hash, &encoded, 1);
         value >>= 8;
     }
