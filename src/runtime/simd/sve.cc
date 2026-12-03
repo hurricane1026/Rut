@@ -37,18 +37,19 @@ namespace rut::simd {
                 }
             }
         }
-        pos += static_cast<i64>(vl);
+        pos += range_int{vl}.to<i64>();
     }
     return 0;
 }
 
-u32 scan_header_value(const u8* buf, u32 pos_in, u32 end) {
-    i64 pos = pos_in;
+[[nodiscard]] i64 scan_header_value(const u8* buf, ScanExtent position, ScanExtent limit) {
+    const i64 end = limit.value();
+    i64 pos = position.value();
     u32 vl = static_cast<u32>(svcntb());
 
-    while (pos < static_cast<i64>(end)) {
-        u32 remaining = static_cast<u32>(static_cast<i64>(end) - pos);
-        svbool_t pred = svwhilelt_b8(static_cast<u32>(0), remaining);
+    while (pos < end) {
+        const i64 remaining = end - pos;
+        svbool_t pred = svwhilelt_b8(range_constant<0>().value(), remaining);
         svuint8_t chunk = svld1_u8(pred, buf + pos);
 
         svbool_t cr_match = svcmpeq(pred, chunk, static_cast<u8>('\r'));
@@ -60,13 +61,13 @@ u32 scan_header_value(const u8* buf, u32 pos_in, u32 end) {
 
         if (svptest_any(pred, svorr_z(pred, cr_match, bad))) {
             // Scalar fallback for this vector window
-            i64 scan_end = pos + static_cast<i64>(remaining < vl ? remaining : vl);
+            i64 scan_end = pos + (remaining < vl ? remaining : vl);
             for (i64 i = pos; i < scan_end; i++) {
                 if (buf[i] == '\r') return i;
-                if (!kHeaderValueTable[buf[i]]) return static_cast<u32>(-1);
+                if (!kHeaderValueTable[buf[i]]) return -1;
             }
         }
-        pos += static_cast<i64>(vl);
+        pos += range_int{vl}.to<i64>();
     }
     return end;
 }
@@ -102,7 +103,7 @@ u32 scan_uri(const u8* buf, u32 pos_in, u32 end, u32* canon_end_out) {
                 if ((b == '?' || b == '#') && canon_end == end) canon_end = static_cast<u32>(i);
             }
         }
-        pos += static_cast<i64>(vl);
+        pos += range_int{vl}.to<i64>();
     }
     *canon_end_out = canon_end;
     return end;
@@ -132,7 +133,7 @@ u32 scan_uri(const u8* buf, u32 pos_in, u32 end, u32* canon_end_out) {
         for (i64 j = pos; j < scan_end; j++) {
             if (!kTokenTable[buf[j]]) return -1;
         }
-        pos += static_cast<i64>(vl);
+        pos += range_int{vl}.to<i64>();
     }
     return -1;
 }

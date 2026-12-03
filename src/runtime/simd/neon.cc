@@ -62,14 +62,15 @@ static inline u64 neon_movemask(uint8x16_t v) {
     return 0;
 }
 
-u32 scan_header_value(const u8* buf, u32 pos_in, u32 end) {
-    i64 pos = pos_in;
+[[nodiscard]] i64 scan_header_value(const u8* buf, ScanExtent position, ScanExtent limit) {
+    const i64 end = limit.value();
+    i64 pos = position.value();
     const uint8x16_t vcr = vdupq_n_u8('\r');
     const uint8x16_t v20 = vdupq_n_u8(0x20);
     const uint8x16_t vht = vdupq_n_u8(0x09);
     const uint8x16_t vdel = vdupq_n_u8(0x7F);
 
-    while (pos + 16 <= static_cast<i64>(end)) {
+    while (pos + 16 <= end) {
         uint8x16_t chunk = vld1q_u8(buf + pos);
         uint8x16_t cr_match = vceqq_u8(chunk, vcr);
         // vcltq_u8 is unsigned < (NEON advantage over SSE2)
@@ -86,15 +87,15 @@ u32 scan_header_value(const u8* buf, u32 pos_in, u32 end) {
             const u32 cr_byte = static_cast<u32>(__builtin_ctzll(cr_mask)) >> 2;
             const u64 pre_cr_nibbles = cr_byte == 0 ? 0 : ~(~0ULL << (cr_byte * 4));
             const u64 real_bad = bad_mask & pre_cr_nibbles & ~cr_mask;
-            if (real_bad) return static_cast<u32>(-1);
-            return static_cast<u32>(pos + static_cast<i64>(cr_byte));
+            if (real_bad) return -1;
+            return pos + range_int{cr_byte}.to<i64>();
         }
-        if (bad_mask) return static_cast<u32>(-1);
+        if (bad_mask) return -1;
         pos += 16;
     }
-    while (pos < static_cast<i64>(end)) {
+    while (pos < end) {
         if (buf[pos] == '\r') return pos;
-        if (!kHeaderValueTable[buf[pos]]) return static_cast<u32>(-1);
+        if (!kHeaderValueTable[buf[pos]]) return -1;
         pos++;
     }
     return end;

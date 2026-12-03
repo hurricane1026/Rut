@@ -42,8 +42,9 @@ namespace {
     return 0;
 }
 
-u32 scan_header_value(const u8* buf, u32 pos_in, u32 end) {
-    i64 pos = pos_in;
+[[nodiscard]] i64 scan_header_value(const u8* buf, ScanExtent position, ScanExtent limit) {
+    const i64 end = limit.value();
+    i64 pos = position.value();
     const __m128i vcr = _mm_set1_epi8('\r');
     const __m128i vht = _mm_set1_epi8(0x09);
     const __m128i vdel = _mm_set1_epi8(0x7F);
@@ -52,7 +53,7 @@ u32 scan_header_value(const u8* buf, u32 pos_in, u32 end) {
     const __m128i v80 = _mm_set1_epi8(static_cast<char>(0x80));
     const __m128i v20_biased = _mm_set1_epi8(static_cast<char>(0x20 ^ 0x80));
 
-    while (pos + 16 <= range_int{end}.template to<i64>()) {
+    while (pos + 16 <= end) {
         __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(buf + pos));
         int cr_mask = _mm_movemask_epi8(_mm_cmpeq_epi8(chunk, vcr));
         __m128i biased = _mm_xor_si128(chunk, v80);
@@ -65,17 +66,16 @@ u32 scan_header_value(const u8* buf, u32 pos_in, u32 end) {
             if (cr_mask) {
                 u32 cr_pos = static_cast<u32>(__builtin_ctz(static_cast<u32>(cr_mask)));
                 int real_bad = (bad_mask & ((1 << cr_pos) - 1)) & ~cr_mask;
-                if (real_bad) return static_cast<u32>(-1);
-                u32 result = 0;
-                return block_position(pos, cr_pos, end, &result) ? result : UINT32_MAX;
+                if (real_bad) return -1;
+                return pos + range_int{cr_pos}.to<i64>();
             }
-            if (bad_mask & ~cr_mask) return static_cast<u32>(-1);
+            if (bad_mask & ~cr_mask) return -1;
         }
         pos += 16;
     }
-    while (pos < range_int{end}.template to<i64>()) {
+    while (pos < end) {
         if (buf[pos] == '\r') return pos;
-        if (!kHeaderValueTable[buf[pos]]) return static_cast<u32>(-1);
+        if (!kHeaderValueTable[buf[pos]]) return -1;
         pos++;
     }
     return end;

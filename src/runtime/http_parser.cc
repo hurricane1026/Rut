@@ -469,12 +469,13 @@ using Http1ScanLength = range_int<0, __int128_t{UINT32_MAX} + 1>;
         {
             // Header value — SIMD scan for \r
             u32 value_start = pos;
-            u32 cr_pos = simd::scan_header_value(buf, pos, len);
-            if (cr_pos == UINT32_MAX) return ParseStatus::Error;
+            simd::ScanExtent cr_pos;
+            if (!cr_pos.try_set(simd::scan_header_value(buf, range_int{pos}, range_int{len})))
+                return ParseStatus::Error;
             const auto after_cr = range_int{cr_pos} + range_int<1, 2>{};
             if (UNLIKELY(after_cr.template to<i64>() >= input_length)) goto maybe_incomplete;
             if (UNLIKELY(buf[after_cr.index()] != '\n')) return ParseStatus::Error;
-            pos = cr_pos;
+            pos = cr_pos.to<decltype(pos)>();
 
             // Trim trailing OWS
             u32 value_end = pos;
@@ -490,7 +491,7 @@ using Http1ScanLength = range_int<0, __int128_t{UINT32_MAX} + 1>;
             u32 value_len;
             u32 raw_value_len;
             if (UNLIKELY(!(range_int(value_end) - range_int(value_start)).to(&value_len) ||
-                         !(range_int(cr_pos) - range_int(raw_value_start)).to(&raw_value_len)))
+                         !(cr_pos - range_int(raw_value_start)).to(&raw_value_len)))
                 return ParseStatus::Error;
 
             // Store header
@@ -743,12 +744,13 @@ static inline void match_connection_response(const u8* val,
         {
             // Header value — SIMD scan for \r
             u32 value_start = pos;
-            u32 cr_pos = simd::scan_header_value(buf, pos, len);
-            if (cr_pos == UINT32_MAX) return ParseStatus::Error;
+            simd::ScanExtent cr_pos;
+            if (!cr_pos.try_set(simd::scan_header_value(buf, range_int{pos}, range_int{len})))
+                return ParseStatus::Error;
             const auto after_cr = range_int{cr_pos} + range_int<1, 2>{};
             if (UNLIKELY(after_cr.template to<i64>() >= input_length)) goto maybe_incomplete;
             if (UNLIKELY(buf[after_cr.index()] != '\n')) return ParseStatus::Error;
-            pos = cr_pos;
+            pos = cr_pos.to<decltype(pos)>();
 
             // Trim trailing OWS
             u32 value_end = pos;
@@ -764,7 +766,7 @@ static inline void match_connection_response(const u8* val,
             u32 value_len;
             u32 raw_value_len;
             if (UNLIKELY(!(range_int(value_end) - range_int(value_start)).to(&value_len) ||
-                         !(range_int(cr_pos) - range_int(raw_value_start)).to(&raw_value_len)))
+                         !(cr_pos - range_int(raw_value_start)).to(&raw_value_len)))
                 return ParseStatus::Error;
 
             // Store header (skip storage if at capacity — proxy only needs

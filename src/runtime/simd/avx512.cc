@@ -34,14 +34,15 @@ namespace rut::simd {
     return 0;
 }
 
-u32 scan_header_value(const u8* buf, u32 pos_in, u32 end) {
-    i64 pos = pos_in;
+[[nodiscard]] i64 scan_header_value(const u8* buf, ScanExtent position, ScanExtent limit) {
+    const i64 end = limit.value();
+    i64 pos = position.value();
     const __m512i vcr = _mm512_set1_epi8('\r');
     const __m512i v20 = _mm512_set1_epi8(0x20);
     const __m512i vht = _mm512_set1_epi8(0x09);
     const __m512i vdel = _mm512_set1_epi8(0x7F);
 
-    while (pos + 64 <= static_cast<i64>(end)) {
+    while (pos + 64 <= end) {
         __m512i chunk = _mm512_loadu_si512(buf + pos);
 
         // AVX-512BW has unsigned compare — much cleaner
@@ -56,16 +57,16 @@ u32 scan_header_value(const u8* buf, u32 pos_in, u32 end) {
                 u32 cr_pos = static_cast<u32>(__builtin_ctzll(cr_mask));
                 u64 pre_cr = cr_pos < 64 ? ~(~0ULL << cr_pos) : ~0ULL;
                 u64 real_bad = (bad_mask & pre_cr) & ~cr_mask;
-                if (real_bad) return static_cast<u32>(-1);
-                return static_cast<u32>(pos + static_cast<i64>(cr_pos));
+                if (real_bad) return -1;
+                return pos + range_int{cr_pos}.to<i64>();
             }
-            if (bad_mask & ~cr_mask) return static_cast<u32>(-1);
+            if (bad_mask & ~cr_mask) return -1;
         }
         pos += 64;
     }
-    while (pos < static_cast<i64>(end)) {
+    while (pos < end) {
         if (buf[pos] == '\r') return pos;
-        if (!kHeaderValueTable[buf[pos]]) return static_cast<u32>(-1);
+        if (!kHeaderValueTable[buf[pos]]) return -1;
         pos++;
     }
     return end;

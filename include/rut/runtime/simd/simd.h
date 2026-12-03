@@ -10,8 +10,8 @@ using ScanExtent = range_int<0, __int128_t{UINT32_MAX} + 1>;
 [[nodiscard]] i64 find_header_end(const u8* buf, ScanExtent length, ScanExtent from_offset);
 
 // Scan header value: find \r while validating chars.
-// Returns position of \r, or `end` if not found, or (u32)-1 on invalid char.
-u32 scan_header_value(const u8* buf, u32 pos, u32 end);
+// Returns position of \r, `end` if not found, or -1 on invalid char.
+[[nodiscard]] i64 scan_header_value(const u8* buf, ScanExtent position, ScanExtent end);
 
 // Scan URI: find space while validating, and report the canonical-end
 // position (first '?' or '#' before space, else the space/end position).

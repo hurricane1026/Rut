@@ -80,6 +80,16 @@ TEST(Util, ScanHeaderNameUsesSignedInvalidSentinel) {
     CHECK_EQ(simd::scan_header_name(bad, range_constant<0>(), range_constant<17>()), -1);
 }
 
+TEST(Util, ScanHeaderValueUsesSignedInvalidSentinel) {
+    constexpr u8 good[] = "abcdefghijklmnop\r";
+    constexpr u8 bad[] = "abcdefghijklmn\001p\r";
+    CHECK_EQ(simd::scan_header_value(nullptr, range_constant<0>(), range_constant<0>()), 0);
+    CHECK_EQ(simd::scan_header_value(good, range_constant<0>(), range_constant<16>()), 16);
+    CHECK_EQ(simd::scan_header_value(good, range_constant<0>(), range_constant<17>()), 16);
+    CHECK_EQ(simd::scan_header_value(good, range_constant<16>(), range_constant<17>()), 16);
+    CHECK_EQ(simd::scan_header_value(bad, range_constant<0>(), range_constant<17>()), -1);
+}
+
 TEST(Util, ScanUriNoSpaceReturnsEnd) {
     const u8 uri[] = "/hello/world?mode=fast";
     u32 canon_end = 0xffffffffu;

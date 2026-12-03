@@ -15,10 +15,12 @@ namespace rut::simd {
     return 0;
 }
 
-u32 scan_header_value(const u8* buf, u32 pos, u32 end) {
+[[nodiscard]] i64 scan_header_value(const u8* buf, ScanExtent position, ScanExtent limit) {
+    const i64 end = limit.value();
+    i64 pos = position.value();
     while (pos < end) {
         if (buf[pos] == '\r') return pos;
-        if (!kHeaderValueTable[buf[pos]]) return static_cast<u32>(-1);
+        if (!kHeaderValueTable[buf[pos]]) return -1;
         pos++;
     }
     return end;
