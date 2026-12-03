@@ -381,6 +381,7 @@ jobs:
             --u32-parameter-baseline scripts/clang/u32-parameter-baseline.json \
             --require-u32-parameter-baseline-coverage \
             --write-u32-parameter-baseline unsigned-32-parameter-identities.json \
+            --scan-http-simd-variants \
             --strict-u32-parameters-in src/runtime/http_cache.cc \
             --strict-u32-parameters-in include/rut/runtime/http_cache.h \
             --strict-u32-parameters-in include/rut/runtime/cache_table.h \
@@ -407,6 +408,15 @@ jobs:
             --strict-u32-parameters-in include/rut/runtime/http_parser.h \
             --strict-u32-parameters-in src/runtime/http_parser.cc \
             --strict-u32-parameters-in src/compiler/lower_rir.cc \
+            --strict-u32-parameters-in include/rut/runtime/simd/simd.h \
+            --strict-u32-parameters-in src/runtime/simd/simd.h \
+            --strict-u32-parameters-in src/runtime/simd/char_tables.h \
+            --strict-u32-parameters-in src/runtime/simd/scalar.cc \
+            --strict-u32-parameters-in src/runtime/simd/sse2.cc \
+            --strict-u32-parameters-in src/runtime/simd/avx2.cc \
+            --strict-u32-parameters-in src/runtime/simd/avx512.cc \
+            --strict-u32-parameters-in src/runtime/simd/neon.cc \
+            --strict-u32-parameters-in src/runtime/simd/sve.cc \
             "${audit_args[@]}"
       - name: Compare range_int code generation with native integers
         if: matrix.compiler == 'clang' && matrix.shard == 1
