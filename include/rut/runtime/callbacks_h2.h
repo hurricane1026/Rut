@@ -101,7 +101,7 @@ inline bool h2_prepare_forward_request(Connection& conn,
     const u32 saved_slice_capacity = conn.recv_slice_capacity;
     SliceBuffer saved_buf = conn.recv_buf.take();
     const u32 saved_header_end = conn.req_header_end;
-    const u32 saved_initial_send_len = conn.req_initial_send_len;
+    const i64 saved_initial_send_len = conn.req_initial_send_len;
     const RequestTransferEncoding saved_transfer_encoding = conn.req_client_transfer_encoding;
     conn.bind_request_receive_buffer(out, out_cap);
     conn.recv_buf.commit(synth_len);

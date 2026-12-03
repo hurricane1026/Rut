@@ -1019,8 +1019,7 @@ inline bool ordinary_local_response_request_boundary_reusable(const Connection& 
         // truncated terminal chunk nor successor bytes hidden beyond the real
         // terminal chunk can make a local response reusable.
         const u8* body = conn.recv_buf.data() + range_int{conn.req_header_end}.template to<i64>();
-        const i64 body_len =
-            (range_int{conn.req_initial_send_len} - range_int{conn.req_header_end}).value();
+        const i64 body_len = conn.req_initial_send_len - range_int{conn.req_header_end}.value();
         if (body_len == 0) return false;
         ChunkedParser probe;
         probe.reset();
@@ -1086,11 +1085,9 @@ inline bool refresh_initial_connect_request_boundary(Connection& conn) {
             request.content_length > body_len)
             return false;
         range_int<0, __int128_t{UINT32_MAX} + 1> buffered_body;
-        u32 initial_send_len = 0;
-        if (!buffered_body.try_set(request.content_length) ||
-            !(range_int{parser.header_end} + buffered_body).to(&initial_send_len) ||
-            initial_send_len > conn.recv_buf.len())
-            return false;
+        if (!buffered_body.try_set(request.content_length)) return false;
+        const i64 initial_send_len = (range_int{parser.header_end} + buffered_body).value();
+        if (initial_send_len > conn.recv_buf.len()) return false;
         conn.req_body_mode = request.content_length == 0 ? BodyMode::None : BodyMode::ContentLength;
         conn.req_body_remaining = 0;
         conn.req_initial_send_len = initial_send_len;
@@ -1124,8 +1121,7 @@ inline bool refresh_initial_connect_request_boundary(Connection& conn) {
         conn.req_body_mode = BodyMode::Chunked;
         conn.req_body_remaining = 0;
         conn.req_chunk_parser = probe;
-        conn.req_initial_send_len = wrapping_add(range_int{parser.header_end}.template to<u32>(),
-                                                 range_int{pos}.template to<u32>());
+        conn.req_initial_send_len = (range_int{parser.header_end} + range_int{pos}).value();
         conn.downstream_req_size = conn.req_initial_send_len;
         conn.req_size = conn.req_initial_send_len;
         return true;
@@ -1655,7 +1651,7 @@ inline bool inspect_response_read_deadline_coalesced_get_phase1(const Connection
     ParsedRequest request;
     parser.reset();
     request.reset();
-    if (parser.parse(conn.recv_buf.data(), conn.req_initial_send_len, &request) !=
+    if (parser.parse(conn.recv_buf.data(), conn.req_header_end, &request) !=
             ParseStatus::Complete ||
         parser.header_end != conn.req_initial_send_len || request.method != HttpMethod::GET ||
         request.version != HttpVersion::Http11 || request.path.ptr == nullptr ||
@@ -2017,8 +2013,8 @@ bool prepare_response_read_deadline_preflight_for_mode(Loop* loop,
             // selects ID1. Keep raw identity neutral until that admission. A
             // coalesced GET already has an immutable request/suffix boundary.
             if (!exact_bodyless_get_precise_preflight) {
-                proof.raw_header_end = conn.req_initial_send_len;
-                proof.raw_total_length = conn.req_initial_send_len;
+                proof.raw_header_end = conn.req_header_end;
+                proof.raw_total_length = conn.req_header_end;
             }
         }
         if (fixed_upload) {
@@ -2215,8 +2211,7 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
             if (conn.req_initial_send_len != 0)
                 conn.req_initial_send_len =
                     conn.req_initial_send_len > kRemoved
-                        ? wrapping_sub(range_int{conn.req_initial_send_len}.template to<u32>(),
-                                       range_int{kRemoved}.template to<u32>())
+                        ? conn.req_initial_send_len - range_int{kRemoved}.value()
                         : 0;
         }
         conn.ws_handshake_slice = slice;
@@ -3413,7 +3408,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     // from a fresh keep-alive request whose bytes arrived early, so it runs at
     // depth 0 and its suffix coalesces behind it. The burst advances one
     // settled boundary at a time with no depth limit.
-    const bool successor_has_suffix = conn.req_initial_send_len != 0 && !conn.req_malformed &&
+    const bool successor_has_suffix = conn.req_initial_send_len > 0 && !conn.req_malformed &&
                                       conn.recv_buf.len() > conn.req_initial_send_len;
     // TLS has no depth-1 token path at all, so a settled TLS successor always
     // re-bases.
@@ -4083,7 +4078,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         const u32 jit_request_len =
             conn.response_read_deadline_state == ResponseReadDeadlineState::Preflight &&
                     inspect_response_read_deadline_coalesced_get_phase1(conn)
-                ? conn.req_initial_send_len
+                ? conn.req_header_end
                 : conn.recv_buf.len();
         auto outcome = invoke_jit_handler(route->fn,
                                           static_cast<void*>(&conn),
@@ -4242,8 +4237,12 @@ void on_request_policy_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         // buffer delta exactly once; later records either find the body slot
         // cleared at completion or observe a zero delta while the same live recv
         // remains armed. Never clamp bytes past the promised request boundary.
-        consume = wrapping_sub(range_int{conn.recv_buf.len()}.template to<u32>(),
-                               range_int{conn.req_initial_send_len}.template to<u32>());
+        if (conn.req_initial_send_len < 0 ||
+            !range_int{range_int{conn.recv_buf.len()}.value() - conn.req_initial_send_len}.to(
+                &consume)) {
+            loop->close_conn(conn);
+            return;
+        }
         if (consume > conn.req_body_remaining) {
             loop->close_conn(conn);
             return;
@@ -5737,8 +5736,8 @@ void handle_jit_outcome(Loop* loop,
                         if (coalesced_get || bodyless_get_materialization)
                             proof.upstream_id = outcome.upstream_id;
                         if (bodyless_get_materialization) {
-                            proof.raw_header_end = conn.req_initial_send_len;
-                            proof.raw_total_length = conn.req_initial_send_len;
+                            proof.raw_header_end = conn.req_header_end;
+                            proof.raw_total_length = conn.req_header_end;
                         }
                     }
                 } else if (header_only_head_materialization) {
@@ -6169,8 +6168,8 @@ void handle_jit_outcome(Loop* loop,
                         return;
                     }
                     proof.rewritten_header_end = conn.req_header_end;
-                    proof.rewritten_total_length = conn.req_initial_send_len;
-                    proof.expected_upload_length = conn.req_initial_send_len;
+                    proof.rewritten_total_length = conn.req_header_end;
+                    proof.expected_upload_length = conn.req_header_end;
                 }
                 if (conn.response_read_deadline_profile ==
                         ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
@@ -6194,7 +6193,7 @@ void handle_jit_outcome(Loop* loop,
                         conn.req_initial_send_len != conn.req_header_end ||
                         conn.req_initial_send_len > conn.recv_buf.len() ||
                         rewritten_parser.parse(conn.recv_buf.data(),
-                                               conn.req_initial_send_len,
+                                               conn.req_header_end,
                                                &rewritten_request) != ParseStatus::Complete ||
                         rewritten_parser.header_end != conn.req_initial_send_len ||
                         rewritten_request.method != HttpMethod::GET ||
@@ -6205,8 +6204,8 @@ void handle_jit_outcome(Loop* loop,
                         return;
                     }
                     proof.rewritten_header_end = conn.req_header_end;
-                    proof.rewritten_total_length = conn.req_initial_send_len;
-                    proof.expected_upload_length = conn.req_initial_send_len;
+                    proof.rewritten_total_length = conn.req_header_end;
+                    proof.expected_upload_length = conn.req_header_end;
                 }
                 if (response_read_deadline_profile_is_fixed_upload(
                         conn.response_read_deadline_profile)) {
@@ -6253,8 +6252,8 @@ void handle_jit_outcome(Loop* loop,
                         return;
                     }
                     proof.rewritten_header_end = conn.req_header_end;
-                    proof.rewritten_total_length = conn.req_initial_send_len;
-                    proof.expected_upload_length = conn.req_initial_send_len;
+                    proof.rewritten_total_length = conn.req_header_end;
+                    proof.expected_upload_length = conn.req_header_end;
                 }
                 request_policy_prepared = true;
             }
@@ -7410,13 +7409,16 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
     const bool intermediate_body_send_owner =
         conn.state == ConnState::Proxying && conn.upstream_send_armed &&
         conn.on_upstream_send == &on_request_body_sent<Loop> && !conn.upstream_abandoned &&
-        conn.req_initial_send_len <= conn.recv_buf.len();
+        conn.req_initial_send_len >= 0 && conn.req_initial_send_len <= conn.recv_buf.len();
     if (intermediate_body_send_owner) {
         const u8* suffix =
             conn.recv_buf.data() + range_int{conn.req_initial_send_len}.template to<i64>();
-        const u32 suffix_len =
-            wrapping_sub(range_int{conn.recv_buf.len()}.template to<u32>(),
-                         range_int{conn.req_initial_send_len}.template to<u32>());
+        decltype(conn.req_header_end) suffix_len = 0;
+        if (!range_int{range_int{conn.recv_buf.len()}.value() - conn.req_initial_send_len}.to(
+                &suffix_len)) {
+            loop->close_conn(conn);
+            return;
+        }
         bool complete_suffix = false;
         if (conn.req_body_mode == BodyMode::ContentLength) {
             complete_suffix = conn.req_body_remaining <= suffix_len;
@@ -7489,13 +7491,16 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
         return;
     }
     if (initial_request_send_owner<Loop>(conn) && conn.req_body_mode == BodyMode::Chunked &&
-        conn.req_initial_send_len <= conn.recv_buf.len()) {
+        conn.req_initial_send_len >= 0 && conn.req_initial_send_len <= conn.recv_buf.len()) {
         ChunkedParser probe = conn.req_chunk_parser;
         const u8* suffix =
             conn.recv_buf.data() + range_int{conn.req_initial_send_len}.template to<i64>();
-        const u32 suffix_len =
-            wrapping_sub(range_int{conn.recv_buf.len()}.template to<u32>(),
-                         range_int{conn.req_initial_send_len}.template to<u32>());
+        decltype(conn.req_header_end) suffix_len = 0;
+        if (!range_int{range_int{conn.recv_buf.len()}.value() - conn.req_initial_send_len}.to(
+                &suffix_len)) {
+            loop->close_conn(conn);
+            return;
+        }
         u32 pos = 0;
         while (pos < suffix_len && probe.state != ChunkedParser::State::Complete) {
             u32 consumed = 0, out_start = 0, out_len = 0;
@@ -7644,7 +7649,10 @@ inline bool rewrite_request_line_path(Connection& conn) {
     if (!forward_target_valid(conn.req_path_override)) return false;
     u8* buf = conn.recv_slice;
     const u32 total = conn.recv_buf.len();
-    if (buf == nullptr || total == 0) return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_initial;
+    if (buf == nullptr || total == 0 || !bounded_initial.try_set(conn.req_initial_send_len) ||
+        bounded_initial.value() > total)
+        return false;
     // Request line: METHOD SP PATH SP VERSION CRLF — locate the two spaces.
     u32 i = 0;
     while (i < total && buf[i] != ' ' && buf[i] != '\r' && buf[i] != '\n') i++;
@@ -7683,8 +7691,8 @@ inline bool rewrite_request_line_path(Connection& conn) {
     // stale views here but are not read after routing.
     if (delta != 0) {
         if (conn.req_initial_send_len > 0) {
-            const i64 adj = range_int{conn.req_initial_send_len}.template to<i64>() + delta;
-            conn.req_initial_send_len = adj > 0 ? static_cast<u32>(adj) : 0;
+            const i64 adj = bounded_initial.value() + delta;
+            conn.req_initial_send_len = adj > 0 ? adj : 0;
         }
         const i64 he = range_int{conn.req_header_end}.template to<i64>() + delta;
         conn.req_header_end = he > 0 ? static_cast<u32>(he) : 0;
@@ -7727,6 +7735,9 @@ inline bool apply_request_header_overrides(Connection& conn) {
     auto splice =
         [&](u32 pos, u32 old_span, const Str& name, const Str& val, bool write_line) -> bool {
         const u32 total = conn.recv_buf.len();
+        range_int<0, __int128_t{UINT32_MAX} + 1> bounded_initial;
+        if (!bounded_initial.try_set(conn.req_initial_send_len) || bounded_initial.value() > total)
+            return false;
         u32 checked_line_len = 0;
         if (!request_header_override_line_length(
                 name.len.value(), val.len.value(), &checked_line_len))
@@ -7763,8 +7774,8 @@ inline bool apply_request_header_overrides(Connection& conn) {
             const i64 he = range_int{conn.req_header_end}.template to<i64>() + delta;
             conn.req_header_end = he > 0 ? static_cast<u32>(he) : 0;
             if (conn.req_initial_send_len > pos) {
-                const i64 adj = range_int{conn.req_initial_send_len}.template to<i64>() + delta;
-                conn.req_initial_send_len = adj > 0 ? static_cast<u32>(adj) : 0;
+                const i64 adj = bounded_initial.value() + delta;
+                conn.req_initial_send_len = adj > 0 ? adj : 0;
             }
         }
         return true;
@@ -7946,8 +7957,7 @@ inline void strip_ws_extensions(Connection& conn) {
             if (conn.req_initial_send_len > i) {
                 conn.req_initial_send_len =
                     conn.req_initial_send_len > removed
-                        ? wrapping_sub(range_int{conn.req_initial_send_len}.template to<u32>(),
-                                       range_int{removed}.template to<u32>())
+                        ? conn.req_initial_send_len - range_int{removed}.value()
                         : 0;
             }
             if (conn.req_header_end > i) {
@@ -8181,10 +8191,11 @@ inline void strip_ws_extensions(Connection& conn) {
     u32 header_end;
     u32 initial_send_len;
     u32 buffer_len;
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_initial;
+    if (!bounded_initial.try_set(conn.req_initial_send_len)) return false;
     if (!(range_int(target_start) + new_target_len).to(&new_target_end) ||
         !(range_int(conn.req_header_end) + length_delta).to(&header_end) ||
-        !(range_int(conn.req_initial_send_len) + length_delta).to(&initial_send_len) ||
-        !final_total.to(&buffer_len))
+        !(bounded_initial + length_delta).to(&initial_send_len) || !final_total.to(&buffer_len))
         return false;
     const u32 suffix_start = u32(range_int{target_start}.template to<i64>() +
                                  range_int{strip_prefix_len}.template to<i64>());
@@ -9569,7 +9580,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
         conn.response_read_deadline_upload.raw_total_length != 0 &&
         conn.response_read_deadline_upload.raw_total_length == conn.req_initial_send_len &&
         conn.req_initial_send_len < len;
-    const u32 original_request_end = conn.req_initial_send_len;
+    const auto original_request_end = conn.response_read_deadline_upload.raw_total_length;
     const u32 original_successor_len =
         coalesced_phase1 ? wrapping_sub(range_int{len}.template to<u32>(),
                                         range_int{original_request_end}.template to<u32>())
@@ -10051,8 +10062,12 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
             return;
         }
         if (conn.req_initial_send_len >= kOldHeader) {
-            const auto next =
-                range_int{conn.req_initial_send_len} - kOldHeader + range_int{header_end};
+            range_int<0, __int128_t{UINT32_MAX} + 1> bounded_initial;
+            if (!bounded_initial.try_set(conn.req_initial_send_len)) {
+                loop->close_conn(conn);
+                return;
+            }
+            const auto next = bounded_initial - kOldHeader + range_int{header_end};
             if (!next.to(&conn.req_initial_send_len)) {
                 loop->close_conn(conn);
                 return;
@@ -10072,10 +10087,16 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
         req_src = conn.send_buf.data();
         req_send_len = conn.retry_req_send_len;
     } else {
+        if (conn.req_initial_send_len < 0) {
+            loop->close_conn(conn);
+            return;
+        }
         req_src = conn.recv_buf.data();
-        req_send_len =
-            conn.req_initial_send_len > 0 ? conn.req_initial_send_len : conn.recv_buf.len();
-        if (req_send_len > conn.recv_buf.len()) req_send_len = conn.recv_buf.len();
+        const auto initial = range_int{conn.req_initial_send_len}.max(range_constant<0>());
+        const auto available = range_int{conn.recv_buf.len()};
+        req_send_len = conn.req_initial_send_len > 0
+                           ? initial.min(available).to<decltype(req_send_len)>()
+                           : conn.recv_buf.len();
     }
     if (response_read_deadline_profile_is_fixed_upload(conn.response_read_deadline_profile)) {
         auto& proof = conn.response_read_deadline_upload;
@@ -10153,7 +10174,7 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
 // ~16 KiB and paced uploads to a slow origin hit this. Lossless streaming (a
 // parked-CQE FIFO in wait()) is a follow-up.
 template <typename Loop>
-void continue_request_body(Loop* loop, Connection& conn, u32 sent) {
+void continue_request_body(Loop* loop, Connection& conn, i64 sent) {
     conn.consume_request_receive_buffer(sent);
     conn.set_slots(&on_request_body_recvd<Loop>, nullptr, &on_early_upstream_recvd<Loop>, nullptr);
     const bool tls_overflow_pending = conn.tls_recv_overflow_prefix_len != 0;
@@ -10267,7 +10288,8 @@ void on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
          (conn.req_body_mode == BodyMode::Chunked &&
           conn.req_chunk_parser.state == ChunkedParser::State::Complete));
     if (conn.req_body_lossy_successor && lossy_current_request_complete &&
-        conn.retry_req_send_len == 0 && conn.req_initial_send_len <= conn.recv_buf.len())
+        conn.retry_req_send_len == 0 && conn.req_initial_send_len >= 0 &&
+        conn.req_initial_send_len <= conn.recv_buf.len())
         conn.recv_buf.set_len(conn.req_initial_send_len);
     const bool fixed_upload =
         conn.response_read_deadline_state == ResponseReadDeadlineState::Validated &&
@@ -10472,9 +10494,14 @@ void on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
                    conn.response_read_deadline_state == ResponseReadDeadlineState::None &&
                    request_resendable_from_recv_buf(conn) &&
                    conn.recv_buf.len() <= conn.send_buf.capacity()) {
+            decltype(conn.retry_req_send_len) initial_len;
+            if (!range_int{conn.req_initial_send_len}.to(&initial_len)) {
+                loop->close_conn(conn);
+                return;
+            }
             conn.send_buf.reset();
-            conn.send_buf.append_up_to_capacity(conn.recv_buf.data(), conn.req_initial_send_len);
-            conn.retry_req_send_len = conn.req_initial_send_len;
+            conn.send_buf.append_up_to_capacity(conn.recv_buf.data(), initial_len);
+            conn.retry_req_send_len = initial_len;
             conn.retry_req_snapshot_replayable = true;
         }
         if (!pipeline_stash(conn)) {
@@ -14240,7 +14267,7 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
     if (conn.recv_buf.data() == nullptr || conn.recv_buf.len() == 0)
         return ResponseReadDeadlineProfile::None;
     const bool coalesced_get = inspect_response_read_deadline_coalesced_get_phase1(conn);
-    const u32 request_view_len = coalesced_get ? conn.req_initial_send_len : conn.recv_buf.len();
+    const auto request_view_len = coalesced_get ? conn.req_header_end : conn.recv_buf.len();
     HttpParser parser;
     ParsedRequest request;
     parser.reset();

@@ -595,13 +595,15 @@ struct ConnectionBase {
         if (resp_header_mutation_count == 0 || retry_req_send_len != 0 ||
             response_mutations_snapshotted)
             return true;
-        if (req_initial_send_len == 0 || req_initial_send_len > recv_buf.len() ||
+        if (req_initial_send_len <= 0 || req_initial_send_len > recv_buf.len() ||
             req_initial_send_len > send_buf.capacity())
             return false;
+        decltype(req_header_end) initial_len;
+        if (!range_int{req_initial_send_len}.to(&initial_len)) return false;
         const u8* old_base = recv_buf.data();
         send_buf.reset();
         if (send_buf.write(old_base, req_initial_send_len) != req_initial_send_len) return false;
-        reanchor_response_mutations(old_base, req_initial_send_len, send_buf.data());
+        reanchor_response_mutations(old_base, initial_len, send_buf.data());
         response_mutations_snapshotted = true;
         retry_req_snapshot_replayable =
             !req_path_overridden && !req_body_overridden && req_header_override_count == 0;
@@ -1560,6 +1562,11 @@ struct ConnectionBase {
     // retained across fragmented depth-one reparses and consumed only by the
     // bounded exact local-response successor predicate.
     bool http1_pipeline_boundary_owners_settled;
+    // A response mutation may pin the pre-override request in send_buf. Such a
+    // snapshot reserves the retry prefix but is not replayable after rewriting.
+    bool retry_req_snapshot_replayable;
+    bool response_mutations_snapshotted;
+    bool req_malformed;  // true if request body is malformed (reject)
 
     void copy_http1_pipeline_state_from(const ConnectionBase& source) {
         pipeline_depth = source.pipeline_depth;
@@ -1577,9 +1584,9 @@ struct ConnectionBase {
     }
 
     // Body streaming state (proxy large body support)
-    u32 req_header_end;        // offset past request headers (\r\n\r\n)
+    decltype(HttpParser::header_end) req_header_end;  // offset past request headers (\r\n\r\n)
     i64 req_content_length;    // original Content-Length value (for send capping)
-    u32 req_initial_send_len;  // max bytes to send in initial upstream forward
+    i64 req_initial_send_len;  // max bytes to send in initial upstream forward
     // Idle-reuse retry snapshot length. When a request is forwarded to a REUSED
     // pooled upstream socket, recv_buf is reset at request-sent (so pipelined
     // downstream bytes read during the wait flow through pipeline_recover, and the
@@ -1592,12 +1599,6 @@ struct ConnectionBase {
     // [0, retry_req_send_len) instead of recv_buf. Reset at the per-request boundary
     // like the reuse flags.
     u32 retry_req_send_len;
-    // A response mutation may pin the pre-override request in send_buf. Such a
-    // snapshot still reserves the retry prefix for pipeline_stash layout, but it
-    // is not replayable when the upstream received rewritten request bytes.
-    bool retry_req_snapshot_replayable;
-    bool response_mutations_snapshotted;
-    bool req_malformed;  // true if request body is malformed (reject)
     // Non-zero when the explicit source request policy has rewritten recv_buf.
     // This is reset at the request boundary and is deliberately separate from
     // the route/config lifetime: the bytes are owned by this connection slice.

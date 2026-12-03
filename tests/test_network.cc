@@ -29824,6 +29824,9 @@ TEST(pipeline, leftover_returns_zero_for_exact_request) {
     // req_initial_send_len should equal recv_buf.len() — no leftover bytes.
     CHECK_EQ(conn->req_initial_send_len, conn->recv_buf.len());
     CHECK_EQ(pipeline_leftover(*conn), 0u);
+    conn->req_initial_send_len = -1;
+    CHECK_EQ(pipeline_leftover(*conn), 0);
+    CHECK_EQ(pipeline_shift(*conn), PipelineTransitionResult::NoSuccessor);
 }
 
 TEST(pipeline, content_length_count_is_reparsed_for_successor) {
@@ -85410,12 +85413,8 @@ TEST(request_body_overflow, iouring_bodyless_initial_owner_preserves_response) {
     c->recv_armed = true;
     c->pending_ops = 2;
     c->on_upstream_send = &on_upstream_request_sent<IoUringEventLoop>;
-    loop->backend.upstream_send_state[c->id] = {c->recv_buf.data(),
-                                                c->upstream_fd,
-                                                0,
-                                                c->req_initial_send_len,
-                                                IoEventType::UpstreamSend,
-                                                1};
+    loop->backend.upstream_send_state[c->id] = {
+        c->recv_buf.data(), c->upstream_fd, 0, c->req_header_end, IoEventType::UpstreamSend, 1};
     loop->dispatch({c->id, -ENOBUFS, 0, 0, IoEventType::Recv, 0, 0});
     CHECK_FALSE(c->req_body_overflow_rejected);
     CHECK(c->req_body_lossy_successor);

@@ -456,8 +456,7 @@ void capture_request_metadata(Connection& conn) {
                 conn.req_initial_send_len = 0;
             } else {
                 conn.req_initial_send_len =
-                    wrapping_add(range_int{parser.header_end}.template to<u32>(),
-                                 range_int{chunk_consumed}.template to<u32>());
+                    (range_int{parser.header_end} + range_int{chunk_consumed}).value();
             }
         } else if (req.has_content_length && req.content_length > 0) {
             conn.req_body_mode = BodyMode::ContentLength;
@@ -486,8 +485,7 @@ void capture_request_metadata(Connection& conn) {
                                            .min(range_int{kBodyInBuf})
                                            .to<u32>();
             conn.req_initial_send_len =
-                wrapping_add(range_int{parser.header_end}.template to<u32>(),
-                             range_int{kBodyInInitial}.template to<u32>());
+                (range_int{parser.header_end} + range_int{kBodyInInitial}).value();
         }
         if (conn.req_initial_send_len > 0) {
             conn.downstream_req_size = conn.req_initial_send_len;
@@ -560,7 +558,7 @@ void capture_request_metadata(Connection& conn) {
 [[nodiscard]] i64 pipeline_leftover(const Connection& conn) {
     const i64 kReqEnd = conn.req_initial_send_len;
     const i64 kBufLen = conn.recv_buf.len();
-    if (kReqEnd == 0 || kReqEnd >= kBufLen) return 0;
+    if (kReqEnd <= 0 || kReqEnd >= kBufLen) return 0;
     return kBufLen - kReqEnd;
 }
 
