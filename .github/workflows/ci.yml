@@ -299,6 +299,7 @@ jobs:
         if: matrix.compiler == 'clang' && matrix.shard == 1
         env:
           OVERFLOW_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PARAMETER_PREVIOUS_HEAD: ${{ github.event_name == 'pull_request' && github.event.before || '' }}
           # Inventory legacy casts and declarations from before their enforcement began.
           CAST_MIGRATION_BASE: 06e2acde2868e36ddb0e1c859b9aca7bd94a715b
           FUNCTIONAL_CAST_MIGRATION_BASE: f3f727b3f88336fb0cf15a6d61e4b35dea5e6b8a
@@ -361,6 +362,13 @@ jobs:
               parameter_base=$U32_PARAMETER_MIGRATION_BASE
             fi
             audit_args+=(--u32-parameter-base "$parameter_base")
+          fi
+          # A new baseline on a PR must already be monotone across PR pushes.
+          if [[ -n "$PARAMETER_PREVIOUS_HEAD" && "$PARAMETER_PREVIOUS_HEAD" != "$OVERFLOW_BASE" ]]; then
+            if ! git cat-file -e "$PARAMETER_PREVIOUS_HEAD^{commit}"; then
+              git fetch --no-tags origin "$PARAMETER_PREVIOUS_HEAD"
+            fi
+            audit_args+=(--u32-parameter-baseline-base "$PARAMETER_PREVIOUS_HEAD")
           fi
           python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so --clang clang-22 \
             --arithmetic-inventory integer-arithmetic.txt --range-cast-inventory range-casts.txt \

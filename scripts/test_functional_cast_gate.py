@@ -215,7 +215,8 @@ def main():
             result = run(command, root)
             if result.returncode:
                 raise RuntimeError(result.stderr)
-        guarded += ['--u32-parameter-baseline-base', 'HEAD']
+        guarded += ['--u32-parameter-baseline-base', 'HEAD^',
+                    '--u32-parameter-baseline-base', 'HEAD']
         original_budget = semantic_baseline.read_text()
         expanded_budget = {identity: count + 1
                            for identity, count in json.loads(original_budget).items()}
@@ -291,7 +292,10 @@ def main():
             result = run(command, root)
             if result.returncode:
                 raise RuntimeError(result.stderr)
-        guarded += ['--require-u32-parameter-baseline-coverage']
+        guarded = [*driver, '--u32-parameter-baseline', str(semantic_baseline),
+                   '--u32-parameter-baseline-base', 'HEAD~3',
+                   '--u32-parameter-baseline-base', 'HEAD',
+                   '--require-u32-parameter-baseline-coverage']
         covered_baseline = run(guarded, root)
         if covered_baseline.returncode:
             raise RuntimeError('fully compiled baseline was rejected:\n' +

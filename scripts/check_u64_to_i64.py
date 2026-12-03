@@ -193,7 +193,7 @@ def main():
                         help='audit every HTTP scanner implementation, regardless of the build ISA')
     parser.add_argument('--u32-parameter-baseline', type=Path,
                         help='reject parameter identities outside the recorded legacy counts')
-    parser.add_argument('--u32-parameter-baseline-base',
+    parser.add_argument('--u32-parameter-baseline-base', action='append', default=[],
                         help='require checked-in legacy counts to stay at or below this Git revision')
     parser.add_argument('--require-u32-parameter-baseline-coverage', action='store_true',
                         help='require production compilation of each remaining legacy source file')
@@ -235,18 +235,21 @@ def main():
                 not args.u32_parameter_baseline.resolve().is_relative_to(ROOT)):
             parser.error('the baseline revision requires a parameter baseline in this checkout')
         baseline_path = args.u32_parameter_baseline.resolve().relative_to(ROOT)
-        previous = subprocess.check_output(
-            ['git', 'ls-tree', args.u32_parameter_baseline_base, '--', str(baseline_path)], cwd=ROOT
-        )
-        if previous:
-            revision_path = f'{args.u32_parameter_baseline_base}:{baseline_path}'
-            previous_counts = read_parameter_budget(subprocess.check_output(
+        for revision in args.u32_parameter_baseline_base:
+            previous = subprocess.check_output(
+                ['git', 'ls-tree', revision, '--', str(baseline_path)], cwd=ROOT
+            )
+            if not previous:
+                continue
+            revision_path = f'{revision}:{baseline_path}'
+            revision_counts = read_parameter_budget(subprocess.check_output(
                 ['git', 'show', revision_path], cwd=ROOT
             ))
-            increased = parameter_budget - previous_counts
+            increased = parameter_budget - revision_counts
             if increased:
                 raise SystemExit(f'unsigned parameter baseline grew by {sum(increased.values())} '
-                                 'compared with the base revision')
+                                 f'compared with the base revision {revision}')
+            previous_counts |= revision_counts
     strict_parameter_files = {(ROOT / path).resolve() for path in args.strict_u32_parameters_in}
     for path in strict_parameter_files:
         if not first_party(path) or not path.is_file():
