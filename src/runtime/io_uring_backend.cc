@@ -1926,7 +1926,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                 break;
             }
             if (cqe->res > 0) {
-                const u32 nbytes = static_cast<u32>(cqe->res);
+                const i64 nbytes = cqe->res;
                 if (nbytes > target.len || response_pool == nullptr ||
                     !conn.response_body_tail.record_direct_write(
                         target.node, target.ptr, nbytes, *response_pool)) {
@@ -1964,11 +1964,10 @@ u32 IoUringBackend::wait(IoEvent* events,
                 ((last_read_owner_valid && last_read_owner_head.distance_to(head.value) == 1 &&
                   cqe->user_data == last_read_owner_token) ||
                  response_deadline_copy_owner(conn, target.episode, aux));
-            i32 direct_result = cqe->res;
-            if (logical_commit) {
-                const i64 copy_begin = conn.buffered_response_len();
-                conn.response_body_tail.commit(static_cast<u32>(cqe->res));
-                direct_result = cqe->res;
+            const i64 copy_begin = logical_commit ? conn.buffered_response_len() : 0;
+            const bool committed = logical_commit && conn.response_body_tail.commit(cqe->res);
+            i32 direct_result = logical_commit && !committed ? -EOVERFLOW : cqe->res;
+            if (committed) {
                 events[count].copy_witness =
                     deadline_copy_eligible ? IoEventCopyWitness::Full : IoEventCopyWitness::Invalid;
                 events[count].copy_deadline_generation = conn.response_read_deadline_generation;
