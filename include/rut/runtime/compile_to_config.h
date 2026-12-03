@@ -592,9 +592,9 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         if (up.failover_mask == 0) continue;
         if (!up.has_address || up.extra_count >= UpstreamTarget::kMaxBackends) return false;
         UpstreamTarget target{};
-        target.add_addr(up.ip, up.port);
-        for (u32 j = 0; j < up.extra_count; ++j)
-            target.add_addr(up.extra_ips[j], up.extra_ports[j]);
+        if (!target.add_addr(up.ip, up.port)) return false;
+        for (i64 j = 0; j < up.extra_count; ++j)
+            if (!target.add_addr(up.extra_ips[j], up.extra_ports[j])) return false;
         target.failover_mask = up.failover_mask;
         if (up.weight_count != 0 && up.weight_count != target.addr_count) return false;
         if (up.weight_count != 0)
