@@ -1995,6 +1995,8 @@ class ExplicitCastStyleAction : public PluginASTAction {
 class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParameterWidthVisitor> {
     ASTContext& context;
     llvm::DenseSet<unsigned> reported;
+    llvm::DenseSet<unsigned> reported_origins;
+    using Aliases = llvm::SmallVector<const TypedefNameDecl*, 4>;
 
     bool abi_or_protocol_alias(const TypedefNameDecl& decl) const {
         const auto& source = context.getSourceManager();
@@ -2004,7 +2006,10 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
             Lexer::getLocForEndOfToken(end, 0, source, context.getLangOpts());
         if (after.isInvalid()) return false;
         const auto [file, offset] = source.getDecomposedLoc(after);
-        auto suffix = source.getBufferData(file).drop_front(offset).split('\n').first.ltrim();
+        bool invalid_buffer = false;
+        const auto buffer = source.getBufferData(file, &invalid_buffer);
+        if (invalid_buffer || offset > buffer.size()) return false;
+        auto suffix = buffer.drop_front(offset).split('\n').first.ltrim();
         if (suffix.consume_front(";")) suffix = suffix.ltrim();
         if (!suffix.consume_front("//")) return false;
         suffix = suffix.ltrim();
@@ -2016,13 +2021,15 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
                !suffix.drop_front(category.size()).trim().empty();
     }
 
-    bool has_unmarked_u32(QualType type) const {
+    bool has_unmarked_u32(QualType type, Aliases& aliases) const {
         while (!type.isNull() && !type->isDependentType()) {
             type = type.getLocalUnqualifiedType();
-            if (const auto* alias = dyn_cast<TypedefType>(type.getTypePtr());
-                alias && type->isUnsignedIntegerType() && context.getIntWidth(type) == 32 &&
-                abi_or_protocol_alias(*alias->getDecl()))
-                return false;
+            if (const auto* alias = dyn_cast<TypedefType>(type.getTypePtr())) {
+                if (type->isUnsignedIntegerType() && context.getIntWidth(type) == 32 &&
+                    abi_or_protocol_alias(*alias->getDecl()))
+                    return false;
+                aliases.push_back(alias->getDecl());
+            }
             const auto inner = type.getSingleStepDesugaredType(context);
             if (inner != type) {
                 type = inner;
@@ -2040,14 +2047,36 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
         return false;
     }
 
+    void report_origin(SourceLocation loc, CharSourceRange range) {
+        const auto& source = context.getSourceManager();
+        if (loc.isInvalid() || source.isInSystemHeader(loc) ||
+            !reported_origins.insert(loc.getRawEncoding()).second)
+            return;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(
+            DiagnosticsEngine::Warning,
+            "type source introduces an unmarked 32-bit unsigned parameter");
+        diagnostics.Report(loc, id) << range;
+    }
+
+    void report_type_macro(const TypeSourceInfo* info) {
+        if (!info) return;
+        const auto loc = info->getTypeLoc().getBeginLoc();
+        if (!loc.isMacroID()) return;
+        const auto& source = context.getSourceManager();
+        const auto spelling = source.getSpellingLoc(loc);
+        report_origin(spelling, CharSourceRange::getTokenRange(spelling));
+    }
+
 public:
     explicit UnsignedParameterWidthVisitor(ASTContext& context) : context(context) {}
 
     bool VisitParmVarDecl(const ParmVarDecl* parameter) {
         const auto& source = context.getSourceManager();
         const auto loc = source.getExpansionLoc(parameter->getLocation());
+        Aliases aliases;
         if (loc.isInvalid() || parameter->isImplicit() || source.isInSystemHeader(loc) ||
-            !has_unmarked_u32(parameter->getOriginalType()) ||
+            !has_unmarked_u32(parameter->getOriginalType(), aliases) ||
             !reported.insert(loc.getRawEncoding()).second)
             return true;
         auto& diagnostics = context.getDiagnostics();
@@ -2055,6 +2084,12 @@ public:
             DiagnosticsEngine::Warning,
             "32-bit unsigned parameter requires a named ABI or protocol type");
         diagnostics.Report(loc, id) << source.getExpansionRange(parameter->getSourceRange());
+        report_type_macro(parameter->getTypeSourceInfo());
+        for (const auto* alias : aliases) {
+            report_origin(source.getExpansionLoc(alias->getLocation()),
+                          source.getExpansionRange(alias->getSourceRange()));
+            report_type_macro(alias->getTypeSourceInfo());
+        }
         return true;
     }
 };

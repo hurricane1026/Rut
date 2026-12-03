@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MESSAGE = 'narrowing numeric functional casts are prohibited'
 ARITHMETIC_MESSAGE = 'integer arithmetic result may not fit the destination'
 PARAMETER_MESSAGE = '32-bit unsigned parameter requires a named ABI or protocol type'
+PARAMETER_ORIGIN_MESSAGE = 'type source introduces an unmarked 32-bit unsigned parameter'
 
 
 def run(command, cwd):
@@ -47,7 +48,11 @@ def main():
                           '}\n'
                           'using Extent = U;\n'
                           'void legacy_parameter(\n'
-                          '    Extent length);\n')
+                          '    Extent length);\n'
+                          'using SafeExtent = I;\n'
+                          'void indirect_parameter(SafeExtent value);\n'
+                          '#define SAFE_EXTENT I\n'
+                          'void macro_parameter(SAFE_EXTENT value);\n')
         bench = root / 'bench' / 'probe.cc'
         bench.write_text("using U = unsigned; constexpr U zero = U{'0'};\n")
         commands = [{'directory': str(root), 'file': str(source),
@@ -105,6 +110,18 @@ def main():
         ):
             raise RuntimeError('changed aliased parameter did not fail:\n' +
                                parameter.stdout + parameter.stderr)
+        for original, narrower, line in (
+            ('using SafeExtent = I;', 'using SafeExtent = U;', 13),
+            ('#define SAFE_EXTENT I', '#define SAFE_EXTENT U', 15),
+        ):
+            source.write_text(original_source.replace(original, narrower))
+            indirect = run(driver, root)
+            if indirect.returncode != 1 or not any(
+                row.startswith(f'src/probe.cc:{line}:') and row.endswith(PARAMETER_ORIGIN_MESSAGE)
+                for row in indirect.stdout.splitlines()
+            ):
+                raise RuntimeError('changed parameter type source did not fail:\n' +
+                                   indirect.stdout + indirect.stderr)
         source.write_text(original_source)
         inventory = root / 'parameters.jsonl'
         all_parameters = run([*driver, '--strict-u32-parameters',

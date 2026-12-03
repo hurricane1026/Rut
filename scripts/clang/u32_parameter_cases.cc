@@ -2,34 +2,36 @@
 
 using namespace rut;
 
-void raw(u32 length);  // expected-warning {{32-bit unsigned parameter requires a named ABI or protocol type}}
+void raw(unsigned length);  // expected-warning {{32-bit unsigned parameter requires a named ABI or protocol type}}
 void spelled(unsigned int);  // expected-warning {{32-bit unsigned parameter requires a named ABI or protocol type}}
 
-using Narrow = u32;
-typedef Narrow Hidden;
+using Narrow = unsigned;  // expected-warning {{type source introduces an unmarked 32-bit unsigned parameter}}
+typedef Narrow Hidden;  // expected-warning {{type source introduces an unmarked 32-bit unsigned parameter}}
 void split(
     const Hidden*
         capacity);  // expected-warning {{32-bit unsigned parameter requires a named ABI or protocol type}}
-void output(u32&);  // expected-warning {{32-bit unsigned parameter requires a named ABI or protocol type}}
-void array(u32 slots[]);  // expected-warning {{32-bit unsigned parameter requires a named ABI or protocol type}}
+void output(unsigned&);  // expected-warning {{32-bit unsigned parameter requires a named ABI or protocol type}}
+void array(unsigned slots[]);  // expected-warning {{32-bit unsigned parameter requires a named ABI or protocol type}}
 
-using Callback = void (*)(u32 bound);  // expected-warning {{32-bit unsigned parameter requires a named ABI or protocol type}}
+using Callback = void (*)(unsigned bound);  // expected-warning {{32-bit unsigned parameter requires a named ABI or protocol type}}
 
-#define WIDTH_ARGUMENT u32 n
+#define WIDTH_ARGUMENT unsigned n  // expected-warning {{type source introduces an unmarked 32-bit unsigned parameter}}
 void macro_argument(WIDTH_ARGUMENT);  // expected-warning {{32-bit unsigned parameter requires a named ABI or protocol type}}
 
-enum class Tag : u32 { A };
+enum class Tag : unsigned { A };
 void ordinary(i64 length, range_int<0, 256> count, Tag tag, bool flag);
 
-using PduField = u32;  // RUT_32BIT: PROTOCOL field in the sample packet.
+using PduField = unsigned;  // RUT_32BIT: PROTOCOL field in the sample packet.
 using WireField = PduField;
 void wire(WireField, PduField*, const PduField&);
 
-using OsCount = u32;  // RUT_32BIT: ABI
+// expected-warning@+1 {{type source introduces an unmarked 32-bit unsigned parameter}}
+using OsCount = unsigned;  // RUT_32BIT: ABI
 void no_reason(OsCount);  // expected-warning {{32-bit unsigned parameter requires a named ABI or protocol type}}
-using Fake = u32;  // RUT_32BIT: PROJECT an internal convenience.
+// expected-warning@+1 {{type source introduces an unmarked 32-bit unsigned parameter}}
+using Fake = unsigned;  // RUT_32BIT: PROJECT an internal convenience.
 void no_boundary(Fake);  // expected-warning {{32-bit unsigned parameter requires a named ABI or protocol type}}
 
 template <typename T>
 void generic(T value) {}
-void use_generic() { generic(u32{0}); }
+void use_generic() { generic(unsigned{0}); }

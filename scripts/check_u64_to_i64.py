@@ -28,6 +28,8 @@ MUTABLE_REFERENCE_MESSAGE = 'use a pointer for a mutable scalar parameter'
 VOID_DISCARD_MESSAGE = 'void cast discards a [[nodiscard]] result'
 FUNCTIONAL_CAST_MESSAGE = 'narrowing numeric functional casts are prohibited'
 UNSIGNED_PARAMETER_MESSAGE = '32-bit unsigned parameter requires a named ABI or protocol type'
+PARAMETER_ORIGIN_MESSAGE = 'type source introduces an unmarked 32-bit unsigned parameter'
+PARAMETER_MESSAGES = (UNSIGNED_PARAMETER_MESSAGE, PARAMETER_ORIGIN_MESSAGE)
 CAST_MESSAGES = ('static_cast is prohibited', 'C-style casts are prohibited',
                  FUNCTIONAL_CAST_MESSAGE)
 TU_EXTENSIONS = {'.cc', '.cpp', '.cxx', '.c++', '.c'}
@@ -40,7 +42,7 @@ MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, SIGNED_BUFFER_MESSAGE, STR_BOU
             STR_NARROW_MESSAGE, EXPLICIT_I64_MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE,
             INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
             ADDRESS_MESSAGE, BIT_CAST_MESSAGE, VOID_DISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
-            UNSIGNED_PARAMETER_MESSAGE,
+            *PARAMETER_MESSAGES,
             *CAST_MESSAGES, *ARITHMETIC_MESSAGES)
 DIAGNOSTIC = re.compile(
     r'^(.+?):(\d+):(\d+):(?:\{(\d+):(\d+)-(\d+):(\d+)\}:)?'
@@ -374,12 +376,13 @@ def main():
     mutable_references = [site for site in sites if site[-1] == MUTABLE_REFERENCE_MESSAGE]
     failures = [site for site in sites if site[-1] not in
                 (*ARITHMETIC_MESSAGES, *CAST_MESSAGES, NODISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
-                 SIGNED_BUFFER_MESSAGE, UNSIGNED_PARAMETER_MESSAGE)]
-    parameters = [site for site in sites if site[-1] == UNSIGNED_PARAMETER_MESSAGE]
+                 SIGNED_BUFFER_MESSAGE, *PARAMETER_MESSAGES)]
+    parameters = [site for site in sites if site[-1] in PARAMETER_MESSAGES]
     parameter_rows = []
     rejected_parameters = 0
+    rejected_origins = 0
     for site in parameters:
-        path, line, column, span, _ = site
+        path, line, column, span, message = site
         first, last = (span[0], span[2]) if span else (line, line)
         rejected = args.strict_u32_parameters or any(
             interval and interval.start <= last and first < interval.stop
@@ -387,8 +390,9 @@ def main():
         )
         if rejected:
             failures.append(site)
-            rejected_parameters += 1
-        if args.u32_parameter_inventory:
+            rejected_parameters += message == UNSIGNED_PARAMETER_MESSAGE
+            rejected_origins += message == PARAMETER_ORIGIN_MESSAGE
+        if args.u32_parameter_inventory and message == UNSIGNED_PARAMETER_MESSAGE:
             lines = source_lines(path)
             declaration = expression_text(lines, span) if span else lines[line - 1]
             parameter_rows.append(json.dumps(dict(path=str(path.relative_to(ROOT)), line=line,
@@ -396,8 +400,9 @@ def main():
                                                       errors='replace'), rejected=rejected)))
     if args.u32_parameter_inventory:
         args.u32_parameter_inventory.write_text(''.join(row + '\n' for row in parameter_rows))
-    print(f'{len(parameters)} unmarked unsigned 32-bit parameter declarations, '
-          f'{rejected_parameters} rejected')
+    print(f'{sum(site[-1] == UNSIGNED_PARAMETER_MESSAGE for site in parameters)} '
+          'unmarked unsigned 32-bit parameter declarations, '
+          f'{rejected_parameters} rejected and {rejected_origins} changed type sources rejected')
     unsigned_buffer_sites = [site for site in sites if site[-1] == SIGNED_BUFFER_MESSAGE]
     if args.signed_buffer_inventory:
         args.signed_buffer_inventory.write_text(''.join(
