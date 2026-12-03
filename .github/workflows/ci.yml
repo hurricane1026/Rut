@@ -371,6 +371,7 @@ jobs:
             --u32-parameter-inventory unsigned-32-parameters.jsonl \
             --u32-parameter-coverage unsigned-32-parameter-coverage.json \
             --u32-parameter-baseline scripts/clang/u32-parameter-baseline.json \
+            --require-u32-parameter-baseline-coverage \
             --write-u32-parameter-baseline unsigned-32-parameter-identities.json \
             --strict-u32-parameters-in src/runtime/http_cache.cc \
             --strict-u32-parameters-in include/rut/runtime/http_cache.h \

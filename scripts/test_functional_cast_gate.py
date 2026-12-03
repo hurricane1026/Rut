@@ -281,6 +281,34 @@ def main():
                 '5 unmarked unsigned 32-bit parameter declarations, 1 rejected' not in partial.stdout):
             raise RuntimeError('partial macro budget did not reject exactly one parameter:\n' +
                                partial.stdout + partial.stderr)
+        semantic_baseline.write_text(json.dumps({
+            identity: 2 if identity == repeated[0] else count
+            for identity, count in budget.items()
+        }))
+        for command in (['git', 'add', semantic_baseline.name],
+                        ['git', '-c', 'commit.gpgsign=false', '-c', 'user.name=Gate Probe',
+                         '-c', 'user.email=gate@invalid', 'commit', '-qm', 'coverage baseline']):
+            result = run(command, root)
+            if result.returncode:
+                raise RuntimeError(result.stderr)
+        guarded += ['--require-u32-parameter-baseline-coverage']
+        covered_baseline = run(guarded, root)
+        if covered_baseline.returncode:
+            raise RuntimeError('fully compiled baseline was rejected:\n' +
+                               covered_baseline.stdout + covered_baseline.stderr)
+        source.write_text(original_source)
+        second.write_text('')
+        semantic_baseline.write_text(json.dumps({
+            identity: count for identity, count in budget.items()
+            if not identity.startswith('src/macro.h:')
+        }))
+        reduced_output = root / 'reduced-parameters.json'
+        missed_baseline = run([*guarded, '--write-u32-parameter-baseline', str(reduced_output)], root)
+        if (missed_baseline.returncode != 1 or reduced_output.exists() or
+                'src/macro.h: missing production compile coverage for parameter baseline'
+                not in missed_baseline.stdout):
+            raise RuntimeError('a dropped header was incorrectly treated as migrated:\n' +
+                               missed_baseline.stdout + missed_baseline.stderr)
     print('Numeric gate selftest passed: changed casts, arithmetic, parameters, and strict coverage')
 
 
