@@ -396,9 +396,9 @@ struct SlicePool {
     // re-zeroes only that prefix (the rest is still zero), which keeps a
     // mostly-empty 256 KiB node from costing a full-buffer memset. Slices
     // keep free()'s behavior.
-    void free_written(u8* ptr, u32 written) {
+    void free_written(u8* ptr, i64 written) {
         if (is_bulk(ptr)) {
-            free_bulk(ptr, written < kBulkSliceSize ? written : kBulkSliceSize);
+            free_bulk(ptr, written);
             return;
         }
         free(ptr);
@@ -532,13 +532,13 @@ private:
         return alloc_bulk_impl(&previous_dirty);
     }
 
-    void free_response_body_written(u8* ptr, u32 written) {
+    void free_response_body_written(u8* ptr, i64 written) {
         if (!study_body_pool_reuse) {
             free_written(ptr, written);
             return;
         }
         if (is_bulk(ptr)) {
-            free_bulk(ptr, written < kBulkSliceSize ? written : kBulkSliceSize, true);
+            free_bulk(ptr, written, true);
             return;
         }
         free_written(ptr, written);
@@ -569,7 +569,12 @@ private:
         return true;
     }
 
-    void free_bulk(u8* ptr, u32 dirty, bool defer_body_clear = false) {
+    // Deferred bulk scrub records this extent in the first four bytes.
+    using BulkDirtyExtent = u32;  // RUT_32BIT: ABI packed deferred-scrub marker.
+    void free_bulk(u8* ptr, i64 written, bool defer_body_clear = false) {
+        range_int<0, __int128_t{kBulkSliceSize} + 1> bounded_dirty;
+        if (!bounded_dirty.try_set(written)) bounded_dirty = range_constant<kBulkSliceSize>();
+        BulkDirtyExtent dirty = bounded_dirty.to<BulkDirtyExtent>();
         u32 idx;
         if (!try_slice_index<kBulkSliceSize>(bulk_base, bulk_max_count, ptr, &idx)) return;
         u64& word = bulk_in_use[idx >> 6];

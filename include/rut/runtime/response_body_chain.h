@@ -130,8 +130,8 @@ struct ResponseBodyChain {
             if (!node) {
                 while (first) {
                     Node* next = first->next;
-                    const u32 extent = u32(range_int{header_size()}.template to<i64>() +
-                                           range_int{first->dirty_end}.template to<i64>());
+                    const i64 extent =
+                        (range_int{header_size()} + range_int{first->dirty_end}).value();
                     pool.free_response_body_written(reinterpret_cast<u8*>(first), extent);
                     first = next;
                 }
@@ -318,10 +318,9 @@ private:
     // Ordinary writes publish [0, len); a direct recv can dirty a longer
     // prefix before its CQE is accepted, tracked by tail_dirty_end.
     void release_node(Node* node) {
-        u32 dirty = node->dirty_end > node->len ? node->dirty_end : node->len;
-        if (node == tail && tail_dirty_end > dirty) dirty = tail_dirty_end;
-        const u32 extent =
-            u32(range_int{header_size()}.template to<i64>() + range_int{dirty}.template to<i64>());
+        auto dirty = range_int{node->dirty_end}.max(range_int{node->len});
+        if (node == tail) dirty = dirty.max(range_int{tail_dirty_end});
+        const i64 extent = (range_int{header_size()} + dirty).value();
         owner->free_response_body_written(reinterpret_cast<u8*>(node), extent);
         if (node == tail) tail_dirty_end = 0;
     }

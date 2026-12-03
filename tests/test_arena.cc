@@ -1396,6 +1396,33 @@ TEST(response_body_chain, response_owned_bulk_reuse_preserves_dirty_high_water) 
     pool.destroy();
 }
 
+TEST(response_body_chain, invalid_dirty_extents_scrub_full_bulk_buffer) {
+    SlicePool pool;
+    REQUIRE(pool.init(4, 0, SlicePool::kMaxCachedSlices, 1).has_value());
+    for (const i64 invalid : {-1LL, (1LL << 32) + 1}) {
+        u8* raw = pool.alloc_bulk();
+        REQUIRE(raw != nullptr);
+        raw[SlicePool::kBulkSliceSize - 1] = 0x5a;
+        pool.free_written(raw, invalid);
+        u8* reused = pool.alloc_bulk();
+        REQUIRE_EQ(reused, raw);
+        CHECK_EQ(reused[SlicePool::kBulkSliceSize - 1], 0);
+        pool.free(reused);
+    }
+    pool.study_body_pool_reuse = true;
+    ResponseBodyChain chain;
+    REQUIRE(chain.reserve_tail(pool, 0));
+    u8* raw = reinterpret_cast<u8*>(chain.tail);
+    raw[SlicePool::kBulkSliceSize - 1] = 0x5a;
+    chain.tail->dirty_end = UINT32_MAX;
+    chain.release();
+    u8* reused = pool.alloc_bulk();
+    REQUIRE_EQ(reused, raw);
+    CHECK_EQ(reused[SlicePool::kBulkSliceSize - 1], 0);
+    pool.free(reused);
+    pool.destroy();
+}
+
 TEST(response_body_chain, pinned_tail_is_not_recycled_before_recv_settles) {
     SlicePool pool;
     REQUIRE(pool.init(4, 0, SlicePool::kMaxCachedSlices, 1).has_value());
