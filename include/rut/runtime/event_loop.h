@@ -677,9 +677,12 @@ public:
                    : deadline;
     }
 
-    [[nodiscard]] u32 background_timer_wait_ms(u32 limit) const {
+    [[nodiscard]] u32 background_timer_wait_ms(i64 limit) const {
+        range_int<0, __int128_t{UINT32_MAX} + 1> bounded_limit;
+        if (!bounded_limit.try_set(limit)) return 0;
+        const u32 kLimit = bounded_limit.to<u32>();
         const u64 deadline = next_background_deadline();
-        if (deadline == 0) return limit;
+        if (deadline == 0) return kLimit;
         const u64 now = monotonic_ns();
         if (deadline <= now) return 0;
         u64 remaining = 0;
@@ -687,12 +690,11 @@ public:
         const u64 whole_ms = remaining / 1'000'000;
         // epoll takes a signed millisecond timeout. Saturate before rounding.
         range_int<0, INT32_MAX> bounded_ms;
-        if (!bounded_ms.try_set(whole_ms))
-            return limit < static_cast<u32>(INT32_MAX) ? limit : static_cast<u32>(INT32_MAX);
+        if (!bounded_ms.try_set(whole_ms)) return limit < INT32_MAX ? kLimit : u32{INT32_MAX};
         range_int<0, 2> round_up;
-        if (!round_up.try_set(remaining % 1'000'000 != 0 ? 1u : 0u)) return limit;
+        if (!round_up.try_set(remaining % 1'000'000 != 0 ? 1u : 0u)) return kLimit;
         const u32 ms = (bounded_ms + round_up).template to<u32>();
-        return ms < limit ? ms : limit;
+        return ms < limit ? ms : kLimit;
     }
 
     bool attach_shard_work(BackgroundTimerDispatch& dispatch,

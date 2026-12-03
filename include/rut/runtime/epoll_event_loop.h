@@ -397,7 +397,7 @@ public:
                 kMaxEventsPerWait,
                 conns,
                 connection_capacity,
-                can_block ? this->background_timer_wait_ms(fetch_busy ? 10u : ~u32{0}) : 0u);
+                can_block ? this->background_timer_wait_ms(fetch_busy ? 10 : i64{UINT32_MAX}) : 0u);
             if (can_block) this->finish_background_wait();
             dispatch_batch(events, n);
             poll_command();
