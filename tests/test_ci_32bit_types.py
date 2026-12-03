@@ -52,17 +52,22 @@ using Other = u32; // RUT_32BIT: STYLE existing count.
             root = Path(directory)
             path = root / 'include/example.h'
             path.parent.mkdir()
-            path.write_text('u32 legacy_count;\n', encoding='utf-8')
+            path.write_text('u32 legacy_count;\nu32\n    oldName;\n', encoding='utf-8')
             subprocess.run(['git', 'init', '-q', str(root)], check=True)
             subprocess.run(['git', '-C', directory, 'add', '.'], check=True)
             commit = ['git', '-C', directory, '-c', 'user.name=Test',
                       '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false',
                       'commit', '-qam']
             subprocess.run([*commit, 'Baseline'], check=True)
-            path.write_text('u32 legacy_count;\nu32 pre_gate_pr_count;\n', encoding='utf-8')
+            path.write_text(
+                'u32 legacy_count;\nu32\n    oldName;\nu32 pre_gate_pr_count;\n',
+                encoding='utf-8',
+            )
             subprocess.run([*commit, 'Migration snapshot'], check=True)
             path.write_text(
                 'u32 legacy_count;\n'
+                'u32\n'
+                '    responseLength;\n'
                 'u32 pre_gate_pr_count;\n'
                 'using WireWord = uint32_t; // RUT_32BIT: PROTOCOL Wire field width.\n'
                 'struct Entry { i32 new_count; };\n',
@@ -75,16 +80,22 @@ using Other = u32; // RUT_32BIT: STYLE existing count.
             with patch.object(gate, 'ROOT', root), patch.object(policy, 'ROOT', root), \
                  patch.object(sys, 'argv', args), contextlib.redirect_stdout(output):
                 self.assertTrue(gate.main())
-            self.assertIn('include/example.h:4:16', output.getvalue())
+            self.assertIn('include/example.h:2:1', output.getvalue())
+            self.assertIn('include/example.h:6:16', output.getvalue())
+            self.assertIn('4 raw 32-bit size declarations in src/include, 2 legacy, 2 rejected',
+                          output.getvalue())
+            rows = [json.loads(row) for row in inventory.read_text().splitlines()]
             self.assertEqual(
-                [json.loads(row)['status'] for row in inventory.read_text().splitlines()],
-                ['legacy', 'legacy', 'boundary', 'rejected'],
+                [row['status'] for row in rows],
+                ['legacy', 'rejected', 'legacy', 'boundary', 'rejected'],
             )
+            self.assertEqual((rows[1]['size_declaration'], rows[1]['size_declaration_line']),
+                             ('responseLength', 3))
 
     def test_strict_size_audit_rejects_legacy_fields_parameters_and_locals(self):
         source = b'''using WireLength = uint32_t; // RUT_32BIT: PROTOCOL 32-bit wire size.
 struct Relay { u32 segment_len = 0; };
-void consume(rut::i32 /* byte count */ length, u32 cap, WireLength wire_len) {
+void consume(rut::i32 /* byte count */ length, u32 cap, u32 HTTPHeaderLen, WireLength wire_len) {
     uint32_t
         value_len = 0;
     u32 count = 0;
@@ -115,6 +126,6 @@ void consume(rut::i32 /* byte count */ length, u32 cap, WireLength wire_len) {
             rows = [json.loads(row) for row in inventory.read_text().splitlines()]
             self.assertEqual(
                 [row['size_declaration'] for row in rows if row['status'] == 'rejected'],
-                ['segment_len', 'length', 'cap', 'value_len', 'count'],
+                ['segment_len', 'length', 'cap', 'HTTPHeaderLen', 'value_len', 'count'],
             )
             self.assertEqual([row['status'] for row in rows if row['reason']], ['boundary'])

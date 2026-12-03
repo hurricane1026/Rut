@@ -34,6 +34,7 @@ SIZE_DECLARATION = re.compile(
     + rb'(' + IDENTIFIER + rb')\s*(?=[(,;:=)\[{])'
 )
 SIZE_NAME = re.compile(rb'(?:^|_)(?:cap|capacity|count|len|length|size)(?:_|$)')
+CAMEL_BOUNDARY = re.compile(rb'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')
 
 def in_scope(path):
     return not path.is_relative_to(ROOT / 'third_party')
@@ -57,11 +58,15 @@ def type_sites(source):
     return [(line, column, spelling, reasons.get(line)) for line, column, spelling in uses]
 
 
-def size_declaration_name(source, offset):
+def size_declaration(source, offset):
     match = SIZE_DECLARATION.match(source, offset)
-    if match and SIZE_NAME.search(match[1]):
-        return match[1].decode()
-    return None
+    if not match:
+        return None, offset
+    name = match[1]
+    normalized_name = CAMEL_BOUNDARY.sub(b'_', name).lower()
+    if SIZE_NAME.search(normalized_name):
+        return name.decode(), match.start(1)
+    return None, offset
 
 
 def main():
@@ -77,6 +82,8 @@ def main():
     names = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT)
     inventory = []
     rejected = 0
+    first_party_sizes = 0
+    rejected_first_party_sizes = 0
     for name in names.decode().split('\0'):
         path = ROOT / name
         if path.suffix not in SOURCE_EXTENSIONS or not in_scope(path) or not path.is_file():
@@ -85,11 +92,17 @@ def main():
         source = path.read_bytes()
         line_starts = [0, *(m.end() for m in re.finditer(rb'\n', source))]
         for line, column, spelling, reason in type_sites(source):
-            size_name = size_declaration_name(source, line_starts[line - 1] + column - 1)
-            strict_size = args.strict_size_declarations and size_name and first_party(path)
+            size_name, name_offset = size_declaration(source, line_starts[line - 1] + column - 1)
+            declaration_end_line = bisect_right(line_starts, name_offset)
+            first_party_size = size_name and first_party(path)
+            strict_size = args.strict_size_declarations and first_party_size
             if reason:
                 status = 'boundary'
-            elif strict_size or all(any(line in interval for interval in lines) for lines in changed_lines):
+            elif strict_size or all(
+                any(interval and interval.start <= declaration_end_line and line < interval.stop
+                    for interval in lines)
+                for lines in changed_lines
+            ):
                 status = 'rejected'
                 rejected += 1
                 print(f'{name}:{line}:{column}: use i64 or range_int in place of {spelling}; '
@@ -97,12 +110,19 @@ def main():
                       'and identify the boundary')
             else:
                 status = 'legacy'
+            if first_party_size and not reason:
+                first_party_sizes += 1
+                rejected_first_party_sizes += int(status == 'rejected')
             inventory.append(dict(path=name, line=line, column=column, type=spelling,
-                                  status=status, reason=reason, size_declaration=size_name))
+                                  status=status, reason=reason, size_declaration=size_name,
+                                  size_declaration_line=declaration_end_line if size_name else None))
     if args.inventory:
         args.inventory.write_text(''.join(json.dumps(site) + '\n' for site in inventory), encoding='utf-8')
     legacy = sum(site['status'] == 'legacy' for site in inventory)
     print(f'{len(inventory)} explicit 32-bit integer references, {legacy} legacy, {rejected} rejected')
+    print(f'{first_party_sizes} raw 32-bit size declarations in src/include, '
+          f'{first_party_sizes - rejected_first_party_sizes} legacy, '
+          f'{rejected_first_party_sizes} rejected')
     return bool(rejected)
 
 
