@@ -1050,10 +1050,11 @@ inline bool ordinary_local_response_request_boundary_reusable(const Connection& 
         return conn.req_body_mode == BodyMode::None && conn.req_body_remaining == 0 &&
                conn.req_initial_send_len == conn.req_header_end;
     }
-    const i64 exact_end =
-        range_int{conn.req_header_end}.template to<i64>() + (conn.req_content_length);
+    range_int<0, __int128_t{UINT32_MAX} + 1> initial_send;
+    if (!initial_send.try_set(conn.req_initial_send_len)) return false;
+    const i64 body_len = (initial_send - range_int{conn.req_header_end}).value();
     return conn.req_body_mode == BodyMode::ContentLength && conn.req_body_remaining == 0 &&
-           exact_end == conn.req_initial_send_len;
+           conn.req_content_length == body_len;
 }
 
 // During the initial upstream connect, recv_buf can gain the remainder of the

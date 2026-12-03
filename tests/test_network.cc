@@ -37341,6 +37341,37 @@ TEST(metadata, response_header_signed_lengths_fail_closed) {
     }
 }
 
+TEST(local_response_persistence, signed_body_length_matches_owned_bytes) {
+    Connection conn;
+    conn.reset();
+    u8 storage[16]{};
+    conn.bind_request_receive_buffer(storage, sizeof(storage));
+    conn.recv_buf.commit(sizeof(storage));
+    conn.protocol = ConnProtocol::Http11;
+    conn.req_strict_h1_complete = true;
+    conn.req_malformed = false;
+    conn.req_http_version = std::to_underlying(HttpVersion::Http11);
+    conn.req_header_end = 8;
+    conn.req_initial_send_len = 12;
+    conn.req_client_has_content_length = true;
+    conn.req_client_has_transfer_encoding = false;
+    conn.req_client_transfer_encoding = RequestTransferEncoding::None;
+    conn.req_body_mode = BodyMode::ContentLength;
+    conn.req_body_remaining = 0;
+    conn.req_content_length = INT64_MAX;
+    CHECK_FALSE(ordinary_local_response_request_boundary_reusable(conn));
+    CHECK_EQ(conn.req_initial_send_len, 12);
+    conn.req_content_length = 4;
+    CHECK(ordinary_local_response_request_boundary_reusable(conn));
+    conn.req_content_length = 3;
+    CHECK_FALSE(ordinary_local_response_request_boundary_reusable(conn));
+    conn.req_content_length = 5;
+    CHECK_FALSE(ordinary_local_response_request_boundary_reusable(conn));
+    conn.req_content_length = 4;
+    conn.req_body_remaining = 1;
+    CHECK_FALSE(ordinary_local_response_request_boundary_reusable(conn));
+}
+
 TEST(local_response_persistence, exact_request_boundary_matrix) {
     SmallLoop loop;
     loop.setup();
