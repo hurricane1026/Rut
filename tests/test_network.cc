@@ -30581,6 +30581,65 @@ TEST(streaming, negative_content_length_counters_close_before_io) {
     CHECK_EQ(loop.conns[cid].fd, -1);
 }
 
+TEST(streaming, buffered_request_end_is_signed_and_failure_atomic) {
+    Connection conn;
+    conn.reset();
+    u8 storage[32]{};
+    conn.bind_request_receive_buffer(storage, sizeof(storage));
+    conn.recv_buf.commit(12);
+    conn.req_header_end = 8;
+    conn.req_content_length = 8;
+    i64 end = -9;
+    CHECK(checked_buffered_request_end(conn, 4, &end));
+    CHECK_EQ(end, 12);
+    CHECK(checked_buffered_request_end(conn, 5, &end));
+    CHECK_EQ(end, 11);
+    for (i64 remaining : {-1LL, 0LL, 9LL}) {
+        end = -9;
+        CHECK_FALSE(checked_buffered_request_end(conn, remaining, &end));
+        CHECK_EQ(end, -9);
+    }
+    conn.req_content_length = -1;
+    end = -9;
+    CHECK_FALSE(checked_buffered_request_end(conn, 0, &end));
+    CHECK_EQ(end, -9);
+    conn.req_content_length = INT64_MAX;
+    CHECK_FALSE(checked_buffered_request_end(conn, 0, &end));
+    CHECK_EQ(end, -9);
+    CHECK_FALSE(checked_buffered_request_end(conn, 0, nullptr));
+}
+
+TEST(streaming, buffered_body_callbacks_publish_checked_signed_end) {
+    for (bool jit : {false, true}) {
+        SmallLoop loop;
+        loop.setup();
+        loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
+        auto* conn = loop.find_fd(42);
+        REQUIRE(conn != nullptr);
+        const u8 bytes[12]{};
+        REQUIRE_EQ(conn->recv_buf.write(bytes, sizeof(bytes)), sizeof(bytes));
+        conn->req_header_end = 8;
+        conn->req_content_length = 8;
+        conn->req_body_mode = BodyMode::ContentLength;
+        conn->req_body_remaining = 5;
+        conn->req_initial_send_len = 11;
+        conn->downstream_req_size = 11;
+        conn->req_size = 11;
+        if (jit) {
+            on_jit_request_body_recvd<SmallLoop>(
+                &loop, *conn, make_ev(conn->id, IoEventType::Recv, 1));
+        } else {
+            conn->request_policy_body_pending = true;
+            on_request_policy_body_recvd<SmallLoop>(
+                &loop, *conn, make_ev(conn->id, IoEventType::Recv, 1));
+        }
+        CHECK_EQ(conn->req_initial_send_len, 12);
+        CHECK_EQ(conn->req_body_remaining, 4);
+        CHECK_EQ(conn->downstream_req_size, 12);
+        CHECK_EQ(conn->req_size, 12);
+    }
+}
+
 TEST(streaming, jit_request_body_counter_overflow_closes_without_dispatch) {
     CloseCaptureLoop loop;
     loop.setup();

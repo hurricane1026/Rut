@@ -4116,11 +4116,16 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
 
 [[nodiscard]] inline bool checked_buffered_request_end(const Connection& conn,
                                                        i64 remaining,
-                                                       u32* end) {
-    if (remaining < 0 || conn.req_content_length < remaining) return false;
+                                                       i64* end) {
+    range_int<0> content, pending;
+    if (!end || !content.try_set(conn.req_content_length) || !pending.try_set(remaining))
+        return false;
     range_int<0, __int128_t{UINT32_MAX} + 1> buffered_body;
-    return buffered_body.try_set(conn.req_content_length - remaining) &&
-           (range_int{conn.req_header_end} + buffered_body).to(end) && *end <= conn.recv_buf.len();
+    if (!buffered_body.try_set((content - pending).value())) return false;
+    const auto candidate = range_int{conn.req_header_end} + buffered_body;
+    if (candidate.value() > conn.recv_buf.len()) return false;
+    *end = candidate.value();
+    return true;
 }
 
 template <typename Loop>
@@ -4154,7 +4159,7 @@ void on_jit_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
     const i64 remaining = conn.req_body_remaining - range_int{consume}.template to<i64>();
-    u32 initial_send_len = 0;
+    i64 initial_send_len = 0;
     if (!checked_buffered_request_end(conn, remaining, &initial_send_len)) {
         loop->close_conn(conn);
         return;
@@ -4264,7 +4269,7 @@ void on_request_policy_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
     const i64 remaining = conn.req_body_remaining - range_int{consume}.template to<i64>();
-    u32 initial_send_len = 0;
+    i64 initial_send_len = 0;
     if (!checked_buffered_request_end(conn, remaining, &initial_send_len)) {
         loop->close_conn(conn);
         return;
