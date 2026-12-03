@@ -617,28 +617,29 @@ inline u32 h2_synth_h1_request(const hpack::Header* hs, u32 n, u8* out, u32 cap)
 // may suspend and outlive that scratch. The synthesized h1 request contains the
 // raw :path verbatim after "METHOD "; point immediate-dispatch params at that
 // copy so h2_stash_synth can re-anchor them when a handler yields.
-inline u32 h2_reanchor_route_params(const hpack::Header* headers,
-                                    u32 nheaders,
-                                    const RouteParam* params,
-                                    u32 param_count,
-                                    const u8* synth,
-                                    RouteParam* out) {
+[[nodiscard]] inline i64 h2_reanchor_route_params(const hpack::Header* headers,
+                                                  i64 nheaders,
+                                                  const RouteParam* params,
+                                                  i64 param_count,
+                                                  const u8* synth,
+                                                  RouteParam* out) {
     Str method{nullptr, 0};
     Str path{nullptr, 0};
-    for (u32 i = 0; i < nheaders; i++) {
+    for (i64 i = 0; i < nheaders; i++) {
         if (headers[i].name.eq(Str{":method", 7}))
             method = headers[i].value;
         else if (headers[i].name.eq(Str{":path", 5}))
             path = headers[i].value;
     }
-    const u32 kCapped = param_count > kMaxRouteParams ? kMaxRouteParams : param_count;
+    constexpr i64 kMaxParams = range_constant<kMaxRouteParams>().value();
+    const i64 kCapped = param_count > kMaxParams ? kMaxParams : param_count;
     range_int<0, __int128_t{UINT32_MAX} + 1> method_length;
     u32 path_start = 0;
     if (!method_length.try_set(method.len.value()) ||
         !(method_length + range_int<1, 2>{}).to(&path_start))
         return 0;
-    u32 stored = 0;
-    for (u32 i = 0; i < kCapped; i++) {
+    RouteParam* cursor = out;
+    for (i64 i = 0; i < kCapped; i++) {
         const RouteParam& p = params[i];
         if (path.ptr == nullptr || p.value < path.ptr ||
             p.value + range_int{p.value_len}.template to<i64>() > path.ptr + (path.len.value()))
@@ -648,12 +649,13 @@ inline u32 h2_reanchor_route_params(const hpack::Header* headers,
         if (!value_offset.try_set(p.value - path.ptr) ||
             !(range_int{path_start} + value_offset).to(&offset))
             continue;
-        out[stored] = {p.name,
-                       p.name_len,
-                       reinterpret_cast<const char*>(synth + range_int{offset}.template to<i64>()),
-                       p.value_len};
-        stored = wrapping_add(range_int{stored}.template to<u32>(), u32{1});
+        *cursor = {p.name,
+                   p.name_len,
+                   reinterpret_cast<const char*>(synth + range_int{offset}.template to<i64>()),
+                   p.value_len};
+        cursor += range_constant<1>().index();
     }
+    const i64 stored = cursor - out;
     return stored;
 }
 
@@ -1358,7 +1360,7 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                     u32 stream_id,
                     const RouteEntry* route,
                     const RouteParam* params,
-                    u32 param_count,
+                    i64 param_count,
                     const RouteConfig* cfg,
                     const u8* synth,
                     u32 synth_len,
@@ -1367,6 +1369,11 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                     bool is_head = false,
                     const ParsedRequest* open_request = nullptr,
                     bool body_buffered_for_forward = false) {
+    range_int<0, range_constant<kMaxRouteParams>().value() + 1> bounded_count;
+    if (!bounded_count.try_set(param_count)) {
+        h2_emit_status(d, stream_id, 500);
+        return;
+    }
     auto* passwords = request_password_gateway(d.loop);
     if (passwords && d.conn->h2->async_stream != 0 && d.conn->h2->async_stream != stream_id) {
         h2_emit_status(d, stream_id, 503);
@@ -1400,8 +1407,10 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
     ctx->state = 0;
     ctx->resume_event_kind = static_cast<u32>(jit::YieldKind::Timer);
     ctx->resume_event_result = 0;
-    ctx->route_param_count = param_count;
-    for (u32 i = 0; i < param_count; i++) ctx->route_params[i] = params[i];
+    ctx->route_param_count = bounded_count.to<decltype(ctx->route_param_count)>();
+    if (param_count != 0)
+        __builtin_memcpy(
+            ctx->route_params, params, bounded_count.scaled_by<sizeof(RouteParam)>().to_u64());
 
     JitDispatchOutcome kOutcome = invoke_jit_handler(route->fn,
                                                      static_cast<void*>(d.conn),
@@ -2094,7 +2103,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
                 return;
             }
             RouteParam stable_params[kMaxRouteParams];
-            const u32 kStableParamCount = h2_reanchor_route_params(
+            const i64 kStableParamCount = h2_reanchor_route_params(
                 headers, nheaders, params, param_count, synth, stable_params);
             h2_invoke_emit(d,
                            stream_id,

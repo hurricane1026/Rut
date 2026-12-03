@@ -3668,6 +3668,22 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
     CHECK_FALSE(malformed_dispatch.close_after_process);
 }
 
+TEST(h2_serving, reanchor_route_params_caps_and_skips_invalid_values) {
+    const char path[] = "/abcd";
+    hpack::Header headers[] = {{lit_str(":method"), lit_str("GET")}, {lit_str(":path"), {path, 5}}};
+    const u8 synth[] = "GET /abcd";
+    RouteParam input[17]{};
+    RouteParam output[kMaxRouteParams]{};
+    for (auto& param : input) param = {"x", 1, path + 1, 1};
+
+    CHECK_EQ(h2_reanchor_route_params(headers, 2, input, 17, synth, output), kMaxRouteParams);
+    CHECK_EQ(output[15].value, reinterpret_cast<const char*>(synth) + 5);
+    input[1].value = path + 4;
+    input[1].value_len = 2;
+    CHECK_EQ(h2_reanchor_route_params(headers, 2, input, 3, synth, output), 2);
+    CHECK_EQ(output[1].value, reinterpret_cast<const char*>(synth) + 5);
+}
+
 TEST(h2_serving, deferred_route_params_copied_to_stable_storage) {
     // A deferred dynamic route's param VALUES point into hdr_scratch, which the
     // engine reuses for the next decoded header block. The snapshot must copy
