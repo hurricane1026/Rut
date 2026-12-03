@@ -693,14 +693,15 @@ struct RouteConfig {
     FirewallCidrRule firewall_deny_cidrs[kMaxFirewallRules]{};
     FirewallRangeRule firewall_allow_ranges[kMaxFirewallRules]{};
     FirewallRangeRule firewall_deny_ranges[kMaxFirewallRules]{};
-    u32 firewall_allow_count = 0;
-    u32 firewall_deny_count = 0;
-    u32 firewall_allow_cidr_count = 0;
-    u32 firewall_deny_cidr_count = 0;
-    u32 firewall_allow_range_count = 0;
-    u32 firewall_deny_range_count = 0;
-    u32 firewall_allow_port_count = 0;
-    u32 firewall_deny_port_count = 0;
+    using NativeFirewallCount = u32;  // RUT_32BIT: ABI serialized native route metadata.
+    NativeFirewallCount firewall_allow_count = 0;
+    NativeFirewallCount firewall_deny_count = 0;
+    NativeFirewallCount firewall_allow_cidr_count = 0;
+    NativeFirewallCount firewall_deny_cidr_count = 0;
+    NativeFirewallCount firewall_allow_range_count = 0;
+    NativeFirewallCount firewall_deny_range_count = 0;
+    NativeFirewallCount firewall_allow_port_count = 0;
+    NativeFirewallCount firewall_deny_port_count = 0;
     bool firewall_default_allow = true;
 
     // Reject route paths that aren't in origin-form. Required by the
@@ -1812,14 +1813,42 @@ public:
         return upstreams[idx].add_addr(ip, port);
     }
 
+private:
+    template <typename T>
+    [[nodiscard]] static bool erase_firewall_rule(T (&rules)[kMaxFirewallRules],
+                                                  NativeFirewallCount* count,
+                                                  i64 removed) {
+        static_assert(__is_trivially_copyable(T));
+        range_int<1, range_constant<kMaxFirewallRules>().value() + 1> bounded_count;
+        range_int<0, kMaxFirewallRules> position;
+        if (!bounded_count.try_set(*count) || !position.try_set(removed) ||
+            position.value() >= bounded_count.value())
+            return false;
+        const auto next = position + range_constant<1>();
+        const auto tail = (bounded_count - next).max(range_constant<0>());
+        if (tail.value() != 0) {
+            const auto bytes = tail * range_constant<sizeof(T)>();
+            __builtin_memmove(rules + position.index(), rules + next.index(), bytes.index());
+        }
+        const auto last = bounded_count - range_constant<1>();
+        last.at(rules) = {};
+        *count = last.template to<NativeFirewallCount>();
+        return true;
+    }
+
+public:
     // Firewall helpers.
     // `ip` is host-order IPv4 (for consistency with UpstreamTarget::set_addr).
     bool add_firewall_allow_ip(u32 ip) {
-        for (u32 i = 0; i < firewall_allow_count; i++) {
+        for (i64 i = 0; i < firewall_allow_count; i++) {
             if (firewall_allow_ips[i] == ip) return true;
         }
         if (firewall_allow_count >= kMaxFirewallRules) return false;
-        firewall_allow_ips[firewall_allow_count++] = ip;
+        firewall_allow_ips[firewall_allow_count] = ip;
+        firewall_allow_count =
+            (range_int{firewall_allow_count}.min(range_constant<kMaxFirewallRules>()) +
+             range_constant<1>())
+                .to<NativeFirewallCount>();
         return true;
     }
     bool add_firewall_allow_ip(Str ip_lit) {
@@ -1836,13 +1865,9 @@ public:
         return add_firewall_allow_ip(ntohl(ip_network_order));
     }
     bool remove_firewall_allow_ip(u32 ip) {
-        for (u32 i = 0; i < firewall_allow_count; i++) {
+        for (i64 i = 0; i < firewall_allow_count; i++) {
             if (firewall_allow_ips[i] != ip) continue;
-            for (u32 j = range_int{i}.template to<i64>() + 1; j < firewall_allow_count; j++)
-                firewall_allow_ips[range_int{j}.template to<i64>() - 1] = firewall_allow_ips[j];
-            firewall_allow_ips[range_int{firewall_allow_count}.template to<i64>() - 1] = 0;
-            firewall_allow_count--;
-            return true;
+            return erase_firewall_rule(firewall_allow_ips, &firewall_allow_count, i);
         }
         return false;
     }
@@ -1859,11 +1884,15 @@ public:
         return remove_firewall_allow_ip(ntohl(ip_network_order));
     }
     bool add_firewall_deny_ip(u32 ip) {
-        for (u32 i = 0; i < firewall_deny_count; i++) {
+        for (i64 i = 0; i < firewall_deny_count; i++) {
             if (firewall_deny_ips[i] == ip) return true;
         }
         if (firewall_deny_count >= kMaxFirewallRules) return false;
-        firewall_deny_ips[firewall_deny_count++] = ip;
+        firewall_deny_ips[firewall_deny_count] = ip;
+        firewall_deny_count =
+            (range_int{firewall_deny_count}.min(range_constant<kMaxFirewallRules>()) +
+             range_constant<1>())
+                .to<NativeFirewallCount>();
         return true;
     }
     bool add_firewall_deny_ip(Str ip_lit) {
@@ -1879,13 +1908,9 @@ public:
         return add_firewall_deny_ip(ntohl(ip_network_order));
     }
     bool remove_firewall_deny_ip(u32 ip) {
-        for (u32 i = 0; i < firewall_deny_count; i++) {
+        for (i64 i = 0; i < firewall_deny_count; i++) {
             if (firewall_deny_ips[i] != ip) continue;
-            for (u32 j = range_int{i}.template to<i64>() + 1; j < firewall_deny_count; j++)
-                firewall_deny_ips[range_int{j}.template to<i64>() - 1] = firewall_deny_ips[j];
-            firewall_deny_ips[range_int{firewall_deny_count}.template to<i64>() - 1] = 0;
-            firewall_deny_count--;
-            return true;
+            return erase_firewall_rule(firewall_deny_ips, &firewall_deny_count, i);
         }
         return false;
     }
@@ -1903,41 +1928,41 @@ public:
     }
     bool add_firewall_allow_port(u16 port) {
         if (port == 0) return false;
-        for (u32 i = 0; i < firewall_allow_port_count; i++) {
+        for (i64 i = 0; i < firewall_allow_port_count; i++) {
             if (firewall_allow_ports[i] == port) return true;
         }
         if (firewall_allow_port_count >= kMaxFirewallRules) return false;
-        firewall_allow_ports[firewall_allow_port_count++] = port;
+        firewall_allow_ports[firewall_allow_port_count] = port;
+        firewall_allow_port_count =
+            (range_int{firewall_allow_port_count}.min(range_constant<kMaxFirewallRules>()) +
+             range_constant<1>())
+                .to<NativeFirewallCount>();
         return true;
     }
     bool remove_firewall_allow_port(u16 port) {
-        for (u32 i = 0; i < firewall_allow_port_count; i++) {
+        for (i64 i = 0; i < firewall_allow_port_count; i++) {
             if (firewall_allow_ports[i] != port) continue;
-            for (u32 j = range_int{i}.template to<i64>() + 1; j < firewall_allow_port_count; j++)
-                firewall_allow_ports[range_int{j}.template to<i64>() - 1] = firewall_allow_ports[j];
-            firewall_allow_ports[range_int{firewall_allow_port_count}.template to<i64>() - 1] = 0;
-            firewall_allow_port_count--;
-            return true;
+            return erase_firewall_rule(firewall_allow_ports, &firewall_allow_port_count, i);
         }
         return false;
     }
     bool add_firewall_deny_port(u16 port) {
         if (port == 0) return false;
-        for (u32 i = 0; i < firewall_deny_port_count; i++) {
+        for (i64 i = 0; i < firewall_deny_port_count; i++) {
             if (firewall_deny_ports[i] == port) return true;
         }
         if (firewall_deny_port_count >= kMaxFirewallRules) return false;
-        firewall_deny_ports[firewall_deny_port_count++] = port;
+        firewall_deny_ports[firewall_deny_port_count] = port;
+        firewall_deny_port_count =
+            (range_int{firewall_deny_port_count}.min(range_constant<kMaxFirewallRules>()) +
+             range_constant<1>())
+                .to<NativeFirewallCount>();
         return true;
     }
     bool remove_firewall_deny_port(u16 port) {
-        for (u32 i = 0; i < firewall_deny_port_count; i++) {
+        for (i64 i = 0; i < firewall_deny_port_count; i++) {
             if (firewall_deny_ports[i] != port) continue;
-            for (u32 j = range_int{i}.template to<i64>() + 1; j < firewall_deny_port_count; j++)
-                firewall_deny_ports[range_int{j}.template to<i64>() - 1] = firewall_deny_ports[j];
-            firewall_deny_ports[range_int{firewall_deny_port_count}.template to<i64>() - 1] = 0;
-            firewall_deny_port_count--;
-            return true;
+            return erase_firewall_rule(firewall_deny_ports, &firewall_deny_port_count, i);
         }
         return false;
     }
@@ -1946,12 +1971,16 @@ public:
         const u32 mask =
             prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
         const u32 net_addr = ip & mask;
-        for (u32 i = 0; i < firewall_allow_cidr_count; i++) {
+        for (i64 i = 0; i < firewall_allow_cidr_count; i++) {
             const auto& r = firewall_allow_cidrs[i];
             if (r.net_addr == net_addr && r.mask == mask) return true;
         }
         if (firewall_allow_cidr_count >= kMaxFirewallRules) return false;
-        firewall_allow_cidrs[firewall_allow_cidr_count++] = {net_addr, mask};
+        firewall_allow_cidrs[firewall_allow_cidr_count] = {net_addr, mask};
+        firewall_allow_cidr_count =
+            (range_int{firewall_allow_cidr_count}.min(range_constant<kMaxFirewallRules>()) +
+             range_constant<1>())
+                .to<NativeFirewallCount>();
         return true;
     }
     bool add_firewall_allow_cidr(Str cidr_lit) {
@@ -1969,12 +1998,16 @@ public:
     }
     bool add_firewall_allow_range(u32 start_ip, u32 end_ip) {
         if (start_ip > end_ip) return false;
-        for (u32 i = 0; i < firewall_allow_range_count; i++) {
+        for (i64 i = 0; i < firewall_allow_range_count; i++) {
             const auto& r = firewall_allow_ranges[i];
             if (r.start_ip == start_ip && r.end_ip == end_ip) return true;
         }
         if (firewall_allow_range_count >= kMaxFirewallRules) return false;
-        firewall_allow_ranges[firewall_allow_range_count++] = {start_ip, end_ip};
+        firewall_allow_ranges[firewall_allow_range_count] = {start_ip, end_ip};
+        firewall_allow_range_count =
+            (range_int{firewall_allow_range_count}.min(range_constant<kMaxFirewallRules>()) +
+             range_constant<1>())
+                .to<NativeFirewallCount>();
         return true;
     }
     bool add_firewall_allow_range(Str range_lit) {
@@ -1993,16 +2026,10 @@ public:
     }
     bool remove_firewall_allow_range(u32 start_ip, u32 end_ip) {
         if (start_ip > end_ip) return false;
-        for (u32 i = 0; i < firewall_allow_range_count; i++) {
+        for (i64 i = 0; i < firewall_allow_range_count; i++) {
             const auto& r = firewall_allow_ranges[i];
             if (r.start_ip != start_ip || r.end_ip != end_ip) continue;
-            for (u32 j = range_int{i}.template to<i64>() + 1; j < firewall_allow_range_count; j++)
-                firewall_allow_ranges[range_int{j}.template to<i64>() - 1] =
-                    firewall_allow_ranges[j];
-            firewall_allow_ranges[range_int{firewall_allow_range_count}.template to<i64>() - 1] = {
-                0, 0};
-            firewall_allow_range_count--;
-            return true;
+            return erase_firewall_rule(firewall_allow_ranges, &firewall_allow_range_count, i);
         }
         return false;
     }
@@ -2026,15 +2053,10 @@ public:
         const u32 mask =
             prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
         const u32 net_addr = ip & mask;
-        for (u32 i = 0; i < firewall_allow_cidr_count; i++) {
+        for (i64 i = 0; i < firewall_allow_cidr_count; i++) {
             const auto& r = firewall_allow_cidrs[i];
             if (r.net_addr != net_addr || r.mask != mask) continue;
-            for (u32 j = range_int{i}.template to<i64>() + 1; j < firewall_allow_cidr_count; j++)
-                firewall_allow_cidrs[range_int{j}.template to<i64>() - 1] = firewall_allow_cidrs[j];
-            firewall_allow_cidrs[range_int{firewall_allow_cidr_count}.template to<i64>() - 1] = {0,
-                                                                                                 0};
-            firewall_allow_cidr_count--;
-            return true;
+            return erase_firewall_rule(firewall_allow_cidrs, &firewall_allow_cidr_count, i);
         }
         return false;
     }
@@ -2056,12 +2078,16 @@ public:
         const u32 mask =
             prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
         const u32 net_addr = ip & mask;
-        for (u32 i = 0; i < firewall_deny_cidr_count; i++) {
+        for (i64 i = 0; i < firewall_deny_cidr_count; i++) {
             const auto& r = firewall_deny_cidrs[i];
             if (r.net_addr == net_addr && r.mask == mask) return true;
         }
         if (firewall_deny_cidr_count >= kMaxFirewallRules) return false;
-        firewall_deny_cidrs[firewall_deny_cidr_count++] = {net_addr, mask};
+        firewall_deny_cidrs[firewall_deny_cidr_count] = {net_addr, mask};
+        firewall_deny_cidr_count =
+            (range_int{firewall_deny_cidr_count}.min(range_constant<kMaxFirewallRules>()) +
+             range_constant<1>())
+                .to<NativeFirewallCount>();
         return true;
     }
     bool add_firewall_deny_cidr(Str cidr_lit) {
@@ -2079,12 +2105,16 @@ public:
     }
     bool add_firewall_deny_range(u32 start_ip, u32 end_ip) {
         if (start_ip > end_ip) return false;
-        for (u32 i = 0; i < firewall_deny_range_count; i++) {
+        for (i64 i = 0; i < firewall_deny_range_count; i++) {
             const auto& r = firewall_deny_ranges[i];
             if (r.start_ip == start_ip && r.end_ip == end_ip) return true;
         }
         if (firewall_deny_range_count >= kMaxFirewallRules) return false;
-        firewall_deny_ranges[firewall_deny_range_count++] = {start_ip, end_ip};
+        firewall_deny_ranges[firewall_deny_range_count] = {start_ip, end_ip};
+        firewall_deny_range_count =
+            (range_int{firewall_deny_range_count}.min(range_constant<kMaxFirewallRules>()) +
+             range_constant<1>())
+                .to<NativeFirewallCount>();
         return true;
     }
     bool add_firewall_deny_range(Str range_lit) {
@@ -2103,15 +2133,10 @@ public:
     }
     bool remove_firewall_deny_range(u32 start_ip, u32 end_ip) {
         if (start_ip > end_ip) return false;
-        for (u32 i = 0; i < firewall_deny_range_count; i++) {
+        for (i64 i = 0; i < firewall_deny_range_count; i++) {
             const auto& r = firewall_deny_ranges[i];
             if (r.start_ip != start_ip || r.end_ip != end_ip) continue;
-            for (u32 j = range_int{i}.template to<i64>() + 1; j < firewall_deny_range_count; j++)
-                firewall_deny_ranges[range_int{j}.template to<i64>() - 1] = firewall_deny_ranges[j];
-            firewall_deny_ranges[range_int{firewall_deny_range_count}.template to<i64>() - 1] = {0,
-                                                                                                 0};
-            firewall_deny_range_count--;
-            return true;
+            return erase_firewall_rule(firewall_deny_ranges, &firewall_deny_range_count, i);
         }
         return false;
     }
@@ -2135,15 +2160,10 @@ public:
         const u32 mask =
             prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
         const u32 net_addr = ip & mask;
-        for (u32 i = 0; i < firewall_deny_cidr_count; i++) {
+        for (i64 i = 0; i < firewall_deny_cidr_count; i++) {
             const auto& r = firewall_deny_cidrs[i];
             if (r.net_addr != net_addr || r.mask != mask) continue;
-            for (u32 j = range_int{i}.template to<i64>() + 1; j < firewall_deny_cidr_count; j++)
-                firewall_deny_cidrs[range_int{j}.template to<i64>() - 1] = firewall_deny_cidrs[j];
-            firewall_deny_cidrs[range_int{firewall_deny_cidr_count}.template to<i64>() - 1] = {0,
-                                                                                               0};
-            firewall_deny_cidr_count--;
-            return true;
+            return erase_firewall_rule(firewall_deny_cidrs, &firewall_deny_cidr_count, i);
         }
         return false;
     }
@@ -2161,20 +2181,20 @@ public:
         return remove_firewall_deny_cidr(ntohl(ip_network_order), prefix_len);
     }
     void clear_firewall_allow_rules() {
-        for (u32 i = 0; i < firewall_allow_count; i++) firewall_allow_ips[i] = 0;
-        for (u32 i = 0; i < firewall_allow_cidr_count; i++) firewall_allow_cidrs[i] = {0, 0};
-        for (u32 i = 0; i < firewall_allow_range_count; i++) firewall_allow_ranges[i] = {0, 0};
-        for (u32 i = 0; i < firewall_allow_port_count; i++) firewall_allow_ports[i] = 0;
+        for (i64 i = 0; i < firewall_allow_count; i++) firewall_allow_ips[i] = 0;
+        for (i64 i = 0; i < firewall_allow_cidr_count; i++) firewall_allow_cidrs[i] = {0, 0};
+        for (i64 i = 0; i < firewall_allow_range_count; i++) firewall_allow_ranges[i] = {0, 0};
+        for (i64 i = 0; i < firewall_allow_port_count; i++) firewall_allow_ports[i] = 0;
         firewall_allow_count = 0;
         firewall_allow_cidr_count = 0;
         firewall_allow_range_count = 0;
         firewall_allow_port_count = 0;
     }
     void clear_firewall_deny_rules() {
-        for (u32 i = 0; i < firewall_deny_count; i++) firewall_deny_ips[i] = 0;
-        for (u32 i = 0; i < firewall_deny_cidr_count; i++) firewall_deny_cidrs[i] = {0, 0};
-        for (u32 i = 0; i < firewall_deny_range_count; i++) firewall_deny_ranges[i] = {0, 0};
-        for (u32 i = 0; i < firewall_deny_port_count; i++) firewall_deny_ports[i] = 0;
+        for (i64 i = 0; i < firewall_deny_count; i++) firewall_deny_ips[i] = 0;
+        for (i64 i = 0; i < firewall_deny_cidr_count; i++) firewall_deny_cidrs[i] = {0, 0};
+        for (i64 i = 0; i < firewall_deny_range_count; i++) firewall_deny_ranges[i] = {0, 0};
+        for (i64 i = 0; i < firewall_deny_port_count; i++) firewall_deny_ports[i] = 0;
         firewall_deny_count = 0;
         firewall_deny_cidr_count = 0;
         firewall_deny_range_count = 0;
@@ -2225,20 +2245,20 @@ private:
     FirewallDecision firewall_decision_impl(u32 peer_host,
                                             bool use_port_rules,
                                             u16 peer_port) const {
-        for (u32 i = 0; i < firewall_deny_count; i++) {
+        for (i64 i = 0; i < firewall_deny_count; i++) {
             if (firewall_deny_ips[i] == peer_host) return FirewallDecision::DeniedByIp;
         }
-        for (u32 i = 0; i < firewall_deny_cidr_count; i++) {
+        for (i64 i = 0; i < firewall_deny_cidr_count; i++) {
             const auto& r = firewall_deny_cidrs[i];
             if ((peer_host & r.mask) == r.net_addr) return FirewallDecision::DeniedByCidr;
         }
-        for (u32 i = 0; i < firewall_deny_range_count; i++) {
+        for (i64 i = 0; i < firewall_deny_range_count; i++) {
             const auto& r = firewall_deny_ranges[i];
             if (peer_host >= r.start_ip && peer_host <= r.end_ip)
                 return FirewallDecision::DeniedByRange;
         }
         if (use_port_rules) {
-            for (u32 i = 0; i < firewall_deny_port_count; i++) {
+            for (i64 i = 0; i < firewall_deny_port_count; i++) {
                 if (firewall_deny_ports[i] == peer_port) return FirewallDecision::DeniedByPort;
             }
         }
@@ -2249,20 +2269,20 @@ private:
             return firewall_default_allow ? FirewallDecision::AllowedDefault
                                           : FirewallDecision::DeniedByMissingAllowMatch;
         }
-        for (u32 i = 0; i < firewall_allow_count; i++) {
+        for (i64 i = 0; i < firewall_allow_count; i++) {
             if (firewall_allow_ips[i] == peer_host) return FirewallDecision::AllowedByIp;
         }
-        for (u32 i = 0; i < firewall_allow_cidr_count; i++) {
+        for (i64 i = 0; i < firewall_allow_cidr_count; i++) {
             const auto& r = firewall_allow_cidrs[i];
             if ((peer_host & r.mask) == r.net_addr) return FirewallDecision::AllowedByCidr;
         }
-        for (u32 i = 0; i < firewall_allow_range_count; i++) {
+        for (i64 i = 0; i < firewall_allow_range_count; i++) {
             const auto& r = firewall_allow_ranges[i];
             if (peer_host >= r.start_ip && peer_host <= r.end_ip)
                 return FirewallDecision::AllowedByRange;
         }
         if (use_port_rules) {
-            for (u32 i = 0; i < firewall_allow_port_count; i++) {
+            for (i64 i = 0; i < firewall_allow_port_count; i++) {
                 if (firewall_allow_ports[i] == peer_port) return FirewallDecision::AllowedByPort;
             }
         }

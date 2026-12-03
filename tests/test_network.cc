@@ -87258,6 +87258,28 @@ TEST(route_coverage, firewall_remove_ip_and_cidr_rules) {
     CHECK(cfg.firewall_allows_peer_host(0x0a010203));
 }
 
+TEST(route_coverage, firewall_remove_compacts_active_rules) {
+    RouteConfig cfg;
+    REQUIRE(cfg.add_firewall_deny_ip("10.0.0.1"));
+    REQUIRE(cfg.add_firewall_deny_ip("10.0.0.2"));
+    REQUIRE(cfg.add_firewall_deny_ip("10.0.0.3"));
+    REQUIRE(cfg.add_firewall_deny_ip("10.0.0.4"));
+
+    REQUIRE(cfg.remove_firewall_deny_ip("10.0.0.2"));
+    CHECK_EQ(cfg.firewall_deny_count, 3u);
+    CHECK_EQ(cfg.firewall_deny_ips[0], 0x0a000001u);
+    CHECK_EQ(cfg.firewall_deny_ips[1], 0x0a000003u);
+    CHECK_EQ(cfg.firewall_deny_ips[2], 0x0a000004u);
+    CHECK_EQ(cfg.firewall_deny_ips[3], 0u);
+
+    REQUIRE(cfg.remove_firewall_deny_ip("10.0.0.1"));
+    REQUIRE(cfg.remove_firewall_deny_ip("10.0.0.4"));
+    CHECK(!cfg.remove_firewall_deny_ip("10.0.0.4"));
+    CHECK_EQ(cfg.firewall_deny_count, 1u);
+    CHECK_EQ(cfg.firewall_deny_ips[0], 0x0a000003u);
+    CHECK_EQ(cfg.firewall_deny_ips[1], 0u);
+}
+
 TEST(route_coverage, firewall_remove_rejects_missing_or_invalid_rules) {
     RouteConfig cfg;
     REQUIRE(cfg.add_firewall_deny_ip("10.1.2.3"));
