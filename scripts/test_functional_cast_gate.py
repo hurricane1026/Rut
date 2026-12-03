@@ -179,6 +179,18 @@ def main():
         ):
             raise RuntimeError('compiled strict header violation was accepted:\n' +
                                rejected.stdout + rejected.stderr)
+        source.write_text(original_source + '#include <contract.h>\n')
+        system_commands = [dict(commands[0], arguments=[
+            args.clang, '-isystem', 'src', *commands[0]['arguments'][1:]])]
+        (root / 'build' / 'compile_commands.json').write_text(json.dumps(system_commands))
+        rejected = run(scoped_driver, root)
+        if rejected.returncode != 1 or not any(
+            row.startswith('src/contract.h:1:') and row.endswith(PARAMETER_MESSAGE)
+            for row in rejected.stdout.splitlines()
+        ):
+            raise RuntimeError('first-party system header violation was accepted:\n' +
+                               rejected.stdout + rejected.stderr)
+        (root / 'build' / 'compile_commands.json').write_text(json.dumps(commands))
         source.write_text(original_source)
         semantic_baseline = root / 'unsigned-parameters.json'
         snapshot = run([*driver, '--write-u32-parameter-baseline', str(semantic_baseline)], root)

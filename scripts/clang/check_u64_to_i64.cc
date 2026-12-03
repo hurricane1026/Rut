@@ -2002,11 +2002,19 @@ class ParameterIdentityPaths final : public PrintingCallbacks {
 public:
     explicit ParameterIdentityPaths(llvm::StringRef checkout) : checkout(checkout) {}
 
+    bool is_first_party(llvm::StringRef path) const {
+        return checkout_relative(path) &&
+               (path.starts_with("src/") || path.starts_with("include/"));
+    }
+
     std::string remapPath(llvm::StringRef path) const override {
         auto relative = path;
-        if (!checkout.empty() && relative.consume_front(checkout) && relative.consume_front("/"))
-            return relative.str();
-        return path.str();
+        return checkout_relative(relative) ? relative.str() : path.str();
+    }
+
+private:
+    bool checkout_relative(llvm::StringRef& path) const {
+        return !checkout.empty() && path.consume_front(checkout) && path.consume_front("/");
     }
 };
 
@@ -2017,6 +2025,14 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
     llvm::DenseSet<unsigned> reported_origins;
     const TypedefNameDecl* enclosing_alias = nullptr;
     using Aliases = llvm::SmallVector<const TypedefNameDecl*, 4>;
+
+    bool audit_location(SourceLocation loc) const {
+        if (loc.isInvalid()) return false;
+        const auto& source = context.getSourceManager();
+        if (!source.isInSystemHeader(loc)) return true;
+        const auto file = source.getFileEntryRefForID(source.getFileID(loc));
+        return file && identity_paths.is_first_party(file->getFileEntry().tryGetRealPathName());
+    }
 
     llvm::SmallString<32> parameter_identity(const ParmVarDecl& parameter) const {
         std::string name;
@@ -2096,10 +2112,7 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
     }
 
     void report_origin(SourceLocation loc, CharSourceRange range) {
-        const auto& source = context.getSourceManager();
-        if (loc.isInvalid() || source.isInSystemHeader(loc) ||
-            !reported_origins.insert(loc.getRawEncoding()).second)
-            return;
+        if (!audit_location(loc) || !reported_origins.insert(loc.getRawEncoding()).second) return;
         auto& diagnostics = context.getDiagnostics();
         const auto id = diagnostics.getCustomDiagID(
             DiagnosticsEngine::Warning,
@@ -2135,7 +2148,7 @@ public:
         const auto loc = source.getExpansionLoc(parameter->getLocation());
         const auto* function = dyn_cast<FunctionDecl>(parameter->getDeclContext());
         Aliases aliases;
-        if (loc.isInvalid() || parameter->isImplicit() || source.isInSystemHeader(loc) ||
+        if (parameter->isImplicit() || !audit_location(loc) ||
             (function && (function->isDeleted() || function->getTemplateSpecializationKind() ==
                                                        TSK_ImplicitInstantiation)) ||
             !has_unmarked_u32(parameter->getOriginalType(), aliases) ||
