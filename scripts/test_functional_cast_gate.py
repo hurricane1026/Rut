@@ -132,6 +132,24 @@ def main():
         ):
             raise RuntimeError('strict parameter scan did not include unchanged declarations:\n' +
                                all_parameters.stdout + all_parameters.stderr)
+        contract = root / 'src' / 'contract.h'
+        contract.write_text('void checked_contract(long long extent);\n')
+        scoped_driver = [*driver, '--strict-u32-parameters-in', 'src/contract.h']
+        missing = run(scoped_driver, root)
+        if missing.returncode != 1 or 'src/contract.h: missing production compile coverage' not in missing.stdout:
+            raise RuntimeError('uncompiled strict header was accepted:\n' + missing.stdout + missing.stderr)
+        source.write_text(original_source + '#include "contract.h"\n')
+        covered = run(scoped_driver, root)
+        if covered.returncode:
+            raise RuntimeError('compiled strict header was not accepted:\n' + covered.stdout + covered.stderr)
+        contract.write_text('void checked_contract(unsigned extent);\n')
+        rejected = run(scoped_driver, root)
+        if rejected.returncode != 1 or not any(
+            row.startswith('src/contract.h:1:') and row.endswith(PARAMETER_MESSAGE)
+            for row in rejected.stdout.splitlines()
+        ):
+            raise RuntimeError('compiled strict header violation was accepted:\n' +
+                               rejected.stdout + rejected.stderr)
     print('Numeric gate selftest passed: changed casts, arithmetic, parameters, and strict coverage')
 
 

@@ -174,6 +174,8 @@ def main():
                         help='reject unmarked unsigned 32-bit parameters changed since this commit')
     parser.add_argument('--strict-u32-parameters', action='store_true',
                         help='reject all unmarked 32-bit unsigned parameters in compiled production code')
+    parser.add_argument('--strict-u32-parameters-in', type=Path, action='append', default=[],
+                        help='require a production compile to cover this file and reject every finding there')
     parser.add_argument('--u32-parameter-inventory', type=Path,
                         help='write all unmarked 32-bit unsigned parameter declarations as JSONL')
     parser.add_argument('--overflow-base',
@@ -198,6 +200,11 @@ def main():
     parser.add_argument('--explicit-i64-inventory', type=Path,
                         help='write unique explicit non-native-to-i64 diagnostics')
     args = parser.parse_args()
+    strict_parameter_files = {(ROOT / path).resolve() for path in args.strict_u32_parameters_in}
+    for path in strict_parameter_files:
+        if not first_party(path) or not path.is_file():
+            parser.error(f'invalid strict u32 parameter file {path}')
+    strict_file_names = {path.name for path in strict_parameter_files}
     load_plugin = ['-fsyntax-only', '-Xclang', '-load', '-Xclang', str(args.plugin.resolve())]
     check = [*load_plugin, '-Xclang', '-add-plugin', '-Xclang', 'rut-u64-to-i64']
     for char_flags in ((), ('-funsigned-char',)):
@@ -283,7 +290,7 @@ def main():
         flags.remove('-c')
         if path.is_relative_to(ROOT / 'bench'):
             benchmark_sources.add(path)
-        commands.add((cwd, tuple(flag for flag in flags if flag != '-w'),
+        commands.add((cwd, path, tuple(flag for flag in flags if flag != '-w'),
                       path.is_relative_to(ROOT / 'src')))
         if path == (ROOT / 'src/runtime/parse_integer.cc').resolve():
             has_integer_parser = True
@@ -297,7 +304,8 @@ def main():
                     ("--target=aarch64-linux-gnu", "-DRUT_INTEGER_ARCH_NEON=1"))
         common = ('-std=c++23', '-ffreestanding', f'-I{ROOT / "include"}')
         for profile in profiles:
-            commands.add((ROOT, (*common, *profile, str(ROOT / 'src/runtime/parse_integer.cc')), True))
+            path = ROOT / 'src/runtime/parse_integer.cc'
+            commands.add((ROOT, path, (*common, *profile, str(path)), True))
     if args.strict_bench_casts:
         tracked = subprocess.check_output(['git', 'ls-files', '-z', '--', 'bench'], cwd=ROOT)
         for name in tracked.decode().split('\0'):
@@ -305,20 +313,22 @@ def main():
             if path.suffix not in TU_EXTENSIONS or path in benchmark_sources:
                 continue
             standard = '-std=c17' if path.suffix == '.c' else '-std=c++23'
-            commands.add((ROOT, (standard, '-Iinclude', '-Itesting', str(path)), False))
+            commands.add((ROOT, path, (standard, '-Iinclude', '-Itesting', str(path)), False))
 
-    production_count = sum(production for _, _, production in commands)
+    production_count = sum(production for _, _, _, production in commands)
     if not production_count:
         raise SystemExit('no production translation units for u64 to i64 conversion audit')
 
     def inspect(command):
-        cwd, flags, production = command
+        cwd, input_file, flags, production = command
         compiler = [args.clang, *flags, '-Wno-error', '-Werror=format',
                     '-Wno-error=format-security', '-fno-color-diagnostics',
                     '-fdiagnostics-print-source-range-info']
         if production:
             compiler += [*check, *str_bound_check, *numeric_accumulator_check, *signed_buffer_check, *overflow_check, *arithmetic_check, *nodiscard_check, *address_check]
             compiler += parameter_width_check
+            if strict_parameter_files:
+                compiler.append('-H')
         else:
             compiler += load_plugin
         run = subprocess.run([*compiler, *cast_check], cwd=cwd,
@@ -345,10 +355,28 @@ def main():
                 if inherited_overflow_call(base, path, span):
                     continue
             sites.add((path, line, int(column), span, message))
-        return sites
+        covered = set()
+        if production and strict_parameter_files:
+            if input_file in strict_parameter_files:
+                covered.add(input_file)
+            for row in run.stderr.splitlines():
+                depth, _, header = row.partition(' ')
+                if depth and not depth.strip('.') and Path(header).name in strict_file_names:
+                    path = (cwd / header).resolve()
+                    if path in strict_parameter_files:
+                        covered.add(path)
+        return sites, covered
 
+    sites = set()
+    covered = set()
     with ThreadPoolExecutor(max_workers=args.jobs) as workers:
-        sites = sorted(set().union(*workers.map(inspect, sorted(commands))))
+        for observed_sites, observed_files in workers.map(inspect, sorted(commands)):
+            sites.update(observed_sites)
+            covered.update(observed_files)
+    sites = sorted(sites)
+    uncovered = strict_parameter_files - covered
+    for path in sorted(uncovered):
+        print(f'{path.relative_to(ROOT)}: missing production compile coverage for strict parameter checks')
 
     if args.diagnostic_inventory:
         args.diagnostic_inventory.write_text(''.join(
@@ -384,7 +412,7 @@ def main():
     for site in parameters:
         path, line, column, span, message = site
         first, last = (span[0], span[2]) if span else (line, line)
-        rejected = args.strict_u32_parameters or any(
+        rejected = args.strict_u32_parameters or path in strict_parameter_files or any(
             interval and interval.start <= last and first < interval.stop
             for interval in parameter_changed.get(path, ())
         )
@@ -510,7 +538,7 @@ def main():
     direct = check_builtin_locations()
     for location in direct:
         print(location)
-    return bool(failures or direct)
+    return bool(failures or direct or uncovered)
 
 
 if __name__ == '__main__':

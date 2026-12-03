@@ -368,6 +368,9 @@ jobs:
             --diagnostic-inventory integer-policy-diagnostics.txt \
             --signed-buffer-inventory unsigned-buffer-arithmetic.jsonl \
             --u32-parameter-inventory unsigned-32-parameters.jsonl \
+            --strict-u32-parameters-in src/runtime/http_cache.cc \
+            --strict-u32-parameters-in include/rut/runtime/http_cache.h \
+            --strict-u32-parameters-in include/rut/runtime/http_cache_connection.h \
             "${audit_args[@]}"
       - name: Compare range_int code generation with native integers
         if: matrix.compiler == 'clang' && matrix.shard == 1
