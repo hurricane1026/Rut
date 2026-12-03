@@ -564,15 +564,19 @@ inline u32 h2_synth_h1_request(const hpack::Header* hs, u32 n, u8* out, u32 cap)
     }
     if (method.len.value() == 0 || path.len.value() == 0) return 0;
 
-    u32 o = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> o;
     auto put = [&](const char* s, i64 len) -> bool {
-        if (len < 0 || o > cap || len > range_int{cap}.to<i64>() - range_int{o}.to<i64>())
-            return false;
-        range_int<0, __int128_t{UINT32_MAX} + 1> end;
-        if (!end.try_set(range_int{o}.to<i64>() + len)) return false;
-        const i64 start = range_int{o}.to<i64>();
-        for (i64 i = 0; i < len; i++) out[start + i] = byte_value(s[i]);
-        o = end.to<u32>();
+        decltype(o) size;
+        if (!size.try_set(len)) return false;
+        const auto kStart = o;
+        if (!o.try_set_at_most(o + size, range_int{cap})) return false;
+        u8* cursor = out + kStart.index();
+        const u8* const kEnd = out + o.index();
+        while (cursor < kEnd) {
+            *cursor = byte_value(*s);
+            cursor += range_constant<1>().index();
+            s += range_constant<1>().index();
+        }
         return true;
     };
     if (!put(method.ptr, method.len.value()) || !put(" ", 1) || !put(path.ptr, path.len.value()) ||
@@ -608,7 +612,7 @@ inline u32 h2_synth_h1_request(const hpack::Header* hs, u32 n, u8* out, u32 cap)
     }
     if (cookie_open && !put("\r\n", 2)) return 0;
     if (!put("\r\n", 2)) return 0;
-    return o;
+    return o.to<decltype(cap)>();
 }
 
 // Route-match values point into the HPACK decoder scratch, while JIT execution

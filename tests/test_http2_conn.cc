@@ -2246,6 +2246,32 @@ TEST(http2_conn, rate_limit_retry_after_header_is_encoded) {
     CHECK(found);
 }
 
+TEST(h2_serving, synth_request_respects_exact_and_insufficient_capacity) {
+    const hpack::Header headers[] = {
+        {lit_str(":method"), lit_str("GET")},
+        {lit_str(":path"), lit_str("/demo")},
+        {lit_str(":authority"), lit_str("example")},
+        {lit_str("x-test"), lit_str("v")},
+        {lit_str("cookie"), lit_str("a=1")},
+        {lit_str("cookie"), lit_str("b=2")},
+    };
+    constexpr char expected[] =
+        "GET /demo HTTP/1.1\r\nhost: example\r\nx-test: v\r\ncookie: a=1; b=2\r\n\r\n";
+    u8 output[sizeof(expected) + 1];
+    __builtin_memset(output, 0xa5, sizeof(output));
+    CHECK_EQ(h2_synth_h1_request(headers, 6, output, sizeof(expected) - 1), sizeof(expected) - 1);
+    CHECK(__builtin_memcmp(output, expected, sizeof(expected) - 1) == 0);
+    CHECK_EQ(output[sizeof(expected) - 1], 0xa5);
+
+    __builtin_memset(output, 0xa5, sizeof(output));
+    CHECK_EQ(h2_synth_h1_request(headers, 6, output, sizeof(expected) - 2), 0);
+    CHECK_EQ(output[sizeof(expected) - 2], 0xa5);
+    __builtin_memset(output, 0xa5, sizeof(output));
+    CHECK_EQ(h2_synth_h1_request(headers, 6, output, 7), 0);
+    CHECK(__builtin_memcmp(output, "GET ", 4) == 0);
+    for (i64 i = 4; i < 8; ++i) CHECK_EQ(output[i], 0xa5);
+}
+
 TEST(h2_serving, rate_limit_retry_after_header_failure_keeps_429) {
     struct RetryH2Loop {
         Http2Conn owned_h2;
