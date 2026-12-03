@@ -37,6 +37,11 @@
 
 namespace rut {
 
+[[nodiscard]] inline i64 monotonic_us_i64() {
+    i64 now = 0;
+    return try_u64_to_i64(monotonic_us(), &now) ? now : INT64_MAX;
+}
+
 struct H1TlsUpstream;
 
 struct RouteConfig;  // forward for per-request config pin below
@@ -2073,7 +2078,7 @@ struct ConnectionBase {
     // (the io_uring loop trims their dirty pages once idle for a few seconds).
     u8* recv_slice;
     // Last actual origin write, used only by the opt-in upload idle timeout.
-    u64 upstream_write_idle_progress_us = 0;
+    i64 upstream_write_idle_progress_us = 0;
     u8* send_slice;
     SliceBuffer recv_buf;
     SliceBuffer send_buf;

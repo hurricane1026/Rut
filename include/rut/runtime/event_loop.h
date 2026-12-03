@@ -210,7 +210,7 @@ public:
             c.upstream_write_idle_armed = true;
             c.upstream_write_idle_expiry_pending = false;
             c.upstream_write_idle_episode = c.upstream_episode;
-            c.upstream_write_idle_progress_us = monotonic_us();
+            c.upstream_write_idle_progress_us = monotonic_us_i64();
             self().timer.refresh(&c,
                                  c.request_config->upstreams[c.upstream_idx].write_timeout_seconds);
         }
@@ -254,17 +254,9 @@ public:
                     range_int{c.request_config->upstreams[c.upstream_idx].write_timeout_seconds}
                         .template to<i64>() *
                     1'000'000;
-                const u64 now = monotonic_us();
-                const u64 progress = c.upstream_write_idle_progress_us;
-                // RUT_INTEGER_RANGE: the ordered full-width timestamps have a u64 difference.
-                const u64 elapsed =
-                    now < progress ? 0 : static_cast<u64>(__int128_t{now} - __int128_t{progress});
-                i64 elapsed_signed = 0;
-                if (!try_u64_to_i64(elapsed, &elapsed_signed)) {
-                    disarm_upstream_write_idle(c);
-                    expire_upstream_write_idle(&self(), c);
-                    continue;
-                }
+                const i64 now = monotonic_us_i64();
+                const i64 progress = c.upstream_write_idle_progress_us;
+                const i64 elapsed_signed = now < progress ? 0 : now - progress;
                 if (elapsed_signed < limit) {
                     const i64 remaining = limit - elapsed_signed;
                     const u32 seconds = static_cast<u32>((remaining + 999'999) / 1'000'000);

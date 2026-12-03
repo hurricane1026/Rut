@@ -2306,7 +2306,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                         c.upstream_write_idle_episode == upstream_episode &&
                         c.upstream_episode == upstream_episode && c.upstream_fd == ss.fd &&
                         c.recv_buf.data() == ss.src)
-                        c.upstream_write_idle_progress_us = monotonic_us();
+                        c.upstream_write_idle_progress_us = monotonic_us_i64();
                 }
                 if (ss.remaining > 0) {
                     // Partial — re-submit remaining bytes

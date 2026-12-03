@@ -1699,8 +1699,10 @@ void write_idle_stalled_body(rut::test::TestCase* _tc,
         rig.loop->backend.active_upstream_episode[c->id] = c->upstream_episode;
     REQUIRE(rig.loop->submit_send_upstream(*c, c->recv_buf.data(), c->recv_buf.len()));
     REQUIRE(c->upstream_write_idle_armed);
-    u64 old = 0;
-    REQUIRE_FALSE(__builtin_sub_overflow(monotonic_us(), u64{2'000'000}, &old));
+    i64 old = 0;
+    u64 old_unsigned = 0;
+    REQUIRE_FALSE(__builtin_sub_overflow(monotonic_us(), u64{2'000'000}, &old_unsigned));
+    REQUIRE(try_u64_to_i64(old_unsigned, &old));
     c->upstream_write_idle_progress_us = old;
     // Free a bounded part of the origin receive queue and let the backend
     // report a real partial write while the logical send remains outstanding.

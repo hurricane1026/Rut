@@ -1695,7 +1695,7 @@ u32 EpollBackend::wait(
                                 c.upstream_write_idle_episode == upstream_episode &&
                                 c.upstream_episode == upstream_episode && c.upstream_fd == ss.fd &&
                                 c.recv_buf.data() == ss.src)
-                                c.upstream_write_idle_progress_us = monotonic_us();
+                                c.upstream_write_idle_progress_us = monotonic_us_i64();
                         }
                     } else if (nw < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
                         pending_retry = true;
