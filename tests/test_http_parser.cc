@@ -3810,6 +3810,24 @@ TEST(response_parser, connection_close) {
     CHECK_EQ(resp.content_length, 2u);
 }
 
+TEST(http_parser, rejects_lengths_outside_the_scanner_range) {
+    HttpParser request_parser{};
+    HttpResponseParser response_parser{};
+    ParsedRequest request;
+    ParsedResponse response;
+    const u8 byte = 'H';
+    const i64 too_large = i64{1} << 32;
+
+    CHECK_EQ(request_parser.parse(&byte, -1, &request), ParseStatus::Error);
+    CHECK_EQ(response_parser.parse(&byte, -1, &response), ParseStatus::Error);
+    CHECK_EQ(request_parser.parse(&byte, too_large, &request), ParseStatus::Error);
+    CHECK_EQ(response_parser.parse(&byte, too_large, &response), ParseStatus::Error);
+    CHECK_EQ(request_parser.parse(nullptr, 0, &request), ParseStatus::Incomplete);
+    CHECK_EQ(response_parser.parse(nullptr, 0, &response), ParseStatus::Incomplete);
+    CHECK_EQ(request_parser.header_end, 0);
+    CHECK_EQ(response_parser.header_end, 0);
+}
+
 TEST(response_parser, incomplete) {
     HttpResponseParser parser;
     ParsedResponse resp;

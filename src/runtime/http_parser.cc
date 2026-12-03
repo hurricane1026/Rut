@@ -339,10 +339,16 @@ static inline bool is_transfer_coding_token_char(u8 c) {
 // enough data. On ambiguous cases (could be incomplete or malformed),
 // falls back to find_header_end() to disambiguate.
 
-ParseStatus HttpParser::parse(const u8* buf, u32 len, ParsedRequest* req) {
-    const i64 input_length = range_int{len}.template to<i64>();
+// The SIMD scanners and the stored header-end cursor share a 32-bit offset.
+using Http1ScanLength = range_int<0, __int128_t{UINT32_MAX} + 1>;
+
+[[nodiscard]] ParseStatus HttpParser::parse(const u8* buf, i64 input_length, ParsedRequest* req) {
     header_end = 0;  // Clear on entry so stale values are never exposed on Incomplete/Error.
     req->reset();
+    Http1ScanLength scan_length;
+    if (UNLIKELY(!scan_length.try_set(input_length) || (input_length != 0 && !buf)))
+        return ParseStatus::Error;
+    const auto len = scan_length.to<decltype(header_end)>();
 
     // Quick check: need at least 4 bytes to try method matching.
     if (UNLIKELY(len < 4)) {
@@ -608,9 +614,14 @@ static inline void match_connection_response(const u8* val,
 // Response parser — single-pass
 // ============================================================================
 
-ParseStatus HttpResponseParser::parse(const u8* buf, u32 len, ParsedResponse* resp) {
-    const i64 input_length = range_int{len}.template to<i64>();
+[[nodiscard]] ParseStatus HttpResponseParser::parse(const u8* buf,
+                                                    i64 input_length,
+                                                    ParsedResponse* resp) {
     header_end = 0;
+    Http1ScanLength scan_length;
+    if (UNLIKELY(!scan_length.try_set(input_length) || (input_length != 0 && !buf)))
+        return ParseStatus::Error;
+    const auto len = scan_length.to<decltype(header_end)>();
 
     // Minimum: "HTTP/1.x NNN\r\n\r\n" = 17 bytes for an empty-header response.
     // But we need at least 12 to even begin parsing the status line.

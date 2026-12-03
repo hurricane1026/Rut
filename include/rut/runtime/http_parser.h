@@ -139,7 +139,7 @@ struct HttpParser {
 
     // Parse request-line + headers from buf[0..len).
     // On Complete, populates `req` and sets `header_end`.
-    ParseStatus parse(const u8* buf, u32 len, ParsedRequest* req);
+    [[nodiscard]] ParseStatus parse(const u8* buf, i64 len, ParsedRequest* req);
 };
 
 // Parsed HTTP response — all Str fields point into the original recv buffer.
@@ -195,7 +195,7 @@ struct HttpResponseParser {
 
     // Parse response status-line + headers from buf[0..len).
     // On Complete, populates `resp` and sets `header_end`.
-    ParseStatus parse(const u8* buf, u32 len, ParsedResponse* resp);
+    [[nodiscard]] ParseStatus parse(const u8* buf, i64 len, ParsedResponse* resp);
 };
 
 // --- Utility ---
