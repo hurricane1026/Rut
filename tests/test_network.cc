@@ -14920,15 +14920,16 @@ TEST(tls_iouring, fill_rejects_invalid_lengths_without_publishing_progress) {
     CHECK_EQ(consumed, 0);
     conn.tls_send_off = 9;
     conn.tls_send_len = 20;
-    u32 physical = 17;
-    CHECK_FALSE(tls_publish_consumed(conn, -1, &physical));
-    CHECK_FALSE(tls_publish_consumed(conn, INT64_MAX, &physical));
-    CHECK_FALSE(tls_publish_consumed(conn, 12, &physical));
+    CHECK_FALSE(tls_publish_consumed(conn, -1));
+    CHECK_FALSE(tls_publish_consumed(conn, INT64_MAX));
+    CHECK_FALSE(tls_publish_consumed(conn, 12));
     CHECK_EQ(conn.tls_send_off, 9u);
-    CHECK_EQ(physical, 17u);
-    CHECK(tls_publish_consumed(conn, 3, &physical));
+    CHECK(tls_publish_consumed(conn, 3));
     CHECK_EQ(conn.tls_send_off, 12u);
-    CHECK_EQ(physical, 3u);
+    CHECK(tls_publish_consumed(conn, 8));
+    CHECK_EQ(conn.tls_send_off, 20u);
+    CHECK_FALSE(tls_publish_consumed(conn, 1));
+    CHECK_EQ(conn.tls_send_off, 20u);
 }
 
 TEST(tls_iouring, closing_single_shot_defers_first_drain_and_keepalive_stays_capped) {

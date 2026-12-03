@@ -2437,13 +2437,14 @@ inline bool proxy_body_complete(const Connection& conn) {
 // forward-declared there. May close the connection — callers must re-check
 // tls_active before touching conn again.
 template <typename Loop>
-void proxy_tls_parked_drained(Loop* loop, Connection& conn, u32 newly) {
-    if (range_int{newly}.template to<i64>() > INT64_MAX - conn.resp_body_sent) {
+void proxy_tls_parked_drained(Loop* loop, Connection& conn, i64 newly) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> admitted;
+    if (!admitted.try_set(newly) || conn.resp_body_sent < 0 ||
+        !try_add_to(&conn.resp_body_sent, admitted.value())) {
         loop->close_conn(conn);
         return;
     }
-    conn.resp_body_sent += range_int{newly}.template to<i64>();
-    throttle_advance(conn, newly);
+    throttle_advance(conn, admitted.to<decltype(conn.tls_send_len)>());
     if (conn.tls_send_off < conn.tls_send_len) return;  // remainder still partial
     conn.upstream_send_len = conn.tls_send_len;
     // The multishot recv may have raced more body into upstream_recv_buf behind the

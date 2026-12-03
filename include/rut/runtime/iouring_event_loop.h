@@ -4106,8 +4106,7 @@ public:
             }
             i64 consumed = 0;
             const TlsFill kFs = tls_fill_output<Self>(this, c, buf, len, &consumed);
-            u32 physical = 0;
-            if (!tls_publish_consumed(c, consumed, &physical) ||
+            if (!tls_publish_consumed(c, consumed) ||
                 !tls_send_retry_has_driver<Self>(this, c, kFs)) {
                 close_conn(c);
                 return false;
