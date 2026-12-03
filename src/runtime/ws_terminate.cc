@@ -33,7 +33,7 @@ json::Document& ws_json_document() {
     if (!payload || !length.try_set(len) || path.len.value() > json::kMaxBytes ||
         (!path.ptr && path.len.value()))
         return false;
-    *input = {reinterpret_cast<const char*>(payload), length.to<u32>()};
+    *input = {reinterpret_cast<const char*>(payload), length.value()};
     return true;
 }
 
