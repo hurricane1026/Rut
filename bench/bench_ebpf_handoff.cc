@@ -212,7 +212,7 @@ bool number(const char* text, u32& out) {
 bool load_export(const char* prefix, const char* suffix, void* out, size_t size) {
     char path[4096];
     const int kLength = snprintf(path, sizeof(path), "%s.%s", prefix, suffix);
-    if (kLength < 0 || kLength >= i64{sizeof(path)}) return false;
+    if (kLength < 0 || kLength >= range_constant<sizeof(path)>().value()) return false;
     const int kFd = open(path, O_RDONLY | O_CLOEXEC);
     if (kFd < 0) return false;
     auto* cursor = reinterpret_cast<u8*>(out);

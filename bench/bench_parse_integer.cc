@@ -85,7 +85,9 @@ int main() {
                 bool neg = (rng() % 4) == 0;
                 int count =
                     snprintf(e.text, sizeof(e.text), "%s%" PRIu64 "", neg ? "-" : "", value);
-                e.len = uint32_t(count);
+                rut::range_int<0, sizeof(Entry::text)> length;
+                if (!length.try_set(count)) return 1;
+                e.len = length.to<decltype(e.len)>();
                 if (set == 4) {
                     const char* bad[] = {"",
                                          "+",
@@ -101,7 +103,8 @@ int main() {
                                          "+-1",
                                          "123e4"};
                     const char* text = bad[rng() % (sizeof(bad) / sizeof(bad[0]))];
-                    e.len = uint32_t(strlen(text));
+                    if (!length.try_set(strlen(text))) return 1;
+                    e.len = length.to<decltype(e.len)>();
                     memcpy(e.text, text, e.len);
                 }
                 if (set == 5) {
@@ -133,7 +136,8 @@ int main() {
                         for (auto& e : entries) {
                             int64_t value = 0;
                             bool ok = functions[which](e.text, e.len, &value);
-                            checksum += ok ? uint64_t(value) : 13;
+                            // Negative values contribute modulo 2^64 to the checksum.
+                            checksum = rut::wrapping_add<uint64_t>(checksum, ok ? value : 13);
                         }
                     double elapsed = now() - start;
                     if (elapsed < best) best = elapsed;

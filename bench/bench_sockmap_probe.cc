@@ -144,7 +144,7 @@ void body_templates(bpf_insn (&parser)[22], bpf_insn (&verdict)[31]) {
 bool artifact(const char* prefix, const char* suffix, void* bytes, size_t size, bool writing) {
     char path[4096];
     int length = snprintf(path, sizeof(path), "%s.%s.bpf", prefix, suffix);
-    if (length < 0 || length >= i64{sizeof(path)}) {
+    if (length < 0 || length >= range_constant<sizeof(path)>().value()) {
         errno = ENAMETOOLONG;
         return false;
     }

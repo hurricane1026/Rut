@@ -210,7 +210,7 @@ bool accept_pair(int client, u16 origin_port) {
     for (auto& dir : pair.directions) {
         if (use_splice) {
             if (pipe2(dir.pipe_fds, O_NONBLOCK | O_CLOEXEC) != 0 ||
-                fcntl(dir.pipe_fds[1], F_SETPIPE_SZ, kBatch) < int{kBatch})
+                fcntl(dir.pipe_fds[1], F_SETPIPE_SZ, kBatch) < range_constant<kBatch>().to<int>())
                 return false;
         } else {
             dir.bytes = pool.alloc_bulk();
