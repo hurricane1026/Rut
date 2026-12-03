@@ -9221,6 +9221,43 @@ TEST(jit, guard_path_regex_match) {
     tc.destroy();
 }
 
+TEST(jit, vectorscan_matches_supports_patterns_longer_than_capture_limit) {
+    if (!rut_helper_regex_backend_available()) SKIP("vectorscan backend not available");
+    const std::string pattern = "/" + std::string(1100, 'a');
+    const std::string source = "route GET \"/\" { if req.path.matches(re\"" + pattern +
+                               "\") { return 200 } else { return 404 } }";
+    auto tokens = lex({source.data(), source.size()});
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    REQUIRE(handler);
+    const std::string request = "GET " + pattern + " HTTP/1.1\r\nHost: local\r\n\r\n";
+    const auto normal = HandlerResult::unpack(handler(
+        nullptr, nullptr, reinterpret_cast<const u8*>(request.data()), request.size(), nullptr));
+    CHECK_EQ(normal.status_code, 200);
+    const auto unmatched =
+        HandlerResult::unpack(handler(nullptr,
+                                      nullptr,
+                                      reinterpret_cast<const u8*>(kGetRootRequest),
+                                      sizeof(kGetRootRequest) - 1,
+                                      nullptr));
+    CHECK_EQ(unmatched.status_code, 404);
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, regex_slot_growth_preserves_entries_and_rejects_overflow) {
     JitEngine engine;
     auto* first = engine.alloc_regex_slot();

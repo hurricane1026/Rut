@@ -844,16 +844,17 @@ struct Ctx {
     }
 
     LLVMValueRef make_regex_db_load(Str pattern, bool capture = false) {
-        range_int<1, 1025> pattern_length;
-        if (!pattern.ptr || !pattern_length.try_set(pattern.len.value())) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> pattern_length;
+        if (!pattern.ptr || !pattern_length.try_set(pattern.len.value()) ||
+            (capture && (pattern_length == 0 || pattern_length > 1024))) {
             failed = true;
             return LLVMGetUndef(ptr_ty);
         }
         for (u32 i = 0; i < regex_global_count; i++) {
             const Str cached = regex_globals[i].pattern;
-            if (regex_globals[i].capture == capture && cached.len.value() == pattern.len.value() &&
-                (pattern.len.value() == 0 ||
-                 memcmp(cached.ptr, pattern.ptr, pattern.len.to_u64()) == 0)) {
+            if (regex_globals[i].capture == capture && cached.len.value() == pattern_length &&
+                (pattern_length == 0 ||
+                 memcmp(cached.ptr, pattern.ptr, pattern_length.to_u64()) == 0)) {
                 return LLVMBuildLoad2(builder, ptr_ty, regex_globals[i].db_global, "regex.db");
             }
         }
