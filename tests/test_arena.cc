@@ -1689,6 +1689,29 @@ TEST(response_body_chain, signed_direct_write_extent_rejects_invalid_lengths_ato
     CHECK_EQ(node, 16u);
 }
 
+TEST(response_body_chain, invalid_tail_length_has_no_write_capacity) {
+    SlicePool pool;
+    REQUIRE(pool.init(4).has_value());
+    ResponseBodyChain chain;
+    REQUIRE(chain.reserve_tail(pool));
+    const auto capacity = chain.write_avail(pool);
+    REQUIRE(capacity > 0);
+    auto* const original_tail = chain.tail;
+    const auto original_available = pool.available();
+    chain.tail->len = UINT32_MAX;
+    CHECK_LT(chain.write_avail(pool), 0);
+    const u8 byte = 0x5a;
+    CHECK_FALSE(chain.append(pool, &byte, 1));
+    CHECK_FALSE(chain.reserve_tail(pool));
+    CHECK_EQ(chain.tail, original_tail);
+    CHECK_EQ(chain.size, 0);
+    CHECK_EQ(pool.available(), original_available);
+    chain.tail->len = 0;
+    CHECK_EQ(chain.write_avail(pool), capacity);
+    chain.release();
+    pool.destroy();
+}
+
 TEST(response_body_chain, rejected_direct_write_preserves_logical_and_physical_extents) {
     SlicePool pool;
     REQUIRE(pool.init(4).has_value());

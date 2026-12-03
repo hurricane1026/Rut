@@ -2000,8 +2000,10 @@ public:
                 ? 0
                 : c.buffered_response_bulk_after();
         if (!c.response_body_tail.reserve_tail(pool, bulk_after)) return false;
-        const u32 avail = c.response_body_tail.write_avail(pool);
-        const u32 len = avail < kBodyRoom ? avail : kBodyRoom;
+        range_int<1, __int128_t{SlicePool::kBulkSliceSize} + 1> available;
+        if (!available.try_set(c.response_body_tail.write_avail(pool))) return false;
+        const auto len =
+            available.min(range_int{kBodyRoom}).to<decltype(ChainDirectRecvOwner::len)>();
         if (len == 0) return false;
         u8* dst = c.response_body_tail.write_ptr(pool);
         if (!backend.add_recv_upstream_direct(c.upstream_fd, c.id, c.upstream_episode, dst, len))

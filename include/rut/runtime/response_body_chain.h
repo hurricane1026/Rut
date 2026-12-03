@@ -114,6 +114,7 @@ struct ResponseBodyChain {
             return false;
         if (len == 0) return true;
         const i64 spare = write_avail(pool);
+        if (spare < 0) return false;
         i64 missing = len > spare ? len - spare : 0;
         Node* first = nullptr;
         Node* last = nullptr;
@@ -216,7 +217,11 @@ struct ResponseBodyChain {
     // The reserved node is otherwise ordinary: sent and reclaimed exactly
     // like one built by append().
     [[nodiscard]] bool reserve_tail(SlicePool& pool, i64 bulk_after = kBulkAfterPlaintext) {
-        if (tail && payload_capacity(pool, tail) > tail->len) return true;
+        if (tail) {
+            const i64 available = write_avail(pool);
+            if (available < 0) return false;
+            if (available > 0) return true;
+        }
         if (owner && owner != &pool) return false;
         const bool reuse = size >= bulk_after && recycled != nullptr;
         u32 previous_dirty = 0;
@@ -250,10 +255,9 @@ struct ResponseBodyChain {
     [[nodiscard]] u8* write_ptr(const SlicePool&) const {
         return tail ? payload(tail) + range_int{tail->len}.template to<i64>() : nullptr;
     }
-    u32 write_avail(const SlicePool& pool) const {
-        return tail ? u32(range_int{payload_capacity(pool, tail)}.template to<i64>() -
-                          range_int{tail->len}.template to<i64>())
-                    : 0;
+    [[nodiscard]] i64 write_avail(const SlicePool& pool) const {
+        if (!tail) return 0;
+        return (range_int{payload_capacity(pool, tail)} - range_int{tail->len}).value();
     }
 
     // Allow one extra byte so a completion can report a body overrun. Once
