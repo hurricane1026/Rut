@@ -95,68 +95,63 @@ static constexpr u64 u64_lit(const char* s) {
 // ============================================================================
 // Method parsing — direct pattern match, no scan loop needed.
 // Caller passes buf pointing to start of request line.
-// Returns method + advances pos past the method + space.
-// Returns Unknown on failure without modifying pos.
+// The cursor is after the method and its separating space on success.
 // ============================================================================
 
-static inline HttpMethod parse_method_direct(const u8* buf, u32 end, u32& pos) {
-    if (UNLIKELY(end < 4)) return HttpMethod::Unknown;
+struct ParsedMethod {
+    HttpMethod method = HttpMethod::Unknown;
+    range_int<0, 9> cursor;
+};
+
+[[nodiscard]] static inline ParsedMethod parse_method_direct(const u8* buf, i64 end) {
+    if (UNLIKELY(end < 4)) return {};
 
     // Fast path: load first 4 bytes and dispatch
     u32 v4 = load_u32(buf);
 
     // 3-byte methods: "GET " or "PUT "
     if (v4 == u32_lit('G', 'E', 'T', ' ')) {
-        pos = 4;
-        return HttpMethod::GET;
+        return {HttpMethod::GET, range_constant<4>()};
     }
     if (v4 == u32_lit('P', 'U', 'T', ' ')) {
-        pos = 4;
-        return HttpMethod::PUT;
+        return {HttpMethod::PUT, range_constant<4>()};
     }
 
     // 4-byte methods: "POST" + ' ' or "HEAD" + ' '
-    if (UNLIKELY(end < 5)) return HttpMethod::Unknown;
+    if (UNLIKELY(end < 5)) return {};
     if (v4 == u32_lit('P', 'O', 'S', 'T') && buf[4] == ' ') {
-        pos = 5;
-        return HttpMethod::POST;
+        return {HttpMethod::POST, range_constant<5>()};
     }
     if (v4 == u32_lit('H', 'E', 'A', 'D') && buf[4] == ' ') {
-        pos = 5;
-        return HttpMethod::HEAD;
+        return {HttpMethod::HEAD, range_constant<5>()};
     }
 
     // 5-byte methods
-    if (UNLIKELY(end < 6)) return HttpMethod::Unknown;
+    if (UNLIKELY(end < 6)) return {};
     if (v4 == u32_lit('P', 'A', 'T', 'C') && buf[4] == 'H' && buf[5] == ' ') {
-        pos = 6;
-        return HttpMethod::PATCH;
+        return {HttpMethod::PATCH, range_constant<6>()};
     }
     if (v4 == u32_lit('T', 'R', 'A', 'C') && buf[4] == 'E' && buf[5] == ' ') {
-        pos = 6;
-        return HttpMethod::TRACE;
+        return {HttpMethod::TRACE, range_constant<6>()};
     }
 
     // 6-byte method: "DELETE"
-    if (UNLIKELY(end < 7)) return HttpMethod::Unknown;
+    if (UNLIKELY(end < 7)) return {};
     if (v4 == u32_lit('D', 'E', 'L', 'E') && buf[4] == 'T' && buf[5] == 'E' && buf[6] == ' ') {
-        pos = 7;
-        return HttpMethod::DELETE;
+        return {HttpMethod::DELETE, range_constant<7>()};
     }
 
     // 7-byte methods: "OPTIONS" or "CONNECT"
-    if (UNLIKELY(end < 8)) return HttpMethod::Unknown;
+    if (UNLIKELY(end < 8)) return {};
     u32 hi = load_u32(buf + 4);
     if (v4 == u32_lit('O', 'P', 'T', 'I') && hi == u32_lit('O', 'N', 'S', ' ')) {
-        pos = 8;
-        return HttpMethod::OPTIONS;
+        return {HttpMethod::OPTIONS, range_constant<8>()};
     }
     if (v4 == u32_lit('C', 'O', 'N', 'N') && hi == u32_lit('E', 'C', 'T', ' ')) {
-        pos = 8;
-        return HttpMethod::CONNECT;
+        return {HttpMethod::CONNECT, range_constant<8>()};
     }
 
-    return HttpMethod::Unknown;
+    return {};
 }
 
 // ============================================================================
@@ -167,18 +162,6 @@ static inline HttpMethod parse_method_direct(const u8* buf, u32 end, u32& pos) {
 static constexpr u64 kHttp11 = u64_lit("HTTP/1.1");
 static constexpr u64 kHttp10 = u64_lit("HTTP/1.0");
 static constexpr u16 kCRLF = u16{'\r'} | (u16{'\n'} << 8);
-
-// ============================================================================
-// Inline fast-path scanners for short data
-// These avoid function call overhead for typical short header names/values.
-// Fall through to SIMD for long data.
-// ============================================================================
-
-// Header name: go straight to SIMD. Even for short names (~10 bytes),
-// one vector load + compare + movemask is faster than 10 scalar table lookups.
-static inline u32 fast_scan_header_name(const u8* buf, u32 pos, u32 end) {
-    return simd::scan_header_name(buf, pos, end);
-}
 
 // ============================================================================
 // Semantic header matching — first-byte + length dispatch
@@ -376,7 +359,9 @@ ParseStatus HttpParser::parse(const u8* buf, u32 len, ParsedRequest* req) {
     // --- Request line: METHOD SP URI SP HTTP/1.x CRLF ---
 
     // Method — direct pattern match
-    req->method = parse_method_direct(buf, len, pos);
+    const auto method = parse_method_direct(buf, input_length);
+    req->method = method.method;
+    pos = method.cursor.to<decltype(pos)>();
     if (UNLIKELY(req->method == HttpMethod::Unknown)) goto maybe_incomplete;
 
     // URI — SIMD scan for space within full buffer. The same pass also
@@ -457,13 +442,12 @@ ParseStatus HttpParser::parse(const u8* buf, u32 len, ParsedRequest* req) {
 
         // Header name — inline fast path
         u32 name_start = pos;
-        u32 colon_pos = fast_scan_header_name(buf, pos, len);
+        const auto colon_pos = range_int{simd::scan_header_name(buf, pos, len)};
         if (UNLIKELY(colon_pos == UINT32_MAX)) goto maybe_incomplete;
         u32 name_len;
-        if (UNLIKELY(colon_pos == name_start ||
-                     !(range_int(colon_pos) - range_int(name_start)).to(&name_len)))
+        if (UNLIKELY(colon_pos == name_start || !(colon_pos - range_int{name_start}).to(&name_len)))
             return ParseStatus::Error;
-        pos = (range_int(colon_pos) + range_int<1, 2>{}).min(range_int(len)).to<u32>();
+        pos = (colon_pos + range_constant<1>()).min(range_int{len}).to<decltype(pos)>();
         const u32 raw_value_start = pos;
 
         // Skip OWS — hot path: single space after colon
@@ -725,13 +709,12 @@ ParseStatus HttpResponseParser::parse(const u8* buf, u32 len, ParsedResponse* re
 
         // Header name
         u32 name_start = pos;
-        u32 colon_pos = fast_scan_header_name(buf, pos, len);
+        const auto colon_pos = range_int{simd::scan_header_name(buf, pos, len)};
         if (UNLIKELY(colon_pos == UINT32_MAX)) goto maybe_incomplete;
         u32 name_len;
-        if (UNLIKELY(colon_pos == name_start ||
-                     !(range_int(colon_pos) - range_int(name_start)).to(&name_len)))
+        if (UNLIKELY(colon_pos == name_start || !(colon_pos - range_int{name_start}).to(&name_len)))
             return ParseStatus::Error;
-        pos = (range_int(colon_pos) + range_int<1, 2>{}).min(range_int(len)).to<u32>();
+        pos = (colon_pos + range_constant<1>()).min(range_int{len}).to<decltype(pos)>();
         const u32 raw_value_start = pos;
 
         // Skip OWS
