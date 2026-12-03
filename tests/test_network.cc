@@ -37866,15 +37866,17 @@ TEST(access_log, request_complete_writes_entry) {
     c->downstream_req_size = -1;
     c->req_content_length = -1;
     c->capture_header_len = 1;
-    on_request_complete<SmallLoop>(&loop, *c, 201, 0);
-    AccessLogEntry negative_entry{};
-    REQUIRE(ring.pop(negative_entry));
-    CHECK_EQ(negative_entry.req_size, 0u);
-    CaptureEntry negative_cap{};
-    REQUIRE(capture.pop(negative_cap));
-    CHECK_EQ(negative_cap.req_content_length, 0u);
-    CHECK_EQ(negative_cap.resp_status, 201u);
-    CHECK_EQ(negative_cap.raw_header_len, 1u);
+    on_request_complete<SmallLoop>(&loop, *c, 201, i64{UINT32_MAX} + 11);
+    AccessLogEntry second_entry{};
+    REQUIRE(ring.pop(second_entry));
+    CHECK_EQ(second_entry.req_size, 0u);
+    CHECK_EQ(second_entry.resp_size, UINT32_MAX);
+    CaptureEntry second_cap{};
+    REQUIRE(capture.pop(second_cap));
+    CHECK_EQ(second_cap.req_content_length, 0u);
+    CHECK_EQ(second_cap.resp_content_length, UINT32_MAX);
+    CHECK_EQ(second_cap.resp_status, 201u);
+    CHECK_EQ(second_cap.raw_header_len, 1u);
 }
 
 // === Task5: Early upstream response during body streaming ===

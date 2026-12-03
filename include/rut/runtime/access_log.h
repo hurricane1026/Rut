@@ -78,10 +78,12 @@ static_assert(alignof(AccessLogTargetSnapshot) == 4);
 // State zero remains available only for legacy/manual callers. Access-enabled production
 // completions publish an explicit nonzero target state.
 struct AccessLogEntry {
+    using Bytes = u32;  // RUT_32BIT: ABI 192-byte access-log ring record layout.
+
     u64 timestamp_us;  // microseconds since epoch (clock_realtime)
     u32 duration_us;   // request processing time
-    u32 req_size;      // request size (full message until parser available)
-    u32 resp_size;     // response size (full message until parser available)
+    Bytes req_size;    // request size (full message until parser available)
+    Bytes resp_size;   // response size (full message until parser available)
     u32 upstream_us;   // upstream latency (0 if no proxy)
     u32 addr;          // client IPv4 (network byte order)
     u16 status;        // HTTP status code

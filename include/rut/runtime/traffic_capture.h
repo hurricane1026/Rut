@@ -17,21 +17,22 @@ namespace rut {
 // Layout: 64 bytes metadata + 8192 bytes raw headers = 8256 bytes per entry.
 
 struct CaptureEntry {
+    using ContentLength = u32;  // RUT_32BIT: PROTOCOL RUTCAP01 capture record layout.
     static constexpr u32 kMaxHeaderLen = 8192;
 
     // --- Metadata (64 bytes) ---
-    u64 timestamp_us;         // 8  — realtime_us() at capture
-    u32 req_content_length;   // 4  — request body size (not captured)
-    u32 resp_content_length;  // 4  — response body size
-    u16 resp_status;          // 2  — HTTP response status code
-    u16 raw_header_len;       // 2  — actual bytes in raw_headers[]
-    u8 method;                // 1  — LogHttpMethod enum
-    u8 shard_id;              // 1  — which shard captured this
-    u8 flags;                 // 1  — reserved (truncated, etc.)
-    u8 _pad;                  // 1  — alignment
-    char upstream_name[32];   // 32 — upstream target name (null-terminated)
-    u16 peer_port;            // 2  — peer source port (host order)
-    u8 _reserved[6];          // 6  — future use
+    u64 timestamp_us;                   // 8  — realtime_us() at capture
+    ContentLength req_content_length;   // 4  — request body size (not captured)
+    ContentLength resp_content_length;  // 4  — response body size
+    u16 resp_status;                    // 2  — HTTP response status code
+    u16 raw_header_len;                 // 2  — actual bytes in raw_headers[]
+    u8 method;                          // 1  — LogHttpMethod enum
+    u8 shard_id;                        // 1  — which shard captured this
+    u8 flags;                           // 1  — reserved (truncated, etc.)
+    u8 _pad;                            // 1  — alignment
+    char upstream_name[32];             // 32 — upstream target name (null-terminated)
+    u16 peer_port;                      // 2  — peer source port (host order)
+    u8 _reserved[6];                    // 6  — future use
     // Total metadata: 64 bytes
 
     // --- Raw request headers (method line + headers + \r\n\r\n) ---

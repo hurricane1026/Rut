@@ -3082,21 +3082,8 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
         loop->metrics->on_request_complete(kDurationUs);
     }
 
-    const u32 resp_size_u32 =
-        resp_size < 0
-            ? 0u
-            : range_int{resp_size}.max(range_int(u32{0})).min(range_int(UINT32_MAX)).to<u32>();
-    const u32 req_size_u32 = conn.downstream_req_size < 0 ? 0u
-                                                          : range_int{conn.downstream_req_size}
-                                                                .max(range_int(u32{0}))
-                                                                .min(range_int(UINT32_MAX))
-                                                                .to<u32>();
-    const u32 req_content_length_u32 = conn.req_content_length < 0
-                                           ? 0u
-                                           : range_int{conn.req_content_length}
-                                                 .max(range_int(u32{0}))
-                                                 .min(range_int(UINT32_MAX))
-                                                 .to<u32>();
+    constexpr auto kMaxRecordedBytes = range_constant<UINT32_MAX>();
+    const auto kResponseBytes = range_int{resp_size}.max(range_constant<0>());
     const bool legacy_access_log_enabled = loop->access_log != nullptr;
     const bool live_access_log_enabled = loop->live_access_log != nullptr;
     if (legacy_access_log_enabled && live_access_log_enabled) {
@@ -3108,8 +3095,11 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
         entry.status = status;
         entry.method = conn.req_method;
         entry.shard_id = conn.shard_id;
-        entry.resp_size = resp_size_u32;
-        entry.req_size = req_size_u32;
+        entry.resp_size = kResponseBytes.min(kMaxRecordedBytes).to<AccessLogEntry::Bytes>();
+        entry.req_size = range_int{conn.downstream_req_size}
+                             .max(range_constant<0>())
+                             .min(kMaxRecordedBytes)
+                             .to<AccessLogEntry::Bytes>();
         entry.addr = conn.peer_addr;
         entry.upstream_us = conn.upstream_us;
         // Every access-enabled production entry uses an explicit state. A snapshot must belong
@@ -3179,8 +3169,12 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
         auto* cap = cap_entry;
         __builtin_memset(cap, 0, sizeof(*cap));
         cap->timestamp_us = realtime_us();
-        cap->req_content_length = req_content_length_u32;
-        cap->resp_content_length = resp_size_u32;
+        cap->req_content_length = range_int{conn.req_content_length}
+                                      .max(range_constant<0>())
+                                      .min(kMaxRecordedBytes)
+                                      .to<CaptureEntry::ContentLength>();
+        cap->resp_content_length =
+            kResponseBytes.min(kMaxRecordedBytes).to<CaptureEntry::ContentLength>();
         cap->resp_status = status;
         cap->raw_header_len = conn.capture_header_len;
         cap->peer_port = conn.peer_port;
