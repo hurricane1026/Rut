@@ -8,17 +8,28 @@ namespace rut {
 namespace detail {
 
 // Only physical extents may change before a receive completion is accepted.
-[[nodiscard]] constexpr bool record_direct_write_extent(
-    u64 begin, u64 address, u32 capacity, u32 count, u32& tail_dirty, u32& node_dirty) {
+// The physical marks are packed in a slice node; their width follows the
+// fixed-size slice-node layout, while calculations use signed bounds.
+using PhysicalExtent = u32;  // RUT_32BIT: ABI packed response-body slice node.
+[[nodiscard]] constexpr bool record_direct_write_extent(u64 begin,
+                                                        u64 address,
+                                                        i64 capacity,
+                                                        i64 count,
+                                                        PhysicalExtent* tail_dirty,
+                                                        PhysicalExtent* node_dirty) {
     if (address < begin) return false;
     u64 raw_offset = 0;
-    if (sub_overflow(address, begin, &raw_offset) || raw_offset > capacity) return false;
-    const u32 kOffset = static_cast<u32>(raw_offset);
-    u32 kEnd = 0;
-    if (add_overflow(kOffset, count, &kEnd)) return false;
-    if (kEnd > capacity) return false;
-    if (kEnd > tail_dirty) tail_dirty = kEnd;
-    if (kEnd > node_dirty) node_dirty = kEnd;
+    if (sub_overflow(address, begin, &raw_offset)) return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_capacity, bounded_count, offset;
+    if (!bounded_capacity.try_set(capacity) || !bounded_count.try_set(count) ||
+        !offset.try_set(raw_offset))
+        return false;
+    const auto end = offset + bounded_count;
+    range_int<0, __int128_t{UINT32_MAX} + 1> accepted_end;
+    if (!accepted_end.try_set_at_most(end, bounded_capacity)) return false;
+    const auto physical_end = accepted_end.to<PhysicalExtent>();
+    if (physical_end > *tail_dirty) *tail_dirty = physical_end;
+    if (physical_end > *node_dirty) *node_dirty = physical_end;
     return true;
 }
 
@@ -290,14 +301,17 @@ struct ResponseBodyChain {
     // logical response. Only the current tail can have a direct recv in flight:
     // complete-buffered responses do not consume or send body nodes while the
     // origin recv is active, and close defers chain release until its CQE drains.
-    bool record_direct_write(Node* node, const u8* ptr, u32 n, const SlicePool& pool) {
+    [[nodiscard]] bool record_direct_write(Node* node,
+                                           const u8* ptr,
+                                           i64 n,
+                                           const SlicePool& pool) {
         if (!node || node != tail || !ptr) return false;
         return detail::record_direct_write_extent(reinterpret_cast<u64>(payload(node)),
                                                   reinterpret_cast<u64>(ptr),
                                                   payload_capacity(pool, node),
                                                   n,
-                                                  tail_dirty_end,
-                                                  node->dirty_end);
+                                                  &tail_dirty_end,
+                                                  &node->dirty_end);
     }
 
 private:

@@ -1649,6 +1649,19 @@ TEST(response_body_chain, direct_dirty_extent_is_zeroed_without_logical_commit) 
     pool.destroy();
 }
 
+TEST(response_body_chain, signed_direct_write_extent_rejects_invalid_lengths_atomically) {
+    detail::PhysicalExtent tail = 3;
+    detail::PhysicalExtent node = 4;
+    CHECK_FALSE(detail::record_direct_write_extent(100, 100, -1, 0, &tail, &node));
+    CHECK_FALSE(detail::record_direct_write_extent(100, 100, 16, -1, &tail, &node));
+    CHECK_FALSE(detail::record_direct_write_extent(100, 100, 16, INT64_MAX, &tail, &node));
+    CHECK_EQ(tail, 3u);
+    CHECK_EQ(node, 4u);
+    CHECK(detail::record_direct_write_extent(100, 105, 16, 11, &tail, &node));
+    CHECK_EQ(tail, 16u);
+    CHECK_EQ(node, 16u);
+}
+
 TEST(response_body_chain, rejected_direct_write_preserves_logical_and_physical_extents) {
     SlicePool pool;
     REQUIRE(pool.init(4).has_value());

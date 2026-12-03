@@ -140,7 +140,7 @@ consteval bool direct_write_extent_contract() {
                 kOffset <= kCapacity &&
                 kCount <= (range_int(kCapacity) - range_int(static_cast<u32>(kOffset))).value();
             if (detail::record_direct_write_extent(
-                    kBegin, kAddress, kCapacity, kCount, tail_dirty, node_dirty) != kValid)
+                    kBegin, kAddress, kCapacity, kCount, &tail_dirty, &node_dirty) != kValid)
                 return false;
             u64 kEnd = 0;
             if (kValid && add_overflow(kOffset, static_cast<u64>(kCount), &kEnd)) return false;
