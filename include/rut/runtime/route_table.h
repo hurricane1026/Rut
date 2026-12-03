@@ -831,7 +831,7 @@ struct RouteConfig {
     }
 
     bool has_pre_route_metadata() const {
-        for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++)
+        for (i64 i = 0; i < kStrictLocalResponseMethodSlots; i++)
             if (pre_route_policy_ids[i] != 0) return true;
         return false;
     }
@@ -840,7 +840,7 @@ struct RouteConfig {
     // pool owned solely by pre-route/exact selectors must not turn a route miss
     // into a configured unmatched response.
     bool has_unmatched_metadata() const {
-        for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++)
+        for (i64 i = 0; i < kStrictLocalResponseMethodSlots; i++)
             if (unmatched_policy_ids[i] != 0) return true;
         return false;
     }
@@ -861,7 +861,7 @@ struct RouteConfig {
 
 private:
     bool has_slash_normalized_exact_strict_local_response_inventory_validated() const {
-        for (u32 i = 0; i < exact_strict_local_response_binding_count; i++)
+        for (i64 i = 0; i < exact_strict_local_response_binding_count; i++)
             if (exact_strict_local_response_bindings[i].path_view == ExactPathView::SlashNormalized)
                 return true;
         return false;
@@ -907,7 +907,7 @@ public:
                     exact_count_signed)))
             return false;
         bool referenced[kMaxStrictLocalResponsePolicies]{};
-        for (u32 i = 0; i < strict_local_response_policy_count; i++) {
+        for (i64 i = 0; i < strict_local_response_policy_count; i++) {
             const auto& policy = strict_local_response_policies[i];
             if (!strict_local_response_bytes_owned(policy.reason) ||
                 !strict_local_response_bytes_owned(policy.content_type) ||
@@ -916,13 +916,13 @@ public:
                 return false;
             if (!strict_local_response_policy_spec_valid_for_internal_propagation(policy))
                 return false;
-            for (u32 prior = 0; prior < i; prior++)
+            for (i64 prior = 0; prior < i; prior++)
                 if (strict_local_response_policy_spec_equal(strict_local_response_policies[prior],
                                                             policy))
                     return false;
         }
         if (pre_route_policy_ids[kRouteMethodAny] != 0) return false;
-        for (u32 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++) {
+        for (i64 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++) {
             const u16 id = pre_route_policy_ids[slot];
             if (id == 0) continue;
             if (id > strict_local_response_policy_count) return false;
@@ -932,7 +932,7 @@ public:
                 return false;
             referenced[range_int{id}.template to<i64>() - 1] = true;
         }
-        for (u32 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
+        for (i64 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
             const u16 id = unmatched_policy_ids[slot];
             if (id == 0) continue;
             if (id > strict_local_response_policy_count) return false;
@@ -948,7 +948,7 @@ public:
             strict_local_response_policies[range_int{head_id}.template to<i64>() - 1].head_mode !=
                 StrictLocalResponseHeadMode::SuppressBody)
             return false;
-        for (u32 i = 0; i < exact_count; i++) {
+        for (i64 i = 0; i < exact_count; i++) {
             const auto& binding = exact_strict_local_response_bindings[i];
             if (!exact_strict_local_response_binding_shape_valid(binding) ||
                 binding.policy_id > strict_local_response_policy_count)
@@ -959,7 +959,7 @@ public:
                 strict_local_response_policies[range_int{binding.policy_id}.template to<i64>() - 1]
                         .head_mode != StrictLocalResponseHeadMode::SuppressBody)
                 return false;
-            for (u32 prior = 0; prior < i; prior++) {
+            for (i64 prior = 0; prior < i; prior++) {
                 const auto& other = exact_strict_local_response_bindings[prior];
                 if (binding.method == other.method && binding.path_view == other.path_view &&
                     binding.path_len == other.path_len &&
@@ -968,7 +968,7 @@ public:
             }
             referenced[range_int{binding.policy_id}.template to<i64>() - 1] = true;
         }
-        for (u32 i = 0; i < strict_local_response_policy_count; i++)
+        for (i64 i = 0; i < strict_local_response_policy_count; i++)
             if (!referenced[i]) return false;
         return true;
     }
@@ -1049,13 +1049,13 @@ private:
             route_method_slot_from_key(method_key) == kRouteMethodSlotInvalid)
             return 0;
         auto match_method = [&](u8 wanted) -> u16 {
-            for (u32 i = 0; i < exact_strict_local_response_binding_count; i++) {
+            for (i64 i = 0; i < exact_strict_local_response_binding_count; i++) {
                 const auto& binding = exact_strict_local_response_bindings[i];
                 if (binding.path_view != ExactPathView::Raw || binding.method != wanted ||
                     raw_target.len.value() < range_int{binding.path_len}.to<i64>())
                     continue;
                 bool equal = true;
-                for (u32 byte = 0; byte < binding.path_len; byte++)
+                for (i64 byte = 0; byte < binding.path_len; byte++)
                     equal &= raw_target.ptr[byte] == binding.path[byte];
                 if (!equal) continue;
                 if (raw_target.len.value() == binding.path_len ||
@@ -1113,13 +1113,13 @@ private:
 
         auto match = [&](ExactPathView view, u8 wanted) -> u16 {
             const Str target = view == ExactPathView::Raw ? raw_target : slash_normalized_path;
-            for (u32 i = 0; i < exact_strict_local_response_binding_count; i++) {
+            for (i64 i = 0; i < exact_strict_local_response_binding_count; i++) {
                 const auto& binding = exact_strict_local_response_bindings[i];
                 if (binding.path_view != view || binding.method != wanted ||
                     target.len.value() < range_int{binding.path_len}.to<i64>())
                     continue;
                 bool equal = true;
-                for (u32 byte = 0; byte < binding.path_len; byte++)
+                for (i64 byte = 0; byte < binding.path_len; byte++)
                     equal &= target.ptr[byte] == binding.path[byte];
                 if (!equal) continue;
                 if (view == ExactPathView::SlashNormalized) {
@@ -1136,7 +1136,7 @@ private:
                                        ExactPathView::Raw,
                                        ExactPathView::SlashNormalized};
         const u8 methods[] = {method_key, method_key, kRouteMethodAny, kRouteMethodAny};
-        for (u32 i = 0; i < 4; i++) {
+        for (i64 i = 0; i < 4; i++) {
             const u16 id = match(views[i], methods[i]);
             if (id != 0) return {ExactStrictLocalResponseMatchState::Match, id};
         }
@@ -1202,7 +1202,7 @@ private:
 
         auto replay = [&](RouteConfig& target) {
             u16 remap[kMaxStrictLocalResponsePolicies]{};
-            for (u32 i = 0; i < policy_count; i++) {
+            for (i64 i = 0; i < policy_count; i++) {
                 remap[i] = target.add_validated_strict_local_response_policy(policies[i]);
                 if (remap[i] == 0) return false;
             }
@@ -1220,7 +1220,7 @@ private:
                         u8(slot), remap[range_int{source_id}.template to<i64>() - 1]))
                     return false;
             }
-            for (u32 i = 0; i < exact_binding_count; i++) {
+            for (i64 i = 0; i < exact_binding_count; i++) {
                 const u16 source_id = exact_bindings[i].policy_id;
                 if (!target.append_exact_strict_local_response_binding(
                         exact_bindings[i], remap[range_int{source_id}.template to<i64>() - 1]))
@@ -1299,7 +1299,7 @@ public:
             return false;
         auto replay = [&](RouteConfig& target) {
             u16 remap[kMaxStrictLocalResponsePolicies]{};
-            for (u32 i = 0; i < policy_count; i++) {
+            for (i64 i = 0; i < policy_count; i++) {
                 remap[i] = target.add_validated_strict_local_response_policy(policies[i]);
                 if (remap[i] == 0) return false;
             }
@@ -1310,7 +1310,7 @@ public:
                         u8(slot), remap[range_int{source_id}.template to<i64>() - 1]))
                     return false;
             }
-            for (u32 i = 0; i < exact_binding_count; i++) {
+            for (i64 i = 0; i < exact_binding_count; i++) {
                 const u16 source_id = exact_bindings[i].policy_id;
                 if (!target.append_exact_strict_local_response_binding(
                         exact_bindings[i], remap[range_int{source_id}.template to<i64>() - 1]))
