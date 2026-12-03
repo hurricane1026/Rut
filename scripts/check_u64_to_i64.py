@@ -158,6 +158,14 @@ def fingerprint(path, line, span):
                       ensure_ascii=False)
 
 
+def read_parameter_budget(raw):
+    counts = json.loads(raw)
+    if not isinstance(counts, dict) or any(type(count) is not int or count < 1
+                                          for count in counts.values()):
+        raise SystemExit('unsigned parameter baseline requires positive integer occurrence counts')
+    return Counter(counts)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('build', type=Path)
@@ -183,6 +191,8 @@ def main():
                         help='report tracked production files seen and missed by this build')
     parser.add_argument('--u32-parameter-baseline', type=Path,
                         help='reject parameter identities outside the recorded legacy counts')
+    parser.add_argument('--u32-parameter-baseline-base',
+                        help='require checked-in legacy counts to stay at or below this Git revision')
     parser.add_argument('--write-u32-parameter-baseline', type=Path,
                         help='write the current unsigned parameter identity counts for review')
     parser.add_argument('--overflow-base',
@@ -210,6 +220,26 @@ def main():
     if (args.u32_parameter_baseline and args.write_u32_parameter_baseline and
             args.u32_parameter_baseline.resolve() == args.write_u32_parameter_baseline.resolve()):
         parser.error('write the updated unsigned parameter baseline to a separate file')
+    parameter_budget = Counter()
+    if args.u32_parameter_baseline:
+        parameter_budget = read_parameter_budget(args.u32_parameter_baseline.read_bytes())
+    if args.u32_parameter_baseline_base:
+        if (not args.u32_parameter_baseline or
+                not args.u32_parameter_baseline.resolve().is_relative_to(ROOT)):
+            parser.error('the baseline revision requires a parameter baseline in this checkout')
+        baseline_path = args.u32_parameter_baseline.resolve().relative_to(ROOT)
+        previous = subprocess.check_output(
+            ['git', 'ls-tree', args.u32_parameter_baseline_base, '--', str(baseline_path)], cwd=ROOT
+        )
+        if previous:
+            revision_path = f'{args.u32_parameter_baseline_base}:{baseline_path}'
+            previous_counts = read_parameter_budget(subprocess.check_output(
+                ['git', 'show', revision_path], cwd=ROOT
+            ))
+            increased = parameter_budget - previous_counts
+            if increased:
+                raise SystemExit(f'unsigned parameter baseline grew by {sum(increased.values())} '
+                                 'compared with the base revision')
     strict_parameter_files = {(ROOT / path).resolve() for path in args.strict_u32_parameters_in}
     for path in strict_parameter_files:
         if not first_party(path) or not path.is_file():
@@ -445,9 +475,6 @@ def main():
     if args.write_u32_parameter_baseline and not uncovered:
         args.write_u32_parameter_baseline.write_text(
             json.dumps(current_parameter_counts, sort_keys=True, indent=2) + '\n')
-    parameter_budget = Counter()
-    if args.u32_parameter_baseline:
-        parameter_budget.update(json.loads(args.u32_parameter_baseline.read_text()))
     parameter_rows = []
     rejected_parameters = 0
     rejected_origins = 0

@@ -209,6 +209,22 @@ def main():
             raise RuntimeError('semantic parameter snapshot failed:\n' +
                                snapshot.stdout + snapshot.stderr)
         guarded = [*driver, '--u32-parameter-baseline', str(semantic_baseline)]
+        for command in (['git', 'add', semantic_baseline.name],
+                        ['git', '-c', 'commit.gpgsign=false', '-c', 'user.name=Gate Probe',
+                         '-c', 'user.email=gate@invalid', 'commit', '-qm', 'semantic baseline']):
+            result = run(command, root)
+            if result.returncode:
+                raise RuntimeError(result.stderr)
+        guarded += ['--u32-parameter-baseline-base', 'HEAD']
+        original_budget = semantic_baseline.read_text()
+        expanded_budget = {identity: count + 1
+                           for identity, count in json.loads(original_budget).items()}
+        semantic_baseline.write_text(json.dumps(expanded_budget))
+        expanded = run(guarded, root)
+        if expanded.returncode != 1 or 'baseline grew by 1 compared' not in expanded.stderr:
+            raise RuntimeError('semantic parameter baseline expansion was accepted:\n' +
+                               expanded.stdout + expanded.stderr)
+        semantic_baseline.write_text(original_budget)
         source.write_text('\n' + original_source)
         moved = run(guarded, root)
         if moved.returncode:

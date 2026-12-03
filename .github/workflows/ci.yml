@@ -324,6 +324,7 @@ jobs:
               git fetch --no-tags origin "$OVERFLOW_BASE"
             fi
             audit_args+=(--overflow-base "$OVERFLOW_BASE")
+            audit_args+=(--u32-parameter-baseline-base "$OVERFLOW_BASE")
             cast_base=$(git merge-base HEAD "$OVERFLOW_BASE")
             nodiscard_base=$cast_base
             signed_buffer_base=$cast_base
