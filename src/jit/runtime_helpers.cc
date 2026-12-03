@@ -4008,21 +4008,25 @@ extern "C" void rut_helper_resp_body(
     c.jit_response_body_valid = true;
 }
 
-[[nodiscard]] rut::u8 rut_helper_ip_parse(const char* data, rut::i64 length, rut::u32* output) {
+[[nodiscard]] rut::u8 rut_helper_ip_parse(const char* data,
+                                          rut::i64 length,
+                                          rut::JitIpv4Address* output) {
     if (!output) return 0;
     *output = 0;
     if (!valid_helper_span(data, length)) return 0;
     return rut::parse_ipv4_address({data, length}, *output) ? 1u : 0u;
 }
 
-[[nodiscard]] rut::u8 rut_helper_ip_in_cidr(rut::u32 ip_net, const char* cidr, rut::i64 cidr_len) {
+[[nodiscard]] rut::u8 rut_helper_ip_in_cidr(rut::JitIpv4Address ip_net,
+                                            const char* cidr,
+                                            rut::i64 cidr_len) {
     if (!valid_helper_span(cidr, cidr_len)) return 0;
     return rut::ipv4_in_cidr(ip_net, {cidr, cidr_len}) ? 1u : 0u;
 }
 
 [[nodiscard]] rut::u8 rut_helper_parse_int(const char* data,
                                            rut::i64 length,
-                                           rut::u32 bits,
+                                           rut::JitIntegerWidth bits,
                                            rut::i64* output) {
     if (!output) return 0;
     *output = 0;

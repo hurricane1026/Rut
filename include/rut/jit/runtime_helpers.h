@@ -8,6 +8,8 @@ struct Arena;
 struct SlicePoolBackend;
 using SliceArena = Arena<SlicePoolBackend>;
 // Generated and native HTTP handler/helper calls carry request length as LLVM i32.
+using JitIpv4Address = u32;       // RUT_32BIT: PROTOCOL IPv4 network-order address.
+using JitIntegerWidth = u32;      // RUT_32BIT: ABI generated integer-width i32 argument.
 using JitRequestLength = u32;     // RUT_32BIT: ABI generated HTTP handler request-length argument.
 using JitRoutingSelector = i32;   // RUT_32BIT: ABI generated routing-selector i32 argument.
 using JitJwtTtlSeconds = i32;     // RUT_32BIT: ABI generated JWT TTL i32 argument.
@@ -32,13 +34,17 @@ inline constexpr u32 kMaxConstantTimeEqualBytes = 16 * 1024;
 
 extern "C" {
 // Strict IPv4 text -> network-order IP; false initializes output to zero.
-[[nodiscard]] rut::u8 rut_helper_ip_parse(const char* data, rut::i64 length, rut::u32* output);
+[[nodiscard]] rut::u8 rut_helper_ip_parse(const char* data,
+                                          rut::i64 length,
+                                          rut::JitIpv4Address* output);
 // Strict IPv4 CIDR membership test (network-order IP against `a.b.c.d/prefix`).
-[[nodiscard]] rut::u8 rut_helper_ip_in_cidr(rut::u32 ip_net, const char* cidr, rut::i64 cidr_len);
+[[nodiscard]] rut::u8 rut_helper_ip_in_cidr(rut::JitIpv4Address ip_net,
+                                            const char* cidr,
+                                            rut::i64 cidr_len);
 // Strict signed decimal parsing. Always initializes output, including on failure.
 [[nodiscard]] rut::u8 rut_helper_parse_int(const char* data,
                                            rut::i64 length,
-                                           rut::u32 bits,
+                                           rut::JitIntegerWidth bits,
                                            rut::i64* output);
 // Raw byte search; returns an absolute byte offset, or -1 for missing/invalid input.
 [[nodiscard]] rut::i32 rut_helper_bytes_find(const char* data,
