@@ -867,29 +867,36 @@ public:
                 this->close_conn(c);
                 return;
             }
-            const u32 want = writing
-                                 ? wrapping_sub(range_int{r.segment_len}.template to<u32>(),
-                                                range_int{r.segment_sent}.template to<u32>())
-                                 : (c.resp_body_remaining <
-                                            range_int{kResponseSpliceChunkSize}.template to<i64>()
-                                        ? range_int(c.resp_body_remaining)
-                                              .max(range_int(u32{0}))
-                                              .min(range_int(UINT32_MAX))
-                                              .to<u32>()
-                                        : kResponseSpliceChunkSize);
+            using SegmentSize =
+                range_int<0, range_constant<kResponseSpliceChunkSize>().value() + 1>;
+            SegmentSize segment_len, segment_sent;
+            if (!segment_len.try_set(r.segment_len) || !segment_sent.try_set(r.segment_sent) ||
+                segment_sent.value() > segment_len.value()) {
+                this->close_conn(c);
+                return;
+            }
+            const i64 want = writing ? (segment_len - segment_sent).value()
+                                     : (c.resp_body_remaining < kResponseSpliceChunkSize
+                                            ? c.resp_body_remaining
+                                            : kResponseSpliceChunkSize);
+            SegmentSize requested;
+            if (!requested.try_set(want)) {
+                this->close_conn(c);
+                return;
+            }
             ssize_t n;
             do {
                 n = writing ? ::splice(r.pipe_read,
                                        nullptr,
                                        c.fd,
                                        nullptr,
-                                       want,
+                                       requested.to_u64(),
                                        SPLICE_F_MOVE | SPLICE_F_NONBLOCK)
                             : ::splice(c.upstream_fd,
                                        nullptr,
                                        r.pipe_write,
                                        nullptr,
-                                       want,
+                                       requested.to_u64(),
                                        SPLICE_F_MOVE | SPLICE_F_NONBLOCK);
             } while (n < 0 && errno == EINTR);
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
@@ -897,7 +904,7 @@ public:
                 return;
             }
             range_int<1, __int128_t{UINT32_MAX} + 1> completed;
-            if (!completed.try_set(n) || completed.to<u32>() > want) {
+            if (!completed.try_set(n) || completed.value() > want) {
                 this->close_conn(c);
                 return;
             }
@@ -911,9 +918,8 @@ public:
                     this->close_conn(c);
                     return;
                 }
-                u32 sent_after = 0;
-                if (!(range_int{r.segment_sent} + completed).to(&sent_after) ||
-                    sent_after > r.segment_len) {
+                i64 sent_after = 0;
+                if (!(segment_sent + completed).to(&sent_after) || sent_after > r.segment_len) {
                     this->close_conn(c);
                     return;
                 }
@@ -933,7 +939,7 @@ public:
                     return;
                 }
             } else {
-                r.segment_len = completed.to<u32>();
+                r.segment_len = completed.value();
                 r.segment_sent = 0;
                 r.body_bytes += range_int{r.segment_len}.template to<i64>();
                 if (range_int{r.segment_len}.template to<i64>() > c.resp_body_remaining) {

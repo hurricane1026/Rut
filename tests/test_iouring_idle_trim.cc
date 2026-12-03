@@ -1213,7 +1213,8 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // chain's aggregate length adds 8 bytes including alignment.
     // TlsEngine's four ciphertext lengths/cursors widened from u32 to i64,
     // increasing its size from 56 to 72 bytes and the connection slot by 16.
-    CHECK_EQ(sizeof(Connection), 6712u);
+    // The relay segment length and progress add another 8 bytes.
+    CHECK_EQ(sizeof(Connection), 6720u);
 }
 
 TEST(iouring_idle_trim,

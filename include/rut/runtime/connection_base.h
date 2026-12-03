@@ -277,8 +277,8 @@ struct RelayOwner {
     u32 upstream_episode = 0;
     i32 source_fd = -1;
     i32 destination_fd = -1;
-    u32 segment_len = 0;
-    u32 segment_sent = 0;
+    i64 segment_len = 0;
+    i64 segment_sent = 0;
     i64 body_bytes = 0;
     bool read_armed = false;
     bool write_armed = false;

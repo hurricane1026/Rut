@@ -4634,7 +4634,7 @@ public:
                 close_conn(c);
                 return;
             }
-            const u32 segment_len = completed.to<u32>();
+            const i64 segment_len = completed.value();
             if (r.body_bytes < 0 ||
                 range_int{segment_len}.template to<i64>() > INT64_MAX - r.body_bytes) {
                 close_conn(c);
@@ -4665,17 +4665,28 @@ public:
             return;
         }
         --relay_budget_calls;
-        u32 remaining = 0;
-        if (!(range_int{r.segment_len} - range_int{r.segment_sent}).to(&remaining)) {
+        using SegmentSize = range_int<0, range_constant<kResponseSpliceChunkSize>().value() + 1>;
+        SegmentSize segment_len, segment_sent;
+        if (!segment_len.try_set(r.segment_len) || !segment_sent.try_set(r.segment_sent) ||
+            segment_sent.value() > segment_len.value()) {
             close_conn(c);
             return;
         }
-        const u32 write_want = remaining < relay_budget_bytes ? remaining : relay_budget_bytes;
+        SegmentSize remaining;
+        if (!remaining.try_set((segment_len - segment_sent).value())) {
+            close_conn(c);
+            return;
+        }
+        const auto write_want = remaining.min(range_int{relay_budget_bytes});
         if (study_inside_cq) ++study_cq_splice_calls;
         const bool sampled = (++study_splice_calls[1] & 63u) == 0;
         const u64 syscall_start = sampled ? monotonic_ns() : 0;
-        const ssize_t n = ::splice(
-            r.pipe_read, nullptr, c.fd, nullptr, write_want, SPLICE_F_MOVE | SPLICE_F_NONBLOCK);
+        const ssize_t n = ::splice(r.pipe_read,
+                                   nullptr,
+                                   c.fd,
+                                   nullptr,
+                                   write_want.to_u64(),
+                                   SPLICE_F_MOVE | SPLICE_F_NONBLOCK);
         const int splice_errno = errno;
         if (sampled) {
             u64 syscall_ns = 0;
@@ -4683,16 +4694,17 @@ public:
                 study_record_syscall(1, syscall_ns);
         }
         errno = splice_errno;
-        if (n > 0 && n < range_int{write_want}.template to<i64>()) ++study_splice_short[1];
+        if (n > 0 && n < write_want.value()) ++study_splice_short[1];
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             ++study_splice_eagain[1];
             if (!arm_response_splice_write(c)) close_conn(c);
             return;
         }
         range_int<1, __int128_t{UINT32_MAX} + 1> completed;
-        u32 sent_after = 0, budget_after = 0;
-        if (!completed.try_set(n) || completed.to<u32>() > write_want ||
-            !(range_int{r.segment_sent} + completed).to(&sent_after) ||
+        i64 sent_after = 0;
+        decltype(relay_budget_bytes) budget_after = 0;
+        if (!completed.try_set(n) || completed.value() > write_want.value() ||
+            !(segment_sent + completed).to(&sent_after) ||
             !(range_int{relay_budget_bytes} - completed).to(&budget_after)) {
             close_conn(c);
             return;
