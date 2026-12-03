@@ -953,7 +953,8 @@ static void record_req_header(
         c->req_header_append_mask &= static_cast<u16>(~bit);
 }
 
-void rut_helper_req_set_header(void* conn, const char* name, u32 nlen, const char* val, i64 vlen) {
+void rut_helper_req_set_header(
+    void* conn, const char* name, JitHeaderNameLength nlen, const char* val, i64 vlen) {
     u32 value_len = 0;
     if (!narrow_helper_len(vlen, &value_len)) {
         if (conn) reinterpret_cast<ConnectionBase*>(conn)->req_header_override_overflow = true;
@@ -999,8 +1000,12 @@ static void record_req_owned_header(
     record_req_header(&c, storage, nlen, storage + nlen, vlen, append);
 }
 
-void rut_helper_req_set_owned_header(
-    void* conn, void* arena, const char* name, u32 nlen, const char* val, i64 vlen) {
+void rut_helper_req_set_owned_header(void* conn,
+                                     void* arena,
+                                     const char* name,
+                                     JitHeaderNameLength nlen,
+                                     const char* val,
+                                     i64 vlen) {
     u32 value_len = 0;
     if (!narrow_helper_len(vlen, &value_len) || (value_len != 0 && val == nullptr)) {
         if (conn) reinterpret_cast<ConnectionBase*>(conn)->req_header_override_overflow = true;
@@ -1009,8 +1014,12 @@ void rut_helper_req_set_owned_header(
     record_req_owned_header(conn, arena, name, nlen, val, value_len, false);
 }
 
-void rut_helper_req_add_owned_header(
-    void* conn, void* arena, const char* name, u32 nlen, const char* val, i64 vlen) {
+void rut_helper_req_add_owned_header(void* conn,
+                                     void* arena,
+                                     const char* name,
+                                     JitHeaderNameLength nlen,
+                                     const char* val,
+                                     i64 vlen) {
     u32 value_len = 0;
     if (!narrow_helper_len(vlen, &value_len) || (value_len != 0 && val == nullptr)) {
         if (conn) reinterpret_cast<ConnectionBase*>(conn)->req_header_override_overflow = true;
@@ -1019,7 +1028,8 @@ void rut_helper_req_add_owned_header(
     record_req_owned_header(conn, arena, name, nlen, val, value_len, true);
 }
 
-void rut_helper_req_add_header(void* conn, const char* name, u32 nlen, const char* val, i64 vlen) {
+void rut_helper_req_add_header(
+    void* conn, const char* name, JitHeaderNameLength nlen, const char* val, i64 vlen) {
     u32 value_len = 0;
     if (!narrow_helper_len(vlen, &value_len)) {
         if (conn) reinterpret_cast<ConnectionBase*>(conn)->req_header_override_overflow = true;
@@ -1028,7 +1038,7 @@ void rut_helper_req_add_header(void* conn, const char* name, u32 nlen, const cha
     record_req_header(conn, name, nlen, val, value_len, true);
 }
 
-void rut_helper_req_remove_header(void* conn, const char* name, u32 nlen) {
+void rut_helper_req_remove_header(void* conn, const char* name, JitHeaderNameLength nlen) {
     auto* c = static_cast<ConnectionBase*>(conn);
     const u8 index = c->req_header_override_count;
     record_req_header(conn, name, nlen, "", 0, false);
@@ -1066,7 +1076,8 @@ static void record_resp_header(void* conn,
     mutation.mode = mode;
 }
 
-void rut_helper_resp_set_header(void* conn, const char* name, u32 nlen, const char* val, i64 vlen) {
+void rut_helper_resp_set_header(
+    void* conn, const char* name, JitHeaderNameLength nlen, const char* val, i64 vlen) {
     u32 value_len = 0;
     if (!narrow_helper_len(vlen, &value_len) || (value_len != 0 && val == nullptr)) {
         if (conn) reinterpret_cast<Connection*>(conn)->resp_header_mutation_pending_overflow = true;
@@ -1076,7 +1087,7 @@ void rut_helper_resp_set_header(void* conn, const char* name, u32 nlen, const ch
 }
 
 void rut_helper_resp_set_optional_header(
-    void* conn, const char* name, u32 nlen, const char* val, i64 vlen, u8 present) {
+    void* conn, const char* name, JitHeaderNameLength nlen, const char* val, i64 vlen, u8 present) {
     if (present == 0) {
         rut_helper_resp_remove_header(conn, name, nlen);
     } else if (present == 1) {
@@ -1086,7 +1097,8 @@ void rut_helper_resp_set_optional_header(
     }
 }
 
-void rut_helper_resp_add_header(void* conn, const char* name, u32 nlen, const char* val, i64 vlen) {
+void rut_helper_resp_add_header(
+    void* conn, const char* name, JitHeaderNameLength nlen, const char* val, i64 vlen) {
     u32 value_len = 0;
     if (!narrow_helper_len(vlen, &value_len) || (value_len != 0 && val == nullptr)) {
         if (conn) reinterpret_cast<Connection*>(conn)->resp_header_mutation_pending_overflow = true;
@@ -1095,7 +1107,7 @@ void rut_helper_resp_add_header(void* conn, const char* name, u32 nlen, const ch
     record_resp_header(conn, name, nlen, val, value_len, Connection::RespHeaderMutationMode::Add);
 }
 
-void rut_helper_resp_remove_header(void* conn, const char* name, u32 nlen) {
+void rut_helper_resp_remove_header(void* conn, const char* name, JitHeaderNameLength nlen) {
     record_resp_header(conn, name, nlen, nullptr, 0, Connection::RespHeaderMutationMode::Remove);
 }
 
@@ -1108,7 +1120,7 @@ void rut_helper_resp_commit_headers(void* conn) {
 
 void rut_helper_resp_header(void* conn,
                             const char* name,
-                            u32 nlen,
+                            JitHeaderNameLength nlen,
                             u8 fallback_has,
                             const char* fallback_ptr,
                             i64 fallback_len,
@@ -1127,7 +1139,7 @@ void rut_helper_resp_header(void* conn,
     *out_len = fallback_has ? fallback_len : 0;
     if (conn == nullptr) return;
     auto* c = static_cast<Connection*>(conn);
-    for (u32 i = 0; i < c->resp_header_mutation_pending_count; i++) {
+    for (i64 i = 0; i < c->resp_header_mutation_pending_count; i++) {
         const auto& mutation = c->resp_header_mutations[i];
         if (!ascii_header_name_eq(mutation.name, name, nlen)) continue;
         if (mutation.mode == Connection::RespHeaderMutationMode::Remove) {

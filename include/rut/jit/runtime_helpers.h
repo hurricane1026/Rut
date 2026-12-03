@@ -10,6 +10,7 @@ using SliceArena = Arena<SlicePoolBackend>;
 // Generated and native HTTP handler/helper calls carry request length as LLVM i32.
 using JitRequestLength = u32;     // RUT_32BIT: ABI generated HTTP handler request-length argument.
 using JitHeaderCount = i32;       // RUT_32BIT: ABI generated header-count i32 return.
+using JitHeaderNameLength = u32;  // RUT_32BIT: ABI generated header-name i32 argument.
 using JitLookupNameLength = u32;  // RUT_32BIT: ABI generated lookup-name i32 argument.
 using JitStringLength = u32;      // RUT_32BIT: ABI generated helper i32 string-length output slot.
 struct CacheLocalState;
@@ -653,28 +654,40 @@ void rut_helper_req_set_target_transform(void* conn, rut::u32 transform_id);
 // memory (JIT string constants); the proxy injects/replaces the header line in
 // the outbound request later. Bounded per connection.
 void rut_helper_req_set_header(
-    void* conn, const char* name, rut::u32 nlen, const char* val, rut::i64 vlen);
+    void* conn, const char* name, rut::JitHeaderNameLength nlen, const char* val, rut::i64 vlen);
 // Copies name/value into the request arena before recording replace semantics.
 // Invalid input, exhausted storage or overflow poisons forwarding (fail closed).
-void rut_helper_req_set_owned_header(
-    void* conn, void* arena, const char* name, rut::u32 nlen, const char* val, rut::i64 vlen);
-void rut_helper_req_add_owned_header(
-    void* conn, void* arena, const char* name, rut::u32 nlen, const char* val, rut::i64 vlen);
+void rut_helper_req_set_owned_header(void* conn,
+                                     void* arena,
+                                     const char* name,
+                                     rut::JitHeaderNameLength nlen,
+                                     const char* val,
+                                     rut::i64 vlen);
+void rut_helper_req_add_owned_header(void* conn,
+                                     void* arena,
+                                     const char* name,
+                                     rut::JitHeaderNameLength nlen,
+                                     const char* val,
+                                     rut::i64 vlen);
 void rut_helper_req_add_header(
-    void* conn, const char* name, rut::u32 nlen, const char* val, rut::i64 vlen);
-void rut_helper_req_remove_header(void* conn, const char* name, rut::u32 nlen);
+    void* conn, const char* name, rut::JitHeaderNameLength nlen, const char* val, rut::i64 vlen);
+void rut_helper_req_remove_header(void* conn, const char* name, rut::JitHeaderNameLength nlen);
 void rut_helper_resp_set_header(
-    void* conn, const char* name, rut::u32 nlen, const char* val, rut::i64 vlen);
+    void* conn, const char* name, rut::JitHeaderNameLength nlen, const char* val, rut::i64 vlen);
 // A nil optional removes the field without reading its payload.
-void rut_helper_resp_set_optional_header(
-    void* conn, const char* name, rut::u32 nlen, const char* val, rut::i64 vlen, rut::u8 present);
+void rut_helper_resp_set_optional_header(void* conn,
+                                         const char* name,
+                                         rut::JitHeaderNameLength nlen,
+                                         const char* val,
+                                         rut::i64 vlen,
+                                         rut::u8 present);
 void rut_helper_resp_add_header(
-    void* conn, const char* name, rut::u32 nlen, const char* val, rut::i64 vlen);
-void rut_helper_resp_remove_header(void* conn, const char* name, rut::u32 nlen);
+    void* conn, const char* name, rut::JitHeaderNameLength nlen, const char* val, rut::i64 vlen);
+void rut_helper_resp_remove_header(void* conn, const char* name, rut::JitHeaderNameLength nlen);
 void rut_helper_resp_commit_headers(void* conn);
 void rut_helper_resp_header(void* conn,
                             const char* name,
-                            rut::u32 nlen,
+                            rut::JitHeaderNameLength nlen,
                             rut::u8 fallback_has,
                             const char* fallback_ptr,
                             rut::i64 fallback_len,
