@@ -120,11 +120,11 @@ bool request_protocols_valid(const ParsedRequest& request, u32* out_canonical_le
             if (!protocol_token_valid(kToken) ||
                 token_was_offered_before(request, i, start, kToken))
                 return false;
-            u32 token_len = 0;
-            if (!range_int(kToken.len.value()).to(&token_len)) return false;
+            range_int<0, __int128_t{UINT32_MAX} + 1> token_len;
+            if (!token_len.try_set(kToken.len.value())) return false;
             const auto separator = canonical_len == 0 ? range_int<0, 2>::constant<0>()
                                                       : range_int<0, 2>::constant<1>();
-            if (!(range_int{canonical_len} + separator + range_int{token_len}).to(&canonical_len))
+            if (!(range_int{canonical_len} + separator + token_len).to(&canonical_len))
                 return false;
             if (end == header.value.len.value()) break;
             start = end;
@@ -170,18 +170,18 @@ bool append_request_protocols(const ParsedRequest& request,
             while (end < kValue.len.value() && kValue.ptr[end] != ',') end++;
             const Str kToken = trim_ows(kValue.slice(start, end));
             if (!protocol_token_valid(kToken)) return false;
-            u32 token_len = 0;
-            if (!range_int(kToken.len.value()).to(&token_len)) return false;
+            range_int<0, __int128_t{UINT32_MAX} + 1> token_len;
+            if (!token_len.try_set(kToken.len.value())) return false;
             const bool needs_separator = cursor.value() != 0;
             const auto separator =
                 needs_separator ? range_int<0, 2>::constant<1>() : range_int<0, 2>::constant<0>();
             const auto token_start = cursor + separator;
-            const auto next = token_start + range_int{token_len};
+            const auto next = token_start + token_len;
             decltype(cursor) end_of_token;
             if (next.value() < 0 || next.value() > capacity || !end_of_token.try_set(next.value()))
                 return false;
             if (needs_separator) offers[cursor.index()] = ',';
-            __builtin_memcpy(offers + token_start.index(), kToken.ptr, token_len);
+            __builtin_memcpy(offers + token_start.index(), kToken.ptr, token_len.to_u64());
             cursor = end_of_token;
             if (end == kValue.len.value()) break;
             start = end;
