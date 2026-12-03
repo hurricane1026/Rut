@@ -314,7 +314,9 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
     return kConsumed.min(range_int(len)).to<u32>();
 }
 
-[[nodiscard]] i64 encode_string(u8* out, const u8* src, u32 len) {
+[[nodiscard]] i64 encode_string(u8* out, const u8* src, i64 len) {
+    range_int<0, UINT32_MAX + 1LL> length;
+    if (!length.try_set(len)) return 0;
     const i64 kHlen = huffman_encoded_len(src, len);
     u32 encoded_length;
     if (kHlen < len && range_int(kHlen).to(&encoded_length)) {
@@ -322,10 +324,11 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
         const i64 kN = huffman_encode(out + kHdr, src, len);
         return kHdr + kN;
     }
-    const auto header = range_int{encode_integer(out, len, 7, 0x00)};  // H=0
+    const auto header =
+        range_int{encode_integer(out, length.to<decltype(encoded_length)>(), 7, 0x00)};  // H=0
     u8* const data = out + header.index();
-    for (u32 i = 0; i < len; i++) data[i] = src[i];
-    return (header + range_int{len}).template to<i64>();
+    for (i64 i = 0; i < length.value(); i++) data[i] = src[i];
+    return (header + length).value();
 }
 
 namespace {

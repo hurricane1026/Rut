@@ -54,8 +54,8 @@ namespace rut::hpack {
 
 // Encode src[0..len) as a string literal into out, choosing Huffman iff it is
 // strictly shorter. out must hold worst case (len + 1 + integer prefix).
-// Returns octets written.
-[[nodiscard]] i64 encode_string(u8* out, const u8* src, u32 len);
+// Returns octets written, or 0 if len is outside the supported 32-bit prefix range.
+[[nodiscard]] i64 encode_string(u8* out, const u8* src, i64 len);
 
 // --- Header field representations (§6) ---
 

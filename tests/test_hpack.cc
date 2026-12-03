@@ -202,6 +202,16 @@ TEST(hpack_huffman, decode_overflow_is_error) {
 
 // === String literals (RFC 7541 §5.2) ===
 
+TEST(hpack_string, encode_rejects_out_of_range_length_without_writes) {
+    u8 output[4] = {0x5a, 0x5a, 0x5a, 0x5a};
+    const u8 input = 0;
+    CHECK_EQ(hpack::encode_string(output, &input, -1), 0);
+    CHECK_EQ(
+        hpack::encode_string(output, &input, (range_int{UINT32_MAX} + range_constant<1>()).value()),
+        0);
+    for (u8 value : output) CHECK_EQ(value, 0x5a);
+}
+
 TEST(hpack_string, plain_roundtrip) {
     const char* s = "custom-key";
     u8 enc[32];
