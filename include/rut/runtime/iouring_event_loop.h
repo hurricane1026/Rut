@@ -4583,18 +4583,13 @@ public:
                 return;
             }
             --relay_budget_calls;
-            if (c.resp_body_remaining < 0) {
+            range_int<0> remaining;
+            if (!remaining.try_set(c.resp_body_remaining)) {
                 close_conn(c);
                 return;
             }
-            const u32 chunk =
-                c.resp_body_remaining < range_int{kResponseSpliceChunkSize}.template to<i64>()
-                    ? range_int(c.resp_body_remaining)
-                          .max(range_int(u32{0}))
-                          .min(range_int(UINT32_MAX))
-                          .to<u32>()
-                    : kResponseSpliceChunkSize;
-            const u32 want = chunk < relay_budget_bytes / 2 ? chunk : relay_budget_bytes / 2;
+            const auto chunk = remaining.min(range_constant<kResponseSpliceChunkSize>());
+            const auto want = chunk.min(range_int{relay_budget_bytes}.divided_by<2>());
             if (study_inside_cq) ++study_cq_splice_calls;
             const bool sampled = (++study_splice_calls[0] & 63u) == 0;
             const u64 syscall_start = sampled ? monotonic_ns() : 0;
@@ -4602,7 +4597,7 @@ public:
                                        nullptr,
                                        r.pipe_write,
                                        nullptr,
-                                       want,
+                                       want.to_u64(),
                                        SPLICE_F_MOVE | SPLICE_F_NONBLOCK);
             const int splice_errno = errno;
             if (sampled) {
@@ -4611,7 +4606,7 @@ public:
                     study_record_syscall(0, syscall_ns);
             }
             errno = splice_errno;
-            if (n > 0 && n < range_int{want}.template to<i64>()) ++study_splice_short[0];
+            if (n > 0 && n < want.value()) ++study_splice_short[0];
             if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
                 close_conn(c);
                 return;
@@ -4629,7 +4624,7 @@ public:
             }
             range_int<1, __int128_t{UINT32_MAX} + 1> completed;
             u32 budget_after = 0;
-            if (!completed.try_set(n) || completed.to<u32>() > want ||
+            if (!completed.try_set(n) || completed.value() > want.value() ||
                 !(range_int{relay_budget_bytes} - completed).to(&budget_after)) {
                 close_conn(c);
                 return;
