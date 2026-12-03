@@ -10,7 +10,7 @@ using CacheIdentityWord = u32;  // RUT_32BIT: ABI Existing route and peer identi
 using CacheDeltaSeconds = range_int<0, __int128_t{UINT32_MAX} + 1>;
 
 struct HttpCachePolicy : HttpCacheStorage {
-    static constexpr u32 kMaxTtl = 86400;
+    static constexpr i64 kMaxTtl = 86400;
     struct Key {
         char bytes[kMaxKey];
         u32 len = 0;
