@@ -179,7 +179,7 @@ struct SlicePool {
         study_bulk_borrowed = study_bulk_peak_borrowed = study_bulk_peak_cached = 0;
 
         // Reserve VA for slice data — PROT_NONE, no physical pages
-        base_size = u64{n} * kSliceSize;
+        base_size = range_int{n}.scaled_by<kSliceSize>().to_u64();
         void* data_mem = mmap(nullptr, base_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (data_mem == MAP_FAILED) {
             return core::make_unexpected(Error::from_errno(Error::Source::SlicePool));
@@ -187,7 +187,7 @@ struct SlicePool {
         base = static_cast<u8*>(data_mem);
 
         // Commit free stack (small: n * 4 bytes ≈ 128KB for 32K slices)
-        stack_size = u64{n} * sizeof(u32);
+        stack_size = range_int{n}.scaled_by<sizeof(*free_stack)>().to_u64();
         void* stack_mem =
             mmap(nullptr, stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (stack_mem == MAP_FAILED) {
@@ -198,7 +198,7 @@ struct SlicePool {
         free_stack = static_cast<u32*>(stack_mem);
 
         // Commit in-use tracking map (n bytes ≈ 32KB for 32K slices)
-        map_size = u64{n};
+        map_size = range_int{n}.to_u64();
         void* map_mem =
             mmap(nullptr, map_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (map_mem == MAP_FAILED) {
@@ -215,7 +215,7 @@ struct SlicePool {
         // and committed eagerly, like free_stack/in_use_map above. The bulk
         // data region itself (bulk_base) stays lazy — mapped on first use.
         if (bulk_max_count > 0) {
-            bulk_free_size = u64{bulk_max_count} * sizeof(u32);
+            bulk_free_size = range_int{bulk_max_count}.scaled_by<sizeof(*bulk_free)>().to_u64();
             void* bulk_free_mem = mmap(nullptr,
                                        bulk_free_size,
                                        PROT_READ | PROT_WRITE,
@@ -236,7 +236,7 @@ struct SlicePool {
 
             const u32 words =
                 (range_int{bulk_max_count} + range_int<63, 64>{}).divided_by<64>().to<u32>();
-            bulk_in_use_size = u64{words} * sizeof(u64);
+            bulk_in_use_size = range_int{words}.scaled_by<sizeof(*bulk_in_use)>().to_u64();
             void* bulk_in_use_mem = mmap(nullptr,
                                          bulk_in_use_size,
                                          PROT_READ | PROT_WRITE,
@@ -415,7 +415,7 @@ struct SlicePool {
     // Release all mmap'd memory.
     void destroy() {
         if (bulk_base) {
-            munmap(bulk_base, u64{bulk_max_count} * kBulkSliceSize);
+            munmap(bulk_base, range_int{bulk_max_count}.scaled_by<kBulkSliceSize>().to_u64());
             bulk_base = nullptr;
         }
         if (bulk_free) {
@@ -553,7 +553,7 @@ private:
         // the reservation. bulk_free/bulk_in_use (the small index/bitmap
         // bookkeeping) were already committed eagerly in init().
         void* mem = mmap(nullptr,
-                         u64{bulk_max_count} * kBulkSliceSize,
+                         range_int{bulk_max_count}.scaled_by<kBulkSliceSize>().to_u64(),
                          PROT_READ | PROT_WRITE,
                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
                          -1,
