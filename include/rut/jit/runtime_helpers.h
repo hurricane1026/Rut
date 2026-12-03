@@ -55,8 +55,8 @@ extern "C" {
                                              const char* delimiter,
                                              rut::i64 delimiter_length,
                                              rut::i32 start);
-void* rut_helper_http_call_frame(
-    void* conn, void* ctx, rut::u64 size, const rut::u8* request, rut::u32 length);
+[[nodiscard]] void* rut_helper_http_call_frame(
+    void* conn, void* ctx, rut::u64 size, const rut::u8* request, rut::i64 length);
 [[nodiscard]] rut::u64 rut_helper_net_call(void* connection,
                                            rut::u32 operation,
                                            rut::u32 handle,

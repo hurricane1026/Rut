@@ -486,10 +486,12 @@ void rut_helper_req_header(const u8* req_data,
     return values;
 }
 
-extern "C" void* rut_helper_http_call_frame(
-    void* connection, void* context, u64 size, const u8* request, u32 length) {
-    if (!connection || !context || !request || !length || length > 8192 ||
-        size < sizeof(HttpCallFrameHeader) || size > 8192)
+extern "C" [[nodiscard]] void* rut_helper_http_call_frame(
+    void* connection, void* context, u64 size, const u8* request, i64 length) {
+    range_int<1, 8193> request_bytes;
+    range_int<0, 8193> frame_bytes;
+    if (!connection || !context || !request || !request_bytes.try_set(length) ||
+        !frame_bytes.try_set(size) || size < sizeof(HttpCallFrameHeader))
         return nullptr;
     auto& conn = *static_cast<ConnectionBase*>(connection);
     auto& ctx = *static_cast<jit::HandlerCtx*>(context);
@@ -498,8 +500,7 @@ extern "C" void* rut_helper_http_call_frame(
     __builtin_memcpy(static_cast<void*>(&saved), ctx.slots(), sizeof(HttpCallFrameHeader*));
     if (saved) return saved;
     auto& arena = conn.json_arena;
-    const auto kRemaining =
-        range_int<262144, 262145>{} - range_int(static_cast<u32>(size)) - range_int(length);
+    const auto kRemaining = range_int<262144, 262145>{} - frame_bytes - request_bytes;
     if (!arena.backend.pool || (!arena.current && !arena.init(arena.backend.pool)) ||
         __int128_t{arena.space_used()} > kRemaining.value())
         return nullptr;
@@ -511,7 +512,7 @@ extern "C" void* rut_helper_http_call_frame(
     __builtin_memset(frame, 0, size);
     __builtin_memcpy(snapshot, request, length);
     frame->request = snapshot;
-    frame->length = length;
+    frame->length = request_bytes.to<decltype(frame->length)>();
     const uintptr_t kRequestStart = reinterpret_cast<uintptr_t>(request);
     const u32 kParamCount =
         ctx.route_param_count > kMaxRouteParams ? kMaxRouteParams : ctx.route_param_count;
@@ -522,7 +523,7 @@ extern "C" void* rut_helper_http_call_frame(
         const auto kDistance = __int128_t{kValueStart} - __int128_t{kRequestStart};
         if (!param.value || kDistance < 0 || kDistance > length) continue;
         const u32 kOffset = static_cast<u32>(kDistance);
-        const auto kAvailable = range_int(length) - range_int(kOffset);
+        const auto kAvailable = request_bytes - range_int(kOffset);
         if (param.value_len > kAvailable.value()) continue;
         param.value = reinterpret_cast<const char*>(snapshot + range_int(kOffset).value());
     }

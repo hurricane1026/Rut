@@ -4398,15 +4398,16 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         auto failed = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, "call.frame.failed");
         LLVMPositionBuilderAtEnd(c.builder, entry);
         c.ctx_store_sink = LLVMBuildAlloca(c.builder, c.i64_ty, "ctx.slot.store.sink");
-        LLVMTypeRef params[] = {c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.i32_ty};
+        LLVMTypeRef params[] = {c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.i64_ty};
         auto type = LLVMFunctionType(c.ptr_ty, params, 5, 0);
         auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_http_call_frame");
         if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_http_call_frame", type);
-        LLVMValueRef args[] = {c.param_conn,
-                               c.param_ctx,
-                               LLVMSizeOf(c.call_frame_type),
-                               c.param_req_data,
-                               c.param_req_len};
+        LLVMValueRef args[] = {
+            c.param_conn,
+            c.param_ctx,
+            LLVMSizeOf(c.call_frame_type),
+            c.param_req_data,
+            LLVMBuildZExt(c.builder, c.param_req_len, c.i64_ty, "call.request.len")};
         c.call_frame = LLVMBuildCall2(c.builder, type, helper, args, 5, "call.frame");
         auto valid = LLVMBuildICmp(
             c.builder, LLVMIntNE, c.call_frame, LLVMConstNull(c.ptr_ty), "call.frame.valid");

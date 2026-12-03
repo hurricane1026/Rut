@@ -9736,6 +9736,16 @@ TEST(helpers, http_call_frame_reanchors_only_request_backed_route_params) {
     frame.ctx.route_params[0] = {"id", 2, route_value, 2};
     frame.ctx.route_params[1] = {"fixed", 5, external, sizeof(external) - 1};
 
+    CHECK(rut_helper_http_call_frame(&conn,
+                                     &frame.ctx,
+                                     sizeof(HttpCallFrameHeader),
+                                     reinterpret_cast<const u8*>(request),
+                                     -1) == nullptr);
+    CHECK(rut_helper_http_call_frame(&conn,
+                                     &frame.ctx,
+                                     sizeof(HttpCallFrameHeader),
+                                     reinterpret_cast<const u8*>(request),
+                                     1LL << 32) == nullptr);
     auto* call_frame = static_cast<HttpCallFrameHeader*>(
         rut_helper_http_call_frame(&conn,
                                    &frame.ctx,
