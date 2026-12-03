@@ -140,7 +140,7 @@ int main() {
             dyn.init(4096);
             u8 scratch[4096];
             hpack::Header hs[64];
-            u32 nh = 0;
+            i64 nh = 0;
             bool ok = hpack::decode_header_block(
                 dyn, req_block, req_block_len, scratch, sizeof(scratch), hs, 64, &nh);
             bench::do_not_optimize(&ok);

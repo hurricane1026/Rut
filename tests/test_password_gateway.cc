@@ -345,7 +345,7 @@ struct PasswordH2Client {
                         return false;
                     hpack::Header headers[32];
                     u8 decoded[4096];
-                    u32 count = 0;
+                    i64 count = 0;
                     if (!hpack::decode_header_block(dynamic,
                                                     input + kFrameHeaderSize,
                                                     header.length,

@@ -409,7 +409,7 @@ namespace {
     }
     if (has_content_length) {
         char clbuf[19];
-        const decltype(Http2FrameHeader::length) kClLen = i64_to_dec(cl_value, clbuf);
+        const auto kClLen = i64_to_dec(cl_value, clbuf);
         if (kClLen == 0) return 0;
         const auto field_size = range_int<14, 15>{} + range_int{kClLen};
         const i64 kWorst = hb + field_size.template to<i64>() + hpack_field_overhead(14, kClLen);
@@ -459,7 +459,7 @@ namespace {
                                                u32 nhdrs,
                                                i64 body_len,
                                                bool end_stream) {
-    if (body_len != 0 && end_stream) return 0;
+    if (body_len < 0 || (body_len != 0 && end_stream)) return 0;
     auto staged = enc;
     const i64 n = http2_write_response_impl(
         out, out_cap, staged, stream_id, status, hdrs, nhdrs, nullptr, body_len, true, end_stream);
@@ -502,6 +502,7 @@ namespace {
                                        u32 nhdrs,
                                        const u8* body,
                                        i64 body_len) {
+    if (body_len < 0 || body_len > kMaxAllowedFrameSize) return 0;
     auto staged = enc;
     const i64 n = http2_write_response_impl(
         out, out_cap, staged, stream_id, status, hdrs, nhdrs, body, body_len, false, false);
@@ -756,7 +757,7 @@ struct OutWriter {
 [[nodiscard]] Http2Error finish_headers(
     Http2Conn& c, u32 stream_id, bool end_stream, bool refuse, OutWriter& w) {
     hpack::Header hs[Http2Conn::kMaxHeadersPerReq];
-    u32 nh = 0;
+    i64 nh = 0;
     if (!hpack::decode_header_block(c.hpack_dec,
                                     c.hdr_block,
                                     c.hdr_block_len,
@@ -781,7 +782,7 @@ struct OutWriter {
         u32 statuses = 0;
         bool informational = false;
         bool regular = false;
-        for (u32 i = 0; i < nh; i++) {
+        for (i64 i = 0; i < nh; i++) {
             if (hs[i].name.eq({":status", 7})) {
                 if (regular) return Http2Error::ProtocolError;
                 statuses++;
@@ -804,7 +805,12 @@ struct OutWriter {
             if (auto* stream = c.find_stream(stream_id)) stream->got_headers = false;
         }
     }
-    if (c.on_headers) c.on_headers(c.cb_ctx, c, stream_id, hs, nh, end_stream);
+    constexpr i64 kHeaderCountLimit = Http2Conn::kMaxHeadersPerReq;
+    range_int<0, kHeaderCountLimit + 1> admitted_count;
+    auto callback_count = Http2Conn::kMaxHeadersPerReq;
+    if (!admitted_count.try_set(nh)) return Http2Error::CompressionError;
+    callback_count = admitted_count.to<decltype(callback_count)>();
+    if (c.on_headers) c.on_headers(c.cb_ctx, c, stream_id, hs, callback_count, end_stream);
     return Http2Error::NoError;
 }
 
@@ -814,7 +820,7 @@ struct OutWriter {
 // which disqualifies it from being valid trailers (RFC 7540 §8.1.2.1).
 [[nodiscard]] Http2Error discard_headers(Http2Conn& c, bool* has_pseudo = nullptr) {
     hpack::Header hs[Http2Conn::kMaxHeadersPerReq];
-    u32 nh = 0;
+    i64 nh = 0;
     if (!hpack::decode_header_block(c.hpack_dec,
                                     c.hdr_block,
                                     c.hdr_block_len,
@@ -827,7 +833,7 @@ struct OutWriter {
     }
     if (has_pseudo) {
         *has_pseudo = false;
-        for (u32 i = 0; i < nh; i++) {
+        for (i64 i = 0; i < nh; i++) {
             if (!h2_name_ok(hs[i].name) || !h2_value_ok(hs[i].value) ||
                 h2_is_connection_header(hs[i].name) || hs[i].name.eq({"content-length", 14}) ||
                 hs[i].name.eq({"te", 2})) {
@@ -838,11 +844,16 @@ struct OutWriter {
     const u32 stream_id = c.cont_stream;
     const bool end_stream = c.cont_end_stream;
     Http2Stream* stream = c.find_stream(stream_id);
+    constexpr i64 kHeaderCountLimit = Http2Conn::kMaxHeadersPerReq;
+    range_int<0, kHeaderCountLimit + 1> admitted_count;
+    auto callback_count = Http2Conn::kMaxHeadersPerReq;
+    if (!admitted_count.try_set(nh)) return Http2Error::CompressionError;
+    callback_count = admitted_count.to<decltype(callback_count)>();
     if (has_pseudo && !*has_pseudo && end_stream && stream &&
         (stream->state == Http2StreamState::Open ||
          stream->state == Http2StreamState::HalfClosedLocal) &&
         c.on_trailers)
-        c.on_trailers(c.cb_ctx, c, stream_id, hs, nh, true);
+        c.on_trailers(c.cb_ctx, c, stream_id, hs, callback_count, true);
     c.hdr_block_len = 0;
     c.cont_stream = 0;
     c.cont_discard = false;

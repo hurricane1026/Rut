@@ -3104,7 +3104,7 @@ TEST(grpc_proxy, terminal_response_releases_slot_while_downstream_send_is_blocke
     response_dyn.init(4096);
     hpack::Header decoded_headers[16];
     u8 response_scratch[512];
-    u32 decoded_count = 0;
+    i64 decoded_count = 0;
     REQUIRE(hpack::decode_header_block(response_dyn,
                                        headers.response_headers + kFrameHeaderSize,
                                        response_frame.length,

@@ -10992,7 +10992,7 @@ u16 h2_status_for_stream(const u8* buf, u32 len, u32 stream_id) {
         if (h.type == static_cast<u8>(Http2FrameType::Headers)) {
             hpack::Header hs[32];
             u8 scratch[4096];
-            u32 nh = 0;
+            i64 nh = 0;
             if (hpack::decode_header_block(dyn,
                                            buf + pos + kFrameHeaderSize,
                                            h.length,
@@ -11037,7 +11037,7 @@ bool h2_response_has_header(
         if (h.type == static_cast<u8>(Http2FrameType::Headers)) {
             hpack::Header hs[32];
             u8 scratch[4096];
-            u32 nh = 0;
+            i64 nh = 0;
             if (hpack::decode_header_block(dyn,
                                            buf + pos + kFrameHeaderSize,
                                            h.length,
@@ -38364,7 +38364,7 @@ u32 h2_extract_status(const u8* buf, u32 len) {
             dyn.init(4096);
             u8 scratch[4096];
             hpack::Header hs[32];
-            u32 nh = 0;
+            i64 nh = 0;
             if (hpack::decode_header_block(dyn,
                                            buf + pos + kFrameHeaderSize,
                                            h.length,

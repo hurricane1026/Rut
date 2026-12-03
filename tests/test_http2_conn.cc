@@ -2185,7 +2185,7 @@ TEST(http2_conn, write_response_with_body_and_headers) {
     dyn.init(4096);
     hpack::Header dh[16];
     u8 scratch[256];
-    u32 dn = 0;
+    i64 dn = 0;
     REQUIRE(hpack::decode_header_block(
         dyn, out + kFrameHeaderSize, h.length, scratch, sizeof(scratch), dh, 16, &dn));
     bool has_status = false, has_ct = false, has_cl = false;
@@ -2219,7 +2219,7 @@ TEST(http2_conn, rate_limit_retry_after_header_is_encoded) {
     dyn.init(4096);
     hpack::Header decoded[8];
     u8 scratch[256];
-    u32 decoded_count = 0;
+    i64 decoded_count = 0;
     REQUIRE(hpack::decode_header_block(dyn,
                                        out + kFrameHeaderSize,
                                        frame.length,
@@ -2259,7 +2259,7 @@ TEST(h2_serving, rate_limit_retry_after_header_failure_keeps_429) {
     dyn.init(4096);
     hpack::Header decoded[8];
     u8 scratch[128];
-    u32 decoded_count = 0;
+    i64 decoded_count = 0;
     Http2FrameHeader frame;
     REQUIRE(parse_frame_header(response, d.resp_len, &frame) == ParseStatus::Complete);
     REQUIRE(hpack::decode_header_block(dyn,
@@ -2333,7 +2333,7 @@ TEST(http2_conn, write_head_headers_with_representation_length_is_transactional)
     dyn.init(4096);
     hpack::Header decoded[16];
     u8 scratch[256];
-    u32 decoded_count = 0;
+    i64 decoded_count = 0;
     REQUIRE(hpack::decode_header_block(dyn,
                                        out + kFrameHeaderSize,
                                        h.length,
@@ -2369,7 +2369,7 @@ TEST(http2_conn, write_head_headers_with_representation_length_is_transactional)
     wide_dyn.init(4096);
     hpack::Header wide_decoded[16];
     u8 wide_scratch[256];
-    u32 wide_count = 0;
+    i64 wide_count = 0;
     REQUIRE(hpack::decode_header_block(wide_dyn,
                                        out + kFrameHeaderSize,
                                        wide_h.length,
@@ -2384,6 +2384,38 @@ TEST(http2_conn, write_head_headers_with_representation_length_is_transactional)
             wide_decoded[i].value.eq(Str{"9223372036854775807", 19}))
             has_wide_length = true;
     CHECK(has_wide_length);
+}
+
+TEST(http2_conn, streaming_response_headers_encode_int64_max_length) {
+    hpack::Encoder encoder;
+    encoder.init(4096);
+    u8 output[256];
+    const i64 length = http2_write_response_headers(
+        output, sizeof(output), encoder, 1, 200, nullptr, 0, INT64_MAX, false);
+    REQUIRE(length > 0);
+    Http2FrameHeader frame;
+    REQUIRE(parse_frame_header(output, length, &frame) == ParseStatus::Complete);
+    CHECK_EQ(length, kFrameHeaderSize + frame.length);
+    CHECK_FALSE(frame.flags & http2_flag::kEndStream);
+    hpack::DynamicTable decoder;
+    decoder.init(4096);
+    hpack::Header headers[8];
+    u8 scratch[256];
+    i64 count = 0;
+    REQUIRE(hpack::decode_header_block(decoder,
+                                       output + kFrameHeaderSize,
+                                       frame.length,
+                                       scratch,
+                                       sizeof(scratch),
+                                       headers,
+                                       8,
+                                       &count));
+    bool found = false;
+    for (i64 i = 0; i < count; ++i)
+        if (headers[i].name.eq(Str{"content-length", 14}) &&
+            headers[i].value.eq(Str{"9223372036854775807", 19}))
+            found = true;
+    CHECK(found);
 }
 
 // http2_write_response must refuse (return 0) rather than overflow its fixed 8 KiB
@@ -2447,6 +2479,31 @@ TEST(http2_conn, header_writers_check_wide_bounds_before_encoding) {
                  probe, sizeof(probe), enc_headers_only, 1, 200, nullptr, 0, UINT32_MAX, false),
              0u);
     CHECK_EQ(http2_write_data(probe, 1, reinterpret_cast<const u8*>(&byte), UINT32_MAX, true), 0u);
+}
+
+TEST(http2_conn, invalid_body_lengths_leave_output_and_encoder_unchanged) {
+    hpack::Encoder enc;
+    enc.init(4096);
+    REQUIRE(enc.set_table_size(128));
+    u8 original[sizeof(enc)];
+    __builtin_memcpy(original, &enc, sizeof(enc));
+    u8 output[128];
+    __builtin_memset(output, 0x5a, sizeof(output));
+    const u8 byte = 'x';
+    const i64 invalid_lengths[] = {
+        -1, (range_int{kMaxAllowedFrameSize} + range_constant<1>()).value(), INT64_MAX};
+    for (i64 length : invalid_lengths) {
+        CHECK_EQ(
+            http2_write_response(output, sizeof(output), enc, 1, 200, nullptr, 0, &byte, length),
+            0);
+        CHECK_EQ(__builtin_memcmp(&enc, original, sizeof(enc)), 0);
+        for (u8 value : output) CHECK_EQ(value, 0x5au);
+    }
+    CHECK_EQ(
+        http2_write_response_headers(output, sizeof(output), enc, 1, 200, nullptr, 0, -1, false),
+        0);
+    CHECK_EQ(__builtin_memcmp(&enc, original, sizeof(enc)), 0);
+    for (u8 value : output) CHECK_EQ(value, 0x5au);
 }
 
 // A header name too long to lowercase in http2_write_response's stack buffer must
@@ -3069,7 +3126,7 @@ TEST(h2_serving, timer_resume_parks_grpc_local_result_and_preserves_mutation_ali
         dyn.init(4096);
         hpack::Header decoded[8];
         u8 scratch[256];
-        u32 count = 0;
+        i64 count = 0;
         REQUIRE(hpack::decode_header_block(dyn,
                                            response + kFrameHeaderSize,
                                            frame.length,
@@ -3164,7 +3221,7 @@ TEST(h2_serving, grpc_local_jit_validates_content_length_after_single_invoke) {
             dyn.init(4096);
             hpack::Header decoded[16];
             u8 scratch[512];
-            u32 decoded_count = 0;
+            i64 decoded_count = 0;
             if (hpack::decode_header_block(dyn,
                                            response + kFrameHeaderSize,
                                            frame.length,
@@ -3245,7 +3302,7 @@ TEST(h2_serving, grpc_parked_dynamic_json_body_survives_until_end_stream) {
     dyn.init(4096);
     hpack::Header decoded[8];
     u8 scratch[256];
-    u32 count = 0;
+    i64 count = 0;
     REQUIRE(hpack::decode_header_block(dyn,
                                        response + kFrameHeaderSize,
                                        frame.length,
@@ -3304,7 +3361,7 @@ TEST(h2_serving, resumed_grpc_return_status_validates_declared_length) {
         dyn.init(4096);
         hpack::Header decoded[8];
         u8 scratch[256];
-        u32 count = 0;
+        i64 count = 0;
         REQUIRE(hpack::decode_header_block(dyn,
                                            response + kFrameHeaderSize,
                                            frame.length,

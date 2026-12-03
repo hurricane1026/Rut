@@ -104,22 +104,6 @@ struct DynamicTable {
                                        i64 max_headers,
                                        i64* count);
 
-[[nodiscard]] inline bool decode_header_block(DynamicTable& dyn,
-                                              const u8* in,
-                                              u32 len,
-                                              u8* out_buf,
-                                              u32 out_cap,
-                                              Header* headers,
-                                              u32 max_headers,
-                                              u32* count) {
-    i64 decoded = 0;
-    if (!decode_header_block(
-            dyn, in, i64{len}, out_buf, i64{out_cap}, headers, i64{max_headers}, &decoded) ||
-        !range_int{decoded}.to(count))
-        return false;
-    return true;
-}
-
 // Encode one header field into out without indexing (§6.2.2): an exact
 // (name,value) static match becomes an indexed field; a name-only static match
 // becomes a literal with the static name index; otherwise both are literals.

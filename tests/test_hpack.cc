@@ -250,6 +250,27 @@ Str cstr(const char* s) {
 }
 }  // namespace
 
+TEST(hpack_decode, signed_bounds_reject_before_publishing_count) {
+    hpack::DynamicTable dyn;
+    dyn.init(4096);
+    const u8 block[] = {0x82};
+    u8 output[16]{};
+    hpack::Header headers[1]{};
+    i64 count = 77;
+    CHECK_FALSE(
+        hpack::decode_header_block(dyn, block, -1, output, sizeof(output), headers, 1, &count));
+    CHECK_EQ(count, 77);
+    CHECK_FALSE(
+        hpack::decode_header_block(dyn, block, sizeof(block), output, -1, headers, 1, &count));
+    CHECK_EQ(count, 77);
+    CHECK_FALSE(hpack::decode_header_block(
+        dyn, block, sizeof(block), output, sizeof(output), headers, -1, &count));
+    CHECK_EQ(count, 77);
+    REQUIRE(hpack::decode_header_block(
+        dyn, block, sizeof(block), output, sizeof(output), headers, 1, &count));
+    CHECK_EQ(count, 1);
+}
+
 TEST(hpack_decode, c2_1_literal_incremental) {
     // C.2.1: custom-key: custom-header, added to the dynamic table.
     const u8 block[] = {0x40, 0x0a, 'c', 'u', 's', 't', 'o', 'm', '-', 'k', 'e', 'y', 0x0d,
@@ -258,7 +279,7 @@ TEST(hpack_decode, c2_1_literal_incremental) {
     dyn.init(4096);
     u8 out[256];
     hpack::Header hs[8];
-    u32 n = 0;
+    i64 n = 0;
     REQUIRE(hpack::decode_header_block(dyn, block, sizeof(block), out, sizeof(out), hs, 8, &n));
     CHECK_EQ(n, 1u);
     CHECK(hdr_is(hs[0], "custom-key", "custom-header"));
@@ -273,7 +294,7 @@ TEST(hpack_decode, c2_4_indexed) {
     dyn.init(4096);
     u8 out[64];
     hpack::Header hs[4];
-    u32 n = 0;
+    i64 n = 0;
     REQUIRE(hpack::decode_header_block(dyn, block, sizeof(block), out, sizeof(out), hs, 4, &n));
     CHECK_EQ(n, 1u);
     CHECK(hdr_is(hs[0], ":method", "GET"));
@@ -286,7 +307,7 @@ TEST(hpack_decode, c3_request_sequence_shared_context) {
     dyn.init(4096);
     u8 out[512];
     hpack::Header hs[16];
-    u32 n = 0;
+    i64 n = 0;
 
     // C.3.1
     const u8 b1[] = {0x82, 0x86, 0x84, 0x41, 0x0f, 'w', 'w', 'w', '.', 'e',
@@ -331,7 +352,7 @@ TEST(hpack_decode, huffman_literal_value) {
     dyn.init(4096);
     u8 out[64];
     hpack::Header hs[4];
-    u32 n = 0;
+    i64 n = 0;
     REQUIRE(hpack::decode_header_block(dyn, block, sizeof(block), out, sizeof(out), hs, 4, &n));
     CHECK_EQ(n, 1u);
     CHECK(hdr_is(hs[0], ":authority", "www.example.com"));
@@ -342,7 +363,7 @@ TEST(hpack_decode, size_update_evicts) {
     dyn.init(4096);
     u8 out[256];
     hpack::Header hs[4];
-    u32 n = 0;
+    i64 n = 0;
     // Add custom-key: custom-header (size 55).
     const u8 add[] = {0x40, 0x0a, 'c', 'u', 's', 't', 'o', 'm', '-', 'k', 'e', 'y', 0x0d,
                       'c',  'u',  's', 't', 'o', 'm', '-', 'h', 'e', 'a', 'd', 'e', 'r'};
@@ -360,7 +381,7 @@ TEST(hpack_decode, eviction_drops_oldest) {
     dyn.init(60);  // room for one ~55-octet entry
     u8 out[256];
     hpack::Header hs[4];
-    u32 n = 0;
+    i64 n = 0;
     const u8 a[] = {0x40, 0x0a, 'c', 'u', 's', 't', 'o', 'm', '-', 'k', 'e', 'y', 0x0d,
                     'c',  'u',  's', 't', 'o', 'm', '-', 'h', 'e', 'a', 'd', 'e', 'r'};  // 55
     REQUIRE(hpack::decode_header_block(dyn, a, sizeof(a), out, sizeof(out), hs, 4, &n));
@@ -382,7 +403,7 @@ TEST(hpack_decode, bad_index_is_error) {
     dyn.init(4096);
     u8 out[64];
     hpack::Header hs[4];
-    u32 n = 0;
+    i64 n = 0;
     const u8 block[] = {0xff, 0x00};  // indexed, index 62 with empty dynamic table
     CHECK_FALSE(hpack::decode_header_block(dyn, block, sizeof(block), out, sizeof(out), hs, 4, &n));
 }
@@ -402,7 +423,7 @@ TEST(hpack_encode, roundtrip_static_name) {
     dyn.init(4096);
     u8 dbuf[64];
     hpack::Header hs[4];
-    u32 c = 0;
+    i64 c = 0;
     REQUIRE(hpack::decode_header_block(dyn, out, n, dbuf, sizeof(dbuf), hs, 4, &c));
     CHECK_EQ(c, 1u);
     CHECK(hdr_is(hs[0], ":path", "/sample/path"));
@@ -415,7 +436,7 @@ TEST(hpack_encode, roundtrip_literal_name_and_value) {
     dyn.init(4096);
     u8 dbuf[64];
     hpack::Header hs[4];
-    u32 c = 0;
+    i64 c = 0;
     REQUIRE(hpack::decode_header_block(dyn, out, n, dbuf, sizeof(dbuf), hs, 4, &c));
     CHECK_EQ(c, 1u);
     CHECK(hdr_is(hs[0], "x-custom", "a-value"));
@@ -475,7 +496,7 @@ TEST(hpack_fuzz, encode_decode_roundtrip) {
 
         hpack::DynamicTable dyn;
         dyn.init(4096);
-        u32 dn = 0;
+        i64 dn = 0;
         REQUIRE(hpack::decode_header_block(dyn, block, bp, scratch, sizeof(scratch), out, 64, &dn));
         REQUIRE(dn == nh);
         for (u32 i = 0; i < nh; i++) {
@@ -497,7 +518,7 @@ TEST(hpack_encoder, dynamic_indexing_roundtrip) {
     u8 block[256];
     u8 scratch[256];
     hpack::Header out[8];
-    u32 n = 0;
+    i64 n = 0;
 
     // First occurrence: literal with incremental indexing → added to both tables.
     u32 b1 = enc.encode(block, cstr("custom-key"), cstr("custom-value"));
@@ -538,7 +559,7 @@ TEST(hpack_encoder, shrink_then_grow_signals_minimum_size) {
     u8 block[256];
     u8 scratch[256];
     hpack::Header out[8];
-    u32 n = 0;
+    i64 n = 0;
 
     // Round-trip a field so BOTH tables hold one dynamic entry.
     u32 b = enc.encode(block, cstr("custom-key"), cstr("custom-value"));
@@ -599,7 +620,7 @@ TEST(hpack_encoder, honors_peer_table_size_with_size_update) {
     bp += enc.encode(block + bp, cstr(":status"), cstr("200"));
     u8 scratch[256];
     hpack::Header out[8];
-    u32 n = 0;
+    i64 n = 0;
     u32 encoded_len;
     REQUIRE(range_int{bp}.to(&encoded_len));
     REQUIRE(
@@ -643,7 +664,7 @@ TEST(hpack_encoder, sequence_stays_in_sync_with_decoder) {
 
         u8 scratch[1024];
         hpack::Header out[16];
-        u32 n = 0;
+        i64 n = 0;
         REQUIRE(hpack::decode_header_block(dec, block, bp, scratch, sizeof(scratch), out, 16, &n));
         REQUIRE(n == 4u);
         for (u32 i = 0; i < 4; i++) {
@@ -662,7 +683,7 @@ TEST(hpack_encoder, oversized_entry_clears_table_and_keeps_peer_in_sync) {
     u8 block[20000];
     u8 scratch[12000];
     hpack::Header out[8];
-    u32 n = 0;
+    i64 n = 0;
 
     // Seed both sides so that clearing can be checked through the old dynamic
     // index as well as through the table counters.
@@ -717,7 +738,7 @@ TEST(hpack_encoder, oversized_entry_exact_table_boundary) {
     u8 block[12000];
     u8 scratch[5000];
     hpack::Header out[4];
-    u32 n = 0;
+    i64 n = 0;
     static char name[4001];
     static char value[64];
     for (u32 i = 0; i < 4001; ++i) name[i] = 'n';
@@ -755,7 +776,7 @@ TEST(hpack_encoder, oversized_value_clears_table_and_roundtrips) {
     u8 block[12000];
     u8 scratch[6000];
     hpack::Header out[4];
-    u32 n = 0;
+    i64 n = 0;
 
     i64 warm = enc.encode(block, cstr("seed"), cstr("entry"));
     REQUIRE(warm > 0);

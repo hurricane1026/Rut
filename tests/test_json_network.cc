@@ -399,7 +399,7 @@ TEST(json_network, large_dynamic_body_allocation_failure_is_transactional) {
     decoded.init(kDefaultHeaderTableSize);
     hpack::Header headers[8];
     u8 scratch[256]{};
-    u32 decoded_count = 0;
+    i64 decoded_count = 0;
     REQUIRE(hpack::decode_header_block(decoded,
                                        response + kFrameHeaderSize,
                                        frame.length,
@@ -622,7 +622,7 @@ route GET "/custom" {
         decoder.init(kDefaultHeaderTableSize);
         hpack::Header headers[16]{};
         u8 header_storage[1024]{};
-        u32 header_count = 0;
+        i64 header_count = 0;
         REQUIRE(hpack::decode_header_block(decoder,
                                            wire + kFrameHeaderSize,
                                            frame.length,
@@ -2144,7 +2144,7 @@ static u16 signed_request_h2_status(const u8* data, u32 len, u32 stream_id) {
             frame.stream_id == stream_id) {
             hpack::Header headers[16];
             u8 scratch[1024];
-            u32 count = 0;
+            i64 count = 0;
             if (!hpack::decode_header_block(dyn,
                                             data + pos + kFrameHeaderSize,
                                             frame.length,
