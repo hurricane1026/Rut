@@ -59,23 +59,27 @@ template <ByteSpanSize Size>
     return distance <= last_start_offset;
 }
 
-// Legacy physical-buffer callers may still expose a u32 capacity while Str
-// carries its logical i64 length. Narrow only after proving the view is a
-// nonnegative representable physical span.
-[[nodiscard]] inline bool byte_span_within(const char* pool, u32 used, const char* data, i64 len) {
-    range_int<0, __int128_t{UINT32_MAX} + 1> checked;
-    u32 narrow = 0;
-    return checked.try_set(len) && checked.to(&narrow) &&
-           byte_span_within(pool, used, data, narrow);
+// A signed span stays signed throughout containment checking. The output
+// representation is checked separately for callers storing a physical offset.
+template <typename Offset>
+    requires(ByteSpanSize<Offset> || __is_same(Offset, i64))
+[[nodiscard]] inline bool byte_span_offset_within(
+    const void* buffer, i64 used, const void* data, i64 len, Offset* out) {
+    if (!buffer || !data || !out || len < 0 || used < len) return false;
+    i64 distance;
+    if (sub_overflow(
+            reinterpret_cast<uintptr_t>(data), reinterpret_cast<uintptr_t>(buffer), &distance) ||
+        distance < 0 || distance > used - len)
+        return false;
+    Offset offset;
+    if (add_overflow(distance, 0, &offset)) return false;
+    *out = offset;
+    return true;
 }
 
-[[nodiscard]] inline bool byte_span_offset_within(
-    const void* buffer, u32 used, const void* data, i64 len, u32* out) {
-    if (out == nullptr) return false;
-    range_int<0, __int128_t{UINT32_MAX} + 1> checked;
-    u32 narrow = 0;
-    return checked.try_set(len) && checked.to(&narrow) &&
-           byte_span_offset_within(buffer, used, data, narrow, out);
+[[nodiscard]] inline bool byte_span_within(const char* pool, i64 used, const char* data, i64 len) {
+    i64 offset;
+    return byte_span_offset_within(pool, used, data, len, &offset);
 }
 
 }  // namespace rut

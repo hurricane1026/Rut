@@ -126,6 +126,16 @@ TEST(byte_span, publishes_offsets_above_four_gibibytes) {
     CHECK_FALSE(byte_span_offset_within(buffer, kOffset, data, size_t{1}, &offset));
     CHECK_FALSE(byte_span_offset_within(buffer, size_t{SIZE_MAX}, data, size_t{SIZE_MAX}, &offset));
     CHECK_EQ(offset, kOffset);
+
+    constexpr i64 kSignedOffset = (i64{1} << 32) + 1;
+    i64 signed_offset = -1;
+    CHECK(byte_span_offset_within(buffer, kSignedOffset + 1, data, i64{1}, &signed_offset));
+    CHECK_EQ(signed_offset, kSignedOffset);
+    CHECK_FALSE(byte_span_offset_within(buffer, kSignedOffset + 1, data, i64{-1}, &signed_offset));
+    CHECK_EQ(signed_offset, kSignedOffset);
+    auto narrow_offset = 7u;
+    CHECK_FALSE(byte_span_offset_within(buffer, kSignedOffset + 1, data, i64{1}, &narrow_offset));
+    CHECK_EQ(narrow_offset, 7u);
 }
 #endif
 
