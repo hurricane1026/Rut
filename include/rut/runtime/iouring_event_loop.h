@@ -801,9 +801,10 @@ public:
                 // without spinning while the fetch socket has no gateway slot.
                 const i64 delay_ms = this->background_timer_wait_ms(10);
                 range_int<0, __int128_t{UINT32_MAX} + 1> bounded_delay;
-                if (!bounded_delay.try_set(delay_ms)) continue;
-                struct timespec pause = {0, bounded_delay.template to<long>() * 1'000'000};
-                while (clock_nanosleep(CLOCK_MONOTONIC, 0, &pause, &pause) == EINTR) {
+                if (bounded_delay.try_set(delay_ms)) {
+                    struct timespec pause = {0, bounded_delay.template to<long>() * 1'000'000};
+                    while (clock_nanosleep(CLOCK_MONOTONIC, 0, &pause, &pause) == EINTR) {
+                    }
                 }
             }
             dispatch_batch(events, kEventCount);

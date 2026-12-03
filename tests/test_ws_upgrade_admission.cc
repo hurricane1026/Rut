@@ -179,7 +179,7 @@ TEST(websocket_upgrade_admission, required_subprotocol_constrains_both_handshake
     u8 request[1024];
     memcpy(request, kRequest, sizeof(kRequest) - 1);
     memcpy(request + sizeof(kRequest) - 1, kTail, sizeof(kTail) - 1);
-    const u32 header = ws_restrict_subprotocol(
+    const i64 header = ws_restrict_subprotocol(
         request, sizeof(kRequest) - 1, sizeof(kRequest) + sizeof(kTail) - 2, required);
     REQUIRE(header != 0);
     CHECK(memcmp(request + header, kTail, sizeof(kTail) - 1) == 0);

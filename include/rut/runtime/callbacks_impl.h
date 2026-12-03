@@ -2194,13 +2194,15 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
         conn.ws_client_header_len = conn.req_header_end;
         if (conn.ws_subprotocol.len.value() != 0) {
             const u32 kOldHeader = conn.req_header_end;
-            const u32 kNewHeader = ws_restrict_subprotocol(
+            const i64 new_header_length = ws_restrict_subprotocol(
                 conn.recv_slice, kOldHeader, conn.recv_buf.len(), conn.ws_subprotocol);
-            if (kNewHeader == 0) {
+            u32 new_header = 0;
+            if (new_header_length <= 0 || !range_int{new_header_length}.to(&new_header)) {
                 loop->free_ws_handshake_slice(slice);
                 reply(503, false);
                 return false;
             }
+            const u32 kNewHeader = new_header;
             const u32 kRemoved = wrapping_sub(range_int{kOldHeader}.template to<u32>(),
                                               range_int{kNewHeader}.template to<u32>());
             conn.req_header_end = kNewHeader;

@@ -531,7 +531,7 @@ u32 ws_build_h1_handshake(const ParsedRequest& request,
     return used.to<u32>();
 }
 
-u32 ws_restrict_subprotocol(u8* request, u32 header_len, u32 total_len, Str required_subprotocol) {
+i64 ws_restrict_subprotocol(u8* request, u32 header_len, u32 total_len, Str required_subprotocol) {
     if (request == nullptr || header_len > total_len || header_len < 4 ||
         total_len > SlicePool::kSliceSize || !ws_valid_subprotocol(required_subprotocol))
         return 0;
@@ -597,10 +597,7 @@ u32 ws_restrict_subprotocol(u8* request, u32 header_len, u32 total_len, Str requ
         !(range_int{total_len} - range_int{header_len}).to(&trailing))
         return 0;
     __builtin_memmove(request + write, request + range_int{header_len}.index(), trailing);
-    using HandshakeLength = u32;  // RUT_32BIT: ABI websocket handshake result length.
-    HandshakeLength bounded_result = 0;
-    if (!range_int{result}.to(&bounded_result)) return 0;
-    return bounded_result;
+    return result;
 }
 
 }  // namespace rut
