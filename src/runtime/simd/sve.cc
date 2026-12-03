@@ -13,25 +13,27 @@ namespace rut::simd {
 // revisions. The compiler picks the right unsigned-byte overload
 // from the svuint8_t + scalar argument types.
 
-u32 find_header_end(const u8* buf, u32 len, u32 from) {
-    i64 start = from > 3 ? static_cast<i64>(from) - 3 : 0;
+[[nodiscard]] i64 find_header_end(const u8* buf, ScanExtent length, ScanExtent from_offset) {
+    const i64 len = length.value();
+    const i64 from = from_offset.value();
+    i64 start = from > 3 ? from - 3 : 0;
     i64 pos = start;
     u32 vl = static_cast<u32>(svcntb());  // vector length in bytes
 
-    while (pos < static_cast<i64>(len)) {
-        svbool_t pred = svwhilelt_b8(static_cast<u32>(pos), len);
+    while (pos < len) {
+        svbool_t pred = svwhilelt_b8(pos, len);
         svuint8_t chunk = svld1_u8(pred, buf + pos);
         svbool_t cr_match = svcmpeq(pred, chunk, static_cast<u8>('\r'));
 
         if (svptest_any(pred, cr_match)) {
             // Found \r — check each match position
-            u32 remaining = static_cast<u32>(static_cast<i64>(len) - pos);
-            u32 check_len = remaining < vl ? remaining : vl;
-            for (i64 i = 0; i < static_cast<i64>(check_len); i++) {
+            const i64 remaining = len - pos;
+            const i64 check_len = remaining < vl ? remaining : vl;
+            for (i64 i = 0; i < check_len; i++) {
                 i64 idx = pos + i;
-                if (idx + 3 < static_cast<i64>(len) && buf[idx] == '\r' && buf[idx + 1] == '\n' &&
+                if (idx + 3 < len && buf[idx] == '\r' && buf[idx + 1] == '\n' &&
                     buf[idx + 2] == '\r' && buf[idx + 3] == '\n') {
-                    return static_cast<u32>(idx + 4);
+                    return idx + 4;
                 }
             }
         }

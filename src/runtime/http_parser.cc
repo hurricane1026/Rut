@@ -531,7 +531,7 @@ maybe_incomplete:
     // Disambiguate: if \r\n\r\n exists in the buffer, the request is
     // complete but malformed → Error. Otherwise → Incomplete.
     // This check is cold-path only — never called for valid requests.
-    if (simd::find_header_end(buf, len, 0) > 0) {
+    if (simd::find_header_end(buf, range_int{len}, range_constant<0>()) > 0) {
         return ParseStatus::Error;
     }
     return ParseStatus::Incomplete;
@@ -803,7 +803,7 @@ static inline void match_connection_response(const u8* val,
     return ParseStatus::Complete;
 
 maybe_incomplete:
-    if (simd::find_header_end(buf, len, 0) > 0) {
+    if (simd::find_header_end(buf, range_int{len}, range_constant<0>()) > 0) {
         return ParseStatus::Error;
     }
     return ParseStatus::Incomplete;

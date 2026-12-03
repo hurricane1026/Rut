@@ -33,29 +33,31 @@ static inline u64 neon_movemask(uint8x16_t v) {
     return vget_lane_u64(vreinterpret_u64_u8(narrowed), 0);
 }
 
-u32 find_header_end(const u8* buf, u32 len, u32 from) {
-    i64 start = from > 3 ? static_cast<i64>(from) - 3 : 0;
+[[nodiscard]] i64 find_header_end(const u8* buf, ScanExtent length, ScanExtent from_offset) {
+    const i64 len = length.value();
+    const i64 from = from_offset.value();
+    i64 start = from > 3 ? from - 3 : 0;
     i64 pos = start;
     const uint8x16_t vcr = vdupq_n_u8('\r');
 
-    while (pos + 16 <= static_cast<i64>(len)) {
+    while (pos + 16 <= len) {
         uint8x16_t chunk = vld1q_u8(buf + pos);
         uint8x16_t cmp = vceqq_u8(chunk, vcr);
         if (neon_any(cmp)) {
             // Found at least one \r — check each position
-            for (i64 i = 0; i < 16 && pos + i + 3 < static_cast<i64>(len); i++) {
+            for (i64 i = 0; i < 16 && pos + i + 3 < len; i++) {
                 if (buf[pos + i] == '\r' && buf[pos + i + 1] == '\n' && buf[pos + i + 2] == '\r' &&
                     buf[pos + i + 3] == '\n') {
-                    return static_cast<u32>(pos + i + 4);
+                    return pos + i + 4;
                 }
             }
         }
         pos += 16;
     }
-    for (; pos + 3 < static_cast<i64>(len); pos++) {
+    for (; pos + 3 < len; pos++) {
         if (buf[pos] == '\r' && buf[pos + 1] == '\n' && buf[pos + 2] == '\r' &&
             buf[pos + 3] == '\n')
-            return static_cast<u32>(pos + 4);
+            return pos + 4;
     }
     return 0;
 }

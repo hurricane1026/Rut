@@ -6,7 +6,8 @@ namespace rut::simd {
 
 // Find \r\n\r\n in buffer starting from `from`.
 // Returns offset past terminator (first body byte), or 0 if not found.
-u32 find_header_end(const u8* buf, u32 len, u32 from);
+using ScanExtent = range_int<0, __int128_t{UINT32_MAX} + 1>;
+[[nodiscard]] i64 find_header_end(const u8* buf, ScanExtent length, ScanExtent from_offset);
 
 // Scan header value: find \r while validating chars.
 // Returns position of \r, or `end` if not found, or (u32)-1 on invalid char.

@@ -13,29 +13,31 @@ namespace {
 }
 }  // namespace
 
-u32 find_header_end(const u8* buf, u32 len, u32 from) {
-    i64 start = from > 3 ? range_int{from}.template to<i64>() - 3 : 0;
+[[nodiscard]] i64 find_header_end(const u8* buf, ScanExtent length, ScanExtent from_offset) {
+    const i64 len = length.value();
+    const i64 from = from_offset.value();
+    i64 start = from > 3 ? from - 3 : 0;
     i64 pos = start;
     const __m128i vcr = _mm_set1_epi8('\r');
 
-    while (pos + 16 <= range_int{len}.template to<i64>()) {
+    while (pos + 16 <= len) {
         __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(buf + pos));
         int mask = _mm_movemask_epi8(_mm_cmpeq_epi8(chunk, vcr));
         while (mask) {
             u32 bit = static_cast<u32>(__builtin_ctz(static_cast<u32>(mask)));
             i64 idx = pos + range_int{bit}.template to<i64>();
-            if (idx + 3 < range_int{len}.template to<i64>() && buf[idx + 1] == '\n' &&
-                buf[idx + 2] == '\r' && buf[idx + 3] == '\n') {
-                return static_cast<u32>(idx + 4);
+            if (idx + 3 < len && buf[idx + 1] == '\n' && buf[idx + 2] == '\r' &&
+                buf[idx + 3] == '\n') {
+                return idx + 4;
             }
             mask &= mask - 1;
         }
         pos += 16;
     }
-    for (; pos + 3 < range_int{len}.template to<i64>(); pos++) {
+    for (; pos + 3 < len; pos++) {
         if (buf[pos] == '\r' && buf[pos + 1] == '\n' && buf[pos + 2] == '\r' &&
             buf[pos + 3] == '\n')
-            return static_cast<u32>(pos + 4);
+            return pos + 4;
     }
     return 0;
 }

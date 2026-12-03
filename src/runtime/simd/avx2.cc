@@ -5,20 +5,22 @@
 
 namespace rut::simd {
 
-u32 find_header_end(const u8* buf, u32 len, u32 from) {
-    i64 start = from > 3 ? static_cast<i64>(from) - 3 : 0;
+[[nodiscard]] i64 find_header_end(const u8* buf, ScanExtent length, ScanExtent from_offset) {
+    const i64 len = length.value();
+    const i64 from = from_offset.value();
+    i64 start = from > 3 ? from - 3 : 0;
     i64 pos = start;
     const __m256i vcr = _mm256_set1_epi8('\r');
 
-    while (pos + 32 <= static_cast<i64>(len)) {
+    while (pos + 32 <= len) {
         __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(buf + pos));
         u32 mask = static_cast<u32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, vcr)));
         while (mask) {
             u32 bit = static_cast<u32>(__builtin_ctz(mask));
             i64 idx = pos + static_cast<i64>(bit);
-            if (idx + 3 < static_cast<i64>(len) && buf[idx + 1] == '\n' && buf[idx + 2] == '\r' &&
+            if (idx + 3 < len && buf[idx + 1] == '\n' && buf[idx + 2] == '\r' &&
                 buf[idx + 3] == '\n') {
-                return static_cast<u32>(idx + 4);
+                return idx + 4;
             }
             mask &= static_cast<u32>(static_cast<i64>(mask) - 1);
         }
@@ -26,23 +28,23 @@ u32 find_header_end(const u8* buf, u32 len, u32 from) {
     }
     // SSE2-width tail (16 bytes)
     const __m128i vcr128 = _mm_set1_epi8('\r');
-    while (pos + 16 <= static_cast<i64>(len)) {
+    while (pos + 16 <= len) {
         __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(buf + pos));
         int mask128 = _mm_movemask_epi8(_mm_cmpeq_epi8(chunk, vcr128));
         while (mask128) {
             u32 bit = static_cast<u32>(__builtin_ctz(static_cast<u32>(mask128)));
             i64 idx = pos + static_cast<i64>(bit);
-            if (idx + 3 < static_cast<i64>(len) && buf[idx + 1] == '\n' && buf[idx + 2] == '\r' &&
+            if (idx + 3 < len && buf[idx + 1] == '\n' && buf[idx + 2] == '\r' &&
                 buf[idx + 3] == '\n')
-                return static_cast<u32>(idx + 4);
+                return idx + 4;
             mask128 &= mask128 - 1;
         }
         pos += 16;
     }
-    for (; pos + 3 < static_cast<i64>(len); pos++) {
+    for (; pos + 3 < len; pos++) {
         if (buf[pos] == '\r' && buf[pos + 1] == '\n' && buf[pos + 2] == '\r' &&
             buf[pos + 3] == '\n')
-            return static_cast<u32>(pos + 4);
+            return pos + 4;
     }
     return 0;
 }

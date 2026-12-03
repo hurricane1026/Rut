@@ -5,29 +5,31 @@
 
 namespace rut::simd {
 
-u32 find_header_end(const u8* buf, u32 len, u32 from) {
-    i64 start = from > 3 ? static_cast<i64>(from) - 3 : 0;
+[[nodiscard]] i64 find_header_end(const u8* buf, ScanExtent length, ScanExtent from_offset) {
+    const i64 len = length.value();
+    const i64 from = from_offset.value();
+    i64 start = from > 3 ? from - 3 : 0;
     i64 pos = start;
     const __m512i vcr = _mm512_set1_epi8('\r');
 
-    while (pos + 64 <= static_cast<i64>(len)) {
+    while (pos + 64 <= len) {
         __m512i chunk = _mm512_loadu_si512(buf + pos);
         u64 mask = _mm512_cmpeq_epi8_mask(chunk, vcr);
         while (mask) {
             u32 bit = static_cast<u32>(__builtin_ctzll(mask));
             i64 idx = pos + static_cast<i64>(bit);
-            if (idx + 3 < static_cast<i64>(len) && buf[idx + 1] == '\n' && buf[idx + 2] == '\r' &&
+            if (idx + 3 < len && buf[idx + 1] == '\n' && buf[idx + 2] == '\r' &&
                 buf[idx + 3] == '\n') {
-                return static_cast<u32>(idx + 4);
+                return idx + 4;
             }
             mask ^= u64{1} << bit;
         }
         pos += 64;
     }
-    for (; pos + 3 < static_cast<i64>(len); pos++) {
+    for (; pos + 3 < len; pos++) {
         if (buf[pos] == '\r' && buf[pos + 1] == '\n' && buf[pos + 2] == '\r' &&
             buf[pos + 3] == '\n')
-            return static_cast<u32>(pos + 4);
+            return pos + 4;
     }
     return 0;
 }

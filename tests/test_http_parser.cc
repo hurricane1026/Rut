@@ -60,6 +60,16 @@ static bool find_header(const ParsedRequest& req, const char* name, Str* out_val
     return false;
 }
 
+TEST(Util, FindHeaderEndHandlesShortAndResumedSpans) {
+    CHECK_EQ(simd::find_header_end(nullptr, range_constant<0>(), range_constant<0>()), 0);
+    constexpr u8 wire[] = "abcdefghijklmnop\r\n\r\nbody";
+    for (u8 length = 0; length < 20; ++length)
+        CHECK_EQ(simd::find_header_end(wire, range_int{length}, range_constant<0>()), 0);
+    CHECK_EQ(simd::find_header_end(wire, range_constant<20>(), range_constant<0>()), 20);
+    CHECK_EQ(simd::find_header_end(wire, range_constant<24>(), range_constant<19>()), 20);
+    CHECK_EQ(simd::find_header_end(wire, range_constant<24>(), range_constant<24>()), 0);
+}
+
 TEST(Util, ScanUriNoSpaceReturnsEnd) {
     const u8 uri[] = "/hello/world?mode=fast";
     u32 canon_end = 0xffffffffu;

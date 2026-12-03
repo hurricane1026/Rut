@@ -3357,11 +3357,18 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     pre_parser.reset();
     const ParseStatus pre_status =
         pre_parser.parse(conn.recv_buf.data(), conn.recv_buf.len(), &pre_req);
-    const u32 raw_header_end =
+    const i64 scanned_header_end =
         pre_parser.header_end != 0 ? pre_parser.header_end
         : pre_status == ParseStatus::Error
-            ? simd::find_header_end(conn.recv_buf.data(), conn.recv_buf.len(), 0)
-            : 0u;
+            ? simd::find_header_end(
+                  conn.recv_buf.data(), range_int{conn.recv_buf.len()}, range_constant<0>())
+            : 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_header_end;
+    if (!bounded_header_end.try_set(scanned_header_end)) {
+        loop->close_conn(conn);
+        return;
+    }
+    const auto raw_header_end = bounded_header_end.to<decltype(pre_parser.header_end)>();
     const bool raw_header_complete = raw_header_end != 0;
     if (pre_status == ParseStatus::Incomplete ||
         (pre_status == ParseStatus::Error && !raw_header_complete)) {
