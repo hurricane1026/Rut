@@ -552,7 +552,8 @@ u32 ws_build_h1_handshake(const ParsedRequest& request,
         i64 end = read;
         while (end < last && (request[end] != '\r' || request[end + 1] != '\n')) ++end;
         if (end >= last) return 0;
-        range_int<0, SlicePool::kSliceSize - 1> checked_end;
+        constexpr i64 kSliceCapacity = SlicePool::kSliceSize;
+        range_int<0, kSliceCapacity - 1> checked_end;
         if (!checked_end.try_set(end)) return 0;
         const i64 next_value = (checked_end + range_constant<2>()).value();
         if (next_value > header_size.value()) return 0;
