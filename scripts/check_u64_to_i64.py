@@ -27,6 +27,7 @@ NODISCARD_MESSAGE = 'non-void functions require [[nodiscard]]'
 MUTABLE_REFERENCE_MESSAGE = 'use a pointer for a mutable scalar parameter'
 VOID_DISCARD_MESSAGE = 'void cast discards a [[nodiscard]] result'
 FUNCTIONAL_CAST_MESSAGE = 'narrowing numeric functional casts are prohibited'
+UNSIGNED_PARAMETER_MESSAGE = '32-bit unsigned parameter requires a named ABI or protocol type'
 CAST_MESSAGES = ('static_cast is prohibited', 'C-style casts are prohibited',
                  FUNCTIONAL_CAST_MESSAGE)
 TU_EXTENSIONS = {'.cc', '.cpp', '.cxx', '.c++', '.c'}
@@ -39,6 +40,7 @@ MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, SIGNED_BUFFER_MESSAGE, STR_BOU
             STR_NARROW_MESSAGE, EXPLICIT_I64_MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE,
             INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
             ADDRESS_MESSAGE, BIT_CAST_MESSAGE, VOID_DISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
+            UNSIGNED_PARAMETER_MESSAGE,
             *CAST_MESSAGES, *ARITHMETIC_MESSAGES)
 DIAGNOSTIC = re.compile(
     r'^(.+?):(\d+):(\d+):(?:\{(\d+):(\d+)-(\d+):(\d+)\}:)?'
@@ -166,6 +168,12 @@ def main():
                         help='fail on unannotated native arithmetic in the audit scope')
     parser.add_argument('--arithmetic-narrowing-base',
                         help='reject arithmetic results narrowed on lines changed since this commit')
+    parser.add_argument('--u32-parameter-base',
+                        help='reject unmarked unsigned 32-bit parameters changed since this commit')
+    parser.add_argument('--strict-u32-parameters', action='store_true',
+                        help='reject all unmarked 32-bit unsigned parameters in compiled production code')
+    parser.add_argument('--u32-parameter-inventory', type=Path,
+                        help='write all unmarked 32-bit unsigned parameter declarations as JSONL')
     parser.add_argument('--overflow-base',
                         help='audit checked arithmetic and mutable scalar references since the merge base')
     parser.add_argument('--signed-buffer-base',
@@ -229,6 +237,10 @@ def main():
                     str(args.plugin.resolve()), *arithmetic_check, '-Xclang', '-verify',
                     '-isystem', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/integer_arithmetic_cases.cc'], check=True)
+    parameter_width_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-u32-parameters']
+    subprocess.run([args.clang, *load_plugin, *parameter_width_check, '-Xclang', '-verify',
+                    '-isystem', ROOT / 'include', '-std=c++23',
+                    ROOT / 'scripts/clang/u32_parameter_cases.cc'], check=True)
     nodiscard_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-nodiscard']
     subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *nodiscard_check, '-Xclang', '-verify',
@@ -244,6 +256,8 @@ def main():
                              if args.signed_buffer_base else {})
     narrowing_changed = (changed_source_lines(args.arithmetic_narrowing_base)
                          if args.arithmetic_narrowing_base else {})
+    parameter_changed = (changed_source_lines(args.u32_parameter_base)
+                         if args.u32_parameter_base else {})
     nodiscard_changed = (changed_source_lines(args.nodiscard_base, check_deleted_attributes=True)
                          if args.nodiscard_base else {})
     base = (subprocess.check_output(['git', 'merge-base', args.overflow_base, 'HEAD'],
@@ -302,6 +316,7 @@ def main():
                     '-fdiagnostics-print-source-range-info']
         if production:
             compiler += [*check, *str_bound_check, *numeric_accumulator_check, *signed_buffer_check, *overflow_check, *arithmetic_check, *nodiscard_check, *address_check]
+            compiler += parameter_width_check
         else:
             compiler += load_plugin
         run = subprocess.run([*compiler, *cast_check], cwd=cwd,
@@ -358,7 +373,31 @@ def main():
     nodiscard = [site for site in sites if site[-1] == NODISCARD_MESSAGE]
     mutable_references = [site for site in sites if site[-1] == MUTABLE_REFERENCE_MESSAGE]
     failures = [site for site in sites if site[-1] not in
-                (*ARITHMETIC_MESSAGES, *CAST_MESSAGES, NODISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE, SIGNED_BUFFER_MESSAGE)]
+                (*ARITHMETIC_MESSAGES, *CAST_MESSAGES, NODISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
+                 SIGNED_BUFFER_MESSAGE, UNSIGNED_PARAMETER_MESSAGE)]
+    parameters = [site for site in sites if site[-1] == UNSIGNED_PARAMETER_MESSAGE]
+    parameter_rows = []
+    rejected_parameters = 0
+    for site in parameters:
+        path, line, column, span, _ = site
+        first, last = (span[0], span[2]) if span else (line, line)
+        rejected = args.strict_u32_parameters or any(
+            interval and interval.start <= last and first < interval.stop
+            for interval in parameter_changed.get(path, ())
+        )
+        if rejected:
+            failures.append(site)
+            rejected_parameters += 1
+        if args.u32_parameter_inventory:
+            lines = source_lines(path)
+            declaration = expression_text(lines, span) if span else lines[line - 1]
+            parameter_rows.append(json.dumps(dict(path=str(path.relative_to(ROOT)), line=line,
+                                                  column=column, declaration=declaration.decode(
+                                                      errors='replace'), rejected=rejected)))
+    if args.u32_parameter_inventory:
+        args.u32_parameter_inventory.write_text(''.join(row + '\n' for row in parameter_rows))
+    print(f'{len(parameters)} unmarked unsigned 32-bit parameter declarations, '
+          f'{rejected_parameters} rejected')
     unsigned_buffer_sites = [site for site in sites if site[-1] == SIGNED_BUFFER_MESSAGE]
     if args.signed_buffer_inventory:
         args.signed_buffer_inventory.write_text(''.join(

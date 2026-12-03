@@ -5,6 +5,7 @@
 #include "clang/Analysis/CFG.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendPluginRegistry.h"
+#include "clang/Lex/Lexer.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
@@ -1990,6 +1991,89 @@ class ExplicitCastStyleAction : public PluginASTAction {
         return true;
     }
 };
+
+class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParameterWidthVisitor> {
+    ASTContext& context;
+    llvm::DenseSet<unsigned> reported;
+
+    bool abi_or_protocol_alias(const TypedefNameDecl& decl) const {
+        const auto& source = context.getSourceManager();
+        const SourceLocation end = decl.getEndLoc();
+        if (end.isInvalid() || end.isMacroID()) return false;
+        const SourceLocation after =
+            Lexer::getLocForEndOfToken(end, 0, source, context.getLangOpts());
+        if (after.isInvalid()) return false;
+        const auto [file, offset] = source.getDecomposedLoc(after);
+        auto suffix = source.getBufferData(file).drop_front(offset).split('\n').first.ltrim();
+        if (suffix.consume_front(";")) suffix = suffix.ltrim();
+        if (!suffix.consume_front("//")) return false;
+        suffix = suffix.ltrim();
+        if (!suffix.consume_front("RUT_32BIT:")) return false;
+        suffix = suffix.ltrim();
+        const auto separator = suffix.find_first_of(" \t");
+        const auto category = suffix.take_front(separator);
+        return (category == "ABI" || category == "PROTOCOL") &&
+               !suffix.drop_front(category.size()).trim().empty();
+    }
+
+    bool has_unmarked_u32(QualType type) const {
+        while (!type.isNull() && !type->isDependentType()) {
+            type = type.getLocalUnqualifiedType();
+            if (const auto* alias = dyn_cast<TypedefType>(type.getTypePtr());
+                alias && type->isUnsignedIntegerType() && context.getIntWidth(type) == 32 &&
+                abi_or_protocol_alias(*alias->getDecl()))
+                return false;
+            const auto inner = type.getSingleStepDesugaredType(context);
+            if (inner != type) {
+                type = inner;
+            } else if (const auto* pointer = dyn_cast<PointerType>(type.getTypePtr())) {
+                type = pointer->getPointeeType();
+            } else if (const auto* ref = dyn_cast<ReferenceType>(type.getTypePtr())) {
+                type = ref->getPointeeType();
+            } else if (const auto* array = dyn_cast<ArrayType>(type.getTypePtr())) {
+                type = array->getElementType();
+            } else {
+                return type->isUnsignedIntegerType() && !type->isBooleanType() &&
+                       context.getIntWidth(type) == 32;
+            }
+        }
+        return false;
+    }
+
+public:
+    explicit UnsignedParameterWidthVisitor(ASTContext& context) : context(context) {}
+
+    bool VisitParmVarDecl(const ParmVarDecl* parameter) {
+        const auto& source = context.getSourceManager();
+        const auto loc = source.getExpansionLoc(parameter->getLocation());
+        if (loc.isInvalid() || parameter->isImplicit() || source.isInSystemHeader(loc) ||
+            !has_unmarked_u32(parameter->getOriginalType()) ||
+            !reported.insert(loc.getRawEncoding()).second)
+            return true;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(
+            DiagnosticsEngine::Warning,
+            "32-bit unsigned parameter requires a named ABI or protocol type");
+        diagnostics.Report(loc, id) << source.getExpansionRange(parameter->getSourceRange());
+        return true;
+    }
+};
+
+class UnsignedParameterWidthConsumer : public ASTConsumer {
+    void HandleTranslationUnit(ASTContext& context) override {
+        UnsignedParameterWidthVisitor(context).TraverseDecl(context.getTranslationUnitDecl());
+    }
+};
+
+class UnsignedParameterWidthAction : public PluginASTAction {
+    std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
+        return std::make_unique<UnsignedParameterWidthConsumer>();
+    }
+
+    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>&) override {
+        return true;
+    }
+};
 }  // namespace
 
 static FrontendPluginRegistry::Add<SignedConversionAction> registration(
@@ -2019,3 +2103,6 @@ static FrontendPluginRegistry::Add<NumericAccumulatorAction> numeric_accumulator
 
 static FrontendPluginRegistry::Add<SignedBufferArithmeticAction> signed_buffer_registration(
     "rut-signed-buffer-arithmetic", "Use signed bounded buffer lengths and offsets");
+
+static FrontendPluginRegistry::Add<UnsignedParameterWidthAction> parameter_width_registration(
+    "rut-u32-parameters", "Audit unsigned 32-bit function parameter types");

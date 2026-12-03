@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the explicit cast driver's functional-cast migration boundary."""
+"""Exercise the driver's cast, arithmetic and parameter migration boundaries."""
 
 import argparse
 import json
@@ -12,6 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MESSAGE = 'narrowing numeric functional casts are prohibited'
 ARITHMETIC_MESSAGE = 'integer arithmetic result may not fit the destination'
+PARAMETER_MESSAGE = '32-bit unsigned parameter requires a named ABI or protocol type'
 
 
 def run(command, cwd):
@@ -43,7 +44,10 @@ def main():
                           'U legacy_arithmetic(I value) {\n'
                           '    return value +\n'
                           '         1;\n'
-                          '}\n')
+                          '}\n'
+                          'using Extent = U;\n'
+                          'void legacy_parameter(\n'
+                          '    Extent length);\n')
         bench = root / 'bench' / 'probe.cc'
         bench.write_text("using U = unsigned; constexpr U zero = U{'0'};\n")
         commands = [{'directory': str(root), 'file': str(source),
@@ -59,7 +63,8 @@ def main():
         driver = [sys.executable, str(root / 'scripts' / 'check_u64_to_i64.py'),
                   str(root / 'build'), str(args.plugin.resolve()), '--clang', args.clang,
                   '--jobs', '1', '--cast-base', 'HEAD', '--functional-cast-base', 'HEAD',
-                  '--arithmetic-narrowing-base', 'HEAD', '--strict-bench-casts']
+                  '--arithmetic-narrowing-base', 'HEAD', '--strict-bench-casts',
+                  '--u32-parameter-base', 'HEAD']
         original_source = source.read_text()
         baseline = run(driver, root)
         if baseline.returncode or f'0 prohibited casts (1 found): {MESSAGE}' not in baseline.stdout:
@@ -92,7 +97,25 @@ def main():
         widened = run(driver, root)
         if widened.returncode:
             raise RuntimeError('widened arithmetic was rejected:\n' + widened.stdout + widened.stderr)
-    print('Numeric conversion driver selftest passed: baseline, changed casts and arithmetic, strict bench')
+        source.write_text(original_source.replace('Extent length', 'Extent value'))
+        parameter = run(driver, root)
+        if parameter.returncode != 1 or not any(
+            row.startswith('src/probe.cc:12:') and row.endswith(PARAMETER_MESSAGE)
+            for row in parameter.stdout.splitlines()
+        ):
+            raise RuntimeError('changed aliased parameter did not fail:\n' +
+                               parameter.stdout + parameter.stderr)
+        source.write_text(original_source)
+        inventory = root / 'parameters.jsonl'
+        all_parameters = run([*driver, '--strict-u32-parameters',
+                              '--u32-parameter-inventory', str(inventory)], root)
+        if all_parameters.returncode != 1 or not any(
+            row['path'] == 'src/probe.cc' and row['rejected'] and 'Extent length' in row['declaration']
+            for row in map(json.loads, inventory.read_text().splitlines())
+        ):
+            raise RuntimeError('strict parameter scan did not include unchanged declarations:\n' +
+                               all_parameters.stdout + all_parameters.stderr)
+    print('Numeric gate selftest passed: changed casts, arithmetic, parameters, and strict coverage')
 
 
 if __name__ == '__main__':
