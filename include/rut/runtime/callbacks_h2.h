@@ -1333,10 +1333,13 @@ bool h2_suspend_proxy(H2Dispatch<Loop>& d,
                       u16 upstream_id,
                       const u8* synth,
                       i64 synth_len,
-                      u32 cache_ttl = 0,
-                      u32 cache_route = 0) {
+                      i64 cache_ttl = 0,
+                      i64 cache_route = 0) {
     range_int<0, UINT32_MAX + 1LL> length;
-    if (!length.try_set(synth_len)) return false;
+    range_int<0, UINT32_MAX + 1LL> ttl;
+    range_int<0, UINT32_MAX + 1LL> route;
+    if (!length.try_set(synth_len) || !ttl.try_set(cache_ttl) || !route.try_set(cache_route))
+        return false;
     Http2Conn* h2 = d.conn->h2;
     // Refuse while another stream is suspended OR a body-reading request is
     // deferred — both reuse pending_synth (see h2_suspend_timer) — OR while
@@ -1350,8 +1353,8 @@ bool h2_suspend_proxy(H2Dispatch<Loop>& d,
     h2->async_stream = stream_id;
     h2->async_is_head = false;
     h2->async_kind = H2AsyncKind::Proxy;
-    h2->async_http_cache_ttl = cache_ttl;
-    h2->async_http_cache_route = cache_route;
+    h2->async_http_cache_ttl = ttl.to<decltype(h2->async_http_cache_ttl)>();
+    h2->async_http_cache_route = route.to<decltype(h2->async_http_cache_route)>();
     h2->async_cfg = cfg;
     h2->async_load_balance = d.conn->forward_load_balance;
     h2->async_upstream_id = upstream_id;

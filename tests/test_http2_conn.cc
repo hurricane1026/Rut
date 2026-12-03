@@ -3188,6 +3188,8 @@ TEST(h2_serving, suspend_rejects_negative_synth_length) {
     CHECK_FALSE(
         h2_suspend_timer(d, 1, nullptr, outcome, nullptr, nullptr, -1, false, false, false));
     CHECK_FALSE(h2_suspend_proxy(d, 1, nullptr, 0, nullptr, -1));
+    CHECK_FALSE(h2_suspend_proxy(d, 1, nullptr, 0, nullptr, 0, -1, 0));
+    CHECK_FALSE(h2_suspend_proxy(d, 1, nullptr, 0, nullptr, 0, 0, -1));
 }
 
 TEST(h2_serving, deferred_forward_rejects_invalid_synth_length) {
