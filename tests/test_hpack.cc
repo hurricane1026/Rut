@@ -642,6 +642,16 @@ TEST(hpack_encoder, shrink_then_grow_signals_minimum_size) {
 // A peer that advertises a smaller SETTINGS_HEADER_TABLE_SIZE must make the
 // encoder (a) cap its dynamic table, (b) lead the next block with a §6.3 size
 // update, and (c) stay in sync with a decoder bounded to the same size.
+TEST(hpack_encoder, invalid_table_size_preserves_state) {
+    hpack::Encoder enc;
+    enc.init(4096);
+    u8 original[sizeof(enc)];
+    __builtin_memcpy(original, &enc, sizeof(enc));
+    CHECK_FALSE(enc.set_table_size(-1));
+    CHECK_FALSE(enc.set_table_size((range_int{UINT32_MAX} + range_constant<1>()).value()));
+    CHECK_EQ(__builtin_memcmp(original, &enc, sizeof(enc)), 0);
+}
+
 TEST(hpack_encoder, honors_peer_table_size_with_size_update) {
     hpack::Encoder enc;
     enc.init(4096);

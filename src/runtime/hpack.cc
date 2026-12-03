@@ -467,10 +467,12 @@ void dyn_clear(DynamicTable& d) {
     return true;
 }
 
-[[nodiscard]] bool dyn_set_max_size(DynamicTable& d, u32 size) {
+[[nodiscard]] bool dyn_set_max_size(DynamicTable& d, i64 size) {
+    range_int<0, UINT32_MAX + 1LL> bounded_size;
+    if (!bounded_size.try_set(size)) return false;
     while (d.table_size > size)
         if (!dyn_evict_oldest(d)) return false;
-    d.max_size = size;
+    d.max_size = bounded_size.to<decltype(d.max_size)>();
     return true;
 }
 
@@ -609,8 +611,10 @@ constexpr auto kMaxDynamicEntries =
 
 }  // namespace
 
-void DynamicTable::init(u32 settings_max) {
-    hard_max = settings_max <= kHardCap ? settings_max : kHardCap;
+void DynamicTable::init(i64 settings_max) {
+    const auto maximum =
+        range_int{settings_max}.max(range_constant<0>()).min(range_constant<kHardCap>());
+    hard_max = maximum.to<decltype(hard_max)>();
     max_size = hard_max;
     nent = 0;
     byte_used = 0;
@@ -653,12 +657,7 @@ void DynamicTable::init(u32 settings_max) {
             const i64 kC = decode_u32_integer(in + pos, input_length, 5, &sz);
             if (kC == 0 || sz > dyn.hard_max) return false;
             pos += kC;
-            if (!dyn_set_max_size(dyn,
-                                  range_int{sz}
-                                      .min(range_int{dyn.hard_max})
-                                      .max(range_constant<0>())
-                                      .to<decltype(dyn.hard_max)>()))
-                return false;
+            if (!dyn_set_max_size(dyn, sz)) return false;
             continue;
         }
         // Literal field: incremental indexing (§6.2.1, 0x40, 6-bit name index)
@@ -776,10 +775,12 @@ void DynamicTable::init(u32 settings_max) {
 // limit: we shrink to match (evicting entries that no longer fit) and arm a §6.3
 // dynamic table size update so the next header block tells the peer's decoder the
 // new size in lockstep. Without that the two tables desync and decoding breaks.
-[[nodiscard]] bool Encoder::set_table_size(u32 settings_max) {
+[[nodiscard]] bool Encoder::set_table_size(i64 settings_max) {
+    range_int<0, UINT32_MAX + 1LL> bounded_settings;
+    if (!bounded_settings.try_set(settings_max)) return false;
     constexpr auto kCap =
         range_int<DynamicTable::kHardCap, __int128_t{DynamicTable::kHardCap} + 1>{};
-    const auto size = range_int(settings_max).min(kCap);
+    const auto size = bounded_settings.min(kCap);
     const i32 next = size.to<i32>();
     // The size currently in effect for the peer's decoder is the final pending
     // value if one is armed, else our live table limit. No net change → nothing
@@ -787,7 +788,7 @@ void DynamicTable::init(u32 settings_max) {
     const i64 kCurrent =
         pending_size_update >= 0 ? pending_size_update : range_int{dyn.max_size}.template to<i64>();
     if (next == kCurrent) return true;
-    if (!dyn_set_max_size(dyn, size.to<u32>())) return false;
+    if (!dyn_set_max_size(dyn, size.value())) return false;
     // A shrink-then-grow between header blocks must signal the minimum first
     // so the decoder evicts identically (§4.2).
     if (pending_size_update < 0 || next < pending_min_size) pending_min_size = next;

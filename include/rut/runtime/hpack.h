@@ -90,7 +90,7 @@ struct DynamicTable {
     u32 hard_max;    // negotiated SETTINGS_HEADER_TABLE_SIZE (<= kHardCap)
 
     // settings_max = the peer's SETTINGS_HEADER_TABLE_SIZE.
-    void init(u32 settings_max);
+    void init(i64 settings_max);
 };
 
 // Decode a complete header block from in[0..len) using/updating `dyn`. Decoded
@@ -134,7 +134,7 @@ struct Encoder {
     i32 pending_size_update;
     i32 pending_min_size;
 
-    void init(u32 max_size) {
+    void init(i64 max_size) {
         dyn.init(max_size);
         pending_size_update = -1;
         pending_min_size = -1;
@@ -144,7 +144,7 @@ struct Encoder {
     // dynamic table limit (evicting entries that no longer fit) and arms a size
     // update for the next header block. See hpack.cc for the policy.
     // Returns false if the existing dynamic-table metadata is inconsistent.
-    [[nodiscard]] bool set_table_size(u32 settings_max);
+    [[nodiscard]] bool set_table_size(i64 settings_max);
 
     // If a size update is armed, write the §6.3 instruction into out and disarm.
     // Returns octets written (0 if none pending). MUST be called at the very
