@@ -23,12 +23,18 @@ constexpr auto kHeaderLength = Http2FrameHeaderBytes{};
 [[nodiscard]] u16 read_u16(const u8* p) {
     return (range_int(p[0]).scaled_by<256>() + range_int(p[1])).to<u16>();
 }
-void write_u24(u8* p, u32 v) {
+void write_u24(u8* p, i64 input) {
+    range_int<0, 1LL << 24> value;
+    if (!value.try_set(input)) return;
+    const auto v = value.to_u64();
     p[0] = bounded_remainder<256>(v >> 16).to<u8>();
     p[1] = bounded_remainder<256>(v >> 8).to<u8>();
     p[2] = bounded_remainder<256>(v).to<u8>();
 }
-void write_u32(u8* p, u32 v) {
+void write_u32(u8* p, i64 input) {
+    range_int<0, UINT32_MAX + 1LL> value;
+    if (!value.try_set(input)) return;
+    const auto v = value.to_u64();
     p[0] = bounded_remainder<256>(v >> 24).to<u8>();
     p[1] = bounded_remainder<256>(v >> 16).to<u8>();
     p[2] = bounded_remainder<256>(v >> 8).to<u8>();
@@ -135,7 +141,7 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
 [[nodiscard]] Http2SettingsFrameBytes write_settings_frame(u8* out, const Http2Settings& s) {
     u8* p = out + kHeaderLength.index();
     u8 count = 0;
-    auto append = [&](Http2SettingId id, u32 value) {
+    auto append = [&](Http2SettingId id, i64 value) {
         write_u16(p, std::to_underlying(id));
         write_u32(p + 2, value);
         p += 6;

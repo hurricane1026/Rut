@@ -21,10 +21,12 @@ constexpr u32 kShortControlFrame = (kFrameHeader + range_int<4, 5>{}).to<u32>();
 constexpr u32 kLongControlFrame = (kFrameHeader + range_int<8, 9>{}).to<u32>();
 using ConnectionWindow = range_int<0, range_int{kMaxWindowSize}.template to<i64>() + 1>;
 
-[[nodiscard]] bool connection_window_add(i64 current, u32 credit, i64* out) {
+[[nodiscard]] bool connection_window_add(i64 current, i64 credit, i64* out) {
     ConnectionWindow window;
+    ConnectionWindow increment;
     ConnectionWindow next;
-    if (!window.try_set(current) || !next.try_set((window + range_int{credit}).value()))
+    if (!window.try_set(current) || !increment.try_set(credit) ||
+        !next.try_set((window + increment).value()))
         return false;
     *out = next.template to<i64>();
     return true;
@@ -871,14 +873,16 @@ struct OutWriter {
 }
 
 // Append a header-block fragment, guarding the assembly buffer.
-[[nodiscard]] Http2Error append_fragment(Http2Conn& c, const u8* p, u32 n) {
+[[nodiscard]] Http2Error append_fragment(Http2Conn& c, const u8* p, i64 n) {
+    range_int<0, range_constant<kMaxAllowedFrameSize>().value() + 1> length;
+    if (!length.try_set(n)) return Http2Error::CompressionError;
     constexpr auto kCap =
         range_int<Http2Conn::kHeaderBlockCap, __int128_t{Http2Conn::kHeaderBlockCap} + 1>{};
     const auto cursor = range_int{c.hdr_block_len};
-    const auto end = cursor + range_int{n};
+    const auto end = cursor + length;
     if (end.value() > kCap.value()) return Http2Error::CompressionError;
     u8* const fragment = c.hdr_block + cursor.index();
-    for (u32 i = 0; i < n; i++) fragment[i] = p[i];
+    for (i64 i = 0; i < n; i++) fragment[i] = p[i];
     c.hdr_block_len = end.min(kCap).to<u32>();
     return Http2Error::NoError;
 }
