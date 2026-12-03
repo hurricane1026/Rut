@@ -1693,6 +1693,35 @@ TEST(response_body_chain, signed_direct_write_extent_rejects_invalid_lengths_ato
     CHECK_EQ(node, 16u);
 }
 
+TEST(response_body_chain, reserve_tail_rejects_foreign_pool_with_spare_capacity) {
+    SlicePool owner;
+    SlicePool other;
+    REQUIRE(owner.init(4).has_value());
+    REQUIRE(other.init(4).has_value());
+    ResponseBodyChain chain;
+    const u8 byte = 0x5a;
+    REQUIRE(chain.append(owner, &byte, 1));
+    REQUIRE(chain.write_avail(owner) > 0);
+    auto* const tail = chain.tail;
+    const auto owner_available = owner.available();
+    const auto other_available = other.available();
+
+    CHECK_FALSE(chain.reserve_tail(other));
+    CHECK_EQ(chain.owner, &owner);
+    CHECK_EQ(chain.head, tail);
+    CHECK_EQ(chain.tail, tail);
+    CHECK_EQ(chain.size, 1);
+    CHECK_EQ(chain.data()[0], byte);
+    CHECK_EQ(owner.available(), owner_available);
+    CHECK_EQ(other.available(), other_available);
+    CHECK(chain.reserve_tail(owner));
+    CHECK_EQ(chain.tail, tail);
+
+    chain.release();
+    owner.destroy();
+    other.destroy();
+}
+
 TEST(response_body_chain, invalid_tail_length_has_no_write_capacity) {
     SlicePool pool;
     REQUIRE(pool.init(4).has_value());

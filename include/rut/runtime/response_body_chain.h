@@ -218,12 +218,12 @@ struct ResponseBodyChain {
     // The reserved node is otherwise ordinary: sent and reclaimed exactly
     // like one built by append().
     [[nodiscard]] bool reserve_tail(SlicePool& pool, i64 bulk_after = kBulkAfterPlaintext) {
+        if (owner && owner != &pool) return false;
         if (tail) {
             const i64 available = write_avail(pool);
             if (available < 0) return false;
             if (available > 0) return true;
         }
-        if (owner && owner != &pool) return false;
         const bool reuse = size >= bulk_after && recycled != nullptr;
         SlicePool::BulkDirtyLength previous_dirty;
         u8* raw = reuse                ? reinterpret_cast<u8*>(recycled)
