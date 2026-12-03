@@ -194,20 +194,23 @@ bool oauth_client_basic_authorization(Str client_id, Str client_secret, json::Wr
     form.put(':');
     kComponent(client_secret);
     if (!form.ok) return false;
-    u32 encoded_length = 0;
-    u32 physical_form_length;
-    if (!range_int{form.len}.to(&physical_form_length)) return false;
+    // The crypto C API uses a fixed-width ABI; form and output stay signed.
+    using Base64AbiSize = decltype(rut_crypto_base64_encode_v1(nullptr, 0, nullptr, 0, nullptr));
+    range_int<0, sizeof(scratch.userinfo) + 1> form_length;
+    if (!form_length.try_set(form.len)) return false;
+    Base64AbiSize native_encoded_length = 0;
     if (!rut_crypto_base64_encode_v1(reinterpret_cast<const u8*>(form.data),
-                                     physical_form_length,
+                                     form_length.to<Base64AbiSize>(),
                                      scratch.encoded,
                                      sizeof(scratch.encoded),
-                                     &encoded_length) ||
-        !output.ok || output.len > output.cap ||
-        range_int{encoded_length}.template to<i64>() + 6 >
-            range_int{output.cap}.template to<i64>() - range_int{output.len}.template to<i64>())
+                                     &native_encoded_length))
+        return false;
+    const auto encoded_length = range_int{native_encoded_length};
+    if (!output.ok || output.len < 0 || output.cap < 0 || output.len > output.cap ||
+        (encoded_length + range_constant<6>()).value() > output.cap - output.len)
         return false;
     output.text(lit_str("Basic "));
-    output.text({reinterpret_cast<const char*>(scratch.encoded), encoded_length});
+    output.text({reinterpret_cast<const char*>(scratch.encoded), encoded_length.value()});
     return output.ok;
 }
 

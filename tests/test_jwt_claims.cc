@@ -1019,4 +1019,10 @@ TEST(oauth_client, basic_authorization_bounds_and_failure_leave_output_unchanged
     CHECK(!oauth_client_basic_authorization(lit_str("a"), lit_str("b"), too_small));
     CHECK_EQ(too_small.len, 3u);
     CHECK(memcmp(bytes + 1, "oldzzzzz", 8) == 0 && bytes[0] == 'z' && bytes[9] == 'z');
+    json::Writer invalid_length{bytes, 8, -1};
+    CHECK(!oauth_client_basic_authorization(lit_str("a"), lit_str("b"), invalid_length));
+    CHECK_EQ(invalid_length.len, -1);
+    json::Writer invalid_capacity{bytes, -1};
+    CHECK(!oauth_client_basic_authorization(lit_str("a"), lit_str("b"), invalid_capacity));
+    CHECK_EQ(invalid_capacity.len, 0);
 }
