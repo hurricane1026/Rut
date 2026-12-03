@@ -89,11 +89,17 @@ namespace rut::simd {
 
     while (pos + 16 <= end) {
         __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(buf + pos));
+        const __m128i bad = _mm_or_si128(_mm_cmplt_epi8(chunk, v21), _mm_cmpeq_epi8(chunk, v7f));
+        const __m128i delimiters =
+            _mm_or_si128(_mm_cmpeq_epi8(chunk, vq), _mm_cmpeq_epi8(chunk, vh));
+        // The bad-byte mask includes space, so clean path blocks need one movemask.
+        if (_mm_movemask_epi8(_mm_or_si128(bad, delimiters)) == 0) {
+            pos += 16;
+            continue;
+        }
         int sp_mask = _mm_movemask_epi8(_mm_cmpeq_epi8(chunk, vsp));
-        int bad_mask =
-            _mm_movemask_epi8(_mm_or_si128(_mm_cmplt_epi8(chunk, v21), _mm_cmpeq_epi8(chunk, v7f)));
-        int qf_mask =
-            _mm_movemask_epi8(_mm_or_si128(_mm_cmpeq_epi8(chunk, vq), _mm_cmpeq_epi8(chunk, vh)));
+        const int bad_mask = _mm_movemask_epi8(bad);
+        const int qf_mask = _mm_movemask_epi8(delimiters);
 
         if (sp_mask) {
             u32 sp_pos = static_cast<u32>(__builtin_ctz(static_cast<u32>(sp_mask)));
