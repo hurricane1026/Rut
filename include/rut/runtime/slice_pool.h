@@ -100,21 +100,18 @@ struct SlicePool {
     // buffers does not keep their pages resident afterwards.
     static constexpr u32 kMaxCachedBulk = 64;
 
-    static constexpr u32 capacity_for_connections(u32 connections) {
-        constexpr u32 kMaxU32 = 0xFFFFFFFFu;
-        if (connections > kMaxU32 / kSlicesPerConnection) return 0;
-        return connections * kSlicesPerConnection;
+    [[nodiscard]] static constexpr i64 capacity_for_connections(i64 connections) {
+        range_int<0, UINT32_MAX + 1LL> count;
+        if (!count.try_set(connections) || count.value() > UINT32_MAX / kSlicesPerConnection)
+            return 0;
+        return count.scaled_by<kSlicesPerConnection>().value();
     }
 
-    // Bulk-buffer VA to reserve for `connections` admitted connections.
-    // Idle connections never hold a bulk buffer, so this bounds resident
-    // memory only indirectly (via how many are ever concurrently in use),
-    // not per-connection like the ordinary slice reserve.
-    static constexpr u32 bulk_capacity_for_connections(u32 connections) {
-        constexpr u32 kMaxU32 = 0xFFFFFFFFu;
-        const u32 n =
-            connections > kMaxU32 / kBulkPerConnection ? kMaxU32 : connections * kBulkPerConnection;
-        return n > kMaxBulkSlices ? kMaxBulkSlices : n;
+    // Reserve bulk buffers per connection, capped at the pool's physical limit.
+    [[nodiscard]] static constexpr i64 bulk_capacity_for_connections(i64 connections) {
+        range_int<0, UINT32_MAX + 1LL> count;
+        if (!count.try_set(connections)) return 0;
+        return count.scaled_by<kBulkPerConnection>().min(range_constant<kMaxBulkSlices>()).value();
     }
 
     u8* base = nullptr;                      // mmap'd region: max_count * kSliceSize bytes
@@ -165,10 +162,18 @@ struct SlicePool {
     // bulk_capacity reserves VA for that many bulk buffers (see
     // bulk_capacity_for_connections); 0 (the default) means this pool never
     // hands out a bulk buffer — alloc_bulk() always returns null.
-    core::Expected<void, Error> init(u32 n,
-                                     u32 prealloc = 0,
-                                     u32 cache_slices = kMaxCachedSlices,
-                                     u32 bulk_capacity = 0) {
+    [[nodiscard]] core::Expected<void, Error> init(i64 requested_count,
+                                                   i64 requested_prealloc = 0,
+                                                   i64 requested_cache = kMaxCachedSlices,
+                                                   i64 requested_bulk = 0) {
+        range_int<0, UINT32_MAX + 1LL> count_arg, prealloc_arg, cache_arg, bulk_arg;
+        if (!count_arg.try_set(requested_count) || !prealloc_arg.try_set(requested_prealloc) ||
+            !cache_arg.try_set(requested_cache) || !bulk_arg.try_set(requested_bulk))
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::SlicePool));
+        const auto n = count_arg.to<decltype(count)>();
+        auto prealloc = prealloc_arg.to<decltype(count)>();
+        const auto cache_slices = cache_arg.to<decltype(count)>();
+        const auto bulk_capacity = bulk_arg.to<decltype(count)>();
         cache_limit = cache_slices < kMaxCachedSlices ? cache_slices : kMaxCachedSlices;
         if (cache_limit > n) cache_limit = n;
         cached_count = 0;
