@@ -169,7 +169,9 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
     return (kHeaderLength + range_int<8, 9>{}).to<u32>();
 }
 
-[[nodiscard]] i64 write_window_update(u8* out, u32 stream_id, u32 increment) {
+[[nodiscard]] i64 write_window_update(u8* out,
+                                      decltype(Http2FrameHeader::stream_id) stream_id,
+                                      decltype(Http2FrameHeader::length) increment) {
     u8* p = emit_header(out, 4, Http2FrameType::WindowUpdate, 0, stream_id);
     write_u32(p, increment & 0x7fffffffu);
     return (kHeaderLength + range_int<4, 5>{}).value();

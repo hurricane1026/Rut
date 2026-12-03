@@ -151,7 +151,9 @@ struct Http2Settings {
 // Serialize a WINDOW_UPDATE frame (RFC 7540 §6.9) into out (must hold
 // kFrameHeaderSize + 4). stream_id 0 targets the whole connection. Returns
 // total bytes written.
-[[nodiscard]] i64 write_window_update(u8* out, u32 stream_id, u32 increment);
+[[nodiscard]] i64 write_window_update(u8* out,
+                                      decltype(Http2FrameHeader::stream_id) stream_id,
+                                      decltype(Http2FrameHeader::length) increment);
 
 // Serialize an RST_STREAM frame (RFC 7540 §6.4) into out (must hold
 // kFrameHeaderSize + 4). Returns total bytes written.

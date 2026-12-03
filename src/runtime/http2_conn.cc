@@ -443,7 +443,7 @@ namespace {
     for (u32 i = 0; i < header_bytes.to<u32>(); i++) block[i] = hblock[i];
     const auto headers_size = kFrameHeader + header_bytes;
     if (headers_only || body_len == 0) return headers_size.value();
-    u32 wire_body_len = 0;
+    decltype(Http2FrameHeader::length) wire_body_len = 0;
     if (!range_int{body_len}.to(&wire_body_len)) return 0;
     const auto data_size = range_int{http2_write_data(
         out + headers_size.index(), stream_id, body, wire_body_len, /*end_stream=*/true)};
