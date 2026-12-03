@@ -4370,25 +4370,27 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
 
 }  // namespace
 
-bool FrontendRirModule::init(u32 func_cap, u32 struct_cap) {
+bool FrontendRirModule::init(i64 func_cap, i64 struct_cap) {
+    range_int<0, UINT32_MAX + 1LL> function_count, struct_count;
+    if (!function_count.try_set(func_cap) || !struct_count.try_set(struct_cap)) return false;
     destroy();
     if (!arena.init(4096)) return false;
     module.name = source_name.len.value() != 0 ? source_name : lit("frontend.rut");
     module.arena = &arena;
-    module.functions = arena.alloc_array<rir::Function>(func_cap);
+    module.functions = arena.alloc_array<rir::Function>(function_count);
     if (!module.functions) {
         destroy();
         return false;
     }
     module.func_count = 0;
-    module.func_cap = func_cap;
-    module.struct_defs = arena.alloc_array<rir::StructDef*>(struct_cap);
+    module.func_cap = function_count.to<decltype(module.func_cap)>();
+    module.struct_defs = arena.alloc_array<rir::StructDef*>(struct_count);
     if (!module.struct_defs) {
         destroy();
         return false;
     }
     module.struct_count = 0;
-    module.struct_cap = struct_cap;
+    module.struct_cap = struct_count.to<decltype(module.struct_cap)>();
     return true;
 }
 
