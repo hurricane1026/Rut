@@ -385,10 +385,13 @@ static FlatMirShape fallback_shape(const MirValue& value) {
     return out;
 }
 
-static bool instance_arg_concrete(const MirModule& mir, MirTypeKind type, u32 shape_index) {
-    if (shape_index != 0xffffffffu) {
-        if (shape_index >= mir.type_shapes.len) return false;
-        return mir.type_shapes[shape_index].is_concrete;
+[[nodiscard]] static bool instance_arg_concrete(const MirModule& mir,
+                                                MirTypeKind type,
+                                                i64 shape_index) {
+    if (shape_index != 0xffffffffLL) {
+        range_int<0, range_constant<MirModule::kMaxTypeShapes>().value()> index;
+        if (!index.try_set(shape_index) || shape_index >= mir.type_shapes.len) return false;
+        return mir.type_shapes[index.index()].is_concrete;
     }
     return type != MirTypeKind::Unknown;
 }
@@ -488,32 +491,33 @@ static FlatMirShape tuple_elem_shape(u32 index,
     return out;
 }
 
-static bool expand_flat_shape(const MirModule& mir, u32 shape_index, FlatMirShape* out) {
-    if (shape_index == 0xffffffffu || shape_index >= mir.type_shapes.len) return false;
-    const auto& shape = mir.type_shapes[shape_index];
-    if (!shape.carrier_ready) return false;
+static void expand_flat_shape(const MirModule& mir, i64 shape_index, FlatMirShape* out) {
+    range_int<0, range_constant<MirModule::kMaxTypeShapes>().value()> index;
+    if (!index.try_set(shape_index) || shape_index >= mir.type_shapes.len) return;
+    const auto& shape = mir.type_shapes[index.index()];
+    if (!shape.carrier_ready) return;
     out->type = shape.type;
     out->variant_index = shape.variant_index;
     out->struct_index = shape.struct_index;
     out->tuple_len = shape.tuple_len;
     if (shape.type == MirTypeKind::Collected) {
-        if (shape.collected_elem_shape_index >= mir.type_shapes.len) return false;
+        if (shape.collected_elem_shape_index >= mir.type_shapes.len) return;
         const auto& element = mir.type_shapes[shape.collected_elem_shape_index];
         out->collected_element = element.type;
         out->collected_struct_index = element.struct_index;
     }
-    if (shape.type != MirTypeKind::Tuple) return true;
+    if (shape.type != MirTypeKind::Tuple) return;
     for (u32 i = 0; i < shape.tuple_len; i++) {
         const u32 elem_index = shape.tuple_elem_shape_indices[i];
-        if (elem_index >= mir.type_shapes.len) return false;
+        if (elem_index >= mir.type_shapes.len) return;
         const auto& elem = mir.type_shapes[elem_index];
-        if (!elem.carrier_ready) return false;
-        if (elem.type == MirTypeKind::Tuple) return false;
+        if (!elem.carrier_ready) return;
+        if (elem.type == MirTypeKind::Tuple) return;
         out->tuple_types[i] = elem.type;
         out->tuple_variant_indices[i] = elem.variant_index;
         out->tuple_struct_indices[i] = elem.struct_index;
     }
-    return true;
+    return;
 }
 
 static FlatMirShape resolved_shape(const MirModule& mir, const MirValue& value) {
