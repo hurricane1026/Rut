@@ -163,7 +163,13 @@ def main():
                                all_parameters.stdout + all_parameters.stderr)
         contract = root / 'src' / 'contract.h'
         contract.write_text('void checked_contract(long long extent);\n')
-        scoped_driver = [*driver, '--strict-u32-parameters-in', 'src/contract.h']
+        (root / 'src' / 'uncompiled.h').write_text('void absent(unsigned length);\n')
+        result = run(['git', 'add', 'src/contract.h', 'src/uncompiled.h'], root)
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+        coverage_file = root / 'coverage.json'
+        scoped_driver = [*driver, '--strict-u32-parameters-in', 'src/contract.h',
+                         '--u32-parameter-coverage', str(coverage_file)]
         missing = run(scoped_driver, root)
         if missing.returncode != 1 or 'src/contract.h: missing production compile coverage' not in missing.stdout:
             raise RuntimeError('uncompiled strict header was accepted:\n' + missing.stdout + missing.stderr)
@@ -171,6 +177,11 @@ def main():
         covered = run(scoped_driver, root)
         if covered.returncode:
             raise RuntimeError('compiled strict header was not accepted:\n' + covered.stdout + covered.stderr)
+        coverage = json.loads(coverage_file.read_text())
+        if (coverage['production_compile_commands'] != 1 or
+                coverage['seen'] != ['src/contract.h', 'src/probe.cc'] or
+                coverage['unseen'] != ['src/uncompiled.h']):
+            raise RuntimeError(f'production parameter coverage report disagrees: {coverage}')
         contract.write_text('void checked_contract(unsigned extent);\n')
         rejected = run(scoped_driver, root)
         if rejected.returncode != 1 or not any(

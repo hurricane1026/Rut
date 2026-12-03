@@ -179,6 +179,8 @@ def main():
                         help='require a production compile to cover this file and reject every finding there')
     parser.add_argument('--u32-parameter-inventory', type=Path,
                         help='write all unmarked 32-bit unsigned parameter declarations as JSONL')
+    parser.add_argument('--u32-parameter-coverage', type=Path,
+                        help='report tracked production files seen and missed by this build')
     parser.add_argument('--u32-parameter-baseline', type=Path,
                         help='reject parameter identities outside the recorded legacy counts')
     parser.add_argument('--write-u32-parameter-baseline', type=Path,
@@ -212,7 +214,16 @@ def main():
     for path in strict_parameter_files:
         if not first_party(path) or not path.is_file():
             parser.error(f'invalid strict u32 parameter file {path}')
-    strict_file_names = {path.name for path in strict_parameter_files}
+    tracked_parameter_files = set()
+    if args.u32_parameter_coverage:
+        tracked = subprocess.check_output(['git', 'ls-files', '-z', '--', 'src', 'include'],
+                                          cwd=ROOT)
+        tracked_parameter_files = {
+            ROOT / name for name in tracked.decode().split('\0')
+            if Path(name).suffix in SOURCE_EXTENSIONS
+        }
+    parameter_files = strict_parameter_files | tracked_parameter_files
+    parameter_file_names = {path.name for path in parameter_files}
     load_plugin = ['-fsyntax-only', '-Xclang', '-load', '-Xclang', str(args.plugin.resolve())]
     check = [*load_plugin, '-Xclang', '-add-plugin', '-Xclang', 'rut-u64-to-i64']
     for char_flags in ((), ('-funsigned-char',)):
@@ -336,7 +347,7 @@ def main():
         if production:
             compiler += [*check, *str_bound_check, *numeric_accumulator_check, *signed_buffer_check, *overflow_check, *arithmetic_check, *nodiscard_check, *address_check]
             compiler += parameter_width_check
-            if strict_parameter_files:
+            if parameter_files:
                 compiler.append('-H')
         else:
             compiler += load_plugin
@@ -371,14 +382,14 @@ def main():
                     raise RuntimeError(f'Missing Clang identity for unsigned parameter at {path}:{line}')
                 parameter_keys[site][f'{path.relative_to(ROOT)}:{identity}'] += 1
         covered = set()
-        if production and strict_parameter_files:
-            if input_file in strict_parameter_files:
+        if production and parameter_files:
+            if input_file in parameter_files:
                 covered.add(input_file)
             for row in run.stderr.splitlines():
                 depth, _, header = row.partition(' ')
-                if depth and not depth.strip('.') and Path(header).name in strict_file_names:
+                if depth and not depth.strip('.') and Path(header).name in parameter_file_names:
                     path = (cwd / header).resolve()
-                    if path in strict_parameter_files:
+                    if path in parameter_files:
                         covered.add(path)
         return sites, covered, parameter_keys
 
@@ -395,6 +406,12 @@ def main():
     uncovered = strict_parameter_files - covered
     for path in sorted(uncovered):
         print(f'{path.relative_to(ROOT)}: missing production compile coverage for strict parameter checks')
+    if args.u32_parameter_coverage:
+        args.u32_parameter_coverage.write_text(json.dumps({
+            'production_compile_commands': production_count,
+            'seen': [str(path.relative_to(ROOT)) for path in sorted(covered & tracked_parameter_files)],
+            'unseen': [str(path.relative_to(ROOT)) for path in sorted(tracked_parameter_files - covered)],
+        }, indent=2) + '\n')
 
     if args.diagnostic_inventory:
         args.diagnostic_inventory.write_text(''.join(
