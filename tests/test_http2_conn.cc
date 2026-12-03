@@ -3182,6 +3182,14 @@ TEST(h2_serving, owned_response_rejects_invalid_signed_lengths) {
                                         nullptr));
 }
 
+TEST(h2_serving, grpc_start_rejects_negative_header_count) {
+    FakeH2Loop loop;
+    Connection conn;
+    conn.reset();
+    ParsedRequest req{};
+    CHECK_FALSE(grpc_start(&loop, conn, 1, nullptr, 0, nullptr, -1, req, false));
+}
+
 TEST(h2_serving, suspend_rejects_negative_synth_length) {
     H2Dispatch<FakeH2Loop> d{nullptr, nullptr, nullptr, 0, 0, false};
     JitDispatchOutcome outcome{};

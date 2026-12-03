@@ -181,11 +181,12 @@ bool grpc_start(Loop*,
                 const RouteConfig*,
                 u16,
                 const hpack::Header*,
-                u32,
+                i64,
                 const ParsedRequest&,
                 bool);
 template <typename Loop>
-bool grpc_start_synth(H2Dispatch<Loop>&, u32, const RouteConfig*, u16, const u8*, u32, bool);
+bool grpc_start_synth(
+    H2Dispatch<Loop>&, Http2WireStreamId, const RouteConfig*, u16, const u8*, i64, bool);
 template <typename Loop>
 [[nodiscard]] i64 grpc_pump_downstream(Loop*, Connection&, u8*, i64);
 template <typename Loop>

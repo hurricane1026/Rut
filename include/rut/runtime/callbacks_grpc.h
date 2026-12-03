@@ -1306,13 +1306,14 @@ inline bool grpc_upstream_reusable(const Connection& conn,
 template <typename Loop>
 [[nodiscard]] bool grpc_start_impl(Loop* loop,
                                    Connection& down,
-                                   u32 sid,
+                                   Http2WireStreamId sid,
                                    const RouteConfig* cfg,
                                    u16 uid,
                                    const hpack::Header* hs,
-                                   u32 nh,
+                                   i64 nh,
                                    const ParsedRequest& req,
                                    bool end) {
+    if (nh < 0 || nh > Http2Conn::kMaxHeadersPerReq) return false;
     auto* downstream_stream = down.h2->find_stream(sid);
     const bool kWebsocket =
         RUT_ENABLE_WEBSOCKET && downstream_stream && downstream_stream->websocket;
@@ -1337,7 +1338,7 @@ template <typename Loop>
         if constexpr (requires { loop->upstream_timeout; }) seconds = loop->upstream_timeout;
         if (add_overflow(deadline_base, seconds * 1000000ULL, &deadline)) return false;
     }
-    for (u32 i = 0; i < nh; i++) {
+    for (i64 i = 0; i < nh; i++) {
         if (kWebsocket || !hs[i].name.eq({"grpc-timeout", 12})) continue;
         u64 timeout = 0;
         if (deadline || !grpc_timeout(hs[i].value, &timeout)) return false;
@@ -1457,7 +1458,7 @@ template <typename Loop>
     }
     hpack::Header filtered[Http2Conn::kMaxHeadersPerReq];
     u32 filtered_n = 0;
-    for (u32 i = 0; i < nh; i++) {
+    for (i64 i = 0; i < nh; i++) {
         if (!grpc_request_header_allowed(hs[i]) || filtered_n >= Http2Conn::kMaxHeadersPerReq)
             continue;
         if (x->ws && hs[i].name.ptr[0] != ':') continue;
@@ -1544,7 +1545,7 @@ template <typename Loop>
     entry.shard_id = down.shard_id;
     entry.addr = down.peer_addr;
     entry.target_state = AccessLogTargetState::Unavailable;
-    for (u32 i = 0; i < nh; i++) {
+    for (i64 i = 0; i < nh; i++) {
         if (!hs[i].name.eq({":path", 5})) continue;
         const Str kPath = hs[i].value;
         grpc_log_target(entry, kPath, loop->access_log && loop->access_log->path_only);
@@ -1595,13 +1596,14 @@ template <typename Loop>
 template <typename Loop>
 bool grpc_start(Loop* loop,
                 Connection& down,
-                u32 sid,
+                Http2WireStreamId sid,
                 const RouteConfig* cfg,
                 u16 uid,
                 const hpack::Header* hs,
-                u32 nh,
+                i64 nh,
                 const ParsedRequest& req,
                 bool end) {
+    if (nh < 0 || nh > Http2Conn::kMaxHeadersPerReq) return false;
     if constexpr (requires {
                       loop->grpc_upstreams;
                       loop->pool.alloc_bulk();
@@ -2013,15 +2015,19 @@ void grpc_tick(Loop* loop, Connection& conn) {
 }
 template <typename Loop>
 bool grpc_start_synth(H2Dispatch<Loop>& d,
-                      u32 sid,
+                      Http2WireStreamId sid,
                       const RouteConfig* cfg,
                       u16 uid,
                       const u8* synth,
-                      u32 len,
+                      i64 len,
                       bool end) {
+    range_int<0, UINT32_MAX + 1LL> length;
+    if (!length.try_set(len)) return false;
     ParsedRequest req;
     HttpParser parser;
-    if (parser.parse(synth, len, &req) != ParseStatus::Complete) return false;
+    if (parser.parse(synth, length.to<decltype(HttpParser::header_end)>(), &req) !=
+        ParseStatus::Complete)
+        return false;
     hpack::Header hs[Http2Conn::kMaxHeadersPerReq];
     u8 names[Http2Conn::kHeaderScratchCap];
     u32 used = 0;
