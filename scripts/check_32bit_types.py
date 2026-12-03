@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from check_u64_to_i64 import ROOT, SOURCE_EXTENSIONS, changed_source_lines
+from check_u64_to_i64 import ROOT, SOURCE_EXTENSIONS, changed_source_lines, first_party
 
 
 TYPE = rb'(?:u32|i32|uint32_t|int32_t|__UINT32_TYPE__|__INT32_TYPE__)'
@@ -29,8 +29,11 @@ TOKEN = re.compile(
     rb"|(?:[0-9]|\.[0-9])(?:[a-zA-Z0-9_.]|'[a-zA-Z0-9_])*"
     rb'|(?P<identifier>' + IDENTIFIER + rb')'
 )
-
-
+SIZE_DECLARATION = re.compile(
+    TYPE + rb'\b(?:\s|/\*[\s\S]*?\*/|//[^\r\n]*[\r\n]|\b(?:const|volatile)\b|[*&])+'
+    + rb'(' + IDENTIFIER + rb')\s*(?=[(,;:=)\[{])'
+)
+SIZE_NAME = re.compile(rb'(?:^|_)(?:len|length|size|capacity)(?:_|$)')
 
 def in_scope(path):
     return not path.is_relative_to(ROOT / 'third_party')
@@ -54,11 +57,21 @@ def type_sites(source):
     return [(line, column, spelling, reasons.get(line)) for line, column, spelling in uses]
 
 
+def size_declaration_name(source, offset):
+    match = SIZE_DECLARATION.match(source, offset)
+    if match and SIZE_NAME.search(match[1]):
+        return match[1].decode()
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', action='append', required=True,
                         help='reject unannotated uses on lines changed since each supplied commit')
     parser.add_argument('--inventory', type=Path, help='write all current type references and their status as JSONL')
+    parser.add_argument('--strict-size-declarations', action='store_true',
+                        help='also reject raw 32-bit len, length, size and capacity declarations '
+                             'throughout first-party src and include, including legacy lines')
     args = parser.parse_args()
     changes_since_bases = [changed_source_lines(base, path_filter=in_scope) for base in args.base]
     names = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT)
@@ -69,10 +82,14 @@ def main():
         if path.suffix not in SOURCE_EXTENSIONS or not in_scope(path) or not path.is_file():
             continue
         changed_lines = [changes.get(path, ()) for changes in changes_since_bases]
-        for line, column, spelling, reason in type_sites(path.read_bytes()):
+        source = path.read_bytes()
+        line_starts = [0, *(m.end() for m in re.finditer(rb'\n', source))]
+        for line, column, spelling, reason in type_sites(source):
+            size_name = size_declaration_name(source, line_starts[line - 1] + column - 1)
+            strict_size = args.strict_size_declarations and size_name and first_party(path)
             if reason:
                 status = 'boundary'
-            elif all(any(line in interval for interval in lines) for lines in changed_lines):
+            elif strict_size or all(any(line in interval for interval in lines) for lines in changed_lines):
                 status = 'rejected'
                 rejected += 1
                 print(f'{name}:{line}:{column}: use i64 or range_int in place of {spelling}; '
@@ -81,7 +98,7 @@ def main():
             else:
                 status = 'legacy'
             inventory.append(dict(path=name, line=line, column=column, type=spelling,
-                                  status=status, reason=reason))
+                                  status=status, reason=reason, size_declaration=size_name))
     if args.inventory:
         args.inventory.write_text(''.join(json.dumps(site) + '\n' for site in inventory), encoding='utf-8')
     legacy = sum(site['status'] == 'legacy' for site in inventory)

@@ -80,3 +80,41 @@ using Other = u32; // RUT_32BIT: STYLE existing count.
                 [json.loads(row)['status'] for row in inventory.read_text().splitlines()],
                 ['legacy', 'legacy', 'boundary', 'rejected'],
             )
+
+    def test_strict_size_audit_rejects_legacy_fields_parameters_and_locals(self):
+        source = b'''using WireLength = uint32_t; // RUT_32BIT: PROTOCOL 32-bit wire size.
+struct Relay { u32 segment_len = 0; };
+void consume(rut::i32 /* byte count */ length, WireLength wire_len) {
+    uint32_t
+        value_len = 0;
+    u32 count = 0;
+    auto wide = i64{0};
+    auto raw = u32{0};
+    auto description = "u32 string_len;";
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / 'include/example.h'
+            path.parent.mkdir()
+            path.write_bytes(source)
+            subprocess.run(['git', 'init', '-q', str(root)], check=True)
+            subprocess.run(['git', '-C', directory, 'add', '.'], check=True)
+            subprocess.run(
+                ['git', '-C', directory, '-c', 'user.name=Test',
+                 '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false',
+                 'commit', '-qm', 'Baseline'],
+                check=True,
+            )
+            inventory = root / 'inventory.jsonl'
+            args = ['check_32bit_types.py', '--base', 'HEAD', '--strict-size-declarations',
+                    '--inventory', str(inventory)]
+            with patch.object(gate, 'ROOT', root), patch.object(policy, 'ROOT', root), \
+                 patch.object(sys, 'argv', args), contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(gate.main())
+            rows = [json.loads(row) for row in inventory.read_text().splitlines()]
+            self.assertEqual(
+                [row['size_declaration'] for row in rows if row['status'] == 'rejected'],
+                ['segment_len', 'length', 'value_len'],
+            )
+            self.assertEqual([row['status'] for row in rows if row['reason']], ['boundary'])
