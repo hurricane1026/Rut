@@ -87,7 +87,7 @@ inline bool exact_strict_local_response_binding_shape_valid(
     const ExactStrictLocalResponseBinding* bindings, i64 binding_count) {
     if (binding_count == 0) return true;
     if (binding_count < 0 || !bindings) return false;
-    range_int<1, kMaxExactStrictLocalResponseBindings + 1> count;
+    range_int<1, __int128_t{kMaxExactStrictLocalResponseBindings} + 1> count;
     if (count.try_set(binding_count)) {
         static constexpr ExactStrictLocalResponseBinding
             kNeutral[kMaxExactStrictLocalResponseBindings]{};
