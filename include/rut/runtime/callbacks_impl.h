@@ -16986,10 +16986,10 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         loop, conn.h2 ? conn.h2->async_cfg : conn.request_config, conn, resp.status_code);
     http_cache_observe_status(conn, resp.status_code);
     if (conn.http_cache_token.generation) {
-        u32 total = 0;
+        i64 total = 0;
         if (local_http_cache().pending(conn.http_cache_token) &&
             HttpCache::response_can_buffer(
-                conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), total)) {
+                conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), &total)) {
             if (conn.upstream_recv_buf.len() < total) {
                 if (ev.result <= 0) {
                     local_http_cache().cancel(conn.http_cache_token);

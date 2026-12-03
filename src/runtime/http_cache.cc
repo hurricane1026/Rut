@@ -154,9 +154,9 @@ bool hop_header(Str name) {
     }
     return false;
 }
-u64 hash_bytes(u64 hash, const void* bytes, u32 size) {
+[[nodiscard]] u64 hash_bytes(u64 hash, const void* bytes, i64 size) {
     const auto* data = static_cast<const u8*>(bytes);
-    for (u32 i = 0; i < size; ++i) hash = (hash ^ data[i]) * 1099511628211ull;
+    for (i64 i = 0; i < size; ++i) hash = (hash ^ data[i]) * 1099511628211ull;
     return hash;
 }
 [[nodiscard]] bool append(HttpCachePolicy::Key& key, const void* bytes, i64 size) {
@@ -238,12 +238,15 @@ struct ResponseInfo {
     u64 age_us = 0;
 };
 [[nodiscard]] bool response_info(
-    const u8* wire, u32 length, u32 cap, u64 wall, u64 delay, ResponseInfo& info) {
+    const u8* wire, i64 length, i64 cap, u64 wall, u64 delay, ResponseInfo& info) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> parser_length;
+    if (!parser_length.try_set(length)) return false;
     HttpResponseParser parser;
     parser.reset();
     info.parsed.reset();
     auto& response = info.parsed;
-    if (parser.parse(wire, length, &response) != ParseStatus::Complete ||
+    if (parser.parse(wire, parser_length.to<decltype(parser.header_end)>(), &response) !=
+            ParseStatus::Complete ||
         response.status_code != 200 || response.headers_truncated || response.chunked ||
         !response.has_content_length || response.content_length_count != 1 ||
         response.content_length < 0 || parser.header_end > kMaxBufferedResponse ||
@@ -285,8 +288,8 @@ struct ResponseInfo {
     }
     // A Date is necessary to account for upstream age without synthesizing
     // origin metadata. Date-less responses continue through the ordinary proxy.
-    if (policy.blocked || !date_seen || wall == 0 || cap == 0 || cap > HttpCachePolicy::kMaxTtl)
-        return false;
+    range_int<1, __int128_t{HttpCachePolicy::kMaxTtl} + 1> bounded_cap;
+    if (policy.blocked || !date_seen || wall == 0 || !bounded_cap.try_set(cap)) return false;
     i64 lifetime = cap;
     if (policy.shared_seen)
         lifetime = policy.shared_age;
@@ -294,7 +297,7 @@ struct ResponseInfo {
         lifetime = policy.max_age;
     else if (expires_seen)
         lifetime = (expires - date).value();
-    const auto ttl = range_int(lifetime).max(range_int<0, 1>{}).min(range_int(cap));
+    const auto ttl = range_int(lifetime).max(range_int<0, 1>{}).min(bounded_cap);
     const u64 kLifetimeUs = ttl.scaled_by<1'000'000>().to_u64();
     const u64 kDateUs = date.scaled_by<1'000'000>().to_u64();
     u64 kApparent = 0;
@@ -371,15 +374,23 @@ struct ResponseInfo {
 }
 }  // namespace
 
-bool HttpCachePolicy::make_key(
-    const u8* request, u32 length, u64 config, u32 route, bool tls, u32 peer, Key& key) {
+[[nodiscard]] bool HttpCachePolicy::make_key(const u8* request,
+                                             i64 length,
+                                             u64 config,
+                                             CacheIdentityWord route,
+                                             bool tls,
+                                             CacheIdentityWord peer,
+                                             Key& key) {
     key = {};
     key.config = config;
     HttpParser parser;
     ParsedRequest req;
     parser.reset();
     req.reset();
-    if (!request || config == 0 || parser.parse(request, length, &req) != ParseStatus::Complete ||
+    range_int<0, __int128_t{UINT32_MAX} + 1> parser_length;
+    if (!request || config == 0 || !parser_length.try_set(length) ||
+        parser.parse(request, parser_length.to<decltype(parser.header_end)>(), &req) !=
+            ParseStatus::Complete ||
         req.header_count >= kMaxHeaders)
         return false;
     key.http10 = req.version == HttpVersion::Http10;
@@ -465,13 +476,19 @@ bool HttpCachePolicy::make_key(
     return kFresh &&
            copy_response(record, now_us, keep_alive, key.http10, output, capacity, written);
 }
-bool HttpCachePolicy::response_can_buffer(const u8* response, u32 length, u32& total) {
+[[nodiscard]] bool HttpCachePolicy::response_can_buffer(const u8* response,
+                                                        i64 length,
+                                                        i64* total) {
+    if (!total) return false;
     ResponseInfo info;
     // Eligibility that does not depend on the live clock; policy is checked at commit.
+    range_int<0, __int128_t{UINT32_MAX} + 1> parser_length;
+    if (!parser_length.try_set(length)) return false;
     HttpResponseParser parser;
     parser.reset();
     info.parsed.reset();
-    if (parser.parse(response, length, &info.parsed) != ParseStatus::Complete ||
+    if (parser.parse(response, parser_length.to<decltype(parser.header_end)>(), &info.parsed) !=
+            ParseStatus::Complete ||
         info.parsed.status_code != 200 || info.parsed.headers_truncated || info.parsed.chunked ||
         !info.parsed.has_content_length || info.parsed.content_length_count != 1)
         return false;
@@ -484,26 +501,30 @@ bool HttpCachePolicy::response_can_buffer(const u8* response, u32 length, u32& t
     using BufferedLength = range_int<0, kMaxBufferedResponse + 1>;
     BufferedLength checked;
     if (!checked.try_set(response_size)) return false;
-    total = checked.to<u32>();
+    *total = checked.value();
     return true;
 }
 bool HttpCachePolicy::prepare_record(
-    const Fill& fill, const u8* response, u32 length, u64 now_us, u64 wall_us, Record& record) {
-    if (!response || length > kMaxResponse || now_us < fill.started_us) return false;
+    const Fill& fill, const u8* response, i64 length, u64 now_us, u64 wall_us, Record& record) {
+    range_int<0, __int128_t{kMaxResponse} + 1> response_length;
+    if (!response || !response_length.try_set(length) || now_us < fill.started_us) return false;
     u64 kElapsed = 0;
     if (sub_overflow(now_us, fill.started_us, &kElapsed)) return false;
     ResponseInfo info;
     if (!response_info(response, length, fill.ttl, wall_us, kElapsed, info) ||
         info.header_end > length || info.parsed.content_length < 0 ||
-        info.parsed.content_length !=
-            range_int{length}.template to<i64>() - range_int{info.header_end}.template to<i64>())
+        info.parsed.content_length != length - range_int{info.header_end}.template to<i64>())
         return false;
     const u64 kRemainingUs = info.remaining_us;
     u64 max_remaining = 0;
     if (sub_overflow(~u64{0}, kRemainingUs, &max_remaining) || now_us > max_remaining) return false;
     u64 expires_us = 0;
     if (add_overflow(now_us, kRemainingUs, &expires_us)) return false;
-    record = {response, length, now_us, expires_us, info.age_us};
+    record = {response,
+              response_length.to<decltype(record.response_len)>(),
+              now_us,
+              expires_us,
+              info.age_us};
     return true;
 }
 HttpCache& local_http_cache() {

@@ -36,7 +36,7 @@ inline void http_cache_observe_status(Connection& conn, u16 status) {
 }
 inline void http_cache_complete(Connection& conn, const u8* wire, u32 length) {
     if (conn.http_cache_token.generation) {
-        local_http_cache().commit(
+        [[maybe_unused]] const bool committed = local_http_cache().commit(
             conn.http_cache_token, wire, length, monotonic_us(), http_cache_wall_us());
         conn.http_cache_token = {};
     }

@@ -15,13 +15,14 @@ HttpCache::Key key(const char* headers = "",
     std::string request =
         std::string("GET ") + path + " HTTP/1.1\r\nHost: example.com\r\n" + headers + "\r\n";
     HttpCache::Key result;
-    HttpCache::make_key(reinterpret_cast<const u8*>(request.data()),
-                        request.size(),
-                        config,
-                        route,
-                        false,
-                        0,
-                        result);
+    [[maybe_unused]] const bool parsed =
+        HttpCache::make_key(reinterpret_cast<const u8*>(request.data()),
+                            request.size(),
+                            config,
+                            route,
+                            false,
+                            0,
+                            result);
     return result;
 }
 std::string response(const char* headers = "Cache-Control: max-age=60\r\n",
@@ -360,9 +361,14 @@ TEST(http_cache, buffered_length_checks_exact_limit_before_publication) {
     REQUIRE(std::snprintf(
                 wire, sizeof(wire), "HTTP/1.1 200 OK\r\nContent-Length: %05u\r\n\r\n", body_len) ==
             header_len);
-    u32 total = 99;
-    CHECK(
-        HttpCachePolicy::response_can_buffer(reinterpret_cast<const u8*>(wire), header_len, total));
+    i64 total = 99;
+    CHECK(!HttpCachePolicy::response_can_buffer(reinterpret_cast<const u8*>(wire), -1, &total));
+    CHECK_EQ(total, 99);
+    CHECK(!HttpCachePolicy::response_can_buffer(
+        reinterpret_cast<const u8*>(wire), 1LL << 32, &total));
+    CHECK_EQ(total, 99);
+    CHECK(HttpCachePolicy::response_can_buffer(
+        reinterpret_cast<const u8*>(wire), header_len, &total));
     CHECK_EQ(total, cap);
     REQUIRE(std::snprintf(wire,
                           sizeof(wire),
@@ -370,10 +376,10 @@ TEST(http_cache, buffered_length_checks_exact_limit_before_publication) {
                           body_len + 1) == header_len);
     total = 99;
     CHECK(!HttpCachePolicy::response_can_buffer(
-        reinterpret_cast<const u8*>(wire), header_len, total));
+        reinterpret_cast<const u8*>(wire), header_len, &total));
     CHECK_EQ(total, 99u);
     constexpr char negative[] = "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n";
     CHECK(!HttpCachePolicy::response_can_buffer(
-        reinterpret_cast<const u8*>(negative), sizeof(negative) - 1, total));
+        reinterpret_cast<const u8*>(negative), sizeof(negative) - 1, &total));
     CHECK_EQ(total, 99u);
 }

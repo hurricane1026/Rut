@@ -5,6 +5,8 @@
 namespace rut {
 
 // HTTP semantics are independent of storage layout and eviction policy.
+using CacheIdentityWord = u32;  // RUT_32BIT: ABI Existing route and peer identity hash bytes.
+
 struct HttpCachePolicy : HttpCacheStorage {
     static constexpr u32 kMaxTtl = 86400;
     struct Key {
@@ -21,9 +23,14 @@ struct HttpCachePolicy : HttpCacheStorage {
         u32 min_fresh = 0;
     };
     enum class Result : u8 { Bypass, Miss, Hit, OnlyCachedMiss };
-    static bool make_key(
-        const u8* request, u32 length, u64 config, u32 route, bool tls, u32 peer, Key& key);
-    static bool response_can_buffer(const u8* response, u32 length, u32& total);
+    [[nodiscard]] static bool make_key(const u8* request,
+                                       i64 length,
+                                       u64 config,
+                                       CacheIdentityWord route,
+                                       bool tls,
+                                       CacheIdentityWord peer,
+                                       Key& key);
+    [[nodiscard]] static bool response_can_buffer(const u8* response, i64 length, i64* total);
     [[nodiscard]] static bool read_response(const Key& key,
                                             const Record& record,
                                             u64 now_us,
@@ -32,7 +39,7 @@ struct HttpCachePolicy : HttpCacheStorage {
                                             i64 capacity,
                                             i64* written);
     [[nodiscard]] static bool prepare_record(
-        const Fill& fill, const u8* response, u32 length, u64 now_us, u64 wall_us, Record& record);
+        const Fill& fill, const u8* response, i64 length, u64 now_us, u64 wall_us, Record& record);
 };
 
 // Store implements the contract in http_cache_store.h. Selection is compile-time:
@@ -65,7 +72,8 @@ public:
         token = storage_.reserve(kStorageKey, ttl, now_us);
         return token.generation ? Result::Miss : Result::Bypass;
     }
-    bool commit(Token token, const u8* response, u32 length, u64 now_us, u64 wall_us) {
+    [[nodiscard]] bool commit(
+        Token token, const u8* response, i64 length, u64 now_us, u64 wall_us) {
         Fill fill;
         if (!storage_.inspect(token, fill)) return false;
         Record record;
