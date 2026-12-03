@@ -540,28 +540,27 @@ u32 ws_restrict_subprotocol(u8* request, u32 header_len, u32 total_len, Str requ
     const Str headers{reinterpret_cast<const char*>(request), header_len};
     const auto header_size = range_int{header_len};
     const auto last = (range_int{header_len} - range_int<1, 2>{}).value();
-    u32 read = 0;
+    i64 read = 0;
     i64 write = 0;
     bool selected = false;
     while (read < header_len) {
-        u32 end = read;
-        while (end < last && (request[end] != '\r' ||
-                              request[(range_int{end} + range_int<1, 2>{}).index()] != '\n'))
-            ++end;
+        i64 end = read;
+        while (end < last && (request[end] != '\r' || request[end + 1] != '\n')) ++end;
         if (end >= last) return 0;
-        auto next = range_int{end};
-        const i64 next_value = (next + range_int<2, 3>{}).value();
-        if (next_value < 0 || next_value > header_size || !next.try_set(next_value)) return 0;
-        u32 colon = read;
+        range_int<0, SlicePool::kSliceSize - 1> checked_end;
+        if (!checked_end.try_set(end)) return 0;
+        const i64 next_value = (checked_end + range_constant<2>()).value();
+        if (next_value > header_size.value()) return 0;
+        i64 colon = read;
         while (colon < end && request[colon] != ':') colon++;
         const bool kIsProtocol =
             colon < end && name_is(headers.slice(read, colon), "sec-websocket-protocol", 22);
         if (kIsProtocol) {
             bool contains = false;
-            u32 start = colon;
+            i64 start = colon;
             ++start;
             while (start < end) {
-                u32 stop = start;
+                i64 stop = start;
                 while (stop < end && request[stop] != ',') stop++;
                 contains |= trim_ows(headers.slice(start, stop)).eq(required_subprotocol);
                 if (stop == end) break;
@@ -573,7 +572,7 @@ u32 ws_restrict_subprotocol(u8* request, u32 header_len, u32 total_len, Str requ
                 constexpr i64 kHeaderBytes = sizeof(kHeader) - 1;
                 const auto length =
                     range_int<kHeaderBytes + 2, kHeaderBytes + 3>{} + range_int{required_len};
-                if (length.value() > (next - range_int{read}).value()) return 0;
+                if (length.value() > next_value - read) return 0;
                 __builtin_memcpy(request + write, kHeader, sizeof(kHeader) - 1);
                 write += kHeaderBytes;
                 __builtin_memcpy(request + write, required_subprotocol.ptr, required_len);
@@ -585,11 +584,11 @@ u32 ws_restrict_subprotocol(u8* request, u32 header_len, u32 total_len, Str requ
                 selected = true;
             }
         } else {
-            const auto line = headers.slice(read, next.to<u32>());
+            const auto line = headers.slice(read, next_value);
             __builtin_memmove(request + write, line.ptr, line.len.value());
             write += range_int{line.len.value()}.template to<i64>();
         }
-        read = next.to<u32>();
+        read = next_value;
     }
     if (!selected) return 0;
     u32 result;
