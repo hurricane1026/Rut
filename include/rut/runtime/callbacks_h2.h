@@ -676,24 +676,27 @@ inline u32 h2_synth_h1_request(const hpack::Header* hs, u32 n, u8* out, u32 cap)
 //      HTTP/1.1 request has no Host or duplicate Host fields. (When a non-empty
 //      :authority is present h2_synth_h1_request drops every regular host.)
 // Returns false to reject (→ 400) before opening the upstream.
-inline bool h2_proxy_request_forwardable(const hpack::Header* hs, u32 n) {
+inline bool h2_proxy_request_forwardable(const hpack::Header* hs, i64 n) {
+    if (n < 0) return false;
     bool have_scheme = false;
     bool have_authority = false;
-    u32 host_fields = 0;
+    bool have_host = false;
+    bool multiple_hosts = false;
     bool have_usable_host = false;
-    for (u32 i = 0; i < n; i++) {
+    for (i64 i = 0; i < n; i++) {
         if (hs[i].name.eq(Str{":scheme", 7}))
             have_scheme = hs[i].value.len.value() != 0;
         else if (hs[i].name.eq(Str{":authority", 10}))
             have_authority = hs[i].value.len.value() != 0;
         else if (hs[i].name.len.value() > 0 && hs[i].name.ptr[0] != ':' &&
                  hs[i].name.eq(Str{"host", 4})) {
-            host_fields++;
+            if (have_host) multiple_hosts = true;
+            have_host = true;
             have_usable_host = hs[i].value.len.value() != 0;
         }
     }
     if (!have_scheme) return false;
-    if (!have_authority && (host_fields != 1 || !have_usable_host)) return false;
+    if (!have_authority && (!have_host || multiple_hosts || !have_usable_host)) return false;
     return true;
 }
 
