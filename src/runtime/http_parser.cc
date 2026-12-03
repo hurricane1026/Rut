@@ -46,18 +46,18 @@ static constexpr u64 u64_lit(const char* s) {
 // str_ci_eq — u64 batch comparison
 // ============================================================================
 
-static inline bool str_ci_eq(const u8* a, const char* b, u32 len) {
-    const i64 input_length = range_int{len}.template to<i64>();
+[[nodiscard]] static inline bool str_ci_eq(const u8* a, const char* b, i64 input_length) {
+    if (input_length < 0) return false;
     constexpr u64 kMask8 = 0x2020202020202020ULL;
     constexpr u32 kMask4 = 0x20202020U;
     i64 i = 0;
-    for (; i + 8 <= input_length; i += 8) {
+    for (; input_length - i >= 8; i += 8) {
         u64 va = load_u64(a + i);
         u64 vb;
         __builtin_memcpy(&vb, b + i, 8);
         if ((va | kMask8) != (vb | kMask8)) return false;
     }
-    if (i + 4 <= input_length) {
+    if (input_length - i >= 4) {
         u32 va = load_u32(a + i);
         u32 vb;
         __builtin_memcpy(&vb, b + i, 4);
@@ -76,11 +76,11 @@ static inline bool str_ci_eq(const u8* a, const char* b, u32 len) {
 
 // Parse a decimal unsigned integer from `p[0..len)`.
 // Returns the parsed value, or error on empty input, non-digit, or overflow.
-[[nodiscard]] static inline core::Expected<i64, Error> parse_uint(const u8* p, u32 len) {
-    if (UNLIKELY(len == 0))
+[[nodiscard]] static inline core::Expected<i64, Error> parse_uint(const u8* p, i64 len) {
+    if (UNLIKELY(len <= 0))
         return core::make_unexpected(Error::make(EINVAL, Error::Source::HttpParser));
     i64 val = 0;
-    for (u32 i = 0; i < len; i++) {
+    for (i64 i = 0; i < len; i++) {
         const auto digit = range_int(p[i]) - range_int<'0', '1'>{};
         if (UNLIKELY(digit.value() < 0 || digit.value() > 9))
             return core::make_unexpected(Error::make(EINVAL, Error::Source::HttpParser));
@@ -186,8 +186,7 @@ static inline u32 fast_scan_header_name(const u8* buf, u32 pos, u32 end) {
 // ============================================================================
 
 // Connection: comma-separated token parsing (handles "close, upgrade" etc.)
-static inline void match_connection(const u8* val, u32 vlen, ParsedRequest* req) {
-    const i64 value_length = range_int{vlen}.template to<i64>();
+static inline void match_connection(const u8* val, i64 value_length, ParsedRequest* req) {
     i64 i = 0;
     while (i < value_length) {
         // Skip leading OWS and commas
@@ -233,9 +232,9 @@ static inline bool is_transfer_coding_token_char(u8 c) {
 // fields are deliberately unsupported. The legacy `chunked` bit is parsed
 // separately below; HTTP/1 dispatch admits only the classified final-chunked
 // subset and rejects unsupported or ambiguous framing before routing.
-static inline RequestTransferEncoding classify_transfer_encoding(const u8* val, u32 vlen) {
-    const i64 value_length = range_int{vlen}.template to<i64>();
-    if (vlen == 0) return RequestTransferEncoding::Unsupported;
+[[nodiscard]] static inline RequestTransferEncoding classify_transfer_encoding(const u8* val,
+                                                                               i64 value_length) {
+    if (value_length <= 0) return RequestTransferEncoding::Unsupported;
     bool saw_token = false;
     bool saw_chunked = false;
     i64 i = 0;
@@ -267,15 +266,15 @@ static inline RequestTransferEncoding classify_transfer_encoding(const u8* val, 
 
 // Check and apply semantic headers inline.
 // Returns quickly for non-semantic headers via first-byte + length dispatch.
-static inline ParseStatus apply_semantic_header(
-    const u8* name, u32 name_len, const u8* val, u32 vlen, ParsedRequest* req) {
-    const i64 value_length = range_int{vlen}.template to<i64>();
+[[nodiscard]] static inline ParseStatus apply_semantic_header(
+    const u8* name, i64 name_len, const u8* val, i64 value_length, ParsedRequest* req) {
+    if (name_len <= 0 || value_length < 0) return ParseStatus::Error;
     // Dispatch on (first_byte | 0x20) and length for fast rejection
     u8 first = name[0] | 0x20;
 
     if (first == 'c') {
         if (name_len == 14 && str_ci_eq(name + 1, "ontent-length", 13)) {
-            auto cl = parse_uint(val, vlen);
+            auto cl = parse_uint(val, value_length);
             if (UNLIKELY(!cl)) return ParseStatus::Error;
             if (UNLIKELY(req->content_length_count == 255)) return ParseStatus::Error;
             req->content_length_count++;
@@ -289,7 +288,7 @@ static inline ParseStatus apply_semantic_header(
             return ParseStatus::Complete;
         }
         if (name_len == 10 && str_ci_eq(name + 1, "onnection", 9)) {
-            match_connection(val, vlen, req);
+            match_connection(val, value_length, req);
             return ParseStatus::Complete;
         }
     } else if (first == 't') {
@@ -297,7 +296,7 @@ static inline ParseStatus apply_semantic_header(
             if (req->transfer_encoding != RequestTransferEncoding::Unparsed) {
                 req->transfer_encoding = RequestTransferEncoding::Unsupported;
             } else {
-                req->transfer_encoding = classify_transfer_encoding(val, vlen);
+                req->transfer_encoding = classify_transfer_encoding(val, value_length);
             }
             // Parse as comma-separated token list, match full "chunked" token
             i64 ti = 0;
@@ -553,8 +552,9 @@ maybe_incomplete:
 // ============================================================================
 
 // Connection header parsing for responses (sets both keep_alive and connection_close).
-static inline void match_connection_response(const u8* val, u32 vlen, ParsedResponse* resp) {
-    const i64 value_length = range_int{vlen}.template to<i64>();
+static inline void match_connection_response(const u8* val,
+                                             i64 value_length,
+                                             ParsedResponse* resp) {
     i64 i = 0;
     while (i < value_length) {
         // Skip leading OWS and commas
@@ -577,14 +577,14 @@ static inline void match_connection_response(const u8* val, u32 vlen, ParsedResp
 }
 
 // Check and apply semantic headers for responses.
-static inline ParseStatus apply_semantic_header_response(
-    const u8* name, u32 name_len, const u8* val, u32 vlen, ParsedResponse* resp) {
-    const i64 value_length = range_int{vlen}.template to<i64>();
+[[nodiscard]] static inline ParseStatus apply_semantic_header_response(
+    const u8* name, i64 name_len, const u8* val, i64 value_length, ParsedResponse* resp) {
+    if (name_len <= 0 || value_length < 0) return ParseStatus::Error;
     u8 first = name[0] | 0x20;
 
     if (first == 'c') {
         if (name_len == 14 && str_ci_eq(name + 1, "ontent-length", 13)) {
-            auto cl = parse_uint(val, vlen);
+            auto cl = parse_uint(val, value_length);
             if (UNLIKELY(!cl)) return ParseStatus::Error;
             if (UNLIKELY(resp->has_content_length)) {
                 if (resp->content_length != cl.value()) return ParseStatus::Error;
@@ -595,7 +595,7 @@ static inline ParseStatus apply_semantic_header_response(
             return ParseStatus::Complete;
         }
         if (name_len == 10 && str_ci_eq(name + 1, "onnection", 9)) {
-            match_connection_response(val, vlen, resp);
+            match_connection_response(val, value_length, resp);
             return ParseStatus::Complete;
         }
     } else if (first == 't') {
