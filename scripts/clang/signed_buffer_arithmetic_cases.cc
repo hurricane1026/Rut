@@ -2,6 +2,9 @@
 #include "rut/common/buffer.h"
 #include "rut/common/range_int.h"
 
+#include <sys/socket.h>
+#include <unistd.h>
+
 using rut::i64;
 using Bytes = rut::u32;
 
@@ -24,6 +27,39 @@ void through_copy(char* out, const char* data, Bytes start, Bytes end) {
 rut::Str through_buffer_api(rut::SliceBuffer* buffer, const char* data, Bytes length, Bytes offset) {
     buffer->consume(offset + 1);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
     return {data, length - offset};  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+}
+
+void capture_io(int fd, char* data, Bytes length) {
+    Bytes remaining = length;
+    while (remaining > 0) {
+        const auto count = ::write(fd, data, remaining);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+        if (count <= 0 || count > remaining) return;
+        remaining = Bytes(rut::range_int{remaining}.to<i64>() - count);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    }
+    ::read(fd, data, remaining);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+}
+
+void posix_byte_counts(int fd, char* data, Bytes length, Bytes offset) {
+    ::read(fd, data, length - offset);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    ::pread(fd, data, length - offset, 0);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    ::pwrite(fd, data, length - offset, 0);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    ::send(fd, data, length - offset, 0);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    ::recv(fd, data, length - offset, 0);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    ::sendto(fd, data, length - offset, 0, nullptr, 0);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    ::recvfrom(fd, data, length - offset, 0, nullptr, nullptr);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+}
+
+namespace unrelated {
+void write(int, char*, Bytes);
+void send(int, char*, Bytes, int);
+}
+
+void signed_and_unrelated_io(int fd, char* data, i64 length, Bytes code) {
+    rut::range_int<0, 65536> count;
+    if (count.try_set(length)) ::write(fd, data, count.to_u64());
+    ::read(fd, data, sizeof(char));
+    unrelated::write(fd, data, code + 1);
+    unrelated::send(fd, data, code + 1, 0);
 }
 
 struct Queue {

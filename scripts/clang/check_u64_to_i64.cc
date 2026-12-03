@@ -1799,6 +1799,15 @@ public:
              name == "__builtin_memmove" || name == "memcmp" || name == "__builtin_memcmp" ||
              name == "memset" || name == "__builtin_memset"))
             mark_buffer_amount(expr->getArg(2));
+        // POSIX byte counts have a size_t ABI, but their producers can still
+        // narrow the arithmetic to 32 bits before the implicit conversion.
+        if (expr->getNumArgs() >= 3 &&
+            (name == "read" || name == "write" || name == "pread" || name == "pwrite" ||
+             name == "pread64" || name == "pwrite64" || name == "recv" || name == "send" ||
+             name == "recvfrom" || name == "sendto") &&
+            callee->isExternC() &&
+            context.getSourceManager().isInSystemHeader(callee->getCanonicalDecl()->getLocation()))
+            mark_buffer_amount(expr->getArg(2));
         const auto* method = dyn_cast<CXXMethodDecl>(callee);
         if (!method) return true;
         const auto* record = method->getParent();
