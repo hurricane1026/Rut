@@ -1951,20 +1951,26 @@ extern "C" void rut_helper_hash(void* conn,
 extern "C" void rut_helper_jwt_issue_hs256(void* conn,
                                            void* arena,
                                            const char* subject,
-                                           u32 subject_len,
+                                           i64 subject_len,
                                            const char* issuer,
-                                           u32 issuer_len,
+                                           i64 issuer_len,
                                            const char* audience,
-                                           u32 audience_len,
+                                           i64 audience_len,
                                            const char* key,
-                                           u32 key_len,
-                                           i32 ttl_seconds,
+                                           i64 key_len,
+                                           JitJwtTtlSeconds ttl_seconds,
                                            u8* has_value,
                                            const char** out_ptr,
                                            i64* out_len) {
     *has_value = 0;
     *out_ptr = nullptr;
     *out_len = 0;
+    Str validated_key, validated_subject, validated_issuer, validated_audience;
+    if (!Str::try_make(key, key_len, &validated_key) ||
+        !Str::try_make(subject, subject_len, &validated_subject) ||
+        !Str::try_make(issuer, issuer_len, &validated_issuer) ||
+        !Str::try_make(audience, audience_len, &validated_audience))
+        return;
     auto* storage = static_cast<SliceArena*>(arena);
     if (storage == nullptr && conn != nullptr)
         storage = &static_cast<ConnectionBase*>(conn)->json_arena;
@@ -1977,10 +1983,10 @@ extern "C" void rut_helper_jwt_issue_hs256(void* conn,
 
     char token[kMaxJwtHs256TokenBytes];
     u32 token_len = 0;
-    const bool kIssued = jwt_hs256_issue({key, key_len},
-                                         {subject, subject_len},
-                                         {issuer, issuer_len},
-                                         {audience, audience_len},
+    const bool kIssued = jwt_hs256_issue(validated_key,
+                                         validated_subject,
+                                         validated_issuer,
+                                         validated_audience,
                                          now.tv_sec,
                                          ttl_seconds,
                                          token,
@@ -2012,22 +2018,29 @@ extern "C" void rut_helper_jwt_issue_hs256(void* conn,
 extern "C" void rut_helper_jwt_issue_hs256_with_id(void* conn,
                                                    void* arena,
                                                    const char* subject,
-                                                   u32 subject_len,
+                                                   i64 subject_len,
                                                    const char* issuer,
-                                                   u32 issuer_len,
+                                                   i64 issuer_len,
                                                    const char* audience,
-                                                   u32 audience_len,
+                                                   i64 audience_len,
                                                    const char* token_id,
-                                                   u32 token_id_len,
+                                                   i64 token_id_len,
                                                    const char* key,
-                                                   u32 key_len,
-                                                   i32 ttl_seconds,
+                                                   i64 key_len,
+                                                   JitJwtTtlSeconds ttl_seconds,
                                                    u8* has_value,
                                                    const char** out_ptr,
                                                    i64* out_len) {
     *has_value = 0;
     *out_ptr = nullptr;
     *out_len = 0;
+    Str validated_key, validated_subject, validated_issuer, validated_audience, validated_token_id;
+    if (!Str::try_make(key, key_len, &validated_key) ||
+        !Str::try_make(subject, subject_len, &validated_subject) ||
+        !Str::try_make(issuer, issuer_len, &validated_issuer) ||
+        !Str::try_make(audience, audience_len, &validated_audience) ||
+        !Str::try_make(token_id, token_id_len, &validated_token_id))
+        return;
     auto* storage = static_cast<SliceArena*>(arena);
     if (storage == nullptr && conn != nullptr)
         storage = &static_cast<ConnectionBase*>(conn)->json_arena;
@@ -2040,11 +2053,11 @@ extern "C" void rut_helper_jwt_issue_hs256_with_id(void* conn,
 
     char token[kMaxJwtHs256TokenBytes];
     u32 token_len = 0;
-    const bool kIssued = jwt_hs256_issue_with_id({key, key_len},
-                                                 {subject, subject_len},
-                                                 {issuer, issuer_len},
-                                                 {audience, audience_len},
-                                                 {token_id, token_id_len},
+    const bool kIssued = jwt_hs256_issue_with_id(validated_key,
+                                                 validated_subject,
+                                                 validated_issuer,
+                                                 validated_audience,
+                                                 validated_token_id,
                                                  now.tv_sec,
                                                  ttl_seconds,
                                                  token,
@@ -2076,24 +2089,33 @@ extern "C" void rut_helper_jwt_issue_hs256_with_id(void* conn,
 extern "C" void rut_helper_jwt_issue_hs256_with_id_and_scope(void* conn,
                                                              void* arena,
                                                              const char* subject,
-                                                             u32 subject_len,
+                                                             i64 subject_len,
                                                              const char* issuer,
-                                                             u32 issuer_len,
+                                                             i64 issuer_len,
                                                              const char* audience,
-                                                             u32 audience_len,
+                                                             i64 audience_len,
                                                              const char* token_id,
-                                                             u32 token_id_len,
+                                                             i64 token_id_len,
                                                              const char* scope,
-                                                             u32 scope_len,
+                                                             i64 scope_len,
                                                              const char* key,
-                                                             u32 key_len,
-                                                             i32 ttl_seconds,
+                                                             i64 key_len,
+                                                             JitJwtTtlSeconds ttl_seconds,
                                                              u8* has_value,
                                                              const char** out_ptr,
                                                              i64* out_len) {
     *has_value = 0;
     *out_ptr = nullptr;
     *out_len = 0;
+    Str validated_key, validated_subject, validated_issuer, validated_audience, validated_token_id,
+        validated_scope;
+    if (!Str::try_make(key, key_len, &validated_key) ||
+        !Str::try_make(subject, subject_len, &validated_subject) ||
+        !Str::try_make(issuer, issuer_len, &validated_issuer) ||
+        !Str::try_make(audience, audience_len, &validated_audience) ||
+        !Str::try_make(token_id, token_id_len, &validated_token_id) ||
+        !Str::try_make(scope, scope_len, &validated_scope))
+        return;
     auto* storage = static_cast<SliceArena*>(arena);
     if (storage == nullptr && conn != nullptr)
         storage = &static_cast<ConnectionBase*>(conn)->json_arena;
@@ -2106,12 +2128,12 @@ extern "C" void rut_helper_jwt_issue_hs256_with_id_and_scope(void* conn,
 
     char token[kMaxJwtHs256TokenBytes];
     u32 token_len = 0;
-    const bool kIssued = jwt_hs256_issue_with_id_and_scope({key, key_len},
-                                                           {subject, subject_len},
-                                                           {issuer, issuer_len},
-                                                           {audience, audience_len},
-                                                           {token_id, token_id_len},
-                                                           {scope, scope_len},
+    const bool kIssued = jwt_hs256_issue_with_id_and_scope(validated_key,
+                                                           validated_subject,
+                                                           validated_issuer,
+                                                           validated_audience,
+                                                           validated_token_id,
+                                                           validated_scope,
                                                            now.tv_sec,
                                                            ttl_seconds,
                                                            token,

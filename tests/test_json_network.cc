@@ -942,6 +942,72 @@ TEST(json_network, jwt_decode_verifies_hs256_and_returns_claims) {
     pool.destroy();
 }
 
+TEST(json_network, hs256_issue_helpers_reject_invalid_signed_lengths) {
+    SlicePool pool;
+    REQUIRE(pool.init(24));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
+    constexpr char key[] = "01234567890123456789012345678901";
+    for (i64 invalid : {-1LL, 1LL << 32}) {
+        u8 has = 9;
+        const char* result = reinterpret_cast<const char*>(1);
+        i64 length = 99;
+        rut_helper_jwt_issue_hs256(
+            nullptr, &arena, "a", invalid, "b", 1, "c", 1, key, 32, 60, &has, &result, &length);
+        CHECK_EQ(has, 0u);
+        CHECK(result == nullptr);
+        CHECK_EQ(length, 0);
+        has = 9;
+        result = reinterpret_cast<const char*>(1);
+        length = 99;
+        rut_helper_jwt_issue_hs256_with_id(nullptr,
+                                           &arena,
+                                           "a",
+                                           1,
+                                           "b",
+                                           1,
+                                           "c",
+                                           1,
+                                           "d",
+                                           invalid,
+                                           key,
+                                           32,
+                                           60,
+                                           &has,
+                                           &result,
+                                           &length);
+        CHECK_EQ(has, 0u);
+        CHECK(result == nullptr);
+        CHECK_EQ(length, 0);
+        has = 9;
+        result = reinterpret_cast<const char*>(1);
+        length = 99;
+        rut_helper_jwt_issue_hs256_with_id_and_scope(nullptr,
+                                                     &arena,
+                                                     "a",
+                                                     1,
+                                                     "b",
+                                                     1,
+                                                     "c",
+                                                     1,
+                                                     "d",
+                                                     1,
+                                                     "e",
+                                                     invalid,
+                                                     key,
+                                                     32,
+                                                     60,
+                                                     &has,
+                                                     &result,
+                                                     &length);
+        CHECK_EQ(has, 0u);
+        CHECK(result == nullptr);
+        CHECK_EQ(length, 0);
+    }
+    arena.destroy();
+    pool.destroy();
+}
+
 TEST(json_network, hs256_issue_helper_uses_request_arena_and_fails_closed_on_budget) {
     SlicePool pool;
     REQUIRE(pool.init(24));
