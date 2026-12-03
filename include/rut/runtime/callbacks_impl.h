@@ -1077,12 +1077,15 @@ inline bool refresh_initial_connect_request_boundary(Connection& conn) {
         request.has_upgrade_header || request.target_has_fragment ||
         request.method == HttpMethod::Unknown || map_log_method(request.method) != conn.req_method)
         return false;
-    const u32 body_len = wrapping_sub(range_int{conn.recv_buf.len()}.template to<u32>(),
-                                      range_int{parser.header_end}.template to<u32>());
+    using BufferOffset = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    const auto kHeaderEnd = range_int{parser.header_end};
+    const auto kBufferedSize = range_int{conn.recv_buf.len()};
+    BufferOffset body_len;
+    if (!body_len.try_set((kBufferedSize - kHeaderEnd).value())) return false;
     if (request.has_content_length) {
         if (!request_content_length_identity_is_valid(request) ||
             request.content_length != conn.req_content_length || request.chunked ||
-            request.content_length > body_len)
+            request.content_length > body_len.value())
             return false;
         range_int<0, __int128_t{UINT32_MAX} + 1> buffered_body;
         if (!buffered_body.try_set(request.content_length)) return false;
@@ -1099,34 +1102,30 @@ inline bool refresh_initial_connect_request_boundary(Connection& conn) {
     if (request.chunked) {
         ChunkedParser probe;
         probe.reset();
-        u32 pos = 0;
-        while (pos < body_len && probe.state != ChunkedParser::State::Complete) {
+        BufferOffset pos;
+        while (pos.value() < body_len.value() && probe.state != ChunkedParser::State::Complete) {
             u32 consumed = 0, out_start = 0, out_len = 0;
-            const ChunkStatus status =
-                probe.feed(conn.recv_buf.data() + range_int{parser.header_end}.template to<i64>() +
-                               range_int{pos}.template to<i64>(),
-                           wrapping_sub(range_int{body_len}.template to<u32>(),
-                                        range_int{pos}.template to<u32>()),
-                           &consumed,
-                           &out_start,
-                           &out_len);
-            if (range_int{consumed}.template to<i64>() >
-                    range_int{body_len}.template to<i64>() - range_int{pos}.template to<i64>() ||
-                consumed == 0 || status == ChunkStatus::Error)
+            BufferOffset remaining;
+            if (!remaining.try_set((body_len - pos).value())) return false;
+            const ChunkStatus status = probe.feed(conn.recv_buf.data() + (kHeaderEnd + pos).index(),
+                                                  remaining.to<decltype(parser.header_end)>(),
+                                                  &consumed,
+                                                  &out_start,
+                                                  &out_len);
+            if (range_int{consumed}.value() > remaining.value() || consumed == 0 ||
+                status == ChunkStatus::Error || !pos.try_set((pos + range_int{consumed}).value()))
                 return false;
-            pos = wrapping_add(range_int{pos}.template to<u32>(),
-                               range_int{consumed}.template to<u32>());
         }
         if (probe.state != ChunkedParser::State::Complete) return false;
         conn.req_body_mode = BodyMode::Chunked;
         conn.req_body_remaining = 0;
         conn.req_chunk_parser = probe;
-        conn.req_initial_send_len = (range_int{parser.header_end} + range_int{pos}).value();
+        conn.req_initial_send_len = (kHeaderEnd + pos).value();
         conn.downstream_req_size = conn.req_initial_send_len;
         conn.req_size = conn.req_initial_send_len;
         return true;
     }
-    if (body_len != 0) return false;
+    if (body_len.value() != 0) return false;
     conn.req_body_mode = BodyMode::None;
     conn.req_body_remaining = 0;
     conn.req_initial_send_len = parser.header_end;

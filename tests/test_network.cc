@@ -84295,6 +84295,66 @@ TEST(request_body_overflow, connect_owner_pause_failure_closes_async) {
 }
 
 #ifdef __linux__
+TEST(request_body_overflow, connect_boundary_refresh_checks_complete_body_and_preserves_state) {
+    struct Case {
+        Str request;
+        bool accepted;
+        i64 trailing;
+        bool chunked;
+    };
+    const Case cases[] = {
+        {lit_str("POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\nDATAEXTRA"), true, 5, false},
+        {lit_str("POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\nDA"), false, 0, false},
+        {lit_str("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\nNEXT"),
+         true,
+         4,
+         true},
+        {lit_str("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n"),
+         false,
+         0,
+         true},
+        {lit_str("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcX\n0\r\n\r\n"),
+         false,
+         0,
+         true},
+        {lit_str("GET / HTTP/1.1\r\nHost: x\r\n\r\n"), true, 0, false},
+        {lit_str("GET / HTTP/1.1\r\nHost: x\r\n\r\nNEXT"), false, 0, false},
+    };
+    for (const auto& test : cases) {
+        Connection conn;
+        conn.reset();
+        u8 buffer[256]{};
+        conn.bind_request_receive_buffer(buffer, sizeof(buffer));
+        REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(test.request.ptr),
+                                       test.request.len.value()),
+                   test.request.len.value());
+        HttpParser parser;
+        ParsedRequest request;
+        parser.reset();
+        request.reset();
+        REQUIRE(parser.parse(buffer, conn.recv_buf.len(), &request) == ParseStatus::Complete);
+        conn.req_header_end = parser.header_end;
+        conn.req_strict_h1_complete = true;
+        conn.req_http_version = std::to_underlying(request.version);
+        conn.req_method = map_log_method(request.method);
+        conn.req_content_length = request.content_length;
+        conn.req_initial_send_len = 7;
+        conn.req_body_remaining = 99;
+        CHECK_EQ(refresh_initial_connect_request_boundary(conn), test.accepted);
+        if (!test.accepted) {
+            CHECK_EQ(conn.req_initial_send_len, 7);
+            CHECK_EQ(conn.req_body_remaining, 99);
+        } else {
+            CHECK_EQ(conn.recv_buf.len() - conn.req_initial_send_len, test.trailing);
+            CHECK_EQ(conn.req_body_remaining, 0);
+            if (test.chunked) {
+                CHECK_EQ(conn.req_body_mode, BodyMode::Chunked);
+                CHECK_EQ(conn.req_chunk_parser.state, ChunkedParser::State::Complete);
+            }
+        }
+    }
+}
+
 TEST(request_body_overflow, iouring_connect_owner_http10_cl_boundary_refresh) {
     ScopedIoUringLoopForRetirement guard;
     if (!guard.init()) SKIP("io_uring unavailable");
