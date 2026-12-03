@@ -7370,8 +7370,8 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
                 response.status_code == 204 || response.status_code == 205 ||
                 response.status_code == 304;
             if (response.status_code >= 200 && response.has_content_length && !response_bodyless &&
-                range_int{probe_len}.template to<i64>() <
-                    range_int{parser.header_end}.template to<i64>() + (response.content_length))
+                response.content_length >
+                    (range_int{probe_len} - range_int{parser.header_end}).value())
                 break;
             if (response.status_code == 101 || response.status_code >= 200) {
                 complete_early_response = true;

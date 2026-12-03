@@ -85438,6 +85438,7 @@ TEST(request_body_overflow, incomplete_upgrade_response_rejects_lossy_successor)
     static constexpr const char* kResponses[] = {
         "",
         "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nxy",
+        "HTTP/1.1 200 OK\r\nContent-Length: 9223372036854775807\r\n\r\n",
         "HTTP/1.1 100 Continue\r\n\r\n",
     };
     for (const char* response : kResponses) {
