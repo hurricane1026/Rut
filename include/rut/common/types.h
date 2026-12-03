@@ -120,8 +120,8 @@ struct FixedVec {
         data[len++] = val;
         return true;
     }
-    T& operator[](u32 i) { return data[i]; }
-    const T& operator[](u32 i) const { return data[i]; }
+    [[nodiscard]] T& operator[](i64 i) { return data[i]; }
+    [[nodiscard]] const T& operator[](i64 i) const { return data[i]; }
     T* begin() { return data; }
     [[nodiscard]] T* end() { return data + range_int{len}.index(); }
     [[nodiscard]] bool full() const { return len >= Cap; }
