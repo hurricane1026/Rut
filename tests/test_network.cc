@@ -10417,7 +10417,7 @@ bool tls_engine_handshake_with_memory_client(TlsEngine& engine, SSL* client) {
         tls_engine_set_input(engine, client_to_server, static_cast<u32>(client_len));
         tls_engine_set_output(engine, server_to_client, sizeof(server_to_client));
         if (tls_engine_handshake(engine) == TlsOp::Error) return false;
-        const u32 server_len = tls_engine_output_len(engine);
+        const i64 server_len = tls_engine_output_len(engine);
         if (server_len > 0 &&
             BIO_write(SSL_get_rbio(client), server_to_client, static_cast<int>(server_len)) !=
                 static_cast<int>(server_len))
@@ -15015,7 +15015,7 @@ TEST(tls_engine, websocket_shutdown_retries_without_faking_sent_alert) {
         tls_engine_set_input(server.value, nullptr, 0);
         tls_engine_set_output(server.value, tiny, sizeof(tiny));
         CHECK(tls_engine_shutdown(server.value) == TlsOp::WantWrite);
-        const u32 partial_length = tls_engine_output_len(server.value);
+        const i64 partial_length = tls_engine_output_len(server.value);
         REQUIRE_LE(partial_length, sizeof(tiny));
         if (partial_length)
             REQUIRE_EQ(BIO_write(SSL_get_rbio(client.ssl), tiny, partial_length),
@@ -15024,7 +15024,7 @@ TEST(tls_engine, websocket_shutdown_retries_without_faking_sent_alert) {
         // Only a successful retry plus an authenticated peer read proves delivery.
         tls_engine_set_output(server.value, output, sizeof(output));
         REQUIRE(tls_engine_shutdown(server.value) == TlsOp::Ok);
-        const u32 length = tls_engine_output_len(server.value);
+        const i64 length = tls_engine_output_len(server.value);
         REQUIRE_GT(length, 0u);
         REQUIRE_EQ(BIO_write(SSL_get_rbio(client.ssl), output, length), static_cast<int>(length));
         const int read_result = SSL_read(client.ssl, &byte, 1);
@@ -15232,10 +15232,10 @@ TEST(tls_engine, accessor_helpers_track_ciphertext_offsets) {
     CHECK_EQ(tls_engine_input_consumed(engine), 0u);
     CHECK_EQ(tls_engine_output_len(engine), 0u);
 
-    engine.in_off = 4;
+    engine.in_off = range_constant<4>();
     CHECK_EQ(tls_engine_input_consumed(engine), 4u);
 
-    engine.out_len = 7;
+    engine.out_len = range_constant<7>();
     CHECK_EQ(tls_engine_output_len(engine), 7u);
 }
 

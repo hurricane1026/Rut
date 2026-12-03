@@ -8902,7 +8902,7 @@ static void check_tls_engine_memory_echo(rut::test::TestCase* _tc, int version) 
         tls_engine_set_output(eng, server_out, sizeof(server_out));
         const TlsOp kSt = tls_engine_handshake(eng);
         CHECK(kSt != TlsOp::Error);
-        const u32 kOutN = tls_engine_output_len(eng);
+        const i64 kOutN = tls_engine_output_len(eng);
         if (kOutN > 0) BIO_write(c_rbio, server_out, static_cast<int>(kOutN));
     }
     CHECK(client_done);
@@ -8926,7 +8926,7 @@ static void check_tls_engine_memory_echo(rut::test::TestCase* _tc, int version) 
     const i32 kWrote = tls_engine_write(eng, reinterpret_cast<const u8*>("pong"), 4, &wst);
     CHECK(kWrote == 4);
     CHECK(wst == TlsOp::Ok);
-    const u32 kCipherOut = tls_engine_output_len(eng);
+    const i64 kCipherOut = tls_engine_output_len(eng);
     CHECK(kCipherOut > 0);
     BIO_write(c_rbio, server_out, static_cast<int>(kCipherOut));
     char cbuf[64];
@@ -9036,7 +9036,7 @@ bool tls_engine_handshake_loopback(TlsEngine& eng,
         tls_engine_set_input(eng, c2s, static_cast<u32>(c2s_n));
         tls_engine_set_output(eng, sout, sizeof(sout));
         if (tls_engine_handshake(eng) == TlsOp::Error) return false;
-        const u32 on = tls_engine_output_len(eng);
+        const i64 on = tls_engine_output_len(eng);
         if (on > 0) BIO_write(cl.rbio, sout, static_cast<int>(on));
     }
     return client_done && eng.handshake_done;
@@ -10703,7 +10703,7 @@ TEST(tls_engine, deferred_tickets_survive_write_retries_and_resume_sessions) {
             written = tls_engine_write(engine, reinterpret_cast<const u8*>("pong"), 4, &status);
             REQUIRE(status == TlsOp::WantWrite || status == TlsOp::Ok);
             saw_retry |= status == TlsOp::WantWrite;
-            const u32 count = tls_engine_output_len(engine);
+            const i64 count = tls_engine_output_len(engine);
             if (count != 0)
                 REQUIRE_EQ(BIO_write(peer.rbio, ciphertext, static_cast<int>(count)),
                            static_cast<int>(count));
@@ -10778,7 +10778,7 @@ TEST(tls_engine, encrypt_continuation_large_payload) {
             break;  // WantWrite (buffer full) or error
         }
         CHECK(st != TlsOp::Error);
-        const u32 cn = tls_engine_output_len(eng);
+        const i64 cn = tls_engine_output_len(eng);
         if (cn > 0) BIO_write(cl.rbio, outbuf, static_cast<int>(cn));
         if (cn == 0 && st != TlsOp::WantWrite) break;
     }

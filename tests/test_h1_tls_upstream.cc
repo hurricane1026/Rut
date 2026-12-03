@@ -206,7 +206,7 @@ bool finish_memory_tls_handshake(TlsEngine& engine, SSL* client) {
         tls_engine_set_input(engine, client_to_server, static_cast<u32>(client_len));
         tls_engine_set_output(engine, server_to_client, sizeof(server_to_client));
         if (tls_engine_handshake(engine) == TlsOp::Error) return false;
-        const u32 server_len = tls_engine_output_len(engine);
+        const i64 server_len = tls_engine_output_len(engine);
         if (server_len > 0 &&
             BIO_write(SSL_get_rbio(client), server_to_client, static_cast<int>(server_len)) !=
                 static_cast<int>(server_len))

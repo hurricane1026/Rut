@@ -235,7 +235,7 @@ template <class Self>
         const i64 chunk = remaining < INT32_MAX ? remaining : INT32_MAX;
         tls_engine_set_output(c.tls_engine, c.tls_out_buf.write_ptr(), c.tls_out_buf.write_avail());
         TlsOp st = TlsOp::Ok;
-        const i32 kW = tls_engine_write(c.tls_engine, src + off, chunk, &st);
+        const i64 kW = tls_engine_write(c.tls_engine, src + off, chunk, &st);
         c.tls_out_buf.commit(tls_engine_output_len(c.tls_engine));
         if (kW > 0) {
             if (kW > chunk) {
@@ -599,7 +599,7 @@ void tls_process(Self* loop, Connection& c) {
             const i64 kAvail = c.recv_buf.write_avail();
             if (kAvail == 0) break;
             TlsOp st = TlsOp::Ok;
-            const i32 kN = tls_engine_read(c.tls_engine, c.recv_buf.write_ptr(), kAvail, &st);
+            const i64 kN = tls_engine_read(c.tls_engine, c.recv_buf.write_ptr(), kAvail, &st);
             if (kN > 0) {
                 c.recv_buf.commit(kN);
                 continue;
@@ -626,7 +626,7 @@ void tls_process(Self* loop, Connection& c) {
             loop->close_conn(c);  // fatal
             return;
         }
-        const u32 kConsumed = tls_engine_input_consumed(c.tls_engine);
+        const i64 kConsumed = tls_engine_input_consumed(c.tls_engine);
         c.tls_in_buf.consume(kConsumed);
         const bool kHasControlOutput = tls_engine_output_len(c.tls_engine) > 0;
         if (kHasControlOutput) c.tls_out_buf.commit(tls_engine_output_len(c.tls_engine));
