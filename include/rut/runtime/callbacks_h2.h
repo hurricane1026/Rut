@@ -836,16 +836,21 @@ inline bool h2_finalize_synth_body(Http2Conn& h2) {
 // (leaving the buffer untouched) if the result would exceed cap. Used to expose
 // HTTP/2 DATA-only bodies (no client content-length) through the HTTP/1-shaped
 // JIT body parser, which keys off content-length.
-inline bool h2_inject_content_length(u8* buf, u32* len, u32 body_start, u32 body_len, u32 cap) {
-    if (body_start < 4 || body_start > *len) return false;
+[[nodiscard]] inline bool h2_inject_content_length(
+    u8* buf, i64* len, i64 body_start, i64 body_len, i64 cap) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_len;
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_body;
+    if (!len || cap < 0 || !bounded_body.try_set(body_len) || !bounded_len.try_set(*len) ||
+        bounded_len.value() > cap || body_start < 4 || body_start > *len || !buf)
+        return false;
     char digits[10];
     u32 nd = 0;
     if (body_len == 0) {
         digits[nd++] = '0';
     } else {
         char tmp[10];
-        u32 t = 0;
-        for (u32 v = body_len; v > 0; v /= 10) tmp[t++] = last_decimal_digit(v);
+        i64 t = 0;
+        for (u64 v = bounded_body.to_u64(); v > 0; v /= 10) tmp[t++] = last_decimal_digit(v);
         while (t > 0) digits[nd++] = tmp[--t];
     }
     static const char kKey[] = "content-length: ";
@@ -853,19 +858,16 @@ inline bool h2_inject_content_length(u8* buf, u32* len, u32 body_start, u32 body
     const u32 kIns = wrapping_add(
         wrapping_add(range_int{kKeyLen}.template to<u32>(), range_int{nd}.template to<u32>()),
         u32{2});
-    if (range_int{*len}.template to<i64>() + range_int{kIns}.template to<i64>() >
-        range_int{cap}.template to<i64>())
-        return false;
-    const u32 kAt = wrapping_sub(range_int{body_start}.template to<u32>(), u32{2});
-    for (u32 i = *len; i > kAt; i--)
-        buf[range_int{i}.template to<i64>() - 1 + range_int{kIns}.template to<i64>()] =
-            buf[range_int{i}.template to<i64>() - 1];
-    u32 o = kAt;
+    const auto new_len = bounded_len + range_int{kIns};
+    if (new_len.value() > cap) return false;
+    const i64 kAt = body_start - 2;
+    __builtin_memmove(buf + kAt + range_int{kIns}.value(), buf + kAt, *len - kAt);
+    i64 o = kAt;
     for (u32 i = 0; i < kKeyLen; i++) buf[o++] = static_cast<u8>(kKey[i]);
     for (u32 i = 0; i < nd; i++) buf[o++] = static_cast<u8>(digits[i]);
     buf[o++] = '\r';
     buf[o++] = '\n';
-    *len = wrapping_add(range_int{*len}.template to<u32>(), range_int{kIns}.template to<u32>());
+    *len = new_len.value();
     return true;
 }
 
@@ -1649,7 +1651,13 @@ void h2_finish_body(H2Dispatch<Loop>& d, u32 stream_id) {
 
     if (h2->pending_prepared_forward) {
         const i64 kBodyLen = h2->pending_body_len;
-        const u32 kSynthLen = h2->pending_synth_len;
+        range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1> bounded_synth;
+        if (!bounded_synth.try_set(h2->pending_synth_len)) {
+            h2_clear_pending(*h2);
+            h2_emit_status(d, stream_id, 503);
+            return;
+        }
+        const auto kSynthLen = bounded_synth.to<decltype(HttpParser::header_end)>();
         const RouteConfig* cfg = h2->pending_route_config;
         d.conn->forward_load_balance = h2->pending_load_balance;
         const u16 kUpstreamId = h2->pending_forward_upstream_id;
@@ -1700,7 +1708,13 @@ void h2_finish_body(H2Dispatch<Loop>& d, u32 stream_id) {
         return;
     }
 
-    const u32 kLen = h2->pending_synth_len;
+    range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1> bounded_synth;
+    if (!bounded_synth.try_set(h2->pending_synth_len)) {
+        h2_clear_pending(*h2);
+        h2_emit_status(d, stream_id, 413);
+        return;
+    }
+    const auto kLen = bounded_synth.to<decltype(HttpParser::header_end)>();
     const u8* synth = h2->pending_synth;
     const RouteConfig* cfg = h2->pending_route_config;
     const bool kIsHead = h2->pending_is_head;
@@ -2203,16 +2217,19 @@ void h2_on_data_cb(
     } else {
         c.pending_body_len += range_int{len}.template to<i64>();
     }
-    if (c.pending_buffer_body &&
-        range_int{c.pending_synth_len}.template to<i64>() + range_int{len}.template to<i64>() >
-            range_int{Http2Conn::kBodySynthCap}.template to<i64>()) {
-        c.pending_overflow = true;
-    } else if (c.pending_buffer_body) {
-        for (u32 i = 0; i < len; i++)
-            c.pending_synth[range_int{c.pending_synth_len}.template to<i64>() +
-                            range_int{i}.template to<i64>()] = data[i];
-        c.pending_synth_len = wrapping_add(range_int{c.pending_synth_len}.template to<u32>(),
-                                           range_int{len}.template to<u32>());
+    if (c.pending_buffer_body) {
+        range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1> offset;
+        if (!offset.try_set(c.pending_synth_len)) {
+            c.pending_overflow = true;
+        } else {
+            const auto next = offset + range_int{len};
+            if (next.value() > Http2Conn::kBodySynthCap) {
+                c.pending_overflow = true;
+            } else {
+                for (i64 i = 0; i < len; i++) *(c.pending_synth + offset.index() + i) = data[i];
+                c.pending_synth_len = next.value();
+            }
+        }
     }
     if (end_stream) h2_finish_body(*d, stream_id);
 }

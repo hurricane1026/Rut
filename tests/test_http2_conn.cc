@@ -2880,7 +2880,7 @@ TEST(h2_serving, inject_content_length_exposes_data_only_body) {
     // the HTTP/1-shaped parse expose exactly those bytes as the body.
     u8 buf[256];
     const char* req = "POST /u HTTP/1.1\r\nhost: x\r\n\r\nabcde";
-    u32 len = 0;
+    i64 len = 0;
     while (req[len]) {
         buf[len] = static_cast<u8>(req[len]);
         len++;
@@ -2901,7 +2901,7 @@ TEST(h2_serving, inject_content_length_exposes_data_only_body) {
 TEST(h2_serving, inject_content_length_zero_length_body) {
     u8 buf[128];
     const char* req = "POST /u HTTP/1.1\r\nhost: x\r\n\r\n";
-    u32 len = 0;
+    i64 len = 0;
     while (req[len]) {
         buf[len] = static_cast<u8>(req[len]);
         len++;
@@ -2918,13 +2918,22 @@ TEST(h2_serving, inject_content_length_zero_length_body) {
 TEST(h2_serving, inject_content_length_rejects_overflow) {
     u8 buf[40];
     const char* req = "POST /u HTTP/1.1\r\nhost: x\r\n\r\nab";
-    u32 len = 0;
+    i64 len = 0;
     while (req[len]) {
         buf[len] = static_cast<u8>(req[len]);
         len++;
     }
-    // Buffer too small to fit the injected "content-length: 2\r\n" line.
+    // Buffer too small to fit the injected line; failure leaves the span unchanged.
+    const i64 before = len;
+    u8 original[sizeof(buf)];
+    __builtin_memcpy(original, buf, len);
     CHECK_FALSE(h2_inject_content_length(buf, &len, len - 2, 2, sizeof(buf)));
+    CHECK_EQ(len, before);
+    CHECK_EQ(__builtin_memcmp(original, buf, len), 0);
+    len = -1;
+    CHECK_FALSE(h2_inject_content_length(buf, &len, 4, 2, sizeof(buf)));
+    CHECK_EQ(len, -1);
+    CHECK_EQ(__builtin_memcmp(original, buf, before), 0);
 }
 
 namespace {

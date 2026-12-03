@@ -132,8 +132,8 @@ struct Http2Conn {
     static constexpr u32 kBodySynthCap = 16384;
     u32 pending_stream;
     bool pending_is_head;
-    u32 pending_body_start;
-    u32 pending_synth_len;
+    i64 pending_body_start;
+    i64 pending_synth_len;
     i64 pending_body_len;
     i64 pending_content_length;
     bool pending_has_content_length;
