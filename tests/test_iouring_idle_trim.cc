@@ -1211,7 +1211,9 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // BufferedSendVector's two i64 lengths add 8 bytes to the connection slot.
     // The four WebSocket send/consume lengths add 16 bytes, and the response
     // chain's aggregate length adds 8 bytes including alignment.
-    CHECK_EQ(sizeof(Connection), 6696u);
+    // TlsEngine's four ciphertext lengths/cursors widened from u32 to i64,
+    // increasing its size from 56 to 72 bytes and the connection slot by 16.
+    CHECK_EQ(sizeof(Connection), 6712u);
 }
 
 TEST(iouring_idle_trim,
