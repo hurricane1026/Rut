@@ -64,7 +64,7 @@ bool h2ws_h1_tls_finished(Loop*, Connection&);
 
 template <typename Loop>
 void h1ws_h2_received(void*, Connection&, IoEvent);
-[[nodiscard]] inline i64 h1ws_h2_response(Connection&, const hpack::Header*, u32, bool, u8*, i64);
+[[nodiscard]] inline i64 h1ws_h2_response(Connection&, const hpack::Header*, i64, bool, u8*, i64);
 
 inline GrpcExchange* grpc_find(Http2Conn& h, u32 id) {
     for (auto* x : h.grpc.streams)
@@ -373,10 +373,11 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
     return true;
 }
 
-inline bool grpc_apply_response_mutations(GrpcExchange& x,
-                                          hpack::Header* headers,
-                                          u32* count,
-                                          u32 capacity) {
+[[nodiscard]] inline bool grpc_apply_response_mutations(GrpcExchange& x,
+                                                        hpack::Header* headers,
+                                                        i64* count,
+                                                        i64 capacity) {
+    if (*count < 0 || *count > capacity) return false;
     for (i64 mi = 0; mi < x.response_mutation_count; mi++) {
         const auto& mutation = x.response_mutations[mi];
         const char* name = reinterpret_cast<const char*>(x.response_mutation_storage +
@@ -392,7 +393,7 @@ inline bool grpc_apply_response_mutations(GrpcExchange& x,
             HttpHeaderValidation::Ok)
             return false;
         if (mutation.mode != static_cast<u8>(Connection::RespHeaderMutationMode::Add)) {
-            for (u32 i = 0; i < *count;) {
+            for (i64 i = 0; i < *count;) {
                 if (!http_header_name_eq_ci(headers[i].name.ptr,
                                             headers[i].name.len.value(),
                                             name,
@@ -400,12 +401,8 @@ inline bool grpc_apply_response_mutations(GrpcExchange& x,
                     i++;
                     continue;
                 }
-                for (u32 move = wrapping_add(range_int{i}.template to<u32>(), u32{1});
-                     move < *count;
-                     move++)
-                    headers[wrapping_sub(range_int{move}.template to<u32>(), u32{1})] =
-                        headers[move];
-                *count = wrapping_sub(range_int{*count}.template to<u32>(), u32{1});
+                for (i64 move = i + 1; move < *count; move++) headers[move - 1] = headers[move];
+                --*count;
             }
         }
         if (!remove && !h2_is_prohibited_response_header(name, mutation.name_len.value())) {
@@ -418,8 +415,8 @@ inline bool grpc_apply_response_mutations(GrpcExchange& x,
     return true;
 }
 
-inline bool grpc_has_status(const hpack::Header* hs, u32 n) {
-    for (u32 i = 0; i < n; i++)
+[[nodiscard]] inline bool grpc_has_status(const hpack::Header* hs, i64 n) {
+    for (i64 i = 0; i < n; i++)
         if (hs[i].name.eq({"grpc-status", 11})) return true;
     return false;
 }
@@ -431,10 +428,10 @@ using GrpcDecimalDigit = range_int<0, 10>;
 
 // Invalid or duplicate status metadata is reported as UNKNOWN in telemetry;
 // forwarding remains opaque and does not rewrite backend trailers.
-[[nodiscard]] inline u8 grpc_observed_status(const hpack::Header* hs, u32 n) {
+[[nodiscard]] inline u8 grpc_observed_status(const hpack::Header* hs, i64 n) {
     bool seen = false;
     u8 status = 2;
-    for (u32 i = 0; i < n; i++) {
+    for (i64 i = 0; i < n; i++) {
         if (!hs[i].name.eq({"grpc-status", 11})) continue;
         if (seen) return 2;
         seen = true;
@@ -577,7 +574,7 @@ void grpc_response_headers(
             return;
         }
         hpack::Header filtered[Http2Conn::kMaxHeadersPerReq];
-        u32 filtered_n = 0;
+        i64 filtered_n = 0;
         for (u32 i = 0; i < n; ++i)
             if (grpc_response_header_allowed(hs[i])) filtered[filtered_n++] = hs[i];
         // Preserve handshake-critical selection; user response mutations may
@@ -587,7 +584,7 @@ void grpc_response_headers(
             x->failure = 8;
         } else {
             count = 0;
-            for (u32 i = 0; i < filtered_n; ++i)
+            for (i64 i = 0; i < filtered_n; ++i)
                 if (filtered[i].name.ptr[0] != ':')
                     regular[count++] = {filtered[i].name, filtered[i].value, {}};
             if (accepted && !ws_h2_response_matches(regular, count, x->ws_offers, x->ws_offers_len))
@@ -598,7 +595,7 @@ void grpc_response_headers(
                 if (!ws_h2_accept(*x->ws, dispatch->loop->pool, regular, count)) x->failure = 13;
             } else
                 x->failure = 13;
-            for (u32 i = 0; i < filtered_n;) {
+            for (i64 i = 0; i < filtered_n;) {
                 if (!http_header_name_eq_ci(filtered[i].name.ptr,
                                             filtered[i].name.len.value(),
                                             "sec-websocket-extensions",
@@ -606,11 +603,8 @@ void grpc_response_headers(
                     ++i;
                     continue;
                 }
-                for (i64 j = range_int{i}.template to<i64>() + 1;
-                     j < range_int{filtered_n}.template to<i64>();
-                     ++j)
-                    filtered[j - 1] = filtered[j];
-                filtered_n = wrapping_sub(range_int{filtered_n}.template to<u32>(), u32{1});
+                for (i64 j = i + 1; j < filtered_n; ++j) filtered[j - 1] = filtered[j];
+                --filtered_n;
             }
             if (x->ws->callback.ws_downstream_deflate.enabled) {
                 if (filtered_n == Http2Conn::kMaxHeadersPerReq)
@@ -707,7 +701,7 @@ void grpc_response_headers(
         return;
     }
     hpack::Header filtered[Http2Conn::kMaxHeadersPerReq];
-    u32 filtered_n = 0;
+    i64 filtered_n = 0;
     const bool backend_terminal = end && grpc_has_status(hs, n);
     for (u32 i = 0; i < n; i++) {
         if (!grpc_response_header_allowed(hs[i])) continue;

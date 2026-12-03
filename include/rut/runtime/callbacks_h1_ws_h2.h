@@ -14,11 +14,11 @@ void h1ws_h2_drive(Loop*, Connection&);
 
 [[nodiscard]] inline i64 h1ws_h2_response(Connection& c,
                                           const hpack::Header* headers,
-                                          u32 count,
+                                          i64 count,
                                           bool accepted,
                                           u8* output,
                                           i64 capacity) {
-    if (capacity < 0) return 0;
+    if (capacity < 0 || count < 0) return 0;
     i64 used = 0;
     auto put = [&] [[nodiscard]] (Str value) {
         const i64 kLength = value.len.value();

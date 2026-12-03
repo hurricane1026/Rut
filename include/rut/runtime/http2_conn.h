@@ -282,8 +282,13 @@ struct Http2Conn {
 // (we never split header blocks) and END_STREAM when end_stream. out must hold
 // kFrameHeaderSize + encoded header bytes. Returns octets written, or 0 if the
 // encoded block would exceed out_cap.
-[[nodiscard]] i64 http2_write_headers(
-    u8* out, i64 out_cap, u32 stream_id, const hpack::Header* hs, u32 n, bool end_stream);
+using Http2WireStreamId = u32;  // RUT_32BIT: PROTOCOL HTTP/2 stream identifier field.
+[[nodiscard]] i64 http2_write_headers(u8* out,
+                                      i64 out_cap,
+                                      Http2WireStreamId stream_id,
+                                      const hpack::Header* hs,
+                                      i64 n,
+                                      bool end_stream);
 
 // Write a DATA frame for data[0..len) on stream_id into out (must hold
 // kFrameHeaderSize + len). Returns octets written.

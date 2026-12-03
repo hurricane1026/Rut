@@ -254,11 +254,15 @@ namespace {
 }
 }  // namespace
 
-[[nodiscard]] i64 http2_write_headers(
-    u8* out, i64 out_cap, u32 stream_id, const hpack::Header* hs, u32 n, bool end_stream) {
-    if (out_cap < kFrameHeaderSize) return 0;
+[[nodiscard]] i64 http2_write_headers(u8* out,
+                                      i64 out_cap,
+                                      Http2WireStreamId stream_id,
+                                      const hpack::Header* hs,
+                                      i64 n,
+                                      bool end_stream) {
+    if (out_cap < kFrameHeaderSize || n < 0) return 0;
     i64 o = kFrameHeaderSize;
-    for (u32 i = 0; i < n; i++) {
+    for (i64 i = 0; i < n; i++) {
         // Prefix width follows the actual 32-bit lengths; check in i64 so huge
         // direct inputs are rejected before any pointer arithmetic.
         range_int<0, UINT32_MAX + 1LL> name_len;

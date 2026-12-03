@@ -3216,7 +3216,7 @@ TEST(grpc_proxy, trailers_only_status_observes_response_mutations) {
         {"grpc-status", 11}, {"0", 1}, Connection::RespHeaderMutationMode::Add};
     REQUIRE(grpc_snapshot_response_mutations(downstream, x));
     hpack::Header filtered[8];
-    u32 filtered_n = 1;
+    i64 filtered_n = 1;
     filtered[0] = response[2];
     REQUIRE(grpc_apply_response_mutations(x, filtered, &filtered_n, 8));
     CHECK_EQ(grpc_observed_status(filtered, filtered_n), 2u);
@@ -4004,7 +4004,7 @@ TEST(grpc_proxy, response_header_staging_failure_detaches_exchange) {
     hpack::Header validated[64];
     validated[0] = headers[0];
     validated[1] = headers[1];
-    u32 validated_count = 2;
+    i64 validated_count = 2;
     REQUIRE(grpc_apply_response_mutations(x, validated, &validated_count, 64));
     GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, &upstream};
     grpc_response_headers<GrpcDriveFixture>(&dispatch, upstream_h2, 1, headers, 2, false);
@@ -4600,13 +4600,17 @@ TEST(grpc_proxy, grpc_response_mutations_snapshot_per_exchange) {
     second.init();
     REQUIRE(grpc_snapshot_response_mutations(downstream, second));
 
-    hpack::Header headers[4] = {
+    hpack::Header headers[8] = {
         {{"x-first", 7}, {"upstream", 8}},
         {{"x-remove", 8}, {"gone", 4}},
         {{"content-type", 12}, {"application/grpc", 16}},
         {{"grpc-status", 11}, {"0", 1}},
     };
-    u32 count = 4;
+    i64 count = 4;
+    for (i64 invalid_count : {-1, 9}) {
+        CHECK_FALSE(grpc_apply_response_mutations(first, headers, &invalid_count, 8));
+        CHECK(headers[0].name.eq({"x-first", 7}));
+    }
     REQUIRE(grpc_apply_response_mutations(first, headers, &count, 8));
     CHECK_EQ(count, 3u);
     CHECK(headers[0].name.eq({"content-type", 12}));
@@ -4620,10 +4624,18 @@ TEST(grpc_proxy, grpc_response_mutations_snapshot_per_exchange) {
     CHECK_EQ(count, 3u);
     CHECK(headers[2].value.eq({"two", 3}));
 
-    u8 oversized_name[GrpcExchange::kHeaders]{};
-    downstream.resp_header_mutations[0].name = {reinterpret_cast<const char*>(oversized_name),
-                                                GrpcExchange::kHeaders};
+    char snapshot_bytes[GrpcExchange::kHeaders];
+    memset(snapshot_bytes, 'a', sizeof(snapshot_bytes));
     downstream.resp_header_mutation_count = 1;
+    auto& mutation = downstream.resp_header_mutations[0];
+    mutation.name = {"x", 1};
+    mutation.value = {snapshot_bytes, GrpcExchange::kHeaders - 1};
+    first.init();
+    REQUIRE(grpc_snapshot_response_mutations(downstream, first));
+    CHECK_EQ(first.response_mutation_bytes, GrpcExchange::kHeaders);
+    CHECK_EQ(first.response_mutations[0].value_len, GrpcExchange::kHeaders - 1);
+
+    mutation.value = {snapshot_bytes, GrpcExchange::kHeaders};
     first.init();
     CHECK_FALSE(grpc_snapshot_response_mutations(downstream, first));
     CHECK(first.response_mutation_overflow);
