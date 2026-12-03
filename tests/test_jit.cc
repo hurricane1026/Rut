@@ -30795,6 +30795,47 @@ TEST(jit, hs256_issue_with_id_and_scope_codegen_rejects_malformed_seventh_operan
     tc.destroy();
 }
 
+TEST(jit, forward_auth_header_preserves_signed_lengths_and_unique_lookup) {
+    constexpr char config[] =
+        "{\"address\":\"127.0.0.1\",\"port\":443,"
+        "\"serverName\":\"localhost\",\"caFile\":\"/tmp/ca.pem\","
+        "\"path\":\"/authorize\",\"identityHeader\":\"X-Consumer-ID\"}";
+    constexpr char header[] = "Authorization";
+    const u8 request[] = "GET /path?q=1 HTTP/1.1\r\nAuthorization: Bearer token\r\n\r\n";
+    const u8 duplicate[] = "GET / HTTP/1.1\r\nAuthorization: a\r\nauthorization: b\r\n\r\n";
+    const u8 malformed[] = "GET / HTTP/1.1\r\nAuthorization: a";
+    Connection conn;
+    conn.reset();
+    CHECK_EQ(rut_helper_forward_auth_header(
+                 &conn, request, sizeof(request) - 1, header, -1, config, sizeof(config) - 1, 1000),
+             0xffffffffu);
+    CHECK_EQ(rut_helper_forward_auth_header(
+                 &conn, request, sizeof(request) - 1, header, sizeof(header) - 1, config, -1, 1000),
+             0xffffffffu);
+    CHECK_EQ(
+        rut_helper_forward_auth_header(
+            &conn, request, sizeof(request) - 1, header, 129, config, sizeof(config) - 1, 1000),
+        0xffffffffu);
+    CHECK_EQ(rut_helper_forward_auth_header(&conn,
+                                            duplicate,
+                                            sizeof(duplicate) - 1,
+                                            header,
+                                            sizeof(header) - 1,
+                                            config,
+                                            sizeof(config) - 1,
+                                            1000),
+             0u);
+    CHECK_EQ(rut_helper_forward_auth_header(&conn,
+                                            malformed,
+                                            sizeof(malformed) - 1,
+                                            header,
+                                            sizeof(header) - 1,
+                                            config,
+                                            sizeof(config) - 1,
+                                            1000),
+             0xffffffffu);
+}
+
 TEST(jit, password_header_helper_validates_lengths_and_requires_unique_header) {
     constexpr char record[] =
         "$rut-pbkdf2-sha256$600000$000102030405060708090a0b0c0d0e0f$"

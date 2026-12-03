@@ -26,6 +26,7 @@
 #include "rut/runtime/consumer_registry.h"
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/format_integer.h"
+#include "rut/runtime/forward_auth.h"
 #include "rut/runtime/grpc_protocol.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/http_call.h"
@@ -625,59 +626,60 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(void* connection,
                                                  const char* configuration,
                                                  i64 configuration_length,
                                                  u32 timeout_ms) {
-    u32 header_len = 0;
-    u32 configuration_len = 0;
-    if (!narrow_helper_len(header_length, &header_len) ||
-        !narrow_helper_len(configuration_length, &configuration_len))
+    if (!connection || !data || !length || header_length < 0 || configuration_length < 0)
         return 0xffffffffu;
-    if (!connection || !data || !length ||
-        !forward_auth_policy_valid(
-            {header, header_len}, {configuration, configuration_len}, timeout_ms))
-        return 0xffffffffu;
+    const Str kHeader{header, header_length};
+    const Str kConfiguration{configuration, configuration_length};
+    if (!forward_auth_policy_valid(kHeader, kConfiguration, timeout_ms)) return 0xffffffffu;
+    range_int<1, 129> header_size;
+    if (!header_size.try_set(kHeader.len.value())) return 0xffffffffu;
     ForwardAuthPolicy policy;
-    if (!policy.load({configuration, configuration_len})) return 0xffffffffu;
+    if (!policy.load(kConfiguration)) return 0xffffffffu;
     const auto& parsed = parse_cached(data, length);
     if (!parsed.ok) return 0xffffffffu;
-    u8 present = 0;
-    const char* credential = nullptr;
-    u32 credential_length = 0;
-    rut_helper_req_unique_header(
-        data, length, header, header_len, &present, &credential, &credential_length);
-    if (!present || !credential_length || credential_length > 2048) return 0;
-    // The parser keeps path and query separate; preserve the exact request target
-    // by taking the bytes between the first two spaces in the validated start line.
-    u32 start = 0;
-    while (start < length && data[start] != ' ') ++start;
-    if (start == length) return 0xffffffffu;
-    const Str method{reinterpret_cast<const char*>(data), start};
-    start = (range_int(start) + range_int<1, 2>{}).min(range_int(length)).to<u32>();
-    u32 end = start;
-    while (end < length && data[end] != ' ') ++end;
-    if (end == length) return 0xffffffffu;
-    const auto kTargetLength = range_int(end) - range_int(start);
-    const auto reply = forward_auth_for_request(connection,
-                                                {header, header_len},
-                                                policy,
-                                                {credential, credential_length},
-                                                method,
-                                                {reinterpret_cast<const char*>(data + start),
-                                                 kTargetLength.max(range_int<0, 1>{}).to<u32>()},
-                                                timeout_ms);
-    if (reply.status == static_cast<i32>(0x80000000u))
-        return (u64{reply.retry_ms} << 32) | 0x80000000u;
-    if (reply.status == 1) {
-        const u32 name_length = static_cast<u32>(__builtin_strlen(policy.identity_header));
+    Str credential;
+    if (!lookup_req_header(data, length, kHeader.ptr, kHeader.len.value(), &credential, true) ||
+        credential.len.value() == 0 || credential.len.value() > 2048)
+        return 0;
+    // Preserve the exact request target between the first two validated spaces.
+    const u8* cursor = data;
+    const u8* const kLimit = data + range_int{length}.index();
+    while (cursor < kLimit && *cursor != ' ') cursor += range_constant<1>().index();
+    if (cursor == kLimit) return 0xffffffffu;
+    const Str kMethod{reinterpret_cast<const char*>(data), cursor - data};
+    cursor += range_constant<1>().index();
+    const u8* const kTarget = cursor;
+    while (cursor < kLimit && *cursor != ' ') cursor += range_constant<1>().index();
+    if (cursor == kLimit) return 0xffffffffu;
+    const auto kReply =
+        forward_auth_for_request(connection,
+                                 kHeader,
+                                 policy,
+                                 credential,
+                                 kMethod,
+                                 {reinterpret_cast<const char*>(kTarget), cursor - kTarget},
+                                 timeout_ms);
+    if (kReply.status == INT32_MIN) return (u64{kReply.retry_ms} << 32) | 0x80000000u;
+    if (kReply.status == 1) {
+        range_int<1, sizeof(policy.identity_header)> name_length;
+        if (!name_length.try_set(strnlen(policy.identity_header, sizeof(policy.identity_header))))
+            return 0xffffffffu;
         rut_helper_req_set_owned_header(connection,
                                         nullptr,
                                         policy.identity_header,
-                                        name_length,
-                                        reply.identity,
-                                        reply.identity_length);
-        rut_helper_req_remove_header(connection, header, header_len);
+                                        name_length.to<decltype(ParseCache::len)>(),
+                                        kReply.identity,
+                                        kReply.identity_length);
+        rut_helper_req_remove_header(
+            connection, header, header_size.to<decltype(ParseCache::len)>());
         if (static_cast<ConnectionBase*>(connection)->req_header_override_overflow)
             return 0xffffffffu;
     }
-    return static_cast<u32>(reply.status);
+    // The JIT ABI reads the signed status from the low 32 bits of the result.
+    const auto status = range_int{kReply.status};
+    constexpr auto kStatusModulus = range_constant<0x1'0000'0000>();
+    return status < 0 ? (status + kStatusModulus).to_u64()
+                      : status.max(range_constant<0>()).to_u64();
 }
 
 [[nodiscard]] u64 rut_helper_password_verify_header(void* connection,
