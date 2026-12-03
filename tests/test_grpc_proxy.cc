@@ -2440,7 +2440,7 @@ TEST(grpc_proxy, rst_failure_drains_other_exchange_when_deadline_arm_fails) {
     // busy; the post-parser refresh must drain both exchanges when arming the
     // deadline timer fails, without another caller pump.
     upstream.bind_request_receive_buffer(upstream_recv, sizeof(upstream_recv));
-    const u32 rst_len = write_rst_stream(upstream_recv, 1, Http2Error::Cancel);
+    const i64 rst_len = write_rst_stream(upstream_recv, 1, Http2Error::Cancel).value();
     upstream.recv_buf.commit(rst_len);
     grpc_on_upstream_data<GrpcDriveFixture>(
         &loop, upstream, {upstream.id, 1, 0, 0, IoEventType::Recv, 1});
@@ -2490,7 +2490,7 @@ TEST(grpc_proxy, client_reset_restores_keepalive_after_grpc_release) {
         } else {
             loop.timer.refresh(&downstream, 1);
         }
-        const u32 rst_len = write_rst_stream(recv, 1, Http2Error::Cancel);
+        const i64 rst_len = write_rst_stream(recv, 1, Http2Error::Cancel).value();
         downstream.recv_buf.commit(rst_len);
         on_h2_data<GrpcDriveFixture>(
             &loop, downstream, {downstream.id, 1, 0, 0, IoEventType::Recv, 1});
@@ -2562,7 +2562,7 @@ TEST(grpc_proxy, backend_reset_releases_slot_while_downstream_send_is_pending) {
     upstream_stream->manual_window = true;
     upstream_stream->recv_unconsumed = x->download_len;
 
-    const u32 rst_len = write_rst_stream(upstream_recv, 1, Http2Error::Cancel);
+    const i64 rst_len = write_rst_stream(upstream_recv, 1, Http2Error::Cancel).value();
     upstream.recv_buf.commit(rst_len);
     grpc_on_upstream_data<GrpcDriveFixture>(
         &loop, upstream, {upstream.id, 1, 0, 0, IoEventType::Recv, 1});
@@ -3597,7 +3597,7 @@ TEST(grpc_proxy, encoded_reset_skips_stale_downstream_snapshot_after_sync_close)
     REQUIRE(downstream_h2.open_stream(1) != nullptr);
     REQUIRE(grpc_attach(upstream_h2, x));
     REQUIRE(grpc_attach(downstream_h2, x));
-    const u32 frame_len = write_rst_stream(recv_storage, 1, Http2Error::Cancel);
+    const i64 frame_len = write_rst_stream(recv_storage, 1, Http2Error::Cancel).value();
     upstream.recv_buf.commit(frame_len);
     grpc_on_upstream_data<SyncCloseGrpcDriveFixture>(
         &loop, upstream, {upstream.id, static_cast<i32>(frame_len), 0, 0, IoEventType::Recv, 0});
@@ -4364,7 +4364,7 @@ TEST(grpc_proxy, upstream_settings_health_uses_actual_h2_processing_order) {
     Http2Settings settings;
     settings.set_defaults();
     u8 mixed[128]{};
-    u32 mixed_len = write_settings_frame(mixed, settings);
+    i64 mixed_len = write_settings_frame(mixed, settings).value();
     write_frame_header(mixed + mixed_len, invalid);
     mixed[mixed_len + 9] = 0;
     mixed_len += 10;
@@ -4372,7 +4372,7 @@ TEST(grpc_proxy, upstream_settings_health_uses_actual_h2_processing_order) {
     CHECK_EQ(health->fails, kBackendFailThreshold);
 
     u8 good[64]{};
-    const u32 good_len = write_settings_frame(good, settings);
+    const i64 good_len = write_settings_frame(good, settings).value();
     run(good, good_len, false, true);
     CHECK_EQ(health->fails, kBackendFailThreshold);
 }
@@ -4393,7 +4393,7 @@ TEST(grpc_proxy, accepted_unfinished_rpc_eof_ejects_fresh_sessions) {
         conn.bind_request_receive_buffer(recv, sizeof(recv));
         conn.send_slice = send;
         conn.send_buf.bind(send, sizeof(send));
-        const u32 settings_len = write_settings_frame(recv, settings);
+        const i64 settings_len = write_settings_frame(recv, settings).value();
         conn.recv_buf.commit(settings_len);
         Http2Conn h2;
         h2.init_client();

@@ -324,8 +324,9 @@ struct PasswordH2Client {
         memcpy(prologue, kClientPreface, kClientPrefaceLen);
         Http2Settings settings{};
         settings.set_defaults();
-        const u32 count =
-            kClientPrefaceLen + write_settings_frame(prologue + kClientPrefaceLen, settings);
+        const auto count = (range_constant<kClientPrefaceLen>() +
+                            write_settings_frame(prologue + kClientPrefaceLen, settings))
+                               .to<decltype(Http2FrameHeader::length)>();
         return send_all(fd, reinterpret_cast<const char*>(prologue), count);
     }
     bool send_request(u32 stream, Str path, Str password) {
@@ -401,7 +402,7 @@ void exercise_password_h2(rut::test::TestCase* _tc, PasswordServer<Loop>& server
     u32 count =
         PasswordH2Client::request(batch, sizeof(batch), 9, lit_str("/ok"), lit_str("password"));
     REQUIRE(count != 0);
-    count += write_rst_stream(batch + count, 9, Http2Error::Cancel);
+    count += write_rst_stream(batch + count, 9, Http2Error::Cancel).value();
     const u32 second = PasswordH2Client::request(
         batch + count, sizeof(batch) - count, 11, lit_str("/ok"), lit_str("wrong"));
     REQUIRE(second != 0);

@@ -1319,7 +1319,7 @@ struct FrameResult {
         pos = kClientPrefaceLen;
         preface_seen = true;
         if (!our_settings_sent && w.room(64)) {
-            const i64 written = write_settings_frame(w.out + w.len, our_settings);
+            const i64 written = write_settings_frame(w.out + w.len, our_settings).value();
             w.len += written;
             our_settings_sent = true;
         }

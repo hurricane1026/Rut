@@ -83,12 +83,12 @@ inline bool grpc_attach(Http2Conn& h, GrpcExchange* x) {
 inline void grpc_queue_cancel(Http2Conn& h, u32 stream_id) {
     if (h.grpc.websocket_http1) return;  // the dedicated HTTP/1 socket closes on detach
     auto& g = h.grpc;
-    if (range_int{g.control_len}.template to<i64>() + 13 <=
-        range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{}.template to<i64>()) {
-        const u32 written = write_rst_stream(
-            g.control + range_int{g.control_len}.template to<i64>(), stream_id, Http2Error::Cancel);
-        g.control_len = wrapping_add(range_int{g.control_len}.template to<u32>(),
-                                     range_int{written}.template to<u32>());
+    constexpr Http2RstStreamBytes kRstLength;
+    range_int<0, sizeof(g.control) - kRstLength.value() + 1> offset;
+    if (offset.try_set(g.control_len)) {
+        const auto written =
+            write_rst_stream(g.control + offset.index(), stream_id, Http2Error::Cancel);
+        g.control_len = (offset + written).to<decltype(g.control_len)>();
         return;
     }
     for (u32 i = 0; i < g.pending_cancel_count; i++)
@@ -97,16 +97,13 @@ inline void grpc_queue_cancel(Http2Conn& h, u32 stream_id) {
 }
 inline void grpc_flush_pending_cancels(Http2Conn& h) {
     auto& g = h.grpc;
-    while (
-        g.pending_cancel_count &&
-        range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{}.template to<i64>() -
-                range_int{g.control_len}.template to<i64>() >=
-            13) {
+    constexpr Http2RstStreamBytes kRstLength;
+    range_int<0, sizeof(g.control) - kRstLength.value() + 1> offset;
+    while (g.pending_cancel_count && offset.try_set(g.control_len)) {
         const u32 stream_id = g.pending_cancels[--g.pending_cancel_count];
-        const u32 written = write_rst_stream(
-            g.control + range_int{g.control_len}.template to<i64>(), stream_id, Http2Error::Cancel);
-        g.control_len = wrapping_add(range_int{g.control_len}.template to<u32>(),
-                                     range_int{written}.template to<u32>());
+        const auto written =
+            write_rst_stream(g.control + offset.index(), stream_id, Http2Error::Cancel);
+        g.control_len = (offset + written).to<decltype(g.control_len)>();
     }
 }
 inline void grpc_detach(Http2Conn& h, GrpcExchange* x) {
@@ -162,7 +159,7 @@ inline void grpc_detach(Http2Conn& h, GrpcExchange* x) {
 // Extended CONNECT failures are ordinary HTTP before acceptance and a stream
 // reset afterward. They must never acquire gRPC trailers or reset sibling streams.
 [[nodiscard]] inline i64 h2_websocket_error(u8* out, i64 cap, u32 sid, u8 failure, bool started) {
-    if (started) return cap >= 13 ? write_rst_stream(out, sid, Http2Error::Cancel) : 0;
+    if (started) return cap >= 13 ? write_rst_stream(out, sid, Http2Error::Cancel).value() : 0;
     const Str kStatus = failure == 14  ? Str{"503", 3}
                         : failure == 4 ? Str{"504", 3}
                                        : Str{"502", 3};
@@ -998,13 +995,9 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
     u32 n = 0;
     if (!g.preface_sent) {
         __builtin_memcpy(out, kClientPreface, kClientPrefaceLen);
-        const u32 settings_len = write_settings_frame(
+        const auto settings_len = write_settings_frame(
             out + range_int{kClientPrefaceLen}.template to<i64>(), h.our_settings);
-        if (!(range_int{kClientPrefaceLen} + range_int{settings_len}).to(&n)) {
-            g.busy = false;
-            loop->close_conn(conn);
-            return;
-        }
+        n = (range_constant<kClientPrefaceLen>() + settings_len).to<decltype(n)>();
         g.preface_sent = true;
     } else if (g.control_len) {
         n = g.control_len;

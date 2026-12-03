@@ -138,15 +138,18 @@ struct Http2Settings {
 // Serialize a SETTINGS frame (header + payload) advertising the given settings
 // into out (must hold kFrameHeaderSize + 6*entries). Only non-default values we
 // care to announce are written. Returns total bytes written.
-[[nodiscard]] u32 write_settings_frame(u8* out, const Http2Settings& s);
+using Http2SettingsFrameBytes = range_int<0, kFrameHeaderSize + 255 * 6 + 1>;
+[[nodiscard]] Http2SettingsFrameBytes write_settings_frame(u8* out, const Http2Settings& s);
 
 // Serialize an empty SETTINGS frame with the ACK flag (RFC 7540 §6.5.3) into
 // out (must hold >= kFrameHeaderSize). Returns kFrameHeaderSize.
-[[nodiscard]] u32 write_settings_ack(u8* out);
+[[nodiscard]] Http2FrameHeaderBytes write_settings_ack(u8* out);
 
 // Serialize a GOAWAY frame (RFC 7540 §6.8) into out (must hold
 // kFrameHeaderSize + 8). Returns total bytes written.
-[[nodiscard]] u32 write_goaway(u8* out, u32 last_stream_id, Http2Error error);
+[[nodiscard]] i64 write_goaway(u8* out,
+                               decltype(Http2FrameHeader::stream_id) last_stream_id,
+                               Http2Error error);
 
 using Http2WindowIncrement = u32;  // RUT_32BIT: PROTOCOL RFC 7540 section 6.9 window increment.
 
@@ -159,6 +162,9 @@ using Http2WindowIncrement = u32;  // RUT_32BIT: PROTOCOL RFC 7540 section 6.9 w
 
 // Serialize an RST_STREAM frame (RFC 7540 §6.4) into out (must hold
 // kFrameHeaderSize + 4). Returns total bytes written.
-[[nodiscard]] u32 write_rst_stream(u8* out, u32 stream_id, Http2Error error);
+using Http2RstStreamBytes = decltype(range_constant<kFrameHeaderSize + 4>());
+[[nodiscard]] Http2RstStreamBytes write_rst_stream(u8* out,
+                                                   decltype(Http2FrameHeader::stream_id) stream_id,
+                                                   Http2Error error);
 
 }  // namespace rut

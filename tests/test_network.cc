@@ -8056,7 +8056,7 @@ TEST(response_read_timeout,
     for (u32 i = 0; i < kClientPrefaceLen; i++) input[input_len++] = kClientPreface[i];
     Http2Settings settings{};
     settings.set_defaults();
-    const u32 initial_settings_len = write_settings_frame(input + input_len, settings);
+    const i64 initial_settings_len = write_settings_frame(input + input_len, settings).value();
     input_len += initial_settings_len;
     const hpack::Header upload[] = {
         {{":method", 7}, {"POST", 4}},
@@ -10659,7 +10659,7 @@ TEST(http2, response_headers_body_length_is_transactional_and_nonterminal) {
 
 TEST(http2, refused_stream_rst_writer_is_bounded_and_exact) {
     u8 frame[32]{};
-    const u32 n = write_rst_stream(frame, 7, Http2Error::RefusedStream);
+    const i64 n = write_rst_stream(frame, 7, Http2Error::RefusedStream).value();
     REQUIRE_EQ(n, kFrameHeaderSize + 4u);
     Http2FrameHeader h{};
     REQUIRE_EQ(parse_frame_header(frame, n, &h), ParseStatus::Complete);
@@ -10807,7 +10807,7 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     for (u32 i = 0; i < kClientPrefaceLen; i++) input[input_len++] = kClientPreface[i];
     Http2Settings settings{};
     settings.set_defaults();
-    input_len += write_settings_frame(input + input_len, settings);
+    input_len += write_settings_frame(input + input_len, settings).value();
 
     const hpack::Header request[] = {
         {{":method", 7}, {"GET", 3}},
@@ -12392,7 +12392,7 @@ TEST(http2, rst_parked_owner_releases_gate_for_next_headers) {
     for (u32 i = 0; i < kClientPrefaceLen; i++) input[input_len++] = kClientPreface[i];
     Http2Settings settings{};
     settings.set_defaults();
-    input_len += write_settings_frame(input + input_len, settings);
+    input_len += write_settings_frame(input + input_len, settings).value();
     auto append_headers = [&](u32 stream_id, const char* path) {
         const hpack::Header headers[] = {
             {{":method", 7}, {"GET", 3}},
@@ -12481,7 +12481,7 @@ TEST(http2, bodyless_then_bodyful_coalesced_h2_responses) {
     for (u32 i = 0; i < kClientPrefaceLen; i++) input[input_len++] = kClientPreface[i];
     Http2Settings settings{};
     settings.set_defaults();
-    input_len += write_settings_frame(input + input_len, settings);
+    input_len += write_settings_frame(input + input_len, settings).value();
     auto append_headers = [&](u32 stream_id, const char* path) {
         const hpack::Header headers[] = {
             {{":method", 7}, {"GET", 3}},
@@ -12658,7 +12658,7 @@ TEST(http2, pending_body_then_owned_body_preserves_wire_hpack_order) {
     memcpy(input, kClientPreface, kClientPrefaceLen);
     Http2Settings settings{};
     settings.set_defaults();
-    input_len += write_settings_frame(input + input_len, settings);
+    input_len += write_settings_frame(input + input_len, settings).value();
     const hpack::Header pending[] = {{{":method", 7}, {"POST", 4}},
                                      {{":scheme", 7}, {"https", 5}},
                                      {{":authority", 10}, {"example.test", 12}},
@@ -12839,7 +12839,7 @@ TEST(http2, queued_owner_cross_batch_rst_and_window_update) {
     Http2Settings settings{};
     settings.set_defaults();
     settings.initial_window_size = 0;
-    first_len += write_settings_frame(first + first_len, settings);
+    first_len += write_settings_frame(first + first_len, settings).value();
     const hpack::Header pending[] = {{{":method", 7}, {"POST", 4}},
                                      {{":scheme", 7}, {"https", 5}},
                                      {{":authority", 10}, {"example.test", 12}},
@@ -13066,7 +13066,7 @@ TEST(http2, queued_owner_cross_batch_queued_rst_and_window_update) {
     Http2Settings settings{};
     settings.set_defaults();
     settings.initial_window_size = 0;
-    first_len += write_settings_frame(first + first_len, settings);
+    first_len += write_settings_frame(first + first_len, settings).value();
     const hpack::Header pending[] = {{{":method", 7}, {"POST", 4}},
                                      {{":scheme", 7}, {"https", 5}},
                                      {{":authority", 10}, {"example.test", 12}},
@@ -13278,7 +13278,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_peer_reset) {
     for (u32 i = 0; i < kClientPrefaceLen; i++) input[input_len++] = kClientPreface[i];
     Http2Settings settings{};
     settings.set_defaults();
-    input_len += write_settings_frame(input + input_len, settings);
+    input_len += write_settings_frame(input + input_len, settings).value();
     auto append_headers = [&](u32 stream_id, const char* path) {
         const hpack::Header headers[] = {
             {{":method", 7}, {"GET", 3}},
@@ -13374,7 +13374,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_invalid_window_update) {
     for (u32 i = 0; i < kClientPrefaceLen; i++) input[input_len++] = kClientPreface[i];
     Http2Settings settings{};
     settings.set_defaults();
-    input_len += write_settings_frame(input + input_len, settings);
+    input_len += write_settings_frame(input + input_len, settings).value();
     auto append_headers = [&](u32 stream_id, const char* path) {
         const hpack::Header headers[] = {
             {{":method", 7}, {"GET", 3}},
@@ -28781,7 +28781,7 @@ TEST(unmatched_local_response, h2_outer_callback_closes_and_discards_the_complet
         for (u32 i = 0; i < kClientPrefaceLen; i++) input[input_len++] = kClientPreface[i];
         Http2Settings settings{};
         settings.set_defaults();
-        input_len += write_settings_frame(input + input_len, settings);
+        input_len += write_settings_frame(input + input_len, settings).value();
         auto append_headers = [&](u32 stream_id, const char* path) {
             const hpack::Header headers[] = {
                 {{":method", 7}, {"GET", 3}},

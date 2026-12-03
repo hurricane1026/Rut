@@ -778,7 +778,7 @@ TEST(http2_conn, peer_settings_gets_ack) {
     s.set_defaults();
     s.initial_window_size = 131072;
     u8 frame[64];
-    u32 fn = write_settings_frame(frame, s);
+    i64 fn = write_settings_frame(frame, s).value();
     u8 in[128];
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
@@ -798,7 +798,7 @@ TEST(http2_conn, peer_settings_ack_waits_for_output_room) {
     Http2Settings settings;
     settings.initial_window_size = 131072;
     u8 frame[64];
-    const u32 frame_size = write_settings_frame(frame, settings);
+    const i64 frame_size = write_settings_frame(frame, settings).value();
     u8 small[8]{};
     i64 written = 0;
     const Http2Result first = c.process(frame, frame_size, small, sizeof(small), &written);
@@ -1027,7 +1027,7 @@ TEST(http2_conn, rst_stream_closes_and_notifies) {
     hpack::Header hs[] = {{{":method", 7}, {"GET", 3}}, {{":path", 5}, {"/", 1}}};
     u8 frame[256];
     i64 fn = http2_write_headers(frame, sizeof(frame), 1, hs, 2, false);
-    fn += write_rst_stream(frame + fn, 1, Http2Error::Cancel);
+    fn += write_rst_stream(frame + fn, 1, Http2Error::Cancel).value();
     u8 in[384];
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
@@ -1118,7 +1118,7 @@ TEST(http2_conn, coalesced_rst_cancels_parked_stream) {
     c.pending_stream = 1;
     c.pending_is_head = true;
     u8 rf[kFrameHeaderSize + 4];
-    u32 rn = write_rst_stream(rf, 1, Http2Error::Cancel);
+    i64 rn = write_rst_stream(rf, 1, Http2Error::Cancel).value();
     ow = 0;
     Http2Result r = c.process(rf, rn, out, sizeof(out), &ow);
     CHECK_EQ(r.consumed, rn);  // control frame drained past the park, not buffered
@@ -1723,7 +1723,7 @@ TEST(http2_conn, settings_initial_window_adjusts_streams) {
     Http2Settings s;
     s.set_defaults();
     s.initial_window_size = 100000;
-    fn += write_settings_frame(frame + fn, s);
+    fn += write_settings_frame(frame + fn, s).value();
     u8 in[384];
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
@@ -1899,7 +1899,7 @@ TEST(http2_conn, settings_invalid_length_and_window_delta_do_not_establish_peer)
     Http2Settings settings;
     settings.set_defaults();
     settings.initial_window_size = kMaxWindowSize;
-    fn = write_settings_frame(frame, settings);
+    fn = write_settings_frame(frame, settings).value();
     ow = 0;
     r = c.process(frame, fn, out, sizeof(out), &ow);
     CHECK(r.close);
@@ -1910,7 +1910,7 @@ TEST(http2_conn, settings_invalid_length_and_window_delta_do_not_establish_peer)
     Http2Settings valid_settings;
     valid_settings.set_defaults();
     u8 mixed[64]{};
-    u32 mixed_len = write_settings_frame(mixed, valid_settings);
+    i64 mixed_len = write_settings_frame(mixed, valid_settings).value();
     const u8 malformed[1] = {0};
     mixed_len += put_frame(mixed + mixed_len, Http2FrameType::Settings, 0, 0, malformed, 1);
     ow = 0;
@@ -2985,7 +2985,7 @@ TEST(h2_serving, lazy_receive_promotion_happens_after_process_releases_input) {
     u8 settings[64];
     Http2Settings empty_settings;
     empty_settings.set_defaults();
-    const u32 settings_len = write_settings_frame(settings, empty_settings);
+    const i64 settings_len = write_settings_frame(settings, empty_settings).value();
     small.recv_buf.write(kClientPreface, kClientPrefaceLen);
     small.recv_buf.write(settings, settings_len);
     enter_h2(&loop, small, {small.id, 1, 0, 0, IoEventType::Recv, 0});
@@ -3842,7 +3842,7 @@ TEST(http2_client, response_data_and_fragmented_trailers) {
     u8 in[1024], out[1024];
     Http2Settings settings;
     settings.set_defaults();
-    i64 n = write_settings_frame(in, settings), written = 0;
+    i64 n = write_settings_frame(in, settings).value(), written = 0;
     const hpack::Header hs[] = {{{":status", 7}, {"200", 3}},
                                 {{"content-type", 12}, {"application/grpc", 16}}};
     n += http2_write_headers(in + n, sizeof(in) - n, 1, hs, 2, false);
@@ -3874,7 +3874,7 @@ TEST(http2_client, manual_credit_and_closed_stream_custody) {
     u8 in[256], out[256];
     Http2Settings settings;
     settings.set_defaults();
-    i64 n = write_settings_frame(in, settings), written = 0;
+    i64 n = write_settings_frame(in, settings).value(), written = 0;
     const hpack::Header hs[] = {{{":status", 7}, {"200", 3}}};
     n += http2_write_headers(in + n, sizeof(in) - n, 1, hs, 1, false);
     n += http2_write_data(in + n, 1, reinterpret_cast<const u8*>("body"), 4, false);
@@ -3913,7 +3913,7 @@ TEST(http2_client, informational_response_and_goaway_drain) {
     Http2Settings settings;
     settings.set_defaults();
     u8 in[512], out[512];
-    i64 n = write_settings_frame(in, settings), written = 0;
+    i64 n = write_settings_frame(in, settings).value(), written = 0;
     const hpack::Header info[] = {{{":status", 7}, {"103", 3}}};
     const hpack::Header final[] = {{{":status", 7}, {"200", 3}}};
     n += http2_write_headers(in + n, sizeof(in) - n, 1, info, 1, false);
@@ -3948,7 +3948,7 @@ TEST(http2_client, late_cancelled_headers_do_not_close_other_rpcs) {
     Http2Settings settings;
     settings.set_defaults();
     u8 in[512], out[512];
-    i64 n = write_settings_frame(in, settings), written = 0;
+    i64 n = write_settings_frame(in, settings).value(), written = 0;
     const hpack::Header hs[] = {{{":status", 7}, {"200", 3}}};
     n += http2_write_headers(in + n, sizeof(in) - n, 1, hs, 1, true);
     n += http2_write_headers(in + n, sizeof(in) - n, 3, hs, 1, true);
@@ -3971,7 +3971,7 @@ TEST(http2_client, rejects_malformed_response_headers) {
         Http2Settings settings;
         settings.set_defaults();
         u8 in[512], out[512];
-        i64 n = write_settings_frame(in, settings), written = 0;
+        i64 n = write_settings_frame(in, settings).value(), written = 0;
         const hpack::Header hs[] = {{{":status", 7}, {"200", 3}}, header};
         n += http2_write_headers(in + n, sizeof(in) - n, 1, hs, 2, false);
         CHECK(c.process(in, n, out, sizeof(out), &written).close);
@@ -4009,7 +4009,7 @@ TEST(h2_serving, partial_frame_promotion_handles_nonzero_sub_frame_tail_capacity
     Http2Settings settings;
     settings.set_defaults();
     u8 initial[64];
-    const u32 settings_len = write_settings_frame(initial, settings);
+    const i64 settings_len = write_settings_frame(initial, settings).value();
     conn.recv_buf.write(initial, settings_len);
     // An unknown extension frame is legal and has the same buffering needs as
     // a maximum-size DATA frame without requiring a stream callback fixture.

@@ -117,7 +117,7 @@ TEST(http2_settings, extended_connect_is_opt_in_and_sticky) {
     CHECK(parse_settings(disabled, sizeof(disabled), &s) == Http2Error::ProtocolError);
     CHECK_EQ(s.enable_connect_protocol, 1u);
     u8 bytes[128];
-    const u32 n = write_settings_frame(bytes, s);
+    const i64 n = write_settings_frame(bytes, s).value();
     Http2Settings peer;
     peer.set_defaults();
     CHECK(parse_settings(bytes + kFrameHeaderSize, n - kFrameHeaderSize, &peer) ==
@@ -182,7 +182,7 @@ TEST(http2_settings, serialize_then_parse_nondefaults) {
     s.has_max_concurrent_streams = true;
 
     u8 buf[64];
-    u32 n = write_settings_frame(buf, s);
+    i64 n = write_settings_frame(buf, s).value();
     // Header reports the payload length; only 3 non-default entries (18 bytes).
     Http2FrameHeader h;
     CHECK(parse_frame_header(buf, n, &h) == ParseStatus::Complete);
@@ -202,7 +202,7 @@ TEST(http2_settings, serialize_then_parse_nondefaults) {
 
 TEST(http2_frame, settings_ack) {
     u8 buf[kFrameHeaderSize];
-    u32 n = write_settings_ack(buf);
+    i64 n = write_settings_ack(buf).value();
     CHECK_EQ(n, kFrameHeaderSize);
     Http2FrameHeader h;
     CHECK_EQ(parse_frame_header(buf, n, &h), ParseStatus::Complete);
@@ -239,7 +239,7 @@ TEST(http2_frame, window_update) {
 
 TEST(http2_frame, rst_stream) {
     u8 buf[kFrameHeaderSize + 4];
-    u32 n = write_rst_stream(buf, 9, Http2Error::Cancel);
+    i64 n = write_rst_stream(buf, 9, Http2Error::Cancel).value();
     CHECK_EQ(n, kFrameHeaderSize + 4u);
     Http2FrameHeader h;
     CHECK_EQ(parse_frame_header(buf, n, &h), ParseStatus::Complete);

@@ -11200,7 +11200,7 @@ u32 h2_client_prologue(u8* out) {
     for (u32 i = 0; i < kClientPrefaceLen; i++) out[n++] = kClientPreface[i];
     Http2Settings cs;
     cs.set_defaults();
-    n += write_settings_frame(out + n, cs);
+    n += write_settings_frame(out + n, cs).value();
     return n;
 }
 
@@ -11255,7 +11255,7 @@ TEST(shard, serves_http2_cleartext) {
     for (u32 i = 0; i < kClientPrefaceLen; i++) out[n++] = kClientPreface[i];
     Http2Settings cs;
     cs.set_defaults();
-    n += write_settings_frame(out + n, cs);
+    n += write_settings_frame(out + n, cs).value();
     const hpack::Header hs[] = {
         {{":method", 7}, {"GET", 3}},
         {{":scheme", 7}, {"http", 4}},
@@ -38401,7 +38401,7 @@ TEST(io, serves_h2c_prior_knowledge) {
     for (u32 i = 0; i < kClientPrefaceLen; i++) req[rp++] = kClientPreface[i];
     Http2Settings cs;
     cs.set_defaults();
-    rp += write_settings_frame(req + rp, cs);
+    rp += write_settings_frame(req + rp, cs).value();
     const hpack::Header hs[] = {
         {{":method", 7}, {"GET", 3}},
         {{":path", 5}, {"/", 1}},

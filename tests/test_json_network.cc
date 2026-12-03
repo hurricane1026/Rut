@@ -2377,7 +2377,7 @@ route "/empty-config" {
         initial_len += kClientPrefaceLen;
         Http2Settings settings{};
         settings.set_defaults();
-        initial_len += write_settings_frame(initial + initial_len, settings);
+        initial_len += write_settings_frame(initial + initial_len, settings).value();
         const std::string content_length = std::to_string(body.size());
         const hpack::Header headers[] = {
             {{":method", 7}, {"POST", 4}},
@@ -2612,7 +2612,7 @@ route "/partial" {
     initial_len += kClientPrefaceLen;
     Http2Settings settings{};
     settings.set_defaults();
-    initial_len += write_settings_frame(initial + initial_len, settings);
+    initial_len += write_settings_frame(initial + initial_len, settings).value();
     const std::string h2_target = "/rotate" + target_query;
     const std::string content_length = std::to_string(body.size());
     const hpack::Header headers[] = {
