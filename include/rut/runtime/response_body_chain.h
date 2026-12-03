@@ -58,9 +58,8 @@ struct ResponseBodyChain {
     static constexpr u32 kPayload = sizeof(Node::bytes);
     static_assert(kPayload == SlicePool::kResponseBodyPayload);
     static constexpr u32 kHeader =
-        u32{range_int<SlicePool::kSliceSize, __int128_t{SlicePool::kSliceSize} + 1>{}
-                .template to<i64>() -
-            range_int{kPayload}.template to<i64>()};
+        (range_constant<SlicePool::kSliceSize>() - range_constant<kPayload>())
+            .to<decltype(Node::len)>();
     static constexpr u32 header_size() { return kHeader; }
 
     // Payload of a node, which may extend past Node::bytes for a bulk node.
@@ -71,9 +70,11 @@ struct ResponseBodyChain {
         return reinterpret_cast<const u8*>(node) + range_int{header_size()}.template to<i64>();
     }
     static u32 payload_capacity(const SlicePool& pool, const Node* node) {
-        return u32(
-            range_int{pool.capacity_of(reinterpret_cast<const u8*>(node))}.template to<i64>() -
-            range_int{header_size()}.template to<i64>());
+        // capacity_of always returns one of the pool's slice sizes, both at least kHeader.
+        const auto capacity = range_int{pool.capacity_of(reinterpret_cast<const u8*>(node))};
+        return (capacity - range_constant<kHeader>())
+            .max(range_constant<0>())
+            .to<decltype(Node::len)>();
     }
 
     Node* head = nullptr;
@@ -101,7 +102,8 @@ struct ResponseBodyChain {
     // and a ~48 KiB bulk node for a 64 KiB TLS body measured slower than
     // slices at high concurrency.
     static constexpr u32 kBulkAfterPlaintext = kPayload;
-    static constexpr u32 kBulkAfterTls = u32{4 * range_int{kPayload}.template to<i64>()};
+    static constexpr auto kBulkAfterTls =
+        range_constant<kPayload>().scaled_by<4>().to<decltype(Node::len)>();
 
     // Reserve before publishing: allocation failure leaves the existing bytes
     // and length unchanged, as required by the receive copy witness.
