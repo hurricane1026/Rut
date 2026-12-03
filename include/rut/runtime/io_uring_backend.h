@@ -329,13 +329,13 @@ struct IoUringBackend {
     // any partial-send resubmission): the caller submits more of the same
     // stream from this send's completion.
     // Returns false if SQ is full (no SQE submitted).
-    bool add_send(i32 fd,
-                  u32 conn_id,
-                  const u8* buf,
-                  u32 len,
-                  u32 generation = 0,
-                  bool more_follows = false,
-                  BufferedSendVector* vector = nullptr);
+    [[nodiscard]] bool add_send(decltype(io_uring_sqe::fd) fd,
+                                i64 conn_id,
+                                const u8* buf,
+                                i64 len,
+                                i64 generation = 0,
+                                bool more_follows = false,
+                                BufferedSendVector* vector = nullptr);
 
     // Send `len` bytes of `file_fd` starting at `file_off` with sendfile(2):
     // page-cache pages go to the socket without a user-space copy. Writes
@@ -409,7 +409,11 @@ struct IoUringBackend {
                                                    u32 generation,
                                                    BufferedSendVector* vector = nullptr,
                                                    u32 extra_flags = 0);
-    bool add_send_upstream(i32 fd, u32 conn_id, const u8* buf, u32 len, u32 upstream_episode = 1);
+    [[nodiscard]] bool add_send_upstream(decltype(io_uring_sqe::fd) fd,
+                                         i64 conn_id,
+                                         const u8* buf,
+                                         i64 len,
+                                         i64 upstream_episode = 1);
 
     // Submit a connect to upstream.
     // Returns false if SQ is full (no SQE submitted).

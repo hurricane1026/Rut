@@ -395,6 +395,23 @@ TEST(iouring_connect, invalid_signed_inputs_fail_before_reserving_sqe) {
     CHECK_EQ(backend.pending, 0);
 }
 
+TEST(iouring_send, invalid_signed_inputs_fail_before_reserving_sqe) {
+    IoUringBackend backend{};
+    backend.connection_capacity = 1;
+    const u8 byte = 'x';
+    CHECK_FALSE(backend.add_send(-1, -1, &byte, 1));
+    CHECK_FALSE(backend.add_send(-1, 0, &byte, -1));
+    CHECK_FALSE(backend.add_send(-1, 0, &byte, 1LL << 31));
+    CHECK_FALSE(backend.add_send(-1, 0, &byte, 1, -1));
+    CHECK_FALSE(backend.add_send(-1, 0, &byte, 1, 1LL << 32));
+    CHECK_FALSE(backend.add_send_upstream(-1, -1, &byte, 1, 1));
+    CHECK_FALSE(backend.add_send_upstream(-1, 0, &byte, -1, 1));
+    CHECK_FALSE(backend.add_send_upstream(-1, 0, &byte, 1LL << 31, 1));
+    CHECK_FALSE(backend.add_send_upstream(-1, 0, &byte, 1, -1));
+    CHECK_FALSE(backend.add_send_upstream(-1, 0, &byte, 1, 1LL << 32));
+    CHECK_EQ(backend.pending, 0);
+}
+
 TEST(iouring_idle_trim, connection_json_arena_uses_pool_and_quotes_escapes) {
     TrimRig r;
     if (!r.init(2, false)) SKIP("io_uring or process_madvise unavailable");

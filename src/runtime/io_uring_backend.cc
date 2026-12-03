@@ -886,14 +886,21 @@ bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32
                                upstream_episode);
 }
 
-bool IoUringBackend::add_send(i32 fd,
-                              u32 conn_id,
-                              const u8* buf,
-                              u32 len,
-                              u32 generation,
-                              bool more_follows,
-                              BufferedSendVector* vector) {
-    if (conn_id >= connection_capacity || !send_result_fits(len)) return false;
+[[nodiscard]] bool IoUringBackend::add_send(decltype(io_uring_sqe::fd) fd,
+                                            i64 connection,
+                                            const u8* buf,
+                                            i64 length,
+                                            i64 generation_value,
+                                            bool more_follows,
+                                            BufferedSendVector* vector) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_conn, bounded_generation;
+    range_int<0, __int128_t{INT32_MAX} + 1> bounded_length;
+    if (!bounded_conn.try_set(connection) || connection >= connection_capacity ||
+        !bounded_length.try_set(length) || !bounded_generation.try_set(generation_value))
+        return false;
+    const auto conn_id = bounded_conn.to<decltype(UpstreamEventToken::conn_id)>();
+    const auto len = bounded_length.to<decltype(SendState::remaining)>();
+    const auto generation = bounded_generation.to<decltype(SendState::generation)>();
     io_uring_sqe* sqe = get_sqe_flushing();
     if (!sqe) return false;  // no SQE even after a flush: don't record send_state for it
     if (vector && !vector->matches(buf, len)) return false;
@@ -1076,11 +1083,17 @@ bool IoUringBackend::flush_pending_nonblocking() {
     });
 }
 
-bool IoUringBackend::add_send_upstream(
-    i32 fd, u32 conn_id, const u8* buf, u32 len, u32 upstream_episode) {
-    if (conn_id >= connection_capacity || !valid_upstream_episode(upstream_episode) ||
-        !send_result_fits(len))
+[[nodiscard]] bool IoUringBackend::add_send_upstream(
+    decltype(io_uring_sqe::fd) fd, i64 connection, const u8* buf, i64 length, i64 episode) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_conn;
+    range_int<0, __int128_t{INT32_MAX} + 1> bounded_length;
+    range_int<1, __int128_t{kIoUserDataMaxUpstreamEpisode} + 1> bounded_episode;
+    if (!bounded_conn.try_set(connection) || connection >= connection_capacity ||
+        !bounded_length.try_set(length) || !bounded_episode.try_set(episode))
         return false;
+    const auto conn_id = bounded_conn.to<decltype(UpstreamEventToken::conn_id)>();
+    const auto len = bounded_length.to<decltype(SendState::remaining)>();
+    const auto upstream_episode = bounded_episode.to<decltype(UpstreamEventToken::episode)>();
     io_uring_sqe* sqe = get_sqe_flushing();
     if (!sqe) return false;
 
