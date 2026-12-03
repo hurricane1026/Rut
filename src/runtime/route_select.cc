@@ -4,7 +4,6 @@
 
 #include "rut/runtime/route_select.h"
 
-#include "rut/common/range_int.h"
 #include "rut/runtime/route_canon.h"
 
 namespace rut {
@@ -52,9 +51,9 @@ bool path_has_param_segment(Str path) {
     return false;
 }
 
-bool has_boundary_sensitive_overlap(const Str* paths, u32 n) {
-    for (u32 i = 0; i < n; i++) {
-        for (u32 j = u32(range_int{i}.template to<i64>() + 1); j < n; j++) {
+[[nodiscard]] bool has_boundary_sensitive_overlap(const Str* paths, i64 n) {
+    for (i64 i = 0; i < n; i++) {
+        for (i64 j = i + 1; j < n; j++) {
             const Str a = finalize_path_canonical(paths[i].ptr, paths[i].len.value());
             const Str b = finalize_path_canonical(paths[j].ptr, paths[j].len.value());
             Str shorter;
@@ -74,8 +73,8 @@ bool has_boundary_sensitive_overlap(const Str* paths, u32 n) {
     return false;
 }
 
-bool needs_segment_aware(const Str* paths, u32 n) {
-    for (u32 i = 0; i < n; i++) {
+[[nodiscard]] bool needs_segment_aware(const Str* paths, i64 n) {
+    for (i64 i = 0; i < n; i++) {
         if (path_has_param_segment(paths[i])) return true;
     }
     // Both scalar ART and specialized ART enforce segment boundaries.

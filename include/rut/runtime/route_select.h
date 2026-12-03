@@ -18,10 +18,10 @@ bool path_has_param_segment(Str path);
 // matching would mis-route `/apij` to `/api` whereas segment-aware
 // matching treats it as a miss. O(N²) in n; called once at config-
 // build time so the cost is negligible.
-bool has_boundary_sensitive_overlap(const Str* paths, u32 n);
+[[nodiscard]] bool has_boundary_sensitive_overlap(const Str* paths, i64 n);
 
 // True iff any route needs parameter matching/capture. Literal boundary
 // collisions are handled directly by scalar and JIT ART.
-bool needs_segment_aware(const Str* paths, u32 n);
+[[nodiscard]] bool needs_segment_aware(const Str* paths, i64 n);
 
 }  // namespace rut
