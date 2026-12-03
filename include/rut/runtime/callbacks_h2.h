@@ -1383,12 +1383,17 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                     i64 param_count,
                     const RouteConfig* cfg,
                     const u8* synth,
-                    u32 synth_len,
+                    i64 synth_len,
                     bool request_body_followed,
                     bool request_forwardable,
                     bool is_head = false,
                     const ParsedRequest* open_request = nullptr,
                     bool body_buffered_for_forward = false) {
+    range_int<0, UINT32_MAX + 1LL> bounded_synth;
+    if (!bounded_synth.try_set(synth_len)) {
+        h2_emit_status(d, stream_id, 500);
+        return;
+    }
     range_int<0, range_constant<kMaxRouteParams>().value() + 1> bounded_count;
     if (!bounded_count.try_set(param_count)) {
         h2_emit_status(d, stream_id, 500);
@@ -1432,14 +1437,15 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
         __builtin_memcpy(
             ctx->route_params, params, bounded_count.scaled_by<sizeof(RouteParam)>().to_u64());
 
-    JitDispatchOutcome kOutcome = invoke_jit_handler(route->fn,
-                                                     static_cast<void*>(d.conn),
-                                                     *ctx,
-                                                     synth,
-                                                     synth_len,
-                                                     /*arena=*/nullptr,
-                                                     passwords,
-                                                     stream_id);
+    JitDispatchOutcome kOutcome =
+        invoke_jit_handler(route->fn,
+                           static_cast<void*>(d.conn),
+                           *ctx,
+                           synth,
+                           bounded_synth.to<decltype(Http2Conn::async_synth_len)>(),
+                           /*arena=*/nullptr,
+                           passwords,
+                           stream_id);
     if (kOutcome.kind == JitDispatchOutcome::Kind::Forward) {
         if (kOutcome.policy_bundle_id != 0) {
             if (cfg == nullptr || !cfg->policy_bundle_id_is_valid(kOutcome.policy_bundle_id)) {
@@ -1538,13 +1544,19 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
         }
         const bool stable = d.conn->resp_header_mutation_count == 0 ||
                             (d.loop->alloc_response_header_buf(*d.conn) &&
-                             d.conn->stabilize_response_mutations(synth, synth_len));
+                             d.conn->stabilize_response_mutations(
+                                 synth, bounded_synth.to<decltype(Http2Conn::async_synth_len)>()));
         u8 forward_synth[Http2Conn::kBodySynthCap];
         u32 forward_len = 0;
         const bool prepared =
             stable &&
-            h2_prepare_forward_request(
-                *d.conn, synth, synth_len, forward_synth, sizeof(forward_synth), &forward_len, cfg);
+            h2_prepare_forward_request(*d.conn,
+                                       synth,
+                                       bounded_synth.to<decltype(Http2Conn::async_synth_len)>(),
+                                       forward_synth,
+                                       sizeof(forward_synth),
+                                       &forward_len,
+                                       cfg);
         if (!prepared) {
             h2_emit_status(d, stream_id, 500);
             return;
