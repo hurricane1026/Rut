@@ -2196,7 +2196,7 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
             const u32 kOldHeader = conn.req_header_end;
             const i64 new_header_length = ws_restrict_subprotocol(
                 conn.recv_slice, kOldHeader, conn.recv_buf.len(), conn.ws_subprotocol);
-            u32 new_header = 0;
+            decltype(conn.req_header_end) new_header = 0;
             if (new_header_length <= 0 || !range_int{new_header_length}.to(&new_header)) {
                 loop->free_ws_handshake_slice(slice);
                 reply(503, false);
