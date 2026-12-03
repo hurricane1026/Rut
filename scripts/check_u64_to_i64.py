@@ -189,6 +189,8 @@ def main():
                         help='write all unmarked 32-bit unsigned parameter declarations as JSONL')
     parser.add_argument('--u32-parameter-coverage', type=Path,
                         help='report tracked production files seen and missed by this build')
+    parser.add_argument('--scan-http-simd-variants', action='store_true',
+                        help='audit every HTTP scanner implementation, regardless of the build ISA')
     parser.add_argument('--u32-parameter-baseline', type=Path,
                         help='reject parameter identities outside the recorded legacy counts')
     parser.add_argument('--u32-parameter-baseline-base',
@@ -355,6 +357,21 @@ def main():
         common = ('-std=c++23', '-ffreestanding', f'-I{ROOT / "include"}')
         for profile in profiles:
             path = ROOT / 'src/runtime/parse_integer.cc'
+            commands.add((ROOT, path, (*common, *profile, str(path)), True))
+    if args.scan_http_simd_variants:
+        # These scanners use only compiler-provided intrinsics and project
+        # headers. Freestanding syntax checks need no target libc or CPU support.
+        profiles = (
+            ('scalar', '--target=x86_64-linux-gnu'),
+            ('sse2', '--target=x86_64-linux-gnu', '-msse2'),
+            ('avx2', '--target=x86_64-linux-gnu', '-mavx2'),
+            ('avx512', '--target=x86_64-linux-gnu', '-mavx512f', '-mavx512bw'),
+            ('neon', '--target=aarch64-linux-gnu', '-march=armv8-a+simd'),
+            ('sve', '--target=aarch64-linux-gnu', '-march=armv8-a+sve'),
+        )
+        common = ('-std=c++23', '-ffreestanding', f'-I{ROOT / "include"}', f'-I{ROOT / "src"}')
+        for variant, *profile in profiles:
+            path = ROOT / 'src/runtime/simd' / f'{variant}.cc'
             commands.add((ROOT, path, (*common, *profile, str(path)), True))
     if args.strict_bench_casts:
         tracked = subprocess.check_output(['git', 'ls-files', '-z', '--', 'bench'], cwd=ROOT)
