@@ -2,6 +2,7 @@
 """Enforce Clang integer range and API style policies in production code."""
 
 import argparse
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 import json
@@ -46,7 +47,7 @@ MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, SIGNED_BUFFER_MESSAGE, STR_BOU
             *CAST_MESSAGES, *ARITHMETIC_MESSAGES)
 DIAGNOSTIC = re.compile(
     r'^(.+?):(\d+):(\d+):(?:\{(\d+):(\d+)-(\d+):(\d+)\}:)?'
-    rf' warning: ({"|".join(map(re.escape, MESSAGES))})$', re.M
+    rf' warning: ({"|".join(map(re.escape, MESSAGES))})(?: \[([a-f0-9]{{32}})\])?$', re.M
 )
 OVERFLOW_BUILTIN = re.compile(rb'\b__builtin_(?:[su])?(add|sub|mul)(?:ll?)?_overflow(?:_p)?\b')
 TRAP_BUILTIN = re.compile(rb'\b__builtin_(?:debug|verbose_)?trap\b')
@@ -178,6 +179,10 @@ def main():
                         help='require a production compile to cover this file and reject every finding there')
     parser.add_argument('--u32-parameter-inventory', type=Path,
                         help='write all unmarked 32-bit unsigned parameter declarations as JSONL')
+    parser.add_argument('--u32-parameter-baseline', type=Path,
+                        help='reject parameter identities outside the recorded legacy counts')
+    parser.add_argument('--write-u32-parameter-baseline', type=Path,
+                        help='write the current unsigned parameter identity counts for review')
     parser.add_argument('--overflow-base',
                         help='audit checked arithmetic and mutable scalar references since the merge base')
     parser.add_argument('--signed-buffer-base',
@@ -200,6 +205,9 @@ def main():
     parser.add_argument('--explicit-i64-inventory', type=Path,
                         help='write unique explicit non-native-to-i64 diagnostics')
     args = parser.parse_args()
+    if (args.u32_parameter_baseline and args.write_u32_parameter_baseline and
+            args.u32_parameter_baseline.resolve() == args.write_u32_parameter_baseline.resolve()):
+        parser.error('write the updated unsigned parameter baseline to a separate file')
     strict_parameter_files = {(ROOT / path).resolve() for path in args.strict_u32_parameters_in}
     for path in strict_parameter_files:
         if not first_party(path) or not path.is_file():
@@ -340,7 +348,8 @@ def main():
                                    for message in MESSAGES):
             raise RuntimeError(f'Could not read Clang audit diagnostics\n{run.stderr}')
         sites = set()
-        for filename, line, column, first, start, last, end, message in diagnostics:
+        parameter_keys = defaultdict(set)
+        for filename, line, column, first, start, last, end, message, identity in diagnostics:
             path = (cwd / filename).resolve()
             line = int(line)
             if message in CAST_MESSAGES:
@@ -354,7 +363,12 @@ def main():
                     continue
                 if inherited_overflow_call(base, path, span):
                     continue
-            sites.add((path, line, int(column), span, message))
+            site = (path, line, int(column), span, message)
+            sites.add(site)
+            if message == UNSIGNED_PARAMETER_MESSAGE:
+                if not identity:
+                    raise RuntimeError(f'Missing Clang identity for unsigned parameter at {path}:{line}')
+                parameter_keys[site].add(f'{path.relative_to(ROOT)}:{identity}')
         covered = set()
         if production and strict_parameter_files:
             if input_file in strict_parameter_files:
@@ -365,14 +379,17 @@ def main():
                     path = (cwd / header).resolve()
                     if path in strict_parameter_files:
                         covered.add(path)
-        return sites, covered
+        return sites, covered, parameter_keys
 
     sites = set()
     covered = set()
+    parameter_keys = defaultdict(set)
     with ThreadPoolExecutor(max_workers=args.jobs) as workers:
-        for observed_sites, observed_files in workers.map(inspect, sorted(commands)):
+        for observed_sites, observed_files, observed_keys in workers.map(inspect, sorted(commands)):
             sites.update(observed_sites)
             covered.update(observed_files)
+            for site, keys in observed_keys.items():
+                parameter_keys[site].update(keys)
     sites = sorted(sites)
     uncovered = strict_parameter_files - covered
     for path in sorted(uncovered):
@@ -406,6 +423,13 @@ def main():
                 (*ARITHMETIC_MESSAGES, *CAST_MESSAGES, NODISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
                  SIGNED_BUFFER_MESSAGE, *PARAMETER_MESSAGES)]
     parameters = [site for site in sites if site[-1] in PARAMETER_MESSAGES]
+    current_parameter_counts = Counter(key for keys in parameter_keys.values() for key in keys)
+    if args.write_u32_parameter_baseline and not uncovered:
+        args.write_u32_parameter_baseline.write_text(
+            json.dumps(current_parameter_counts, sort_keys=True, indent=2) + '\n')
+    parameter_budget = Counter()
+    if args.u32_parameter_baseline:
+        parameter_budget.update(json.loads(args.u32_parameter_baseline.read_text()))
     parameter_rows = []
     rejected_parameters = 0
     rejected_origins = 0
@@ -416,6 +440,12 @@ def main():
             interval and interval.start <= last and first < interval.stop
             for interval in parameter_changed.get(path, ())
         )
+        if args.u32_parameter_baseline:
+            for identity in sorted(parameter_keys.get(site, ())):
+                if parameter_budget[identity] > 0:
+                    parameter_budget[identity] -= 1
+                else:
+                    rejected = True
         if rejected:
             failures.append(site)
             rejected_parameters += message == UNSIGNED_PARAMETER_MESSAGE

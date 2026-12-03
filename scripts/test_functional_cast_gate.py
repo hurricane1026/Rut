@@ -52,7 +52,9 @@ def main():
                           'using SafeExtent = I;\n'
                           'void indirect_parameter(SafeExtent value);\n'
                           '#define SAFE_EXTENT I\n'
-                          'void macro_parameter(SAFE_EXTENT value);\n')
+                          'void macro_parameter(SAFE_EXTENT value);\n'
+                          'I declared_size();\n'
+                          'void declared_parameter(decltype(declared_size()) value);\n')
         bench = root / 'bench' / 'probe.cc'
         bench.write_text("using U = unsigned; constexpr U zero = U{'0'};\n")
         commands = [{'directory': str(root), 'file': str(source),
@@ -150,6 +152,26 @@ def main():
         ):
             raise RuntimeError('compiled strict header violation was accepted:\n' +
                                rejected.stdout + rejected.stderr)
+        source.write_text(original_source)
+        semantic_baseline = root / 'unsigned-parameters.json'
+        snapshot = run([*driver, '--write-u32-parameter-baseline', str(semantic_baseline)], root)
+        if snapshot.returncode or sum(json.loads(semantic_baseline.read_text()).values()) != 1:
+            raise RuntimeError('semantic parameter snapshot failed:\n' +
+                               snapshot.stdout + snapshot.stderr)
+        guarded = [*driver, '--u32-parameter-baseline', str(semantic_baseline)]
+        source.write_text('\n' + original_source)
+        moved = run(guarded, root)
+        if moved.returncode:
+            raise RuntimeError('moving a legacy declaration changed its identity:\n' +
+                               moved.stdout + moved.stderr)
+        source.write_text(original_source.replace('I declared_size();', 'U declared_size();'))
+        indirect = run(guarded, root)
+        if indirect.returncode != 1 or not any(
+            row.startswith('src/probe.cc:18:') and row.endswith(PARAMETER_MESSAGE)
+            for row in indirect.stdout.splitlines()
+        ):
+            raise RuntimeError('changed decltype dependency did not fail semantic comparison:\n' +
+                               indirect.stdout + indirect.stderr)
     print('Numeric gate selftest passed: changed casts, arithmetic, parameters, and strict coverage')
 
 

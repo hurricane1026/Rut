@@ -11,6 +11,9 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/MD5.h"
+#include "llvm/Support/SaveAndRestore.h"
+#include "llvm/Support/raw_ostream.h"
 
 using namespace clang;
 
@@ -1996,7 +1999,35 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
     ASTContext& context;
     llvm::DenseSet<unsigned> reported;
     llvm::DenseSet<unsigned> reported_origins;
+    const TypedefNameDecl* enclosing_alias = nullptr;
     using Aliases = llvm::SmallVector<const TypedefNameDecl*, 4>;
+
+    llvm::SmallString<32> parameter_identity(const ParmVarDecl& parameter) const {
+        std::string name;
+        llvm::raw_string_ostream key(name);
+        const auto* function = dyn_cast<FunctionDecl>(parameter.getDeclContext());
+        if (function) {
+            key << "function\n"
+                << function->getQualifiedNameAsString() << '\n'
+                << function->getType().getCanonicalType().getAsString(context.getPrintingPolicy())
+                << '\n'
+                << function->isThisDeclarationADefinition() << '\n';
+        } else if (enclosing_alias) {
+            key << "type alias\n"
+                << enclosing_alias->getQualifiedNameAsString() << '\n'
+                << enclosing_alias->getUnderlyingType().getCanonicalType().getAsString(
+                       context.getPrintingPolicy())
+                << '\n';
+        }
+        key << parameter.getFunctionScopeDepth() << '\n'
+            << parameter.getFunctionScopeIndex() << '\n'
+            << parameter.getName() << '\n'
+            << parameter.getOriginalType().getCanonicalType().getAsString(
+                   context.getPrintingPolicy());
+        llvm::MD5 hash;
+        hash.update(key.str());
+        return hash.final().digest();
+    }
 
     bool abi_or_protocol_alias(const TypedefNameDecl& decl) const {
         const auto& source = context.getSourceManager();
@@ -2071,6 +2102,16 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
 public:
     explicit UnsignedParameterWidthVisitor(ASTContext& context) : context(context) {}
 
+    bool TraverseTypeAliasDecl(TypeAliasDecl* alias) {
+        llvm::SaveAndRestore<const TypedefNameDecl*> scope(enclosing_alias, alias);
+        return RecursiveASTVisitor::TraverseTypeAliasDecl(alias);
+    }
+
+    bool TraverseTypedefDecl(TypedefDecl* alias) {
+        llvm::SaveAndRestore<const TypedefNameDecl*> scope(enclosing_alias, alias);
+        return RecursiveASTVisitor::TraverseTypedefDecl(alias);
+    }
+
     bool VisitParmVarDecl(const ParmVarDecl* parameter) {
         const auto& source = context.getSourceManager();
         const auto loc = source.getExpansionLoc(parameter->getLocation());
@@ -2082,8 +2123,10 @@ public:
         auto& diagnostics = context.getDiagnostics();
         const auto id = diagnostics.getCustomDiagID(
             DiagnosticsEngine::Warning,
-            "32-bit unsigned parameter requires a named ABI or protocol type");
-        diagnostics.Report(loc, id) << source.getExpansionRange(parameter->getSourceRange());
+            "32-bit unsigned parameter requires a named ABI or protocol type [%0]");
+        const auto identity = parameter_identity(*parameter);
+        diagnostics.Report(loc, id)
+            << identity << source.getExpansionRange(parameter->getSourceRange());
         report_type_macro(parameter->getTypeSourceInfo());
         for (const auto* alias : aliases) {
             report_origin(source.getExpansionLoc(alias->getLocation()),

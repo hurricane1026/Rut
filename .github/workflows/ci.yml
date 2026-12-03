@@ -368,6 +368,7 @@ jobs:
             --diagnostic-inventory integer-policy-diagnostics.txt \
             --signed-buffer-inventory unsigned-buffer-arithmetic.jsonl \
             --u32-parameter-inventory unsigned-32-parameters.jsonl \
+            --write-u32-parameter-baseline unsigned-32-parameter-identities.json \
             --strict-u32-parameters-in src/runtime/http_cache.cc \
             --strict-u32-parameters-in include/rut/runtime/http_cache.h \
             --strict-u32-parameters-in include/rut/runtime/http_cache_connection.h \
@@ -390,6 +391,7 @@ jobs:
             integer-policy-diagnostics.txt
             unsigned-buffer-arithmetic.jsonl
             unsigned-32-parameters.jsonl
+            unsigned-32-parameter-identities.json
             nodiscard.txt
           if-no-files-found: ignore
 
