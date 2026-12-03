@@ -419,12 +419,12 @@ static void lookup_req_header_abi(const u8* req_data,
 }
 
 void rut_helper_req_header(const u8* req_data,
-                           u32 req_len,
+                           JitRequestLength req_len,
                            const char* name,
-                           u32 name_len,
+                           JitLookupNameLength name_len,
                            u8* out_has_value,
                            const char** out_ptr,
-                           u32* out_len) {
+                           JitStringLength* out_len) {
     lookup_req_header_abi(req_data,
                           req_len,
                           name,
@@ -435,7 +435,10 @@ void rut_helper_req_header(const u8* req_data,
                           http_header_name_eq_ci(name, name_len, "Authorization", 13));
 }
 
-i32 rut_helper_req_header_count(const u8* req_data, u32 req_len, const char* name, u32 name_len) {
+[[nodiscard]] JitHeaderCount rut_helper_req_header_count(const u8* req_data,
+                                                         JitRequestLength req_len,
+                                                         const char* name,
+                                                         JitLookupNameLength name_len) {
     if (!req_data || !name || name_len == 0) return -1;
     for (u32 i = 0; i < name_len; ++i)
         if (!is_http_tchar(static_cast<u8>(name[i]))) return -1;
@@ -450,8 +453,12 @@ i32 rut_helper_req_header_count(const u8* req_data, u32 req_len, const char* nam
     return count;
 }
 
-void* rut_helper_req_header_all(
-    void* conn, void* arena, const u8* req_data, u32 req_len, const char* name, u32 name_len) {
+[[nodiscard]] void* rut_helper_req_header_all(void* conn,
+                                              void* arena,
+                                              const u8* req_data,
+                                              JitRequestLength req_len,
+                                              const char* name,
+                                              JitLookupNameLength name_len) {
     if (!req_data || !name || !name_len) return nullptr;
     for (u32 i = 0; i < name_len; ++i)
         if (!is_http_tchar(static_cast<u8>(name[i]))) return nullptr;
@@ -718,12 +725,12 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(void* connection,
 }
 
 void rut_helper_req_unique_header(const u8* req_data,
-                                  u32 req_len,
+                                  JitRequestLength req_len,
                                   const char* name,
-                                  u32 name_len,
+                                  JitLookupNameLength name_len,
                                   u8* out_has_value,
                                   const char** out_ptr,
-                                  u32* out_len) {
+                                  JitStringLength* out_len) {
     lookup_req_header_abi(req_data, req_len, name, name_len, out_has_value, out_ptr, out_len, true);
 }
 
@@ -1195,32 +1202,32 @@ static void req_cookie_impl(bool unique,
 }
 
 void rut_helper_req_cookie(const u8* req_data,
-                           u32 req_len,
+                           JitRequestLength req_len,
                            const char* name,
-                           u32 name_len,
+                           JitLookupNameLength name_len,
                            u8* out_has_value,
                            const char** out_ptr,
-                           u32* out_len) {
+                           JitStringLength* out_len) {
     req_cookie_impl(false, req_data, req_len, name, name_len, out_has_value, out_ptr, out_len);
 }
 
 void rut_helper_req_unique_cookie(const u8* req_data,
-                                  u32 req_len,
+                                  JitRequestLength req_len,
                                   const char* name,
-                                  u32 name_len,
+                                  JitLookupNameLength name_len,
                                   u8* out_has_value,
                                   const char** out_ptr,
-                                  u32* out_len) {
+                                  JitStringLength* out_len) {
     req_cookie_impl(true, req_data, req_len, name, name_len, out_has_value, out_ptr, out_len);
 }
 
 void rut_helper_req_query(const u8* req_data,
-                          u32 req_len,
+                          JitRequestLength req_len,
                           const char* name,
-                          u32 name_len,
+                          JitLookupNameLength name_len,
                           u8* out_has_value,
                           const char** out_ptr,
-                          u32* out_len) {
+                          JitStringLength* out_len) {
     *out_has_value = 0;
     *out_ptr = nullptr;
     *out_len = 0;
@@ -1321,8 +1328,12 @@ void rut_helper_req_query(const u8* req_data,
     return split_string(storage, input, delimiter);
 }
 
-void* rut_helper_req_query_all(
-    void* conn, void* arena, const u8* req_data, u32 req_len, const char* name, u32 name_len) {
+[[nodiscard]] void* rut_helper_req_query_all(void* conn,
+                                             void* arena,
+                                             const u8* req_data,
+                                             JitRequestLength req_len,
+                                             const char* name,
+                                             JitLookupNameLength name_len) {
     if (!req_data || !http_query_name_valid({name, name_len})) return nullptr;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return nullptr;
@@ -1365,8 +1376,11 @@ void* rut_helper_req_query_all(
     return values;
 }
 
-void rut_helper_req_query_string(
-    const u8* req_data, u32 req_len, u8* out_has_value, const char** out_ptr, u32* out_len) {
+void rut_helper_req_query_string(const u8* req_data,
+                                 JitRequestLength req_len,
+                                 u8* out_has_value,
+                                 const char** out_ptr,
+                                 JitStringLength* out_len) {
     *out_has_value = 0;
     *out_ptr = nullptr;
     *out_len = 0;
@@ -1452,7 +1466,7 @@ void rut_helper_time_unlatch() {
     t_time_cache.valid = false;
 }
 
-u64 rut_helper_req_content_length(const u8* req_data, u32 req_len) {
+[[nodiscard]] u64 rut_helper_req_content_length(const u8* req_data, JitRequestLength req_len) {
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return 0;
     return pc.req.has_content_length ? pc.req.content_length : 0;

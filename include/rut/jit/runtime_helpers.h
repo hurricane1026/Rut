@@ -8,8 +8,10 @@ struct Arena;
 struct SlicePoolBackend;
 using SliceArena = Arena<SlicePoolBackend>;
 // Generated and native HTTP handler/helper calls carry request length as LLVM i32.
-using JitRequestLength = u32;  // RUT_32BIT: ABI generated HTTP handler request-length argument.
-using JitStringLength = u32;   // RUT_32BIT: ABI generated helper i32 string-length output slot.
+using JitRequestLength = u32;     // RUT_32BIT: ABI generated HTTP handler request-length argument.
+using JitHeaderCount = i32;       // RUT_32BIT: ABI generated header-count i32 return.
+using JitLookupNameLength = u32;  // RUT_32BIT: ABI generated lookup-name i32 argument.
+using JitStringLength = u32;      // RUT_32BIT: ABI generated helper i32 string-length output slot.
 struct CacheLocalState;
 struct CacheNotifyMessage;
 enum class CacheNotifyApplyResult : u8;
@@ -136,28 +138,28 @@ void rut_helper_req_http_version(const rut::u8* req_data,
 // Returns Optional(Str): *out_has_value = 1 if found, 0 if not.
 // If found, *out_ptr / *out_len point into req_data.
 void rut_helper_req_header(const rut::u8* req_data,
-                           rut::u32 req_len,
+                           rut::JitRequestLength req_len,
                            const char* name,
-                           rut::u32 name_len,
+                           rut::JitLookupNameLength name_len,
                            rut::u8* out_has_value,
                            const char** out_ptr,
-                           rut::u32* out_len);
+                           rut::JitStringLength* out_len);
 
 // Count original case-insensitive header occurrences, including empty/duplicate
 // fields. Returns -1 if request parsing or field-name validation fails.
-rut::i32 rut_helper_req_header_count(const rut::u8* req_data,
-                                     rut::u32 req_len,
-                                     const char* name,
-                                     rut::u32 name_len);
+[[nodiscard]] rut::JitHeaderCount rut_helper_req_header_count(const rut::u8* req_data,
+                                                              rut::JitRequestLength req_len,
+                                                              const char* name,
+                                                              rut::JitLookupNameLength name_len);
 
 // Collect original field values in wire order into the invocation arena.
 // Returns null on invalid input, parse failure, or allocation/budget failure.
-void* rut_helper_req_header_all(void* conn,
-                                void* arena,
-                                const rut::u8* req_data,
-                                rut::u32 req_len,
-                                const char* name,
-                                rut::u32 name_len);
+[[nodiscard]] void* rut_helper_req_header_all(void* conn,
+                                              void* arena,
+                                              const rut::u8* req_data,
+                                              rut::JitRequestLength req_len,
+                                              const char* name,
+                                              rut::JitLookupNameLength name_len);
 
 // Split bounded byte strings into at most 64 owned fields; null on failure.
 [[nodiscard]] rut::u8 rut_helper_str_transform(void* conn,
@@ -189,12 +191,12 @@ void* rut_helper_req_header_all(void* conn,
                                          rut::i64 separator_length);
 
 // Collect at most 64 raw query values; returned strings own request-arena copies.
-void* rut_helper_req_query_all(void* conn,
-                               void* arena,
-                               const rut::u8* req_data,
-                               rut::u32 req_len,
-                               const char* name,
-                               rut::u32 name_len);
+[[nodiscard]] void* rut_helper_req_query_all(void* conn,
+                                             void* arena,
+                                             const rut::u8* req_data,
+                                             rut::JitRequestLength req_len,
+                                             const char* name,
+                                             rut::JitLookupNameLength name_len);
 
 // Low 32 bits: 1/0/-1/-2, or 0x80000000 while pending. High 32 bits:
 // pending retry milliseconds. The worker owns credential copies across yields.
@@ -217,51 +219,51 @@ void* rut_helper_req_query_all(void* conn,
 
 // Absent unless exactly one field with this name exists (case-insensitive).
 void rut_helper_req_unique_header(const rut::u8* req_data,
-                                  rut::u32 req_len,
+                                  rut::JitRequestLength req_len,
                                   const char* name,
-                                  rut::u32 name_len,
+                                  rut::JitLookupNameLength name_len,
                                   rut::u8* out_has_value,
                                   const char** out_ptr,
-                                  rut::u32* out_len);
+                                  rut::JitStringLength* out_len);
 
 // Look up a cookie by name from the Cookie request header.
 // Returns Optional(Str): *out_has_value = 1 if found, 0 if not.
 // If found, *out_ptr / *out_len point into req_data.
 void rut_helper_req_cookie(const rut::u8* req_data,
-                           rut::u32 req_len,
+                           rut::JitRequestLength req_len,
                            const char* name,
-                           rut::u32 name_len,
+                           rut::JitLookupNameLength name_len,
                            rut::u8* out_has_value,
                            const char** out_ptr,
-                           rut::u32* out_len);
+                           rut::JitStringLength* out_len);
 
 void rut_helper_req_unique_cookie(const rut::u8* req_data,
-                                  rut::u32 req_len,
+                                  rut::JitRequestLength req_len,
                                   const char* name,
-                                  rut::u32 name_len,
+                                  rut::JitLookupNameLength name_len,
                                   rut::u8* out_has_value,
                                   const char** out_ptr,
-                                  rut::u32* out_len);
+                                  rut::JitStringLength* out_len);
 
 // Look up a query value by name from request target.
 // Returns Optional(Str): *out_has_value = 1 if found, 0 if not.
 // If found, *out_ptr / *out_len point into req_data.
 void rut_helper_req_query(const rut::u8* req_data,
-                          rut::u32 req_len,
+                          rut::JitRequestLength req_len,
                           const char* name,
-                          rut::u32 name_len,
+                          rut::JitLookupNameLength name_len,
                           rut::u8* out_has_value,
                           const char** out_ptr,
-                          rut::u32* out_len);
+                          rut::JitStringLength* out_len);
 
 // Extract the raw query string from request target, excluding '?' and '#fragment'.
 // Returns Optional(Str): *out_has_value = 1 if a query component exists.
 // If found, *out_ptr / *out_len point into req_data.
 void rut_helper_req_query_string(const rut::u8* req_data,
-                                 rut::u32 req_len,
+                                 rut::JitRequestLength req_len,
                                  rut::u8* out_has_value,
                                  const char** out_ptr,
-                                 rut::u32* out_len);
+                                 rut::JitStringLength* out_len);
 
 // Look up a route parameter captured by SegmentTrie route matching.
 // Returns an empty Str when the parameter is not present.
@@ -272,7 +274,8 @@ void rut_helper_req_param(
 rut::u32 rut_helper_req_remote_addr(void* conn);
 
 // Get parsed Content-Length from request bytes. Returns 0 when absent or malformed.
-rut::u64 rut_helper_req_content_length(const rut::u8* req_data, rut::u32 req_len);
+[[nodiscard]] rut::u64 rut_helper_req_content_length(const rut::u8* req_data,
+                                                     rut::JitRequestLength req_len);
 
 // Parse-once: force a fresh parse of (req_data, req_len) into the per-thread
 // parse cache. The JIT emits exactly one call to this at handler entry so all
