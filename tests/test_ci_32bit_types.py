@@ -84,7 +84,7 @@ using Other = u32; // RUT_32BIT: STYLE existing count.
     def test_strict_size_audit_rejects_legacy_fields_parameters_and_locals(self):
         source = b'''using WireLength = uint32_t; // RUT_32BIT: PROTOCOL 32-bit wire size.
 struct Relay { u32 segment_len = 0; };
-void consume(rut::i32 /* byte count */ length, WireLength wire_len) {
+void consume(rut::i32 /* byte count */ length, u32 cap, WireLength wire_len) {
     uint32_t
         value_len = 0;
     u32 count = 0;
@@ -115,6 +115,6 @@ void consume(rut::i32 /* byte count */ length, WireLength wire_len) {
             rows = [json.loads(row) for row in inventory.read_text().splitlines()]
             self.assertEqual(
                 [row['size_declaration'] for row in rows if row['status'] == 'rejected'],
-                ['segment_len', 'length', 'value_len'],
+                ['segment_len', 'length', 'cap', 'value_len', 'count'],
             )
             self.assertEqual([row['status'] for row in rows if row['reason']], ['boundary'])

@@ -33,7 +33,7 @@ SIZE_DECLARATION = re.compile(
     TYPE + rb'\b(?:\s|/\*[\s\S]*?\*/|//[^\r\n]*[\r\n]|\b(?:const|volatile)\b|[*&])+'
     + rb'(' + IDENTIFIER + rb')\s*(?=[(,;:=)\[{])'
 )
-SIZE_NAME = re.compile(rb'(?:^|_)(?:len|length|size|capacity)(?:_|$)')
+SIZE_NAME = re.compile(rb'(?:^|_)(?:cap|capacity|count|len|length|size)(?:_|$)')
 
 def in_scope(path):
     return not path.is_relative_to(ROOT / 'third_party')
@@ -70,7 +70,7 @@ def main():
                         help='reject unannotated uses on lines changed since each supplied commit')
     parser.add_argument('--inventory', type=Path, help='write all current type references and their status as JSONL')
     parser.add_argument('--strict-size-declarations', action='store_true',
-                        help='also reject raw 32-bit len, length, size and capacity declarations '
+                        help='also reject raw 32-bit size, length, count and capacity declarations '
                              'throughout first-party src and include, including legacy lines')
     args = parser.parse_args()
     changes_since_bases = [changed_source_lines(base, path_filter=in_scope) for base in args.base]
