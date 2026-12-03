@@ -16,7 +16,7 @@ struct GrpcExchange {
     static constexpr i64 kWindow = 65535;
     static constexpr u32 kHeaders = 16384;
     static constexpr u32 kMaxResponseMutations = 16;
-    using MutationByteCount = range_int<0, kHeaders + 1>;
+    using MutationByteCount = range_int<0, __int128_t{kHeaders} + 1>;
     struct ResponseMutation {
         MutationByteCount name_offset;
         MutationByteCount name_len;

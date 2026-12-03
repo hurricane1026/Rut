@@ -1530,8 +1530,8 @@ public:
     bool add_static(const char* path, u8 method, u16 status);
 
 private:
-    using WsClosePolicyCount = range_int<0, kWsMaxClosePolicies + 1>;
-    using WsForwardTextCount = range_int<0, kWsMaxForwardTexts + 1>;
+    using WsClosePolicyCount = range_int<0, __int128_t{kWsMaxClosePolicies} + 1>;
+    using WsForwardTextCount = range_int<0, __int128_t{kWsMaxForwardTexts} + 1>;
 
     [[nodiscard]] static bool ws_terminate_metadata_valid(WsMessageHandlerFn handler,
                                                           i64 max_message_size,
