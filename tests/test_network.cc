@@ -89032,7 +89032,7 @@ TEST(http2, forward_request_applies_jit_path_and_header_overrides) {
     static const char request[] =
         "GET /old HTTP/1.1\r\nHost: x\r\nX-Auth: client\r\nX-Auth: duplicate\r\n\r\n";
     u8 out[512]{};
-    u32 out_len = 0;
+    i64 out_len = 0;
 
     REQUIRE(h2_prepare_forward_request(conn,
                                        reinterpret_cast<const u8*>(request),
@@ -89057,7 +89057,7 @@ TEST(http2, forward_request_applies_body_override) {
     conn.req_body_override = lit_str("replaced");
     const u8 request[] = "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\na";
     u8 out[256]{};
-    decltype(HttpParser::header_end) out_len = 0;
+    i64 out_len = 0;
     REQUIRE(
         h2_prepare_forward_request(conn, request, sizeof(request) - 1, out, sizeof(out), &out_len));
     const char expected[] = "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 8\r\n\r\nreplaced";
@@ -89071,7 +89071,7 @@ TEST(http2, forward_request_scanner_rejects_short_or_incomplete_headers) {
     const u8 input[] = {'\r', '\n', '\r', '\n'};
     u8 output[sizeof(input)]{};
     for (u32 length = 0; length < sizeof(input); ++length) {
-        u32 output_length = 99;
+        i64 output_length = 99;
         CHECK_FALSE(h2_prepare_forward_request(
             conn, input, length, output, sizeof(output), &output_length));
         CHECK_EQ(output_length, 99u);
@@ -89083,7 +89083,7 @@ TEST(http2, forward_request_rejects_unrepresentable_overrides) {
     conn.reset();
     static const char request[] = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
     u8 out[128]{};
-    u32 out_len = 0;
+    i64 out_len = 0;
 
     CHECK_FALSE(h2_prepare_forward_request(conn,
                                            reinterpret_cast<const u8*>(request),

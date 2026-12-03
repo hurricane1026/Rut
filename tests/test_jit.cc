@@ -26807,7 +26807,7 @@ route GET "/branch" {
         CHECK(conn.req_header_overrides[2].name.eq(lit("X-Consumer-ID")));
         if (test.forward) {
             u8 wire[512]{};
-            u32 wire_len = 0;
+            i64 wire_len = 0;
             REQUIRE(h2_prepare_forward_request(conn,
                                                reinterpret_cast<const u8*>(request.data()),
                                                static_cast<u32>(request.size()),
@@ -28967,7 +28967,7 @@ route GET "/strip" {
     CHECK_EQ(conn.req_header_override_count, 2u);
     CHECK_EQ(conn.req_header_remove_mask, 1u);
     u8 wire[512]{};
-    u32 wire_len = 0;
+    i64 wire_len = 0;
     const std::string forwarded_request =
         "GET / HTTP/1.1\r\nHost: localhost\r\nX-API-Key: alice-key\r\n"
         "X-Consumer-ID: mallory\r\n\r\n";
@@ -29888,7 +29888,7 @@ route GET "/" {
             REQUIRE_EQ(conn.req_header_override_count, 2u);
             CHECK(conn.req_header_overrides[1].value.eq(lit("alice")));
             u8 wire[512]{};
-            u32 wire_len = 0;
+            i64 wire_len = 0;
             REQUIRE(h2_prepare_forward_request(conn,
                                                reinterpret_cast<const u8*>(request),
                                                lit(request).len.value(),

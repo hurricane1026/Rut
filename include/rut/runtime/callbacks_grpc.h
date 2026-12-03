@@ -1594,15 +1594,15 @@ template <typename Loop>
 }
 
 template <typename Loop>
-bool grpc_start(Loop* loop,
-                Connection& down,
-                Http2WireStreamId sid,
-                const RouteConfig* cfg,
-                u16 uid,
-                const hpack::Header* hs,
-                i64 nh,
-                const ParsedRequest& req,
-                bool end) {
+[[nodiscard]] bool grpc_start(Loop* loop,
+                              Connection& down,
+                              Http2WireStreamId sid,
+                              const RouteConfig* cfg,
+                              u16 uid,
+                              const hpack::Header* hs,
+                              i64 nh,
+                              const ParsedRequest& req,
+                              bool end) {
     if (nh < 0 || nh > Http2Conn::kMaxHeadersPerReq) return false;
     if constexpr (requires {
                       loop->grpc_upstreams;
@@ -2014,13 +2014,13 @@ void grpc_tick(Loop* loop, Connection& conn) {
     if (conn.h2) loop->timer.refresh(&conn, 1);
 }
 template <typename Loop>
-bool grpc_start_synth(H2Dispatch<Loop>& d,
-                      Http2WireStreamId sid,
-                      const RouteConfig* cfg,
-                      u16 uid,
-                      const u8* synth,
-                      i64 len,
-                      bool end) {
+[[nodiscard]] bool grpc_start_synth(H2Dispatch<Loop>& d,
+                                    Http2WireStreamId sid,
+                                    const RouteConfig* cfg,
+                                    u16 uid,
+                                    const u8* synth,
+                                    i64 len,
+                                    bool end) {
     range_int<0, UINT32_MAX + 1LL> length;
     if (!length.try_set(len)) return false;
     ParsedRequest req;

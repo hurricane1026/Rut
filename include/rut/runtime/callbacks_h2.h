@@ -77,18 +77,21 @@ inline void h2_release_completed_jit_json(Connection& conn) {
     conn.jit_response_body_valid = false;
 }
 
-inline bool h2_prepare_forward_request(Connection& conn,
-                                       const u8* synth,
-                                       u32 synth_len,
-                                       u8* out,
-                                       u32 out_cap,
-                                       u32* out_len,
-                                       const RouteConfig* config = nullptr) {
-    if (synth_len > out_cap) return false;
-    __builtin_memmove(out, synth, synth_len);
-    const i64 length = range_int{synth_len}.value();
+[[nodiscard]] inline bool h2_prepare_forward_request(Connection& conn,
+                                                     const u8* synth,
+                                                     i64 synth_len,
+                                                     u8* out,
+                                                     i64 out_cap,
+                                                     i64* out_len,
+                                                     const RouteConfig* config = nullptr) {
+    range_int<0, UINT32_MAX + 1LL> length;
+    range_int<0, UINT32_MAX + 1LL> capacity;
+    if (!out_len || !length.try_set(synth_len) || !capacity.try_set(out_cap) ||
+        length.value() > capacity.value())
+        return false;
+    __builtin_memmove(out, synth, length.index());
     i64 header_end_wide = 0;
-    for (i64 i = 0; i < length - 3; ++i) {
+    for (i64 i = 0; i < (length - range_constant<3>()).value(); ++i) {
         if (out[i] == '\r' && out[i + 1] == '\n' && out[i + 2] == '\r' && out[i + 3] == '\n') {
             header_end_wide = i + 4;
             break;
@@ -103,7 +106,7 @@ inline bool h2_prepare_forward_request(Connection& conn,
     const u32 saved_header_end = conn.req_header_end;
     const i64 saved_initial_send_len = conn.req_initial_send_len;
     const RequestTransferEncoding saved_transfer_encoding = conn.req_client_transfer_encoding;
-    conn.bind_request_receive_buffer(out, out_cap);
+    conn.bind_request_receive_buffer(out, capacity.to<decltype(conn.recv_slice_capacity)>());
     conn.recv_buf.commit(synth_len);
     conn.req_header_end = header_end.to<u32>();
     conn.req_initial_send_len = synth_len;
@@ -175,17 +178,17 @@ struct H2Dispatch {
 
 inline GrpcExchange* grpc_find(Http2Conn&, Http2WireStreamId);
 template <typename Loop>
-bool grpc_start(Loop*,
-                Connection&,
-                Http2WireStreamId,
-                const RouteConfig*,
-                u16,
-                const hpack::Header*,
-                i64,
-                const ParsedRequest&,
-                bool);
+[[nodiscard]] bool grpc_start(Loop*,
+                              Connection&,
+                              Http2WireStreamId,
+                              const RouteConfig*,
+                              u16,
+                              const hpack::Header*,
+                              i64,
+                              const ParsedRequest&,
+                              bool);
 template <typename Loop>
-bool grpc_start_synth(
+[[nodiscard]] bool grpc_start_synth(
     H2Dispatch<Loop>&, Http2WireStreamId, const RouteConfig*, u16, const u8*, i64, bool);
 template <typename Loop>
 [[nodiscard]] i64 grpc_pump_downstream(Loop*, Connection&, u8*, i64);
@@ -359,15 +362,15 @@ enum class H2PumpStatus : u8 { Blocked, Produced, Invalid };
 }
 
 template <typename Loop>
-bool h2_stage_owned_response(H2Dispatch<Loop>& d,
-                             Http2WireStreamId stream_id,
-                             u16 status,
-                             const hpack::Header* hdrs,
-                             i64 nhdrs,
-                             const u8* body,
-                             i64 body_len,
-                             H2OutboundBodySource source,
-                             const RouteConfig* cfg) {
+[[nodiscard]] bool h2_stage_owned_response(H2Dispatch<Loop>& d,
+                                           Http2WireStreamId stream_id,
+                                           u16 status,
+                                           const hpack::Header* hdrs,
+                                           i64 nhdrs,
+                                           const u8* body,
+                                           i64 body_len,
+                                           H2OutboundBodySource source,
+                                           const RouteConfig* cfg) {
     range_int<1, UINT32_MAX + 1LL> length;
     if (!length.try_set(body_len) || nhdrs < 0) return false;
     Http2Conn& h2 = *d.conn->h2;
@@ -555,7 +558,7 @@ void h2_emit_rate_limit(H2Dispatch<Loop>& d,
 // Synthesize a minimal HTTP/1 request from decoded h2 headers into out, so a JIT
 // handler's parse-cache prime (which parses raw HTTP/1 bytes) sees the request.
 // Returns the byte length, or 0 on missing pseudo-headers / overflow.
-inline i64 h2_synth_h1_request(const hpack::Header* hs, i64 n, u8* out, i64 cap) {
+[[nodiscard]] inline i64 h2_synth_h1_request(const hpack::Header* hs, i64 n, u8* out, i64 cap) {
     range_int<0, __int128_t{UINT32_MAX} + 1> capacity;
     if (n < 0 || !capacity.try_set(cap)) return 0;
     Str method{nullptr, 0};
@@ -681,7 +684,7 @@ inline i64 h2_synth_h1_request(const hpack::Header* hs, i64 n, u8* out, i64 cap)
 //      HTTP/1.1 request has no Host or duplicate Host fields. (When a non-empty
 //      :authority is present h2_synth_h1_request drops every regular host.)
 // Returns false to reject (→ 400) before opening the upstream.
-inline bool h2_proxy_request_forwardable(const hpack::Header* hs, i64 n) {
+[[nodiscard]] inline bool h2_proxy_request_forwardable(const hpack::Header* hs, i64 n) {
     if (n < 0) return false;
     bool have_scheme = false;
     bool have_authority = false;
@@ -991,14 +994,14 @@ template <typename Loop>
 // DATA exactly once: a non-empty body is rejected, while an empty END_STREAM can
 // still use the existing no-body proxy path without invoking the handler twice.
 template <typename Loop>
-bool h2_defer_prepared_forward(H2Dispatch<Loop>& d,
-                               Http2WireStreamId stream_id,
-                               const ParsedRequest& req,
-                               const RouteConfig* cfg,
-                               u16 upstream_id,
-                               const u8* synth,
-                               i64 synth_len,
-                               bool replace_owned_async = false) {
+[[nodiscard]] bool h2_defer_prepared_forward(H2Dispatch<Loop>& d,
+                                             Http2WireStreamId stream_id,
+                                             const ParsedRequest& req,
+                                             const RouteConfig* cfg,
+                                             u16 upstream_id,
+                                             const u8* synth,
+                                             i64 synth_len,
+                                             bool replace_owned_async = false) {
     range_int<0, range_constant<Http2Conn::kBodySynthCap>().value() + 1> length;
     if (!length.try_set(synth_len)) return false;
     Http2Conn* h2 = d.conn->h2;
@@ -1247,7 +1250,7 @@ inline void h2_clear_async(Http2Conn& h2) {
 // Copy a synthesized h1 request into pending_synth (the per-connection stable
 // buffer) so it survives a suspension. Clamps to the buffer; a no-op when the
 // source already is pending_synth (the deferred-body path). Returns the length.
-inline auto h2_stash_synth(Http2Conn& h2, const u8* synth, i64 synth_len) {
+[[nodiscard]] inline auto h2_stash_synth(Http2Conn& h2, const u8* synth, i64 synth_len) {
     const auto length = range_int{synth_len}
                             .max(range_constant<0>())
                             .min(range_constant<Http2Conn::kBodySynthCap>());
@@ -1263,18 +1266,18 @@ inline auto h2_stash_synth(Http2Conn& h2, const u8* synth, i64 synth_len) {
 // suspended — one async wait at a time, mirroring pending_stream — so the caller
 // answers 503.
 template <typename Loop>
-bool h2_suspend_timer(H2Dispatch<Loop>& d,
-                      Http2WireStreamId stream_id,
-                      jit::HandlerFn fn,
-                      const JitDispatchOutcome& o,
-                      const RouteConfig* cfg,
-                      const u8* synth,
-                      i64 synth_len,
-                      bool request_body_followed,
-                      bool request_forwardable,
-                      bool is_head,
-                      const ParsedRequest* open_request = nullptr,
-                      bool body_buffered_for_forward = false) {
+[[nodiscard]] bool h2_suspend_timer(H2Dispatch<Loop>& d,
+                                    Http2WireStreamId stream_id,
+                                    jit::HandlerFn fn,
+                                    const JitDispatchOutcome& o,
+                                    const RouteConfig* cfg,
+                                    const u8* synth,
+                                    i64 synth_len,
+                                    bool request_body_followed,
+                                    bool request_forwardable,
+                                    bool is_head,
+                                    const ParsedRequest* open_request = nullptr,
+                                    bool body_buffered_for_forward = false) {
     range_int<0, UINT32_MAX + 1LL> length;
     if (!length.try_set(synth_len)) return false;
     Http2Conn* h2 = d.conn->h2;
@@ -1328,14 +1331,14 @@ bool h2_suspend_timer(H2Dispatch<Loop>& d,
 // response). The upstream connect is started later by h2_proxy_begin, after this
 // batch flushes. Returns false when a stream is already suspended → caller 503s.
 template <typename Loop>
-bool h2_suspend_proxy(H2Dispatch<Loop>& d,
-                      Http2WireStreamId stream_id,
-                      const RouteConfig* cfg,
-                      u16 upstream_id,
-                      const u8* synth,
-                      i64 synth_len,
-                      i64 cache_ttl = 0,
-                      i64 cache_route = 0) {
+[[nodiscard]] bool h2_suspend_proxy(H2Dispatch<Loop>& d,
+                                    Http2WireStreamId stream_id,
+                                    const RouteConfig* cfg,
+                                    u16 upstream_id,
+                                    const u8* synth,
+                                    i64 synth_len,
+                                    i64 cache_ttl = 0,
+                                    i64 cache_route = 0) {
     range_int<0, UINT32_MAX + 1LL> length;
     range_int<0, UINT32_MAX + 1LL> ttl;
     range_int<0, UINT32_MAX + 1LL> route;
@@ -1551,7 +1554,7 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                              d.conn->stabilize_response_mutations(
                                  synth, bounded_synth.to<decltype(Http2Conn::async_synth_len)>()));
         u8 forward_synth[Http2Conn::kBodySynthCap];
-        u32 forward_len = 0;
+        i64 forward_len = 0;
         const bool prepared =
             stable &&
             h2_prepare_forward_request(*d.conn,
@@ -2891,7 +2894,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
         }
 
         u8 forward_synth[Http2Conn::kBodySynthCap];
-        u32 forward_len = 0;
+        i64 forward_len = 0;
         if (failure_status == 0) {
             const bool stable =
                 conn.resp_header_mutation_count == 0 ||

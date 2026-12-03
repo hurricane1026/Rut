@@ -118,6 +118,18 @@ TEST(remove_header, request_completion_duration_preserves_missing_and_clock_edge
     CHECK_EQ(request_completion_duration_us(UINT64_MAX, 0u, true), UINT32_MAX);
 }
 
+TEST(http2, forward_request_rejects_negative_spans_without_writes) {
+    Connection conn;
+    conn.reset();
+    const u8 source[] = {'x'};
+    u8 output[] = {0x5a};
+    i64 length = 99;
+    CHECK_FALSE(h2_prepare_forward_request(conn, source, -1, output, 1, &length));
+    CHECK_FALSE(h2_prepare_forward_request(conn, source, 1, output, -1, &length));
+    CHECK_EQ(length, 99);
+    CHECK_EQ(output[0], 0x5a);
+}
+
 TEST(http2, forward_request_removes_credentials_and_reset_clears_removal_modes) {
     Connection conn;
     conn.reset();
@@ -130,7 +142,7 @@ TEST(http2, forward_request_removes_credentials_and_reset_clears_removal_modes) 
         "authorization: duplicate\r\nX-API-Key: key\r\nX-Keep: yes\r\n\r\n";
     static const char kExpected[] = "GET / HTTP/1.1\r\nHost: upstream\r\nX-Keep: yes\r\n\r\n";
     u8 out[512]{};
-    u32 out_len = 0;
+    i64 out_len = 0;
     REQUIRE(h2_prepare_forward_request(conn,
                                        reinterpret_cast<const u8*>(kRequest),
                                        sizeof(kRequest) - 1,
