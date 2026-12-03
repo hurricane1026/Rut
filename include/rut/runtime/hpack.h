@@ -104,14 +104,14 @@ struct DynamicTable {
                                        i64 max_headers,
                                        i64* count);
 
-inline bool decode_header_block(DynamicTable& dyn,
-                                const u8* in,
-                                u32 len,
-                                u8* out_buf,
-                                u32 out_cap,
-                                Header* headers,
-                                u32 max_headers,
-                                u32* count) {
+[[nodiscard]] inline bool decode_header_block(DynamicTable& dyn,
+                                              const u8* in,
+                                              u32 len,
+                                              u8* out_buf,
+                                              u32 out_cap,
+                                              Header* headers,
+                                              u32 max_headers,
+                                              u32* count) {
     i64 decoded = 0;
     if (!decode_header_block(
             dyn, in, i64{len}, out_buf, i64{out_cap}, headers, i64{max_headers}, &decoded) ||
