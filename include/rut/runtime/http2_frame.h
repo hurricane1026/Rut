@@ -139,7 +139,7 @@ struct Http2Settings {
 // into out (must hold kFrameHeaderSize + 6*entries). Only non-default values we
 // care to announce are written. Returns total bytes written.
 using Http2SettingsFrameBytes =
-    range_int<0, range_constant<kFrameHeaderSize>().value() + 255 * 6 + 1>;
+    range_int<0, range_constant<kFrameHeaderSize>().value() + 255LL * 6 + 1>;
 [[nodiscard]] Http2SettingsFrameBytes write_settings_frame(u8* out, const Http2Settings& s);
 
 // Serialize an empty SETTINGS frame with the ACK flag (RFC 7540 §6.5.3) into
