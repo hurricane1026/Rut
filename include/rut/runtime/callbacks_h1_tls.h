@@ -96,15 +96,15 @@ void h1_tls_closed(void* lp, Connection& transport) {
     const bool local_setup_failure = state->local_setup_failure;
     const bool socket_timeout = state->socket_timeout;
     const bool send_inflight = transport.on_send == &h1_tls_sent<Loop>;
+    const i64 kBufferedLen = transport.recv_buf.len();
     bool buffered_response_preserved = true;
-    if (owner && ready && send_inflight && transport.recv_buf.len()) {
+    if (owner && ready && send_inflight && kBufferedLen != 0) {
         if ((!owner->upstream_recv_buf.write_avail() && !loop->alloc_upstream_buf(*owner)) ||
-            transport.recv_buf.len() > owner->upstream_recv_buf.write_avail()) {
+            kBufferedLen > owner->upstream_recv_buf.write_avail()) {
             buffered_response_preserved = false;
         } else {
-            const u32 buffered_len = transport.recv_buf.len();
-            owner->upstream_recv_buf.append_up_to_capacity(transport.recv_buf.data(), buffered_len);
-            transport.recv_buf.consume(buffered_len);
+            owner->upstream_recv_buf.append_up_to_capacity(transport.recv_buf.data(), kBufferedLen);
+            transport.recv_buf.consume(kBufferedLen);
         }
     }
     transport.h1_tls_transport = nullptr;
