@@ -193,7 +193,7 @@ void grpc_release(Loop*, GrpcExchange*, bool);
 template <typename Loop>
 void grpc_request_data(Loop*, Connection&, GrpcExchange&, const u8*, u32, bool);
 template <typename Loop>
-void grpc_request_trailers(void*, Http2Conn&, u32, const hpack::Header*, u32, bool);
+void grpc_request_trailers(void*, Http2Conn&, Http2WireStreamId, const hpack::Header*, i64, bool);
 template <typename Loop>
 bool grpc_grow_recv(Loop*, Connection&);
 template <typename Loop>
@@ -879,7 +879,7 @@ template <typename Loop>
 bool h2_defer_until_data_end(H2Dispatch<Loop>& d,
                              u32 stream_id,
                              const hpack::Header* headers,
-                             u32 nheaders,
+                             i64 nheaders,
                              const ParsedRequest& req,
                              bool buffer_body,
                              RouteAction action,
@@ -937,7 +937,7 @@ bool h2_defer_until_data_end(H2Dispatch<Loop>& d,
     if (action == RouteAction::JitHandler) {
         Str method{nullptr, 0};
         Str path{nullptr, 0};
-        for (u32 i = 0; i < nheaders; i++) {
+        for (i64 i = 0; i < nheaders; i++) {
             if (headers[i].name.eq(Str{":method", 7}))
                 method = headers[i].value;
             else if (headers[i].name.eq(Str{":path", 5}))
@@ -1772,7 +1772,7 @@ template <typename Loop>
 void h2_dispatch_request(H2Dispatch<Loop>& d,
                          u32 stream_id,
                          const hpack::Header* headers,
-                         u32 nheaders,
+                         i64 nheaders,
                          bool end_stream) {
     if (d.close_after_process) return;
     if (auto* stream = d.conn->h2->find_stream(stream_id))
@@ -2198,10 +2198,14 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
 }
 
 template <typename Loop>
-void h2_on_headers_cb(
-    void* ctx, Http2Conn& /*c*/, u32 stream_id, const hpack::Header* hs, u32 n, bool end) {
+void h2_on_headers_cb(void* ctx,
+                      Http2Conn& /*c*/,
+                      Http2WireStreamId stream_id,
+                      const hpack::Header* hs,
+                      i64 n,
+                      bool end) {
     auto* d = static_cast<H2Dispatch<Loop>*>(ctx);
-    if (d->close_after_process) return;
+    if (d->close_after_process || n < 0 || n > Http2Conn::kMaxHeadersPerReq) return;
     h2_dispatch_request(*d, stream_id, hs, n, end);
 }
 

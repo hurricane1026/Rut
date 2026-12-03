@@ -77,9 +77,9 @@ struct Http2Conn {
     // points into engine scratch valid only for the call.
     using OnHeaders = void (*)(void* ctx,
                                Http2Conn& c,
-                               u32 stream_id,
+                               Http2WireStreamId stream_id,
                                const hpack::Header* headers,
-                               u32 nheaders,
+                               i64 nheaders,
                                bool end_stream);
     // Delivered per DATA frame (may be called multiple times per stream).
     using OnData =

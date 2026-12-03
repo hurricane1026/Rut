@@ -10692,7 +10692,7 @@ struct H2OwnerGateCapture {
 };
 
 static void h2_owner_gate_headers(
-    void* opaque, Http2Conn&, u32 stream_id, const hpack::Header*, u32, bool) {
+    void* opaque, Http2Conn&, Http2WireStreamId stream_id, const hpack::Header*, i64, bool) {
     auto* capture = static_cast<H2OwnerGateCapture*>(opaque);
     capture->headers_calls++;
     capture->last_stream = stream_id;

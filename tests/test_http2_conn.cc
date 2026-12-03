@@ -612,7 +612,7 @@ TEST(http2_websocket, version_and_owned_subprotocol_selection) {
 struct Capture {
     u32 headers_calls;
     u32 last_stream;
-    u32 nh;
+    i64 nh;
     bool end_stream;
     char names[16][64];
     u32 nlen[16];
@@ -632,13 +632,14 @@ struct Capture {
     void clear() { __builtin_memset(this, 0, sizeof(*this)); }
 };
 
-void on_headers(void* ctx, Http2Conn&, u32 sid, const hpack::Header* hs, u32 n, bool end_stream) {
+void on_headers(
+    void* ctx, Http2Conn&, Http2WireStreamId sid, const hpack::Header* hs, i64 n, bool end_stream) {
     auto* cap = static_cast<Capture*>(ctx);
     cap->headers_calls++;
     cap->last_stream = sid;
     cap->nh = n;
     cap->end_stream = end_stream;
-    for (u32 i = 0; i < n && i < 16; i++) {
+    for (i64 i = 0; i < n && i < 16; i++) {
         cap->nlen[i] = hs[i].name.len.value();
         for (u32 j = 0; j < hs[i].name.len.value() && j < 64; j++)
             cap->names[i][j] = hs[i].name.ptr[j];
@@ -667,10 +668,10 @@ void on_reset(void* ctx, Http2Conn&, u32 sid, Http2Error err) {
 struct CoalescedHeadLoop {};
 
 void on_coalesced_head_headers(
-    void* ctx, Http2Conn&, u32 sid, const hpack::Header* hs, u32 n, bool) {
+    void* ctx, Http2Conn&, Http2WireStreamId sid, const hpack::Header* hs, i64 n, bool) {
     auto* d = static_cast<H2Dispatch<CoalescedHeadLoop>*>(ctx);
     bool is_head = false;
-    for (u32 i = 0; i < n; i++)
+    for (i64 i = 0; i < n; i++)
         if (hs[i].name.eq({":method", 7})) is_head = hs[i].value.eq({"HEAD", 4});
     JitDispatchOutcome outcome{};
     if (is_head) {

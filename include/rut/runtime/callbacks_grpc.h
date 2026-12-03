@@ -543,7 +543,8 @@ inline bool grpc_idle_upstream_should_close(
 }
 template <typename Loop>
 void grpc_response_headers(
-    void* ctx, Http2Conn& h, u32 sid, const hpack::Header* hs, u32 n, bool end) {
+    void* ctx, Http2Conn& h, Http2WireStreamId sid, const hpack::Header* hs, i64 n, bool end) {
+    if (n < 0 || n > Http2Conn::kMaxHeadersPerReq) return;
     auto* dispatch = static_cast<GrpcClientDispatch<Loop>*>(ctx);
     auto* x = grpc_find(h, sid);
     if (!x) return;
@@ -553,7 +554,7 @@ void grpc_response_headers(
         u32 count = 0;
         bool accepted = false;
         bool status_seen = false;
-        for (u32 i = 0; i < n; ++i) {
+        for (i64 i = 0; i < n; ++i) {
             if (hs[i].name.eq({":status", 7})) {
                 if (hs[i].value.len.value() == 3 && hs[i].value.ptr[0] == '1') return;
                 status_seen = true;
@@ -572,7 +573,7 @@ void grpc_response_headers(
         }
         hpack::Header filtered[Http2Conn::kMaxHeadersPerReq];
         i64 filtered_n = 0;
-        for (u32 i = 0; i < n; ++i)
+        for (i64 i = 0; i < n; ++i)
             if (grpc_response_header_allowed(hs[i])) filtered[filtered_n++] = hs[i];
         // Preserve handshake-critical selection; user response mutations may
         // add ordinary fields but must not forge a subprotocol agreement.
@@ -648,7 +649,7 @@ void grpc_response_headers(
     u32 http_status = 0;
     bool content_type = false;
     bool invalid_content_length = false;
-    for (u32 i = 0; i < n; i++) {
+    for (i64 i = 0; i < n; i++) {
         if (hs[i].name.eq({":status", 7})) {
             if (hs[i].value.len.value() == 3 && hs[i].value.ptr[0] == '1') return;
             status = hs[i].value.eq({"200", 3});
@@ -700,7 +701,7 @@ void grpc_response_headers(
     hpack::Header filtered[Http2Conn::kMaxHeadersPerReq];
     i64 filtered_n = 0;
     const bool backend_terminal = end && grpc_has_status(hs, n);
-    for (u32 i = 0; i < n; i++) {
+    for (i64 i = 0; i < n; i++) {
         if (!grpc_response_header_allowed(hs[i])) continue;
         if (filtered_n < Http2Conn::kMaxHeadersPerReq) filtered[filtered_n++] = hs[i];
     }
@@ -739,7 +740,8 @@ void grpc_response_headers(
 }
 template <typename Loop>
 void grpc_response_trailers(
-    void* ctx, Http2Conn& h, u32 sid, const hpack::Header* hs, u32 n, bool) {
+    void* ctx, Http2Conn& h, Http2WireStreamId sid, const hpack::Header* hs, i64 n, bool) {
+    if (n < 0 || n > Http2Conn::kMaxHeadersPerReq) return;
     auto* dispatch = static_cast<GrpcClientDispatch<Loop>*>(ctx);
     auto* x = grpc_find(h, sid);
     if (!x) return;
@@ -751,7 +753,7 @@ void grpc_response_trailers(
     }
     hpack::Header filtered[Http2Conn::kMaxHeadersPerReq];
     u32 filtered_n = 0;
-    for (u32 i = 0; i < n; i++) {
+    for (i64 i = 0; i < n; i++) {
         if (hs[i].name.eq({"content-length", 14})) {
             x->failure = 13;
         }
@@ -1792,7 +1794,9 @@ void grpc_request_data(
 }
 
 template <typename Loop>
-void grpc_request_trailers(void* ctx, Http2Conn& h, u32 sid, const hpack::Header* hs, u32 n, bool) {
+void grpc_request_trailers(
+    void* ctx, Http2Conn& h, Http2WireStreamId sid, const hpack::Header* hs, i64 n, bool) {
+    if (n < 0 || n > Http2Conn::kMaxHeadersPerReq) return;
     auto* d = static_cast<H2Dispatch<Loop>*>(ctx);
     if constexpr (requires {
                       d->loop->grpc_upstreams;

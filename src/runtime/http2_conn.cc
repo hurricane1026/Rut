@@ -821,10 +821,8 @@ struct OutWriter {
     }
     constexpr i64 kHeaderCountLimit = Http2Conn::kMaxHeadersPerReq;
     range_int<0, kHeaderCountLimit + 1> admitted_count;
-    auto callback_count = Http2Conn::kMaxHeadersPerReq;
     if (!admitted_count.try_set(nh)) return Http2Error::CompressionError;
-    callback_count = admitted_count.to<decltype(callback_count)>();
-    if (c.on_headers) c.on_headers(c.cb_ctx, c, stream_id, hs, callback_count, end_stream);
+    if (c.on_headers) c.on_headers(c.cb_ctx, c, stream_id, hs, admitted_count.value(), end_stream);
     return Http2Error::NoError;
 }
 
@@ -860,14 +858,12 @@ struct OutWriter {
     Http2Stream* stream = c.find_stream(stream_id);
     constexpr i64 kHeaderCountLimit = Http2Conn::kMaxHeadersPerReq;
     range_int<0, kHeaderCountLimit + 1> admitted_count;
-    auto callback_count = Http2Conn::kMaxHeadersPerReq;
     if (!admitted_count.try_set(nh)) return Http2Error::CompressionError;
-    callback_count = admitted_count.to<decltype(callback_count)>();
     if (has_pseudo && !*has_pseudo && end_stream && stream &&
         (stream->state == Http2StreamState::Open ||
          stream->state == Http2StreamState::HalfClosedLocal) &&
         c.on_trailers)
-        c.on_trailers(c.cb_ctx, c, stream_id, hs, callback_count, true);
+        c.on_trailers(c.cb_ctx, c, stream_id, hs, admitted_count.value(), true);
     c.hdr_block_len = 0;
     c.cont_stream = 0;
     c.cont_discard = false;
