@@ -132,7 +132,7 @@ int main() {
         b.min_iterations(5000000);
         b.warmup(100000);
         b.print_header();
-        // Prefix integers and their encoded lengths use HPACK's existing u32 API.
+        // Prefix integers retain their bounded 32-bit value range.
         u8 enc[8];
         const auto enc_n = hpack::encode_integer(enc, 1337, 5, 0x00);
         b.run("encode_integer(1337)", [&] {
@@ -142,7 +142,7 @@ int main() {
             bench::do_not_optimize(out);
         });
         b.run("decode_u32_integer(1337)", [&] {
-            HpackInteger v = 0;
+            i64 v = 0;
             auto n = hpack::decode_u32_integer(enc, enc_n, 5, &v);
             bench::do_not_optimize(&n);
             bench::do_not_optimize(&v);

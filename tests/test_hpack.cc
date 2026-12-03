@@ -24,7 +24,7 @@ TEST(hpack_int, c1_1_small_value_5bit) {
     u32 n = hpack::encode_integer(buf, 10, 5, 0x00);
     CHECK_EQ(n, 1u);
     CHECK_EQ(buf[0], 0x0a);
-    u32 v = 0;
+    i64 v = 0;
     CHECK_EQ(hpack::decode_u32_integer(buf, n, 5, &v), 1u);
     CHECK_EQ(v, 10u);
 }
@@ -36,7 +36,7 @@ TEST(hpack_int, c1_2_multibyte_5bit) {
     CHECK_EQ(n, 3u);
     const u8 want[] = {0x1f, 0x9a, 0x0a};
     CHECK(bytes_eq(buf, want, 3));
-    u32 v = 0;
+    i64 v = 0;
     CHECK_EQ(hpack::decode_u32_integer(buf, n, 5, &v), 3u);
     CHECK_EQ(v, 1337u);
 }
@@ -47,7 +47,7 @@ TEST(hpack_int, c1_3_full_byte_prefix) {
     u32 n = hpack::encode_integer(buf, 42, 8, 0x00);
     CHECK_EQ(n, 1u);
     CHECK_EQ(buf[0], 0x2a);
-    u32 v = 0;
+    i64 v = 0;
     CHECK_EQ(hpack::decode_u32_integer(buf, n, 8, &v), 1u);
     CHECK_EQ(v, 42u);
 }
@@ -58,7 +58,7 @@ TEST(hpack_int, prefix_flag_bits_preserved) {
     u32 n = hpack::encode_integer(buf, 2, 6, 0xc0);
     CHECK_EQ(n, 1u);
     CHECK_EQ(buf[0], 0xc2);
-    u32 v = 0;
+    i64 v = 0;
     CHECK_EQ(hpack::decode_u32_integer(buf, n, 6, &v), 1u);
     CHECK_EQ(v, 2u);
 }
@@ -68,7 +68,7 @@ TEST(hpack_int, roundtrip_boundaries) {
     for (u32 k = 0; k < sizeof(vals) / sizeof(vals[0]); k++) {
         u8 buf[8];
         u32 n = hpack::encode_integer(buf, vals[k], 5, 0x00);
-        u32 v = 0;
+        i64 v = 0;
         CHECK_EQ(hpack::decode_u32_integer(buf, n, 5, &v), n);
         CHECK_EQ(v, vals[k]);
     }
@@ -77,7 +77,7 @@ TEST(hpack_int, roundtrip_boundaries) {
 TEST(hpack_int, decode_truncated_is_error) {
     // First octet says "continuation follows" but no more bytes.
     u8 buf[1] = {0x1f};
-    u32 v = 0;
+    i64 v = 0;
     CHECK_EQ(hpack::decode_u32_integer(buf, 1, 5, &v), 0u);
 }
 
@@ -85,7 +85,7 @@ TEST(hpack_int, rejects_invalid_prefix_width_without_publishing) {
     const u8 invalid_widths[] = {0, 9, 64, 255};
     for (const u8 width : invalid_widths) {
         u8 bytes[6] = {42};
-        u32 value = 123;
+        i64 value = 123;
         CHECK_EQ(hpack::decode_u32_integer(bytes, sizeof(bytes), width, &value), 0u);
         CHECK_EQ(value, 123u);
         CHECK_EQ(hpack::encode_integer(bytes, 1, width, 0), 0u);
@@ -93,10 +93,17 @@ TEST(hpack_int, rejects_invalid_prefix_width_without_publishing) {
     }
 }
 
+TEST(hpack_int, negative_length_preserves_output) {
+    const u8 input[] = {42};
+    i64 value = 123;
+    CHECK_EQ(hpack::decode_u32_integer(input, -1, 5, &value), 0);
+    CHECK_EQ(value, 123);
+}
+
 TEST(hpack_int, decode_overflow_is_error) {
     // A continuation that pushes the value past 32 bits must fail.
     u8 buf[] = {0x1f, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10};
-    u32 v = 0;
+    i64 v = 0;
     CHECK_EQ(hpack::decode_u32_integer(buf, sizeof(buf), 5, &v), 0u);
 }
 
@@ -217,8 +224,8 @@ TEST(hpack_string, plain_roundtrip) {
     u8 enc[32];
     u32 n = hpack::encode_string(enc, reinterpret_cast<const u8*>(s), 10);
     u8 out[32];
-    u32 out_len = 0;
-    u32 consumed = hpack::decode_string(enc, n, out, sizeof(out), &out_len);
+    i64 out_len = 0;
+    i64 consumed = hpack::decode_string(enc, n, out, sizeof(out), &out_len);
     CHECK_EQ(consumed, n);
     CHECK_EQ(out_len, 10u);
     CHECK(bytes_eq(out, reinterpret_cast<const u8*>(s), 10));
@@ -243,17 +250,27 @@ TEST(hpack_string, chooses_huffman_when_shorter) {
     CHECK_EQ(enc[0] & 0x7f, 12u);  // Huffman length
     CHECK_EQ(n, 13u);              // 1 header + 12 payload
     u8 out[32];
-    u32 out_len = 0;
+    i64 out_len = 0;
     CHECK_EQ(hpack::decode_string(enc, n, out, sizeof(out), &out_len), n);
     CHECK_EQ(out_len, 15u);
     CHECK(bytes_eq(out, reinterpret_cast<const u8*>(s), 15));
+}
+
+TEST(hpack_string, negative_spans_preserve_output) {
+    const u8 input[] = {1, 'a'};
+    u8 output[] = {0x5a};
+    i64 length = 123;
+    CHECK_EQ(hpack::decode_string(input, -1, output, 1, &length), 0);
+    CHECK_EQ(hpack::decode_string(input, 2, output, -1, &length), 0);
+    CHECK_EQ(length, 123);
+    CHECK_EQ(output[0], 0x5a);
 }
 
 TEST(hpack_string, decode_truncated_payload_is_error) {
     // Header claims length 5 but only 2 payload bytes follow.
     const u8 buf[] = {0x05, 'a', 'b'};
     u8 out[16];
-    u32 out_len = 0;
+    i64 out_len = 0;
     CHECK_EQ(hpack::decode_string(buf, sizeof(buf), out, sizeof(out), &out_len), 0u);
 }
 

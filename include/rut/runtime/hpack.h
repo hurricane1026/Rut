@@ -14,7 +14,7 @@ namespace rut::hpack {
 // number of bits the integer occupies in the first octet. Stores the value in
 // *out and returns the number of octets consumed. Returns 0 on error
 // (invalid prefix width, truncated input, or a value exceeding 32 bits).
-[[nodiscard]] u32 decode_u32_integer(const u8* in, u32 len, u8 prefix_bits, u32* out);
+[[nodiscard]] i64 decode_u32_integer(const u8* in, i64 len, u8 prefix_bits, i64* out);
 
 // Encode `value` with prefix_bits into out (needs up to 6 octets). prefix_top
 // supplies the high (8 - prefix_bits) flag bits OR'd into the first octet; its
@@ -50,7 +50,7 @@ namespace rut::hpack {
 // 7-bit-prefix length, then the data. Writes the literal (Huffman-decoded if
 // flagged) into out[0..cap), sets *out_len, and returns octets consumed from
 // `in`. Returns 0 on error (truncated, capacity overflow, bad Huffman).
-[[nodiscard]] u32 decode_string(const u8* in, u32 len, u8* out, u32 cap, u32* out_len);
+[[nodiscard]] i64 decode_string(const u8* in, i64 len, u8* out, i64 cap, i64* out_len);
 
 // Encode src[0..len) as a string literal into out, choosing Huffman iff it is
 // strictly shorter. out must hold worst case (len + 1 + integer prefix).

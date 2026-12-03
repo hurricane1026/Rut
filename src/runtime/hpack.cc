@@ -181,8 +181,8 @@ constexpr HuffFsm kFsm = build_fsm();
 
 }  // namespace
 
-[[nodiscard]] u32 decode_u32_integer(const u8* in, u32 len, u8 prefix_bits, u32* out) {
-    if (len == 0 || prefix_bits == 0 || prefix_bits > 8) return 0;
+[[nodiscard]] i64 decode_u32_integer(const u8* in, i64 len, u8 prefix_bits, i64* out) {
+    if (len <= 0 || !out || prefix_bits == 0 || prefix_bits > 8) return 0;
     // RUT_INTEGER_RANGE: the validated prefix is at most one octet.
     const u32 kMask = ~(~u32{0} << prefix_bits);
     u32 value = in[0] & kMask;
@@ -193,7 +193,7 @@ constexpr HuffFsm kFsm = build_fsm();
     // Continuation octets: 7 bits each, low-order first; high bit = "more".
     i64 acc = range_int{kMask}.template to<i64>();
     i64 shift = 0;
-    u32 i = 1;
+    i64 i = 1;
     while (true) {
         if (i >= len) return 0;  // truncated
         const u8 kB = in[i++];
@@ -204,7 +204,7 @@ constexpr HuffFsm kFsm = build_fsm();
         shift += 7;
         if (shift > 28) return 0;  // would overflow on next octet
     }
-    if (!range_int(acc).to(out)) return 0;
+    *out = acc;
     return i;
 }
 
@@ -292,26 +292,32 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
     return o;
 }
 
-[[nodiscard]] u32 decode_string(const u8* in, u32 len, u8* out, u32 cap, u32* out_len) {
-    if (len == 0) return 0;
+[[nodiscard]] i64 decode_string(const u8* in, i64 len, u8* out, i64 cap, i64* out_len) {
+    range_int<0, UINT32_MAX + 1LL> input_length;
+    range_int<0, UINT32_MAX + 1LL> output_capacity;
+    if (!input_length.try_set(len) || !output_capacity.try_set(cap) || len == 0 || !out_len)
+        return 0;
     const bool kHuffman = (in[0] & 0x80) != 0;
-    u32 slen = 0;
-    const u32 kHdr = decode_u32_integer(in, len, 7, &slen);
+    i64 slen = 0;
+    const i64 kHdr = decode_u32_integer(in, len, 7, &slen);
     if (kHdr == 0) return 0;
-    const auto kConsumed = range_int(kHdr) + range_int(slen);
-    if (kConsumed.value() > len) return 0;  // truncated payload
-    const u8* data = in + range_int{kHdr}.index();
+    range_int<0, UINT32_MAX + 1LL> decoded_length;
+    if (!decoded_length.try_set(slen)) return 0;
+    range_int<1, 7> header_length;
+    if (!header_length.try_set(kHdr)) return 0;
+    if (slen > (input_length - header_length).value()) return 0;
+    const u8* data = in + kHdr;
     if (kHuffman) {
-        // Preserve the wire decoder's historical signed 32-bit output limit.
-        const i64 kLimit = range_int{cap}.min(range_constant<INT32_MAX>()).value();
+        const i64 kLimit = output_capacity.min(range_constant<INT32_MAX>()).value();
         const i64 kN = huffman_decode(out, kLimit, data, slen);
-        if (!range_int(kN).to(out_len)) return 0;
+        if (kN < 0) return 0;
+        *out_len = kN;
     } else {
         if (slen > cap) return 0;
         for (i64 i = 0; i < slen; i++) out[i] = data[i];
         *out_len = slen;
     }
-    return kConsumed.min(range_int(len)).to<u32>();
+    return (header_length + decoded_length).value();
 }
 
 [[nodiscard]] i64 encode_string(u8* out, const u8* src, i64 len) {
@@ -514,10 +520,10 @@ void dyn_clear(DynamicTable& d) {
     return true;
 }
 
-[[nodiscard]] bool dyn_get(const DynamicTable& d, u32 i, Str* name, Str* value) {
-    if (d.nent > DynamicTable::kMaxEntries || i >= d.nent) return false;
+[[nodiscard]] bool dyn_get(const DynamicTable& d, i64 i, Str* name, Str* value) {
+    if (i < 0 || d.nent > DynamicTable::kMaxEntries || i >= d.nent) return false;
     const auto end = d.ents + range_int{d.nent}.index();
-    const DynamicTable::Entry& e = *(end - range_int{i}.index() - 1);
+    const DynamicTable::Entry& e = *(end - range_int{i}.max(range_constant<0>()).index() - 1);
     const auto offset = range_int{e.off};
     *name = Str{reinterpret_cast<const char*>(d.buf + offset.index()), e.nlen};
     *value =
@@ -530,8 +536,8 @@ constexpr auto kFirstDynamicIndex =
     range_int<kStaticCount, __int128_t{kStaticCount} + 1>{} + range_int<1, 2>{};
 
 // Resolve a 1-based HPACK index to (name,value). idx 1..61 = static.
-[[nodiscard]] bool resolve_full(const DynamicTable& d, u32 idx, Str* name, Str* value) {
-    if (idx == 0) return false;
+[[nodiscard]] bool resolve_full(const DynamicTable& d, i64 idx, Str* name, Str* value) {
+    if (idx <= 0) return false;
     using StaticIndex = range_int<1, range_int{kStaticCount}.template to<i64>() + 1>;
     StaticIndex index;
     if (index.try_set(idx)) {
@@ -540,11 +546,11 @@ constexpr auto kFirstDynamicIndex =
         *value = {e.value, e.vlen};
         return true;
     }
-    u32 offset;
-    return (range_int{idx} - kFirstDynamicIndex).to(&offset) && dyn_get(d, offset, name, value);
+    return dyn_get(
+        d, (range_int{idx}.max(range_constant<1>()) - kFirstDynamicIndex).value(), name, value);
 }
 
-[[nodiscard]] bool resolve_name(const DynamicTable& d, u32 idx, Str* name) {
+[[nodiscard]] bool resolve_name(const DynamicTable& d, i64 idx, Str* name) {
     Str value;
     return resolve_full(d, idx, name, &value);
 }
@@ -626,10 +632,10 @@ void DynamicTable::init(u32 settings_max) {
         const u8 kByte = in[pos];
         if (kByte & 0x80) {
             // §6.1 Indexed Header Field.
-            u32 idx = 0;
-            const u32 kC = decode_u32_integer(in + pos, input_length, 7, &idx);
+            i64 idx = 0;
+            const i64 kC = decode_u32_integer(in + pos, input_length, 7, &idx);
             if (kC == 0 || idx == 0) return false;
-            pos += range_int{kC}.template to<i64>();
+            pos += kC;
             Str name, value;
             if (!resolve_full(dyn, idx, &name, &value)) return false;
             if (hc >= max_headers) return false;
@@ -638,49 +644,54 @@ void DynamicTable::init(u32 settings_max) {
         }
         if (kByte & 0x20 && !(kByte & 0x40)) {
             // §6.3 Dynamic Table Size Update (001xxxxx).
-            u32 sz = 0;
-            const u32 kC = decode_u32_integer(in + pos, input_length, 5, &sz);
+            i64 sz = 0;
+            const i64 kC = decode_u32_integer(in + pos, input_length, 5, &sz);
             if (kC == 0 || sz > dyn.hard_max) return false;
-            pos += range_int{kC}.template to<i64>();
-            if (!dyn_set_max_size(dyn, sz)) return false;
+            pos += kC;
+            if (!dyn_set_max_size(dyn,
+                                  range_int{sz}
+                                      .min(range_int{dyn.hard_max})
+                                      .max(range_constant<0>())
+                                      .to<decltype(dyn.hard_max)>()))
+                return false;
             continue;
         }
         // Literal field: incremental indexing (§6.2.1, 0x40, 6-bit name index)
         // or without/never indexing (§6.2.2/§6.2.3, 4-bit name index).
         const bool kIncremental = (kByte & 0x40) != 0;
         const u8 kPrefix = kIncremental ? 6 : 4;
-        u32 nidx = 0;
-        const u32 kNc = decode_u32_integer(in + pos, input_length, kPrefix, &nidx);
+        i64 nidx = 0;
+        const i64 kNc = decode_u32_integer(in + pos, input_length, kPrefix, &nidx);
         if (kNc == 0) return false;
-        pos += range_int{kNc}.template to<i64>();
+        pos += kNc;
 
         Str name;
         if (nidx == 0) {
-            u32 nlen = 0;
+            i64 nlen = 0;
             u32 output_length;
             if (!range_int{input_size - pos}.to(&input_length) ||
                 !range_int{output_capacity - op}.to(&output_length))
                 return false;
-            const u32 kSc =
+            const i64 kSc =
                 decode_string(in + pos, input_length, out_buf + op, output_length, &nlen);
             if (kSc == 0) return false;
-            pos += range_int{kSc}.template to<i64>();
+            pos += kSc;
             name = {reinterpret_cast<const char*>(out_buf + op), nlen};
-            op += range_int{nlen}.template to<i64>();
+            op += nlen;
         } else if (!resolve_name(dyn, nidx, &name)) {
             return false;
         }
         // Value is always a literal string.
-        u32 vlen = 0;
+        i64 vlen = 0;
         u32 output_length;
         if (!range_int{input_size - pos}.to(&input_length) ||
             !range_int{output_capacity - op}.to(&output_length))
             return false;
-        const u32 kVc = decode_string(in + pos, input_length, out_buf + op, output_length, &vlen);
+        const i64 kVc = decode_string(in + pos, input_length, out_buf + op, output_length, &vlen);
         if (kVc == 0) return false;
-        pos += range_int{kVc}.template to<i64>();
+        pos += kVc;
         Str value = {reinterpret_cast<const char*>(out_buf + op), vlen};
-        op += range_int{vlen}.template to<i64>();
+        op += vlen;
 
         if (kIncremental) {
             // The name may alias dyn.buf (table reference); copy it into out_buf
