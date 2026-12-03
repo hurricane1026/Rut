@@ -117,9 +117,10 @@ struct SlicePool {
         return n > kMaxBulkSlices ? kMaxBulkSlices : n;
     }
 
-    u8* base = nullptr;         // mmap'd region: max_count * kSliceSize bytes
-    u32* free_stack = nullptr;  // mmap'd: free slice indices
-    u8* in_use_map = nullptr;   // mmap'd: 1 byte per slice (0=free, 1=in-use)
+    u8* base = nullptr;                      // mmap'd region: max_count * kSliceSize bytes
+    using PackedSliceIndex = u32;            // RUT_32BIT: ABI packed free-list index.
+    PackedSliceIndex* free_stack = nullptr;  // mmap'd: free slice indices
+    u8* in_use_map = nullptr;                // mmap'd: 1 byte per slice (0=free, 1=in-use)
     u32 free_top = 0;
     // Cached indices occupy the top cached_count entries of free_stack.
     // Untouched/discarded indices remain below them, so reuse prefers hot pages.
@@ -138,8 +139,8 @@ struct SlicePool {
     // written to, so idle/unused bulk capacity costs no physical memory.
     // Mapped on the first alloc_bulk(): pools that never relay a large body
     // (and init's allocation sequence) are unaffected. A failed map is sticky.
-    u8* bulk_base = nullptr;     // bulk_max_count * kBulkSliceSize bytes, or null
-    u32* bulk_free = nullptr;    // mmap'd: free bulk-buffer indices
+    u8* bulk_base = nullptr;                // bulk_max_count * kBulkSliceSize bytes, or null
+    PackedSliceIndex* bulk_free = nullptr;  // mmap'd: free bulk-buffer indices
     u64* bulk_in_use = nullptr;  // mmap'd bitmap: bit i set while bulk buffer i is borrowed
     u32 bulk_free_top = 0;
     // Like cached_count: the top bulk_cached_count entries of bulk_free are
@@ -337,15 +338,15 @@ struct SlicePool {
             return;
         }
         if (!free_stack || free_top >= max_count) return;
-        u32 idx;
+        SliceIndex idx;
         if (!try_slice_index<kSliceSize>(base, count, ptr, &idx)) return;
-        if (in_use_map && !in_use_map[idx]) return;  // double-free detection
-        if (in_use_map) in_use_map[idx] = 0;
+        if (in_use_map && !in_use_map[idx.index()]) return;  // double-free detection
+        if (in_use_map) in_use_map[idx.index()] = 0;
         if (cached_count < cache_limit) {
             // Preserve zero-filled reuse and clear the previous owner's bytes
             // even while the slice is idle, including bytes beyond buffer length.
             __builtin_memset(ptr, 0, kSliceSize);
-            free_stack[free_top++] = idx;
+            free_stack[free_top++] = idx.to<PackedSliceIndex>();
             ++cached_count;
             return;
         }
@@ -363,7 +364,7 @@ struct SlicePool {
         if (!(range_int{free_top} - range_int{cached_count}).to(&boundary))
             RUT_TRAP("SlicePool cached count exceeds free count");
         if (cached_count != 0) free_stack[free_top] = free_stack[boundary];
-        free_stack[boundary] = idx;
+        free_stack[boundary] = idx.to<PackedSliceIndex>();
         ++free_top;
     }
 
@@ -374,9 +375,9 @@ struct SlicePool {
     // MADV_DONTNEED need not zero the pages. Pure check; touches nothing.
     [[nodiscard]] bool bound_slice_valid([[maybe_unused]] const u8* ptr) const {
 #ifdef __linux__
-        u32 idx;
+        SliceIndex idx;
         return in_use_map && !is_bulk(ptr) && try_slice_index<kSliceSize>(base, count, ptr, &idx) &&
-               in_use_map[idx];
+               in_use_map[idx.index()];
 #else
         return false;
 #endif
@@ -478,11 +479,14 @@ private:
     static constexpr u32 kDeferredBodyClear = u32{1} << 31;
     static_assert(kMaxBulkSlices < kDeferredBodyClear);
 
-    template <u32 SliceBytes>
+    using SliceIndex = range_int<0, __int128_t{UINT32_MAX} + 1>;
+
+    template <i64 SliceBytes>
+        requires(SliceBytes >= 2)
     [[nodiscard]] static bool try_slice_index(const u8* region,
-                                              u32 slices,
+                                              i64 slices,
                                               const u8* ptr,
-                                              u32* out) {
+                                              SliceIndex* out) {
         if (region == nullptr || ptr == nullptr) return false;
         uintptr_t distance;
         if (sub_overflow(
@@ -490,7 +494,7 @@ private:
             distance % SliceBytes != 0)
             return false;
         const auto index = bounded_quotient<SliceBytes>(distance);
-        return index.to_u64() < slices && index.to(out);
+        return index.value() < slices && out->try_set(index.value());
     }
 
     void clear_bulk_bytes(u8* ptr, u32 dirty) {
@@ -575,10 +579,10 @@ private:
         range_int<0, __int128_t{kBulkSliceSize} + 1> bounded_dirty;
         if (!bounded_dirty.try_set(written)) bounded_dirty = range_constant<kBulkSliceSize>();
         BulkDirtyExtent dirty = bounded_dirty.to<BulkDirtyExtent>();
-        u32 idx;
+        SliceIndex idx;
         if (!try_slice_index<kBulkSliceSize>(bulk_base, bulk_max_count, ptr, &idx)) return;
-        u64& word = bulk_in_use[idx >> 6];
-        const u64 bit = u64{1} << (idx & 63u);
+        u64& word = bulk_in_use[idx.divided_by<64>().index()];
+        const u64 bit = u64{1} << bounded_remainder<64>(idx.to_u64()).value();
         if ((word & bit) == 0) return;  // double-free detection
         word &= ~bit;
         --study_bulk_borrowed;
@@ -594,10 +598,10 @@ private:
                 // Every chain borrower starts with len=offset=0 and preserves
                 // this high-water mark until a scrubbed loan or discard.
                 __builtin_memcpy(ptr, &dirty, sizeof(dirty));
-                bulk_free[bulk_free_top++] = idx | kDeferredBodyClear;
+                bulk_free[bulk_free_top++] = idx.to<PackedSliceIndex>() | kDeferredBodyClear;
             } else {
                 clear_bulk_bytes(ptr, dirty);
-                bulk_free[bulk_free_top++] = idx;
+                bulk_free[bulk_free_top++] = idx.to<PackedSliceIndex>();
             }
             ++bulk_cached_count;
             if (bulk_cached_count > study_bulk_peak_cached)
@@ -616,7 +620,7 @@ private:
         if (!(range_int{bulk_free_top} - range_int{bulk_cached_count}).to(&boundary))
             RUT_TRAP("SlicePool cached bulk count exceeds free count");
         if (bulk_cached_count != 0) bulk_free[bulk_free_top] = bulk_free[boundary];
-        bulk_free[boundary] = idx;
+        bulk_free[boundary] = idx.to<PackedSliceIndex>();
         ++bulk_free_top;
     }
 
