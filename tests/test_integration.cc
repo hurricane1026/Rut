@@ -4943,7 +4943,7 @@ TEST(partial_send, real_epollout_completion) {
     const u32 kExpectedSendLen = sizeof(fill_data);
 
     // add_send tries immediate send — may be partial or EAGAIN
-    backend.add_send(fds[0], 0, fill_data, kExpectedSendLen);
+    REQUIRE(backend.add_send(fds[0], 0, fill_data, kExpectedSendLen));
     backend.pause_recv(0, true);
     if (backend.send_state[0].remaining == 0) {
         SKIP("socketpair buffered the full payload; send-wait EPOLLOUT preservation not exercised");
@@ -5013,7 +5013,7 @@ TEST(partial_send, socketpair_full_send) {
 
     // Small payload — immediate full send
     conn.send_buf.write(reinterpret_cast<const u8*>("OK"), 2);
-    backend.add_send(fds[0], 0, conn.send_buf.data(), conn.send_buf.len());
+    REQUIRE(backend.add_send(fds[0], 0, conn.send_buf.data(), conn.send_buf.len()));
 
     IoEvent events[8];
     u32 n = backend.wait(events, 8, &conn, 1);
@@ -5055,7 +5055,7 @@ TEST(partial_send, send_to_closed_peer) {
     conn.send_buf.write(reinterpret_cast<const u8*>("data"), 4);
 
     // send to closed peer — may succeed (kernel buffers) or fail with EPIPE/ECONNRESET
-    backend.add_send(fds[0], 0, conn.send_buf.data(), conn.send_buf.len());
+    REQUIRE(backend.add_send(fds[0], 0, conn.send_buf.data(), conn.send_buf.len()));
 
     IoEvent events[8];
     u32 n = backend.wait(events, 8, &conn, 1);
@@ -5103,12 +5103,12 @@ TEST(partial_send, epollout_no_pending_switches_to_epollin) {
 
     // Do a small immediate send — completes fully, send_state.remaining stays 0
     conn.send_buf.write(reinterpret_cast<const u8*>("hi"), 2);
-    backend.add_send(fds[0], 0, conn.send_buf.data(), conn.send_buf.len());
+    REQUIRE(backend.add_send(fds[0], 0, conn.send_buf.data(), conn.send_buf.len()));
 
     // Drain the synthetic completion
     IoEvent events[8];
     if (backend.pending_count > 0) {
-        backend.wait(events, 8, &conn, 1);
+        CHECK_EQ(backend.wait(events, 8, &conn, 1), 1u);
     }
 
     // send_state should have remaining == 0 after full immediate send
@@ -5170,7 +5170,7 @@ TEST(partial_send, non_tls_send_completes_with_smaller_conn_table) {
     conn.send_buf.write(fill_data, sizeof(fill_data));
     const u32 kExpectedSendLen = conn.send_buf.len();
 
-    backend.add_send(fds[0], kConnId, conn.send_buf.data(), conn.send_buf.len());
+    REQUIRE(backend.add_send(fds[0], kConnId, conn.send_buf.data(), conn.send_buf.len()));
 
     IoEvent events[16];
     bool got_full_send = false;
@@ -5495,12 +5495,17 @@ TEST(epoll_wait_boundary, pending_is_lifo_bounded_and_kernel_ready_wins_after_qu
     EpollBackend backend;
     REQUIRE(backend.init(0, -1).has_value());
 
-    // max_events == 0 is a true no-op, including the fairness state.
+    // Rejected bounds leave the pending completion and fairness state intact.
     backend.pending_completions[0] = {9, 9, 0, 0, IoEventType::Recv, 0, 0, 0};
     backend.pending_count = 1;
     backend.pending_streak = 3;
     IoEvent event{};
     CHECK_EQ(backend.wait(&event, 0, nullptr, 0), 0u);
+    CHECK_EQ(backend.wait(&event, -1, nullptr, 0), 0u);
+    CHECK_EQ(backend.wait(&event, 1, nullptr, -1), 0u);
+    CHECK_EQ(backend.wait(&event, 1, nullptr, 0, -1), 0u);
+    const auto kTooLong = range_constant<INT32_MAX>() + range_constant<1>();
+    CHECK_EQ(backend.wait(&event, 1, nullptr, 0, kTooLong.value()), 0u);
     CHECK_EQ(backend.pending_count, 1u);
     CHECK_EQ(backend.pending_streak, 3u);
     backend.pending_count = 0;

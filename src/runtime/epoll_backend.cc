@@ -1150,18 +1150,22 @@ void EpollBackend::cancel_accept() {
     }
 }
 
-u32 EpollBackend::wait(
-    IoEvent* events, u32 max_events, Connection* conns, u32 max_conns, u32 maintenance_timeout_ms) {
-    if (max_events == 0) return 0;
+[[nodiscard]] i64 EpollBackend::wait(
+    IoEvent* events, i64 max_events, Connection* conns, i64 max_conns, i64 maintenance_timeout_ms) {
+    if (max_events <= 0 || max_conns < 0) return 0;
+    const bool infinite_wait = maintenance_timeout_ms == kInfiniteWait;
+    range_int<0, __int128_t{INT32_MAX} + 1> finite_timeout;
+    if (!infinite_wait && !finite_timeout.try_set(maintenance_timeout_ms)) return 0;
+    const int native_timeout = infinite_wait ? -1 : finite_timeout.to<int>();
 
-    auto pop_pending = [&](Connection* pending_conns, u32 pending_max_conns) -> u32 {
+    auto pop_pending = [&]() -> i64 {
         while (pending_count > 0) {
             IoEvent candidate = pending_completions[--pending_count];
             if (io_event_is_upstream(candidate.type) &&
                 (candidate.conn_id >= connection_capacity ||
                  active_upstream_episode[candidate.conn_id] != candidate.upstream_episode ||
-                 pending_conns == nullptr || candidate.conn_id >= pending_max_conns ||
-                 pending_conns[candidate.conn_id].upstream_episode != candidate.upstream_episode))
+                 conns == nullptr || candidate.conn_id >= max_conns ||
+                 conns[candidate.conn_id].upstream_episode != candidate.upstream_episode))
                 continue;
             events[0] = {};
             events[0] = candidate;
@@ -1178,7 +1182,7 @@ u32 EpollBackend::wait(
     if (pending_count == 0) {
         pending_streak = 0;
     } else if (pending_streak < kPendingBurstQuota) {
-        return pop_pending(conns, max_conns);
+        return pop_pending();
     }
 
     u32 r;
@@ -1187,25 +1191,22 @@ u32 EpollBackend::wait(
             const bool probe_pending = pending_count > 0;
             i32 harvested;
             for (;;) {
-                const i32 timeout_ms = probe_pending ? 0
-                                       : maintenance_timeout_ms == ~u32{0}
-                                           ? -1
-                                           : static_cast<i32>(maintenance_timeout_ms);
+                const int timeout_ms = probe_pending ? 0 : native_timeout;
                 harvested = epoll_wait(epoll_fd, ready, kReadyBatch, timeout_ms);
                 if (harvested >= 0) break;
                 // A finite maintenance wait represents a caller-owned deadline.
                 // Let the caller recompute its remaining time after a signal.
-                if (errno == EINTR && !probe_pending && maintenance_timeout_ms == ~u32{0}) continue;
+                if (errno == EINTR && !probe_pending && infinite_wait) continue;
                 if (probe_pending) {
                     pending_streak = 0;
-                    return pop_pending(conns, max_conns);
+                    return pop_pending();
                 }
                 return 0;
             }
             if (harvested == 0) {
                 if (probe_pending) {
                     pending_streak = 0;
-                    return pop_pending(conns, max_conns);
+                    return pop_pending();
                 }
                 return 0;
             }

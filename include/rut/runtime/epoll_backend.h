@@ -2,6 +2,7 @@
 
 #include "core/expected.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/connection_capacity.h"
@@ -275,11 +276,13 @@ struct EpollBackend {
 
     // Wait for events, perform I/O, return completion events.
     // conns + max_conns: connection table for recv into Connection::recv_buf.
-    u32 wait(IoEvent* events,
-             u32 max_events,
-             Connection* conns,
-             u32 max_conns,
-             u32 maintenance_timeout_ms = ~u32{0});
+    // Keep the scheduler's infinite-wait sentinel distinct from finite timeouts.
+    static constexpr i64 kInfiniteWait = range_constant<UINT32_MAX>().value();
+    [[nodiscard]] i64 wait(IoEvent* events,
+                           i64 max_events,
+                           Connection* conns,
+                           i64 max_conns,
+                           i64 maintenance_timeout_ms = kInfiniteWait);
 
     // Shutdown and close fds.
     void shutdown();

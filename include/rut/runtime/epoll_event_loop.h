@@ -391,11 +391,8 @@ public:
             const i64 wait_ms = can_block ? this->background_timer_wait_ms(
                                                 fetch_busy ? 10 : this->kBackgroundInfiniteWait)
                                           : 0;
-            range_int<0, __int128_t{UINT32_MAX} + 1> bounded_wait;
-            const BackgroundWaitMilliseconds backend_wait_ms =
-                bounded_wait.try_set(wait_ms) ? bounded_wait.to<BackgroundWaitMilliseconds>() : 0;
-            const auto n = backend.wait(
-                events, kMaxEventsPerWait, conns, connection_capacity, backend_wait_ms);
+            const auto n =
+                backend.wait(events, kMaxEventsPerWait, conns, connection_capacity, wait_ms);
             if (can_block) this->finish_background_wait();
             dispatch_batch(events, n);
             poll_command();
@@ -1239,10 +1236,10 @@ public:
         }
     }
 
-    void dispatch_batch(const IoEvent* events, u32 count) {
+    void dispatch_batch(const IoEvent* events, i64 count) {
         const bool was_dispatching = dispatching_event_batch_;
         dispatching_event_batch_ = true;
-        for (u32 i = 0; i < count; i++) {
+        for (i64 i = 0; i < count; i++) {
             dispatch(events[i]);
         }
         dispatching_event_batch_ = was_dispatching;
