@@ -26,15 +26,20 @@ namespace rut::simd {
     return end;
 }
 
-u32 scan_uri(const u8* buf, u32 pos, u32 end, u32* canon_end_out) {
-    u32 canon_end = end;
+[[nodiscard]] i64 scan_uri(const u8* buf,
+                           ScanExtent position,
+                           ScanExtent limit,
+                           i64* canon_end_out) {
+    const i64 end = limit.value();
+    i64 pos = position.value();
+    i64 canon_end = end;
     while (pos < end) {
         u8 b = buf[pos];
         if (b == ' ') {
             *canon_end_out = (canon_end != end) ? canon_end : pos;
             return pos;
         }
-        if (!kUriTable[b]) return static_cast<u32>(-1);
+        if (!kUriTable[b]) return -1;
         if ((b == '?' || b == '#') && canon_end == end) canon_end = pos;
         pos++;
     }

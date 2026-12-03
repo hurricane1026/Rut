@@ -101,8 +101,12 @@ static inline u64 neon_movemask(uint8x16_t v) {
     return end;
 }
 
-u32 scan_uri(const u8* buf, u32 pos_in, u32 end, u32* canon_end_out) {
-    i64 pos = pos_in;
+[[nodiscard]] i64 scan_uri(const u8* buf,
+                           ScanExtent position,
+                           ScanExtent limit,
+                           i64* canon_end_out) {
+    const i64 end = limit.value();
+    i64 pos = position.value();
     const uint8x16_t vsp = vdupq_n_u8(' ');
     const uint8x16_t v21 = vdupq_n_u8(0x21);
     const uint8x16_t v7f = vdupq_n_u8(0x7F);
@@ -110,9 +114,9 @@ u32 scan_uri(const u8* buf, u32 pos_in, u32 end, u32* canon_end_out) {
     const uint8x16_t vq = vdupq_n_u8('?');
     const uint8x16_t vh = vdupq_n_u8('#');
 
-    u32 canon_end = end;  // sentinel: '?'/'#' not yet found
+    i64 canon_end = end;  // sentinel: '?'/'#' not yet found
 
-    while (pos + 16 <= static_cast<i64>(end)) {
+    while (pos + 16 <= end) {
         uint8x16_t chunk = vld1q_u8(buf + pos);
         uint8x16_t sp_match = vceqq_u8(chunk, vsp);
         uint8x16_t high = vcgeq_u8(chunk, v80);
@@ -130,31 +134,31 @@ u32 scan_uri(const u8* buf, u32 pos_in, u32 end, u32* canon_end_out) {
             const u32 sp_byte = static_cast<u32>(__builtin_ctzll(sp_mask)) >> 2;
             const u64 pre_sp_nibbles = sp_byte == 0 ? 0 : ~(~0ULL << (sp_byte * 4));
             const u64 real_bad = bad_mask & pre_sp_nibbles & ~sp_mask;
-            if (real_bad) return static_cast<u32>(-1);
+            if (real_bad) return -1;
             if (canon_end == end) {
                 const u64 qf_before_sp = qf_mask & pre_sp_nibbles;
                 canon_end = qf_before_sp
                                 ? static_cast<u32>(
                                       pos + static_cast<i64>(__builtin_ctzll(qf_before_sp) >> 2))
-                                : static_cast<u32>(pos + static_cast<i64>(sp_byte));
+                                : (pos + range_int{sp_byte}.to<i64>());
             }
             *canon_end_out = canon_end;
-            return static_cast<u32>(pos + static_cast<i64>(sp_byte));
+            return (pos + range_int{sp_byte}.to<i64>());
         }
-        if (bad_mask) return static_cast<u32>(-1);
+        if (bad_mask) return -1;
         if (qf_mask && canon_end == end) {
-            canon_end = static_cast<u32>(pos + static_cast<i64>(__builtin_ctzll(qf_mask) >> 2));
+            canon_end = (pos + range_int{__builtin_ctzll(qf_mask) >> 2}.to<i64>());
         }
         pos += 16;
     }
-    while (pos < static_cast<i64>(end)) {
+    while (pos < end) {
         u8 b = buf[pos];
         if (b == ' ') {
             *canon_end_out = (canon_end != end) ? canon_end : pos;
-            return static_cast<u32>(pos);
+            return pos;
         }
-        if (!kUriTable[b]) return static_cast<u32>(-1);
-        if ((b == '?' || b == '#') && canon_end == end) canon_end = static_cast<u32>(pos);
+        if (!kUriTable[b]) return -1;
+        if ((b == '?' || b == '#') && canon_end == end) canon_end = pos;
         pos++;
     }
     *canon_end_out = canon_end;

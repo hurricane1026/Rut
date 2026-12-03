@@ -90,23 +90,35 @@ TEST(Util, ScanHeaderValueUsesSignedInvalidSentinel) {
     CHECK_EQ(simd::scan_header_value(bad, range_constant<0>(), range_constant<17>()), -1);
 }
 
+TEST(Util, ScanUriPreservesCanonicalOutputOnInvalidByte) {
+    constexpr u8 invalid[] = "/hello\001bad rest";
+    i64 canonical = 91;
+    CHECK_EQ(simd::scan_uri(
+                 invalid, range_constant<0>(), range_constant<sizeof(invalid) - 1>(), &canonical),
+             -1);
+    CHECK_EQ(canonical, 91);
+    constexpr u8 valid[] = "/abcdefghijklmnop?q=x rest";
+    CHECK_EQ(
+        simd::scan_uri(valid, range_constant<0>(), range_constant<sizeof(valid) - 1>(), &canonical),
+        21);
+    CHECK_EQ(canonical, 17);
+}
+
 TEST(Util, ScanUriNoSpaceReturnsEnd) {
     const u8 uri[] = "/hello/world?mode=fast";
-    u32 canon_end = 0xffffffffu;
-    CHECK_EQ(simd::scan_uri(uri,
-                            0,
-                            static_cast<u32>(__builtin_strlen(reinterpret_cast<const char*>(uri))),
-                            &canon_end),
-             static_cast<u32>(__builtin_strlen(reinterpret_cast<const char*>(uri))));
+    i64 canon_end = -1;
+    CHECK_EQ(
+        simd::scan_uri(uri, range_constant<0>(), range_constant<sizeof(uri) - 1>(), &canon_end),
+        range_constant<sizeof(uri) - 1>().value());
     CHECK_EQ(canon_end, 12u);
 }
 
 TEST(Util, ScanUriNoSpaceWithoutQueryReturnsEnd) {
     const u8 uri[] = "/hello/world";
-    u32 canon_end = 0xffffffffu;
-    const u32 len = static_cast<u32>(__builtin_strlen(reinterpret_cast<const char*>(uri)));
-    CHECK_EQ(simd::scan_uri(uri, 0, len, &canon_end), len);
-    CHECK_EQ(canon_end, len);
+    i64 canon_end = -1;
+    constexpr auto len = range_constant<sizeof(uri) - 1>();
+    CHECK_EQ(simd::scan_uri(uri, range_constant<0>(), len, &canon_end), len.value());
+    CHECK_EQ(canon_end, len.value());
 }
 
 // ============================================================================

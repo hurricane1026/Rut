@@ -73,8 +73,7 @@ namespace rut::simd {
         if (cr_mask | bad_mask) {
             if (cr_mask) {
                 u32 cr_pos = static_cast<u32>(__builtin_ctz(cr_mask));
-                u32 real_bad =
-                    (bad_mask & static_cast<u32>(range_int{1u << cr_pos}.to<i64>() - 1)) & ~cr_mask;
+                const u64 real_bad = (bad_mask & ~(~u64{0} << cr_pos)) & ~cr_mask;
                 if (real_bad) return -1;
                 return pos + range_int{cr_pos}.to<i64>();
             }
@@ -91,17 +90,21 @@ namespace rut::simd {
     return end;
 }
 
-u32 scan_uri(const u8* buf, u32 pos_in, u32 end, u32* canon_end_out) {
-    i64 pos = pos_in;
+[[nodiscard]] i64 scan_uri(const u8* buf,
+                           ScanExtent position,
+                           ScanExtent limit,
+                           i64* canon_end_out) {
+    const i64 end = limit.value();
+    i64 pos = position.value();
     const __m256i vsp = _mm256_set1_epi8(' ');
     const __m256i v21 = _mm256_set1_epi8(0x21);
     const __m256i v7f = _mm256_set1_epi8(0x7F);
     const __m256i vq = _mm256_set1_epi8('?');
     const __m256i vh = _mm256_set1_epi8('#');
 
-    u32 canon_end = end;  // sentinel: '?'/'#' not yet found
+    i64 canon_end = end;  // sentinel: '?'/'#' not yet found
 
-    while (pos + 32 <= static_cast<i64>(end)) {
+    while (pos + 32 <= end) {
         __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(buf + pos));
         u32 sp_mask = static_cast<u32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, vsp)));
         u32 bad_mask = static_cast<u32>(_mm256_movemask_epi8(
@@ -111,33 +114,32 @@ u32 scan_uri(const u8* buf, u32 pos_in, u32 end, u32* canon_end_out) {
 
         if (sp_mask) {
             u32 sp_pos = static_cast<u32>(__builtin_ctz(sp_mask));
-            u32 pre_sp = static_cast<u32>(static_cast<i64>(1u << sp_pos) - 1);
-            u32 real_bad = (bad_mask & pre_sp) & ~sp_mask;
-            if (real_bad) return static_cast<u32>(-1);
+            const u64 pre_sp = ~(~u64{0} << sp_pos);
+            const u64 real_bad = (bad_mask & pre_sp) & ~sp_mask;
+            if (real_bad) return -1;
             if (canon_end == end) {
-                u32 qf_before_sp = qf_mask & pre_sp;
-                canon_end =
-                    qf_before_sp
-                        ? static_cast<u32>(pos + static_cast<i64>(__builtin_ctz(qf_before_sp)))
-                        : static_cast<u32>(pos + static_cast<i64>(sp_pos));
+                const u64 qf_before_sp = qf_mask & pre_sp;
+                canon_end = qf_before_sp
+                                ? (pos + range_int{__builtin_ctzll(qf_before_sp)}.to<i64>())
+                                : (pos + range_int{sp_pos}.to<i64>());
             }
             *canon_end_out = canon_end;
-            return static_cast<u32>(pos + static_cast<i64>(sp_pos));
+            return (pos + range_int{sp_pos}.to<i64>());
         }
-        if (bad_mask) return static_cast<u32>(-1);
+        if (bad_mask) return -1;
         if (qf_mask && canon_end == end) {
-            canon_end = static_cast<u32>(pos + static_cast<i64>(__builtin_ctz(qf_mask)));
+            canon_end = (pos + range_int{__builtin_ctz(qf_mask)}.to<i64>());
         }
         pos += 32;
     }
-    while (pos < static_cast<i64>(end)) {
+    while (pos < end) {
         u8 b = buf[pos];
         if (b == ' ') {
             *canon_end_out = (canon_end != end) ? canon_end : pos;
-            return static_cast<u32>(pos);
+            return pos;
         }
-        if (!kUriTable[b]) return static_cast<u32>(-1);
-        if ((b == '?' || b == '#') && canon_end == end) canon_end = static_cast<u32>(pos);
+        if (!kUriTable[b]) return -1;
+        if ((b == '?' || b == '#') && canon_end == end) canon_end = pos;
         pos++;
     }
     *canon_end_out = canon_end;

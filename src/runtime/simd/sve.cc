@@ -72,14 +72,18 @@ namespace rut::simd {
     return end;
 }
 
-u32 scan_uri(const u8* buf, u32 pos_in, u32 end, u32* canon_end_out) {
-    i64 pos = pos_in;
+[[nodiscard]] i64 scan_uri(const u8* buf,
+                           ScanExtent position,
+                           ScanExtent limit,
+                           i64* canon_end_out) {
+    const i64 end = limit.value();
+    i64 pos = position.value();
     u32 vl = static_cast<u32>(svcntb());
-    u32 canon_end = end;  // sentinel: '?'/'#' not yet found
+    i64 canon_end = end;  // sentinel: '?'/'#' not yet found
 
-    while (pos < static_cast<i64>(end)) {
-        u32 remaining = static_cast<u32>(static_cast<i64>(end) - pos);
-        svbool_t pred = svwhilelt_b8(static_cast<u32>(0), remaining);
+    while (pos < end) {
+        const i64 remaining = end - pos;
+        svbool_t pred = svwhilelt_b8(range_constant<0>().value(), remaining);
         svuint8_t chunk = svld1_u8(pred, buf + pos);
 
         svbool_t sp_match = svcmpeq(pred, chunk, static_cast<u8>(' '));
@@ -92,15 +96,15 @@ u32 scan_uri(const u8* buf, u32 pos_in, u32 end, u32* canon_end_out) {
                                     svcmpeq(pred, chunk, static_cast<u8>('#')));
 
         if (svptest_any(pred, svorr_z(pred, svorr_z(pred, sp_match, bad), qf_match))) {
-            i64 scan_end = pos + static_cast<i64>(remaining < vl ? remaining : vl);
+            i64 scan_end = pos + (remaining < vl ? remaining : vl);
             for (i64 i = pos; i < scan_end; i++) {
                 u8 b = buf[i];
                 if (b == ' ') {
                     *canon_end_out = (canon_end != end) ? canon_end : i;
-                    return static_cast<u32>(i);
+                    return i;
                 }
-                if (!kUriTable[b]) return static_cast<u32>(-1);
-                if ((b == '?' || b == '#') && canon_end == end) canon_end = static_cast<u32>(i);
+                if (!kUriTable[b]) return -1;
+                if ((b == '?' || b == '#') && canon_end == end) canon_end = i;
             }
         }
         pos += range_int{vl}.to<i64>();

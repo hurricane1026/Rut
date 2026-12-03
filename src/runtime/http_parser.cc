@@ -387,27 +387,29 @@ using Http1ScanLength = range_int<0, __int128_t{UINT32_MAX} + 1>;
     // tunnel setup) can still see the original target.
     {
         u32 uri_start = pos;
-        u32 canon_end = 0;
-        u32 uri_end = simd::scan_uri(buf, pos, len, &canon_end);
-        if (uri_end == UINT32_MAX) return ParseStatus::Error;
+        i64 scanned_canon_end = 0;
+        simd::ScanExtent uri_end;
+        if (!uri_end.try_set(
+                simd::scan_uri(buf, range_int{pos}, range_int{len}, &scanned_canon_end)))
+            return ParseStatus::Error;
+        simd::ScanExtent canon_end;
+        if (!canon_end.try_set(scanned_canon_end)) return ParseStatus::Error;
         if (UNLIKELY(uri_end >= len)) goto maybe_incomplete;
         u32 uri_length;
-        if (UNLIKELY(uri_end == uri_start ||
-                     !(range_int(uri_end) - range_int(uri_start)).to(&uri_length)))
+        if (UNLIKELY(uri_end == uri_start || !(uri_end - range_int(uri_start)).to(&uri_length)))
             return ParseStatus::Error;
         req->path = {reinterpret_cast<const char*>(buf + range_int{uri_start}.index()), uri_length};
-        for (i64 i = uri_start; i < range_int{uri_end}.template to<i64>(); i++)
-            req->target_has_fragment |= buf[i] == '#';
+        for (i64 i = uri_start; i < uri_end.value(); i++) req->target_has_fragment |= buf[i] == '#';
         if (buf[uri_start] == '/') {
             u32 canonical_length;
-            if (UNLIKELY(canon_end > uri_end ||
-                         !(range_int(canon_end) - range_int(uri_start)).to(&canonical_length)))
+            if (UNLIKELY(canon_end.value() > uri_end.value() ||
+                         !(canon_end - range_int(uri_start)).to(&canonical_length)))
                 return ParseStatus::Error;
             req->path_canon = finalize_path_canonical(
                 reinterpret_cast<const char*>(buf + range_int{uri_start}.index()),
                 canonical_length);
         }
-        pos = (range_int(uri_end) + range_int<1, 2>{}).min(range_int(len)).to<u32>();
+        pos = (uri_end + range_int<1, 2>{}).min(range_int(len)).to<decltype(pos)>();
     }
 
     // Version + CRLF
