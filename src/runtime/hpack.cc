@@ -601,17 +601,18 @@ void DynamicTable::init(u32 settings_max) {
 
 [[nodiscard]] bool decode_header_block(DynamicTable& dyn,
                                        const u8* in,
-                                       u32 len,
+                                       i64 len,
                                        u8* out_buf,
-                                       u32 out_cap,
+                                       i64 out_cap,
                                        Header* headers,
-                                       u32 max_headers,
-                                       u32* count) {
-    const i64 input_size = range_int{len}.template to<i64>();
-    const i64 output_capacity = range_int{out_cap}.template to<i64>();
+                                       i64 max_headers,
+                                       i64* count) {
+    if (len < 0 || out_cap < 0 || max_headers < 0 || !count) return false;
+    const i64 input_size = len;
+    const i64 output_capacity = out_cap;
     i64 pos = 0;
     i64 op = 0;  // out_buf write cursor
-    u32 hc = 0;
+    i64 hc = 0;
     while (pos < input_size) {
         u32 input_length;
         if (!range_int{input_size - pos}.to(&input_length)) return false;
