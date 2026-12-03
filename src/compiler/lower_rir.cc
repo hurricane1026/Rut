@@ -5860,9 +5860,10 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         // presence bool can only reference locals declared before it, so one
         // forward pass closes the sets — including chains like an alias of an
         // alias or a bool derived from a stored presence bool).
-        auto build_carrier_info = [&](u32 local_index) -> RecoveryScan::CarrierInfo {
+        auto build_carrier_info = [&](i64 local_index) -> RecoveryScan::CarrierInfo {
             RecoveryScan::CarrierInfo ci{};
-            if (local_index < MirFunction::kMaxLocals) ci.alias[local_index] = true;
+            range_int<0, range_constant<MirFunction::kMaxLocals>().value()> index;
+            if (index.try_set(local_index)) ci.alias[index.index()] = true;
             for (u32 li = 0; li < mir.functions[i].locals.len; li++) {
                 const auto& lc = mir.functions[i].locals[li];
                 if (lc.ref_index >= MirFunction::kMaxLocals || lc.ref_index == local_index)
@@ -5879,9 +5880,12 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             }
             return ci;
         };
-        auto is_dominating_recovery = [&](u32 bi, const RecoveryScan::CarrierInfo& ci) -> bool {
-            if (!linearly_dominated[bi]) return false;
-            const auto& term = mir.functions[i].blocks[bi].term;
+        auto is_dominating_recovery = [&](i64 bi, const RecoveryScan::CarrierInfo& ci) -> bool {
+            range_int<0, range_constant<MirFunction::kMaxBlocks>().value()> index;
+            if (!index.try_set(bi) || bi >= mir.functions[i].blocks.len ||
+                !linearly_dominated[index.index()])
+                return false;
+            const auto& term = mir.functions[i].blocks[index.index()].term;
             if (RecoveryScan::is_guard_condition(&term.cond, ci)) return true;
             if (term.use_cmp && RecoveryScan::is_guard_condition(&term.lhs, ci)) return true;
             return false;
@@ -5896,11 +5900,12 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         auto all_error_paths_safe = [&](const RecoveryScan::CarrierInfo& ci) -> bool {
             i8 memo[MirFunction::kMaxBlocks];
             for (u32 bi = 0; bi < MirFunction::kMaxBlocks; bi++) memo[bi] = -1;
-            auto rec = [&](auto&& self, u32 bi) -> bool {
-                if (bi >= mir.functions[i].blocks.len) return false;
-                if (memo[bi] != -1) return memo[bi] == 1;
-                memo[bi] = 0;  // revisit-while-computing reads as false
-                const auto& block = mir.functions[i].blocks[bi];
+            auto rec = [&](auto&& self, i64 bi) -> bool {
+                range_int<0, range_constant<MirFunction::kMaxBlocks>().value()> index;
+                if (!index.try_set(bi) || bi >= mir.functions[i].blocks.len) return false;
+                if (memo[index.index()] != -1) return memo[index.index()] == 1;
+                memo[index.index()] = 0;  // revisit-while-computing reads as false
+                const auto& block = mir.functions[i].blocks[index.index()];
                 const auto& term = block.term;
                 bool covered = false;
                 // Effects execute whenever their owning block is selected. A
@@ -5938,7 +5943,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                            term.yield_next_state <= mir.functions[i].waits.len) {
                     covered = self(self, mir.functions[i].resume_blocks[term.yield_next_state]);
                 }
-                memo[bi] = covered ? 1 : 0;
+                memo[index.index()] = covered ? 1 : 0;
                 return covered;
             };
             return mir.functions[i].blocks.len > 0 && rec(rec, 0);
