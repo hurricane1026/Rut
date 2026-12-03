@@ -143,31 +143,32 @@ u32 scan_uri(const u8* buf, u32 pos_in, u32 end, u32* canon_end_out) {
     return end;
 }
 
-u32 scan_header_name(const u8* buf, u32 pos_in, u32 end) {
-    i64 pos = pos_in;
+[[nodiscard]] i64 scan_header_name(const u8* buf, ScanExtent position, ScanExtent limit) {
+    const i64 end = limit.value();
+    i64 pos = position.value();
     const __m256i vcolon = _mm256_set1_epi8(':');
 
-    while (pos + 32 <= static_cast<i64>(end)) {
+    while (pos + 32 <= end) {
         __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(buf + pos));
         u32 mask = static_cast<u32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, vcolon)));
         if (mask) {
             u32 colon_pos = static_cast<u32>(__builtin_ctz(mask));
             for (i64 j = pos; j < pos + static_cast<i64>(colon_pos); j++) {
-                if (!kTokenTable[buf[j]]) return static_cast<u32>(-1);
+                if (!kTokenTable[buf[j]]) return -1;
             }
-            return static_cast<u32>(pos + static_cast<i64>(colon_pos));
+            return pos + range_int{colon_pos}.to<i64>();
         }
         for (i64 j = pos; j < pos + 32; j++) {
-            if (!kTokenTable[buf[j]]) return static_cast<u32>(-1);
+            if (!kTokenTable[buf[j]]) return -1;
         }
         pos += 32;
     }
-    while (pos < static_cast<i64>(end)) {
-        if (buf[pos] == ':') return static_cast<u32>(pos);
-        if (!kTokenTable[buf[pos]]) return static_cast<u32>(-1);
+    while (pos < end) {
+        if (buf[pos] == ':') return pos;
+        if (!kTokenTable[buf[pos]]) return -1;
         pos++;
     }
-    return static_cast<u32>(-1);
+    return -1;
 }
 
 }  // namespace rut::simd

@@ -448,8 +448,10 @@ using Http1ScanLength = range_int<0, __int128_t{UINT32_MAX} + 1>;
 
         // Header name — inline fast path
         u32 name_start = pos;
-        const auto colon_pos = range_int{simd::scan_header_name(buf, pos, len)};
-        if (UNLIKELY(colon_pos == UINT32_MAX)) goto maybe_incomplete;
+        simd::ScanExtent colon_pos;
+        if (UNLIKELY(
+                !colon_pos.try_set(simd::scan_header_name(buf, range_int{pos}, range_int{len}))))
+            goto maybe_incomplete;
         u32 name_len;
         if (UNLIKELY(colon_pos == name_start || !(colon_pos - range_int{name_start}).to(&name_len)))
             return ParseStatus::Error;
@@ -720,8 +722,10 @@ static inline void match_connection_response(const u8* val,
 
         // Header name
         u32 name_start = pos;
-        const auto colon_pos = range_int{simd::scan_header_name(buf, pos, len)};
-        if (UNLIKELY(colon_pos == UINT32_MAX)) goto maybe_incomplete;
+        simd::ScanExtent colon_pos;
+        if (UNLIKELY(
+                !colon_pos.try_set(simd::scan_header_name(buf, range_int{pos}, range_int{len}))))
+            goto maybe_incomplete;
         u32 name_len;
         if (UNLIKELY(colon_pos == name_start || !(colon_pos - range_int{name_start}).to(&name_len)))
             return ParseStatus::Error;

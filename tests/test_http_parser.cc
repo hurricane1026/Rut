@@ -70,6 +70,16 @@ TEST(Util, FindHeaderEndHandlesShortAndResumedSpans) {
     CHECK_EQ(simd::find_header_end(wire, range_constant<24>(), range_constant<24>()), 0);
 }
 
+TEST(Util, ScanHeaderNameUsesSignedInvalidSentinel) {
+    constexpr u8 good[] = "abcdefghijklmnop: value";
+    constexpr u8 bad[] = "abcdefghijklmn p: value";
+    CHECK_EQ(simd::scan_header_name(nullptr, range_constant<0>(), range_constant<0>()), -1);
+    CHECK_EQ(simd::scan_header_name(good, range_constant<0>(), range_constant<16>()), -1);
+    CHECK_EQ(simd::scan_header_name(good, range_constant<0>(), range_constant<17>()), 16);
+    CHECK_EQ(simd::scan_header_name(good, range_constant<16>(), range_constant<17>()), 16);
+    CHECK_EQ(simd::scan_header_name(bad, range_constant<0>(), range_constant<17>()), -1);
+}
+
 TEST(Util, ScanUriNoSpaceReturnsEnd) {
     const u8 uri[] = "/hello/world?mode=fast";
     u32 canon_end = 0xffffffffu;

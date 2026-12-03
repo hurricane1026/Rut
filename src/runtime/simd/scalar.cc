@@ -40,13 +40,15 @@ u32 scan_uri(const u8* buf, u32 pos, u32 end, u32* canon_end_out) {
     return end;
 }
 
-u32 scan_header_name(const u8* buf, u32 pos, u32 end) {
+[[nodiscard]] i64 scan_header_name(const u8* buf, ScanExtent position, ScanExtent limit) {
+    const i64 end = limit.value();
+    i64 pos = position.value();
     while (pos < end) {
         if (buf[pos] == ':') return pos;
-        if (!kTokenTable[buf[pos]]) return static_cast<u32>(-1);
+        if (!kTokenTable[buf[pos]]) return -1;
         pos++;
     }
-    return static_cast<u32>(-1);
+    return -1;
 }
 
 }  // namespace rut::simd

@@ -28,7 +28,7 @@ u32 scan_header_value(const u8* buf, u32 pos, u32 end);
 u32 scan_uri(const u8* buf, u32 pos, u32 end, u32* canon_end_out);
 
 // Scan header name: find ':' while validating token chars.
-// Returns position of ':', or (u32)-1 on invalid/not found.
-u32 scan_header_name(const u8* buf, u32 pos, u32 end);
+// Returns position of ':', or -1 on invalid/not found.
+[[nodiscard]] i64 scan_header_name(const u8* buf, ScanExtent position, ScanExtent end);
 
 }  // namespace rut::simd
