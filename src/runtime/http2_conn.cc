@@ -307,23 +307,6 @@ namespace {
 }
 
 namespace {
-// Render an unsigned value as decimal into buf (max 10 digits); returns length.
-[[nodiscard]] u32 u32_to_dec(u32 v, char* buf) {
-    if (v == 0) {
-        buf[0] = '0';
-        return 1;
-    }
-    char tmp[10];
-    u32 n = 0;
-    while (v > 0) {
-        tmp[n++] = last_decimal_digit(v);
-        v /= 10;
-    }
-    u32 remaining = n;
-    for (u32 i = 0; remaining > 0; ++i) buf[i] = tmp[--remaining];
-    return n;
-}
-
 [[nodiscard]] u32 i64_to_dec(i64 v, char* buf) {
     if (v < 0) return 0;
     if (v == 0) {
@@ -353,7 +336,7 @@ namespace {
                                                    const hpack::Header* hdrs,
                                                    u32 nhdrs,
                                                    const u8* body,
-                                                   u32 body_len,
+                                                   i64 body_len,
                                                    bool headers_only,
                                                    bool end_stream,
                                                    i64 advertised_length = -1) {
@@ -380,10 +363,9 @@ namespace {
     // 0 (→ the caller answers 502).
     // Room the trailing content-length line needs when there's a body, reserved
     // during the loop so the loop can't fill hblock and then overflow on the CL.
+    if (body_len < 0) return 0;
     const bool has_content_length = body_len > 0 || (headers_only && advertised_length >= 0);
-    const i64 cl_value = headers_only && advertised_length >= 0
-                             ? advertised_length
-                             : range_int{body_len}.template to<i64>();
+    const i64 cl_value = headers_only && advertised_length >= 0 ? advertised_length : body_len;
     const i64 kClReserve = has_content_length ? 14 + 19 + hpack_field_overhead(14, 19) : 0;
     for (u32 i = 0; i < nhdrs; i++) {
         range_int<0, UINT32_MAX + 1LL> name_len;
@@ -427,7 +409,7 @@ namespace {
     }
     if (has_content_length) {
         char clbuf[19];
-        const u32 kClLen = headers_only ? i64_to_dec(cl_value, clbuf) : u32_to_dec(body_len, clbuf);
+        const u32 kClLen = i64_to_dec(cl_value, clbuf);
         if (kClLen == 0) return 0;
         const auto field_size = range_int<14, 15>{} + range_int{kClLen};
         const i64 kWorst = hb + field_size.template to<i64>() + hpack_field_overhead(14, kClLen);
@@ -439,11 +421,10 @@ namespace {
     }
 
     const bool kEndOnHeaders = headers_only ? end_stream : (body_len == 0);
-    const auto data_size_with_header = kFrameHeader + range_int{body_len};
-    const i64 kNeed =
-        kFrameHeader.value() + hb +
-        (!headers_only && body_len > 0 ? data_size_with_header.template to<i64>() : 0);
     if (!headers_only && body_len > kMaxAllowedFrameSize) return 0;
+    const i64 data_size_with_header = kFrameHeader.value() + body_len;
+    const i64 kNeed =
+        kFrameHeader.value() + hb + (!headers_only && body_len > 0 ? data_size_with_header : 0);
     if (kNeed > out_cap) return 0;
     range_int<0, sizeof(hblock) + 1> header_bytes;
     if (!header_bytes.try_set(hb)) return 0;
@@ -459,8 +440,10 @@ namespace {
     for (u32 i = 0; i < header_bytes.to<u32>(); i++) block[i] = hblock[i];
     const auto headers_size = kFrameHeader + header_bytes;
     if (headers_only || body_len == 0) return headers_size.value();
+    u32 wire_body_len = 0;
+    if (!range_int{body_len}.to(&wire_body_len)) return 0;
     const auto data_size = range_int{http2_write_data(
-        out + headers_size.index(), stream_id, body, body_len, /*end_stream=*/true)};
+        out + headers_size.index(), stream_id, body, wire_body_len, /*end_stream=*/true)};
     return (headers_size + data_size).value();
 }
 
@@ -471,7 +454,7 @@ namespace {
                                                u16 status,
                                                const hpack::Header* hdrs,
                                                u32 nhdrs,
-                                               u32 body_len,
+                                               i64 body_len,
                                                bool end_stream) {
     if (body_len != 0 && end_stream) return 0;
     auto staged = enc;
@@ -515,7 +498,7 @@ namespace {
                                        const hpack::Header* hdrs,
                                        u32 nhdrs,
                                        const u8* body,
-                                       u32 body_len) {
+                                       i64 body_len) {
     auto staged = enc;
     const i64 n = http2_write_response_impl(
         out, out_cap, staged, stream_id, status, hdrs, nhdrs, body, body_len, false, false);

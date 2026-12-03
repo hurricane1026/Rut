@@ -308,7 +308,7 @@ using Http2WireStreamId = u32;  // RUT_32BIT: PROTOCOL HTTP/2 stream identifier 
                                        const hpack::Header* hdrs,
                                        u32 nhdrs,
                                        const u8* body,
-                                       u32 body_len);
+                                       i64 body_len);
 
 [[nodiscard]] i64 http2_write_response_headers(u8* out,
                                                i64 out_cap,
@@ -317,7 +317,7 @@ using Http2WireStreamId = u32;  // RUT_32BIT: PROTOCOL HTTP/2 stream identifier 
                                                u16 status,
                                                const hpack::Header* hdrs,
                                                u32 nhdrs,
-                                               u32 body_len,
+                                               i64 body_len,
                                                bool end_stream);
 
 [[nodiscard]] i64 http2_write_head_response_headers(u8* out,
