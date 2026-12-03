@@ -1529,9 +1529,9 @@ void format_response_with_body(Connection& conn,
 // no effective header remains to suppress the normal text/plain default.
 struct ResponseHeaderKV {
     const char* key_data;
-    u32 key_len;
+    i64 key_len;
     const char* value_data;
-    u32 value_len;
+    i64 value_len;
 };
 // `headers_only` omits the successful-response body, for either staged-body
 // ownership or HEAD; `fallback_headers_only` carries HEAD semantics into overflow.
@@ -4567,12 +4567,10 @@ inline bool collect_effective_response_headers(const Connection& conn,
         }
         if (!remove) {
             if (*out_count >= capacity) return false;
-            u32 name_len = 0;
-            u32 value_len = 0;
-            if (!range_int(mutation.name.len.value()).to(&name_len) ||
-                !range_int(mutation.value.len.value()).to(&value_len))
-                return false;
-            out[(*out_count)++] = {mutation.name.ptr, name_len, mutation.value.ptr, value_len};
+            out[(*out_count)++] = {mutation.name.ptr,
+                                   mutation.name.len.value(),
+                                   mutation.value.ptr,
+                                   mutation.value.len.value()};
         }
     }
     return true;

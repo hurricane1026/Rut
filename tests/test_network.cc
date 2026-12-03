@@ -37324,6 +37324,19 @@ TEST(metadata, ordinary_head_formatters_keep_representation_length_without_body)
     }
 }
 
+TEST(metadata, response_header_signed_lengths_fail_closed) {
+    for (const i64 invalid : {-1LL, (1LL << 32) + 1}) {
+        Connection conn;
+        conn.reset();
+        u8 storage[256]{};
+        conn.send_buf.bind(storage, sizeof(storage));
+        const ResponseHeaderKV headers[] = {{"X-Test", 6, "x", invalid}};
+        CHECK_FALSE(format_response_with_body_and_headers(conn, 200, "ok", 2, headers, 1, true));
+        CHECK_EQ(conn.resp_status, 500u);
+        CHECK_FALSE(conn.keep_alive);
+    }
+}
+
 TEST(local_response_persistence, exact_request_boundary_matrix) {
     SmallLoop loop;
     loop.setup();

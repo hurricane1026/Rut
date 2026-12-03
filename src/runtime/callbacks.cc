@@ -1014,7 +1014,9 @@ void format_response_with_body(Connection& conn,
 // baked into that loop. `N` includes the trailing NUL, so we subtract
 // one to get the byte length.
 template <u32 N>
-static bool header_name_eq_literal_ci(const char* data, u32 len, const char (&literal)[N]) {
+[[nodiscard]] static bool header_name_eq_literal_ci(const char* data,
+                                                    i64 len,
+                                                    const char (&literal)[N]) {
     return http_header_name_eq_ci(data, len, literal, N - 1);
 }
 
@@ -1126,10 +1128,15 @@ bool format_response_with_body_and_headers(Connection& conn,
         sizeof("Content-Type: text/plain; charset=utf-8\r\n") - 1;
     constexpr u32 kConnKeepAliveLine = 24;  // "Connection: keep-alive\r\n"
     constexpr u32 kConnCloseLine = 19;      // "Connection: close\r\n"
-    u32 remaining = conn.send_buf.capacity_u32();
+    i64 remaining = conn.send_buf.capacity();
     bool fits = true;
-    auto reserve = [&](u32 bytes) {
-        if (fits) fits = (range_int(remaining) - range_int(bytes)).to(&remaining);
+    auto reserve = [&](i64 bytes) {
+        if (!fits) return;
+        if (bytes < 0 || bytes > remaining) {
+            fits = false;
+            return;
+        }
+        remaining -= bytes;
     };
     reserve(kStatusLineFixed);
     reserve(reason_len);
