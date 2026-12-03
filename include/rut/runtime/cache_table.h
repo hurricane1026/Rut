@@ -50,6 +50,7 @@ struct CacheTable {
     static constexpr i64 kMappedSlotEnd = 1LL << 32;
     using SlotCount = range_int<0, kMappedSlotEnd>;
     using SetCount = range_int<0, kMappedSlotEnd / kWays>;
+    using RoundedCapacity = range_int<0, kMappedSlotEnd + 1>;
 
     Slot* slots = nullptr;  // mmap'd; value-zeroed = all-empty
     SlotCount slot_count;   // power of two, >= kWays, or zero when empty
@@ -59,9 +60,11 @@ struct CacheTable {
     // capacity == slot count, rounded UP to the next power of two (min 4).
     // Provisioning headroom (e.g. 2× the expected key count) is the
     // declarer's job — the table never grows.
-    // The result may be 2^32, even though the request itself is a u32.
-    [[nodiscard]] static constexpr auto round_capacity(u32 requested) {
-        const auto count = range_int{requested}.max(range_constant<kWays>()) - range_constant<1>();
+    // Zero denotes a request outside the supported range. Rounding may yield 2^32.
+    [[nodiscard]] static constexpr RoundedCapacity round_capacity(i64 requested) {
+        SlotCount input;
+        if (!input.try_set(requested)) return {};
+        const auto count = input.max(range_constant<kWays>()) - range_constant<1>();
         u64 bits = count.to_u64();
         bits |= bits >> 1;
         bits |= bits >> 2;
@@ -71,10 +74,11 @@ struct CacheTable {
         return bounded_remainder<kMappedSlotEnd>(bits) + range_constant<1>();
     }
 
-    bool init(u32 requested_capacity, u64 mix_seed) {
+    [[nodiscard]] bool init(i64 requested_capacity, u64 mix_seed) {
         destroy();
+        const auto rounded = round_capacity(requested_capacity);
         SlotCount count;
-        if (!count.try_set(round_capacity(requested_capacity).value())) return false;
+        if (rounded == 0 || !count.try_set(rounded.value())) return false;
         const auto bytes = count.scaled_by<sizeof(Slot)>();
         size_t native_size = 0;
         if (!bytes.try_to_unsigned(&native_size)) return false;
@@ -101,15 +105,15 @@ struct CacheTable {
 
     // Seeded multiply-mix (splitmix64 finalizer shape). Forced non-zero so
     // 0 stays the empty-slot sentinel.
-    static u64 mix(u32 key, u64 mix_seed) {
-        u64 h = (range_int{key}.to_u64() ^ mix_seed) * 0x9E3779B97F4A7C15ull;
+    [[nodiscard]] static u64 mix(u64 key, u64 mix_seed) {
+        u64 h = (key ^ mix_seed) * 0x9E3779B97F4A7C15ull;
         h ^= h >> 29;
         h *= 0xBF58476D1CE4E5B9ull;
         h ^= h >> 32;
         return h == 0 ? 1 : h;
     }
 
-    KeyHash hash_key(u32 key) const { return KeyHash{mix(key, seed)}; }
+    [[nodiscard]] KeyHash hash_key(u64 key) const { return KeyHash{mix(key, seed)}; }
 
     [[nodiscard]] auto set_index(KeyHash hash) const {
         // Adding 2^32 keeps the mask nonnegative without changing its low bits.
@@ -118,7 +122,7 @@ struct CacheTable {
         return bounded_remainder<kMappedSlotEnd>(hash.value & mask.to_u64());
     }
 
-    bool get(u32 key, i64* out) const {
+    [[nodiscard]] bool get(u64 key, i64* out) const {
         if (slots == nullptr) return false;
         const KeyHash hash = hash_key(key);
         Slot* set = slots + set_index(hash).scaled_by<kWays>().index();
@@ -131,7 +135,7 @@ struct CacheTable {
         return false;
     }
 
-    void set(u32 key, i64 value) {
+    void set(u64 key, i64 value) {
         if (slots == nullptr) return;
         const KeyHash hash = hash_key(key);
         Slot* set = slots + set_index(hash).scaled_by<kWays>().index();
@@ -255,7 +259,7 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
             const u64 a = reinterpret_cast<u64>(&reg);
             const u64 b = reinterpret_cast<u64>(&reg.seed);
             const auto folded = bounded_remainder<(u64{1} << 32)>(a ^ (a >> 32));
-            s = CacheTable::mix(folded.to<u32>(), b ^ clock_seed);
+            s = CacheTable::mix(folded.to_u64(), b ^ clock_seed);
         }
         reg.seed.store(s, std::memory_order_relaxed);
     }

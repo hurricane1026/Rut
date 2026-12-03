@@ -19,6 +19,8 @@ static_assert(!supports_hash_arithmetic<decltype(CacheTable::Slot::key_hash)>);
 static_assert(CacheTable::round_capacity(1u << 31) == (1u << 31));
 static_assert(CacheTable::round_capacity((1u << 31) + 1u).value() == (1LL << 32));
 static_assert(CacheTable::round_capacity(UINT32_MAX).value() == (1LL << 32));
+static_assert(CacheTable::round_capacity(-1) == 0);
+static_assert(CacheTable::round_capacity(CacheTable::kMappedSlotEnd) == 0);
 
 TEST(cache_table, capacity_rounds_up_to_pow2_min_4) {
     CHECK_EQ(CacheTable::round_capacity(1).value(), 4u);
@@ -72,6 +74,21 @@ TEST(cache_table, four_way_evicts_min_value_slot) {
     REQUIRE(t.get(5, &v));
     CHECK_EQ(v, 80);
     t.destroy();
+}
+
+TEST(cache_table, distinct_keys_keep_their_upper_bits) {
+    CacheTable table{};
+    REQUIRE(table.init(4, 7));
+    constexpr u64 low = UINT32_MAX;
+    constexpr u64 high = UINT64_MAX;
+    table.set(low, 11);
+    table.set(high, 22);
+    i64 value = 0;
+    REQUIRE(table.get(low, &value));
+    CHECK_EQ(value, 11);
+    REQUIRE(table.get(high, &value));
+    CHECK_EQ(value, 22);
+    table.destroy();
 }
 
 TEST(cache_table, seed_changes_slot_assignment) {
