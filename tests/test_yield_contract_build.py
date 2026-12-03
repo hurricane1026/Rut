@@ -116,12 +116,18 @@ def main():
                   source=source)
             probe.unlink()
         for before, after in [
-            ("raw_offset > capacity", "static_cast<u32>(raw_offset) > capacity"),
-            ("if (add_overflow(kOffset, count, &kEnd)) return false;",
-             "kEnd = kOffset + count;"),
-            ("if (kEnd > capacity) return false;", "if (kEnd >= capacity) return false;"),
-            ("if (kEnd > node_dirty) node_dirty = kEnd;", "node_dirty = kEnd;"),
-            ("if (kEnd > tail_dirty) tail_dirty = kEnd;", "tail_dirty = kEnd;"),
+            ("offset.try_set(raw_offset)", "offset.try_set(static_cast<u32>(raw_offset))"),
+            ("const auto end = offset + bounded_count;",
+             "const auto end = range_int{static_cast<u32>(offset.value() + bounded_count.value())};"),
+            ("accepted_end.try_set_at_most(end, bounded_capacity)",
+             "accepted_end.try_set(end.value())"),
+            ("accepted_end.try_set_at_most(end, bounded_capacity)",
+             "(accepted_end.try_set_at_most(end, bounded_capacity) &&"
+             " end.value() != bounded_capacity.value())"),
+            ("if (physical_end > *node_dirty) *node_dirty = physical_end;",
+             "*node_dirty = physical_end;"),
+            ("if (physical_end > *tail_dirty) *tail_dirty = physical_end;",
+             "*tail_dirty = physical_end;"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/response_body_chain.h", before, after)
             check(compiler, root, overlay, "Direct receive violates physical write extent contract",
