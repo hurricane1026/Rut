@@ -2320,7 +2320,7 @@ inline bool fixed_upload_head_after_host_precise_progress_is_stable(
 // length. While the combined owner is live, these bytes must still match the
 // retained origin body; the Buffer length intentionally remains header-only.
 inline bool response_read_deadline_combined_send_frame_is_stable(const Connection& c) {
-    const u32 header_len = c.response_header_buf.len();
+    const auto header_len = range_int{c.response_header_buf.len()};
     const i64 body_len = c.response_read_deadline_post_commit_declared_body;
     const i64 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
     if (c.response_read_deadline_post_commit_phase !=
@@ -2333,13 +2333,12 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
         header_len == 0 || body_len <= 0 || raw_header_end <= 0 ||
         c.response_header_buf.data() == nullptr || c.upstream_recv_buf.data() == nullptr ||
         header_len > c.response_header_buf.capacity() ||
-        body_len > c.response_header_buf.capacity() - range_int{header_len}.template to<i64>() ||
-        raw_header_end == 0 || raw_header_end > c.upstream_recv_buf.capacity() ||
+        body_len > c.response_header_buf.capacity() - header_len.value() || raw_header_end == 0 ||
+        raw_header_end > c.upstream_recv_buf.capacity() ||
         body_len > c.upstream_recv_buf.capacity() - (raw_header_end))
         return false;
 
-    const i64 header = range_int{header_len}.template to<i64>();
-    const i64 send_len_i64 = header + body_len;
+    const i64 send_len_i64 = header_len.value() + body_len;
     const i64 retained_len_i64 = raw_header_end + body_len;
     if (send_len_i64 > UINT32_MAX || retained_len_i64 > UINT32_MAX) return false;
     range_int<0, __int128_t{UINT32_MAX} + 1> send_len_bounded;
@@ -2365,7 +2364,7 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
            c.response_read_deadline_send_upstream_episode ==
                c.response_read_deadline_post_commit_episode &&
            c.response_read_deadline_send_owner_generation != 0 &&
-           __builtin_memcmp(c.response_header_buf.data() + range_int{header_len}.template to<i64>(),
+           __builtin_memcmp(c.response_header_buf.data() + header_len.index(),
                             c.upstream_recv_buf.data() + static_cast<i64>(raw_header_end),
                             body_len) == 0;
 }
@@ -2573,14 +2572,13 @@ inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
         const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
         const i64 inflight = c.response_read_deadline_post_commit_inflight_body;
         const i64 declared = c.response_read_deadline_post_commit_declared_body;
-        const u32 header_len = c.response_header_buf.len();
-        const i64 header = range_int{header_len}.template to<i64>();
+        const i64 header_len = c.response_header_buf.len();
         if (selected < 0 || submitted < 0 || completed < 0 || inflight < 0 || declared < 0 ||
             completed > submitted || submitted > selected || submitted > declared ||
             selected > declared || inflight > submitted - completed ||
             selected > c.response_read_deadline_post_commit_origin_received ||
-            c.resp_body_mode != BodyMode::ContentLength || c.resp_body_sent < header ||
-            c.resp_body_sent - header != submitted)
+            c.resp_body_mode != BodyMode::ContentLength || c.resp_body_sent < header_len ||
+            c.resp_body_sent - header_len != submitted)
             return false;
         const i64 remaining =
             c.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded
