@@ -9,6 +9,7 @@ struct SlicePoolBackend;
 using SliceArena = Arena<SlicePoolBackend>;
 // Generated and native HTTP handler/helper calls carry request length as LLVM i32.
 using JitRequestLength = u32;  // RUT_32BIT: ABI generated HTTP handler request-length argument.
+using JitStringLength = u32;   // RUT_32BIT: ABI generated helper i32 string-length output slot.
 struct CacheLocalState;
 struct CacheNotifyMessage;
 enum class CacheNotifyApplyResult : u8;
@@ -80,16 +81,16 @@ rut::i32 rut_helper_net_error(void* connection);
 // Extract request path from raw HTTP request.
 // Sets *out_ptr and *out_len to the path string (points into req_data).
 void rut_helper_req_path(const rut::u8* req_data,
-                         rut::u32 req_len,
+                         rut::JitRequestLength req_len,
                          const char** out_ptr,
-                         rut::u32* out_len);
+                         rut::JitStringLength* out_len);
 
 // Extract request path without query or fragment suffix from raw HTTP request.
 // Sets *out_ptr and *out_len to a string view pointing into req_data.
 void rut_helper_req_path_only(const rut::u8* req_data,
-                              rut::u32 req_len,
+                              rut::JitRequestLength req_len,
                               const char** out_ptr,
-                              rut::u32* out_len);
+                              rut::JitStringLength* out_len);
 
 // Expose only the immutable, verified handshake identity owned by this
 // downstream connection; absent for cleartext and ordinary server TLS.
@@ -110,24 +111,26 @@ void rut_helper_req_tls_client_cert_sha256(void* conn,
 // Returns an empty string if headers are incomplete, Content-Length is absent,
 // or req_data does not contain the full declared body yet.
 void rut_helper_req_body(const rut::u8* req_data,
-                         rut::u32 req_len,
+                         rut::JitRequestLength req_len,
                          const char** out_ptr,
-                         rut::u32* out_len);
+                         rut::JitStringLength* out_len);
 
 // Extract the HTTP version token from the request line as "HTTP/1.0",
 // "HTTP/1.1", or an empty string when parsing fails.
 void rut_helper_req_http_version(const rut::u8* req_data,
-                                 rut::u32 req_len,
+                                 rut::JitRequestLength req_len,
                                  const char** out_ptr,
-                                 rut::u32* out_len);
+                                 rut::JitStringLength* out_len);
 
 // Read parsed request flags. flag=0 returns keep-alive, flag=1 returns chunked,
 // flag=2 returns whether Content-Length was present, flag=3 returns HTTP/1.0,
 // flag=4 returns HTTP/1.1.
-rut::u8 rut_helper_req_flag(const rut::u8* req_data, rut::JitRequestLength req_len, rut::u8 flag);
+[[nodiscard]] rut::u8 rut_helper_req_flag(const rut::u8* req_data,
+                                          rut::JitRequestLength req_len,
+                                          rut::u8 flag);
 
 // Extract HTTP method from raw request. Returns HttpMethod enum value.
-rut::u8 rut_helper_req_method(const rut::u8* req_data, rut::JitRequestLength req_len);
+[[nodiscard]] rut::u8 rut_helper_req_method(const rut::u8* req_data, rut::JitRequestLength req_len);
 
 // Look up a request header by name (case-insensitive).
 // Returns Optional(Str): *out_has_value = 1 if found, 0 if not.

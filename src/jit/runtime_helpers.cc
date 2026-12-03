@@ -262,7 +262,10 @@ extern "C" void rut_helper_req_tls_client_cert_sha256(void* conn,
     *out_len = sizeof(connection->tls_client_cert_sha256);
 }
 
-void rut_helper_req_path(const u8* req_data, u32 req_len, const char** out_ptr, u32* out_len) {
+void rut_helper_req_path(const u8* req_data,
+                         JitRequestLength req_len,
+                         const char** out_ptr,
+                         JitStringLength* out_len) {
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (pc.ok && pc.req.path.len.to(out_len)) {
         *out_ptr = pc.req.path.ptr;
@@ -287,7 +290,10 @@ void rut_helper_req_path(const u8* req_data, u32 req_len, const char** out_ptr, 
     *out_len = (range_int(i) - range_int(path_start)).max(range_int<0, 1>{}).to<u32>();
 }
 
-void rut_helper_req_path_only(const u8* req_data, u32 req_len, const char** out_ptr, u32* out_len) {
+void rut_helper_req_path_only(const u8* req_data,
+                              JitRequestLength req_len,
+                              const char** out_ptr,
+                              JitStringLength* out_len) {
     rut_helper_req_path(req_data, req_len, out_ptr, out_len);
     if (!out_ptr || !out_len || !*out_ptr) return;
     const char* path = *out_ptr;
@@ -300,7 +306,10 @@ void rut_helper_req_path_only(const u8* req_data, u32 req_len, const char** out_
     }
 }
 
-void rut_helper_req_body(const u8* req_data, u32 req_len, const char** out_ptr, u32* out_len) {
+void rut_helper_req_body(const u8* req_data,
+                         JitRequestLength req_len,
+                         const char** out_ptr,
+                         JitStringLength* out_len) {
     *out_ptr = "";
     *out_len = 0;
 
@@ -323,9 +332,9 @@ void rut_helper_req_body(const u8* req_data, u32 req_len, const char** out_ptr, 
 }
 
 void rut_helper_req_http_version(const u8* req_data,
-                                 u32 req_len,
+                                 JitRequestLength req_len,
                                  const char** out_ptr,
-                                 u32* out_len) {
+                                 JitStringLength* out_len) {
     *out_ptr = "";
     *out_len = 0;
 
@@ -345,7 +354,7 @@ void rut_helper_req_http_version(const u8* req_data,
     }
 }
 
-u8 rut_helper_req_flag(const u8* req_data, JitRequestLength req_len, u8 flag) {
+[[nodiscard]] u8 rut_helper_req_flag(const u8* req_data, JitRequestLength req_len, u8 flag) {
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return 0;
     const ParsedRequest& req = pc.req;
@@ -357,7 +366,7 @@ u8 rut_helper_req_flag(const u8* req_data, JitRequestLength req_len, u8 flag) {
     return 0;
 }
 
-u8 rut_helper_req_method(const u8* req_data, JitRequestLength req_len) {
+[[nodiscard]] u8 rut_helper_req_method(const u8* req_data, JitRequestLength req_len) {
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (pc.ok) return static_cast<u8>(pc.req.method);
 
