@@ -3747,11 +3747,10 @@ public:
             c.tls_out_inflight_len > c.tls_out_buf.len() || !c.send_armed || c.pending_ops == 0)
             return false;
         const auto& send = backend.send_state[c.id];
+        const i64 kRemaining = (range_int{c.tls_out_inflight_len} - range_int{send.offset}).value();
         return send.src == c.tls_out_inflight_src && send.fd == c.tls_out_inflight_fd &&
                send.type == IoEventType::Send && send.generation == c.tls_out_inflight_generation &&
-               send.offset <= c.tls_out_inflight_len &&
-               send.remaining <= wrapping_sub(range_int{c.tls_out_inflight_len}.template to<u32>(),
-                                              range_int{send.offset}.template to<u32>());
+               range_int{send.remaining}.value() <= kRemaining;
     }
 
     bool tls_ciphertext_send_is_current(const Connection& c) const {
