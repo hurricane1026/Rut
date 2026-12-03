@@ -230,10 +230,14 @@ static bool route_matches(const Engine::CompiledRoute& route,
             while (pi < path_len && path[pi] != '/' && path[pi] != '?' && path[pi] != '#') pi++;
             if (pi == param_start) return false;
             if (out_params && stored_param_count < out_param_cap) {
-                u32 value_len = 0;
+                decltype(RouteParam::value_len) value_len = 0;
                 if (!range_int{pi - param_start}.to(&value_len)) return false;
-                out_params[stored_param_count++] = {
-                    route.pattern + name_start, name_len, path + param_start, value_len};
+                range_int<0, kI64ExclusiveEnd> checked_param_start;
+                if (!checked_param_start.try_set(param_start)) return false;
+                out_params[stored_param_count++] = {route.pattern + range_int{name_start}.index(),
+                                                    name_len,
+                                                    path + checked_param_start.index(),
+                                                    value_len};
             }
             param_count++;
             continue;
