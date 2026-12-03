@@ -1261,8 +1261,8 @@ struct FrameResult {
                             .type = std::to_underlying(Http2FrameType::Ping),
                             .flags = http2_flag::kAck,
                         };
-                        const u32 kHeaderLen = write_frame_header(out, ack);
-                        __builtin_memmove(out + range_int{kHeaderLen}.index(), payload, 8);
+                        const auto kHeaderLen = write_frame_header(out, ack);
+                        __builtin_memmove(out + kHeaderLen.index(), payload, 8);
                     }))
                     return {Http2Error::NoError, true};
             }

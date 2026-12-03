@@ -90,7 +90,8 @@ struct Http2FrameHeader {
 
 // Write a 9-octet frame header into out (must hold >= kFrameHeaderSize bytes).
 // length is truncated to 24 bits and stream_id to 31 bits. Returns 9.
-[[nodiscard]] u32 write_frame_header(u8* out, const Http2FrameHeader& h);
+using Http2FrameHeaderBytes = range_int<kFrameHeaderSize, kFrameHeaderSize + 1>;
+[[nodiscard]] Http2FrameHeaderBytes write_frame_header(u8* out, const Http2FrameHeader& h);
 
 // Client connection preface (RFC 7540 §3.5): the exact 24 bytes a client sends
 // before its first frame.

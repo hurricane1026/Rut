@@ -1626,7 +1626,7 @@ u32 put_frame(u8* out, Http2FrameType type, u8 flags, u32 stream_id, const u8* p
     h.type = static_cast<u8>(type);
     h.flags = flags;
     h.stream_id = stream_id;
-    const u32 header_size = write_frame_header(out, h);
+    const i64 header_size = write_frame_header(out, h).value();
     for (u32 i = 0; i < plen; i++) out[header_size + i] = payload[i];
     return header_size + plen;
 }

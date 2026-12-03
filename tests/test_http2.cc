@@ -16,8 +16,8 @@ namespace {
     in.type = static_cast<u8>(type);
     in.flags = flags;
     in.stream_id = stream_id;
-    const u32 written = write_frame_header(buf, in);
-    return parse_frame_header(buf, written, out);
+    const auto written = write_frame_header(buf, in);
+    return parse_frame_header(buf, written.value(), out);
 }
 }  // namespace
 

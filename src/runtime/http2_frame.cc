@@ -7,7 +7,7 @@ namespace rut {
 
 namespace {
 
-constexpr auto kHeaderLength = range_int<kFrameHeaderSize, __int128_t{kFrameHeaderSize} + 1>{};
+constexpr auto kHeaderLength = Http2FrameHeaderBytes{};
 
 // Big-endian readers/writers. HTTP/2 integers are network byte order.
 [[nodiscard]] u32 read_u24(const u8* p) {
@@ -46,7 +46,7 @@ void write_u16(u8* p, u16 v) {
     h.type = std::to_underlying(type);
     h.flags = flags;
     h.stream_id = stream_id;
-    return out + range_int{write_frame_header(out, h)}.index();
+    return out + write_frame_header(out, h).index();
 }
 
 }  // namespace
@@ -66,12 +66,12 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
     return ParseStatus::Complete;
 }
 
-[[nodiscard]] u32 write_frame_header(u8* out, const Http2FrameHeader& h) {
+[[nodiscard]] Http2FrameHeaderBytes write_frame_header(u8* out, const Http2FrameHeader& h) {
     write_u24(out, h.length & 0xffffffu);
     out[3] = h.type;
     out[4] = h.flags;
     write_u32(out + 5, h.stream_id & 0x7fffffffu);
-    return kFrameHeaderSize;
+    return kHeaderLength;
 }
 
 [[nodiscard]] ParseStatus match_client_preface(const u8* buf, i64 len) {
@@ -156,8 +156,10 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
 
 [[nodiscard]] u32 write_settings_ack(u8* out) {
     return write_frame_header(
-        out,
-        Http2FrameHeader{0, 0, std::to_underlying(Http2FrameType::Settings), http2_flag::kAck});
+               out,
+               Http2FrameHeader{
+                   0, 0, std::to_underlying(Http2FrameType::Settings), http2_flag::kAck})
+        .value();
 }
 
 [[nodiscard]] u32 write_goaway(u8* out, u32 last_stream_id, Http2Error error) {
