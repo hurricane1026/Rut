@@ -138,7 +138,8 @@ struct Http2Settings {
 // Serialize a SETTINGS frame (header + payload) advertising the given settings
 // into out (must hold kFrameHeaderSize + 6*entries). Only non-default values we
 // care to announce are written. Returns total bytes written.
-using Http2SettingsFrameBytes = range_int<0, kFrameHeaderSize + 255 * 6 + 1>;
+using Http2SettingsFrameBytes =
+    range_int<0, range_constant<kFrameHeaderSize>().value() + 255 * 6 + 1>;
 [[nodiscard]] Http2SettingsFrameBytes write_settings_frame(u8* out, const Http2Settings& s);
 
 // Serialize an empty SETTINGS frame with the ACK flag (RFC 7540 §6.5.3) into
@@ -162,7 +163,8 @@ using Http2WindowIncrement = u32;  // RUT_32BIT: PROTOCOL RFC 7540 section 6.9 w
 
 // Serialize an RST_STREAM frame (RFC 7540 §6.4) into out (must hold
 // kFrameHeaderSize + 4). Returns total bytes written.
-using Http2RstStreamBytes = decltype(range_constant<kFrameHeaderSize + 4>());
+using Http2RstStreamBytes =
+    decltype(range_constant<range_constant<kFrameHeaderSize>().value() + 4>());
 [[nodiscard]] Http2RstStreamBytes write_rst_stream(u8* out,
                                                    decltype(Http2FrameHeader::stream_id) stream_id,
                                                    Http2Error error);

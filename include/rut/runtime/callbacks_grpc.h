@@ -84,7 +84,7 @@ inline void grpc_queue_cancel(Http2Conn& h, u32 stream_id) {
     if (h.grpc.websocket_http1) return;  // the dedicated HTTP/1 socket closes on detach
     auto& g = h.grpc;
     constexpr Http2RstStreamBytes kRstLength;
-    range_int<0, sizeof(g.control) - kRstLength.value() + 1> offset;
+    range_int<0, range_constant<sizeof(g.control)>().value() - kRstLength.value() + 1> offset;
     if (offset.try_set(g.control_len)) {
         const auto written =
             write_rst_stream(g.control + offset.index(), stream_id, Http2Error::Cancel);
@@ -98,7 +98,7 @@ inline void grpc_queue_cancel(Http2Conn& h, u32 stream_id) {
 inline void grpc_flush_pending_cancels(Http2Conn& h) {
     auto& g = h.grpc;
     constexpr Http2RstStreamBytes kRstLength;
-    range_int<0, sizeof(g.control) - kRstLength.value() + 1> offset;
+    range_int<0, range_constant<sizeof(g.control)>().value() - kRstLength.value() + 1> offset;
     while (g.pending_cancel_count && offset.try_set(g.control_len)) {
         const u32 stream_id = g.pending_cancels[--g.pending_cancel_count];
         const auto written =
