@@ -3401,10 +3401,10 @@ namespace {
                : 0u;
 }
 
-extern "C" u8 rut_helper_ws_json_has_path(const char* payload,
-                                          u64 len,
-                                          const char* path,
-                                          u32 path_len) {
+extern "C" [[nodiscard]] u8 rut_helper_ws_json_has_path(const char* payload,
+                                                        u64 len,
+                                                        const char* path,
+                                                        JitJsonPathLength path_len) {
     return ws_json_has_path(reinterpret_cast<const u8*>(payload), len, {path, path_len}) ? 1 : 0;
 }
 
@@ -3537,8 +3537,8 @@ extern "C" void rut_helper_ws_connection_subprotocol(void* conn,
     return std::to_underlying(WsFrameAction::CloseDynamic);
 }
 
-extern "C" u8 rut_helper_ws_json_string_regex_at_path(
-    const char* payload, u64 len, const char* path, u32 path_len, void* database) {
+extern "C" [[nodiscard]] u8 rut_helper_ws_json_string_regex_at_path(
+    const char* payload, u64 len, const char* path, JitJsonPathLength path_len, void* database) {
     return std::to_underlying(ws_json_scan_string_at_path(
         reinterpret_cast<const u8*>(payload),
         len,
@@ -3549,20 +3549,21 @@ extern "C" u8 rut_helper_ws_json_string_regex_at_path(
         database));
 }
 
-extern "C" u8 rut_helper_ws_json_string_at_path(const char* payload,
-                                                u64 len,
-                                                const char* path,
-                                                u32 path_len) {
+extern "C" [[nodiscard]] u8 rut_helper_ws_json_string_at_path(const char* payload,
+                                                              u64 len,
+                                                              const char* path,
+                                                              JitJsonPathLength path_len) {
     return ws_json_string_at_path(reinterpret_cast<const u8*>(payload), len, {path, path_len}) ? 1u
                                                                                                : 0u;
 }
 
-extern "C" u8 rut_helper_ws_json_string_equals_at_path(const char* payload,
-                                                       u64 len,
-                                                       const char* path,
-                                                       u32 path_len,
-                                                       const char* expected,
-                                                       u32 expected_len) {
+extern "C" [[nodiscard]] u8 rut_helper_ws_json_string_equals_at_path(
+    const char* payload,
+    u64 len,
+    const char* path,
+    JitJsonPathLength path_len,
+    const char* expected,
+    JitJsonOperandLength expected_len) {
     return ws_json_string_equals_at_path(reinterpret_cast<const u8*>(payload),
                                          len,
                                          {path, path_len},
@@ -3571,13 +3572,14 @@ extern "C" u8 rut_helper_ws_json_string_equals_at_path(const char* payload,
                : 0u;
 }
 
-extern "C" u8 rut_helper_ws_json_string_matches_at_path(const char* payload,
-                                                        u64 len,
-                                                        const char* path,
-                                                        u32 path_len,
-                                                        const char* expected,
-                                                        u32 expected_len,
-                                                        u8 operation) {
+extern "C" [[nodiscard]] u8 rut_helper_ws_json_string_matches_at_path(
+    const char* payload,
+    u64 len,
+    const char* path,
+    JitJsonPathLength path_len,
+    const char* expected,
+    JitJsonOperandLength expected_len,
+    u8 operation) {
     return ws_json_string_matches_at_path(reinterpret_cast<const u8*>(payload),
                                           len,
                                           {path, path_len},
@@ -3587,22 +3589,23 @@ extern "C" u8 rut_helper_ws_json_string_matches_at_path(const char* payload,
                : 0u;
 }
 
-extern "C" u8 rut_helper_ws_json_number_text_at_path(const char* payload,
-                                                     u64 len,
-                                                     const char* path,
-                                                     u32 path_len) {
+extern "C" [[nodiscard]] u8 rut_helper_ws_json_number_text_at_path(const char* payload,
+                                                                   u64 len,
+                                                                   const char* path,
+                                                                   JitJsonPathLength path_len) {
     return ws_json_number_text_at_path(reinterpret_cast<const u8*>(payload), len, {path, path_len})
                ? 1u
                : 0u;
 }
 
-extern "C" u8 rut_helper_ws_json_number_text_matches_at_path(const char* payload,
-                                                             u64 len,
-                                                             const char* path,
-                                                             u32 path_len,
-                                                             const char* expected,
-                                                             u32 expected_len,
-                                                             u8 operation) {
+extern "C" [[nodiscard]] u8 rut_helper_ws_json_number_text_matches_at_path(
+    const char* payload,
+    u64 len,
+    const char* path,
+    JitJsonPathLength path_len,
+    const char* expected,
+    JitJsonOperandLength expected_len,
+    u8 operation) {
     return ws_json_number_text_matches_at_path(reinterpret_cast<const u8*>(payload),
                                                len,
                                                {path, path_len},
@@ -3612,22 +3615,23 @@ extern "C" u8 rut_helper_ws_json_number_text_matches_at_path(const char* payload
                : 0u;
 }
 
-extern "C" u8 rut_helper_ws_json_stringify_at_path(const char* payload,
-                                                   u64 len,
-                                                   const char* path,
-                                                   u32 path_len) {
+extern "C" [[nodiscard]] u8 rut_helper_ws_json_stringify_at_path(const char* payload,
+                                                                 u64 len,
+                                                                 const char* path,
+                                                                 JitJsonPathLength path_len) {
     return ws_json_stringify_at_path(reinterpret_cast<const u8*>(payload), len, {path, path_len})
                ? 1u
                : 0u;
 }
 
-extern "C" u8 rut_helper_ws_json_stringify_matches_at_path(const char* payload,
-                                                           u64 len,
-                                                           const char* path,
-                                                           u32 path_len,
-                                                           const char* expected,
-                                                           u32 expected_len,
-                                                           u8 operation) {
+extern "C" [[nodiscard]] u8 rut_helper_ws_json_stringify_matches_at_path(
+    const char* payload,
+    u64 len,
+    const char* path,
+    JitJsonPathLength path_len,
+    const char* expected,
+    JitJsonOperandLength expected_len,
+    u8 operation) {
     return ws_json_stringify_matches_at_path(reinterpret_cast<const u8*>(payload),
                                              len,
                                              {path, path_len},
@@ -3637,32 +3641,36 @@ extern "C" u8 rut_helper_ws_json_stringify_matches_at_path(const char* payload,
                : 0u;
 }
 
-extern "C" u8 rut_helper_ws_json_bool_at_path(const char* payload,
-                                              u64 len,
-                                              const char* path,
-                                              u32 path_len) {
+extern "C" [[nodiscard]] u8 rut_helper_ws_json_bool_at_path(const char* payload,
+                                                            u64 len,
+                                                            const char* path,
+                                                            JitJsonPathLength path_len) {
     return ws_json_bool_at_path(reinterpret_cast<const u8*>(payload), len, {path, path_len}) ? 1u
                                                                                              : 0u;
 }
 
-extern "C" u8 rut_helper_ws_json_bool_equals_at_path(
-    const char* payload, u64 len, const char* path, u32 path_len, u8 expected) {
+extern "C" [[nodiscard]] u8 rut_helper_ws_json_bool_equals_at_path(
+    const char* payload, u64 len, const char* path, JitJsonPathLength path_len, u8 expected) {
     return ws_json_bool_equals_at_path(
                reinterpret_cast<const u8*>(payload), len, {path, path_len}, expected != 0)
                ? 1u
                : 0u;
 }
 
-extern "C" u8 rut_helper_ws_json_int_at_path(const char* payload,
-                                             u64 len,
-                                             const char* path,
-                                             u32 path_len) {
+extern "C" [[nodiscard]] u8 rut_helper_ws_json_int_at_path(const char* payload,
+                                                           u64 len,
+                                                           const char* path,
+                                                           JitJsonPathLength path_len) {
     return ws_json_int_at_path(reinterpret_cast<const u8*>(payload), len, {path, path_len}) ? 1u
                                                                                             : 0u;
 }
 
-extern "C" u8 rut_helper_ws_json_int_compare_at_path(
-    const char* payload, u64 len, const char* path, u32 path_len, i64 expected, u8 comparison) {
+extern "C" [[nodiscard]] u8 rut_helper_ws_json_int_compare_at_path(const char* payload,
+                                                                   u64 len,
+                                                                   const char* path,
+                                                                   JitJsonPathLength path_len,
+                                                                   i64 expected,
+                                                                   u8 comparison) {
     return ws_json_int_compare_at_path(reinterpret_cast<const u8*>(payload),
                                        len,
                                        {path, path_len},
@@ -3672,12 +3680,13 @@ extern "C" u8 rut_helper_ws_json_int_compare_at_path(
                : 0u;
 }
 
-extern "C" u8 rut_helper_ws_json_kind_equals_at_path(const char* payload,
-                                                     u64 len,
-                                                     const char* path,
-                                                     u32 path_len,
-                                                     const char* expected,
-                                                     u32 expected_len) {
+extern "C" [[nodiscard]] u8 rut_helper_ws_json_kind_equals_at_path(
+    const char* payload,
+    u64 len,
+    const char* path,
+    JitJsonPathLength path_len,
+    const char* expected,
+    JitJsonOperandLength expected_len) {
     return ws_json_kind_equals_at_path(reinterpret_cast<const u8*>(payload),
                                        len,
                                        {path, path_len},
@@ -3686,16 +3695,20 @@ extern "C" u8 rut_helper_ws_json_kind_equals_at_path(const char* payload,
                : 0u;
 }
 
-extern "C" u8 rut_helper_ws_json_count_at_path(const char* payload,
-                                               u64 len,
-                                               const char* path,
-                                               u32 path_len) {
+extern "C" [[nodiscard]] u8 rut_helper_ws_json_count_at_path(const char* payload,
+                                                             u64 len,
+                                                             const char* path,
+                                                             JitJsonPathLength path_len) {
     return ws_json_count_at_path(reinterpret_cast<const u8*>(payload), len, {path, path_len}) ? 1u
                                                                                               : 0u;
 }
 
-extern "C" u8 rut_helper_ws_json_count_compare_at_path(
-    const char* payload, u64 len, const char* path, u32 path_len, i32 expected, u8 comparison) {
+extern "C" [[nodiscard]] u8 rut_helper_ws_json_count_compare_at_path(const char* payload,
+                                                                     u64 len,
+                                                                     const char* path,
+                                                                     JitJsonPathLength path_len,
+                                                                     JitJsonCount expected,
+                                                                     u8 comparison) {
     return ws_json_count_compare_at_path(reinterpret_cast<const u8*>(payload),
                                          len,
                                          {path, path_len},

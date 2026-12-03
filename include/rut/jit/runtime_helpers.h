@@ -8,15 +8,18 @@ struct Arena;
 struct SlicePoolBackend;
 using SliceArena = Arena<SlicePoolBackend>;
 // Generated and native HTTP handler/helper calls carry request length as LLVM i32.
-using JitIpv4Address = u32;       // RUT_32BIT: PROTOCOL IPv4 network-order address.
-using JitIntegerWidth = u32;      // RUT_32BIT: ABI generated integer-width i32 argument.
-using JitRequestLength = u32;     // RUT_32BIT: ABI generated HTTP handler request-length argument.
-using JitRoutingSelector = i32;   // RUT_32BIT: ABI generated routing-selector i32 argument.
-using JitJwtTtlSeconds = i32;     // RUT_32BIT: ABI generated JWT TTL i32 argument.
-using JitHeaderCount = i32;       // RUT_32BIT: ABI generated header-count i32 return.
-using JitHeaderNameLength = u32;  // RUT_32BIT: ABI generated header-name i32 argument.
-using JitLookupNameLength = u32;  // RUT_32BIT: ABI generated lookup-name i32 argument.
-using JitStringLength = u32;      // RUT_32BIT: ABI generated helper i32 string-length output slot.
+using JitIpv4Address = u32;        // RUT_32BIT: PROTOCOL IPv4 network-order address.
+using JitIntegerWidth = u32;       // RUT_32BIT: ABI generated integer-width i32 argument.
+using JitJsonCount = i32;          // RUT_32BIT: ABI generated WebSocket JSON count comparison.
+using JitJsonPathLength = u32;     // RUT_32BIT: ABI generated WebSocket JSON path i32 length.
+using JitJsonOperandLength = u32;  // RUT_32BIT: ABI generated WebSocket JSON value i32 length.
+using JitRequestLength = u32;      // RUT_32BIT: ABI generated HTTP handler request-length argument.
+using JitRoutingSelector = i32;    // RUT_32BIT: ABI generated routing-selector i32 argument.
+using JitJwtTtlSeconds = i32;      // RUT_32BIT: ABI generated JWT TTL i32 argument.
+using JitHeaderCount = i32;        // RUT_32BIT: ABI generated header-count i32 return.
+using JitHeaderNameLength = u32;   // RUT_32BIT: ABI generated header-name i32 argument.
+using JitLookupNameLength = u32;   // RUT_32BIT: ABI generated lookup-name i32 argument.
+using JitStringLength = u32;       // RUT_32BIT: ABI generated helper i32 string-length output slot.
 struct CacheLocalState;
 struct CacheNotifyMessage;
 enum class CacheNotifyApplyResult : u8;
@@ -483,84 +486,95 @@ void rut_helper_ws_connection_subprotocol(void* conn, const char** out_ptr, rut:
 
 // Validate a bounded complete JSON payload without publishing a document or allocating.
 rut::u8 rut_helper_ws_json_valid(const char* payload, rut::u64 len);
-rut::u8 rut_helper_ws_json_has_path(const char* payload,
-                                    rut::u64 len,
-                                    const char* path,
-                                    rut::u32 path_len);
-rut::u8 rut_helper_ws_json_string_at_path(const char* payload,
-                                          rut::u64 len,
-                                          const char* path,
-                                          rut::u32 path_len);
-// 0=no match, 1=match, 2=decode/scan error; callers close on error before negation.
-rut::u8 rut_helper_ws_json_string_regex_at_path(
-    const char* payload, rut::u64 len, const char* path, rut::u32 path_len, void* database);
-rut::u8 rut_helper_ws_json_string_equals_at_path(const char* payload,
-                                                 rut::u64 len,
-                                                 const char* path,
-                                                 rut::u32 path_len,
-                                                 const char* expected,
-                                                 rut::u32 expected_len);
-rut::u8 rut_helper_ws_json_string_matches_at_path(const char* payload,
+[[nodiscard]] rut::u8 rut_helper_ws_json_has_path(const char* payload,
                                                   rut::u64 len,
                                                   const char* path,
-                                                  rut::u32 path_len,
-                                                  const char* expected,
-                                                  rut::u32 expected_len,
-                                                  rut::u8 operation);
-rut::u8 rut_helper_ws_json_number_text_at_path(const char* payload,
-                                               rut::u64 len,
-                                               const char* path,
-                                               rut::u32 path_len);
-rut::u8 rut_helper_ws_json_number_text_matches_at_path(const char* payload,
-                                                       rut::u64 len,
-                                                       const char* path,
-                                                       rut::u32 path_len,
-                                                       const char* expected,
-                                                       rut::u32 expected_len,
-                                                       rut::u8 operation);
-rut::u8 rut_helper_ws_json_stringify_at_path(const char* payload,
-                                             rut::u64 len,
-                                             const char* path,
-                                             rut::u32 path_len);
-rut::u8 rut_helper_ws_json_stringify_matches_at_path(const char* payload,
+                                                  rut::JitJsonPathLength path_len);
+[[nodiscard]] rut::u8 rut_helper_ws_json_string_at_path(const char* payload,
+                                                        rut::u64 len,
+                                                        const char* path,
+                                                        rut::JitJsonPathLength path_len);
+// 0=no match, 1=match, 2=decode/scan error; callers close on error before negation.
+[[nodiscard]] rut::u8 rut_helper_ws_json_string_regex_at_path(const char* payload,
+                                                              rut::u64 len,
+                                                              const char* path,
+                                                              rut::JitJsonPathLength path_len,
+                                                              void* database);
+[[nodiscard]] rut::u8 rut_helper_ws_json_string_equals_at_path(
+    const char* payload,
+    rut::u64 len,
+    const char* path,
+    rut::JitJsonPathLength path_len,
+    const char* expected,
+    rut::JitJsonOperandLength expected_len);
+[[nodiscard]] rut::u8 rut_helper_ws_json_string_matches_at_path(
+    const char* payload,
+    rut::u64 len,
+    const char* path,
+    rut::JitJsonPathLength path_len,
+    const char* expected,
+    rut::JitJsonOperandLength expected_len,
+    rut::u8 operation);
+[[nodiscard]] rut::u8 rut_helper_ws_json_number_text_at_path(const char* payload,
+                                                             rut::u64 len,
+                                                             const char* path,
+                                                             rut::JitJsonPathLength path_len);
+[[nodiscard]] rut::u8 rut_helper_ws_json_number_text_matches_at_path(
+    const char* payload,
+    rut::u64 len,
+    const char* path,
+    rut::JitJsonPathLength path_len,
+    const char* expected,
+    rut::JitJsonOperandLength expected_len,
+    rut::u8 operation);
+[[nodiscard]] rut::u8 rut_helper_ws_json_stringify_at_path(const char* payload,
+                                                           rut::u64 len,
+                                                           const char* path,
+                                                           rut::JitJsonPathLength path_len);
+[[nodiscard]] rut::u8 rut_helper_ws_json_stringify_matches_at_path(
+    const char* payload,
+    rut::u64 len,
+    const char* path,
+    rut::JitJsonPathLength path_len,
+    const char* expected,
+    rut::JitJsonOperandLength expected_len,
+    rut::u8 operation);
+[[nodiscard]] rut::u8 rut_helper_ws_json_bool_at_path(const char* payload,
+                                                      rut::u64 len,
+                                                      const char* path,
+                                                      rut::JitJsonPathLength path_len);
+[[nodiscard]] rut::u8 rut_helper_ws_json_bool_equals_at_path(const char* payload,
+                                                             rut::u64 len,
+                                                             const char* path,
+                                                             rut::JitJsonPathLength path_len,
+                                                             rut::u8 expected);
+[[nodiscard]] rut::u8 rut_helper_ws_json_int_at_path(const char* payload,
                                                      rut::u64 len,
                                                      const char* path,
-                                                     rut::u32 path_len,
-                                                     const char* expected,
-                                                     rut::u32 expected_len,
-                                                     rut::u8 operation);
-rut::u8 rut_helper_ws_json_bool_at_path(const char* payload,
-                                        rut::u64 len,
-                                        const char* path,
-                                        rut::u32 path_len);
-rut::u8 rut_helper_ws_json_bool_equals_at_path(
-    const char* payload, rut::u64 len, const char* path, rut::u32 path_len, rut::u8 expected);
-rut::u8 rut_helper_ws_json_int_at_path(const char* payload,
-                                       rut::u64 len,
-                                       const char* path,
-                                       rut::u32 path_len);
-rut::u8 rut_helper_ws_json_int_compare_at_path(const char* payload,
-                                               rut::u64 len,
-                                               const char* path,
-                                               rut::u32 path_len,
-                                               rut::i64 expected,
-                                               rut::u8 comparison);
-rut::u8 rut_helper_ws_json_kind_equals_at_path(const char* payload,
-                                               rut::u64 len,
-                                               const char* path,
-                                               rut::u32 path_len,
-                                               const char* expected,
-                                               rut::u32 expected_len);
-rut::u8 rut_helper_ws_json_count_at_path(const char* payload,
-                                         rut::u64 len,
-                                         const char* path,
-                                         rut::u32 path_len);
-rut::u8 rut_helper_ws_json_count_compare_at_path(const char* payload,
-                                                 rut::u64 len,
-                                                 const char* path,
-                                                 rut::u32 path_len,
-                                                 rut::i32 expected,
-                                                 rut::u8 comparison);
+                                                     rut::JitJsonPathLength path_len);
+[[nodiscard]] rut::u8 rut_helper_ws_json_int_compare_at_path(const char* payload,
+                                                             rut::u64 len,
+                                                             const char* path,
+                                                             rut::JitJsonPathLength path_len,
+                                                             rut::i64 expected,
+                                                             rut::u8 comparison);
+[[nodiscard]] rut::u8 rut_helper_ws_json_kind_equals_at_path(
+    const char* payload,
+    rut::u64 len,
+    const char* path,
+    rut::JitJsonPathLength path_len,
+    const char* expected,
+    rut::JitJsonOperandLength expected_len);
+[[nodiscard]] rut::u8 rut_helper_ws_json_count_at_path(const char* payload,
+                                                       rut::u64 len,
+                                                       const char* path,
+                                                       rut::JitJsonPathLength path_len);
+[[nodiscard]] rut::u8 rut_helper_ws_json_count_compare_at_path(const char* payload,
+                                                               rut::u64 len,
+                                                               const char* path,
+                                                               rut::JitJsonPathLength path_len,
+                                                               rut::JitJsonCount expected,
+                                                               rut::u8 comparison);
 
 // Lexicographic string comparison. Returns <0, 0, >0 like strcmp.
 [[nodiscard]] rut::i32 rut_helper_str_cmp(const char* a,
