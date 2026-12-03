@@ -32,7 +32,7 @@ private:
 
 public:
     bool find(KeyView key, Record& record) const;
-    Token reserve(KeyView key, u32 ttl, u64 now_us);
+    [[nodiscard]] Token reserve(KeyView key, i64 ttl, u64 now_us);
     bool inspect(Token token, Fill& fill) const;
     bool publish(Token token, const Record& record);
     void cancel(Token token);

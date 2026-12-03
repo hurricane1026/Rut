@@ -72,7 +72,7 @@ public:
             return Result::Hit;
         *written = 0;
         if (key.only_cached) return Result::OnlyCachedMiss;
-        token = storage_.reserve(kStorageKey, bounded_ttl.to<decltype(Fill::ttl)>(), now_us);
+        token = storage_.reserve(kStorageKey, bounded_ttl.value(), now_us);
         return token.generation ? Result::Miss : Result::Bypass;
     }
     [[nodiscard]] bool commit(

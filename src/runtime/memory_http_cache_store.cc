@@ -27,8 +27,11 @@ bool MemoryHttpCacheStore::find(KeyView key, Record& record) const {
     }
     return false;
 }
-MemoryHttpCacheStore::Token MemoryHttpCacheStore::reserve(KeyView key, u32 ttl, u64 now_us) {
-    if (!key.bytes || key.len > kMaxKey || generation_ == ~u64{0}) return {};
+[[nodiscard]] MemoryHttpCacheStore::Token MemoryHttpCacheStore::reserve(KeyView key,
+                                                                        i64 ttl,
+                                                                        u64 now_us) {
+    if (!key.bytes || key.len > kMaxKey || ttl < 0 || ttl > UINT32_MAX || generation_ == ~u64{0})
+        return {};
     const auto start = bounded_remainder<kCapacity / kWays>(key.hash).scaled_by<kWays>();
     constexpr auto kBucketWidth = range_int<kWays, __int128_t{kWays} + 1>::constant<kWays>();
     const u32 kStart = start.to<u32>();

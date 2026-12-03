@@ -222,7 +222,7 @@ namespace {
 // Exercise the policy without the memory store's layout or generation counter.
 struct UnavailableStore : HttpCacheStorage {
     bool find(KeyView, Record&) const { return false; }
-    Token reserve(KeyView, u32, u64) { return {}; }
+    Token reserve(KeyView, i64, u64) { return {}; }
     bool inspect(Token, Fill&) const { return false; }
     bool publish(Token, const Record&) { return false; }
     void cancel(Token) {}
@@ -309,6 +309,8 @@ TEST(http_cache, storage_owns_bytes_and_rejects_stale_operations) {
     auto storage = std::make_unique<MemoryHttpCacheStore>();
     char bytes[] = "key";
     HttpCacheStorage::KeyView view{bytes, 3, 42, 1, 2};
+    CHECK_EQ(storage->reserve(view, -1, 100).generation, 0u);
+    CHECK_EQ(storage->reserve(view, i64{UINT32_MAX} + 1, 100).generation, 0u);
     const auto token = storage->reserve(view, 30, 100);
     HttpCacheStorage::Fill fill;
     REQUIRE(storage->inspect(token, fill));
