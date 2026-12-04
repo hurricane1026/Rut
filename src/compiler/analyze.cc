@@ -16190,7 +16190,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         return expected;
     };
     auto check_call_arg =
-        [&](u32 param_index, HirExpr& analyzed_arg, Span span) -> FrontendResult<void> {
+        [&](i64 param_index, HirExpr& analyzed_arg, Span span) -> FrontendResult<void> {
         auto conversion = convert_integer(analyzed_arg, fn.params[param_index].type, *route);
         if (!conversion) return core::make_unexpected(conversion.error());
         if (fn.params[param_index].type == HirTypeKind::Generic) {
