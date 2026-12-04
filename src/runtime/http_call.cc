@@ -383,7 +383,7 @@ void HttpCallWorker::run() {
                 fetch.~HttpsFetch();
                 ::new (&fetch) HttpsFetch();
                 if (!fetch.init_callout(slot.endpoint, {slot.request, slot.length}) ||
-                    !fetch.start(slot.started, slot.timeout_ms.to<u32>()))
+                    !fetch.start(slot.started, slot.timeout_ms.value()))
                     fetch.cancel();
             }
             fetch.advance(jwt_monotonic_ms());

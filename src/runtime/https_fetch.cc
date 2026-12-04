@@ -406,8 +406,10 @@ bool HttpsFetch::set_address(Str address) {
     return true;
 }
 
-bool HttpsFetch::start(u64 monotonic_ms, u32 timeout_ms) {
-    if (!context_.ssl_ctx || state_ == State::Busy || !request_len_ || !monotonic_ms || !timeout_ms)
+bool HttpsFetch::start(u64 monotonic_ms, i64 timeout_ms) {
+    range_int<1, kI64ExclusiveEnd> timeout;
+    if (!context_.ssl_ctx || state_ == State::Busy || !request_len_ || !monotonic_ms ||
+        !timeout.try_set(timeout_ms))
         return false;
     close();
     response_.reset(authorization_);
@@ -416,7 +418,7 @@ bool HttpsFetch::start(u64 monotonic_ms, u32 timeout_ms) {
     if (conditional_jwks_ || retry_after_jwks_)
         response_.reset_jwks(conditional_jwks_, retry_after_jwks_);
     started_ = monotonic_ms;
-    timeout_ms_ = timeout_ms;
+    timeout_ms_ = timeout;
     sent_ = 0;
     connect_failed_ = false;
     state_ = State::Busy;
@@ -435,7 +437,7 @@ void HttpsFetch::advance(u64 monotonic_ms) {
     if (state_ != State::Busy) return;
     u64 elapsed = 0;
     if (!monotonic_ms || monotonic_ms < started_ ||
-        sub_overflow(monotonic_ms, started_, &elapsed) || elapsed >= timeout_ms_) {
+        sub_overflow(monotonic_ms, started_, &elapsed) || elapsed >= timeout_ms_.to_u64()) {
         (void)fail();
         return;
     }

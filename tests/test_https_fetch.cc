@@ -223,6 +223,8 @@ TEST(https_fetch, cancellation_timeout_clock_failure_and_endpoint_validation) {
     REQUIRE(origin.init());
     HttpsFetch fetch;
     REQUIRE(fetch.init(origin.endpoint()));
+    CHECK(!fetch.start(100, -1));
+    CHECK(!fetch.start(100, 0));
     REQUIRE(fetch.start(100, 1000));
     CHECK(!fetch.start(100, 1000));
     fetch.cancel();
@@ -236,6 +238,10 @@ TEST(https_fetch, cancellation_timeout_clock_failure_and_endpoint_validation) {
     CHECK_EQ(fetch.state(), HttpsFetch::State::Failed);
     REQUIRE(fetch.start(100, 1000));
     fetch.advance(0);
+    CHECK_EQ(fetch.state(), HttpsFetch::State::Failed);
+    constexpr i64 kLongTimeoutMs = 1LL << 32;
+    REQUIRE(fetch.start(100, kLongTimeoutMs));
+    fetch.advance(100 + kLongTimeoutMs);
     CHECK_EQ(fetch.state(), HttpsFetch::State::Failed);
     auto bad = origin.endpoint();
     strcpy(bad.path, "/keys\r\nX: injected");
