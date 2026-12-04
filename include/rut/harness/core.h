@@ -131,7 +131,7 @@ enum class ObservationKind : u8 {
 struct Observation {
     ObservationKind kind = ObservationKind::PhaseChanged;
     Phase phase = Phase::Created;
-    u32 sequence = 0;
+    i64 sequence = 0;
     u64 timestamp_us = 0;
     u64 value0 = 0;
     u64 value1 = 0;
