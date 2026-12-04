@@ -193,7 +193,7 @@ static u32 format_ipv4(char* buf, u32 addr) {
 // Format: "2026-03-23T15:30:00.123Z GET /path 200 1234us 256 1024 10.0.0.5 s=3\n"
 // Compact, greppable, no quoting needed for simple strict targets. Build the whole line in
 // private bounded storage so an invalid/undersized caller cannot observe a partial record.
-u32 format_access_log_text(const AccessLogEntry& entry, char* buf, u32 buf_size) {
+[[nodiscard]] i64 format_access_log_text(const AccessLogEntry& entry, char* buf, i64 buf_size) {
     static constexpr char kOverLimitPrefix[] = "<request-target-over-limit:";
     static constexpr char kUnavailable[] = "<request-target-unavailable>";
     static constexpr char kInvalid[] = "<request-target-invalid>";
@@ -287,10 +287,10 @@ u32 format_access_log_text(const AccessLogEntry& entry, char* buf, u32 buf_size)
     }
     line[w++] = '\n';
     if (w > range_int<(sizeof(line)), __int128_t{(sizeof(line))} + 1>{}.template to<i64>() ||
-        buf == nullptr || range_int{buf_size}.template to<i64>() < w)
+        buf == nullptr || buf_size < w)
         return 0;
     for (i64 i = 0; i < w; i++) buf[i] = line[i];
-    return static_cast<u32>(w);
+    return w;
 }
 
 u32 format_access_log_downstream_request_bytes_line(const AccessLogEntry& entry,
@@ -844,21 +844,22 @@ u32 AccessLogFlusher::flush_once() {
 
     for (u32 i = 0; i < ring_count; i++) {
         while (rings[i]->pop(entry)) {
-            u32 n = format_access_log_text(entry, line, sizeof(line));
+            range_int<0, sizeof(line) + 1> formatted_size;
+            if (!formatted_size.try_set(format_access_log_text(entry, line, sizeof(line))))
+                return 0;
+            const i64 n = formatted_size.value();
             if (n > 0 && syslog_.address_length != 0) {
                 send_syslog(entry, line, n);
             } else if (n > 0) {
                 // Flush batch if this line won't fit.
-                if (batch_len + range_int{n}.template to<i64>() >
-                    range_int{kBatchSize}.template to<i64>()) {
+                if (batch_len + n > range_int{kBatchSize}.template to<i64>()) {
                     if (!flush_batch(reinterpret_cast<const u8*>(batch), batch_len)) {
                         return static_cast<u32>(total);
                     }
                     batch_len = 0;
                 }
-                for (i64 j = 0; j < range_int{n}.template to<i64>(); j++)
-                    batch[batch_len + j] = line[j];
-                batch_len += range_int{n}.template to<i64>();
+                for (i64 j = 0; j < n; j++) batch[batch_len + j] = line[j];
+                batch_len += n;
             }
             total++;
         }

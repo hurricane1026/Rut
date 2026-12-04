@@ -34466,11 +34466,11 @@ static bool validate_public_complete_access_target_66(const AccessLogEntry* entr
         return false;
 
     char storage[kAccessLogTextLineCapacity];
-    const u32 text_size = format_access_log_text(entry, storage, sizeof(storage));
+    const i64 text_size = format_access_log_text(entry, storage, sizeof(storage));
     if (text_size == 0u || text_size > sizeof(storage) || storage[text_size - 1u] != '\n')
         return false;
     u32 newline_count = 0u;
-    for (u32 i = 0; i < text_size; i++)
+    for (i64 i = 0; i < text_size; i++)
         if (storage[i] == '\n') newline_count++;
     if (newline_count != 1u) return false;
 
