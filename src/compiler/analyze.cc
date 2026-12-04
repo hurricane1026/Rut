@@ -4256,6 +4256,7 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
         const HirExpr* next = nullptr;
         for (u32 i = 0; i < local_count; ++i) {
             if (locals[i].ref_index == value->local_index) {
+                if (locals[i].is_mutable) break;
                 next = &locals[i].init;
                 break;
             }
@@ -4292,6 +4293,7 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
         const HirExpr* next = nullptr;
         for (u32 i = 0; i < local_count; ++i)
             if (locals[i].ref_index == method->local_index) {
+                if (locals[i].is_mutable) break;
                 next = &locals[i].init;
                 break;
             }
@@ -4352,6 +4354,7 @@ static FrontendResult<void> normalize_rs256_policy(HirExpr& expression,
         const HirExpr* next = nullptr;
         for (u32 i = 0; i < local_count; ++i) {
             if (locals[i].ref_index == value->local_index) {
+                if (locals[i].is_mutable) break;
                 next = &locals[i].init;
                 break;
             }
@@ -4399,6 +4402,7 @@ static FrontendResult<void> normalize_es256_policy(HirExpr& expression,
         const HirExpr* next = nullptr;
         for (u32 i = 0; i < local_count; ++i) {
             if (locals[i].ref_index == value->local_index) {
+                if (locals[i].is_mutable) break;
                 next = &locals[i].init;
                 break;
             }

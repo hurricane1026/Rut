@@ -2255,6 +2255,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             return {};
         };
 
+        if (fn.waits.len != 0 && source_route.assigns.len != 0)
+            return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
         if (fn.waits.len != 0 && source_route.for_loops.len == 0) {
             if (source_route.control.kind != HirControlKind::Direct &&
                 source_route.control.kind != HirControlKind::If &&

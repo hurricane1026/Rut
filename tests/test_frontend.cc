@@ -12711,6 +12711,21 @@ TEST(frontend, analyze_records_wait_in_hir_route) {
     CHECK_EQ(hir->routes[0].waits[0].ms, 1000);
 }
 
+TEST(frontend, wait_route_rejects_var_assignment_before_wait) {
+    const char* source =
+        "route GET \"/sleep\" { var value = \"before\" value = \"after\" "
+        "wait(1) if value == \"after\" { return 200 } else { return 400 } }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE_FALSE(mir);
+    CHECK_EQ(mir.error().code, FrontendError::UnsupportedSyntax);
+}
+
 TEST(frontend, analyze_wait_any_statement_lowers_to_any_wait_and_if_control) {
     const char* src =
         "route GET \"/x\" { wait any { downstream.recv() => { return 204 } timer(250) => { "
@@ -49331,6 +49346,31 @@ route GET "/" {
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
     CHECK(analyze_file_heap(ast.value()));
+}
+
+TEST(frontend, static_auth_configuration_rejects_mutable_aliases) {
+    const char* sources[] = {
+        R"rut(route GET "/" { var registry = "{\"version\":1,\"consumers\":[],\"credentials\":[]}" let identity = consumerAuthenticate(req.authorization.or(""), registry, "bearer") return 204 })rut",
+        R"rut(route GET "/" { var method = "bearer" let identity = consumerAuthenticate(req.authorization.or(""), "{\"version\":1,\"consumers\":[],\"credentials\":[]}", method) return 204 })rut",
+        R"rut(route GET "/" { var policy = "{}" let claims = jwtVerifyRs256("t", policy) return 200 })rut",
+        R"rut(route GET "/" { var policy = "{}" let claims = jwtVerifyEs256("t", policy) return 200 })rut",
+    };
+    const Str details[] = {
+        lit("Consumer registry must be compile-time configuration"),
+        lit("Consumer method must be compile-time configuration"),
+        lit("RS256 policy must be compile-time configuration"),
+        lit("ES256 policy must be compile-time configuration"),
+    };
+    for (i64 i = 0; i < range_constant<4>(); ++i) {
+        auto tokens = lex(lit(sources[i]));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir);
+        CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+        CHECK(hir.error().detail.eq(details[i]));
+    }
 }
 
 TEST(frontend, consumer_query_configuration_and_name_resolve_through_helpers) {
