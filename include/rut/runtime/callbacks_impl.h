@@ -11852,7 +11852,7 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         loop->close_conn(conn);
         return;
     }
-    u32 send_len = kDataLen;
+    i64 send_len = range_int{kDataLen}.value();
 
     if (conn.resp_body_mode == BodyMode::ContentLength) {
         const u32 consume = conn.resp_body_remaining < range_int{kDataLen}.template to<i64>()
@@ -11865,18 +11865,17 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         send_len = consume;
     } else if (conn.resp_body_mode == BodyMode::Chunked) {
         const u8* body_data = conn.upstream_recv_buf.data();
-        u32 pos = 0;
-        while (pos < kDataLen) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> pos;
+        while (pos.value() < kDataLen) {
             i64 consumed = 0, out_start = 0, out_len = 0;
             const ChunkStatus kChunkStatus =
-                conn.resp_chunk_parser.feed(body_data + range_int{pos}.template to<i64>(),
-                                            wrapping_sub(range_int{kDataLen}.template to<u32>(),
-                                                         range_int{pos}.template to<u32>()),
+                conn.resp_chunk_parser.feed(body_data + pos.value(),
+                                            (range_int{kDataLen} - pos).value(),
                                             &consumed,
                                             &out_start,
                                             &out_len);
             range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
-            if (!consumed_bytes.try_set(consumed) || !(range_int{pos} + consumed_bytes).to(&pos)) {
+            if (!consumed_bytes.try_set(consumed) || !pos.try_set((pos + consumed_bytes).value())) {
                 loop->close_conn(conn);
                 return;
             }
@@ -11888,8 +11887,15 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
             }
             if (kChunkStatus == ChunkStatus::NeedMore) break;
         }
-        send_len = pos;
+        send_len = pos.value();
     }
+
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_send;
+    if (!bounded_send.try_set(send_len)) {
+        loop->close_conn(conn);
+        return;
+    }
+    const u32 physical_send = bounded_send.to<u32>();
 
     // Proxy-over-TLS on io_uring: encrypt this body chunk straight into the owned
     // tls_out_buf (read/drain decoupled — no client_send / on_response_body_sent
@@ -11927,8 +11933,7 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                 conn.upstream_send_len = enc;
                 consume_upstream_sent(conn);  // shift past encrypted; tail now at front
                 conn.tls_send_src = conn.upstream_recv_buf.data();
-                conn.tls_send_len = wrapping_sub(range_int{send_len}.template to<u32>(),
-                                                 range_int{enc}.template to<u32>());
+                conn.tls_send_len = wrapping_sub(physical_send, range_int{enc}.template to<u32>());
                 conn.tls_send_off = 0;
                 // Cancel the multishot recv; the cancel SQE can fail to queue under
                 // SQ pressure, leaving it live — fail closed rather than overflow.
@@ -12003,26 +12008,27 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                       candidate->arm_response_splice_after_prefix(c, n);
                   }) {
         if (!body_idle_configured(loop, conn) &&
-            loop->arm_response_splice_after_prefix(conn, send_len)) {
+            loop->arm_response_splice_after_prefix(conn, physical_send)) {
             // The serialized prefix is sent by the ordinary Send owner.  The
             // splice state machine is admitted only from its completion, after
             // upstream_recv_buf and all old recv ownership are neutral.
             conn.relay_owner.admit_after_prefix = true;
         } else if (!body_idle_configured(loop, conn) &&
-                   start_upstream_body_relay<Loop>(loop, conn, send_len)) {
+                   start_upstream_body_relay<Loop>(loop, conn, physical_send)) {
             return;
         }
     } else if (!body_idle_configured(loop, conn) &&
-               start_upstream_body_relay<Loop>(loop, conn, send_len)) {
+               start_upstream_body_relay<Loop>(loop, conn, physical_send)) {
         return;
     }
 
-    if (range_int{send_len}.template to<i64>() > INT64_MAX - conn.resp_body_sent) {
+    i64 next_sent = conn.resp_body_sent;
+    if (!try_add_to(&next_sent, bounded_send.value())) {
         loop->close_conn(conn);
         return;
     }
-    conn.resp_body_sent += range_int{send_len}.template to<i64>();
-    conn.upstream_send_len = send_len;
+    conn.resp_body_sent = next_sent;
+    conn.upstream_send_len = physical_send;
     conn.transition_to_sending(&on_response_body_sent<Loop>);
     if (!client_send(loop, conn, conn.upstream_recv_buf.data(), send_len) && conn.fd >= 0)
         loop->close_conn(conn);
@@ -12622,7 +12628,7 @@ void on_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     }
 
     const u32 kDataLen = conn.recv_buf.len();
-    u32 send_len = kDataLen;
+    i64 send_len = range_int{kDataLen}.value();
     if (conn.req_body_mode == BodyMode::ContentLength) {
         if (conn.req_body_remaining < 0) {
             loop->close_conn(conn);
@@ -12637,18 +12643,17 @@ void on_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         send_len = consume;
     } else if (conn.req_body_mode == BodyMode::Chunked) {
         const u8* body_data = conn.recv_buf.data();
-        u32 pos = 0;
-        while (pos < kDataLen) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> pos;
+        while (pos.value() < kDataLen) {
             i64 consumed = 0, out_start = 0, out_len = 0;
             const ChunkStatus kChunkStatus =
-                conn.req_chunk_parser.feed(body_data + range_int{pos}.template to<i64>(),
-                                           wrapping_sub(range_int{kDataLen}.template to<u32>(),
-                                                        range_int{pos}.template to<u32>()),
+                conn.req_chunk_parser.feed(body_data + pos.value(),
+                                           (range_int{kDataLen} - pos).value(),
                                            &consumed,
                                            &out_start,
                                            &out_len);
             range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
-            if (!consumed_bytes.try_set(consumed) || !(range_int{pos} + consumed_bytes).to(&pos)) {
+            if (!consumed_bytes.try_set(consumed) || !pos.try_set((pos + consumed_bytes).value())) {
                 loop->close_conn(conn);
                 return;
             }
@@ -12660,19 +12665,23 @@ void on_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
             }
             if (kChunkStatus == ChunkStatus::NeedMore) break;
         }
-        send_len = pos;
+        send_len = pos.value();
     }
 
-    if (conn.downstream_req_size < 0 || conn.req_size < 0 ||
-        range_int{send_len}.template to<i64>() > INT64_MAX - conn.downstream_req_size ||
-        range_int{send_len}.template to<i64>() > INT64_MAX - conn.req_size) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_send;
+    i64 next_downstream = conn.downstream_req_size;
+    i64 next_request = conn.req_size;
+    if (!bounded_send.try_set(send_len) || conn.downstream_req_size < 0 || conn.req_size < 0 ||
+        !try_add_to(&next_downstream, bounded_send.value()) ||
+        !try_add_to(&next_request, bounded_send.value())) {
         loop->close_conn(conn);
         return;
     }
     if (conn.req_body_mode == BodyMode::ContentLength)
-        conn.req_body_remaining -= range_int{send_len}.template to<i64>();
-    conn.downstream_req_size += range_int{send_len}.template to<i64>();
-    conn.req_size += range_int{send_len}.template to<i64>();
+        conn.req_body_remaining =
+            (range_int{conn.req_body_remaining}.max(range_constant<0>()) - bounded_send).value();
+    conn.downstream_req_size = next_downstream;
+    conn.req_size = next_request;
     conn.req_initial_send_len = send_len;
     conn.set_slots(nullptr,
                    nullptr,
