@@ -10073,8 +10073,8 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
                                                      kOldTotal,
                                                      conn.recv_buf.capacity(),
                                                      kWsDeflateOffer);
-        u32 header_end;
-        if (!kNewHeader || !range_int{kNewHeader}.to(&header_end)) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> header_end;
+        if (!kNewHeader || !header_end.try_set(kNewHeader)) {
             loop->close_conn(conn);
             return;
         }
@@ -10084,14 +10084,14 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
                 loop->close_conn(conn);
                 return;
             }
-            const auto next = bounded_initial - kOldHeader + range_int{header_end};
+            const auto next = bounded_initial - kOldHeader + header_end;
             if (!next.to(&conn.req_initial_send_len)) {
                 loop->close_conn(conn);
                 return;
             }
         }
         conn.recv_buf.set_len(kOldTotal - kOldHeader.value() + kNewHeader);
-        conn.req_header_end = header_end;
+        conn.req_header_end = header_end.to<decltype(conn.req_header_end)>();
     }
 #endif
     // Pick the request source. A retried fresh connect (after a reused socket died
@@ -10511,14 +10511,15 @@ void on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
                    conn.response_read_deadline_state == ResponseReadDeadlineState::None &&
                    request_resendable_from_recv_buf(conn) &&
                    conn.recv_buf.len() <= conn.send_buf.capacity()) {
-            decltype(conn.retry_req_send_len) initial_len;
-            if (!range_int{conn.req_initial_send_len}.to(&initial_len)) {
+            const i64 initial_len = conn.req_initial_send_len;
+            decltype(conn.retry_req_send_len) saved_initial_len;
+            if (!range_int{initial_len}.to(&saved_initial_len)) {
                 loop->close_conn(conn);
                 return;
             }
             conn.send_buf.reset();
             conn.send_buf.append_up_to_capacity(conn.recv_buf.data(), initial_len);
-            conn.retry_req_send_len = initial_len;
+            conn.retry_req_send_len = saved_initial_len;
             conn.retry_req_snapshot_replayable = true;
         }
         if (!pipeline_stash(conn)) {
@@ -17440,7 +17441,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         }
         conn.ws_upgrade_response_len = resp_parser.header_end;
         const u8* upgrade_response = conn.upstream_recv_buf.data();
-        u32 upgrade_response_len = conn.ws_upgrade_response_len;
+        i64 upgrade_response_len = conn.ws_upgrade_response_len;
         if (conn.resp_header_mutation_count != 0) {
             if (!build_h1_forward_response_headers(
                     conn, conn.ws_upgrade_response_len, /*draining=*/false, false)) {
@@ -17484,10 +17485,11 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                                                          conn.response_header_buf.len(),
                                                          conn.response_header_buf.capacity(),
                                                          {extension, kExtensionLength});
-            if (!kRewritten || !range_int{kRewritten}.to(&upgrade_response_len)) {
+            if (!kRewritten) {
                 loop->close_conn(conn);
                 return;
             }
+            upgrade_response_len = kRewritten;
             conn.response_header_buf.set_len(kRewritten);
             conn.ws_negotiated_subprotocol =
                 ws_selected_subprotocol(conn.response_header_buf.data(), kRewritten);

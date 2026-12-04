@@ -626,7 +626,11 @@ void grpc_response_headers(
                                                       accepted,
                                                       x->response_headers,
                                                       sizeof(x->response_headers));
-                if (!range_int{kWritten}.to(&x->response_headers_len)) x->failure = 13;
+                if (kWritten < 0 ||
+                    kWritten > range_constant<sizeof(x->response_headers)>().value())
+                    x->failure = 13;
+                else
+                    x->response_headers_len = kWritten;
             } else {
                 const i64 kWritten = http2_write_headers(x->response_headers,
                                                          sizeof(x->response_headers),
@@ -634,7 +638,11 @@ void grpc_response_headers(
                                                          filtered,
                                                          filtered_n,
                                                          end);
-                if (!range_int{kWritten}.to(&x->response_headers_len)) x->failure = 13;
+                if (kWritten < 0 ||
+                    kWritten > range_constant<sizeof(x->response_headers)>().value())
+                    x->failure = 13;
+                else
+                    x->response_headers_len = kWritten;
             }
         }
         if (!x->response_headers_len) x->failure = 13;
@@ -717,12 +725,13 @@ void grpc_response_headers(
                                              filtered,
                                              filtered_n,
                                              backend_terminal);
-    if (!kWritten || !range_int{kWritten}.to(&x->response_headers_len)) {
+    if (kWritten <= 0 || kWritten > range_constant<sizeof(x->response_headers)>().value()) {
         x->failure = 8;
         x->response_end = true;
         grpc_detach_upstream_exchange(dispatch->loop, h, *x);
         return;
     }
+    x->response_headers_len = kWritten;
     x->response_end = end;
     // END_STREAM on the initial headers is a trailers-only response. Response
     // mutations apply to those headers, so telemetry must observe the same
@@ -1507,8 +1516,8 @@ template <typename Loop>
                                                                     false)
                                               : 0);
     range_int<0, range_constant<sizeof(x->ws_offers)>().value() + 1> bounded_offers;
-    if (!kWritten || !bounded_offers.try_set(offers_len) ||
-        !range_int{kWritten}.to(&x->request_headers_len)) {
+    if (!kWritten || !bounded_offers.try_set(offers_len) || kWritten < 0 ||
+        kWritten > range_constant<sizeof(x->request_headers)>().value()) {
         stream->state = Http2StreamState::Closed;
         grpc_release_backend_active(*x);
         ws_h2_destroy(loop->pool, x->ws);
@@ -1516,6 +1525,7 @@ template <typename Loop>
         if (fresh) loop->close_conn(*up);
         return false;
     }
+    x->request_headers_len = kWritten;
     x->ws_offers_len = bounded_offers.template to<decltype(x->ws_offers_len)>();
     x->downstream = &down;
     x->upstream = up;

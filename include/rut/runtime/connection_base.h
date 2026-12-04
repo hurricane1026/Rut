@@ -701,7 +701,7 @@ struct ConnectionBase {
     u32 ws_upgrade_response_len;
     // Bytes actually sent for the 101 header block after response mutations.
     // Access logging and capture account this length, not the upstream prefix.
-    u32 ws_upgrade_sent_len;
+    i64 ws_upgrade_sent_len;
     u32 ws_client_header_len = 0;  // before gateway subprotocol/extension rewrites
     // Upstream closed during pre-tunnel 101 handling and should be closed once
     // tunnel mode is fully entered (after preserving buffered early bytes).

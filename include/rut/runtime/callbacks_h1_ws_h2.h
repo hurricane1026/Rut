@@ -61,7 +61,9 @@ void h1ws_h2_complete_http(Loop* loop, Connection& c, GrpcExchange& x) {
         c.downstream_req_size = c.req_size =
             c.ws_client_header_len ? c.ws_client_header_len : c.req_header_end;
         u64 kBytes = 0;
-        if (add_overflow(x.response_headers_len, x.staged_response_bytes, &kBytes))
+        range_int<0, __int128_t{GrpcExchange::kHeaders} + 1> headers_len;
+        if (!headers_len.try_set(x.response_headers_len) ||
+            add_overflow(headers_len.to_u64(), x.staged_response_bytes, &kBytes))
             kBytes = UINT64_MAX;
         on_request_complete(
             loop, c, c.resp_status, kBytes > 0xffffffffu ? 0xffffffffu : static_cast<u32>(kBytes));
@@ -140,11 +142,12 @@ void h1ws_h2_drive(Loop* loop, Connection& c) {
             const hpack::Header kError{lit_str(":status"), kStatus};
             const i64 kWritten = h1ws_h2_response(
                 c, &kError, 1, false, x->response_headers, sizeof(x->response_headers));
-            if (!range_int{kWritten}.to(&x->response_headers_len)) {
+            if (kWritten < 0 || kWritten > range_constant<sizeof(x->response_headers)>().value()) {
                 g.busy = false;
                 loop->close_conn(c);
                 return;
             }
+            x->response_headers_len = kWritten;
         }
         if (x->response_headers_len) {
             if (x->response_headers_len > c.send_buf.capacity()) {

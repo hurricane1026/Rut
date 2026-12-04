@@ -91,7 +91,7 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
         if (x->request_headers_sent && !tls_client_peer_valid(ssl, false)) return;
     }
     g.busy = true;
-    u32 n = 0;
+    i64 n = 0;
     c.send_buf.reset();
     i64 output_len = 0;
     const u8* output = grpc_output(*x, true, &output_len);
@@ -117,7 +117,7 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
             loop->close_conn(c);
             return;
         }
-        n = send_amount.to<u32>();
+        n = send_amount.value();
         c.send_buf.append_up_to_capacity(output, amount);
         grpc_consume_output(*x, true, amount);
     } else if (x->ws_accepted && !x->upload_len && x->request_end && !x->request_end_sent) {

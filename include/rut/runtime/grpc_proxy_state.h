@@ -55,9 +55,9 @@ struct GrpcExchange {
     i64 download_len;
     u64 response_bytes;
     i64 expected_response_bytes;
-    u32 request_headers_len;
+    i64 request_headers_len;
     u32 request_trailers_len;
-    u32 response_headers_len;
+    i64 response_headers_len;
     u32 response_trailers_len;
     bool has_response_length;
     MutationByteCount response_mutation_bytes;
