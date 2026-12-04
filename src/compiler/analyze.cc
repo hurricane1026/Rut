@@ -22968,8 +22968,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         const auto reads_response_time_state = [&](auto&& self, const HirExpr& expr) -> bool {
             if (expr.kind == HirExprKind::Uuid || expr.kind == HirExprKind::RandomBytes ||
                 expr.kind == HirExprKind::TimeNowMicros || expr.kind == HirExprKind::TimeNowUnix ||
-                expr.kind == HirExprKind::CacheGet ||
-                expr.kind == HirExprKind::CacheSet || expr.kind == HirExprKind::RespHeader)
+                expr.kind == HirExprKind::CacheGet || expr.kind == HirExprKind::CacheSet ||
+                expr.kind == HirExprKind::RespHeader)
                 return true;
             if (expr.lhs != nullptr && self(self, *expr.lhs)) return true;
             if (expr.rhs != nullptr && self(self, *expr.rhs)) return true;
