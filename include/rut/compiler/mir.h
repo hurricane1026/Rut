@@ -147,6 +147,7 @@ enum class MirValueKind : u8 {
     HashDigest,
     ConstantTimeEqual,
     Uuid,
+    RandomBytes,
     JsonOp,
     JsonDecode,
     MaxInt,

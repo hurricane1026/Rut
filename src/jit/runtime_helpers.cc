@@ -2228,6 +2228,60 @@ extern "C" void rut_helper_uuid(
     *has_value = 1;
 }
 
+extern "C" void rut_helper_random_bytes(
+    void* conn, void* arena, i64 count, u8* has_value, const char** out_ptr, i64* out_len) {
+    *has_value = 0;
+    *out_ptr = nullptr;
+    *out_len = 0;
+    constexpr i64 kMaxRandomBytes = 4096;
+    if (count < 1 || count > kMaxRandomBytes) return;
+    const i64 kLen = count;
+    auto* storage = reinterpret_cast<SliceArena*>(arena);
+    if (storage == nullptr && conn != nullptr)
+        storage = &reinterpret_cast<ConnectionBase*>(conn)->json_arena;
+    if (storage == nullptr || storage->backend.pool == nullptr) return;
+    const i64 kStoredBytes = (kLen + 7) & ~7;
+    range_int<0, 4105> bounded_stored_bytes;
+    if (!bounded_stored_bytes.try_set(kStoredBytes)) return;
+    const u64 kRemainingBudget =
+        range_constant<kUuidRequestBudget>().to_u64() - bounded_stored_bytes.to_u64();
+    if (storage->space_used() > kRemainingBudget) return;
+    u8 raw[kMaxRandomBytes];
+    bool ok = true;
+#ifdef __linux__
+    const i64 n = getrandom(raw, kLen, GRND_NONBLOCK);
+    ok = n == count;
+#else
+    i64 offset = 0;
+    while (offset < kLen) {
+        const i64 chunk = (kLen - offset) > 256 ? 256 : (kLen - offset);
+        if (getentropy(raw + offset, chunk) != 0) {
+            ok = false;
+            break;
+        }
+        offset += chunk;
+    }
+#endif
+    if (!ok) {
+        rut_crypto_clear_v1(raw, kLen);
+        return;
+    }
+    if (storage->current == nullptr && !storage->init(storage->backend.pool)) {
+        rut_crypto_clear_v1(raw, kLen);
+        return;
+    }
+    auto* result = reinterpret_cast<char*>(storage->alloc(kLen));
+    if (result == nullptr) {
+        rut_crypto_clear_v1(raw, kLen);
+        return;
+    }
+    __builtin_memcpy(result, raw, kLen);
+    rut_crypto_clear_v1(raw, kLen);
+    *out_ptr = result;
+    *out_len = kLen;
+    *has_value = 1;
+}
+
 // ── String Operations ──────────────────────────────────────────────
 
 [[nodiscard]] u8 rut_helper_str_has_prefix(const char* s, i64 s_len, const char* pfx, i64 pfx_len) {

@@ -344,14 +344,93 @@ route GET "/unix" {
             CHECK_EQ(rut_helper_time_set_virtual_unix_sec(prev), fake_ptr);
             return result.status_code;
         };
-
         const i64 kOk = 1760000500LL;
         const i64 kOld = 1700000000LL;
         const i64 kInvalid = -1;
         CHECK_EQ(run_with_clock(&kOk), 200);
         CHECK_EQ(run_with_clock(&kOld), 403);
         CHECK_EQ(run_with_clock(&kInvalid), 503);
+        engine.shutdown();
+        rir.destroy();
+    }
+}
 
+TEST(helpers, random_bytes_enforces_bounds_arena_budget_and_csprng_output) {
+    u8 has = 1;
+    const char* ptr = nullptr;
+    i64 len = 99;
+    rut_helper_random_bytes(nullptr, nullptr, 16, &has, &ptr, &len);
+    CHECK_EQ(has, 0);
+    CHECK(ptr == nullptr);
+    CHECK_EQ(len, 0);
+    SlicePool pool;
+    REQUIRE(pool.init(32));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
+    for (i64 count : {i64{0}, i64{-1}, i64{4097}}) {
+        rut_helper_random_bytes(nullptr, &arena, count, &has, &ptr, &len);
+        CHECK_EQ(has, 0);
+    }
+    rut_helper_random_bytes(nullptr, &arena, 32, &has, &ptr, &len);
+    REQUIRE_EQ(has, 1);
+    REQUIRE_EQ(len, 32);
+    REQUIRE(ptr != nullptr);
+    u8 first[32];
+    __builtin_memcpy(first, ptr, sizeof(first));
+    rut_helper_random_bytes(nullptr, &arena, 32, &has, &ptr, &len);
+    REQUIRE_EQ(has, 1);
+    REQUIRE_EQ(len, 32);
+    CHECK(__builtin_memcmp(first, ptr, sizeof(first)) != 0);
+    rut_helper_random_bytes(nullptr, &arena, 4096, &has, &ptr, &len);
+    CHECK_EQ(has, 1);
+    CHECK_EQ(len, 4096);
+    arena.destroy();
+    pool.destroy();
+}
+
+TEST(jit, random_bytes_executes_at_both_optimization_levels_with_arena) {
+    const char* source = R"rut(
+route GET "/rand" {
+    let pending = randomBytes(32)
+    guard let token = pending else { return 503 }
+    if token.len == 32 { return 200 } else { return 500 }
+})rut";
+    for (const auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+
+        const std::string request = "GET /rand HTTP/1.1\r\nHost: local\r\n\r\n";
+        auto no_arena = HandlerResult::unpack(handler(nullptr,
+                                                      nullptr,
+                                                      reinterpret_cast<const u8*>(request.data()),
+                                                      request.size(),
+                                                      nullptr));
+        CHECK_EQ(no_arena.status_code, 503);
+        SlicePool pool;
+        REQUIRE(pool.init(4));
+        SliceArena arena;
+        REQUIRE(arena.init(&pool));
+        auto ok = HandlerResult::unpack(handler(
+            nullptr, nullptr, reinterpret_cast<const u8*>(request.data()), request.size(), &arena));
+        CHECK_EQ(ok.status_code, 200);
+        arena.destroy();
+        pool.destroy();
         engine.shutdown();
         rir.destroy();
     }

@@ -1377,6 +1377,16 @@ struct Builder {
         return TRY(emit(Opcode::Uuid, optional, loc)).vid;
     }
 
+    [[nodiscard]] Result<ValueId> emit_random_bytes(ValueId count, SourceLoc loc = {}) {
+        if (!val_has_type(count, TypeKind::I32)) return err(RirError::InvalidState);
+        auto* str = TRY(make_type(TypeKind::Str));
+        auto* optional = TRY(make_type(TypeKind::Optional, str));
+        auto [inst, vid] = TRY(emit(Opcode::RandomBytes, optional, loc));
+        inst->operands[0] = count;
+        inst->operand_count = 1;
+        return vid;
+    }
+
     Result<ValueId> emit_time_now_micros(SourceLoc loc = {}) {
         auto* ty = TRY(make_type(TypeKind::I64));
         return TRY(emit(Opcode::TimeNowMicros, ty, loc)).vid;

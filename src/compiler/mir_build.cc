@@ -652,6 +652,20 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.lhs = &fn->values[fn->values.len - 1];
         return v;
     }
+    if (expr.kind == HirExprKind::RandomBytes) {
+        if (!expr.lhs || expr.lhs->type != HirTypeKind::I32 || expr.lhs->may_nil ||
+            expr.lhs->may_error || expr.type != HirTypeKind::Str || !expr.may_nil || expr.may_error)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+        auto count = mir_value(*expr.lhs, module, fn, ctx);
+        if (!count) return core::make_unexpected(count.error());
+        if (!fn->values.push(count.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        v.kind = MirValueKind::RandomBytes;
+        v.type = MirTypeKind::Str;
+        v.may_nil = true;
+        v.lhs = &fn->values[fn->values.len - 1];
+        return v;
+    }
     if (expr.kind == HirExprKind::RegexMatch || expr.kind == HirExprKind::RegexCapture) {
         auto lhs = mir_value(*expr.lhs, module, fn, ctx);
         if (!lhs) return core::make_unexpected(lhs.error());

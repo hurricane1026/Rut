@@ -344,6 +344,41 @@ route GET "/unix" {
     CHECK(loop_hir.error().detail.eq(lit(
         "static for-loop body bindings must be non-allocating; bind the value before the loop")));
 }
+TEST(frontend, random_bytes_lowers_optional_str_and_rejects_bad_arity_waits_and_shadowing) {
+    const char* source = R"rut(
+route GET "/rand" {
+    let pending = randomBytes(32)
+    guard let bytes = pending else { return 503 }
+    return response(200, body: bytes)
+})rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::RandomBytes));
+    rir.destroy();
+    for (const auto* bad :
+         {"route GET \"/\" { let r = randomBytes() return 200 }",
+          "route GET \"/\" { let r = randomBytes(\"32\") return 200 }",
+          "route GET \"/\" { let r = randomBytes(1, 2) return 200 }",
+          "route GET \"/\" { guard let r = randomBytes(16) else { return 503 } return 200 }",
+          "route GET \"/\" { wait(10ms) let r = randomBytes(16) return 200 }",
+          "route GET \"/\" { let randomBytes = 1 let r = randomBytes(16) return 200 }"}) {
+        auto bad_tokens = lex(lit(bad));
+        REQUIRE(bad_tokens);
+        auto bad_ast = parse_file_heap(bad_tokens.value());
+        REQUIRE(bad_ast);
+        CHECK_FALSE(analyze_file_heap(bad_ast.value()));
+    }
+}
+
 static HeapFrontendResult<MirModule> build_mir_heap_for_internal_propagation(
     const HirModule& module) {
     auto mir = build_mir_for_internal_propagation(module);
