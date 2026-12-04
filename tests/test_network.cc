@@ -41861,12 +41861,19 @@ TEST(state_invariant, jit_downstream_send_yield_resumes_and_finishes_response) {
 
     const auto* first_send = loop.backend.last_op(MockOp::Send);
     REQUIRE(first_send != nullptr);
-    loop.dispatch(make_ev(c->id, IoEventType::Send, static_cast<i32>(first_send->send_len)));
+    loop.dispatch(make_ev(c->id, IoEventType::Send, 1));
+    CHECK_EQ(c->send_progress, 1u);
+    CHECK_EQ(c->pending_handler_fn, &state_invariant_configured_jit_result);
+    const auto* retry = loop.backend.last_op(MockOp::Send);
+    REQUIRE(retry != nullptr);
+    CHECK_EQ(retry->send_buf, c->send_buf.data() + 1);
+    CHECK_EQ(retry->send_len, 2u);
+    loop.dispatch(make_ev(c->id, IoEventType::Send, 2));
     CHECK_EQ(c->pending_handler_fn, nullptr);
     CHECK_EQ(c->resp_status, 204u);
     CHECK_EQ(c->state, ConnState::Sending);
     CHECK_EQ(c->on_send, &on_response_sent<SmallLoop>);
-    CHECK_EQ(loop.backend.count_ops(MockOp::Send), 2u);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Send), 3u);
 }
 
 TEST(state_invariant, jit_downstream_send_yield_fails_closed_when_send_cannot_queue) {
