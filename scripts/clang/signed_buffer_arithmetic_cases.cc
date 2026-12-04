@@ -180,11 +180,28 @@ void checked_protocol_only(i64 input) {
 }
 
 struct PersistedExtent { Bytes end; };
-void checked_storage_boundary(PersistedExtent& state, char* out, const char* data, i64 input) {
+void checked_storage_boundary(PersistedExtent& state, i64 input) {
     decltype(state.end) physical = 0;
     if (!rut::range_int{input}.to(&physical)) return;
     state.end = physical;
+}
+void separate_storage_read(PersistedExtent& state, char* out, const char* data) {
     __builtin_memcpy(out, data, state.end);
+}
+void separate_storage_instances(PersistedExtent& stored, PersistedExtent& read, char* out,
+                                const char* data, i64 input) {
+    if (!rut::range_int{input}.to(&stored.end)) return;
+    __builtin_memcpy(out, data, read.end);
+}
+void same_storage_instance(PersistedExtent& state, char* out, const char* data, i64 input) {
+    if (!rut::range_int{input}.to(&state.end)) return;  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    __builtin_memcpy(out, data, state.end);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+}
+void checked_local_to_same_field(PersistedExtent& state, char* out, const char* data, i64 input) {
+    Bytes physical = 0;
+    if (!rut::range_int{input}.to(&physical)) return;  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    state.end = physical;  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    __builtin_memcpy(out, data, state.end);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
 }
 void checked_storage_and_buffer(PersistedExtent& state, char* out, const char* data, i64 input) {
     decltype(state.end) physical = 0;

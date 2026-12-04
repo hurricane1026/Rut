@@ -16,6 +16,9 @@
 #include "llvm/Support/MD5.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
+#include <map>
+#include <set>
+#include <tuple>
 
 using namespace clang;
 
@@ -1689,6 +1692,10 @@ class NumericAccumulatorAction : public PluginASTAction {
 
 class SignedBufferArithmeticVisitor : public RecursiveASTVisitor<SignedBufferArithmeticVisitor> {
     ASTContext& context;
+    using ScopedStorage = std::tuple<const Decl*, const Decl*, const FieldDecl*>;
+    using ScopedSite = std::pair<ScopedStorage, SourceRange>;
+    llvm::SmallVector<ScopedSite> narrowed, scoped_sinks;
+    std::map<ScopedStorage, llvm::SmallVector<ScopedSite, 2>> scoped_inputs;
     const std::vector<std::string>& strict_functions;
     llvm::SmallVector<SourceRange> strict_ranges;
     llvm::SmallVector<std::pair<const Decl*, SourceRange>> buffer_amounts;
@@ -1708,6 +1715,14 @@ class SignedBufferArithmeticVisitor : public RecursiveASTVisitor<SignedBufferAri
         if (const auto* member = dyn_cast<MemberExpr>(expr)) return member->getMemberDecl();
         return nullptr;
     }
+
+    ScopedStorage scoped(const Expr* expr) const {
+        const auto* function = enclosing_function(context, *expr);
+        const auto storage = numeric_pointer_identity(context, expr);
+        return {function ? function->getCanonicalDecl() : nullptr, storage.root, storage.field};
+    }
+
+    static bool valid(const ScopedStorage& key) { return std::get<0>(key) && std::get<1>(key); }
 
     static bool is_writer_extent(const FieldDecl* field) {
         return field && (field->getName() == "cap" || field->getName() == "len") &&
@@ -1781,6 +1796,8 @@ class SignedBufferArithmeticVisitor : public RecursiveASTVisitor<SignedBufferAri
         if (expr->isTypeDependent() || expr->isValueDependent() || !is_u32(expr->getType())) return;
         if (const auto* carrier = value(expr))
             buffer_amounts.emplace_back(carrier->getCanonicalDecl(), expr->getSourceRange());
+        const auto key = scoped(expr);
+        if (valid(key)) scoped_sinks.emplace_back(key, expr->getSourceRange());
         if (computes_amount(expr)) report(expr->getSourceRange());
     }
 
@@ -1845,6 +1862,12 @@ public:
             spec->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::BasicBuffer")
             report(decl->getSourceRange());
         record_assignment(decl, decl->getInit(), decl->getSourceRange());
+        const auto source = scoped(decl->getInit());
+        if (is_u32(decl->getType()) && valid(source)) {
+            const auto destination =
+                ScopedStorage{std::get<0>(source), decl->getCanonicalDecl(), nullptr};
+            scoped_inputs[destination].emplace_back(source, decl->getSourceRange());
+        }
         return true;
     }
 
@@ -1864,6 +1887,11 @@ public:
             if (is_writer_extent(dyn_cast_or_null<FieldDecl>(destination)))
                 mark_buffer_amount(right);
             record_assignment(destination, right, expr->getSourceRange());
+            const auto target = scoped(left);
+            const auto input = scoped(right);
+            if (is_u32(left->getType()) && is_u32(right->getType()) && valid(target) &&
+                valid(input))
+                scoped_inputs[target].emplace_back(input, expr->getSourceRange());
         }
         return true;
     }
@@ -1888,10 +1916,14 @@ public:
             return true;
         const auto* address = dyn_cast<UnaryOperator>(call->getArg(0)->IgnoreParenImpCasts());
         if (!address || address->getOpcode() != UO_AddrOf) return true;
-        // A checked narrowing still creates a narrow carrier.  When it flows to
-        // a byte extent, report it even if the source is a plain signed length
-        // or a named range expression rather than immediate arithmetic.
-        record_computation(value(address->getSubExpr()), call->getSourceRange());
+        const auto* object = call->getImplicitObjectArgument()->IgnoreParenImpCasts();
+        const auto* construction = dyn_cast<CXXConstructExpr>(object);
+        if (computes_amount(object) || (construction && construction->getNumArgs() &&
+                                        computes_amount(construction->getArg(0))))
+            record_computation(value(address->getSubExpr()), call->getSourceRange());
+        const auto key = scoped(address->getSubExpr());
+        if (is_u32(address->getSubExpr()->getType()) && valid(key))
+            narrowed.emplace_back(key, call->getSourceRange());
         return true;
     }
 
@@ -1967,6 +1999,41 @@ public:
     }
 
     void finish() {
+        // Checked conversions use function and object identity; otherwise one
+        // object's persisted field would taint every instance across this TU.
+        std::set<ScopedStorage> scoped_used;
+        std::map<ScopedStorage, llvm::SmallVector<ScopedSite, 2>> scoped_consumers;
+        std::vector<ScopedStorage> scoped_pending;
+        for (const auto& item : scoped_sinks)
+            if (scoped_used.insert(item.first).second) scoped_pending.push_back(item.first);
+        while (!scoped_pending.empty()) {
+            const auto carrier = scoped_pending.back();
+            scoped_pending.pop_back();
+            const auto found = scoped_inputs.find(carrier);
+            if (found == scoped_inputs.end()) continue;
+            for (const auto& [input, range] : found->second) {
+                scoped_consumers[input].emplace_back(carrier, range);
+                if (scoped_used.insert(input).second) scoped_pending.push_back(input);
+            }
+        }
+        std::set<ScopedStorage> scoped_computed;
+        for (const auto& [carrier, range] : narrowed) {
+            if (!scoped_used.count(carrier)) continue;
+            if (scoped_computed.insert(carrier).second) scoped_pending.push_back(carrier);
+            report(range);
+        }
+        while (!scoped_pending.empty()) {
+            const auto carrier = scoped_pending.back();
+            scoped_pending.pop_back();
+            const auto found = scoped_consumers.find(carrier);
+            if (found == scoped_consumers.end()) continue;
+            for (const auto& [consumer, range] : found->second) {
+                report(range);
+                if (scoped_computed.insert(consumer).second) scoped_pending.push_back(consumer);
+            }
+        }
+        for (const auto& [carrier, range] : scoped_sinks)
+            if (scoped_computed.count(carrier)) report(range);
         // Walk backward from buffer uses through copies, then report each
         // reachable computation and the uses it feeds. A new copy or use can
         // bring an older computation into the gate's changed-line scope.
