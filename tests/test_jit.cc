@@ -355,12 +355,12 @@ route GET "/unix" {
     }
 }
 TEST(helpers, fnv32_and_fnv64_match_reference_vectors) {
-    CHECK_EQ(static_cast<i64>(rut_helper_fnv32("", 0)), -2128831035);
-    CHECK_EQ(static_cast<i64>(rut_helper_fnv64("", 0)), -3750763034362895579LL);
-    CHECK_EQ(static_cast<i64>(rut_helper_fnv32("a", 1)), -468965076);
-    CHECK_EQ(static_cast<i64>(rut_helper_fnv64("a", 1)), -5808556873153909620LL);
-    CHECK_EQ(static_cast<i64>(rut_helper_fnv32("foobar", 6)), -1080231576);
-    CHECK_EQ(static_cast<i64>(rut_helper_fnv64("foobar", 6)), -8821353812377114648LL);
+    CHECK_EQ(rut_helper_fnv32("", 0), -2128831035);
+    CHECK_EQ(rut_helper_fnv64("", 0), -3750763034362895579LL);
+    CHECK_EQ(rut_helper_fnv32("a", 1), -468965076);
+    CHECK_EQ(rut_helper_fnv64("a", 1), -5808556873153909620LL);
+    CHECK_EQ(rut_helper_fnv32("foobar", 6), -1080231576);
+    CHECK_EQ(rut_helper_fnv64("foobar", 6), -8821353812377114648LL);
 }
 
 TEST(jit, fnv32_and_fnv64_execute_canary_bucketing_at_both_opt_levels) {

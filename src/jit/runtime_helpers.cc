@@ -4276,7 +4276,7 @@ extern "C" rut::JitFnv32 rut_helper_fnv32(const char* data, rut::i64 length) {
     if (!valid_helper_span(data, length)) return 0;
     Fnv32Bits hash = 2166136261u;
     for (i64 i = 0; i < length; ++i) {
-        hash ^= static_cast<u8>(data[i]);
+        hash ^= byte_value(data[i]);
         hash *= 16777619u;
     }
     constexpr u64 kSignBit = u64{1} << 31;
@@ -4289,7 +4289,7 @@ extern "C" rut::i64 rut_helper_fnv64(const char* data, rut::i64 length) {
     if (!valid_helper_span(data, length)) return 0;
     u64 hash = 14695981039346656037ULL;
     for (i64 i = 0; i < length; ++i) {
-        hash ^= static_cast<u8>(data[i]);
+        hash ^= byte_value(data[i]);
         hash *= 1099511628211ULL;
     }
     return signed_wrapping_value(hash);
