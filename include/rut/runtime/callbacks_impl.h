@@ -2414,14 +2414,14 @@ bool prepare_clean_strict_upstream_retirement(Loop* loop, Connection& conn);
 // directly into tls_out_buf instead of calling client_send, keeps the same
 // byte-rate accounting (otherwise watermark backpressure would bound memory but
 // not enforce the configured rate).
-inline void throttle_advance(Connection& conn, u32 len) {
+using ThrottleBytes = range_int<0, __int128_t{UINT32_MAX} + 1>;
+
+inline void throttle_advance(Connection& conn, ThrottleBytes len) {
     if (conn.throttle_down_bps == 0) return;
     const u64 kNowNs = monotonic_ns();
     const u64 kBase = (kNowNs > conn.throttle_tat_ns) ? kNowNs : conn.throttle_tat_ns;
-    // len*1e9/bps at full precision per chunk (a precomputed ns-per-byte would
-    // truncate to 0 above ~1 GB/s). len*1e9 <= ~4.3e18 for u32 len, within u64.
-    const i64 delta_ns = range_int{len}.template to<i64>() *
-                         range_int{1'000'000'000}.template to<i64>() /
+    // The bounded byte count keeps the product within i64.
+    const i64 delta_ns = len.scaled_by<1'000'000'000>().value() /
                          range_int{conn.throttle_down_bps}.template to<i64>();
     u64 next_tat = 0;
     if (add_overflow(kBase, static_cast<u64>(delta_ns), &next_tat)) next_tat = UINT64_MAX;
@@ -2455,7 +2455,7 @@ void proxy_tls_parked_drained(Loop* loop, Connection& conn, i64 newly) {
         loop->close_conn(conn);
         return;
     }
-    throttle_advance(conn, admitted.to<decltype(conn.tls_send_len)>());
+    throttle_advance(conn, admitted);
     if (conn.tls_send_off < conn.tls_send_len) return;  // remainder still partial
     conn.upstream_send_len = conn.tls_send_len;
     // The multishot recv may have raced more body into upstream_recv_buf behind the
@@ -2500,8 +2500,10 @@ void proxy_tls_parked_drained(Loop* loop, Connection& conn, i64 newly) {
 }
 
 template <typename Loop>
-bool client_send(Loop* loop, Connection& conn, const u8* buf, u32 len) {
-    throttle_advance(conn, len);
+bool client_send(Loop* loop, Connection& conn, const u8* buf, i64 len) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> admitted;
+    if (!admitted.try_set(len)) return false;
+    throttle_advance(conn, admitted);
     return loop->submit_send(conn, buf, len);
 }
 
@@ -4410,7 +4412,7 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
                     static_cast<u32>(conn.local_body_cursor - conn.local_body_base),
                     n);
                 if (outcome == decltype(outcome)::Armed) {
-                    throttle_advance(conn, n);
+                    throttle_advance(conn, range_int{n});
                     return;
                 }
                 if (outcome == decltype(outcome)::CompletedSync) {
@@ -4425,7 +4427,7 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
                     // CQE. submit_send_file left pending_ops/send_armed
                     // untouched for this outcome, matching the fact that no
                     // SQE — and so no completion — is outstanding.
-                    throttle_advance(conn, n);
+                    throttle_advance(conn, range_int{n});
                     IoEvent synthetic{};
                     synthetic.conn_id = conn.id;
                     synthetic.type = IoEventType::Send;
@@ -11948,7 +11950,7 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                     return;
                 }
                 conn.resp_body_sent += range_int{enc}.template to<i64>();
-                throttle_advance(conn, enc);
+                throttle_advance(conn, physical);
                 conn.upstream_send_len = enc;
                 consume_upstream_sent(conn);  // shift past encrypted; tail now at front
                 conn.tls_send_src = conn.upstream_recv_buf.data();
@@ -11972,7 +11974,7 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                 return;
             }
             conn.resp_body_sent += range_int{enc}.template to<i64>();  // enc == send_len on Done
-            throttle_advance(conn, enc);
+            throttle_advance(conn, physical);
             const bool kBodyDone = proxy_body_complete(conn);
             conn.upstream_send_len = enc;
             const u32 kRemaining = consume_upstream_sent(conn);  // shift past encrypted chunk
@@ -12927,13 +12929,12 @@ bool ws_receive_closing(Loop* loop, Connection& conn) {
             u64& rng = FromClient ? conn.ws_u2c.mask_rng : conn.ws_c2u.mask_rng;
             const i64 kFrameSize = ws_emit_pong_frame(
                 frame, sizeof(conn.ws_close_frame_client), !FromClient, rng, ping, ping_len);
-            u32 send_length;
-            if (kFrameSize == 0 || !range_int{kFrameSize}.to(&send_length)) return false;
+            if (kFrameSize <= 0) return false;
             if constexpr (FromClient) {
-                if (!client_send(loop, conn, frame, send_length)) return false;
+                if (!client_send(loop, conn, frame, kFrameSize)) return false;
                 conn.ws_upstream_send_pending = true;
             } else {
-                if (!loop->submit_send_upstream(conn, frame, send_length)) return false;
+                if (!loop->submit_send_upstream(conn, frame, kFrameSize)) return false;
                 conn.ws_client_send_pending = true;
             }
             return true;
@@ -13004,9 +13005,7 @@ bool ws_drive_close(Loop* loop, Connection& conn) {
                                                      false,
                                                      conn.ws_u2c.mask_rng,
                                                      conn.ws_close_payload);
-        u32 send_length;
-        if (kFrameSize == 0 || !range_int{kFrameSize}.to(&send_length) ||
-            !client_send(loop, conn, conn.ws_close_frame_client, send_length))
+        if (kFrameSize <= 0 || !client_send(loop, conn, conn.ws_close_frame_client, kFrameSize))
             return false;
         conn.ws_upstream_send_pending = true;
         conn.ws_close_client_need = false;
@@ -13018,9 +13017,8 @@ bool ws_drive_close(Loop* loop, Connection& conn) {
                                                      true,
                                                      conn.ws_c2u.mask_rng,
                                                      conn.ws_close_payload);
-        u32 send_length;
-        if (kFrameSize == 0 || !range_int{kFrameSize}.to(&send_length) ||
-            !loop->submit_send_upstream(conn, conn.ws_close_frame_upstream, send_length))
+        if (kFrameSize <= 0 ||
+            !loop->submit_send_upstream(conn, conn.ws_close_frame_upstream, kFrameSize))
             return false;
         conn.ws_client_send_pending = true;
         conn.ws_close_upstream_need = false;
@@ -13113,8 +13111,6 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
             return false;
         if (st == WsInspectStatus::Error) return false;  // caller closes
         if (produced > 0) {
-            u32 send_length;
-            if (!range_int{produced}.to(&send_length)) return false;
             conn.ws_c2u_consumed = consumed;
             if (st == WsInspectStatus::Close) {
                 // The produced send carries the Close to the upstream; the client must get a
@@ -13129,7 +13125,7 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
                                                   conn.ws_c2u.echo_close_reason()))
                     return false;
             }
-            if (!loop->submit_send_upstream(conn, conn.ws_c2u_out, send_length)) return false;
+            if (!loop->submit_send_upstream(conn, conn.ws_c2u_out, produced)) return false;
             conn.ws_client_send_pending = true;
             conn.ws_client_send_len = produced;
             if (conn.ws_closing)
@@ -13209,8 +13205,6 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
             return false;
         if (st == WsInspectStatus::Error) return false;
         if (produced > 0) {
-            u32 send_length;
-            if (!range_int{produced}.to(&send_length)) return false;
             conn.ws_u2c_consumed = consumed;
             if (st == WsInspectStatus::Close) {
                 // The produced send carries the Close to the client; the upstream must get a
@@ -13224,7 +13218,7 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
                                                   conn.ws_u2c.echo_close_reason()))
                     return false;
             }
-            if (!client_send(loop, conn, conn.ws_u2c_out, send_length)) return false;
+            if (!client_send(loop, conn, conn.ws_u2c_out, produced)) return false;
             conn.ws_upstream_send_pending = true;
             conn.ws_upstream_send_len = produced;
             if (conn.ws_closing)

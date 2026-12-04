@@ -1806,10 +1806,33 @@ public:
         return true;
     }
 
+    bool VisitCXXMemberCallExpr(const CXXMemberCallExpr* call) {
+        const auto* method = call->getMethodDecl();
+        if (!is_range_int_method(method) || !method->getIdentifier() || method->getName() != "to" ||
+            call->getNumArgs() != 1 || call->isTypeDependent())
+            return true;
+        const auto* address = dyn_cast<UnaryOperator>(call->getArg(0)->IgnoreParenImpCasts());
+        if (!address || address->getOpcode() != UO_AddrOf) return true;
+        const auto* object = call->getImplicitObjectArgument()->IgnoreParenImpCasts();
+        const auto* construction = dyn_cast<CXXConstructExpr>(object);
+        if (construction && construction->getNumArgs() && computes_amount(construction->getArg(0)))
+            record_computation(value(address->getSubExpr()), call->getSourceRange());
+        return true;
+    }
+
     bool VisitCallExpr(const CallExpr* expr) {
         const auto* callee = expr->getDirectCallee();
         if (!callee || !callee->getIdentifier()) return true;
         const auto name = callee->getName();
+        if (name == "client_send" && callee->getQualifiedNameAsString() == "rut::client_send" &&
+            expr->getNumArgs() == 4)
+            mark_buffer_amount(expr->getArg(3));
+        const auto* send_method = dyn_cast<CXXMethodDecl>(callee);
+        if ((name == "submit_send" || name == "submit_send_upstream") && send_method &&
+            llvm::StringRef(send_method->getParent()->getQualifiedNameAsString())
+                .starts_with("rut::") &&
+            expr->getNumArgs() == 3)
+            mark_buffer_amount(expr->getArg(2));
         if (callee->getBuiltinID() && expr->getNumArgs() >= 3 &&
             (name == "memcpy" || name == "__builtin_memcpy" || name == "memmove" ||
              name == "__builtin_memmove" || name == "memcmp" || name == "__builtin_memcmp" ||

@@ -1209,7 +1209,7 @@ struct ConnectionBase {
     // receive window below one MSS with the rest queued, and the stream then
     // waits for a delayed ACK or the persist timer. Anything that waits on
     // upstream I/O must push.
-    [[nodiscard]] bool plaintext_send_has_follow_up(u32 len = 0) const {
+    [[nodiscard]] bool plaintext_send_has_follow_up(i64 len = 0) const {
         if (local_body_remaining != 0) return true;
         if (response_read_deadline_post_commit_phase ==
             ResponseReadDeadlinePostCommitPhase::HeaderSend) {

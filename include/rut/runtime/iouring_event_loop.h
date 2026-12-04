@@ -4067,7 +4067,13 @@ public:
 
     static constexpr bool supports_buffered_send_vector() { return true; }
 
-    bool submit_send_impl(Connection& c, const u8* buf, u32 len) {
+    bool submit_send_impl(Connection& c, const u8* buf, i64 length) {
+        range_int<0, __int128_t{INT32_MAX} + 1> admitted;
+        if (!admitted.try_set(length)) {
+            if (c.tls_active) close_conn(c);
+            return false;
+        }
+        const auto len = admitted.to<decltype(c.tls_send_len)>();
         if (c.tls_active) {
             // Proxy-stream tails use the cursor fields but retain their own
             // accounting. A single-shot send owns its continuation until the
@@ -4139,7 +4145,7 @@ public:
         return false;
     }
 
-    bool submit_send_upstream_impl(Connection& c, const u8* buf, u32 len) {
+    bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
         if (backend.add_send_upstream(c.upstream_fd, c.id, buf, len, c.upstream_episode)) {
             c.pending_ops++;
             c.upstream_send_armed = true;

@@ -94,3 +94,31 @@ void signed_or_representation_only(char* out, const char* data, Bytes stream_id,
     out[next] = 0;
     out[1 + 1] = 0;
 }
+
+namespace rut {
+struct SendLoop {
+    bool submit_send(char*, const char*, i64);
+};
+bool client_send(SendLoop*, char*, const char*, i64);
+}
+void checked_retry(rut::SendLoop* loop, char* conn, const char* data, i64 length, i64 next) {
+    Bytes send_length;
+    if (!rut::range_int{length - next}.to(&send_length) ||  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+        !rut::client_send(loop, conn, data + next, send_length)) {}  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+}
+void checked_method_retry(rut::SendLoop* loop, char* conn, const char* data, i64 length, i64 next) {
+    Bytes send_length;
+    if (!rut::range_int{length - next}.to(&send_length) ||  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+        !loop->submit_send(conn, data + next, send_length)) {}  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+}
+
+namespace unrelated {
+struct SendLoop {
+    bool submit_send(char*, const char*, i64);
+};
+}
+void unrelated_send(unrelated::SendLoop* loop, char* conn, const char* data, i64 length, i64 next) {
+    Bytes value;
+    if (!rut::range_int{length - next}.to(&value) ||
+        !loop->submit_send(conn, data, value)) {}
+}

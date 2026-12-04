@@ -992,7 +992,7 @@ public:
         return backend.add_recv(c.fd, c.id);
     }
 
-    bool submit_send_impl(Connection& c, const u8* buf, u32 len) {
+    bool submit_send_impl(Connection& c, const u8* buf, i64 len) {
         if (c.tls_active) {
             return backend.add_send_tls(c, buf, len);
         }
@@ -1006,7 +1006,7 @@ public:
         return backend.add_connect(c.upstream_fd, c.id, addr, addr_len, c.upstream_episode);
     }
 
-    bool submit_send_upstream_impl(Connection& c, const u8* buf, u32 len) {
+    bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
         return backend.add_send_upstream(c.upstream_fd, c.id, buf, len, c.upstream_episode);
     }
 

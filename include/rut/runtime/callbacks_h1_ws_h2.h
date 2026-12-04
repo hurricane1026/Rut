@@ -84,10 +84,7 @@ void h1ws_h2_sent(void* lp, Connection& c, IoEvent ev) {
         return;
     }
     if (next < length) {
-        u32 send_length;
-        if (!range_int{length - next}.to(&send_length) ||
-            !client_send(loop, c, c.send_buf.data() + next, send_length))
-            loop->close_conn(c);
+        if (!client_send(loop, c, c.send_buf.data() + next, length - next)) loop->close_conn(c);
         return;
     }
     c.on_send = nullptr;
@@ -339,15 +336,14 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
             c.send_buf.reset();
             const i64 kWritten = h1ws_h2_response(
                 c, &header, 1, false, c.send_buf.write_ptr(), c.send_buf.write_avail());
-            u32 send_length;
-            if (kWritten <= 0 || !range_int{kWritten}.to(&send_length)) {
+            if (kWritten <= 0) {
                 loop->close_conn(c);
                 return;
             }
             c.send_buf.commit(kWritten);
             c.keep_alive = false;
             c.transition_to_sending(&on_response_sent<Loop>);
-            if (!client_send(loop, c, c.send_buf.data(), send_length)) loop->close_conn(c);
+            if (!client_send(loop, c, c.send_buf.data(), kWritten)) loop->close_conn(c);
         };
         if (!h2_apply_forward_request_overrides(c)) {
             reject(400);

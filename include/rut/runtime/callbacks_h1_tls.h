@@ -249,14 +249,13 @@ void h1_tls_sent(void* lp, Connection& transport, IoEvent ev) {
 }
 
 template <typename Loop>
-bool h1_tls_send(Loop* loop, Connection& owner, const u8* bytes, u32 length) {
+bool h1_tls_send(Loop* loop, Connection& owner, const u8* bytes, i64 length) {
     auto* state = owner.h1_tls_upstream;
-    if (!state || !state->ready || !length) return false;
+    if (!state || !state->ready || length <= 0) return false;
     auto& transport = *state->transport;
     // Never give a child SQE an owner-buffer pointer: owner teardown may
     // release its request/config while child cancellation is still draining.
-    const u32 n =
-        length < transport.send_buf.capacity() ? length : transport.send_buf.capacity_u32();
+    const i64 n = length < transport.send_buf.capacity() ? length : transport.send_buf.capacity();
     transport.send_buf.reset();
     transport.send_buf.append_up_to_capacity(bytes, n);
     transport.on_send = &h1_tls_sent<Loop>;

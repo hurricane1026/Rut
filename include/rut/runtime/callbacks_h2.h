@@ -2431,14 +2431,13 @@ void on_h2_sent(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
     if (kNext < kSendLen) {
-        u32 send_length;
-        if (kResult == 0 || !range_int{kSendLen - kNext}.to(&send_length)) {
+        if (kResult == 0) {
             if (conn.h2) h2_clear_outbound(*conn.h2);
             loop->close_conn(conn);
             return;
         }
         conn.transition_to_sending(&on_h2_sent<Loop>);
-        if (!loop->submit_send(conn, conn.send_buf.data() + kNext, send_length)) {
+        if (!loop->submit_send(conn, conn.send_buf.data() + kNext, kSendLen - kNext)) {
             if (conn.h2) h2_clear_outbound(*conn.h2);
             loop->close_conn(conn);
         }
