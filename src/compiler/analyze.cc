@@ -21209,9 +21209,10 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     bstmt.span,
                     lit_str("static for-loop body cannot continue after a route terminator"));
             const HirLocal* target = nullptr;
-            for (i64 li = 0; li < route->locals.len; li++) {
-                if (route->locals[li].name.len != 0 && route->locals[li].name.eq(bstmt.name)) {
-                    target = &route->locals[li];
+            for (i64 li = route->locals.len; li > 0; li--) {
+                const auto& local = route->locals[li - 1];
+                if (local.name.len != 0 && local.name.eq(bstmt.name)) {
+                    target = &local;
                     break;
                 }
             }
@@ -21725,9 +21726,10 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             auto analyze_branch_assign = [&](const AstStatement& branch,
                                              i64* out_index) -> FrontendResult<void> {
                 const HirLocal* target = nullptr;
-                for (i64 li = 0; li < route->locals.len; li++) {
-                    if (route->locals[li].name.len != 0 && route->locals[li].name.eq(branch.name)) {
-                        target = &route->locals[li];
+                for (i64 li = route->locals.len; li > 0; li--) {
+                    const auto& local = route->locals[li - 1];
+                    if (local.name.len != 0 && local.name.eq(branch.name)) {
+                        target = &local;
                         break;
                     }
                 }
@@ -27950,9 +27952,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
             }
             if (stmt.kind == AstStmtKind::Assign) {
                 const HirLocal* target = nullptr;
-                for (i64 li = 0; li < route.locals.len; li++) {
-                    if (route.locals[li].name.len != 0 && route.locals[li].name.eq(stmt.name)) {
-                        target = &route.locals[li];
+                for (i64 li = route.locals.len; li > 0; li--) {
+                    const auto& local = route.locals[li - 1];
+                    if (local.name.len != 0 && local.name.eq(stmt.name)) {
+                        target = &local;
                         break;
                     }
                 }

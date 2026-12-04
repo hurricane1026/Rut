@@ -6218,11 +6218,18 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         }
         const bool has_error_prelude = error_local_count != 0;
         bool has_action_managed_local = false;
-        for (i64 abi = 0; abi < mir.functions[i].blocks.len && !has_action_managed_local; ++abi)
-            for (i64 xi = 0; xi < mir.functions[i].blocks[abi].actions.len; ++xi)
-                if (mir.functions[i].blocks[abi].actions[xi].kind == MirBlock::Action::Kind::Bind &&
-                    mir.functions[i].blocks[abi].actions[xi].local_slot >= 0)
+        bool action_managed_local_ref[MirFunction::kMaxLocals]{};
+        for (i64 abi = 0; abi < mir.functions[i].blocks.len; ++abi) {
+            for (i64 xi = 0; xi < mir.functions[i].blocks[abi].actions.len; ++xi) {
+                const auto& action = mir.functions[i].blocks[abi].actions[xi];
+                if (action.kind == MirBlock::Action::Kind::Bind && action.local_slot >= 0) {
                     has_action_managed_local = true;
+                    if (action.local_ref_index >= 0 &&
+                        action.local_ref_index < MirFunction::kMaxLocals)
+                        action_managed_local_ref[action.local_ref_index] = true;
+                }
+            }
+        }
         if (has_error_prelude && has_action_managed_local) {
             out.destroy();
             return frontend_error(
@@ -6406,6 +6413,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         b.set_insert_point(fn.value(), has_error_prelude ? prelude_block : block_ids[0]);
 
         rir::ValueId local_vals[MirFunction::kMaxLocals]{};
+        for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
+            if (action_managed_local_ref[li]) local_vals[li] = rir::kNoValue;
         for (u32 li = 0; li < mir.functions[i].locals.len; li++) {
             if (lexical_locals) continue;
             bool action_managed = false;
@@ -6519,6 +6528,9 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
 
         rir::ValueId block_end_locals[MirFunction::kMaxBlocks][MirFunction::kMaxLocals]{};
         rir::BlockId rir_exit_block[MirFunction::kMaxBlocks]{};
+        for (i64 bi = 0; bi < mir.functions[i].blocks.len; ++bi)
+            for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
+                if (action_managed_local_ref[li]) block_end_locals[bi][li] = rir::kNoValue;
         for (i64 bi = 0; bi < mir.functions[i].blocks.len; ++bi) rir_exit_block[bi] = block_ids[bi];
 
         struct CfgPreds {
@@ -6538,6 +6550,14 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         bool loop_bounds_snapshotted[MirFunction::kMaxBlocks]{};
         rir::ValueId loop_var_phi[MirFunction::kMaxBlocks][MirFunction::kMaxLocals]{};
         i64 loop_var_phi_inst[MirFunction::kMaxBlocks][MirFunction::kMaxLocals]{};
+        for (i64 hi = 0; hi < MirFunction::kMaxBlocks; ++hi) {
+            loop_iter_phi[hi] = rir::kNoValue;
+            loop_iter_phi_inst[hi] = -1;
+            for (i64 li = 0; li < MirFunction::kMaxLocals; ++li) {
+                loop_var_phi[hi][li] = rir::kNoValue;
+                loop_var_phi_inst[hi][li] = -1;
+            }
+        }
 
         struct Trampoline {
             rir::BlockId blk{};
@@ -6695,6 +6715,27 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             return {};
         };
 
+        auto record_rir_exit_block = [&](i64 bi) {
+            rir_exit_block[bi] = b.cur_block_id;
+            if (!has_cfg_state) return;
+            for (i64 hi = 0; hi < mir.functions[i].blocks.len; ++hi) {
+                const auto& header_term = mir.functions[i].blocks[hi].term;
+                if (header_term.kind != MirTerminatorKind::LoopHeader ||
+                    header_term.latch_block != bi)
+                    continue;
+                auto& header_block = fn.value()->blocks[block_ids[hi].id];
+                if (loop_iter_phi_inst[hi] >= 0)
+                    header_block.insts[loop_iter_phi_inst[hi]].imm.block_targets[1] =
+                        rir_exit_block[bi];
+                for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
+                    const i64 ref = mir.functions[i].locals[li].ref_index;
+                    if (loop_var_phi_inst[hi][ref] >= 0)
+                        header_block.insts[loop_var_phi_inst[hi][ref]].imm.block_targets[1] =
+                            rir_exit_block[bi];
+                }
+            }
+        };
+
         for (u32 bi = 0; bi < mir.functions[i].blocks.len; bi++) {
             b.set_insert_point(fn.value(),
                                bi == 0 && !has_error_prelude && mir.functions[i].waits.len == 0 &&
@@ -6827,6 +6868,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
                     if (!mir.functions[i].locals[li].is_mutable) continue;
                     const i64 ref = mir.functions[i].locals[li].ref_index;
+                    if (local_vals[ref] == rir::kNoValue) continue;
                     auto vphi = b.emit_phi(local_vals[ref],
                                            rir_exit_block[pre_idx],
                                            local_vals[ref],
@@ -6955,7 +6997,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     out.destroy();
                     return frontend_error(FrontendError::OutOfMemory, term.span);
                 }
-                rir_exit_block[bi] = normal_exit_blk.value();
+                record_rir_exit_block(bi);
                 for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
                     block_end_locals[bi][li] = local_vals[li];
                 continue;
@@ -7224,15 +7266,21 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
                         if (!mir.functions[i].locals[li].is_mutable) continue;
                         const i64 ref = mir.functions[i].locals[li].ref_index;
+                        if (loop_var_phi_inst[h][ref] < 0) continue;
+                        auto& phi =
+                            fn.value()->blocks[block_ids[h].id].insts[loop_var_phi_inst[h][ref]];
+                        const rir::ValueId latch_value = local_vals[ref];
                         fn.value()
                             ->blocks[block_ids[h].id]
                             .insts[loop_var_phi_inst[h][ref]]
-                            .operands[1] = local_vals[ref];
+                            .operands[1] =
+                            latch_value == loop_var_phi[h][ref] ? phi.operands[0] : latch_value;
                     }
                     if (!b.emit_jmp(block_ids[h], loc)) {
                         out.destroy();
                         return frontend_error(FrontendError::OutOfMemory, bterm.span);
                     }
+                    record_rir_exit_block(bi);
                     continue;
                 }
             }
@@ -7254,6 +7302,9 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 out.destroy();
                 return core::make_unexpected(emitted.error());
             }
+            if (mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::Branch ||
+                mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::Jump)
+                record_rir_exit_block(bi);
         }
         b.value_bindings = nullptr;
     }

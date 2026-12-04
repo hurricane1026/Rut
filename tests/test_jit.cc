@@ -35353,7 +35353,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         route GET "/bind_after_loop" {
             var count = 0
             for i in 0..<3 { count = count + 1 }
-            let observed = count
+            var observed = count
             if observed == 3 { return 200 } else { return 400 }
         }
         route GET "/mixed_loop_bind" {

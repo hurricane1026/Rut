@@ -669,6 +669,46 @@ TEST(frontend, range_loop_without_reachable_backedge_is_rejected) {
     }
 }
 
+TEST(frontend, bounded_loop_reuses_unchanged_mutable_local_phi_input) {
+    const char* source =
+        "route GET \"/\" { var n = 3 var acc = 0 "
+        "for i in 0..<n { acc = acc + 1 } "
+        "var later = acc "
+        "if later == 3 { return 200 } else { return 400 } }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, bounded_loop_uses_actual_rir_preheader_after_expression_split) {
+    const char* source =
+        "func prefix(s: str) -> str => \"hi\" + s\n"
+        "route GET \"/\" { var x = req.header(\"X\") "
+        "x = req.header(\"X\") | prefix(_) "
+        "for i in 0..<2 { x = req.header(\"X\") } return 200 }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
 TEST(frontend, optional_mutable_assignment_is_wrapped_before_rir_lowering) {
     const char* source =
         "route GET \"/\" { var header = req.header(\"X\") header = \"yes\" "
@@ -685,6 +725,20 @@ TEST(frontend, optional_mutable_assignment_is_wrapped_before_rir_lowering) {
     REQUIRE(lower_to_rir(mir.value(), rir));
     CHECK(rir::verify_module(rir.module).ok);
     rir.destroy();
+}
+
+TEST(frontend, assignment_resolves_the_nearest_guard_let_binding) {
+    const char* source =
+        "route GET \"/\" { var x = req.header(\"X\") "
+        "guard let x else { return 400 } x = \"new\" return 200 }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE_FALSE(hir);
+    CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+    CHECK(hir.error().detail.eq(lit("cannot assign to immutable 'let' binding")));
 }
 
 TEST(frontend, dynamic_timer_wait_preserves_scalar_locals_and_separate_slots) {
