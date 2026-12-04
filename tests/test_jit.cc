@@ -35333,6 +35333,17 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             }
             if count == 1024 { return 200 } else { return 400 }
         }
+        route GET "/range_snapshot" {
+            var low = 0
+            var high = 3
+            var count = 0
+            for i in low..<high {
+                low = 2
+                high = 1
+                count = count + 1
+            }
+            if count == 3 { return 200 } else { return 400 }
+        }
     )";
 
     auto lexed = lex(lit(kSource));
@@ -35360,10 +35371,12 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         auto closed_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
         auto rules_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
         auto range_cap_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_3"));
+        auto range_snapshot_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_4"));
         REQUIRE(sum_fn);
         REQUIRE(closed_fn);
         REQUIRE(rules_fn);
         REQUIRE(range_cap_fn);
+        REQUIRE(range_snapshot_fn);
 
         auto conn = std::make_unique<ConnectionBase>();
         SlicePool pool;
@@ -35406,6 +35419,15 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
                                                strlen(req_range_cap),
                                                nullptr));
         CHECK_EQ(range_cap_result.status_code, 200u);
+
+        const char* req_range_snapshot = "GET /range_snapshot HTTP/1.1\r\nHost: local\r\n\r\n";
+        auto range_snapshot_result =
+            HandlerResult::unpack(range_snapshot_fn(conn.get(),
+                                                    nullptr,
+                                                    reinterpret_cast<const u8*>(req_range_snapshot),
+                                                    strlen(req_range_snapshot),
+                                                    nullptr));
+        CHECK_EQ(range_snapshot_result.status_code, 200u);
 
         // Empty range 1...0: acc = 0 != 15 -> 400
         const char* req_empty = "GET /closed?n=0 HTTP/1.1\r\nHost: local\r\n\r\n";

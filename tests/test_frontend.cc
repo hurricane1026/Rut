@@ -589,6 +589,78 @@ TEST(frontend, dynamic_timer_control_flow_and_admission_fields_verify) {
     }
 }
 
+TEST(frontend, mutable_timer_binding_survives_predecessor_state_restore) {
+    const char* source =
+        "timer tick, after: 60s { return 204 } route POST \"/\" { var n = 0 "
+        "guard req.header(\"X-Allow\") == \"yes\" else { return 403 } "
+        "let h = tick.schedule(after: 25ms) let done = h.cancel() "
+        "if done { return 200 } else { return 400 } }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, static_array_loop_assignment_is_rejected_until_lowered) {
+    const char* source =
+        "route GET \"/\" { var acc = 0 for i in [1, 2] { acc = acc + i } return 200 }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE_FALSE(hir);
+    CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+    CHECK(
+        hir.error().detail.eq(lit("static array for-loop bodies do not support var assignments")));
+}
+
+TEST(frontend, range_loop_without_reachable_backedge_is_rejected) {
+    const char* sources[] = {
+        "route GET \"/\" { for i in 0..<1 { if i == 0 { return 403 } else { break } } "
+        "return 200 }",
+        "route GET \"/\" { for i in 0..<1 { if i == 0 { break } else { break } } return 200 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE_FALSE(mir);
+        CHECK_EQ(mir.error().code, FrontendError::UnsupportedSyntax);
+        CHECK(mir.error().detail.eq(lit("range-loop body must have a reachable backedge")));
+    }
+}
+
+TEST(frontend, optional_mutable_assignment_is_wrapped_before_rir_lowering) {
+    const char* source =
+        "route GET \"/\" { var header = req.header(\"X\") header = \"yes\" "
+        "if header == \"yes\" { return 200 } else { return 400 } }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
 TEST(frontend, dynamic_timer_wait_preserves_scalar_locals_and_separate_slots) {
     const char* sources[] = {
         "timer tick, after: 60s { return 204 } route POST \"/\" { "

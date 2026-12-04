@@ -206,13 +206,17 @@ match status {                            // general dispatch — no `case` keyw
 for item in [1, 2, 3] {                   // static array literal or route-local alias,
                                           // unrolled at compile time; no runtime iterables
     guard item > 0 else { return 400 }    // break/continue: body stmt, guard else,
-                                          // single-stmt if branch; still no while
+                                          // single-stmt if branch; outer-var assignment is
+                                          // unsupported; still no while
 }
 
 for i in 0..<n {                          // bounded runtime integer range (`..<` or `...`,
                                           // verifier-proven bound <= 1024 iterations)
     n = n + 1                             // supports `var` reassignment, `break`, `continue`,
 }                                         // `guard`, and `if` branches; still no `while`
+                                          // a reachable next iteration is required; loops whose
+                                          // body only returns/breaks, `match`, and compound
+                                          // timer-if branches are unsupported
 
 defer conn.close()                        // ⏳ runs on every exit path, LIFO (no defer in parser yet)
 ```

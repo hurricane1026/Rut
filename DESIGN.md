@@ -1293,13 +1293,17 @@ at compile time. This prevents a buggy handler from stalling a shard.
 - **`for ... in` only** — iterates finite collections (arrays, struct fields). No `while`, no `loop`.
 - **`break` / `continue` allowed** — Swift-identical loop control. They only
   shorten iteration, so the compile-time execution bound is unaffected.
+- Static-array loop bodies currently reject assignments to outer `var` bindings.
+  Runtime range bodies must retain a reachable loop backedge; bodies whose paths
+  all return or break, range-loop `match`, and compound timer-if branches are
+  rejected until those control-flow paths are lowered explicitly.
 - **No recursion** — all functions inline at compile time. A function calling itself is a compile error.
 - **No closures** — no first-class functions, no callbacks. Keyword-specific trailing blocks (e.g., `websocket { message in }`) borrow Swift's trailing-closure surface but are compile-time constructs, not runtime closures.
 
 ```swift
 // var — handler-local mutable variable
 get /api/data {
-    var score = 0                          // ✅ local, any type
+    var score = 0                          // ✅ local, supported scalar/value types
     var msg = "violations:"
     if input.matches(re"(?i)UNION\s+SELECT") {
         score += 5

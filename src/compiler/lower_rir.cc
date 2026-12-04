@@ -6511,6 +6511,9 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         rir::ValueId loop_iter_phi[MirFunction::kMaxBlocks]{};
         i64 loop_iter_phi_inst[MirFunction::kMaxBlocks]{};
         bool loop_is_i64[MirFunction::kMaxBlocks]{};
+        rir::ValueId loop_start_snapshot[MirFunction::kMaxBlocks]{};
+        rir::ValueId loop_end_snapshot[MirFunction::kMaxBlocks]{};
+        bool loop_bounds_snapshotted[MirFunction::kMaxBlocks]{};
         rir::ValueId loop_var_phi[MirFunction::kMaxBlocks][MirFunction::kMaxLocals]{};
         i64 loop_var_phi_inst[MirFunction::kMaxBlocks][MirFunction::kMaxLocals]{};
 
@@ -6582,6 +6585,94 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             }
         }
 
+        auto restore_cfg_state = [&](i64 bi) -> FrontendResult<void> {
+            if (preds[bi].count == 1) {
+                const i64 p0 = preds[bi].list[0];
+                for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
+                    local_vals[li] = block_end_locals[p0][li];
+            } else if (preds[bi].count == 2) {
+                const i64 p0 = preds[bi].list[0];
+                const i64 p1 = preds[bi].list[1];
+                const rir::SourceLoc loc{mir.functions[i].blocks[bi].term.span.line,
+                                         mir.functions[i].blocks[bi].term.span.col};
+                for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
+                    local_vals[li] = block_end_locals[p0][li];
+                for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
+                    if (!mir.functions[i].locals[li].is_mutable) continue;
+                    const i64 ref = mir.functions[i].locals[li].ref_index;
+                    const rir::ValueId v0 = block_end_locals[p0][ref];
+                    const rir::ValueId v1 = block_end_locals[p1][ref];
+                    if (v0 != v1) {
+                        auto pv = b.emit_phi(v0, rir_exit_block[p0], v1, rir_exit_block[p1], loc);
+                        if (!pv) {
+                            return frontend_error(FrontendError::OutOfMemory,
+                                                  mir.functions[i].blocks[bi].term.span);
+                        }
+                        local_vals[ref] = pv.value();
+                    }
+                }
+            } else if (preds[bi].count > 2) {
+                const rir::SourceLoc loc{mir.functions[i].blocks[bi].term.span.line,
+                                         mir.functions[i].blocks[bi].term.span.col};
+                rir::ValueId tramp_locals[MirFunction::kMaxBlocks][MirFunction::kMaxLocals]{};
+                const i64 tstart = trampoline_start[bi];
+                const i64 tcount = trampoline_count[bi];
+                const rir::BlockId saved_blk = b.cur_block_id;
+                for (i64 ti = 0; ti < tcount; ++ti) {
+                    const auto& tr = trampolines[tstart + ti];
+                    b.set_insert_point(fn.value(), tr.blk);
+                    const rir::BlockId blk_a = tr.pred_a_is_trampoline
+                                                   ? trampolines[tr.pred_a_trampoline].blk
+                                                   : rir_exit_block[tr.pred_a_idx];
+                    const rir::BlockId blk_b = rir_exit_block[tr.pred_b_idx];
+                    const rir::ValueId* vals_a = tr.pred_a_is_trampoline
+                                                     ? tramp_locals[tr.pred_a_trampoline]
+                                                     : block_end_locals[tr.pred_a_idx];
+                    const rir::ValueId* vals_b = block_end_locals[tr.pred_b_idx];
+                    for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
+                        tramp_locals[tstart + ti][li] = vals_a[li];
+                    for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
+                        if (!mir.functions[i].locals[li].is_mutable) continue;
+                        const i64 ref = mir.functions[i].locals[li].ref_index;
+                        if (vals_a[ref] != vals_b[ref]) {
+                            auto pv = b.emit_phi(vals_a[ref], blk_a, vals_b[ref], blk_b, loc);
+                            if (!pv) {
+                                return frontend_error(FrontendError::OutOfMemory,
+                                                      mir.functions[i].blocks[bi].term.span);
+                            }
+                            tramp_locals[tstart + ti][ref] = pv.value();
+                        }
+                    }
+                    if (!b.emit_jmp(tr.next_blk, loc)) {
+                        return frontend_error(FrontendError::OutOfMemory,
+                                              mir.functions[i].blocks[bi].term.span);
+                    }
+                }
+                b.set_insert_point(fn.value(), saved_blk);
+                const auto& last_tr = trampolines[tstart + tcount - 1];
+                const rir::BlockId last_blk = last_tr.blk;
+                const i64 last_pred = preds[bi].list[preds[bi].count - 1];
+                const rir::ValueId* vals_a = tramp_locals[tstart + tcount - 1];
+                const rir::ValueId* vals_b = block_end_locals[last_pred];
+                for (i64 li = 0; li < MirFunction::kMaxLocals; ++li) local_vals[li] = vals_a[li];
+                for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
+                    if (!mir.functions[i].locals[li].is_mutable) continue;
+                    const i64 ref = mir.functions[i].locals[li].ref_index;
+                    if (vals_a[ref] != vals_b[ref]) {
+                        auto pv = b.emit_phi(
+                            vals_a[ref], last_blk, vals_b[ref], rir_exit_block[last_pred], loc);
+                        if (!pv) {
+                            return frontend_error(FrontendError::OutOfMemory,
+                                                  mir.functions[i].blocks[bi].term.span);
+                        }
+                        local_vals[ref] = pv.value();
+                    }
+                }
+            }
+
+            return {};
+        };
+
         for (u32 bi = 0; bi < mir.functions[i].blocks.len; bi++) {
             b.set_insert_point(fn.value(),
                                bi == 0 && !has_error_prelude && mir.functions[i].waits.len == 0 &&
@@ -6635,6 +6726,15 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     local_vals[local.ref_index] = restored.value();
                 }
             }
+
+            if (has_cfg_state && bi > 0 && !persistent_timer_locals &&
+                mir.functions[i].blocks[bi].term.kind != MirTerminatorKind::LoopHeader) {
+                auto restored = restore_cfg_state(bi);
+                if (!restored) {
+                    out.destroy();
+                    return core::make_unexpected(restored.error());
+                }
+            }
             if (lexical_locals) {
                 for (u32 li = 0; li < mir.functions[i].locals.len; ++li) {
                     if (local_blocks[li] != bi) continue;
@@ -6664,6 +6764,14 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                                  val.value(),
                                                  {local.span.line, local.span.col}))
                         return frontend_error(FrontendError::OutOfMemory, local.span);
+                }
+            }
+            if (has_cfg_state && bi > 0 && persistent_timer_locals &&
+                mir.functions[i].blocks[bi].term.kind != MirTerminatorKind::LoopHeader) {
+                auto restored = restore_cfg_state(bi);
+                if (!restored) {
+                    out.destroy();
+                    return core::make_unexpected(restored.error());
                 }
             }
             if (has_cfg_state &&
@@ -6730,41 +6838,15 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 }
 
                 b.set_insert_point(fn.value(), check_trip_blk.value());
-                auto start_v = materialize_value(term.lhs,
-                                                 mir,
-                                                 variant_infos,
-                                                 tuple_infos,
-                                                 &tuple_info_count,
-                                                 error_scalar_infos,
-                                                 error_variant_infos,
-                                                 error_struct_infos,
-                                                 user_struct_defs,
-                                                 b,
-                                                 local_vals,
-                                                 MirFunction::kMaxLocals,
-                                                 term.span);
-                if (!start_v) {
+                if (!loop_bounds_snapshotted[bi]) {
                     out.destroy();
-                    return core::make_unexpected(start_v.error());
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          term.span,
+                                          lit_str("loop bounds were not captured in preheader"));
                 }
-                auto end_v = materialize_value(term.rhs,
-                                               mir,
-                                               variant_infos,
-                                               tuple_infos,
-                                               &tuple_info_count,
-                                               error_scalar_infos,
-                                               error_variant_infos,
-                                               error_struct_infos,
-                                               user_struct_defs,
-                                               b,
-                                               local_vals,
-                                               MirFunction::kMaxLocals,
-                                               term.span);
-                if (!end_v) {
-                    out.destroy();
-                    return core::make_unexpected(end_v.error());
-                }
-                auto diff_v = b.emit_arith(rir::Opcode::Sub, end_v.value(), start_v.value(), loc);
+                const rir::ValueId start_v = loop_start_snapshot[bi];
+                const rir::ValueId end_v = loop_end_snapshot[bi];
+                auto diff_v = b.emit_arith(rir::Opcode::Sub, end_v, start_v, loc);
                 if (!diff_v) {
                     out.destroy();
                     return frontend_error(FrontendError::OutOfMemory, term.span);
@@ -6808,10 +6890,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     }
                     span_v = sum_v.value();
                 }
-                auto pos_v = b.emit_cmp(term.use_cmp ? rir::Opcode::CmpGe : rir::Opcode::CmpGt,
-                                        end_v.value(),
-                                        start_v.value(),
-                                        loc);
+                auto pos_v = b.emit_cmp(
+                    term.use_cmp ? rir::Opcode::CmpGe : rir::Opcode::CmpGt, end_v, start_v, loc);
                 auto trip_v = pos_v ? b.emit_select(pos_v.value(), span_v, zero_val, loc)
                                     : rir::Result<rir::ValueId>{};
                 auto cond_trip =
@@ -6819,7 +6899,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                         ? b.emit_cmp(rir::Opcode::CmpLt, iter_phi_res.value(), trip_v.value(), loc)
                         : rir::Result<rir::ValueId>{};
                 auto loop_var_v =
-                    b.emit_arith(rir::Opcode::Add, start_v.value(), iter_phi_res.value(), loc);
+                    b.emit_arith(rir::Opcode::Add, start_v, iter_phi_res.value(), loc);
                 if (!pos_v || !trip_v || !cond_trip || !loop_var_v ||
                     !b.emit_br(cond_trip.value(),
                                edge_target[bi][term.then_block],
@@ -6850,97 +6930,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     block_end_locals[bi][li] = local_vals[li];
                 continue;
             }
-            if (has_cfg_state && bi > 0) {
-                if (preds[bi].count == 1) {
-                    const i64 p0 = preds[bi].list[0];
-                    for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
-                        local_vals[li] = block_end_locals[p0][li];
-                } else if (preds[bi].count == 2) {
-                    const i64 p0 = preds[bi].list[0];
-                    const i64 p1 = preds[bi].list[1];
-                    const rir::SourceLoc loc{mir.functions[i].blocks[bi].term.span.line,
-                                             mir.functions[i].blocks[bi].term.span.col};
-                    for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
-                        local_vals[li] = block_end_locals[p0][li];
-                    for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
-                        if (!mir.functions[i].locals[li].is_mutable) continue;
-                        const i64 ref = mir.functions[i].locals[li].ref_index;
-                        const rir::ValueId v0 = block_end_locals[p0][ref];
-                        const rir::ValueId v1 = block_end_locals[p1][ref];
-                        if (v0 != v1) {
-                            auto pv =
-                                b.emit_phi(v0, rir_exit_block[p0], v1, rir_exit_block[p1], loc);
-                            if (!pv) {
-                                out.destroy();
-                                return frontend_error(FrontendError::OutOfMemory,
-                                                      mir.functions[i].blocks[bi].term.span);
-                            }
-                            local_vals[ref] = pv.value();
-                        }
-                    }
-                } else if (preds[bi].count > 2) {
-                    const rir::SourceLoc loc{mir.functions[i].blocks[bi].term.span.line,
-                                             mir.functions[i].blocks[bi].term.span.col};
-                    rir::ValueId tramp_locals[MirFunction::kMaxBlocks][MirFunction::kMaxLocals]{};
-                    const i64 tstart = trampoline_start[bi];
-                    const i64 tcount = trampoline_count[bi];
-                    const rir::BlockId saved_blk = b.cur_block_id;
-                    for (i64 ti = 0; ti < tcount; ++ti) {
-                        const auto& tr = trampolines[tstart + ti];
-                        b.set_insert_point(fn.value(), tr.blk);
-                        const rir::BlockId blk_a = tr.pred_a_is_trampoline
-                                                       ? trampolines[tr.pred_a_trampoline].blk
-                                                       : rir_exit_block[tr.pred_a_idx];
-                        const rir::BlockId blk_b = rir_exit_block[tr.pred_b_idx];
-                        const rir::ValueId* vals_a = tr.pred_a_is_trampoline
-                                                         ? tramp_locals[tr.pred_a_trampoline]
-                                                         : block_end_locals[tr.pred_a_idx];
-                        const rir::ValueId* vals_b = block_end_locals[tr.pred_b_idx];
-                        for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
-                            tramp_locals[tstart + ti][li] = vals_a[li];
-                        for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
-                            if (!mir.functions[i].locals[li].is_mutable) continue;
-                            const i64 ref = mir.functions[i].locals[li].ref_index;
-                            if (vals_a[ref] != vals_b[ref]) {
-                                auto pv = b.emit_phi(vals_a[ref], blk_a, vals_b[ref], blk_b, loc);
-                                if (!pv) {
-                                    out.destroy();
-                                    return frontend_error(FrontendError::OutOfMemory,
-                                                          mir.functions[i].blocks[bi].term.span);
-                                }
-                                tramp_locals[tstart + ti][ref] = pv.value();
-                            }
-                        }
-                        if (!b.emit_jmp(tr.next_blk, loc)) {
-                            out.destroy();
-                            return frontend_error(FrontendError::OutOfMemory,
-                                                  mir.functions[i].blocks[bi].term.span);
-                        }
-                    }
-                    b.set_insert_point(fn.value(), saved_blk);
-                    const auto& last_tr = trampolines[tstart + tcount - 1];
-                    const rir::BlockId last_blk = last_tr.blk;
-                    const i64 last_pred = preds[bi].list[preds[bi].count - 1];
-                    const rir::ValueId* vals_a = tramp_locals[tstart + tcount - 1];
-                    const rir::ValueId* vals_b = block_end_locals[last_pred];
-                    for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
-                        local_vals[li] = vals_a[li];
-                    for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
-                        if (!mir.functions[i].locals[li].is_mutable) continue;
-                        const i64 ref = mir.functions[i].locals[li].ref_index;
-                        if (vals_a[ref] != vals_b[ref]) {
-                            auto pv = b.emit_phi(
-                                vals_a[ref], last_blk, vals_b[ref], rir_exit_block[last_pred], loc);
-                            if (!pv) {
-                                out.destroy();
-                                return frontend_error(FrontendError::OutOfMemory,
-                                                      mir.functions[i].blocks[bi].term.span);
-                            }
-                            local_vals[ref] = pv.value();
-                        }
-                    }
-                }
-            }
+
             for (i64 ai = 0; ai < mir.functions[i].blocks[bi].assigns.len; ++ai) {
                 const auto& assign = mir.functions[i].blocks[bi].assigns[ai];
                 if (assign.value_index >= mir.functions[i].values.len ||
@@ -6948,7 +6938,17 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     out.destroy();
                     return frontend_error(FrontendError::UnsupportedSyntax, assign.span);
                 }
-                auto emitted = materialize_value(mir.functions[i].values[assign.value_index],
+                const MirLocal* target = nullptr;
+                for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
+                    if (mir.functions[i].locals[li].ref_index == assign.local_ref_index) {
+                        target = &mir.functions[i].locals[li];
+                        break;
+                    }
+                }
+                const auto& rhs = mir.functions[i].values[assign.value_index];
+                FrontendResult<rir::ValueId> emitted = [&]() -> FrontendResult<rir::ValueId> {
+                    if (!target || !target->may_nil)
+                        return materialize_value(rhs,
                                                  mir,
                                                  variant_infos,
                                                  tuple_infos,
@@ -6961,6 +6961,25 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                                  local_vals,
                                                  MirFunction::kMaxLocals,
                                                  assign.span);
+                    MirLocal assignment_local = *target;
+                    assignment_local.init = rhs;
+                    assignment_local.span = assign.span;
+                    return materialize_local_init(assignment_local,
+                                                  mir,
+                                                  variant_infos,
+                                                  tuple_infos,
+                                                  &tuple_info_count,
+                                                  error_scalar_infos,
+                                                  error_variant_infos,
+                                                  error_struct_infos,
+                                                  error_struct_def.value(),
+                                                  user_struct_defs,
+                                                  b,
+                                                  local_vals,
+                                                  MirFunction::kMaxLocals,
+                                                  mir.functions[i].name,
+                                                  out.module.name);
+                }();
                 if (!emitted) {
                     out.destroy();
                     return core::make_unexpected(emitted.error());
@@ -7002,9 +7021,50 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 }
             }
             if (has_cfg_state) {
+                const auto& bterm = mir.functions[i].blocks[bi].term;
+                if (bterm.kind == MirTerminatorKind::Jump &&
+                    bterm.then_block < mir.functions[i].blocks.len &&
+                    mir.functions[i].blocks[bterm.then_block].term.kind ==
+                        MirTerminatorKind::LoopHeader &&
+                    mir.functions[i].blocks[bterm.then_block].term.latch_block != bi) {
+                    const i64 header = bterm.then_block;
+                    const auto& loop = mir.functions[i].blocks[header].term;
+                    auto start = materialize_value(loop.lhs,
+                                                   mir,
+                                                   variant_infos,
+                                                   tuple_infos,
+                                                   &tuple_info_count,
+                                                   error_scalar_infos,
+                                                   error_variant_infos,
+                                                   error_struct_infos,
+                                                   user_struct_defs,
+                                                   b,
+                                                   local_vals,
+                                                   MirFunction::kMaxLocals,
+                                                   loop.span);
+                    auto end = materialize_value(loop.rhs,
+                                                 mir,
+                                                 variant_infos,
+                                                 tuple_infos,
+                                                 &tuple_info_count,
+                                                 error_scalar_infos,
+                                                 error_variant_infos,
+                                                 error_struct_infos,
+                                                 user_struct_defs,
+                                                 b,
+                                                 local_vals,
+                                                 MirFunction::kMaxLocals,
+                                                 loop.span);
+                    if (!start || !end) {
+                        out.destroy();
+                        return frontend_error(FrontendError::OutOfMemory, loop.span);
+                    }
+                    loop_start_snapshot[header] = start.value();
+                    loop_end_snapshot[header] = end.value();
+                    loop_bounds_snapshotted[header] = true;
+                }
                 for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
                     block_end_locals[bi][li] = local_vals[li];
-                const auto& bterm = mir.functions[i].blocks[bi].term;
                 if (bterm.kind == MirTerminatorKind::Jump &&
                     bterm.then_block < mir.functions[i].blocks.len &&
                     mir.functions[i].blocks[bterm.then_block].term.kind ==

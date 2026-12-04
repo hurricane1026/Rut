@@ -2882,6 +2882,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         if (!continue_blocks.push(body_cur))
                             return frontend_error(FrontendError::TooManyItems, fl.span);
                     }
+                    if (continue_blocks.len == 0)
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            fl.span,
+                            lit_str("range-loop body must have a reachable backedge"));
                     auto latch_res = push_block(cont_label());
                     if (!latch_res) return frontend_error(FrontendError::TooManyItems, fl.span);
                     const i64 latch_idx = latch_res.value();

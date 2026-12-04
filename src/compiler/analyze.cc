@@ -21195,6 +21195,11 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             continue;
         }
         if (bstmt.kind == AstStmtKind::Assign) {
+            if (!is_range_loop)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    bstmt.span,
+                    lit_str("static array for-loop bodies do not support var assignments"));
             if (loop.body.has_term)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
@@ -21702,6 +21707,12 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             auto else_branch = analyze_branch(
                 *bstmt.else_stmt, body_if.else_kind, &body_if.else_term, &body_if.else_body_index);
             if (!else_branch) return core::make_unexpected(else_branch.error());
+            if (!is_range_loop && (body_if.then_kind == HirForLoopIf::BranchKind::Assign ||
+                                   body_if.else_kind == HirForLoopIf::BranchKind::Assign))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    bstmt.span,
+                    lit_str("static array for-loop if branches do not support var assignments"));
             if (loop.is_range &&
                 (body_if.then_body_index != 0xffffffffu || body_if.else_body_index != 0xffffffffu))
                 return frontend_error(
