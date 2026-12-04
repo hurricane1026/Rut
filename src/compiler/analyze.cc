@@ -282,7 +282,7 @@ static bool validate_regex_literal(Str pattern, std::string* error) {
 }
 #endif
 
-struct ImportedTupleShapeView {
+struct HirTupleShapeView {
     i64 len;
     const HirTypeKind* types;
     const decltype(HirStruct::FieldDecl::tuple_variant_indices)* variant_indices;
@@ -292,7 +292,7 @@ struct ImportedTupleShapeView {
 [[nodiscard]] static bool type_shape_is_simple_importable(const HirTypeKind type,
                                                           i64 variant_index,
                                                           i64 struct_index,
-                                                          const ImportedTupleShapeView& tuple) {
+                                                          const HirTupleShapeView& tuple) {
     switch (type) {
         case HirTypeKind::Bool:
         case HirTypeKind::I32:
@@ -601,14 +601,12 @@ static bool generic_binding_satisfies_error_constraint(const HirModule& mod,
     return false;
 }
 
+[[nodiscard]]
 static bool hir_type_shape_satisfies_eq_constraint(const HirModule& mod,
                                                    HirTypeKind type,
-                                                   u32 variant_index,
-                                                   u32 struct_index,
-                                                   u32 tuple_len,
-                                                   const HirTypeKind* tuple_types,
-                                                   const u32* tuple_variant_indices,
-                                                   const u32* tuple_struct_indices,
+                                                   i64 variant_index,
+                                                   i64 struct_index,
+                                                   const HirTupleShapeView& tuple,
                                                    bool* struct_visiting,
                                                    bool* variant_visiting) {
     switch (type) {
@@ -625,52 +623,54 @@ static bool hir_type_shape_satisfies_eq_constraint(const HirModule& mod,
         case HirTypeKind::ByteSize:
         case HirTypeKind::IP:
             return true;
-        case HirTypeKind::Tuple:
-            for (u32 i = 0; i < tuple_len; i++) {
+        case HirTypeKind::Tuple: {
+            range_int<0, range_constant<kMaxTupleSlots>().value() + 1> count;
+            if (!count.try_set(tuple.len)) return false;
+            for (i64 i = 0; i < count.value(); i++) {
                 if (!hir_type_shape_satisfies_eq_constraint(mod,
-                                                            tuple_types[i],
-                                                            tuple_variant_indices[i],
-                                                            tuple_struct_indices[i],
-                                                            0,
-                                                            nullptr,
-                                                            nullptr,
-                                                            nullptr,
+                                                            tuple.types[i],
+                                                            (*tuple.variant_indices)[i],
+                                                            (*tuple.struct_indices)[i],
+                                                            {0, nullptr, nullptr, nullptr},
                                                             struct_visiting,
                                                             variant_visiting))
                     return false;
             }
             return true;
+        }
         case HirTypeKind::Struct: {
-            if (struct_index >= mod.structs.len) return false;
-            if (struct_visiting[struct_index]) return true;
-            struct_visiting[struct_index] = true;
-            const auto& st = mod.structs[struct_index];
+            range_int<0, range_constant<HirModule::kMaxStructs>().value()> index;
+            if (!index.try_set(struct_index) || struct_index >= mod.structs.len) return false;
+            if (struct_visiting[index.index()]) return true;
+            struct_visiting[index.index()] = true;
+            const auto& st = mod.structs[index.index()];
             for (u32 i = 0; i < st.fields.len; i++) {
                 const auto& field = st.fields[i];
-                const bool ok = field.is_error_type ||
-                                hir_type_shape_satisfies_eq_constraint(mod,
-                                                                       field.type,
-                                                                       field.variant_index,
-                                                                       field.struct_index,
-                                                                       field.tuple_len,
-                                                                       field.tuple_types,
-                                                                       field.tuple_variant_indices,
-                                                                       field.tuple_struct_indices,
-                                                                       struct_visiting,
-                                                                       variant_visiting);
+                const bool ok = field.is_error_type || hir_type_shape_satisfies_eq_constraint(
+                                                           mod,
+                                                           field.type,
+                                                           field.variant_index,
+                                                           field.struct_index,
+                                                           {field.tuple_len,
+                                                            field.tuple_types,
+                                                            &field.tuple_variant_indices,
+                                                            &field.tuple_struct_indices},
+                                                           struct_visiting,
+                                                           variant_visiting);
                 if (!ok) {
-                    struct_visiting[struct_index] = false;
+                    struct_visiting[index.index()] = false;
                     return false;
                 }
             }
-            struct_visiting[struct_index] = false;
+            struct_visiting[index.index()] = false;
             return true;
         }
         case HirTypeKind::Variant: {
-            if (variant_index >= mod.variants.len) return false;
-            if (variant_visiting[variant_index]) return true;
-            variant_visiting[variant_index] = true;
-            const auto& variant = mod.variants[variant_index];
+            range_int<0, range_constant<HirModule::kMaxVariants>().value()> index;
+            if (!index.try_set(variant_index) || variant_index >= mod.variants.len) return false;
+            if (variant_visiting[index.index()]) return true;
+            variant_visiting[index.index()] = true;
+            const auto& variant = mod.variants[index.index()];
             for (u32 i = 0; i < variant.cases.len; i++) {
                 const auto& c = variant.cases[i];
                 if (!c.has_payload) continue;
@@ -678,17 +678,17 @@ static bool hir_type_shape_satisfies_eq_constraint(const HirModule& mod,
                                                             c.payload_type,
                                                             c.payload_variant_index,
                                                             c.payload_struct_index,
-                                                            c.payload_tuple_len,
-                                                            c.payload_tuple_types,
-                                                            c.payload_tuple_variant_indices,
-                                                            c.payload_tuple_struct_indices,
+                                                            {c.payload_tuple_len,
+                                                             c.payload_tuple_types,
+                                                             &c.payload_tuple_variant_indices,
+                                                             &c.payload_tuple_struct_indices},
                                                             struct_visiting,
                                                             variant_visiting)) {
-                    variant_visiting[variant_index] = false;
+                    variant_visiting[index.index()] = false;
                     return false;
                 }
             }
-            variant_visiting[variant_index] = false;
+            variant_visiting[index.index()] = false;
             return true;
         }
         default:
@@ -705,22 +705,20 @@ static bool generic_binding_satisfies_eq_constraint(const HirModule& mod,
                                                   binding.type,
                                                   binding.variant_index,
                                                   binding.struct_index,
-                                                  binding.tuple_len,
-                                                  binding.tuple_types,
-                                                  binding.tuple_variant_indices,
-                                                  binding.tuple_struct_indices,
+                                                  {binding.tuple_len,
+                                                   binding.tuple_types,
+                                                   &binding.tuple_variant_indices,
+                                                   &binding.tuple_struct_indices},
                                                   struct_visiting,
                                                   variant_visiting);
 }
 
+[[nodiscard]]
 static bool hir_type_shape_satisfies_ord_constraint(const HirModule& mod,
                                                     HirTypeKind type,
-                                                    u32 variant_index,
-                                                    u32 struct_index,
-                                                    u32 tuple_len,
-                                                    const HirTypeKind* tuple_types,
-                                                    const u32* tuple_variant_indices,
-                                                    const u32* tuple_struct_indices,
+                                                    i64 variant_index,
+                                                    i64 struct_index,
+                                                    const HirTupleShapeView& tuple,
                                                     bool* struct_visiting,
                                                     bool* variant_visiting) {
     switch (type) {
@@ -732,54 +730,56 @@ static bool hir_type_shape_satisfies_ord_constraint(const HirModule& mod,
         // ByteSize is an ordered scalar; lower_rir emits a native compare.
         case HirTypeKind::ByteSize:
             return true;
-        case HirTypeKind::Tuple:
-            for (u32 i = 0; i < tuple_len; i++) {
+        case HirTypeKind::Tuple: {
+            range_int<0, range_constant<kMaxTupleSlots>().value() + 1> count;
+            if (!count.try_set(tuple.len)) return false;
+            for (i64 i = 0; i < count.value(); i++) {
                 if (!hir_type_shape_satisfies_ord_constraint(mod,
-                                                             tuple_types[i],
-                                                             tuple_variant_indices[i],
-                                                             tuple_struct_indices[i],
-                                                             0,
-                                                             nullptr,
-                                                             nullptr,
-                                                             nullptr,
+                                                             tuple.types[i],
+                                                             (*tuple.variant_indices)[i],
+                                                             (*tuple.struct_indices)[i],
+                                                             {0, nullptr, nullptr, nullptr},
                                                              struct_visiting,
                                                              variant_visiting))
                     return false;
             }
             return true;
+        }
         case HirTypeKind::Struct: {
-            if (struct_index >= mod.structs.len) return false;
-            if (struct_visiting[struct_index]) return true;
-            struct_visiting[struct_index] = true;
-            const auto& st = mod.structs[struct_index];
+            range_int<0, range_constant<HirModule::kMaxStructs>().value()> index;
+            if (!index.try_set(struct_index) || struct_index >= mod.structs.len) return false;
+            if (struct_visiting[index.index()]) return true;
+            struct_visiting[index.index()] = true;
+            const auto& st = mod.structs[index.index()];
             for (u32 i = 0; i < st.fields.len; i++) {
                 const auto& field = st.fields[i];
                 if (field.is_error_type) {
-                    struct_visiting[struct_index] = false;
+                    struct_visiting[index.index()] = false;
                     return false;
                 }
                 if (!hir_type_shape_satisfies_ord_constraint(mod,
                                                              field.type,
                                                              field.variant_index,
                                                              field.struct_index,
-                                                             field.tuple_len,
-                                                             field.tuple_types,
-                                                             field.tuple_variant_indices,
-                                                             field.tuple_struct_indices,
+                                                             {field.tuple_len,
+                                                              field.tuple_types,
+                                                              &field.tuple_variant_indices,
+                                                              &field.tuple_struct_indices},
                                                              struct_visiting,
                                                              variant_visiting)) {
-                    struct_visiting[struct_index] = false;
+                    struct_visiting[index.index()] = false;
                     return false;
                 }
             }
-            struct_visiting[struct_index] = false;
+            struct_visiting[index.index()] = false;
             return true;
         }
         case HirTypeKind::Variant: {
-            if (variant_index >= mod.variants.len) return false;
-            if (variant_visiting[variant_index]) return true;
-            variant_visiting[variant_index] = true;
-            const auto& variant = mod.variants[variant_index];
+            range_int<0, range_constant<HirModule::kMaxVariants>().value()> index;
+            if (!index.try_set(variant_index) || variant_index >= mod.variants.len) return false;
+            if (variant_visiting[index.index()]) return true;
+            variant_visiting[index.index()] = true;
+            const auto& variant = mod.variants[index.index()];
             for (u32 i = 0; i < variant.cases.len; i++) {
                 const auto& c = variant.cases[i];
                 if (!c.has_payload) continue;
@@ -787,17 +787,17 @@ static bool hir_type_shape_satisfies_ord_constraint(const HirModule& mod,
                                                              c.payload_type,
                                                              c.payload_variant_index,
                                                              c.payload_struct_index,
-                                                             c.payload_tuple_len,
-                                                             c.payload_tuple_types,
-                                                             c.payload_tuple_variant_indices,
-                                                             c.payload_tuple_struct_indices,
+                                                             {c.payload_tuple_len,
+                                                              c.payload_tuple_types,
+                                                              &c.payload_tuple_variant_indices,
+                                                              &c.payload_tuple_struct_indices},
                                                              struct_visiting,
                                                              variant_visiting)) {
-                    variant_visiting[variant_index] = false;
+                    variant_visiting[index.index()] = false;
                     return false;
                 }
             }
-            variant_visiting[variant_index] = false;
+            variant_visiting[index.index()] = false;
             return true;
         }
         default:
@@ -814,10 +814,10 @@ static bool generic_binding_satisfies_ord_constraint(const HirModule& mod,
                                                    binding.type,
                                                    binding.variant_index,
                                                    binding.struct_index,
-                                                   binding.tuple_len,
-                                                   binding.tuple_types,
-                                                   binding.tuple_variant_indices,
-                                                   binding.tuple_struct_indices,
+                                                   {binding.tuple_len,
+                                                    binding.tuple_types,
+                                                    &binding.tuple_variant_indices,
+                                                    &binding.tuple_struct_indices},
                                                    struct_visiting,
                                                    variant_visiting);
 }
@@ -5919,10 +5919,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                                             recv.type,
                                                             recv.variant_index,
                                                             recv.struct_index,
-                                                            recv.tuple_len,
-                                                            recv.tuple_types,
-                                                            recv.tuple_variant_indices,
-                                                            recv.tuple_struct_indices,
+                                                            {recv.tuple_len,
+                                                             recv.tuple_types,
+                                                             &recv.tuple_variant_indices,
+                                                             &recv.tuple_struct_indices},
                                                             struct_visiting,
                                                             variant_visiting)) {
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
@@ -5948,10 +5948,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                                              recv.type,
                                                              recv.variant_index,
                                                              recv.struct_index,
-                                                             recv.tuple_len,
-                                                             recv.tuple_types,
-                                                             recv.tuple_variant_indices,
-                                                             recv.tuple_struct_indices,
+                                                             {recv.tuple_len,
+                                                              recv.tuple_types,
+                                                              &recv.tuple_variant_indices,
+                                                              &recv.tuple_struct_indices},
                                                              struct_visiting,
                                                              variant_visiting)) {
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
@@ -13768,10 +13768,10 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                              lhs->type,
                                                              lhs->variant_index,
                                                              lhs->struct_index,
-                                                             lhs->tuple_len,
-                                                             lhs->tuple_types,
-                                                             lhs->tuple_variant_indices,
-                                                             lhs->tuple_struct_indices,
+                                                             {lhs->tuple_len,
+                                                              lhs->tuple_types,
+                                                              &lhs->tuple_variant_indices,
+                                                              &lhs->tuple_struct_indices},
                                                              struct_visiting,
                                                              variant_visiting)) {
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
