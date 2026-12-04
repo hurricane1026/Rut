@@ -936,9 +936,9 @@ u16 RouteConfig::add_response_header_set(const char* const* keys,
     if (keys == nullptr || values == nullptr || key_lens == nullptr || value_lens == nullptr)
         return 0;
     range_int<0, kMaxResponseHeaderSets> set_index;
-    range_int<1, kMaxHeadersPerSet + 1> pair_count;
-    using EntryOffset = range_int<0, kMaxHeaderPoolEntries + 1>;
-    using ByteOffset = range_int<0, kResponseHeaderBytesPoolBytes + 1>;
+    range_int<1, __int128_t{kMaxHeadersPerSet} + 1> pair_count;
+    using EntryOffset = range_int<0, __int128_t{kMaxHeaderPoolEntries} + 1>;
+    using ByteOffset = range_int<0, __int128_t{kResponseHeaderBytesPoolBytes} + 1>;
     EntryOffset first_entry, end_entry;
     ByteOffset bytes_used;
     if (!set_index.try_set(response_header_set_count) || !pair_count.try_set(count) ||
