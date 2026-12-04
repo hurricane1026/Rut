@@ -50802,6 +50802,35 @@ TEST(frontend, analyze_tuple_destructuring_let) {
     }
 }
 
+TEST(frontend, named_tuple_rejects_mutable_capture_and_accepts_immutable_capture) {
+    const char* mutable_source =
+        "route GET \"/x\" { var value = 1 let pair = (value, 2) return 200 }\n";
+    auto mutable_tokens = lex(lit(mutable_source));
+    REQUIRE(mutable_tokens);
+    auto mutable_ast = parse_file_heap(mutable_tokens.value());
+    REQUIRE(mutable_ast);
+    auto mutable_hir = analyze_file_heap(mutable_ast.value());
+    REQUIRE_FALSE(mutable_hir);
+    CHECK_EQ(mutable_hir.error().code, FrontendError::UnsupportedSyntax);
+    CHECK(mutable_hir.error().detail.eq(lit("named tuple binding cannot capture mutable locals")));
+
+    const char* immutable_source =
+        "route GET \"/x\" { let value = 1 let pair = (value, 2) "
+        "let (first, second) = pair guard first == 1 else { return 400 } "
+        "guard second == 2 else { return 401 } return 200 }\n";
+    auto immutable_tokens = lex(lit(immutable_source));
+    REQUIRE(immutable_tokens);
+    auto immutable_ast = parse_file_heap(immutable_tokens.value());
+    REQUIRE(immutable_ast);
+    auto immutable_hir = analyze_file_heap(immutable_ast.value());
+    REQUIRE(immutable_hir);
+    auto mir = build_mir_heap(immutable_hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    rir.destroy();
+}
+
 TEST(frontend, mir_materializes_tuple_destructuring_carrier_once) {
     // The carrier local must be materialized once and read per slot; a
     // duplicated lowering would sample the clock twice.

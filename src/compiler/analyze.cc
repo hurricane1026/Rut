@@ -17077,6 +17077,37 @@ static bool expr_reads_any_local(const HirExpr& expr, const HirLocal* locals, u3
     return false;
 }
 
+static bool hir_expr_reads_mutable_local(const HirExpr& expr,
+                                         const HirLocal* locals,
+                                         i64 local_count,
+                                         i64 depth = 0) {
+    if (depth > 128) return true;
+    if (expr.kind == HirExprKind::LocalRef) {
+        for (i64 ri = local_count; ri > 0; ri--) {
+            const HirLocal& local = locals[ri - 1];
+            if (local.ref_index == expr.local_index) return local.is_mutable;
+        }
+    }
+    if (expr.lhs != nullptr &&
+        hir_expr_reads_mutable_local(*expr.lhs, locals, local_count, depth + 1))
+        return true;
+    if (expr.rhs != nullptr &&
+        hir_expr_reads_mutable_local(*expr.rhs, locals, local_count, depth + 1))
+        return true;
+    for (i64 ai = 0; ai < expr.args.len; ai++) {
+        if (expr.args[ai] != nullptr &&
+            hir_expr_reads_mutable_local(*expr.args[ai], locals, local_count, depth + 1))
+            return true;
+    }
+    for (i64 fi = 0; fi < expr.field_inits.len; fi++) {
+        if (expr.field_inits[fi].value != nullptr &&
+            hir_expr_reads_mutable_local(
+                *expr.field_inits[fi].value, locals, local_count, depth + 1))
+            return true;
+    }
+    return false;
+}
+
 static bool guard_reads_any_local(const HirGuard& guard,
                                   const HirModule& mod,
                                   const HirLocal* locals,
@@ -27869,6 +27900,12 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 route.password_init_ok = false;
                 route.allow_respond_effects = saved_allow_respond_effects;
                 if (!init) return core::make_unexpected(init.error());
+                if (init->type == HirTypeKind::Tuple &&
+                    hir_expr_reads_mutable_local(init.value(), route.locals.data, route.locals.len))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        stmt.span,
+                        lit_str("named tuple binding cannot capture mutable locals"));
                 if (init.value().type == HirTypeKind::Array) {
                     if (!used_for_iter || !is_static_for_iter_expr(
                                               init.value(), route.locals.data, route.locals.len, 0))
