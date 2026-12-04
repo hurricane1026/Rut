@@ -13,7 +13,7 @@ namespace rut {
 // request has P(close) = elapsed / drain_period. This spreads connection
 // teardown over time instead of thundering-herd close.
 struct DrainConfig {
-    u32 period_secs = 30;  // total drain window before force-close
+    i64 period_secs = 30;  // total drain window before force-close
 };
 
 // Monotonic clock — no syscall on modern Linux (vDSO).
@@ -27,19 +27,27 @@ struct DrainConfig {
 // Linear ramp: P = elapsed / period. At deadline, always true.
 // Uses a simple deterministic hash of conn_id + elapsed to avoid
 // needing a PRNG — cheap and good enough for drain distribution.
-[[nodiscard]] inline bool should_drain_close(u32 conn_id,
+[[nodiscard]] inline bool should_drain_close(i64 conn_id,
                                              u64 drain_start,
                                              u64 now,
-                                             u32 period_secs) {
-    u32 elapsed;
-    if (period_secs == 0 || sub_overflow(now, drain_start, &elapsed) || elapsed >= period_secs)
-        return true;
+                                             i64 period_secs) {
+    if (period_secs <= 0 || conn_id < 0) return true;
+    u64 elapsed = 0;
+    if (sub_overflow(now, drain_start, &elapsed)) return true;
+    const u64 period = range_int{period_secs}.max(range_constant<0>()).to_u64();
+    if (elapsed >= period) return true;
 
-    // Hash conn_id to get a pseudo-random threshold in [0, period_secs).
-    // If threshold < elapsed, close this connection.
-    // This gives ~(elapsed/period) fraction of connections closing each tick.
-    const u32 hash = wrapping_mul(conn_id, u32{2654435761u});
-    u32 threshold = hash % period_secs;
+    // Preserve the established u32 distribution for all CLI periods. For wider
+    // internal durations, use the cache table's full-width multiply-mix shape.
+    const u64 owner = range_int{conn_id}.max(range_constant<0>()).to_u64();
+    u64 hash = wrapping_mul(owner, u64{2654435761u}) & UINT32_MAX;
+    if (period > UINT32_MAX) {
+        hash = wrapping_mul(owner ^ u64{0x9E3779B97F4A7C15ull}, u64{0x9E3779B97F4A7C15ull});
+        hash ^= hash >> 29;
+        hash = wrapping_mul(hash, u64{0xBF58476D1CE4E5B9ull});
+        hash ^= hash >> 32;
+    }
+    const u64 threshold = hash % period;
     return threshold < elapsed;
 }
 

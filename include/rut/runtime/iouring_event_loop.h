@@ -316,7 +316,7 @@ private:
     std::atomic<bool> running_;
     std::atomic<bool> draining_;
     std::atomic<u64> drain_start_;
-    std::atomic<u32> drain_period_;
+    std::atomic<i64> drain_period_;
 
 private:
     template <typename Submit>
@@ -828,10 +828,10 @@ public:
                 // so the pool stays empty and the shard exits with no open pooled fds.
                 if (upstream) upstream->drain();
                 u64 start = drain_start_.load(std::memory_order_relaxed);
-                u32 period = drain_period_.load(std::memory_order_relaxed);
-                u64 deadline = 0;
+                i64 period = drain_period_.load(std::memory_order_relaxed);
+                u64 deadline = start;
                 const bool deadline_overflow =
-                    add_overflow(start, static_cast<u64>(period), &deadline);
+                    !try_add_to(&deadline, range_int{period}.max(range_constant<0>()).to_u64());
                 if (active_count() == 0) {
                     running_.store(false, std::memory_order_relaxed);
                 } else if (deadline_overflow || monotonic_secs() >= deadline) {
@@ -988,8 +988,9 @@ public:
         destroy_slot_storage();
     }
 
-    void drain(u32 period_secs) {
-        drain_period_.store(period_secs, std::memory_order_relaxed);
+    void drain(i64 period_secs) {
+        // Negative durations have the same immediate-close meaning as zero.
+        drain_period_.store(period_secs > 0 ? period_secs : 0, std::memory_order_relaxed);
         drain_start_.store(monotonic_secs(), std::memory_order_relaxed);
         draining_.store(true, std::memory_order_release);
         // NOTE: do NOT drain the share-nothing UpstreamPool here — drain() runs on the
@@ -8806,7 +8807,7 @@ public:
                     upstream->sweep(static_cast<u32>(monotonic_secs()), keepalive_timeout);
                 if (draining_.load(std::memory_order_acquire)) {
                     u64 start = drain_start_.load(std::memory_order_relaxed);
-                    u32 period = drain_period_.load(std::memory_order_relaxed);
+                    i64 period = drain_period_.load(std::memory_order_relaxed);
                     u64 now = monotonic_secs();
                     for (u32 i = 0; i < slots_initialized; i++) {
                         if (conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader &&

@@ -29825,7 +29825,7 @@ template struct ValidatedFailurePrivateMemberAccess<DrainBarrierStartTag,
                                                     &IoUringEventLoop::drain_start_>;
 
 struct DrainBarrierPeriodTag {
-    using Member = std::atomic<u32> IoUringEventLoop::*;
+    using Member = std::atomic<i64> IoUringEventLoop::*;
     friend Member validated_failure_private_member(DrainBarrierPeriodTag);
 };
 
@@ -29917,11 +29917,14 @@ struct ScopedIoUringProxyRequestCompletionBarrier {
         if (loop->upstream != nullptr) loop->upstream->drain();
         const u64 start = (loop->*validated_failure_private_member(DrainBarrierStartTag{}))
                               .load(std::memory_order_relaxed);
-        const u32 period = (loop->*validated_failure_private_member(DrainBarrierPeriodTag{}))
+        const i64 period = (loop->*validated_failure_private_member(DrainBarrierPeriodTag{}))
                                .load(std::memory_order_relaxed);
+        u64 deadline = start;
+        const bool deadline_overflow =
+            !try_add_to(&deadline, range_int{period}.max(range_constant<0>()).to_u64());
         if (loop->active_count() == 0) {
             loop->stop();
-        } else if (monotonic_secs() >= start + period) {
+        } else if (deadline_overflow || monotonic_secs() >= deadline) {
             loop->force_close_all();
             loop->stop();
         }

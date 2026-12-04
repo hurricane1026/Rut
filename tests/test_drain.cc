@@ -97,7 +97,7 @@ struct DrainProxyF {
 
 TEST(drain_config, defaults) {
     rut::DrainConfig cfg;
-    CHECK_EQ(cfg.period_secs, 30u);
+    CHECK_EQ(cfg.period_secs, 30);
 }
 
 // === should_drain_close ===
@@ -366,4 +366,19 @@ TEST(drain_pool, all_slices_returned_after_drain) {
 
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
+}
+
+TEST(drain_prob, wide_period_does_not_narrow_elapsed) {
+    constexpr rut::i64 period = (rut::i64{1} << 32) + 10;
+    CHECK(!rut::should_drain_close(1, 0, 0, period));
+    CHECK(!rut::should_drain_close(1, 0, 2, period));
+    CHECK(rut::should_drain_close(
+        1, 0, rut::range_int{period}.max(rut::range_constant<0>()).to_u64(), period));
+    CHECK(rut::should_drain_close(1, 0, 0, -1));
+    CHECK(rut::should_drain_close(-1, 0, 0, period));
+}
+
+TEST(drain_prob, wide_period_does_not_close_every_connection_early) {
+    constexpr rut::i64 period = rut::i64{1} << 50;
+    CHECK_FALSE(rut::should_drain_close(1, 0, rut::u64{1} << 32, period));
 }

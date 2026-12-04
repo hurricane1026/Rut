@@ -484,7 +484,7 @@ struct Shard {
     // Shard will close idle connections probabilistically over period_secs,
     // respond with Connection: close on new requests, and exit the run loop
     // when all connections are closed or the deadline is reached.
-    void drain(u32 period_secs) {
+    void drain(i64 period_secs) {
         if (loop) loop->drain(period_secs);
     }
 

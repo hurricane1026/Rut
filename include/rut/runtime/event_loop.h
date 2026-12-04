@@ -1255,7 +1255,7 @@ private:
     std::atomic<bool> running_;
     std::atomic<bool> draining_;
     std::atomic<u64> drain_start_;   // monotonic seconds when drain began
-    std::atomic<u32> drain_period_;  // seconds until force-close
+    std::atomic<i64> drain_period_;  // seconds until force-close
 
 public:
     static constexpr u32 kMaxConns = kDefaultConnectionCapacity;
@@ -1471,12 +1471,12 @@ public:
             if (draining_.load(std::memory_order_acquire)) {
                 close_listen();
                 u64 start = drain_start_.load(std::memory_order_relaxed);
-                u32 period = drain_period_.load(std::memory_order_relaxed);
+                i64 period = drain_period_.load(std::memory_order_relaxed);
                 if (active_count() == 0) {
                     running_.store(false, std::memory_order_relaxed);
                 } else {
-                    u64 deadline = 0;
-                    if (add_overflow(start, static_cast<u64>(period), &deadline))
+                    u64 deadline = start;
+                    if (!try_add_to(&deadline, range_int{period}.max(range_constant<0>()).to_u64()))
                         deadline = UINT64_MAX;
                     if (monotonic_secs() < deadline) continue;
                     force_close_all();
@@ -1645,8 +1645,9 @@ public:
     // Called from main thread. Relaxed stores for period/start, then
     // release store on draining_ — shard thread's acquire load on
     // draining_ guarantees it sees consistent period/start values.
-    void drain(u32 period_secs) {
-        drain_period_.store(period_secs, std::memory_order_relaxed);
+    void drain(i64 period_secs) {
+        // Negative durations have the same immediate-close meaning as zero.
+        drain_period_.store(period_secs > 0 ? period_secs : 0, std::memory_order_relaxed);
         drain_start_.store(monotonic_secs(), std::memory_order_relaxed);
         draining_.store(true, std::memory_order_release);
 
@@ -2023,7 +2024,7 @@ public:
                 // ReadingHeader = waiting for next request on keep-alive (effectively idle).
                 if (draining_.load(std::memory_order_acquire)) {
                     u64 start = drain_start_.load(std::memory_order_relaxed);
-                    u32 period = drain_period_.load(std::memory_order_relaxed);
+                    i64 period = drain_period_.load(std::memory_order_relaxed);
                     u64 now = monotonic_secs();
                     for (u32 i = 0; i < connection_capacity; i++) {
                         if (conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader &&
