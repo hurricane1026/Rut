@@ -797,7 +797,7 @@ bool load_native_program(const char* source,
                                           upstream_dns_port,
                                           1,
                                           now,
-                                          expires);
+                                          &expires);
                 if (status != 0) break;
                 if (query.fd >= 0) {
                     const short events = (query.phase == 3 || query.phase == 6) ? POLLIN : POLLOUT;

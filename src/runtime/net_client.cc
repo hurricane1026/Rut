@@ -450,7 +450,7 @@ bool NetClientWorker::resolve(Slot& s) {
                                             s.endpoint.dns_port,
                                             s.pool_epoch,
                                             jwt_monotonic_ms(),
-                                            s.dns_expires);
+                                            &s.dns_expires);
         if (result < 0) return failed(s);
         if (!result) return false;
         s.resolved = s.dns.result.addresses[0];

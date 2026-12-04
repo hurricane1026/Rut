@@ -128,29 +128,33 @@ bool dns_hostname(char* name) {
     if (!name_length.try_set(strnlen(name, bounded_capacity.to_u64())) ||
         (name_length + range_int<18, 19>{}).value() > capacity)
         return 0;
-    const u32 kLen = name_length.to<u32>();
+    const i64 kLen = name_length.value();
     memset(p, 0, 12);
     put(p, id);
     put(p + 2, 0x0100);
     put(p + 4, 1);
     const auto limit = bounded_capacity;
-    u32 at = 12, start = 0;
-    for (u32 i = 0; i <= kLen; ++i) {
+    i64 at = 12, start = 0;
+    for (i64 i = 0; i <= kLen; ++i) {
         if (name[i] && name[i] != '.') continue;
+        range_int<0, __int128_t{UINT32_MAX} + 1> index, source_start;
+        if (!index.try_set(i) || !source_start.try_set(start)) return 0;
         range_int<1, 64> label;
-        if (!label.try_set((range_int(i) - range_int(start)).value())) return 0;
+        if (!label.try_set((index - source_start).value())) return 0;
         const u8 kN = label.to<u8>();
-        const auto cursor = range_int{at};
+        range_int<0, __int128_t{UINT32_MAX} + 1> cursor;
+        if (!cursor.try_set(at)) return 0;
         const auto label_start = cursor + range_int<1, 2>{};
         auto end = cursor;
         const i64 label_end = (label_start + label).value();
         if (label_end < 0 || label_end > limit || !end.try_set(label_end)) return 0;
         p[cursor.index()] = kN;
-        memcpy(p + label_start.index(), name + range_int{start}.index(), kN);
-        at = end.to<u32>();
-        if (!(range_int{i} + range_int<1, 2>{}).to(&start)) return 0;
+        memcpy(p + label_start.index(), name + source_start.index(), kN);
+        at = end.value();
+        start = (index + range_int<1, 2>{}).value();
     }
-    const auto cursor = range_int{at};
+    range_int<0, __int128_t{UINT32_MAX} + 1> cursor;
+    if (!cursor.try_set(at)) return 0;
     auto end = cursor;
     const i64 trailer_end = (cursor + range_int<5, 6>{}).value();
     if (trailer_end < 0 || trailer_end > limit || !end.try_set(trailer_end)) return 0;
@@ -286,8 +290,13 @@ void DnsResolver::init() {
         line = end + 1;
     }
 }
-int DnsResolver::resolve(
-    DnsQuery& q, const char* host, u32 server, u16 port, u64 epoch, u64 now, u64& expires) {
+[[nodiscard]] int DnsResolver::resolve(DnsQuery& q,
+                                       const char* host,
+                                       DnsServerIpv4 server,
+                                       u16 port,
+                                       u64 epoch,
+                                       u64 now,
+                                       u64* expires) {
     if (!host) return -1;
     if (!q.phase) {
         for (auto& e : cache) {
@@ -299,7 +308,7 @@ int DnsResolver::resolve(
             const u32 kFirst = q.result.addresses[0];
             q.result.addresses[0] = q.result.addresses[kIndex];
             q.result.addresses[kIndex] = kFirst;
-            expires = e.expires;
+            *expires = e.expires;
             return 1;
         }
         if (!copy_dns_name(q.name, host)) return -1;
@@ -452,15 +461,15 @@ int DnsResolver::resolve(
     result.ttl = q.result.ttl;
     q.result = result;
     q.close();
-    expires = q.valid_until;
-    if (result.ttl && expires > now) {
+    *expires = q.valid_until;
+    if (result.ttl && *expires > now) {
         auto& e = cache[replacement++ % 16];
         e = {};
         if (copy_dns_name(e.name, host)) {
             e.server = server;
             e.port = port;
             e.epoch = epoch;
-            e.expires = expires;
+            e.expires = *expires;
             e.result = result;
             e.next = 1;
         }

@@ -144,7 +144,7 @@ struct Peer {
 int resolve(DnsResolver& r, DnsQuery& q, u16 port, u64& expires, u64 epoch = 1) {
     for (u32 i = 0; i < 1500; ++i) {
         const int status = r.resolve(
-            q, "cache.example", htonl(INADDR_LOOPBACK), port, epoch, jwt_monotonic_ms(), expires);
+            q, "cache.example", htonl(INADDR_LOOPBACK), port, epoch, jwt_monotonic_ms(), &expires);
         if (status) return status;
         usleep(1000);
     }
@@ -171,7 +171,7 @@ TEST(dns, resolver_rejects_host_larger_than_query_storage) {
     char host[255]{};
     memset(host, 'a', sizeof(host) - 1);
     u64 expires = 0;
-    CHECK_EQ(resolver.resolve(query, host, 0, 0, 1, 1, expires), -1);
+    CHECK_EQ(resolver.resolve(query, host, 0, 0, 1, 1, &expires), -1);
     CHECK_EQ(query.phase, 0u);
     CHECK_EQ(query.valid_until, 0u);
     CHECK_EQ(expires, 0u);

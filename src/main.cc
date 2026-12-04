@@ -97,7 +97,7 @@ void live_dns_tick() {
                                            live_dns_port,
                                            1,
                                            now,
-                                           expires);
+                                           &expires);
     if (result == 0 && now - live_dns_started < 3000) return;
     LiveDnsSnapshot snapshot{};
     if (result == 1 && !live_dns_query.result.overflow &&

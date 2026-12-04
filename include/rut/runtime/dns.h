@@ -28,17 +28,18 @@ struct DnsQuery {
     DnsResult result{};
     void close();
 };
+using DnsServerIpv4 = u32;  // RUT_32BIT: PROTOCOL DNS server IPv4 address in network byte order.
 class DnsResolver {
 public:
     void init();
     // 0 pending, 1 resolved, -1 failed. Caller enforces the overall deadline.
-    int resolve(DnsQuery& query,
-                const char* hostname,
-                u32 server,
-                u16 port,
-                u64 epoch,
-                u64 now,
-                u64& expires);
+    [[nodiscard]] int resolve(DnsQuery& query,
+                              const char* hostname,
+                              DnsServerIpv4 server,
+                              u16 port,
+                              u64 epoch,
+                              u64 now,
+                              u64* expires);
 
 private:
     struct Entry {
