@@ -1,8 +1,14 @@
 #pragma once
 
+#include "rut/common/checked_arithmetic.h"
+
 #include <stdint.h>
 
 namespace rut {
+
+[[nodiscard]] inline bool try_narrow_integer(__int128 value, int64_t* out) {
+    return !add_overflow(value, __int128{0}, out);
+}
 
 // Compiler arena records have eight-byte alignment. Keep the wide immediate
 // as two words and reconstruct the native arithmetic type at use sites.

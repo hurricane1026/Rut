@@ -1637,7 +1637,7 @@ struct Parser {
         AstExpr expr{};
         expr.span = span;
         i64 narrow{};
-        if (!add_overflow(value, __int128{0}, &narrow)) {
+        if (try_narrow_integer(value, &narrow)) {
             expr.kind = AstExprKind::IntLit;
             expr.int_value = narrow;
         } else {

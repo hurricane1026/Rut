@@ -3545,7 +3545,7 @@ static void store_integer(Value& expr, HirTypeKind type, __int128 value) {
     expr.type = type;
     expr.wide_value.set(value);
     i64 narrow{};
-    if (!add_overflow(value, __int128{0}, &narrow)) expr.int_value = narrow;
+    if (try_narrow_integer(value, &narrow)) expr.int_value = narrow;
 }
 
 static void adopt_literal(HirExpr& expr, HirTypeKind type);
