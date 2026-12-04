@@ -13706,9 +13706,10 @@ void on_ws_101_sent(void* lp, Connection& conn, IoEvent ev) {
 
 #endif  // RUT_ENABLE_WEBSOCKET
 
-inline bool response_policy_name_eq(Str name, const char* literal, u32 len) {
-    return name.len.value() == len &&
-           http_header_name_eq_ci(name.ptr, name.len.value(), literal, len);
+template <size_t N>
+[[nodiscard]] inline bool response_policy_name_eq(Str name, const char (&literal)[N]) {
+    const Str token = lit_str(literal);
+    return http_header_name_eq_ci(name.ptr, name.len.value(), token.ptr, token.len.value());
 }
 
 // The #252 body slice is eligible for the strict #253 response profile only
@@ -15436,14 +15437,13 @@ inline void respond_upstream_connect_failure(Loop* loop,
 }
 
 inline bool strict_response_forbidden(Str name) {
-    if (response_policy_name_eq(name, "keep-alive", 10) || response_policy_name_eq(name, "te", 2) ||
-        response_policy_name_eq(name, "trailer", 7) ||
-        response_policy_name_eq(name, "transfer-encoding", 17) ||
-        response_policy_name_eq(name, "upgrade", 7) ||
-        response_policy_name_eq(name, "proxy-connection", 16) ||
-        response_policy_name_eq(name, "location", 8) ||
-        response_policy_name_eq(name, "refresh", 7) ||
-        response_policy_name_eq(name, "last-modified", 13))
+    if (response_policy_name_eq(name, "keep-alive") || response_policy_name_eq(name, "te") ||
+        response_policy_name_eq(name, "trailer") ||
+        response_policy_name_eq(name, "transfer-encoding") ||
+        response_policy_name_eq(name, "upgrade") ||
+        response_policy_name_eq(name, "proxy-connection") ||
+        response_policy_name_eq(name, "location") || response_policy_name_eq(name, "refresh") ||
+        response_policy_name_eq(name, "last-modified"))
         return true;
     if (name.len.value() >= 8 && http_header_name_eq_ci(name.ptr, 8, "x-accel-", 8)) return true;
     return false;
@@ -16026,9 +16026,9 @@ inline bool build_upstream_order_response_headers(
                 !http_header_name_eq_ci(
                     name.ptr, name.len.value(), inline_name.ptr, inline_name.len.value()))
                 continue;
-            const bool always_dropped = response_policy_name_eq(name, "keep-alive", 10) ||
-                                        response_policy_name_eq(name, "upgrade", 7) ||
-                                        response_policy_name_eq(name, "proxy-connection", 16);
+            const bool always_dropped = response_policy_name_eq(name, "keep-alive") ||
+                                        response_policy_name_eq(name, "upgrade") ||
+                                        response_policy_name_eq(name, "proxy-connection");
             if (!always_dropped && !response_policy_hides_header(policy, name) &&
                 ++inline_header_counts[t] > 1)
                 return false;
@@ -16045,7 +16045,7 @@ inline bool build_upstream_order_response_headers(
         // Http1ResponseCodeDetails::InvalidTransferEncoding, RFC 7230 §3.3.3).
         // Match that fail-closed behavior instead of merely filtering the
         // header.
-        if (response_policy_name_eq(name, "transfer-encoding", 17)) return false;
+        if (response_policy_name_eq(name, "transfer-encoding")) return false;
     }
     Str reason{};
     if (!canonical_status_reason(resp.status_code, &reason)) return false;
@@ -16078,7 +16078,7 @@ inline bool build_upstream_order_response_headers(
         // it is not honored here — mirroring how the fixed-order
         // `Synthesized` profile always re-emits it independent of the hide
         // list (it is never routed through that profile's own hide check).
-        const bool is_content_length = response_policy_name_eq(name, "content-length", 14);
+        const bool is_content_length = response_policy_name_eq(name, "content-length");
         // `server` is handled by the dedicated branch below regardless of
         // `hide_headers`: Envoy's `server_header_transformation: OVERWRITE`
         // replaces the upstream `Server` value in place rather than dropping
@@ -16086,7 +16086,7 @@ inline bool build_upstream_order_response_headers(
         // `hide_headers` entry naming `server` must not route it through the
         // generic hide check here (mirrors the `content-length` carve-out
         // just above).
-        const bool is_server = response_policy_name_eq(name, "server", 6);
+        const bool is_server = response_policy_name_eq(name, "server");
         // Codex round-19 review (PR #698): this fixed set must match exactly
         // what Envoy's `ConnectionManagerUtility::mutateResponseHeaders`
         // (source/common/http/conn_manager_utility.cc, v1.39.1) removes for a
@@ -16104,11 +16104,11 @@ inline bool build_upstream_order_response_headers(
         // response encoding path (source/common/http/http1/codec_impl.cc).
         // Both are ordinary headers a real Envoy forwards unchanged on a
         // fixed-length (`Content-Length`) response, so this profile must too.
-        if (!is_server && (response_policy_name_eq(name, "connection", 10) ||
-                           response_policy_name_eq(name, "keep-alive", 10) ||
-                           response_policy_name_eq(name, "proxy-connection", 16) ||
-                           response_policy_name_eq(name, "upgrade", 7) ||
-                           response_policy_name_eq(name, "transfer-encoding", 17) ||
+        if (!is_server && (response_policy_name_eq(name, "connection") ||
+                           response_policy_name_eq(name, "keep-alive") ||
+                           response_policy_name_eq(name, "proxy-connection") ||
+                           response_policy_name_eq(name, "upgrade") ||
+                           response_policy_name_eq(name, "transfer-encoding") ||
                            (!is_content_length && response_policy_hides_header(policy, name))))
             continue;
         if (is_server) {
@@ -16119,7 +16119,7 @@ inline bool build_upstream_order_response_headers(
                 return false;
             continue;
         }
-        if (response_policy_name_eq(name, "date", 4)) seen_date = true;
+        if (response_policy_name_eq(name, "date")) seen_date = true;
         // Trim both leading and trailing optional whitespace (RFC 7230
         // §3.2.4 OWS), matching how the response parser exposes `h.value`
         // and how the Envoy-compatible request serializer trims both ends
@@ -16205,13 +16205,13 @@ inline bool build_strict_response_headers(
     for (decltype(resp.header_count) i = 0; i < resp.header_count; i++) {
         const Header& header = resp.headers[i];
         const Str name = header.name;
-        if (response_policy_name_eq(name, "connection", 10)) {
+        if (response_policy_name_eq(name, "connection")) {
             // The policy always synthesizes the sole downstream Connection
             // field. Consume at most one upstream field; duplicate hop-by-hop
             // metadata is ambiguous and remains fail-closed.
             if (connection_count != 0) return false;
             connection_count = 1;
-        } else if (response_policy_name_eq(name, "content-type", 12)) {
+        } else if (response_policy_name_eq(name, "content-type")) {
             // Validate the complete typed-field inventory before applying the
             // hide policy so malformed or duplicate metadata never disappears.
             if (content_type_count != 0 || !response_policy_safe_content_type(header.value))
@@ -16267,11 +16267,10 @@ inline bool build_strict_response_headers(
     if (!put_lit(effective_keep_alive ? "keep-alive\r\n" : "close\r\n")) return false;
     for (decltype(resp.header_count) i = 0; i < resp.header_count; i++) {
         const Header& h = resp.headers[i];
-        if (response_policy_name_eq(h.name, "connection", 10) ||
-            response_policy_name_eq(h.name, "date", 4) ||
-            response_policy_name_eq(h.name, "server", 6) ||
-            response_policy_name_eq(h.name, "content-length", 14) ||
-            response_policy_name_eq(h.name, "content-type", 12) ||
+        if (response_policy_name_eq(h.name, "connection") ||
+            response_policy_name_eq(h.name, "date") || response_policy_name_eq(h.name, "server") ||
+            response_policy_name_eq(h.name, "content-length") ||
+            response_policy_name_eq(h.name, "content-type") ||
             response_policy_hides_header(policy, h.name))
             continue;
         if (!put(h.name.ptr, h.name.len.value()) || !put_lit(": ")) return false;
