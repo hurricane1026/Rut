@@ -890,14 +890,22 @@ class NodiscardVisitor : public RecursiveASTVisitor<NodiscardVisitor> {
     ASTContext& context;
     llvm::DenseSet<unsigned> reported;
 
+    static bool has_nodiscard_type(QualType type) {
+        if (const auto* tag = type->getAsTagDecl(); tag && tag->hasAttr<WarnUnusedResultAttr>())
+            return true;
+        for (const auto* alias = type->getAs<TypedefType>(); alias;
+             alias = alias->desugar()->getAs<TypedefType>())
+            if (alias->getDecl()->hasAttr<WarnUnusedResultAttr>()) return true;
+        return false;
+    }
+
     bool discards_nodiscard(const Expr* expr) const {
         expr = expr->IgnoreParenImpCasts();
         if (const auto* call = dyn_cast<CallExpr>(expr)) return call->hasUnusedResultAttr(context);
         if (const auto* construct = dyn_cast<CXXConstructExpr>(expr))
-            return Expr::getUnusedResultAttrImpl(construct->getConstructor(), expr->getType())
-                       .second != nullptr;
-        if (isa<InitListExpr>(expr))
-            return Expr::getUnusedResultAttrImpl(nullptr, expr->getType()).second != nullptr;
+            return construct->getConstructor()->hasAttr<WarnUnusedResultAttr>() ||
+                   has_nodiscard_type(expr->getType());
+        if (isa<InitListExpr>(expr)) return has_nodiscard_type(expr->getType());
         if (const auto* cast = dyn_cast<ExplicitCastExpr>(expr))
             return cast->getCastKind() != CK_ToVoid &&
                    discards_nodiscard(cast->getSubExprAsWritten());
@@ -2265,7 +2273,7 @@ class IntegerWidthVisitor : public RecursiveASTVisitor<IntegerWidthVisitor> {
                                const TypedefNameDecl& alias) {
         const auto* owner = dyn_cast<ClassTemplateSpecializationDecl>(alias.getDeclContext());
         if (!owner || !qualifier ||
-            owner->getSpecializedTemplateOrPartial().is<ClassTemplatePartialSpecializationDecl*>())
+            isa<ClassTemplatePartialSpecializationDecl*>(owner->getSpecializedTemplateOrPartial()))
             return;
 #if LLVM_VERSION_MAJOR >= 22
         const auto type = qualifier.getAsTypeLoc();
