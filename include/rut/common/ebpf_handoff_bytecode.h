@@ -1,6 +1,8 @@
 #pragma once
 
 #include "rut/common/ebpf_bytecode.h"
+#include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 
 namespace rut::ebpf {
 // One source socket per state entry. The receive callback serializes parser and
@@ -55,12 +57,28 @@ inline u32 handoff_budget(u64 control) {
 namespace handoff_detail {
 struct Builder {
     Instruction* code;
+    const i64 capacity;
     u32 count = 0;
+
+    template <i64 N>
+        requires(N > 0 && N <= 256)
+    explicit Builder(Instruction (&instructions)[N]) : code(instructions), capacity(N) {}
     u32 add(u8 op, u8 dst, u8 src = 0, i16 off = 0, i32 imm = 0) {
-        code[count] = instruction(op, dst, src, off, imm);
-        return count++;
+        range_int<0, 256> index;
+        if (!index.try_set(count) || count >= capacity)
+            RUT_TRAP("handoff bytecode builder capacity exceeded");
+        code[index.index()] = instruction(op, dst, src, off, imm);
+        count = (index + range_constant<1>()).to<decltype(count)>();
+        return index.to<decltype(count)>();
     }
-    void jump(u32 from, u32 to) { code[from].offset = static_cast<i16>(to - from - 1); }
+    void jump(i64 from, i64 to) {
+        range_int<0, 256> source;
+        range_int<0, 257> target;
+        if (!source.try_set(from) || !target.try_set(to) || from >= count || to > count ||
+            count > capacity)
+            RUT_TRAP("handoff bytecode jump outside generated instructions");
+        code[source.index()].offset = (target - source - range_constant<1>()).to<i16>();
+    }
     u32 map(u8 dst) {
         const u32 kIndex = add(0x18, dst, 1);
         add(0, 0);
