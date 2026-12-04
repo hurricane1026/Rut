@@ -511,10 +511,10 @@ void h2_emit_response(H2Dispatch<Loop>& d,
         d.overflow = true;
         return;
     }
-    // First frame, fallback allowed: a tiny synthetic 500 always fits.
+    // The fallback is the first frame, so the existing response length is zero.
     enc = d.owned_hpack_pending ? d.owned_hpack_after : d.conn->h2->hpack_enc;
-    const i64 kFallback = http2_write_response(
-        d.resp + d.resp_len, d.resp_cap - d.resp_len, enc, stream_id, 500, nullptr, 0, nullptr, 0);
+    const i64 kFallback =
+        http2_write_response(d.resp, d.resp_cap, enc, stream_id, 500, nullptr, 0, nullptr, 0);
     if (kFallback == 0)
         d.overflow = true;
     else {
@@ -522,7 +522,7 @@ void h2_emit_response(H2Dispatch<Loop>& d,
             d.owned_hpack_after = enc;
         else
             d.conn->h2->hpack_enc = enc;
-        d.resp_len += kFallback;
+        d.resp_len = kFallback;
         h2_close_stream(d.conn->h2, stream_id);
     }
 }

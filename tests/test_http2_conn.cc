@@ -2346,6 +2346,53 @@ TEST(h2_serving, rate_limit_retry_after_header_failure_keeps_429) {
     CHECK_EQ(blocked.resp_len, 0u);
 }
 
+TEST(h2_serving, oversized_first_response_uses_bounded_500_fallback) {
+    struct FallbackLoop {
+    } loop;
+    Connection conn;
+    conn.reset();
+    Http2Conn h2;
+    h2.init();
+    conn.h2 = &h2;
+    char value[256];
+    __builtin_memset(value, 'x', sizeof(value));
+    const hpack::Header oversized[] = {{{"x-test", 6}, {value, sizeof(value)}}};
+    u8 response[64]{};
+    H2Dispatch<FallbackLoop> d{&loop, &conn, response, sizeof(response), 0, false};
+    h2_emit_response(d, 1, 200, oversized, 1, nullptr, 0);
+    CHECK_FALSE(d.overflow);
+    REQUIRE(d.resp_len > 0);
+    CHECK(d.resp_len <= sizeof(response));
+    Http2FrameHeader frame;
+    REQUIRE(parse_frame_header(response, d.resp_len, &frame) == ParseStatus::Complete);
+    hpack::DynamicTable dyn;
+    dyn.init(4096);
+    hpack::Header decoded[4];
+    u8 scratch[128];
+    i64 count = 0;
+    REQUIRE(hpack::decode_header_block(dyn,
+                                       response + kFrameHeaderSize,
+                                       frame.length.value(),
+                                       scratch,
+                                       sizeof(scratch),
+                                       decoded,
+                                       4,
+                                       &count));
+    REQUIRE(count > 0);
+    CHECK(decoded[0].name.eq(Str{":status", 7}));
+    CHECK(decoded[0].value.eq(Str{"500", 3}));
+
+    u8 no_room[1]{};
+    H2Dispatch<FallbackLoop> blocked{&loop, &conn, no_room, sizeof(no_room), 0, false};
+    h2_emit_response(blocked, 3, 200, oversized, 1, nullptr, 0);
+    CHECK(blocked.overflow);
+    CHECK_EQ(blocked.resp_len, 0);
+    H2Dispatch<FallbackLoop> queued{&loop, &conn, response, sizeof(response), 1, false};
+    h2_emit_response(queued, 5, 200, oversized, 1, nullptr, 0);
+    CHECK(queued.overflow);
+    CHECK_EQ(queued.resp_len, 1);
+}
+
 TEST(http2_conn, write_head_headers_with_representation_length_is_transactional) {
     const hpack::Header hdrs[] = {{{"x-head-check", 12}, {"enabled", 7}}};
     u8 out[256];
