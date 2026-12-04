@@ -25018,6 +25018,33 @@ TEST(jit, json_helper_retains_large_outputs_in_request_bulk_storage) {
     REQUIRE(arena.current != nullptr);
     CHECK(arena.current->prev == nullptr);
 
+    arena.backend.allow_bulk = true;
+    REQUIRE(arena.alloc(32) != nullptr);
+    REQUIRE(arena.alloc(kMaxResultBytes) != nullptr);
+    arena.backend.allow_bulk = false;
+    CHECK_EQ(arena.space_used(), 262144u);
+    rut_helper_json(nullptr,
+                    &arena,
+                    std::to_underlying(json::Op::AsString),
+                    "\"\"",
+                    2,
+                    nullptr,
+                    0,
+                    nullptr,
+                    0,
+                    0,
+                    &has,
+                    &ptr,
+                    &len,
+                    &number);
+    CHECK_EQ(has, 0u);
+    CHECK(ptr == nullptr);
+    CHECK_EQ(len, 0);
+    CHECK_EQ(arena.space_used(), 262144u);
+    CHECK_FALSE(arena.backend.allow_bulk);
+    arena.reset();
+    CHECK_EQ(pool.study_bulk_borrowed, 0u);
+
     __builtin_memset(input + 1, 'x', kMaxResultBytes - 1);
     input[kMaxResultBytes] = '"';
     rut_helper_json(nullptr,
@@ -25076,6 +25103,7 @@ TEST(jit, json_helper_retains_large_outputs_in_request_bulk_storage) {
     CHECK(ptr == nullptr);
     CHECK_EQ(no_bulk_pool.study_bulk_borrowed, 0u);
     CHECK_EQ(no_bulk_arena.space_used(), 0u);
+    CHECK_FALSE(no_bulk_arena.backend.allow_bulk);
     no_bulk_arena.destroy();
     no_bulk_pool.destroy();
 

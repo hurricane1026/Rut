@@ -3984,14 +3984,20 @@ extern "C" void rut_helper_json(void* conn,
         constexpr i64 kMaxJsonResultBytes =
             SlicePool::kBulkSliceSize - SliceArena::Block::kHeaderSize;
         range_int<0, __int128_t{kMaxJsonResultBytes} + 1> writer_size;
-        if (!writer_size.try_set(writer.len) || arena->space_used() > 262144 - writer_size.to_u64())
-            return;
+        if (!writer_size.try_set(writer.len)) return;
+        range_int<1, __int128_t{kMaxJsonResultBytes} + 1> requested_bytes;
+        if (!requested_bytes.try_set(writer.len ? writer.len : 1)) return;
+        const u64 charged_bytes = align_up<8>(requested_bytes).to_u64();
+        const u64 arena_used = arena->space_used();
+        if (arena_used > 262144 || charged_bytes > 262144 - arena_used) return;
         // Large retained JSON values can use one request-owned bulk pool block.
         // Keep the per-result bound below its usable payload after the Arena header.
+        const bool previous_allow_bulk = arena->backend.allow_bulk;
         arena->backend.allow_bulk = true;
         // Allocate a byte even for empty strings so nullptr remains failure.
         const u32 allocation_size = writer.len ? writer_size.to<u32>() : 1;
         void* raw_storage = arena->alloc(allocation_size);
+        arena->backend.allow_bulk = previous_allow_bulk;
         if (raw_storage == nullptr) return;
         auto* storage = ::new (raw_storage) char[allocation_size];
         if (writer.len) __builtin_memcpy(storage, out_ptr_buf, writer_size.to_u64());
