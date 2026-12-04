@@ -49,6 +49,26 @@ using PduField = unsigned;  // RUT_32BIT: PROTOCOL field in the sample packet.
 using WireField = PduField;
 void wire(WireField, PduField*, const PduField&);
 
+template <typename T>
+using CallbackTemplate = void (*)(T);
+// expected-warning@+1 {{32-bit unsigned parameter requires a named ABI or protocol type}}
+using NarrowCallback = CallbackTemplate<unsigned>;
+// expected-warning@+1 {{32-bit unsigned parameter requires a named ABI or protocol type}}
+void register_callback(CallbackTemplate<unsigned>);
+using PlatformCallback = CallbackTemplate<PduField>;
+using SignedCallback = CallbackTemplate<i64>;
+
+template <typename T>
+using NestedCallback = void (*)(void (*)(T), T);
+// expected-warning@+1 2 {{32-bit unsigned parameter requires a named ABI or protocol type}}
+using TwoNarrowParameters = NestedCallback<unsigned>;
+using TwoNamedParameters = NestedCallback<WireField>;
+
+template <typename T>
+// expected-warning@+1 {{32-bit unsigned parameter requires a named ABI or protocol type}}
+using FixedWidthCallback = void (*)(unsigned, T);
+using OneReportedDeclaration = FixedWidthCallback<i64>;
+
 // expected-warning@+1 {{type source introduces an unmarked 32-bit unsigned parameter}}
 using OsCount = unsigned;  // RUT_32BIT: ABI
 // expected-warning@+1 {{32-bit unsigned parameter requires a named ABI or protocol type}}

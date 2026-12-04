@@ -2023,6 +2023,7 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
     ParameterIdentityPaths identity_paths;
     llvm::DenseSet<const ParmVarDecl*> reported;
     llvm::DenseSet<unsigned> reported_origins;
+    llvm::DenseSet<unsigned> checked_callable_types;
     const TypedefNameDecl* enclosing_alias = nullptr;
     using Aliases = llvm::SmallVector<const TypedefNameDecl*, 4>;
 
@@ -2111,6 +2112,20 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
         return false;
     }
 
+    static const FunctionProtoType* callable_type(QualType type) {
+        while (!type.isNull()) {
+            if (const auto* pointer = type->getAs<PointerType>())
+                type = pointer->getPointeeType();
+            else if (const auto* reference = type->getAs<ReferenceType>())
+                type = reference->getPointeeType();
+            else if (const auto* pointer = type->getAs<MemberPointerType>())
+                type = pointer->getPointeeType();
+            else
+                return type->getAs<FunctionProtoType>();
+        }
+        return nullptr;
+    }
+
     void report_origin(SourceLocation loc, CharSourceRange range) {
         if (!audit_location(loc) || !reported_origins.insert(loc.getRawEncoding()).second) return;
         auto& diagnostics = context.getDiagnostics();
@@ -2120,13 +2135,67 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
         diagnostics.Report(loc, id) << range;
     }
 
-    void report_type_macro(const TypeSourceInfo* info) {
-        if (!info) return;
-        const auto loc = info->getTypeLoc().getBeginLoc();
+    void report_type_macro(SourceLocation loc) {
         if (!loc.isMacroID()) return;
         const auto& source = context.getSourceManager();
         const auto spelling = source.getSpellingLoc(loc);
         report_origin(spelling, CharSourceRange::getTokenRange(spelling));
+    }
+
+    void report_parameter(SourceLocation location,
+                          SourceRange range,
+                          llvm::StringRef identity,
+                          const Aliases& aliases) {
+        const auto& source = context.getSourceManager();
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(
+            DiagnosticsEngine::Warning,
+            "32-bit unsigned parameter requires a named ABI or protocol type [%0]");
+        diagnostics.Report(source.getExpansionLoc(location), id)
+            << identity << source.getExpansionRange(range);
+        for (const auto* alias : aliases) {
+            report_origin(source.getExpansionLoc(alias->getLocation()),
+                          source.getExpansionRange(alias->getSourceRange()));
+            if (const auto* info = alias->getTypeSourceInfo())
+                report_type_macro(info->getTypeLoc().getBeginLoc());
+        }
+    }
+
+    void inspect_callable(const FunctionProtoType& prototype,
+                          const FunctionProtoType* pattern,
+                          TypeLoc written,
+                          llvm::StringRef path) {
+        if (pattern && pattern->getNumParams() != prototype.getNumParams()) pattern = nullptr;
+        for (unsigned index = 0; index < prototype.getNumParams(); ++index) {
+            const auto original = pattern ? pattern->getParamType(index) : QualType{};
+            if (!original.isNull() && !original->isDependentType()) continue;
+            const auto param = prototype.getParamType(index);
+            const std::string slot = path.str() + "." + std::to_string(index);
+            if (const auto* nested = callable_type(param)) {
+                inspect_callable(*nested, callable_type(original), written, slot);
+                continue;
+            }
+            Aliases aliases;
+            if (!has_unmarked_u32(param, aliases)) continue;
+
+            auto policy = context.getPrintingPolicy();
+            policy.Callbacks = &identity_paths;
+            llvm::MD5 hash;
+            hash.update("specialized callable\n");
+            hash.update(written.getType().getCanonicalType().getAsString(policy));
+            hash.update(slot);
+            const auto identity = hash.final().digest();
+            report_parameter(written.getBeginLoc(), written.getSourceRange(), identity, aliases);
+            report_type_macro(written.getBeginLoc());
+        }
+    }
+
+    void audit_callable_specialization(TypeLoc written, QualType original) {
+        const auto loc = written.getBeginLoc();
+        if (!audit_location(context.getSourceManager().getExpansionLoc(loc))) return;
+        if (const auto* prototype = callable_type(written.getType());
+            prototype && checked_callable_types.insert(loc.getRawEncoding()).second)
+            inspect_callable(*prototype, callable_type(original), written, "");
     }
 
 public:
@@ -2143,6 +2212,18 @@ public:
         return RecursiveASTVisitor::TraverseTypedefDecl(alias);
     }
 
+    bool VisitTemplateSpecializationTypeLoc(TemplateSpecializationTypeLoc written) {
+        const auto* specialization = written.getTypePtr();
+        if (specialization->isTypeAlias()) {
+            const auto* named = dyn_cast_or_null<TypeAliasTemplateDecl>(
+                specialization->getTemplateName().getAsTemplateDecl());
+            if (named)
+                audit_callable_specialization(written,
+                                              named->getTemplatedDecl()->getUnderlyingType());
+        }
+        return true;
+    }
+
     bool VisitParmVarDecl(const ParmVarDecl* parameter) {
         const auto& source = context.getSourceManager();
         const auto loc = source.getExpansionLoc(parameter->getLocation());
@@ -2154,19 +2235,10 @@ public:
             !has_unmarked_u32(parameter->getOriginalType(), aliases) ||
             !reported.insert(parameter).second)
             return true;
-        auto& diagnostics = context.getDiagnostics();
-        const auto id = diagnostics.getCustomDiagID(
-            DiagnosticsEngine::Warning,
-            "32-bit unsigned parameter requires a named ABI or protocol type [%0]");
         const auto identity = parameter_identity(*parameter);
-        diagnostics.Report(loc, id)
-            << identity << source.getExpansionRange(parameter->getSourceRange());
-        report_type_macro(parameter->getTypeSourceInfo());
-        for (const auto* alias : aliases) {
-            report_origin(source.getExpansionLoc(alias->getLocation()),
-                          source.getExpansionRange(alias->getSourceRange()));
-            report_type_macro(alias->getTypeSourceInfo());
-        }
+        report_parameter(parameter->getLocation(), parameter->getSourceRange(), identity, aliases);
+        if (const auto* info = parameter->getTypeSourceInfo())
+            report_type_macro(info->getTypeLoc().getBeginLoc());
         return true;
     }
 };
