@@ -214,7 +214,8 @@ def audit_kqueue_parameters(args, plugin_args):
     findings = set()
     for cwd, path, flags in sorted(commands):
         run = subprocess.run([args.clang, *flags, *plugin_args, '-H', '-Wno-error',
-                              '-fno-color-diagnostics', '-fdiagnostics-print-source-range-info'],
+                              '-fno-color-diagnostics', '-fno-caret-diagnostics',
+                              '-fdiagnostics-print-source-range-info'],
                              cwd=cwd, text=True, capture_output=True)
         if run.returncode:
             raise RuntimeError(f'native kqueue parameter audit failed\n{run.stderr}')
@@ -540,8 +541,9 @@ def main():
 
     def inspect(command):
         cwd, input_file, flags, production = command
+        # Preserve the machine-readable spans without rendering diagnostic snippets.
         compiler = [args.clang, *flags, '-Wno-error', '-Werror=format',
-                    '-Wno-error=format-security', '-fno-color-diagnostics',
+                    '-Wno-error=format-security', '-fno-color-diagnostics', '-fno-caret-diagnostics',
                     '-fdiagnostics-print-source-range-info']
         if production:
             compiler += [*check, *str_bound_check, *numeric_accumulator_check, *signed_buffer_check, *overflow_check, *arithmetic_check, *nodiscard_check, *address_check]
