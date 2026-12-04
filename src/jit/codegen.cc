@@ -2970,9 +2970,10 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.set_value(inst.result, c.get_value(inst.operands[0]));
                 break;
             }
-            if (kJsonOp == json::Op::FormatInt || kJsonOp == json::Op::Integer) {
-                auto value = c.get_value(inst.operands[0]);
-                const auto input_kind = c.cur_fn->values[inst.operands[0].id].type->kind;
+            auto value = c.get_value(inst.operands[0]);
+            const auto input_kind = c.cur_fn->values[inst.operands[0].id].type->kind;
+            if (kJsonOp == json::Op::FormatInt ||
+                (kJsonOp == json::Op::Integer && input_kind == rir::TypeKind::Int)) {
                 if (input_kind == rir::TypeKind::Int) {
                     LLVMTypeRef params[] = {c.ptr_ty,
                                             c.ptr_ty,
