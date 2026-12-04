@@ -1441,7 +1441,9 @@ void rut_helper_req_param(void* ctx,
         hctx->route_param_count < kMaxRouteParams ? hctx->route_param_count : kMaxRouteParams;
     for (i64 i = 0; i < n; i++) {
         const RouteParam& p = hctx->route_params[i];
-        if (p.name_len != name_len) continue;
+        if (p.name_len < 0 || p.value_len < 0 || (p.name_len != 0 && !p.name) ||
+            (p.value_len != 0 && !p.value) || p.name_len != name_len)
+            continue;
         bool match = true;
         for (i64 j = 0; j < name_len; j++) {
             if (p.name[j] != name[j]) {

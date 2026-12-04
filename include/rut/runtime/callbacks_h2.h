@@ -13,6 +13,7 @@
 // request body. HTTP/1 is untouched: this path is only entered when
 // conn.protocol == Http2 (ALPN) or the cleartext h2c preface is detected.
 
+#include "rut/common/byte_span.h"
 #include "rut/runtime/access_log.h"  // monotonic_us
 #include "rut/runtime/connection.h"
 #include "rut/runtime/format_integer.h"
@@ -653,12 +654,13 @@ void h2_emit_rate_limit(H2Dispatch<Loop>& d,
     RouteParam* cursor = out;
     for (i64 i = 0; i < kCapped; i++) {
         const RouteParam& p = params[i];
-        if (path.ptr == nullptr || p.value_len < 0 || p.value < path.ptr ||
-            p.value + range_int{p.value_len}.template to<i64>() > path.ptr + (path.len.value()))
+        i64 relative_offset = 0;
+        if (!byte_span_offset_within(
+                path.ptr, path.len.value(), p.value, p.value_len, &relative_offset))
             continue;
         range_int<0, __int128_t{UINT32_MAX} + 1> value_offset;
         u32 offset = 0;
-        if (!value_offset.try_set(p.value - path.ptr) ||
+        if (!value_offset.try_set(relative_offset) ||
             !(range_int{path_start} + value_offset).to(&offset))
             continue;
         *cursor = {p.name,
@@ -966,12 +968,13 @@ template <typename Loop>
             const RouteParam& p = params[i];
             // Defensive: a trie-matched value is always within the raw path, so
             // this skip is unreachable in practice (no silent truncation).
-            if (path.ptr == nullptr || p.value_len < 0 || p.value < path.ptr ||
-                p.value + range_int{p.value_len}.template to<i64>() > path.ptr + (path.len.value()))
+            i64 relative_offset = 0;
+            if (!byte_span_offset_within(
+                    path.ptr, path.len.value(), p.value, p.value_len, &relative_offset))
                 continue;
             range_int<0, __int128_t{UINT32_MAX} + 1> value_offset;
             u32 offset = 0;
-            if (!value_offset.try_set(p.value - path.ptr) ||
+            if (!value_offset.try_set(relative_offset) ||
                 !(range_int{path_start} + value_offset).to(&offset))
                 continue;
             h2->pending_route_params[stored] = {
@@ -1301,12 +1304,11 @@ template <typename Loop>
     for (u32 i = 0; i < ctx->route_param_count; i++) {
         auto& value = ctx->route_params[i].value;
         if (value == nullptr) continue;
-        const auto* ptr = reinterpret_cast<const u8*>(value);
-        if (ctx->route_params[i].value_len < 0 || ptr < synth ||
-            ptr + range_int{ctx->route_params[i].value_len}.template to<i64>() >
-                synth + length.value())
+        i64 offset = 0;
+        if (!byte_span_offset_within(
+                synth, length.value(), value, ctx->route_params[i].value_len, &offset))
             continue;
-        value = reinterpret_cast<const char*>(h2->pending_synth + (ptr - synth));
+        value = reinterpret_cast<const char*>(h2->pending_synth + offset);
     }
     h2->async_stream = stream_id;
     if (auto* stream = h2->find_stream(stream_id))
