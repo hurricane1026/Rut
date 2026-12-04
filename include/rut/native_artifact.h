@@ -38,13 +38,14 @@ struct StreamHeader {
     char build_id[sizeof(kBuildId)];
     u64 artifact_size;
 };
-using ArtifactRouteCount = u32;  // RUT_32BIT: ABI version 47 stores this field in four bytes.
+using ArtifactMetadataSize = u32;  // RUT_32BIT: ABI version 47 stores this field in four bytes.
+using ArtifactRouteCount = u32;    // RUT_32BIT: ABI version 47 stores this field in four bytes.
 struct Header {
     u64 magic;
     u32 version;
     u32 config_size;
     u64 size;
-    u32 metadata_size;
+    ArtifactMetadataSize metadata_size;
     ArtifactRouteCount route_count;
     u32 relocation_count;
     u32 symbol_count;
@@ -55,6 +56,9 @@ struct Header {
     ListenerSpec listener;
     AccessLogSinkSpec access_log;
 };
+static_assert(sizeof(ArtifactMetadataSize) == 4 && __builtin_offsetof(Header, metadata_size) == 24);
+static_assert(__builtin_offsetof(Header, route_count) == 28);
+static_assert(sizeof(RouteConfig) <= UINT32_MAX - 7);  // Leave room for eight-byte padding.
 struct Relocation {
     u32 field;  // byte offset in RouteConfig
     u32 config_offset;
