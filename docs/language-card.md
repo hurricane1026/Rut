@@ -189,15 +189,6 @@ let x = 42                    // immutable (default)
 var n = 0                     // mutable, route-handler-local only (reassigned with `n = expr`)
 const key = env("SECRET")     // must be compile-time evaluable
 
-Named route tuple bindings cannot capture mutable locals. Snapshot a scalar into
-an immutable `let` first if it needs to appear in a tuple:
-
-```swift
-var count = 0
-let savedCount = count
-let pair = (savedCount, 2)
-```
-
 // In bounded runtime-range handlers, local declarations and assignments execute
 // in source order; a later binding observes the preceding mutation or loop state.
 // Recover fallible local initializers explicitly in runtime-ordered handlers.
@@ -232,6 +223,15 @@ for i in 0..<n {                          // bounded runtime integer range (`..<
                                           // timer-if branches are unsupported
 
 defer conn.close()                        // ⏳ runs on every exit path, LIFO (no defer in parser yet)
+```
+
+Named route tuple bindings cannot capture mutable locals. Snapshot a scalar into
+an immutable `let` first if it needs to appear in a tuple:
+
+```swift
+var count = 0
+let savedCount = count
+let pair = (savedCount, 2)
 ```
 
 Nil/error handling — pick by situation, nothing else exists:
