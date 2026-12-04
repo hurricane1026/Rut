@@ -933,73 +933,54 @@ u16 RouteConfig::add_response_header_set(const char* const* keys,
                                          const char* const* values,
                                          const u32* value_lens,
                                          u32 count) {
-    if (count == 0) return 0;
-    if (keys == nullptr || values == nullptr || key_lens == nullptr || value_lens == nullptr) {
+    if (keys == nullptr || values == nullptr || key_lens == nullptr || value_lens == nullptr)
         return 0;
-    }
-    if (response_header_set_count >= kMaxResponseHeaderSets) return 0;
-    // Per-set cap is enforced here so the dispatch formatter (which
-    // uses a fixed stack buffer sized to kMaxHeadersPerSet) can
-    // never silently drop trailing pairs.
-    if (count > kMaxHeadersPerSet) return 0;
-    // Subtraction-based capacity check on the (key, value) arrays.
-    if (range_int{count}.template to<i64>() > range_int{kMaxHeaderPoolEntries}.template to<i64>() -
-                                                  range_int{header_pool_used}.template to<i64>())
+    range_int<0, kMaxResponseHeaderSets> set_index;
+    range_int<1, kMaxHeadersPerSet + 1> pair_count;
+    using EntryOffset = range_int<0, kMaxHeaderPoolEntries + 1>;
+    using ByteOffset = range_int<0, kResponseHeaderBytesPoolBytes + 1>;
+    EntryOffset first_entry, end_entry;
+    ByteOffset bytes_used;
+    if (!set_index.try_set(response_header_set_count) || !pair_count.try_set(count) ||
+        !first_entry.try_set(header_pool_used) ||
+        !end_entry.try_set((first_entry + pair_count).value()) ||
+        !bytes_used.try_set(header_bytes_pool_used))
         return 0;
-    // Tally total bytes we're about to write; reject if the bytes
-    // pool can't fit them. Also validate each (key, value) pair
-    // via the shared HTTP header validator — parity with the DSL
-    // parser — so manual callers can't accidentally emit malformed
-    // or smuggling-prone responses (CR/LF injection, CL/TE
-    // conflicts, etc.). Doing the scan up front avoids a partial
-    // copy aborting mid-way with half-written state.
-    u32 total_bytes = 0;
-    for (u32 i = 0; i < count; i++) {
-        if ((key_lens[i] > 0 && keys[i] == nullptr) ||
-            (value_lens[i] > 0 && values[i] == nullptr)) {
+    // Validate all headers and their destination offsets before copying bytes.
+    struct HeaderOffsets {
+        ByteOffset key, value;
+    };
+    HeaderOffsets offsets[kMaxHeadersPerSet];
+    for (i64 i = 0; i < pair_count.value(); ++i) {
+        const auto key_len = range_int{key_lens[i]};
+        const auto value_len = range_int{value_lens[i]};
+        auto& dst = offsets[i];
+        dst.key = bytes_used;
+        if (!dst.value.try_set((dst.key + key_len).value()) ||
+            !bytes_used.try_set((dst.value + value_len).value()) ||
+            (key_len > 0 && keys[i] == nullptr) || (value_len > 0 && values[i] == nullptr) ||
+            validate_response_header(keys[i], key_len, values[i], value_len) !=
+                HttpHeaderValidation::Ok)
             return 0;
-        }
-        if (validate_response_header(
-                keys[i], range_int{key_lens[i]}, values[i], range_int{value_lens[i]}) !=
-            HttpHeaderValidation::Ok) {
-            return 0;
-        }
-        // Guard each add individually against u32 overflow.
-        if (range_int{key_lens[i]}.template to<i64>() >
-            __int128_t{UINT32_MAX} - range_int{total_bytes}.template to<i64>())
-            return 0;
-        total_bytes = u32(range_int{total_bytes}.template to<i64>() +
-                          range_int{key_lens[i]}.template to<i64>());
-        if (range_int{value_lens[i]}.template to<i64>() >
-            __int128_t{UINT32_MAX} - range_int{total_bytes}.template to<i64>())
-            return 0;
-        total_bytes = u32(range_int{total_bytes}.template to<i64>() +
-                          range_int{value_lens[i]}.template to<i64>());
     }
-    if (range_int{total_bytes}.template to<i64>() >
-        range_int{kResponseHeaderBytesPoolBytes}.template to<i64>() -
-            range_int{header_bytes_pool_used}.template to<i64>())
-        return 0;
-    const u16 offset = static_cast<u16>(header_pool_used);
-    for (u32 i = 0; i < count; i++) {
-        char* key_dst = header_bytes_pool + range_int{header_bytes_pool_used}.template to<i64>();
-        for (u32 j = 0; j < key_lens[i]; j++) key_dst[j] = keys[i][j];
-        header_bytes_pool_used = u32(range_int{header_bytes_pool_used}.template to<i64>() +
-                                     range_int{key_lens[i]}.template to<i64>());
-        char* val_dst = header_bytes_pool + range_int{header_bytes_pool_used}.template to<i64>();
-        for (u32 j = 0; j < value_lens[i]; j++) val_dst[j] = values[i][j];
-        header_bytes_pool_used = u32(range_int{header_bytes_pool_used}.template to<i64>() +
-                                     range_int{value_lens[i]}.template to<i64>());
-        header_keys[range_int{offset}.template to<i64>() + range_int{i}.template to<i64>()] = {
-            key_dst, key_lens[i]};
-        header_values[range_int{offset}.template to<i64>() + range_int{i}.template to<i64>()] = {
-            val_dst, value_lens[i]};
+    auto* key_entry = header_keys + first_entry.index();
+    auto* value_entry = header_values + first_entry.index();
+    for (i64 i = 0; i < pair_count.value(); ++i) {
+        char* key_dst = header_bytes_pool + offsets[i].key.index();
+        char* value_dst = header_bytes_pool + offsets[i].value.index();
+        const i64 key_len = key_lens[i];
+        const i64 value_len = value_lens[i];
+        for (i64 j = 0; j < key_len; ++j) key_dst[j] = keys[i][j];
+        for (i64 j = 0; j < value_len; ++j) value_dst[j] = values[i][j];
+        key_entry[i] = {key_dst, key_lens[i]};
+        value_entry[i] = {value_dst, value_lens[i]};
     }
-    header_pool_used =
-        u32(range_int{header_pool_used}.template to<i64>() + range_int{count}.template to<i64>());
-    const u32 idx = response_header_set_count++;
-    response_header_sets[idx] = {offset, static_cast<u16>(count)};
-    return u16(range_int{idx}.template to<i64>() + 1);  // 1-based; 0 reserved
+    header_pool_used = end_entry.to<NativeMetadataSize>();
+    header_bytes_pool_used = bytes_used.to<NativeMetadataSize>();
+    set_index.at(response_header_sets) = {first_entry.to<u16>(), pair_count.to<u16>()};
+    const auto set_id = set_index + range_constant<1>();
+    response_header_set_count = set_id.to<NativeMetadataSize>();
+    return set_id.to<u16>();  // 1-based; 0 reserved
 }
 
 u16 RouteConfig::add_response_policy(const ForwardResponsePolicySpec& policy) {
