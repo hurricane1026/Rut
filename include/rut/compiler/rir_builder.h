@@ -1352,7 +1352,8 @@ struct Builder {
             (count != 1 || !args || result != TypeKind::Str || optional != kFormat ||
              (kBytes ? !val_has_type(args[0], TypeKind::Str)
                      : !val_has_type(args[0], TypeKind::I32) &&
-                           !val_has_type(args[0], TypeKind::I64))))
+                           !val_has_type(args[0], TypeKind::I64) &&
+                           !val_has_type(args[0], TypeKind::Int))))
             return err(RirError::InvalidState);
         const bool bytes_slice = op == static_cast<u32>(json::Op::BytesSlice);
         const bool bytes_find = op == static_cast<u32>(json::Op::BytesFind);

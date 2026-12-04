@@ -3544,7 +3544,8 @@ template <typename Value>
 static void store_integer(Value& expr, HirTypeKind type, __int128 value) {
     expr.type = type;
     expr.wide_value.set(value);
-    if (value >= INT64_MIN && value <= INT64_MAX) expr.int_value = value;
+    i64 narrow{};
+    if (!add_overflow(value, __int128{0}, &narrow)) expr.int_value = narrow;
 }
 
 static void adopt_literal(HirExpr& expr, HirTypeKind type);
@@ -4065,7 +4066,7 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
         // Normalize to the source width, including sign extension.
         const auto shift = 128 - width;
         bits <<= shift;
-        __int128 folded = bits;
+        __int128 folded = static_cast<__int128>(bits);
         if (unsigned_integer(lhs->type))
             folded = bits >> shift;
         else
@@ -6729,6 +6730,23 @@ static bool uses_lexical_values(const HirRoute* route) {
     return route != nullptr && (route->is_ws_callback || route->is_lexical_helper);
 }
 
+[[nodiscard]] static bool hir_has_checked_arithmetic(const HirExpr& value, i64 depth = 0) {
+    if (depth > 128) return true;
+    if (value.kind == HirExprKind::Add || value.kind == HirExprKind::Sub ||
+        value.kind == HirExprKind::Mul || value.kind == HirExprKind::Div ||
+        value.kind == HirExprKind::Mod || value.kind == HirExprKind::IntegerCast)
+        return true;
+    if (value.lhs && hir_has_checked_arithmetic(*value.lhs, depth + 1)) return true;
+    if (value.rhs && hir_has_checked_arithmetic(*value.rhs, depth + 1)) return true;
+    for (u32 i = 0; i < value.args.len; ++i)
+        if (value.args[i] && hir_has_checked_arithmetic(*value.args[i], depth + 1)) return true;
+    for (u32 i = 0; i < value.field_inits.len; ++i)
+        if (value.field_inits[i].value &&
+            hir_has_checked_arithmetic(*value.field_inits[i].value, depth + 1))
+            return true;
+    return false;
+}
+
 [[nodiscard]] static bool hir_has_resumable_call(const HirExpr& value, i64 depth = 0) {
     range_int<0, 129> admitted_depth;
     if (!admitted_depth.try_set(depth)) return true;
@@ -6774,10 +6792,10 @@ static FrontendResult<HirExpr> function_call_body(const HirFunction& fn,
     // Inspect the retained lexical body when deciding whether this helper has
     // resumable effects, so dead result values do not erase the operation.
     const bool kLexical = uses_lexical_values(route) || hir_has_resumable_call(fn.body) ||
-                          hir_requires_ordered_evaluation(fn.body) ||
+                          hir_has_checked_arithmetic(fn.body) ||
                           (fn.lexical_body_index < fn.exprs.len &&
                            (hir_has_resumable_call(fn.exprs[fn.lexical_body_index]) ||
-                            hir_requires_ordered_evaluation(fn.exprs[fn.lexical_body_index])));
+                            hir_has_checked_arithmetic(fn.exprs[fn.lexical_body_index])));
     // Predicates, byte views and variant projections need the same shared
     // lexical initializers as records/tuples. Expanding their normalized guard
     // and slice graphs at every use makes bounded source codecs grow sharply.
@@ -6807,6 +6825,10 @@ static FrontendResult<HirExpr> function_call_body(const HirFunction& fn,
         (value.kind == HirExprKind::IfElse &&
          (value.type == HirTypeKind::Struct || value.type == HirTypeKind::Tuple)))
         return true;
+    if (value.kind == HirExprKind::Add || value.kind == HirExprKind::Sub ||
+        value.kind == HirExprKind::Mul || value.kind == HirExprKind::Div ||
+        value.kind == HirExprKind::Mod || value.kind == HirExprKind::IntegerCast)
+        return true;
     switch (value.kind) {
         case HirExprKind::BoolLit:
         case HirExprKind::IntLit:
@@ -6827,12 +6849,6 @@ static FrontendResult<HirExpr> function_call_body(const HirFunction& fn,
         case HirExprKind::BitXor:
         case HirExprKind::BitShl:
         case HirExprKind::BitShr:
-        case HirExprKind::Add:
-        case HirExprKind::Sub:
-        case HirExprKind::Mul:
-        case HirExprKind::Div:
-        case HirExprKind::Mod:
-            return true;
         case HirExprKind::WidenI64:
         case HirExprKind::IntegerCast:
         case HirExprKind::MaxInt:
@@ -14865,7 +14881,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         // the fallback operand is EAGERLY evaluated, so a presence test
         // inside it must be kept (it consumes its carrier's runtime error).
         if (!lhs->may_nil && !lhs->may_error && !rhs->may_error &&
-            !hir_contains_fallible_has_value(rhs)) {
+            !hir_contains_fallible_has_value(rhs) && !hir_has_checked_arithmetic(*rhs)) {
             HirExpr folded = *lhs;
             folded.span = expr.span;
             return folded;
@@ -15008,7 +15024,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         // Same eager-evaluation rule as any(): dropping the never-missing
         // lhs must not discard a presence test it contains.
         if (!lhs->may_nil && !lhs->may_error && !rhs->may_error &&
-            !hir_contains_fallible_has_value(lhs)) {
+            !hir_contains_fallible_has_value(lhs) && !hir_has_checked_arithmetic(*lhs)) {
             HirExpr folded = *rhs;
             folded.span = expr.span;
             return folded;
@@ -15701,20 +15717,25 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
         const bool kBytes = expr.name.eq(lit_str("Bytes"));
         constexpr auto kDetail = lit_str(
-            "formatInt expects one unwrapped i32/i64; Bytes expects one unwrapped str or Bytes");
+            "formatInt expects one unwrapped integer; Bytes expects one unwrapped str or Bytes");
         if (!route || pipe_lhs || first_arg_override || expr.args.len != 1 || !expr.args[0])
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         auto value = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
         if (!value) return core::make_unexpected(value.error());
         if (value->may_nil || value->may_error ||
             (kBytes ? value->type != HirTypeKind::Str && value->type != HirTypeKind::Bytes
-                    : value->type != HirTypeKind::I32 && value->type != HirTypeKind::I64))
+                    : !integer_bits(value->type)))
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         if (kBytes && value->type == HirTypeKind::Bytes) return value.value();
         if (kBytes && value->kind == HirExprKind::StrLit) {
             value->kind = HirExprKind::BytesLit;
             value->type = HirTypeKind::Bytes;
             return value.value();
+        }
+        if (!kBytes && value->type != HirTypeKind::Int && value->type != HirTypeKind::I32 &&
+            value->type != HirTypeKind::I64) {
+            auto converted = convert_integer(value.value(), HirTypeKind::Int, *route);
+            if (!converted) return core::make_unexpected(converted.error());
         }
         return make_json_op(kBytes ? json::Op::BytesFromString : json::Op::FormatInt,
                             kBytes ? HirTypeKind::Bytes : HirTypeKind::Str,

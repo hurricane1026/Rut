@@ -3009,7 +3009,18 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                         if (kJsonOp == json::Op::FormatInt) {
                             auto optional = LLVMGetUndef(c.map_type(result_type));
                             optional = LLVMBuildInsertValue(c.builder, optional, has, 0, "");
-                            optional = LLVMBuildInsertValue(c.builder, optional, result, 1, "");
+                            optional = LLVMBuildInsertValue(
+                                c.builder,
+                                optional,
+                                LLVMBuildExtractValue(c.builder, result, 0, "format.data"),
+                                1,
+                                "");
+                            optional = LLVMBuildInsertValue(
+                                c.builder,
+                                optional,
+                                LLVMBuildExtractValue(c.builder, result, 1, "format.size"),
+                                2,
+                                "");
                             result = optional;
                         }
                         c.set_value(inst.result, result);

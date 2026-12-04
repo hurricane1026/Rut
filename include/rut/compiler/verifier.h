@@ -154,7 +154,8 @@ inline bool valid_bytes_construction(const Function& fn, const Instruction& inst
     if (!input || input->inner || input->struct_def || !result || result->struct_def) return false;
     if (kOp == json::Op::BytesFromString)
         return input->kind == TypeKind::Str && result->kind == TypeKind::Str && !result->inner;
-    return (input->kind == TypeKind::I32 || input->kind == TypeKind::I64) &&
+    return (input->kind == TypeKind::I32 || input->kind == TypeKind::I64 ||
+            input->kind == TypeKind::Int) &&
            result->kind == TypeKind::Optional && result->inner &&
            result->inner->kind == TypeKind::Str && !result->inner->inner &&
            !result->inner->struct_def;

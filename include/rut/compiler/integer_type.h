@@ -8,14 +8,17 @@ namespace rut {
 // as two words and reconstruct the native arithmetic type at use sites.
 struct WideIntegerBits {
     uint64_t low;
-    int64_t high;
-    constexpr void set(__int128 value) {
-        low = value & UINT64_MAX;
-        high = value >> 64;
+    uint64_t high;
+    void set(__int128 value) {
+        const unsigned __int128 bits = value;
+        __builtin_memcpy(&low, &bits, sizeof(low));
+        __builtin_memcpy(&high, reinterpret_cast<const char*>(&bits) + sizeof(low), sizeof(high));
     }
-    [[nodiscard]] constexpr __int128 value() const {
-        const __int128 upper = high;
-        return (upper << 64) | low;
+    [[nodiscard]] __int128 value() const {
+        const unsigned __int128 bits = (unsigned __int128{high} << 64) | low;
+        __int128 result{};
+        __builtin_memcpy(&result, &bits, sizeof(result));
+        return result;
     }
 };
 
