@@ -265,6 +265,14 @@ TEST(hpack_string, chooses_huffman_when_shorter) {
     CHECK(bytes_eq(out, reinterpret_cast<const u8*>(s), 15));
 }
 
+TEST(hpack_string, chooses_plain_when_huffman_length_ties) {
+    const u8 input[] = {'a'};
+    u8 encoded[2] = {};
+    CHECK_EQ(hpack::encode_string(encoded, input, 1), 2);
+    CHECK_EQ(encoded[0], 1);
+    CHECK_EQ(encoded[1], 'a');
+}
+
 TEST(hpack_string, negative_spans_preserve_output) {
     const u8 input[] = {1, 'a'};
     u8 output[] = {0x5a};

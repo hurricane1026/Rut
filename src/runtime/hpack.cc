@@ -329,9 +329,8 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
     range_int<0, UINT32_MAX + 1LL> length;
     if (!length.try_set(len)) return 0;
     const i64 kHlen = huffman_encoded_len(src, len);
-    u32 encoded_length;
-    if (kHlen < len && range_int(kHlen).to(&encoded_length)) {
-        const i64 kHdr = encode_integer(out, encoded_length, 7, 0x80);  // H=1
+    if (kHlen >= 0 && kHlen < len) {
+        const i64 kHdr = encode_integer(out, kHlen, 7, 0x80);  // H=1
         const i64 kN = huffman_encode(out + kHdr, src, len);
         return kHdr + kN;
     }
