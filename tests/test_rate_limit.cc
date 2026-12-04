@@ -78,6 +78,13 @@ TEST(rate_limit_enforce, malformed_key_metadata_fails_closed_without_writing_out
     malformed_params.params = route_params;
     CHECK_FALSE(try_rate_limit_key(1, &param, 1, malformed_params, &output));
     CHECK_EQ(output, missing_param_key);
+    malformed_params.param_count = 1;
+    route_params[0].name_len = -1;
+    CHECK_FALSE(try_rate_limit_key(1, &param, 1, malformed_params, &output));
+    route_params[0].name_len = 0;
+    route_params[0].value_len = -1;
+    CHECK_FALSE(try_rate_limit_key(1, &param, 1, malformed_params, &output));
+    CHECK_EQ(output, missing_param_key);
 }
 
 TEST(rate_limit_enforce, key_hash_boundaries_fail_closed_and_exact_four_succeeds) {

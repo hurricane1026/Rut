@@ -328,7 +328,8 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
                 (in.param_count != 0 && in.params == nullptr))
                 return false;
             for (i64 i = 0; i < in.param_count; ++i) {
-                if ((in.params[i].name_len != 0 && in.params[i].name == nullptr) ||
+                if (in.params[i].name_len < 0 || in.params[i].value_len < 0 ||
+                    (in.params[i].name_len != 0 && in.params[i].name == nullptr) ||
                     (in.params[i].value_len != 0 && in.params[i].value == nullptr))
                     return false;
             }

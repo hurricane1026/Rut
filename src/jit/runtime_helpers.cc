@@ -525,7 +525,7 @@ extern "C" [[nodiscard]] void* rut_helper_http_call_frame(
         if (!param.value || kDistance < 0 || kDistance > length) continue;
         const u32 kOffset = static_cast<u32>(kDistance);
         const auto kAvailable = request_bytes - range_int(kOffset);
-        if (param.value_len > kAvailable.value()) continue;
+        if (param.value_len < 0 || param.value_len > kAvailable.value()) continue;
         param.value = reinterpret_cast<const char*>(snapshot + range_int(kOffset).value());
     }
     __builtin_memcpy(ctx.slots(), static_cast<const void*>(&frame), sizeof(HttpCallFrameHeader*));

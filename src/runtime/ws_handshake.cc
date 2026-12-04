@@ -449,16 +449,17 @@ bool request_upgrade_value_is_valid(Str value, bool* offers_websocket) {
     if (upstream_deflate &&
         !ws_accept_deflate_response(response.headers, response.header_count, &selected))
         return false;
-    i32 upgrade_count = 0;
-    u32 accept_count = 0;
-    u32 protocol_count = 0;
+    bool upgrade_seen = false;
+    bool accept_seen = false;
+    bool protocol_seen = false;
     bool upgrade_ok = false;
     bool connection_upgrade = false;
     bool protocol_ok = required_subprotocol.len.value() == 0;
     for (i64 i = 0; i < response.header_count; i++) {
         const Header& header = response.headers[i];
         if (name_is(header.name, "upgrade", 7)) {
-            if (++upgrade_count != 1) return false;
+            if (upgrade_seen) return false;
+            upgrade_seen = true;
             const Str kValue = trim_ows(header.value);
             upgrade_ok =
                 kValue.len.value() == 9 && http_header_name_eq_ci(kValue.ptr, 9, "websocket", 9);
@@ -468,14 +469,16 @@ bool request_upgrade_value_is_valid(Str value, bool* offers_websocket) {
             const Str kValue = trim_ows(header.value);
             if (kValue.len.value() != 0 && !upstream_deflate && !opaque_extensions) return false;
         } else if (name_is(header.name, "sec-websocket-accept", 20)) {
-            if (++accept_count != 1) return false;
+            if (accept_seen) return false;
+            accept_seen = true;
             const Str kValue = trim_ows(header.value);
             if (kValue.len.value() != kWsHandshakeAcceptLength ||
                 !rut_crypto_equal_v1(
                     reinterpret_cast<const u8*>(kValue.ptr), storage, kWsHandshakeAcceptLength))
                 return false;
         } else if (name_is(header.name, "sec-websocket-protocol", 22)) {
-            if (++protocol_count != 1) return false;
+            if (protocol_seen) return false;
+            protocol_seen = true;
             const Str kValue = trim_ows(header.value);
             protocol_ok =
                 protocol_token_valid(kValue) &&
@@ -484,7 +487,7 @@ bool request_upgrade_value_is_valid(Str value, bool* offers_websocket) {
         }
     }
     const bool kValid =
-        upgrade_count == 1 && upgrade_ok && connection_upgrade && accept_count == 1 && protocol_ok;
+        upgrade_seen && upgrade_ok && connection_upgrade && accept_seen && protocol_ok;
     if (kValid && upstream_deflate) *upstream_deflate = selected;
     return kValid;
 }

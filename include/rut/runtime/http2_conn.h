@@ -62,9 +62,9 @@ struct Http2Result {
 // trivial constructibility — can snapshot matched route params inline.
 struct H2RouteParam {
     const char* name;
-    u32 name_len;
+    i64 name_len;
     const char* value;
-    u32 value_len;
+    i64 value_len;
 };
 
 struct Http2Conn {
