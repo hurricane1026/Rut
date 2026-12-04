@@ -9145,7 +9145,10 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                             return frontend_error(FrontendError::OutOfMemory, inner.span);
                         ordered.lhs = &scratch->exprs[scratch->exprs.len - 2];
                         ordered.rhs = &scratch->exprs[scratch->exprs.len - 1];
-                        ordered.respond_status_code = guard.fail_term.status_code;
+                        range_int<100, 600> status_code;
+                        if (!status_code.try_set(guard.fail_term.status_code))
+                            return frontend_error(FrontendError::InvalidStatusCode, inner.span);
+                        ordered.respond_status_code = status_code.to<i16>();
                         ordered.respond_response_body = guard.fail_term.response_body;
                         if (guard.fail_term.response_headers.len != 0) {
                             HirGeneratedNames** owner =
