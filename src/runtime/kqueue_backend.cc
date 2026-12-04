@@ -412,11 +412,23 @@ bool KqueueBackend::add_send_tls(Connection& conn, const u8* buf, u32 len) {
     return true;
 }
 
-bool KqueueBackend::add_connect(i32 fd, u32 id, const void* addr, u32 len, u32 episode) {
+[[nodiscard]] bool KqueueBackend::add_connect(decltype(Connection::fd) fd,
+                                              i64 connection,
+                                              const void* addr,
+                                              i64 address_length,
+                                              i64 episode_value) {
+    range_int<0, kMaxFdMap> bounded_id;
+    range_int<1, __int128_t{kIoUserDataMaxUpstreamEpisode} + 1> bounded_episode;
+    socklen_t native_length = 0;
+    if (!bounded_id.try_set(connection) || !bounded_episode.try_set(episode_value) ||
+        !range_int{address_length}.try_to_unsigned(&native_length))
+        return false;
+    const auto id = bounded_id.to<decltype(IoEvent::conn_id)>();
+    const auto episode = bounded_episode.to<decltype(IoEvent::upstream_episode)>();
     if (!valid_owner(id, episode) || pending_count == kPendingCap) return false;
     upstream_fd_map[id] = fd;
     upstream_read_[id] = ReadMode::Disabled;
-    const int result = connect(fd, static_cast<const sockaddr*>(addr), len);
+    const int result = connect(fd, static_cast<const sockaddr*>(addr), native_length);
     if (result == 0) return queue(id, IoEventType::UpstreamConnect, 0, episode);
     if (errno != EINPROGRESS) return queue(id, IoEventType::UpstreamConnect, -errno, episode);
     if (change(kqueue_fd,

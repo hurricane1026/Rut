@@ -465,6 +465,15 @@ TEST(kqueue, refused_connect_reports_error_and_retires_episode) {
     conn.upstream_fd = platform::stream_socket();
     REQUIRE(conn.upstream_fd >= 0);
     REQUIRE(b.begin_upstream_episode(0, conn.upstream_episode));
+    const auto pending_before = b.pending_count;
+    CHECK_FALSE(
+        b.add_connect(conn.upstream_fd, -1, &address, sizeof(address), conn.upstream_episode));
+    CHECK_FALSE(b.add_connect(conn.upstream_fd, 0, &address, -1, conn.upstream_episode));
+    CHECK_FALSE(b.add_connect(conn.upstream_fd, 0, &address, 1LL << 32, conn.upstream_episode));
+    CHECK_FALSE(b.add_connect(conn.upstream_fd, 0, &address, sizeof(address), -1));
+    CHECK_FALSE(b.add_connect(conn.upstream_fd, 0, &address, sizeof(address), 1LL << 32));
+    CHECK_EQ(b.pending_count, pending_before);
+    CHECK_EQ(b.upstream_fd_map[0], -1);
     REQUIRE(b.add_connect(conn.upstream_fd, 0, &address, sizeof(address), conn.upstream_episode));
     REQUIRE(b.pending_count || ready(b));
     IoEvent event;
