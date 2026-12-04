@@ -2236,16 +2236,16 @@ extern "C" void rut_helper_random_bytes(
     constexpr i64 kMaxRandomBytes = 4096;
     if (count < 1 || count > kMaxRandomBytes) return;
     const i64 kLen = count;
-    auto* storage = static_cast<SliceArena*>(arena);
+    auto* storage = reinterpret_cast<SliceArena*>(arena);
     if (storage == nullptr && conn != nullptr)
-        storage = &static_cast<ConnectionBase*>(conn)->json_arena;
+        storage = &reinterpret_cast<ConnectionBase*>(conn)->json_arena;
     if (storage == nullptr || storage->backend.pool == nullptr) return;
     const i64 kStoredBytes = (kLen + 7) & ~7;
     if (storage->space_used() > kUuidRequestBudget - kStoredBytes) return;
     u8 raw[kMaxRandomBytes];
     bool ok = true;
 #ifdef __linux__
-    const i64 n = static_cast<i64>(getrandom(raw, static_cast<size_t>(kLen), GRND_NONBLOCK));
+    const i64 n = getrandom(raw, kLen, GRND_NONBLOCK);
     ok = n == count;
 #else
     i64 offset = 0;
@@ -2266,7 +2266,7 @@ extern "C" void rut_helper_random_bytes(
         rut_crypto_clear_v1(raw, kLen);
         return;
     }
-    auto* result = static_cast<char*>(storage->alloc(kLen));
+    auto* result = reinterpret_cast<char*>(storage->alloc(kLen));
     if (result == nullptr) {
         rut_crypto_clear_v1(raw, kLen);
         return;
