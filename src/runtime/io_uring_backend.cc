@@ -103,6 +103,11 @@ static constexpr u32 kBackgroundTimerWakeId = 0xFFFFFC;
 
 // --- Syscall wrappers (no liburing) ---
 
+using IoUringEnterFd = i32;      // RUT_32BIT: ABI POSIX file descriptor passed to io_uring_enter.
+using IoUringEnterResult = i32;  // RUT_32BIT: ABI Linux io_uring_enter int return, with -errno.
+using IoUringEnterCount = u32;  // RUT_32BIT: ABI Linux io_uring_enter submission/completion counts.
+using IoUringEnterFlags = u32;  // RUT_32BIT: ABI Linux io_uring_enter flags.
+
 [[nodiscard]] static bool consume_submissions(u32* pending, i32 submitted) {
     range_int<0, __int128_t{INT32_MAX} + 1> completed;
     return completed.try_set(submitted) && (range_int{*pending} - completed).to(pending);
@@ -115,7 +120,10 @@ static i32 io_uring_setup(u32 entries, struct io_uring_params* p) {
     return range_int{result}.to(&fd) ? fd : -EOVERFLOW;
 }
 
-static i32 io_uring_enter(i32 fd, u32 to_submit, u32 min_complete, u32 flags) {
+[[nodiscard]] static IoUringEnterResult io_uring_enter(IoUringEnterFd fd,
+                                                       IoUringEnterCount to_submit,
+                                                       IoUringEnterCount min_complete,
+                                                       IoUringEnterFlags flags) {
     i32 ret = static_cast<i32>(
         syscall(__NR_io_uring_enter, fd, to_submit, min_complete, flags, nullptr, 0));
     return ret >= 0 ? ret : -errno;
@@ -123,7 +131,10 @@ static i32 io_uring_enter(i32 fd, u32 to_submit, u32 min_complete, u32 flags) {
 
 // Extended enter arguments are supported on kernels with the ring features
 // required by this backend. This deadline adds no SQE or CQE.
-[[nodiscard]] static i32 io_uring_enter_until(i32 fd, u32 to_submit, u32 flags, u64 deadline_ns) {
+[[nodiscard]] static IoUringEnterResult io_uring_enter_until(IoUringEnterFd fd,
+                                                             IoUringEnterCount to_submit,
+                                                             IoUringEnterFlags flags,
+                                                             u64 deadline_ns) {
     const u64 now = monotonic_ns();
     if (deadline_ns <= now) return io_uring_enter(fd, to_submit, 0, flags);
     u64 ns = 0;
