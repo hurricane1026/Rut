@@ -418,12 +418,15 @@ u32 format_access_log_downstream_host_line(const AccessLogEntry& entry,
 // Write with non-blocking I/O + poll. Never blocks in write() — if the pipe/socket
 // buffer is full, write returns EAGAIN and we re-poll. Small chunks (4KB) ensure
 // write completes quickly even on pipes.
-static bool write_with_poll(
-    i32 fd, const u8* buf, u32 len, const std::atomic<bool>* running_flag, u32 max_stall = 50) {
-    static constexpr u32 kChunkSize = 4096;  // bounded write size
+[[nodiscard]] static bool write_with_poll(
+    int fd, const u8* buf, i64 len, const std::atomic<bool>* running_flag, i64 max_stall = 50) {
+    // All callers write either a 64 KiB batch or a bounded Zstd output buffer.
+    constexpr i64 kMaxOutput = 65536 + 512;
+    range_int<0, kMaxOutput + 1> length;
+    if (!length.try_set(len) || (!buf && len != 0)) return false;
     i64 written = 0;
     i64 stall_polls = 0;
-    while (written < range_int{len}.template to<i64>()) {
+    while (written < len) {
         struct pollfd pfd;
         pfd.fd = fd;
         pfd.events = POLLOUT;
@@ -432,7 +435,7 @@ static bool write_with_poll(
 
         if (rc == 0) {
             if (!running_flag->load(std::memory_order_relaxed)) {
-                if (++stall_polls >= range_int{max_stall}.template to<i64>()) return false;
+                if (++stall_polls >= max_stall) return false;
             }
             continue;
         }
@@ -440,19 +443,23 @@ static bool write_with_poll(
             if (errno == EINTR) continue;
             return false;
         }
-        if (pfd.revents & (POLLERR | POLLHUP)) {
-            return false;
-        }
+        if (pfd.revents & (POLLERR | POLLHUP)) return false;
 
-        // Write in bounded chunks so we return to poll promptly.
-        i64 to_write = range_int{len}.template to<i64>() - written;
-        if (to_write > range_int{kChunkSize}.template to<i64>()) to_write = kChunkSize;
-        ssize_t n = ::write(fd, buf + written, to_write);
+        range_int<0, kMaxOutput + 1> progress;
+        if (!progress.try_set(written)) return false;
+        const auto remaining = length - progress;
+        range_int<1, 4097> chunk;
+        if (!chunk.try_set(remaining.min(range_int<4096, 4097>{}).value())) return false;
+        size_t native_chunk = 0;
+        if (!chunk.try_to_unsigned(&native_chunk)) return false;
+        const ssize_t n = ::write(fd, buf + progress.index(), native_chunk);
         if (n > 0) {
-            written += range_int{n}.template to<i64>();
+            range_int<1, 4097> completed;
+            if (!completed.try_set(n) || completed.value() > chunk.value()) return false;
+            written = (progress + completed).value();
             stall_polls = 0;
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
-            continue;  // transient — re-poll
+            continue;
         } else {
             return false;
         }
@@ -767,8 +774,11 @@ void AccessLogFlusher::stop() {
             ZSTD_outBuffer output = {out_buf, sizeof(out_buf), 0};
             size_t remaining = ZSTD_endStream(cstream, &output);
             if (output.pos > 0) {
-                write_with_poll(
-                    output_fd, out_buf, static_cast<u32>(output.pos), &running, kFinishMaxStall);
+                range_int<0, sizeof(out_buf) + 1> output_size;
+                if (output_size.try_set(output.pos)) {
+                    [[maybe_unused]] const bool kWritten = write_with_poll(
+                        output_fd, out_buf, output_size.value(), &running, kFinishMaxStall);
+                }
             }
             if (ZSTD_isError(remaining) || remaining == 0) break;
         }
@@ -777,7 +787,9 @@ void AccessLogFlusher::stop() {
     }
 }
 
-bool AccessLogFlusher::flush_batch(const u8* data, u32 len) {
+[[nodiscard]] bool AccessLogFlusher::flush_batch(const u8* data, i64 len) {
+    range_int<0, 65536 + 1> input_size;
+    if (!input_size.try_set(len) || (!data && len != 0)) return false;
     if (!compress || !zstd_ctx) {
         // Plain text: write directly.
         return write_with_poll(output_fd, data, len, &running);
@@ -785,7 +797,9 @@ bool AccessLogFlusher::flush_batch(const u8* data, u32 len) {
 
     // Compress with zstd streaming and write compressed output.
     auto* cstream = static_cast<ZSTD_CStream*>(zstd_ctx);
-    ZSTD_inBuffer input = {data, len, 0};
+    size_t native_size = 0;
+    if (!input_size.try_to_unsigned(&native_size)) return false;
+    ZSTD_inBuffer input = {data, native_size, 0};
     static constexpr u32 kOutBufSize = 65536 + 512;  // >= ZSTD_CStreamOutSize()
     u8 out_buf[kOutBufSize];
 
@@ -794,7 +808,9 @@ bool AccessLogFlusher::flush_batch(const u8* data, u32 len) {
         size_t rc = ZSTD_compressStream(cstream, &output, &input);
         if (ZSTD_isError(rc)) return false;
         if (output.pos > 0) {
-            if (!write_with_poll(output_fd, out_buf, static_cast<u32>(output.pos), &running)) {
+            range_int<0, sizeof(out_buf) + 1> output_size;
+            if (!output_size.try_set(output.pos) ||
+                !write_with_poll(output_fd, out_buf, output_size.value(), &running)) {
                 return false;
             }
         }
@@ -806,7 +822,9 @@ bool AccessLogFlusher::flush_batch(const u8* data, u32 len) {
         size_t remaining = ZSTD_flushStream(cstream, &output);
         if (ZSTD_isError(remaining)) return false;
         if (output.pos > 0) {
-            if (!write_with_poll(output_fd, out_buf, static_cast<u32>(output.pos), &running)) {
+            range_int<0, sizeof(out_buf) + 1> output_size;
+            if (!output_size.try_set(output.pos) ||
+                !write_with_poll(output_fd, out_buf, output_size.value(), &running)) {
                 return false;
             }
         }
@@ -833,8 +851,7 @@ u32 AccessLogFlusher::flush_once() {
                 // Flush batch if this line won't fit.
                 if (batch_len + range_int{n}.template to<i64>() >
                     range_int{kBatchSize}.template to<i64>()) {
-                    if (!flush_batch(reinterpret_cast<const u8*>(batch),
-                                     static_cast<u32>(batch_len))) {
+                    if (!flush_batch(reinterpret_cast<const u8*>(batch), batch_len)) {
                         return static_cast<u32>(total);
                     }
                     batch_len = 0;
@@ -849,7 +866,7 @@ u32 AccessLogFlusher::flush_once() {
 
     // Flush remaining.
     if (batch_len > 0) {
-        if (!flush_batch(reinterpret_cast<const u8*>(batch), static_cast<u32>(batch_len))) {
+        if (!flush_batch(reinterpret_cast<const u8*>(batch), batch_len)) {
             return static_cast<u32>(total);
         }
     }

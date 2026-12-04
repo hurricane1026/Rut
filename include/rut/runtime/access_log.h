@@ -253,7 +253,7 @@ struct AccessLogFlusher {
     u32 flush_once();
 
     // Write a batch of formatted text, optionally compressing with zstd.
-    bool flush_batch(const u8* data, u32 len);
+    [[nodiscard]] bool flush_batch(const u8* data, i64 len);
 
 private:
     void send_syslog(const AccessLogEntry& entry, const char* line, i64 length);
