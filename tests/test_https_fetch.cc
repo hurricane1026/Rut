@@ -1498,7 +1498,9 @@ struct DnsOrigin {
         port = ntohs(address.sin_port);
         return true;
     }
-    bool reply(u8 first, u8 second) {
+    bool reply(u8 first, u8 second, int wait_ms = 1000) {
+        pollfd ready{fd, POLLIN, 0};
+        if (poll(&ready, 1, wait_ms) != 1 || !(ready.revents & POLLIN)) return false;
         u8 packet[512]{};
         sockaddr_in peer{};
         socklen_t size = sizeof(peer);
@@ -1522,13 +1524,17 @@ struct DnsOrigin {
                       reinterpret_cast<sockaddr*>(&peer),
                       size) == kResponseSize;
     }
+    bool no_query() const {
+        pollfd ready{fd, POLLIN, 0};
+        return poll(&ready, 1, 25) == 0;
+    }
     ~DnsOrigin() {
         if (fd >= 0) close(fd);
     }
 };
 void complete_jwks(JwksFetch& fetch, DnsOrigin* resolver = nullptr, u8 first = 1, u8 second = 0) {
     for (u32 i = 0; i < 3000 && fetch.state() == JwksFetch::State::Busy; ++i) {
-        if (resolver) (void)resolver->reply(first, second);
+        if (resolver) resolver->reply(first, second, 0);
         fetch.advance(jwt_monotonic_ms());
         usleep(1000);
     }
@@ -1844,7 +1850,7 @@ TEST(https_fetch, jwks_dns_cache_owns_answers_until_cap_and_cancel) {
     REQUIRE(complete(kNow));
     fetch.finish_attempt();
     REQUIRE(fetch.start(kNow + 1999, 3000));
-    CHECK_FALSE(dns.reply(1, 0));
+    CHECK(dns.no_query());
     REQUIRE(complete(kNow + 1999));
     fetch.finish_attempt();
     REQUIRE(fetch.start(kNow + 2000, 3000));
