@@ -96,9 +96,9 @@ constexpr u32 kMaxDispatchableMatchLen = 62u;
 // `src/envoy/converter.cc`): "/" stays "/"; anything else drops the
 // trailing slash that a valid prefix's shape (checked separately, before
 // this is ever called) already guarantees is there.
-inline u32 prefix_node_text_len(Str prefix) {
+inline i64 prefix_node_text_len(Str prefix) {
     if (prefix.eq(lit_str("/"))) return 1u;
-    return prefix.len - 1u;
+    return prefix.len.value() - 1u;
 }
 
 // Exactly one of `prefix` / `path` is set, selected by `kind`. Both admit
@@ -135,9 +135,9 @@ struct RouteMatch {
 // (unmodified) length. The caller must already have confirmed the match's
 // shape (prefix is "/" or starts and ends with '/'; path starts with '/')
 // before calling this -- `prefix_node_text_len` assumes it.
-inline u32 dispatchable_match_len(const RouteMatch& match) {
+inline i64 dispatchable_match_len(const RouteMatch& match) {
     return match.kind == RouteMatchKind::Prefix ? prefix_node_text_len(match.prefix)
-                                                : match.path.len;
+                                                : match.path.len.value();
 }
 
 enum class RouteActionKind : u8 {

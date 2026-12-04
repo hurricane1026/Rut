@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/byte_span.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/runtime/http_parser.h"
 #include <cstddef>
@@ -107,22 +108,13 @@ inline void clear_access_log_downstream_host_snapshot(AccessLogDownstreamHostSna
     snapshot.record.reserved[1] = 0u;
 }
 
-inline bool access_log_header_view_in_bounds(Str view,
-                                             const u8* receive_data,
-                                             u32 receive_length,
-                                             u32 header_end) {
-    if (view.ptr == nullptr || receive_data == nullptr || header_end == 0u ||
-        header_end > receive_length)
-        return false;
-    const uintptr_t begin = reinterpret_cast<uintptr_t>(receive_data);
-    uintptr_t end = 0;
-    if (__builtin_add_overflow(begin, static_cast<uintptr_t>(header_end), &end)) return false;
-    const uintptr_t address = reinterpret_cast<uintptr_t>(view.ptr);
-    uintptr_t remaining = 0;
-    if (address < begin || address > end || __builtin_sub_overflow(end, address, &remaining) ||
-        static_cast<uintptr_t>(view.len) > remaining)
-        return false;
-    return true;
+[[nodiscard]] inline bool access_log_header_view_in_bounds(Str view,
+                                                           const u8* receive_data,
+                                                           u32 receive_length,
+                                                           u32 header_end) {
+    if (header_end == 0 || header_end > receive_length) return false;
+    u32 offset;
+    return byte_span_offset_within(receive_data, header_end, view.ptr, view.len.value(), &offset);
 }
 
 // Capture only a complete, strictly parsed HTTP/1 request. Every stored
@@ -170,7 +162,7 @@ inline void capture_access_log_downstream_host_snapshot(AccessLogDownstreamHostS
             views_valid = false;
             break;
         }
-        if (!http_header_name_eq_ci(header.name.ptr, header.name.len, "host", 4u)) continue;
+        if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "host", 4u)) continue;
         host_count++;
         if (host_count == 1u) host = header.value;
     }
@@ -180,15 +172,20 @@ inline void capture_access_log_downstream_host_snapshot(AccessLogDownstreamHostS
         snapshot.record.state = AccessLogDownstreamHostState::Absent;
     } else if (host_count > 1u) {
         snapshot.record.state = AccessLogDownstreamHostState::Duplicate;
-    } else if (host.len == 0u) {
+    } else if (host.len.value() == 0u) {
         snapshot.record.state = AccessLogDownstreamHostState::Empty;
-    } else if (host.len > kAccessLogDownstreamHostMax) {
-        snapshot.record.state = AccessLogDownstreamHostState::OverLimit;
-        snapshot.record.observed_length = host.len;
     } else {
-        snapshot.record.state = AccessLogDownstreamHostState::Complete;
-        snapshot.record.observed_length = host.len;
-        for (u32 i = 0; i < host.len; i++) snapshot.record.value[i] = host.ptr[i];
+        u32 observed_length = 0;
+        if (!host.len.to(&observed_length)) {
+            snapshot.record.state = AccessLogDownstreamHostState::Invalid;
+        } else if (host.len.value() > kAccessLogDownstreamHostMax) {
+            snapshot.record.state = AccessLogDownstreamHostState::OverLimit;
+            snapshot.record.observed_length = observed_length;
+        } else {
+            snapshot.record.state = AccessLogDownstreamHostState::Complete;
+            snapshot.record.observed_length = observed_length;
+            for (i64 i = 0; i < host.len.value(); i++) snapshot.record.value[i] = host.ptr[i];
+        }
     }
     snapshot.original_header_end = original_header_end;
     // Publish the owner last; zero is never a valid request episode.

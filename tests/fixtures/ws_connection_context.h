@@ -33,15 +33,15 @@ void check(TestCase* _tc, const Config& config) {
             for (bool client : {false, true}) {
                 char expected[32]{};
                 const Str prefix = tls ? lit_str("") : lit_str("plain:");
-                __builtin_memcpy(expected, prefix.ptr, prefix.len);
-                __builtin_memcpy(expected + prefix.len, protocol.ptr, protocol.len);
+                __builtin_memcpy(expected, prefix.ptr, prefix.len.value());
+                __builtin_memcpy(expected + prefix.len.value(), protocol.ptr, protocol.len.value());
                 probe.expect(_tc,
                              config.routes[0].ws_frame_handler,
                              WsOpcode::Binary,
                              lit_str("payload"),
                              client,
                              WsFrameAction::ForwardText,
-                             {expected, prefix.len + protocol.len});
+                             {expected, prefix.len.value() + protocol.len.value()});
                 CHECK(probe.conn->json_arena.space_used() >= 64u);
             }
         }

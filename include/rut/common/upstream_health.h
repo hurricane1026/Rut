@@ -15,9 +15,9 @@ constexpr bool valid_active_health_timeout(u32 milliseconds) {
 
 // Preserve the configured spelling while reusing the existing authority parser.
 inline bool active_health_host_valid(Str authority) {
-    if (!authority.ptr || authority.len == 0 || authority.len > 260) return false;
-    for (u32 i = 0; i < authority.len; ++i) {
-        const auto c = static_cast<unsigned char>(authority.ptr[i]);
+    if (!authority.ptr || authority.len.value() <= 0 || authority.len.value() > 260) return false;
+    for (i64 i = 0; i < authority.len.value(); ++i) {
+        const auto c = byte_value(authority.ptr[i]);
         if (c <= 0x20 || c == 0x7f || c == ',' || c == '*') return false;
     }
     char normalized[254];
@@ -44,7 +44,8 @@ struct ActiveHealthHeaders {
         for (u32 i = 0; i < count; ++i) {
             const auto& e = entries[i];
             if (e.name_len > kMaxName || e.value_len > kMaxValue ||
-                validate_response_header(e.name, e.name_len, e.value, e.value_len) !=
+                validate_response_header(
+                    e.name, range_int{e.name_len}, e.value, range_int{e.value_len}) !=
                     HttpHeaderValidation::Ok ||
                 http_header_name_eq_ci(e.name, e.name_len, "Host", 4) ||
                 http_header_name_eq_ci(e.name, e.name_len, "User-Agent", 10) ||
@@ -91,9 +92,11 @@ struct PassiveHealthPolicy {
     u64 unhealthy_statuses[kWords]{};
 
     static constexpr bool contains(const u64* statuses, u16 status) {
-        return status >= 200 && status <= 599 &&
-               (statuses[(static_cast<i64>(status) - 200) / 64] &
-                (u64{1} << ((static_cast<i64>(status) - 200) % 64))) != 0;
+        if (status < 200 || status > 599) return false;
+        const i64 offset = range_int{status}.value() - 200;
+        const i64 word = offset / 64;
+        const i64 bit = offset % 64;
+        return (statuses[word] & (u64{1} << bit)) != 0;
     }
     constexpr bool valid() const {
         if (!enabled) return true;
@@ -114,9 +117,11 @@ struct ActiveHealthStatuses {
     u64 words[kWords]{};
 
     constexpr bool contains(u16 status) const {
-        return status >= 200 && status <= 599 &&
-               (words[(static_cast<i64>(status) - 200) / 64] &
-                (u64{1} << ((static_cast<i64>(status) - 200) % 64))) != 0;
+        if (status < 200 || status > 599) return false;
+        const i64 offset = range_int{status}.value() - 200;
+        const i64 word = offset / 64;
+        const i64 bit = offset % 64;
+        return (words[word] & (u64{1} << bit)) != 0;
     }
     constexpr bool empty() const {
         for (u32 i = 0; i < kWords; ++i)

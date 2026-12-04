@@ -1,6 +1,7 @@
 #include "rut/runtime/password_worker.h"
 
 #include "core/expected.h"
+#include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/password.h"
@@ -58,7 +59,8 @@ void PasswordWorker::stop() {
     __atomic_store_n(&stopping, 1u, __ATOMIC_RELEASE);
     // A join failure violates exclusive lifecycle ownership. Never release
     // storage while a worker might still be using it.
-    if (pthread_join(worker_thread, nullptr) != 0) __builtin_trap();
+    if (const int error = pthread_join(worker_thread, nullptr); error != 0)
+        RUT_TRAP("PasswordWorker::stop: pthread_join failed (error=%d)", error);
     started = false;
     close_notifications();
     for (auto& slot : slots) {
@@ -83,7 +85,10 @@ void PasswordWorker::notify_completion() {
         // A full pipe already carries a readable wakeup. Other errors violate
         // ownership: the producer must never close/change this borrowed fd.
         if (kWritten < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
-        __builtin_trap();
+        RUT_TRAP("PasswordWorker notification write failed (fd=%d, result=%zd, errno=%d)",
+                 notification_write,
+                 kWritten,
+                 kWritten < 0 ? errno : 0);
     }
 }
 
@@ -99,16 +104,19 @@ bool PasswordWorker::drain_completions() {
 }
 
 PasswordTask PasswordWorker::submit(Str password, Str record) {
-    if (!started || next_generation == 0 || !password.ptr || password.len == 0 ||
-        password.len > kPasswordMaxBytes || !record.ptr || record.len != kPasswordRecordBytes)
+    if (!started || next_generation == 0 || !password.ptr || password.len.value() <= 0 ||
+        password.len.value() > kPasswordMaxBytes || !record.ptr ||
+        record.len.value() != kPasswordRecordBytes)
         return {};
+    range_int<1, __int128_t{kPasswordMaxBytes} + 1> password_length;
+    if (!password_length.try_set(password.len.value())) return {};
     for (u32 i = 0; i < kCapacity; ++i) {
         auto& slot = slots[i];
         if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != Empty) continue;
         // Only this producer publishes Empty slots; the worker cannot touch them.
-        for (u32 j = 0; j < password.len; ++j) slot.password[j] = password.ptr[j];
-        for (u32 j = 0; j < record.len; ++j) slot.record[j] = record.ptr[j];
-        slot.password_len = password.len;
+        for (i64 j = 0; j < password.len.value(); ++j) slot.password[j] = password.ptr[j];
+        for (i64 j = 0; j < record.len.value(); ++j) slot.record[j] = record.ptr[j];
+        slot.password_len = password_length.to<u32>();
         slot.generation = next_generation++;
         __atomic_store_n(&slot.state, static_cast<u32>(Queued), __ATOMIC_RELEASE);
         return {this, slot.generation, i};

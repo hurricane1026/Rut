@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Reject new unproven unsigned-to-signed 64-bit conversions in production."""
+"""Enforce Clang integer range and API style policies in production code."""
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -13,14 +14,135 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 MESSAGE = 'u64 to i64 conversion requires a range proof'
+STR_BOUND_MESSAGE = 'Str length bounds must use signed or checked range integers'
+STR_NARROW_MESSAGE = 'Str length narrowing requires checked conversion'
+EXPLICIT_I64_MESSAGE = 'explicit non-i64 to i64 conversion requires a range proof'
+OVERFLOW_MESSAGE = 'checked arithmetic requires an explicit return from a nodiscard function'
+OVERFLOW_NODISCARD_MESSAGE = 'checked arithmetic status requires [[nodiscard]]'
+ADDRESS_MESSAGE = 'use bounded offsets for address arithmetic or validate a raw span explicitly'
+ARITHMETIC_MESSAGE = 'integer arithmetic needs a range proof'
+NARROWING_MESSAGE = 'integer arithmetic result may not fit the destination'
+INDEX_MESSAGE = 'use range_int::index() or at() for array indexing'
+RANGE_CAST_MESSAGE = 'narrow a range_int with a range-checked conversion'
+BIT_CAST_MESSAGE = 'use a value conversion for integer or enum bit casts'
+NODISCARD_MESSAGE = 'non-void functions require [[nodiscard]]'
+MUTABLE_REFERENCE_MESSAGE = 'use a pointer for a mutable scalar parameter'
+VOID_DISCARD_MESSAGE = 'void cast discards a [[nodiscard]] result'
+FUNCTIONAL_CAST_MESSAGE = 'narrowing numeric functional casts are prohibited'
+WIDENING_FUNCTIONAL_CAST_MESSAGE = 'widening runtime integer functional casts are prohibited'
+UNSIGNED_PARAMETER_MESSAGE = '32-bit unsigned parameter requires a named ABI or protocol type'
+PARAMETER_ORIGIN_MESSAGE = 'type source introduces an unmarked 32-bit unsigned parameter'
+PARAMETER_MESSAGES = (UNSIGNED_PARAMETER_MESSAGE, PARAMETER_ORIGIN_MESSAGE)
+FIELD_MESSAGE = '32-bit integer field requires a named ABI or protocol type'
+FIELD_ORIGIN_MESSAGE = 'type source introduces an unmarked 32-bit integer field'
+FIELD_MESSAGES = (FIELD_MESSAGE, FIELD_ORIGIN_MESSAGE)
+FUNCTIONAL_CAST_MESSAGES = (FUNCTIONAL_CAST_MESSAGE, WIDENING_FUNCTIONAL_CAST_MESSAGE)
+CAST_MESSAGES = ('static_cast is prohibited', 'C-style casts are prohibited',
+                 *FUNCTIONAL_CAST_MESSAGES)
+TU_EXTENSIONS = {'.cc', '.cpp', '.cxx', '.c++', '.c'}
+SOURCE_EXTENSIONS = TU_EXTENSIONS | {'.h', '.hh', '.hpp', '.hxx', '.inc'}
+CAST_FOLDERS = ('src', 'include', 'tests', 'testing', 'bench', 'helpers')
+NUMERIC_ACCUMULATOR_MESSAGE = 'Narrow radix accumulator requires checked range storage'
+SIGNED_BUFFER_MESSAGE = 'use i64 or range_int for buffer size and offset arithmetic'
+STRICT_SIGNED_BUFFER_MESSAGE = 'narrow buffer extent in strict signed function'
+STRICT_SIGNED_BUFFER_OBSERVED = 'strict signed function definition observed'
+ARITHMETIC_MESSAGES = (ARITHMETIC_MESSAGE, NARROWING_MESSAGE)
+MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, SIGNED_BUFFER_MESSAGE, STRICT_SIGNED_BUFFER_MESSAGE, STRICT_SIGNED_BUFFER_OBSERVED, STR_BOUND_MESSAGE,
+            STR_NARROW_MESSAGE, EXPLICIT_I64_MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE,
+            INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
+            ADDRESS_MESSAGE, BIT_CAST_MESSAGE, VOID_DISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
+            *PARAMETER_MESSAGES, *FIELD_MESSAGES,
+            *CAST_MESSAGES, *ARITHMETIC_MESSAGES)
 DIAGNOSTIC = re.compile(
     r'^(.+?):(\d+):(\d+):(?:\{(\d+):(\d+)-(\d+):(\d+)\}:)?'
-    rf' warning: {re.escape(MESSAGE)}$', re.M
+    rf' warning: ({"|".join(map(re.escape, MESSAGES))})(?: \[([a-f0-9]{{32}})\])?$', re.M
 )
+OVERFLOW_BUILTIN = re.compile(rb'\b__builtin_(?:[su])?(add|sub|mul)(?:ll?)?_overflow(?:_p)?\b')
+TRAP_BUILTIN = re.compile(rb'\b__builtin_(?:debug|verbose_)?trap\b')
+RANGE_COMMENT = re.compile(rb'//\s*RUT_INTEGER_RANGE:\s*\S')
+
+
+def changed_source_lines(base, *, check_deleted_attributes=False, path_filter=None):
+    if path_filter is None:
+        path_filter = first_party
+    # Git supplies the migration boundary. No inventory of exceptions is kept.
+    names = subprocess.check_output(
+        ['git', 'diff', '--name-only', '-z', '--no-renames', '--diff-filter=AM', base, '--'], cwd=ROOT
+    )
+    changes = {}
+    for name in names.decode().split('\0'):
+        path = ROOT / name
+        if not path_filter(path) or path.suffix not in SOURCE_EXTENSIONS:
+            continue
+        patch = subprocess.check_output(
+            ['git', 'diff', '--unified=0', '--no-ext-diff', '--no-renames', base, '--', name],
+            cwd=ROOT, text=True
+        )
+        changes[path] = [range(int(start), int(start) + int(count or 1))
+                         for start, count in re.findall(
+                             r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@', patch, re.M)]
+        if check_deleted_attributes:
+            for hunk in re.split(r'^@@ ', patch, flags=re.M)[1:]:
+                match = re.match(r'-\d+(?:,\d+)? \+(\d+),0 @@', hunk)
+                if match and re.search(r'^-.*\[\[.*\bnodiscard\b', hunk, re.M):
+                    following = int(match[1]) + 1
+                    changes[path].append(range(following, following + 1))
+    return changes
 
 
 def first_party(path):
     return any(path.is_relative_to(ROOT / folder) for folder in ('src', 'include'))
+
+
+def in_cast_scope(path):
+    return any(path.is_relative_to(ROOT / folder) for folder in CAST_FOLDERS)
+
+
+def check_builtin_locations():
+    tracked = subprocess.check_output(
+        ['git', 'ls-files', '-z', '--', 'src', 'include', 'tests'], cwd=ROOT
+    )
+    locations = []
+    for name in tracked.decode().split('\0'):
+        path = ROOT / name
+        if path.suffix not in {'.cc', '.cpp', '.cxx', '.c', '.h', '.hpp'}:
+            continue
+        if not path.is_file():
+            continue
+        check_arithmetic = first_party(path) and name != 'include/rut/common/checked_arithmetic.h'
+        check_trap = name != 'include/rut/common/trap.h'
+        for line, source in enumerate(source_lines(path), 1):
+            if check_arithmetic and OVERFLOW_BUILTIN.search(source):
+                locations.append(f'{name}:{line}: use rut checked arithmetic helpers')
+            if check_trap and TRAP_BUILTIN.search(source):
+                locations.append(f'{name}:{line}: use RUT_TRAP to log before terminating')
+    return locations
+
+
+@cache
+def base_source(base, path):
+    previous = subprocess.run(
+        ['git', 'show', f'{base}:{path.relative_to(ROOT)}'], cwd=ROOT, capture_output=True
+    )
+    return previous.stdout if previous.returncode == 0 else b''
+
+
+@cache
+def without_whitespace(source):
+    return re.sub(rb'\s+', b'', source)
+
+
+def inherited_overflow_call(base, path, span):
+    if not span:
+        return False
+    call = without_whitespace(expression_text(source_lines(path), span))
+    if not re.match(rb'(?:add|sub|mul)_overflow\(', call):
+        return False
+    # A rename of an existing builtin still has the same result semantics.
+    # Account for duplicate calls so introducing a copy cannot bypass the gate.
+    previous = without_whitespace(base_source(base, path))
+    current = without_whitespace(b'\n'.join(source_lines(path)))
+    return 0 < current.count(call) <= previous.count(b'__builtin_' + call)
 
 
 @cache
@@ -28,20 +150,126 @@ def source_lines(path):
     return path.read_bytes().splitlines()
 
 
+def expression_text(lines, span):
+    first, start, last, end = span
+    if first == last:
+        return lines[first - 1][start - 1:end - 1]
+    return b'\n'.join([lines[first - 1][start - 1:], *lines[first:last - 1],
+                      lines[last - 1][:end - 1]])
+
+
 def fingerprint(path, line, span):
     lines = source_lines(path)
     context = lines[line - 1].strip()
-    if span:
-        first, start, last, end = span
-        if first == last:
-            expression = lines[first - 1][start - 1:end - 1]
-        else:
-            expression = b'\n'.join([lines[first - 1][start - 1:], *lines[first:last - 1],
-                                     lines[last - 1][:end - 1]])
-    else:
-        expression = context
+    expression = expression_text(lines, span) if span else context
     return json.dumps([str(path.relative_to(ROOT)), context.decode(), expression.decode()],
                       ensure_ascii=False)
+
+
+def read_parameter_budget(raw):
+    counts = json.loads(raw)
+    if not isinstance(counts, dict) or any(type(count) is not int or count < 1
+                                          for count in counts.values()):
+        raise SystemExit('unsigned parameter baseline requires positive integer occurrence counts')
+    return Counter(counts)
+
+
+def command_flags(entry):
+    command = entry.get('arguments') or shlex.split(entry['command'])
+    start = 2 if Path(command[0]).name == 'ccache' else 1
+    flags = command[start:]
+    output = flags.index('-o')
+    del flags[output:output + 2]
+    flags.remove('-c')
+    return tuple(flag for flag in flags if flag != '-w')
+
+
+def included_parameter_files(cwd, source, stderr, paths, names):
+    covered = {source} & paths
+    for row in stderr.splitlines():
+        depth, _, header = row.partition(' ')
+        if depth and not depth.strip('.') and Path(header).name in names:
+            path = (cwd / header).resolve()
+            if path in paths:
+                covered.add(path)
+    return covered
+
+
+def audit_kqueue_parameters(args, plugin_args):
+    paths = {ROOT / path for path in ('src/runtime/kqueue_backend.cc',
+                                      'include/rut/runtime/kqueue_backend.h',
+                                      'include/rut/runtime/kqueue_event_loop.h')}
+    names = {path.name for path in paths}
+    sources = {ROOT / 'src/runtime/kqueue_backend.cc', ROOT / 'src/runtime/callbacks.cc'}
+    changes = changed_source_lines(args.u32_parameter_base)
+    field_changes = changed_source_lines(args.integer_field_base) if args.integer_field_base else {}
+    commands = set()
+    for entry in json.loads((args.build / 'compile_commands.json').read_text()):
+        cwd = Path(entry['directory'])
+        path = (cwd / entry['file']).resolve()
+        if path in sources:
+            commands.add((cwd, path, command_flags(entry)))
+    missing_sources = sources - {path for _, path, _ in commands}
+    for path in sorted(missing_sources):
+        print(f'{path.relative_to(ROOT)}: missing native kqueue compile command')
+    if missing_sources:
+        return True
+
+    covered = set()
+    findings = set()
+    for cwd, path, flags in sorted(commands):
+        run = subprocess.run([args.clang, *flags, *plugin_args, '-H', '-Wno-error',
+                              '-fno-color-diagnostics', '-fno-caret-diagnostics',
+                              '-fdiagnostics-print-source-range-info'],
+                             cwd=cwd, text=True, capture_output=True)
+        if run.returncode:
+            raise RuntimeError(f'native kqueue parameter audit failed\n{run.stderr}')
+        covered.update(included_parameter_files(cwd, path, run.stderr, paths, names))
+        diagnostics = [item for item in DIAGNOSTIC.findall(run.stderr)
+                       if item[-2] in (*PARAMETER_MESSAGES, *FIELD_MESSAGES)]
+        if len(diagnostics) != sum(run.stderr.count(f'warning: {message}')
+                                   for message in (*PARAMETER_MESSAGES, *FIELD_MESSAGES)):
+            raise RuntimeError(f'could not read native kqueue parameter diagnostics\n{run.stderr}')
+        for filename, line, column, first, start, last, end, message, identity in diagnostics:
+            reported = (cwd / filename).resolve()
+            if reported in paths:
+                span = tuple(map(int, (first, start, last, end))) if first else ()
+                findings.add((reported, int(line), int(column), span, message, identity))
+
+    uncovered = paths - covered
+    for path in sorted(uncovered):
+        print(f'{path.relative_to(ROOT)}: missing native kqueue parameter coverage')
+    inventory = []
+    field_inventory = []
+    rejected = 0
+    for path, line, column, span, message, identity in sorted(findings):
+        first, last = (span[0], span[2]) if span else (line, line)
+        comparison = field_changes if message in FIELD_MESSAGES else changes
+        changed = any(interval and interval.start <= last and first < interval.stop
+                      for interval in comparison.get(path, ()))
+        if changed:
+            print(f'{path.relative_to(ROOT)}:{line}:{column}: {message}')
+            rejected += 1
+        if message == UNSIGNED_PARAMETER_MESSAGE:
+            if not identity:
+                raise RuntimeError(f'missing native kqueue parameter identity at {path}:{line}')
+            lines = source_lines(path)
+            declaration = expression_text(lines, span) if span else lines[line - 1]
+            inventory.append(dict(path=str(path.relative_to(ROOT)), line=line, column=column,
+                                  identity=identity, declaration=declaration.decode(errors='replace'),
+                                  rejected=changed))
+        if message in FIELD_MESSAGES and args.integer_field_inventory:
+            field_inventory.append(dict(path=str(path.relative_to(ROOT)), line=line, column=column,
+                                        message=message, rejected=changed))
+    if args.u32_parameter_inventory:
+        args.u32_parameter_inventory.write_text(
+            ''.join(json.dumps(row) + '\n' for row in inventory))
+    if args.integer_field_inventory:
+        args.integer_field_inventory.write_text(
+            ''.join(json.dumps(row) + '\n' for row in field_inventory))
+    print(f'{len(covered)}/{len(paths)} native kqueue sources covered, '
+          f'{len(inventory)} unmarked parameters, {rejected} changed sites rejected')
+    return bool(uncovered or rejected)
 
 
 def main():
@@ -51,68 +279,573 @@ def main():
     parser.add_argument('--clang', default='clang')
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--inventory', type=Path)
+    parser.add_argument('--arithmetic-inventory', type=Path,
+                        help='write native arithmetic sites that need a proof')
+    parser.add_argument('--require-arithmetic-proofs', action='store_true',
+                        help='fail on unannotated native arithmetic in the audit scope')
+    parser.add_argument('--arithmetic-narrowing-base',
+                        help='reject arithmetic results narrowed on lines changed since this commit')
+    parser.add_argument('--u32-parameter-base',
+                        help='reject unmarked unsigned 32-bit parameters changed since this commit')
+    parser.add_argument('--strict-u32-parameters', action='store_true',
+                        help='reject all unmarked 32-bit unsigned parameters in compiled production code')
+    parser.add_argument('--strict-u32-parameters-in', type=Path, action='append', default=[],
+                        help='require a production compile to cover this file and reject every finding there')
+    parser.add_argument('--u32-parameter-inventory', type=Path,
+                        help='write all unmarked 32-bit unsigned parameter declarations as JSONL')
+    parser.add_argument('--u32-parameter-coverage', type=Path,
+                        help='report tracked production files seen and missed by this build')
+    parser.add_argument('--scan-header', type=Path, action='append', default=[],
+                        help='audit a self-contained first-party C++ header')
+    parser.add_argument('--scan-http-simd-variants', action='store_true',
+                        help='audit every HTTP scanner implementation, regardless of the build ISA')
+    parser.add_argument('--scan-ebpf-plan', action='store_true',
+                        help='audit the optional Linux eBPF compiler plan')
+    parser.add_argument('--u32-parameter-baseline', type=Path,
+                        help='reject parameter identities outside the recorded legacy counts')
+    parser.add_argument('--u32-parameter-baseline-base', action='append', default=[],
+                        help='require checked-in legacy counts to stay at or below this Git revision')
+    parser.add_argument('--require-u32-parameter-baseline-coverage', action='store_true',
+                        help='require production compilation of each remaining legacy source file')
+    parser.add_argument('--require-u32-parameter-source-coverage', action='store_true',
+                        help='require production compilation of all tracked src/include sources')
+    parser.add_argument('--u32-parameter-other-platform', type=Path, action='append', default=[],
+                        help='exclude a tracked source that cannot be compiled on this platform')
+    parser.add_argument('--audit-kqueue-parameters', action='store_true',
+                        help='audit unsigned parameter types in the native macOS kqueue sources')
+    parser.add_argument('--write-u32-parameter-baseline', type=Path,
+                        help='write the current unsigned parameter identity counts for review')
+    parser.add_argument('--32bit-field-base', dest='integer_field_base',
+                        help='reject unmarked 32-bit fields and type sources changed since this commit')
+    parser.add_argument('--32bit-field-inventory', dest='integer_field_inventory', type=Path,
+                        help='write 32-bit integer fields found by Clang as JSONL')
+    parser.add_argument('--strict-32bit-fields-in', type=Path, action='append', default=[],
+                        help='require production coverage and reject all unmarked 32-bit fields in this file')
+    parser.add_argument('--overflow-base',
+                        help='audit checked arithmetic and mutable scalar references since the merge base')
+    parser.add_argument('--signed-buffer-base',
+                        help='reject unsigned 32-bit buffer arithmetic changed since this commit')
+    parser.add_argument('--signed-buffer-inventory', type=Path,
+                        help='write existing unsigned 32-bit buffer arithmetic diagnostics as JSONL')
+    parser.add_argument('--strict-signed-buffer-function', action='append', default=[],
+                        help='reject narrow buffer extents in this qualified function')
+    parser.add_argument('--range-cast-inventory', type=Path,
+                        help='write all explicit narrowing casts derived from range_int::value()')
+    parser.add_argument('--nodiscard-inventory', type=Path,
+                        help='report declarations that are missing [[nodiscard]]')
+    parser.add_argument('--nodiscard-base', help='require [[nodiscard]] on declarations changed since this commit')
+    parser.add_argument('--cast-base', help='fail on casts changed since this commit instead of all casts')
+    parser.add_argument('--functional-cast-base',
+                        help='separate migration boundary for numeric functional casts')
+    parser.add_argument('--strict-bench-casts', action='store_true',
+                        help='scan all tracked benchmark sources and reject every cast in bench/')
+    parser.add_argument('--cast-inventory', type=Path, help='write all static_cast and C-style cast sites')
+    parser.add_argument('--diagnostic-inventory', type=Path,
+                        help='write every diagnostic emitted by the audit')
+    parser.add_argument('--explicit-i64-inventory', type=Path,
+                        help='write unique explicit non-native-to-i64 diagnostics')
     args = parser.parse_args()
-    check = ['-fsyntax-only', '-Xclang', '-load', '-Xclang', str(args.plugin.resolve()),
-             '-Xclang', '-add-plugin', '-Xclang', 'rut-u64-to-i64']
-    subprocess.run([args.clang, *check, '-Xclang', '-verify', '-I', ROOT / 'include',
-                    '-std=c++23', ROOT / 'scripts/clang/u64_to_i64_cases.cc'], check=True)
+    load_plugin = ['-fsyntax-only', '-Xclang', '-load', '-Xclang', str(args.plugin.resolve())]
+    parameter_width_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-u32-parameters',
+                             '-Xclang', '-plugin-arg-rut-u32-parameters', '-Xclang', str(ROOT)]
+    if args.audit_kqueue_parameters:
+        if not args.u32_parameter_base:
+            parser.error('the native kqueue audit requires a parameter comparison base')
+        return audit_kqueue_parameters(args, [*load_plugin, *parameter_width_check])
+    if (args.u32_parameter_baseline and args.write_u32_parameter_baseline and
+            args.u32_parameter_baseline.resolve() == args.write_u32_parameter_baseline.resolve()):
+        parser.error('write the updated unsigned parameter baseline to a separate file')
+    parameter_budget = Counter()
+    previous_counts = Counter()
+    if args.u32_parameter_baseline:
+        parameter_budget = read_parameter_budget(args.u32_parameter_baseline.read_bytes())
+    elif args.require_u32_parameter_baseline_coverage:
+        parser.error('baseline coverage requires a parameter baseline')
+    if args.u32_parameter_baseline_base:
+        if (not args.u32_parameter_baseline or
+                not args.u32_parameter_baseline.resolve().is_relative_to(ROOT)):
+            parser.error('the baseline revision requires a parameter baseline in this checkout')
+        baseline_path = args.u32_parameter_baseline.resolve().relative_to(ROOT)
+        for revision in args.u32_parameter_baseline_base:
+            previous = subprocess.check_output(
+                ['git', 'ls-tree', revision, '--', str(baseline_path)], cwd=ROOT
+            )
+            if not previous:
+                continue
+            revision_path = f'{revision}:{baseline_path}'
+            revision_counts = read_parameter_budget(subprocess.check_output(
+                ['git', 'show', revision_path], cwd=ROOT
+            ))
+            increased = parameter_budget - revision_counts
+            if increased:
+                raise SystemExit(f'unsigned parameter baseline grew by {sum(increased.values())} '
+                                 f'compared with the base revision {revision}')
+            previous_counts |= revision_counts
+    strict_parameter_files = {(ROOT / path).resolve() for path in args.strict_u32_parameters_in}
+    for path in strict_parameter_files:
+        if not first_party(path) or not path.is_file():
+            parser.error(f'invalid strict u32 parameter file {path}')
+    strict_field_files = {(ROOT / path).resolve() for path in args.strict_32bit_fields_in}
+    for path in strict_field_files:
+        if not first_party(path) or not path.is_file():
+            parser.error(f'invalid strict 32-bit field file {path}')
+    tracked_parameter_files = set()
+    if (args.u32_parameter_coverage or args.require_u32_parameter_baseline_coverage or
+            args.require_u32_parameter_source_coverage):
+        tracked = subprocess.check_output(['git', 'ls-files', '-z', '--', 'src', 'include'],
+                                          cwd=ROOT)
+        tracked_parameter_files = {
+            ROOT / name for name in tracked.decode().split('\0')
+            if Path(name).suffix in SOURCE_EXTENSIONS
+        }
+    if args.u32_parameter_other_platform and not args.require_u32_parameter_source_coverage:
+        parser.error('other-platform paths require source coverage enforcement')
+    other_platform_files = {(ROOT / path).resolve() for path in args.u32_parameter_other_platform}
+    for path in sorted(other_platform_files - tracked_parameter_files):
+        parser.error(f'invalid other-platform parameter source {path}')
+    legacy_parameter_files = set()
+    if args.require_u32_parameter_baseline_coverage:
+        legacy_parameter_files = {
+            ROOT / identity.rpartition(':')[0]
+            for identity in parameter_budget.keys() | previous_counts.keys()
+        } & tracked_parameter_files
+    parameter_files = strict_parameter_files | strict_field_files | tracked_parameter_files
+    parameter_file_names = {path.name for path in parameter_files}
+    subprocess.run([args.clang, '--target=arm64-apple-darwin', '-ffreestanding',
+                    '-std=c++23', '-fsyntax-only', '-I', ROOT / 'include',
+                    ROOT / 'scripts/clang/native_size_range_cases.cc'], check=True)
+    check = [*load_plugin, '-Xclang', '-add-plugin', '-Xclang', 'rut-u64-to-i64']
+    for char_flags in ((), ('-funsigned-char',)):
+        subprocess.run([args.clang, *char_flags, *check, '-Xclang', '-verify',
+                        '-I', ROOT / 'include', '-std=c++23',
+                        ROOT / 'scripts/clang/u64_to_i64_cases.cc'], check=True)
+
+    str_bound_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-str-bound']
+    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+                    str(args.plugin.resolve()), *str_bound_check, '-Xclang', '-verify',
+                    '-I', ROOT / 'include', '-std=c++23',
+                    ROOT / 'scripts/clang/str_bound_cases.cc'], check=True)
+
+    numeric_accumulator_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-numeric-accumulator']
+    for char_flags in ((), ('-funsigned-char',)):
+        subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+                        str(args.plugin.resolve()), *numeric_accumulator_check, *char_flags,
+                        '-Xclang', '-verify', '-I', ROOT / 'include', '-std=c++23',
+                        ROOT / 'scripts/clang/numeric_accumulator_cases.cc'], check=True)
+
+    signed_buffer_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-signed-buffer-arithmetic']
+    for char_flags in ((), ('-funsigned-char',)):
+        subprocess.run([args.clang, *char_flags, *load_plugin, *signed_buffer_check,
+                        '-Xclang', '-verify', '-I', ROOT / 'include', '-std=c++23',
+                        ROOT / 'scripts/clang/signed_buffer_arithmetic_cases.cc'], check=True)
+    subprocess.run([args.clang, *load_plugin, *signed_buffer_check,
+                    '-Xclang', '-plugin-arg-rut-signed-buffer-arithmetic', '-Xclang',
+                    'rut::strict_target_extent',
+                    '-Xclang', '-plugin-arg-rut-signed-buffer-arithmetic', '-Xclang',
+                    'rut::strict_redirect_extent', '-Xclang', '-verify', '-I', ROOT / 'include',
+                    '-std=c++23', ROOT / 'scripts/clang/strict_signed_buffer_cases.cc'], check=True)
+    for function in args.strict_signed_buffer_function:
+        signed_buffer_check += ['-Xclang', '-plugin-arg-rut-signed-buffer-arithmetic',
+                                '-Xclang', function]
+
+    overflow_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-overflow-result']
+    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+                    str(args.plugin.resolve()), *overflow_check, '-Xclang', '-verify',
+                    '-I', ROOT / 'include', '-std=c++23',
+                    ROOT / 'scripts/clang/overflow_result_cases.cc'], check=True)
+    address_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-address-addition']
+    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+                    str(args.plugin.resolve()), *address_check, '-Xclang', '-verify',
+                    '-I', ROOT / 'include', '-std=c++23',
+                    ROOT / 'scripts/clang/address_addition_cases.cc'], check=True)
+    arithmetic_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-integer-arithmetic']
+    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+                    str(args.plugin.resolve()), *arithmetic_check, '-Xclang', '-verify',
+                    '-isystem', ROOT / 'include', '-std=c++23',
+                    ROOT / 'scripts/clang/integer_arithmetic_cases.cc'], check=True)
+    subprocess.run([args.clang, *load_plugin, *parameter_width_check, '-Xclang', '-verify',
+                    '-isystem', ROOT / 'include', '-std=c++23',
+                    ROOT / 'scripts/clang/u32_parameter_cases.cc'], check=True)
+    nodiscard_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-nodiscard']
+    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+                    str(args.plugin.resolve()), *nodiscard_check, '-Xclang', '-verify',
+                    '-std=c++23', ROOT / 'scripts/clang/nodiscard_cases.cc'], check=True)
+    cast_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-explicit-cast-style']
+    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+                    str(args.plugin.resolve()), *cast_check, '-Xclang', '-verify',
+                    '-std=c++23', ROOT / 'scripts/clang/explicit_cast_style_cases.cc'], check=True)
+    cast_changed = changed_source_lines(args.cast_base, path_filter=in_cast_scope) if args.cast_base else {}
+    functional_cast_changed = (changed_source_lines(args.functional_cast_base, path_filter=in_cast_scope)
+                               if args.functional_cast_base else cast_changed)
+    signed_buffer_changed = (changed_source_lines(args.signed_buffer_base)
+                             if args.signed_buffer_base else {})
+    narrowing_changed = (changed_source_lines(args.arithmetic_narrowing_base)
+                         if args.arithmetic_narrowing_base else {})
+    parameter_changed = (changed_source_lines(args.u32_parameter_base)
+                         if args.u32_parameter_base else {})
+    field_changed = (changed_source_lines(args.integer_field_base) if args.integer_field_base else {})
+    nodiscard_changed = (changed_source_lines(args.nodiscard_base, check_deleted_attributes=True)
+                         if args.nodiscard_base else {})
+    base = (subprocess.check_output(['git', 'merge-base', args.overflow_base, 'HEAD'],
+                                    cwd=ROOT, text=True).strip() if args.overflow_base else None)
+    changed = changed_source_lines(base) if base else {}
 
     commands = set()
+    benchmark_sources = set()
+    has_integer_parser = False
     entries = json.loads((args.build / 'compile_commands.json').read_text())
     for entry in entries:
         cwd = Path(entry['directory'])
         path = (cwd / entry['file']).resolve()
-        if not path.is_relative_to(ROOT / 'src') or path.suffix not in {'.cc', '.cpp', '.cxx', '.c'}:
+        if not in_cast_scope(path) or path.suffix not in TU_EXTENSIONS:
             continue
-        command = entry.get('arguments') or shlex.split(entry['command'])
-        start = 2 if Path(command[0]).name == 'ccache' else 1
-        flags = command[start:]
-        output = flags.index('-o')
-        del flags[output:output + 2]
-        flags.remove('-c')
-        commands.add((cwd, tuple(flag for flag in flags if flag != '-w')))
-    if not commands:
+        if path.is_relative_to(ROOT / 'bench'):
+            benchmark_sources.add(path)
+        commands.add((cwd, path, command_flags(entry), path.is_relative_to(ROOT / 'src')))
+        if path == (ROOT / 'src/runtime/parse_integer.cc').resolve():
+            has_integer_parser = True
+    for candidate in args.scan_header:
+        path = (ROOT / candidate).resolve()
+        if (not first_party(path) or not path.is_file() or
+                path.suffix not in SOURCE_EXTENSIONS - TU_EXTENSIONS):
+            parser.error(f'invalid standalone C++ header {path}')
+        flags = ('-x', 'c++-header', '-std=c++23', f'-I{ROOT / "include"}',
+                 f'-I{ROOT / "src"}', str(path))
+        commands.add((ROOT, path, flags, True))
+    if has_integer_parser:
+        # The ordinary database selects only one parser kernel. Compile every
+        # ISA branch without executing target code or requiring a target sysroot.
+        profiles = (("--target=x86_64-linux-gnu", "-DRUT_INTEGER_ARCH_SSE2=1", "-msse2"),
+                    ("--target=x86_64-linux-gnu", "-DRUT_INTEGER_ARCH_AVX2=1", "-mavx2"),
+                    ("--target=x86_64-linux-gnu", "-DRUT_INTEGER_ARCH_AVX512=1", "-mavx512f",
+                     "-mavx512bw"),
+                    ("--target=aarch64-linux-gnu", "-DRUT_INTEGER_ARCH_NEON=1"))
+        common = ('-std=c++23', '-ffreestanding', f'-I{ROOT / "include"}')
+        for profile in profiles:
+            path = ROOT / 'src/runtime/parse_integer.cc'
+            commands.add((ROOT, path, (*common, *profile, str(path)), True))
+    if args.scan_http_simd_variants:
+        # These scanners use only compiler-provided intrinsics and project
+        # headers. Freestanding syntax checks need no target libc or CPU support.
+        profiles = (
+            ('scalar', '--target=x86_64-linux-gnu'),
+            ('sse2', '--target=x86_64-linux-gnu', '-msse2'),
+            ('avx2', '--target=x86_64-linux-gnu', '-mavx2'),
+            ('avx512', '--target=x86_64-linux-gnu', '-mavx512f', '-mavx512bw'),
+            ('neon', '--target=aarch64-linux-gnu', '-march=armv8-a+simd'),
+            ('sve', '--target=aarch64-linux-gnu', '-march=armv8-a+sve'),
+        )
+        common = ('-std=c++23', '-ffreestanding', f'-I{ROOT / "include"}', f'-I{ROOT / "src"}')
+        for variant, *profile in profiles:
+            path = ROOT / 'src/runtime/simd' / f'{variant}.cc'
+            commands.add((ROOT, path, (*common, *profile, str(path)), True))
+    if args.scan_ebpf_plan and not any(
+        path == ROOT / 'src/compiler/ebpf_plan.cc' for _, path, _, _ in commands
+    ):
+        # The default Linux build omits the planner. Its source depends
+        # only on project headers and the host C ABI, not LLVM or libbpf.
+        path = ROOT / 'src/compiler/ebpf_plan.cc'
+        flags = ('-std=c++23', '-fno-exceptions', '-fno-rtti', '-DRUT_ENABLE_EBPF=1',
+                 f'-I{ROOT / "include"}', f'-I{ROOT / "src"}', str(path))
+        commands.add((ROOT, path, flags, True))
+    if args.strict_bench_casts:
+        tracked = subprocess.check_output(['git', 'ls-files', '-z', '--', 'bench'], cwd=ROOT)
+        for name in tracked.decode().split('\0'):
+            path = ROOT / name
+            if path.suffix not in TU_EXTENSIONS or path in benchmark_sources:
+                continue
+            standard = '-std=c17' if path.suffix == '.c' else '-std=c++23'
+            commands.add((ROOT, path, (standard, '-Iinclude', '-Itesting', str(path)), False))
+
+    production_count = sum(production for _, _, _, production in commands)
+    if not production_count:
         raise SystemExit('no production translation units for u64 to i64 conversion audit')
 
     def inspect(command):
-        cwd, flags = command
-        run = subprocess.run([args.clang, *flags, '-Wno-error', '-fno-color-diagnostics',
-                              '-fdiagnostics-print-source-range-info', *check], cwd=cwd,
+        cwd, input_file, flags, production = command
+        # Preserve the machine-readable spans without rendering diagnostic snippets.
+        compiler = [args.clang, *flags, '-Wno-error', '-Werror=format',
+                    '-Wno-error=format-security', '-fno-color-diagnostics', '-fno-caret-diagnostics',
+                    '-fdiagnostics-print-source-range-info']
+        if production:
+            compiler += [*check, *str_bound_check, *numeric_accumulator_check, *signed_buffer_check, *overflow_check, *arithmetic_check, *nodiscard_check, *address_check]
+            compiler += parameter_width_check
+            if parameter_files:
+                compiler.append('-H')
+        else:
+            compiler += load_plugin
+        run = subprocess.run([*compiler, *cast_check], cwd=cwd,
                              text=True, capture_output=True)
         if run.returncode:
             raise RuntimeError(f'Clang conversion audit failed\n{run.stderr}')
         diagnostics = DIAGNOSTIC.findall(run.stderr)
-        if len(diagnostics) != run.stderr.count(f'warning: {MESSAGE}'):
-            raise RuntimeError(f'Could not read Clang conversion diagnostics\n{run.stderr}')
+        if len(diagnostics) != sum(run.stderr.count(f'warning: {message}')
+                                   for message in MESSAGES):
+            raise RuntimeError(f'Could not read Clang audit diagnostics\n{run.stderr}')
         sites = set()
-        for filename, line, column, *span in diagnostics:
+        strict_observed = set()
+        parameter_keys = defaultdict(Counter)
+        for filename, line, column, first, start, last, end, message, identity in diagnostics:
+            if message == STRICT_SIGNED_BUFFER_OBSERVED:
+                if not identity:
+                    raise RuntimeError('missing strict signed function identity')
+                strict_observed.add(identity)
+                continue
             path = (cwd / filename).resolve()
-            if first_party(path):
-                sites.add((path, int(line), int(column), tuple(map(int, span)) if span[0] else ()))
-        return sites
+            line = int(line)
+            if message in CAST_MESSAGES:
+                if not in_cast_scope(path):
+                    continue
+            elif not first_party(path):
+                continue
+            span = tuple(map(int, (first, start, last, end))) if first else ()
+            if message == OVERFLOW_MESSAGE:
+                if not any(line in lines for lines in changed.get(path, ())):
+                    continue
+                if inherited_overflow_call(base, path, span):
+                    continue
+            site = (path, line, int(column), span, message)
+            sites.add(site)
+            if message == UNSIGNED_PARAMETER_MESSAGE:
+                if not identity:
+                    raise RuntimeError(f'Missing Clang identity for unsigned parameter at {path}:{line}')
+                parameter_keys[site][f'{path.relative_to(ROOT)}:{identity}'] += 1
+        covered = set()
+        if production and parameter_files:
+            covered = included_parameter_files(
+                cwd, input_file, run.stderr, parameter_files, parameter_file_names)
+        return sites, covered, parameter_keys, strict_observed
 
+    sites = set()
+    covered = set()
+    parameter_keys = defaultdict(Counter)
+    strict_observed = set()
     with ThreadPoolExecutor(max_workers=args.jobs) as workers:
-        sites = sorted(set().union(*workers.map(inspect, sorted(commands))))
+        for observed_sites, observed_files, observed_keys, observed_functions in workers.map(inspect, sorted(commands)):
+            sites.update(observed_sites)
+            covered.update(observed_files)
+            strict_observed.update(observed_functions)
+            for site, keys in observed_keys.items():
+                parameter_keys[site] |= keys
+    sites = sorted(sites)
+    missing_strict_functions = [name for name in args.strict_signed_buffer_function
+                                if hashlib.md5(name.encode()).hexdigest() not in strict_observed]
+    for name in missing_strict_functions:
+        print(f'{name}: missing compiled definition for strict signed buffer check')
+    uncovered = (strict_parameter_files | strict_field_files) - covered
+    for path in sorted(uncovered):
+        print(f'{path.relative_to(ROOT)}: missing production compile coverage for strict width checks')
+    uncovered_legacy = legacy_parameter_files - covered
+    for path in sorted(uncovered_legacy):
+        print(f'{path.relative_to(ROOT)}: missing production compile coverage for parameter baseline')
+    uncovered_sources = set()
+    if args.require_u32_parameter_source_coverage:
+        uncovered_sources = tracked_parameter_files - covered - other_platform_files
+        for path in sorted(uncovered_sources - uncovered - uncovered_legacy):
+            print(f'{path.relative_to(ROOT)}: missing production compile coverage for parameter scan')
+    if args.u32_parameter_coverage:
+        args.u32_parameter_coverage.write_text(json.dumps({
+            'production_compile_commands': production_count,
+            'seen': [str(path.relative_to(ROOT)) for path in sorted(covered & tracked_parameter_files)],
+            'unseen': [str(path.relative_to(ROOT)) for path in sorted(tracked_parameter_files - covered)],
+        }, indent=2) + '\n')
 
-    baseline = Counter(line for line in (ROOT / 'scripts/u64_to_i64_baseline.txt').read_text().splitlines()
-                       if line and not line.startswith('#'))
-    rows = []
-    findings = []
-    for path, line, column, span in sites:
-        relative = path.relative_to(ROOT)
-        key = fingerprint(path, line, span)
-        rows.append(key)
-        if baseline[key] > 0:
-            baseline[key] -= 1
-        else:
-            findings.append(f'{relative}:{line}:{column}: {MESSAGE}')
+    if args.diagnostic_inventory:
+        args.diagnostic_inventory.write_text(''.join(
+            f'{path.relative_to(ROOT)}:{line}:{column}: {message}\n'
+            for path, line, column, _, message in sites
+        ))
+    if args.explicit_i64_inventory:
+        explicit_sites = sorted({(path, line, column) for path, line, column, _, message in sites
+                                 if message == EXPLICIT_I64_MESSAGE})
+        args.explicit_i64_inventory.write_text(''.join(
+            f'{path.relative_to(ROOT)}:{line}:{column}: {EXPLICIT_I64_MESSAGE}\n'
+            for path, line, column in explicit_sites
+        ))
+    for message in MESSAGES:
+        print(f'{sum(site[-1] == message for site in sites)} diagnostics: {message}')
+    print('Numeric accumulator coverage excludes opaque calls, unstable aliases and deeper member paths')
+
     if args.inventory:
+        rows = [fingerprint(path, line, span) for path, line, _, span, message in sites
+                if message == MESSAGE]
         args.inventory.write_text(''.join(row + '\n' for row in sorted(rows)))
-    for report in findings:
-        print(report)
-    print(f'{len(commands)} production compile commands, {len(sites) - len(findings)} existing '
-          f'unproven conversions, {len(findings)} new unproven conversions')
-    return bool(findings)
+    arithmetic = [site for site in sites if site[-1] in ARITHMETIC_MESSAGES]
+    range_casts = [site for site in sites if site[-1] == RANGE_CAST_MESSAGE]
+    nodiscard = [site for site in sites if site[-1] == NODISCARD_MESSAGE]
+    mutable_references = [site for site in sites if site[-1] == MUTABLE_REFERENCE_MESSAGE]
+    failures = [site for site in sites if site[-1] not in
+                (*ARITHMETIC_MESSAGES, *CAST_MESSAGES, NODISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
+                 SIGNED_BUFFER_MESSAGE, *PARAMETER_MESSAGES, *FIELD_MESSAGES)]
+    parameters = [site for site in sites if site[-1] in PARAMETER_MESSAGES]
+    current_parameter_counts = sum(parameter_keys.values(), Counter())
+    if args.write_u32_parameter_baseline and not (uncovered or uncovered_legacy or uncovered_sources):
+        args.write_u32_parameter_baseline.write_text(
+            json.dumps(current_parameter_counts, sort_keys=True, indent=2) + '\n')
+    parameter_rows = []
+    rejected_parameters = 0
+    rejected_origins = 0
+    for site in parameters:
+        path, line, column, span, message = site
+        first, last = (span[0], span[2]) if span else (line, line)
+        changed_or_strict = args.strict_u32_parameters or path in strict_parameter_files or any(
+            interval and interval.start <= last and first < interval.stop
+            for interval in parameter_changed.get(path, ())
+        )
+        if message == PARAMETER_ORIGIN_MESSAGE:
+            if changed_or_strict:
+                failures.append(site)
+                rejected_origins += 1
+            continue
+        for identity, count in sorted(parameter_keys[site].items()):
+            for _ in range(count):
+                rejected = changed_or_strict
+                if args.u32_parameter_baseline:
+                    if parameter_budget[identity] > 0:
+                        parameter_budget[identity] -= 1
+                    else:
+                        rejected = True
+                if rejected:
+                    failures.append(site)
+                    rejected_parameters += 1
+                if args.u32_parameter_inventory:
+                    lines = source_lines(path)
+                    declaration = expression_text(lines, span) if span else lines[line - 1]
+                    parameter_rows.append(json.dumps(dict(path=str(path.relative_to(ROOT)), line=line,
+                                                          column=column, identity=identity,
+                                                          declaration=declaration.decode(
+                                                              errors='replace'), rejected=rejected)))
+    if args.u32_parameter_inventory:
+        args.u32_parameter_inventory.write_text(''.join(row + '\n' for row in parameter_rows))
+    print(f'{sum(current_parameter_counts.values())} '
+          'unmarked unsigned 32-bit parameter declarations, '
+          f'{rejected_parameters} rejected and {rejected_origins} changed type sources rejected')
+    fields = [site for site in sites if site[-1] in FIELD_MESSAGES]
+    field_rows = []
+    for path, line, column, span, message in fields:
+        first, last = (span[0], span[2]) if span else (line, line)
+        rejected = path in strict_field_files or any(
+            interval and interval.start <= last and first < interval.stop
+            for interval in field_changed.get(path, ())
+        )
+        if rejected:
+            failures.append((path, line, column, span, message))
+        if args.integer_field_inventory:
+            field_rows.append(json.dumps(dict(path=str(path.relative_to(ROOT)), line=line,
+                                             column=column, message=message, rejected=rejected)))
+    if args.integer_field_inventory:
+        args.integer_field_inventory.write_text(''.join(row + '\n' for row in field_rows))
+    print(f'{sum(site[-1] == FIELD_MESSAGE for site in fields)} unmarked 32-bit integer fields, '
+          f'{sum(site[-1] in FIELD_MESSAGES for site in failures)} fields or sources rejected')
+    unsigned_buffer_sites = [site for site in sites if site[-1] == SIGNED_BUFFER_MESSAGE]
+    if args.signed_buffer_inventory:
+        args.signed_buffer_inventory.write_text(''.join(
+            row + '\n' for row in sorted(fingerprint(path, line, span)
+                                          for path, line, _, span, _ in unsigned_buffer_sites)
+        ))
+    for site in unsigned_buffer_sites:
+        path, line, _, span, _ = site
+        first, last = (span[0], span[2]) if span else (line, line)
+        if args.signed_buffer_base and any(
+            interval and interval.start <= last and first < interval.stop
+            for interval in signed_buffer_changed.get(path, ())
+        ):
+            failures.append(site)
+    enforced = sum(site[-1] == SIGNED_BUFFER_MESSAGE for site in failures)
+    print(f'{enforced} changed unsigned buffer arithmetic sites '
+          f'({len(unsigned_buffer_sites)} in production)')
+    casts = [site for site in sites if site[-1] in CAST_MESSAGES]
+    if args.cast_inventory:
+        args.cast_inventory.write_text(''.join(
+            f'{path.relative_to(ROOT)}:{line}:{column}: {message}\n'
+            for path, line, column, _, message in casts
+        ))
+    for site in casts:
+        path, line, _, span, _ = site
+        first, last = (span[0], span[2]) if span else (line, line)
+        functional = site[-1] in FUNCTIONAL_CAST_MESSAGES
+        base = args.functional_cast_base if functional and args.functional_cast_base else args.cast_base
+        changed_lines = functional_cast_changed if functional else cast_changed
+        strict = not base or (args.strict_bench_casts and path.is_relative_to(ROOT / 'bench'))
+        if strict or any(interval and interval.start <= last and first < interval.stop
+                                     for interval in changed_lines.get(path, ())):
+            failures.append(site)
+    for message in CAST_MESSAGES:
+        total = sum(site[-1] == message for site in casts)
+        rejected = sum(site[-1] == message for site in failures)
+        print(f'{rejected} prohibited casts ({total} found): {message}')
+    for site in mutable_references:
+        path, line, _, span, _ = site
+        first, last = (span[0], span[2]) if span else (line, line)
+        if any(interval and interval.start <= last and first < interval.stop
+               for interval in changed.get(path, ())):
+            failures.append(site)
+    enforced = sum(site[-1] == MUTABLE_REFERENCE_MESSAGE for site in failures)
+    print(f'{enforced} changed mutable scalar reference parameters '
+          f'({len(mutable_references)} in production)')
+    for site in nodiscard:
+        path, line, _, span, _ = site
+        first, last = (span[0], span[2]) if span else (line, line)
+        if any(interval and interval.start <= last and first < interval.stop
+               for interval in nodiscard_changed.get(path, ())):
+            failures.append(site)
+    if args.nodiscard_inventory:
+        args.nodiscard_inventory.write_text(''.join(
+            f'{path.relative_to(ROOT)}:{line}:{column}: {message}\n'
+            for path, line, column, _, message in nodiscard
+        ))
+    enforced = sum(site[-1] == NODISCARD_MESSAGE for site in failures)
+    print(f'{enforced} changed declarations missing [[nodiscard]] ({len(nodiscard)} in production)')
+    missing_status = sum(site[-1] == OVERFLOW_NODISCARD_MESSAGE for site in failures)
+    print(f'{missing_status} checked arithmetic status paths missing [[nodiscard]]')
+    discards = sum(site[-1] == VOID_DISCARD_MESSAGE for site in failures)
+    print(f'{discards} void casts discarding [[nodiscard]] results')
+
+    if args.range_cast_inventory:
+        args.range_cast_inventory.write_text(''.join(
+            f'{path.relative_to(ROOT)}:{line}:{column}: {message}\n'
+            for path, line, column, _, message in range_casts
+        ))
+    rows = []
+    for path, line, col, span, message in arithmetic:
+        lines = source_lines(path)
+        note = next((entry.strip().decode() for entry in lines[max(0, line - 2):line]
+                     if RANGE_COMMENT.search(entry)), None)
+        rows.append(f'{path.relative_to(ROOT)}:{line}:{col}: {note or message}\n')
+        first, last = (span[0], span[2]) if span else (line, line)
+        enforce_narrowing = message == NARROWING_MESSAGE and any(
+            interval and interval.start <= last and first < interval.stop
+            for interval in narrowing_changed.get(path, ())
+        )
+        if enforce_narrowing or (args.require_arithmetic_proofs and not note and (
+            not base or any(line in interval for interval in changed.get(path, ()))
+        )):
+            failures.append((path, line, col, span, message))
+    if args.arithmetic_inventory:
+        args.arithmetic_inventory.write_text(''.join(rows))
+        narrowing = sum(message == NARROWING_MESSAGE for *_, message in arithmetic)
+        print(f'{len(arithmetic) - narrowing} native arithmetic sites, '
+              f'{narrowing} arithmetic result conversions require review')
+    for path, line, column, _, message in failures:
+        print(f'{path.relative_to(ROOT)}:{line}:{column}: {message}')
+    conversions = sum(message == MESSAGE for *_, message in sites)
+    print(f'{production_count} production compile commands, {conversions} unproven conversions')
+    print(f'{len(commands)} compile commands checked for explicit casts')
+    if args.overflow_base:
+        unchecked = sum(message == OVERFLOW_MESSAGE for *_, message in failures)
+        print(f'{unchecked} unchecked arithmetic result paths on changed lines')
+    print(f'{len(range_casts)} explicit narrowing casts without a range_int conversion')
+    indices = sum(message == INDEX_MESSAGE for *_, message in failures)
+    print(f'{indices} array indices bypass range_int::index() or at()')
+    addresses = sum(message == ADDRESS_MESSAGE for *_, message in failures)
+    print(f'{addresses} address additions without bounded offsets or raw-span validation')
+    bit_casts = sum(message == BIT_CAST_MESSAGE for *_, message in failures)
+    print(f'{bit_casts} integer or enum bit casts')
+    direct = check_builtin_locations()
+    for location in direct:
+        print(location)
+    return bool(failures or direct or uncovered or uncovered_legacy or uncovered_sources or
+                missing_strict_functions)
 
 
 if __name__ == '__main__':

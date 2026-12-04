@@ -1,12 +1,16 @@
 #pragma once
 
 #include "rut/common/buffer.h"
+#include "rut/common/byte_span.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/failure_policy.h"
 #include "rut/common/forward_target_transform.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/load_balance.h"
+#include "rut/common/range_int.h"
 #include "rut/common/request_policy.h"
 #include "rut/common/route_host.h"
+#include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/common/wait_limits.h"
 #include "rut/jit/handler_abi.h"
@@ -32,6 +36,11 @@
 #include <openssl/types.h>
 
 namespace rut {
+
+[[nodiscard]] inline i64 monotonic_us_i64() {
+    i64 now = 0;
+    return try_u64_to_i64(monotonic_us(), &now) ? now : 0;
+}
 
 struct H1TlsUpstream;
 
@@ -268,9 +277,9 @@ struct RelayOwner {
     u32 upstream_episode = 0;
     i32 source_fd = -1;
     i32 destination_fd = -1;
-    u32 segment_len = 0;
-    u32 segment_sent = 0;
-    u32 body_bytes = 0;
+    i64 segment_len = 0;
+    i64 segment_sent = 0;
+    i64 body_bytes = 0;
     bool read_armed = false;
     bool write_armed = false;
     bool close_pending = false;
@@ -548,14 +557,14 @@ struct ConnectionBase {
     // from upstream_recv_buf. Keeping the header block independent lets a full
     // upstream body buffer stream normally even when mutations grow the headers.
     u8* response_header_slice;
-    Buffer response_header_buf;
+    SliceBuffer response_header_buf;
 
     void reanchor_request_overrides(const u8* old_base, u32 old_len, const u8* new_base) {
         auto reanchor = [&](Str& value) {
             if (value.ptr == nullptr) return;
             const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
             if (ptr < old_base ||
-                ptr + static_cast<i64>(value.len) > old_base + static_cast<i64>(old_len))
+                ptr + (value.len.value()) > old_base + range_int{old_len}.template to<i64>())
                 return;
             value.ptr = reinterpret_cast<const char*>(new_base + (ptr - old_base));
         };
@@ -572,7 +581,7 @@ struct ConnectionBase {
             if (value.ptr == nullptr) continue;
             const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
             if (ptr < old_base ||
-                ptr + static_cast<i64>(value.len) > old_base + static_cast<i64>(old_len))
+                ptr + (value.len.value()) > old_base + range_int{old_len}.template to<i64>())
                 continue;
             value.ptr = reinterpret_cast<const char*>(new_base + (ptr - old_base));
         }
@@ -586,13 +595,15 @@ struct ConnectionBase {
         if (resp_header_mutation_count == 0 || retry_req_send_len != 0 ||
             response_mutations_snapshotted)
             return true;
-        if (req_initial_send_len == 0 || req_initial_send_len > recv_buf.len() ||
+        if (req_initial_send_len <= 0 || req_initial_send_len > recv_buf.len() ||
             req_initial_send_len > send_buf.capacity())
             return false;
+        decltype(req_header_end) initial_len;
+        if (!range_int{req_initial_send_len}.to(&initial_len)) return false;
         const u8* old_base = recv_buf.data();
         send_buf.reset();
         if (send_buf.write(old_base, req_initial_send_len) != req_initial_send_len) return false;
-        reanchor_response_mutations(old_base, req_initial_send_len, send_buf.data());
+        reanchor_response_mutations(old_base, initial_len, send_buf.data());
         response_mutations_snapshotted = true;
         retry_req_snapshot_replayable =
             !req_path_overridden && !req_body_overridden && req_header_override_count == 0;
@@ -602,48 +613,50 @@ struct ConnectionBase {
     // Copy request-backed mutation values out of a synthesized request before
     // HTTP/2 reuses its request scratch for the encoded response. Literal values
     // already live in JIT-owned storage and do not need copying.
-    bool stabilize_response_mutations(const u8* source, u32 source_len) {
-        auto survives_folding = [&](u32 index) {
+    [[nodiscard]] bool stabilize_response_mutations(const u8* source, u32 source_len) {
+        const u8 count = resp_header_mutation_count;
+        if (count > kMaxRespHeaderMutations) return false;
+
+        auto survives_folding = [&](u8 index) {
             const auto& current = resp_header_mutations[index];
             if (current.mode == RespHeaderMutationMode::Remove) return false;
-            for (u32 later_index = static_cast<u32>(static_cast<i64>(index) + 1);
-                 later_index < resp_header_mutation_count;
-                 later_index++) {
+            const auto next = range_int(index) + range_int<1, 2>{};
+            for (u32 later_index = next.to<u32>(); later_index < count; later_index++) {
                 const auto& later = resp_header_mutations[later_index];
                 if (later.mode != RespHeaderMutationMode::Add &&
-                    http_header_name_eq_ci(
-                        current.name.ptr, current.name.len, later.name.ptr, later.name.len))
+                    http_header_name_eq_ci(current.name.ptr,
+                                           current.name.len.value(),
+                                           later.name.ptr,
+                                           later.name.len.value()))
                     return false;
             }
             return true;
         };
-        u32 needed = 0;
-        for (u32 i = 0; i < resp_header_mutation_count; i++) {
+
+        const auto* source_chars = reinterpret_cast<const char*>(source);
+        u32 remaining = response_header_buf.capacity_u32();
+        for (u8 i = 0; i < count; i++) {
             if (!survives_folding(i)) continue;
             const auto& value = resp_header_mutations[i].value;
-            if (value.ptr == nullptr) continue;
-            const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
-            if (ptr >= source &&
-                ptr + static_cast<i64>(value.len) <= source + static_cast<i64>(source_len)) {
-                u32 next_needed = 0;
-                if (__builtin_add_overflow(needed, value.len, &next_needed)) return false;
-                needed = next_needed;
-            }
+            if (!byte_span_within(source_chars, source_len, value.ptr, value.len.value())) continue;
+            // Both operands fit in u32. Their i64 difference fits in u32 only
+            // when this value fits in the remaining space.
+            range_int<0, UINT32_MAX + 1LL> value_len;
+            if (!value_len.try_set(value.len.value()) ||
+                !(range_int(remaining) - value_len).to(&remaining))
+                return false;
         }
-        if (needed > response_header_buf.capacity()) return false;
+
         response_header_buf.reset();
-        for (u32 i = 0; i < resp_header_mutation_count; i++) {
+        for (u8 i = 0; i < count; i++) {
             if (!survives_folding(i)) continue;
             auto& value = resp_header_mutations[i].value;
-            if (value.ptr == nullptr) continue;
+            if (!byte_span_within(source_chars, source_len, value.ptr, value.len.value())) continue;
+            const auto offset = range_int(response_header_buf.len());
             const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
-            if (ptr < source ||
-                ptr + static_cast<i64>(value.len) > source + static_cast<i64>(source_len))
-                continue;
-            const u32 offset = response_header_buf.len();
-            if (response_header_buf.write(ptr, value.len) != value.len) return false;
-            value.ptr = reinterpret_cast<const char*>(response_header_buf.data() +
-                                                      static_cast<i64>(offset));
+            if (response_header_buf.write(ptr, value.len.value()) != value.len.value())
+                return false;
+            value.ptr = reinterpret_cast<const char*>(response_header_buf.data() + offset.index());
         }
         return true;
     }
@@ -677,32 +690,24 @@ struct ConnectionBase {
     // so raced recv completions can leave later bytes buffered for the next send.
     bool ws_client_send_pending;
     bool ws_upstream_send_pending;
+    // Preserve pre-tunnel closure and drain each half-closed leg before teardown.
+    bool ws_pre_tunnel_upstream_closed;
+    bool ws_client_eof;
+    bool ws_upstream_eof;
+    // Graceful shutdown gets one bounded drain window.
+    bool ws_shutdown_deadline_armed;
     // Bytes submitted for the current tunnel send. A best-effort recv pause can
     // still race with already-harvested CQEs, so completion must consume only
     // the submitted prefix and preserve later buffered bytes.
-    u32 ws_client_send_len;
-    u32 ws_upstream_send_len;
+    i64 ws_client_send_len;
+    i64 ws_upstream_send_len;
     // Bytes in the upstream's original 101 header block. This is the prefix
     // consumed from upstream_recv_buf after the (possibly rewritten) response
     // reaches the client.
     u32 ws_upgrade_response_len;
-    // Bytes actually sent for the 101 header block after response mutations.
-    // Access logging and capture account this length, not the upstream prefix.
-    u32 ws_upgrade_sent_len;
     u32 ws_client_header_len = 0;  // before gateway subprotocol/extension rewrites
-    // Upstream closed during pre-tunnel 101 handling and should be closed once
-    // tunnel mode is fully entered (after preserving buffered early bytes).
-    bool ws_pre_tunnel_upstream_closed;
-    // A tunnel peer half-closed (FIN/EOF) while its paired send was still
-    // draining. Tear down only after the in-flight frame finishes flushing so
-    // the last frame is not truncated: ws_client_eof gates the client→upstream
-    // drain (on_ws_client_to_upstream_sent), ws_upstream_eof the upstream→client
-    // drain (on_ws_upstream_to_client_sent).
-    bool ws_client_eof;
-    bool ws_upstream_eof;
-    // A WebSocket that has started graceful shutdown gets one bounded drain
-    // window. Ordinary tunnel traffic must not move this deadline.
-    bool ws_shutdown_deadline_armed;
+    // Sent 101 header bytes after mutations, used by access logs and capture.
+    i64 ws_upgrade_sent_len;
     // TimerWheel cursor at the first shutdown transition. Unsigned subtraction
     // keeps elapsed-tick checks correct across cursor wraparound.
     TimerWheel::Tick ws_shutdown_started_tick;
@@ -729,20 +734,21 @@ struct ConnectionBase {
     bool ws_session_started = false;
     bool ws_session_close_notified = false;
     WsMessageHandlerFn ws_handler;  // per-message decision callback (route-supplied)
-    u32 ws_max_message_size;        // configured bounded payload size
+    i64 ws_max_message_size;        // configured bounded payload size
     const WsTextRewrite* ws_forward_texts = nullptr;
     u32 ws_forward_text_count = 0;
     WsHandlerOutput ws_handler_output{};
     WsTextRewrite ws_forward_text{};  // route-owned replacement view, pinned with the route config
     bool ws_has_nonempty_rewrite() const {
-        if (ws_forward_text.source == WsTextSource::Dynamic || ws_forward_text.prefix.len != 0 ||
-            ws_forward_text.suffix.len != 0)
+        if (ws_forward_text.source == WsTextSource::Dynamic ||
+            ws_forward_text.prefix.len.value() != 0 || ws_forward_text.suffix.len.value() != 0)
             return true;
         if (ws_forward_text_count > kWsMaxForwardTexts ||
             (ws_forward_text_count != 0 && !ws_forward_texts))
             return true;
         for (u32 i = 0; i < ws_forward_text_count; i++)
-            if (ws_forward_texts[i].prefix.len != 0 || ws_forward_texts[i].suffix.len != 0)
+            if (ws_forward_texts[i].prefix.len.value() != 0 ||
+                ws_forward_texts[i].suffix.len.value() != 0)
                 return true;
         return false;
     }
@@ -763,13 +769,13 @@ struct ConnectionBase {
     u8* ws_u2c_msg = nullptr;  // upstream->client reassembly slice
     u8* ws_c2u_out = nullptr;  // client->upstream output, retained until send completion
     u8* ws_u2c_out = nullptr;  // upstream->client output, retained until send completion
-    u32 ws_buffer_capacity() const {
+    [[nodiscard]] i64 ws_buffer_capacity() const {
         return ws_max_message_size > kWsTerminateMessageCapacity ? SlicePool::kBulkSliceSize
                                                                  : SlicePool::kSliceSize;
     }
     bool alloc_ws_buffers(SlicePool& pool) {
-        if (ws_max_message_size > kWsMaxMessageCapacity) return false;
-        const u32 kCapacity = ws_buffer_capacity();
+        if (ws_max_message_size < 0 || ws_max_message_size > kWsMaxMessageCapacity) return false;
+        const i64 kCapacity = ws_buffer_capacity();
         const WsDeflateOptions kDownstream{ws_downstream_deflate.client_window,
                                            ws_downstream_deflate.server_window,
                                            ws_downstream_deflate.client_no_context_takeover};
@@ -842,8 +848,8 @@ struct ConnectionBase {
         ws_u2c.decoder = nullptr;
         ws_u2c.encoder = nullptr;
     }
-    u32 ws_c2u_consumed;  // recv_buf bytes consumed by the in-flight c->u send
-    u32 ws_u2c_consumed;  // upstream_recv_buf bytes consumed by the in-flight u->c send
+    i64 ws_c2u_consumed;  // recv_buf bytes consumed by the in-flight c->u send
+    i64 ws_u2c_consumed;  // upstream_recv_buf bytes consumed by the in-flight u->c send
     // Each leg tracks Close send completion independently of peer acknowledgement.
     // After local initiation only closing controls are processed; application
     // callbacks stop. The original shutdown deadline also bounds acknowledgement.
@@ -881,10 +887,13 @@ struct ConnectionBase {
         return context;
     }
     // Dedicated inline control storage is never reused while its send is pending.
-    u8 ws_close_frame_client[static_cast<i64>(kWsMaxHeaderSize) +
-                             static_cast<i64>(kWsMaxControlPayload)];
-    u8 ws_close_frame_upstream[static_cast<i64>(kWsMaxHeaderSize) +
-                               static_cast<i64>(kWsMaxControlPayload)];
+    u8 ws_close_frame_client[range_int{kWsMaxHeaderSize}.template to<i64>() +
+                             range_int<kWsMaxControlPayload, __int128_t{kWsMaxControlPayload} + 1>{}
+                                 .template to<i64>()];
+    u8 ws_close_frame_upstream[range_int{kWsMaxHeaderSize}.template to<i64>() +
+                               range_int<kWsMaxControlPayload,
+                                         __int128_t{kWsMaxControlPayload} + 1>{}
+                                   .template to<i64>()];
 
     // JIT handler state.
     //   handler_state: current state-machine index; handler reads this at
@@ -909,7 +918,8 @@ struct ConnectionBase {
     u16 jit_ready_state = 0;
     bool jit_ready_queued = false;
     alignas(alignof(u64)) u8
-        handler_ctx_storage[sizeof(jit::HandlerCtx) + static_cast<i64>(kMaxJitHandlerSlots) * 8]{};
+        handler_ctx_storage[sizeof(jit::HandlerCtx) +
+                            range_int{kMaxJitHandlerSlots}.template to<i64>() * 8]{};
 
     jit::HandlerCtx* reset_jit_ctx() {
         __builtin_memset(handler_ctx_storage, 0, sizeof(handler_ctx_storage));
@@ -996,30 +1006,30 @@ struct ConnectionBase {
     // incomplete-header re-arms; cleared with active deadline ownership.
     u32 response_read_deadline_progress_generation;
     u32 response_read_deadline_progress_episode;
-    u32 response_read_deadline_progress_bytes;
+    i64 response_read_deadline_progress_bytes;
     // Bounded positive-Content-Length response owner.  This is selected only
     // after the strict GET response header is fully validated.  The counters
     // are monotonic across recv-buffer compaction and downstream send gaps.
     ResponseReadDeadlinePostCommitPhase response_read_deadline_post_commit_phase;
     u32 response_read_deadline_post_commit_generation;
     u32 response_read_deadline_post_commit_episode;
-    u32 response_read_deadline_post_commit_raw_header_end;
-    u32 response_read_deadline_post_commit_declared_body;
+    i64 response_read_deadline_post_commit_raw_header_end;
+    i64 response_read_deadline_post_commit_declared_body;
     CompleteContentLengthResponseClass response_read_deadline_post_commit_response_class;
     u64 response_read_deadline_post_commit_range_first;
     u64 response_read_deadline_post_commit_range_last;
     u64 response_read_deadline_post_commit_range_total;
-    u32 response_read_deadline_post_commit_origin_received;
-    u32 response_read_deadline_post_commit_downstream_submitted;
-    u32 response_read_deadline_post_commit_downstream_completed;
-    u32 response_read_deadline_post_commit_inflight_body;
+    i64 response_read_deadline_post_commit_origin_received;
+    i64 response_read_deadline_post_commit_downstream_submitted;
+    i64 response_read_deadline_post_commit_downstream_completed;
+    i64 response_read_deadline_post_commit_inflight_body;
     // Monotonic body prefix permitted downstream by bounded raw-upstream
     // buffer releases. CompleteContentLength leaves this zero.
-    u32 response_read_deadline_post_commit_release_target;
+    i64 response_read_deadline_post_commit_release_target;
     // For the complete-Content-Length barrier this is the exact body prefix
     // selected for publication.  It equals declared_body on success, zero on
     // inactivity, and origin_received on a clean premature EOF.
-    u32 response_read_deadline_post_commit_send_body;
+    i64 response_read_deadline_post_commit_send_body;
     bool response_read_deadline_post_commit_close_after_drain;
     bool response_read_deadline_post_commit_terminal_pending;
     bool response_read_deadline_post_commit_pump_pending;
@@ -1068,9 +1078,9 @@ struct ConnectionBase {
     template <typename Self, typename Visitor>
     static void visit_response_read_timer_owner_fields(Self& c, Visitor&& visit) {
         visit(c.response_read_timer_timespec.tv_sec,
-              static_cast<decltype(c.response_read_timer_timespec.tv_sec)>(0));
+              decltype(c.response_read_timer_timespec.tv_sec){0LL});
         visit(c.response_read_timer_timespec.tv_nsec,
-              static_cast<decltype(c.response_read_timer_timespec.tv_nsec)>(0));
+              decltype(c.response_read_timer_timespec.tv_nsec){0LL});
         visit(c.response_read_timer_owner_generation, u32{0});
         visit(c.response_read_timer_deadline_generation, u32{0});
         visit(c.response_read_timer_upstream_episode, u32{0});
@@ -1133,8 +1143,8 @@ struct ConnectionBase {
         const auto result = consume_response_read_timer_owner(response_read_timer_phase,
                                                               response_read_timer_owner_generation,
                                                               tagged_generation,
-                                                              response_read_timer_target_owned,
-                                                              response_read_timer_cancel_owned);
+                                                              &response_read_timer_target_owned,
+                                                              &response_read_timer_cancel_owned);
         if (result == TimerCompletion::Rejected) return false;
         if (result == TimerCompletion::Drained) {
             const bool cleared = clear_response_read_timer_owner();
@@ -1191,7 +1201,7 @@ struct ConnectionBase {
     // receive window below one MSS with the rest queued, and the stream then
     // waits for a delayed ACK or the persist timer. Anything that waits on
     // upstream I/O must push.
-    [[nodiscard]] bool plaintext_send_has_follow_up(u32 len = 0) const {
+    [[nodiscard]] bool plaintext_send_has_follow_up(i64 len = 0) const {
         if (local_body_remaining != 0) return true;
         if (response_read_deadline_post_commit_phase ==
             ResponseReadDeadlinePostCommitPhase::HeaderSend) {
@@ -1277,24 +1287,24 @@ struct ConnectionBase {
         visit(c.response_read_deadline_state, ResponseReadDeadlineState::None);
         visit(c.response_read_deadline_progress_generation, u32{0});
         visit(c.response_read_deadline_progress_episode, u32{0});
-        visit(c.response_read_deadline_progress_bytes, u32{0});
+        visit(c.response_read_deadline_progress_bytes, i64{});
         visit(c.response_read_deadline_post_commit_phase,
               ResponseReadDeadlinePostCommitPhase::None);
         visit(c.response_read_deadline_post_commit_generation, u32{0});
         visit(c.response_read_deadline_post_commit_episode, u32{0});
-        visit(c.response_read_deadline_post_commit_raw_header_end, u32{0});
-        visit(c.response_read_deadline_post_commit_declared_body, u32{0});
+        visit(c.response_read_deadline_post_commit_raw_header_end, i64{});
+        visit(c.response_read_deadline_post_commit_declared_body, i64{});
         visit(c.response_read_deadline_post_commit_response_class,
               CompleteContentLengthResponseClass::Unsupported);
         visit(c.response_read_deadline_post_commit_range_first, u64{0});
         visit(c.response_read_deadline_post_commit_range_last, u64{0});
         visit(c.response_read_deadline_post_commit_range_total, u64{0});
-        visit(c.response_read_deadline_post_commit_origin_received, u32{0});
-        visit(c.response_read_deadline_post_commit_downstream_submitted, u32{0});
-        visit(c.response_read_deadline_post_commit_downstream_completed, u32{0});
-        visit(c.response_read_deadline_post_commit_inflight_body, u32{0});
-        visit(c.response_read_deadline_post_commit_release_target, u32{0});
-        visit(c.response_read_deadline_post_commit_send_body, u32{0});
+        visit(c.response_read_deadline_post_commit_origin_received, i64{});
+        visit(c.response_read_deadline_post_commit_downstream_submitted, i64{});
+        visit(c.response_read_deadline_post_commit_downstream_completed, i64{});
+        visit(c.response_read_deadline_post_commit_inflight_body, i64{});
+        visit(c.response_read_deadline_post_commit_release_target, i64{});
+        visit(c.response_read_deadline_post_commit_send_body, i64{});
         visit(c.response_read_deadline_post_commit_close_after_drain, false);
         visit(c.response_read_deadline_post_commit_terminal_pending, false);
         visit(c.response_read_deadline_post_commit_pump_pending, false);
@@ -1345,23 +1355,23 @@ struct ConnectionBase {
         };
         check(response_read_deadline_progress_generation, u32{0});
         check(response_read_deadline_progress_episode, u32{0});
-        check(response_read_deadline_progress_bytes, u32{0});
+        check(response_read_deadline_progress_bytes, i64{});
         check(response_read_deadline_post_commit_phase, ResponseReadDeadlinePostCommitPhase::None);
         check(response_read_deadline_post_commit_generation, u32{0});
         check(response_read_deadline_post_commit_episode, u32{0});
-        check(response_read_deadline_post_commit_raw_header_end, u32{0});
-        check(response_read_deadline_post_commit_declared_body, u32{0});
+        check(response_read_deadline_post_commit_raw_header_end, i64{});
+        check(response_read_deadline_post_commit_declared_body, i64{});
         check(response_read_deadline_post_commit_response_class,
               CompleteContentLengthResponseClass::Unsupported);
         check(response_read_deadline_post_commit_range_first, u64{0});
         check(response_read_deadline_post_commit_range_last, u64{0});
         check(response_read_deadline_post_commit_range_total, u64{0});
-        check(response_read_deadline_post_commit_origin_received, u32{0});
-        check(response_read_deadline_post_commit_downstream_submitted, u32{0});
-        check(response_read_deadline_post_commit_downstream_completed, u32{0});
-        check(response_read_deadline_post_commit_inflight_body, u32{0});
-        check(response_read_deadline_post_commit_release_target, u32{0});
-        check(response_read_deadline_post_commit_send_body, u32{0});
+        check(response_read_deadline_post_commit_origin_received, i64{});
+        check(response_read_deadline_post_commit_downstream_submitted, i64{});
+        check(response_read_deadline_post_commit_downstream_completed, i64{});
+        check(response_read_deadline_post_commit_inflight_body, i64{});
+        check(response_read_deadline_post_commit_release_target, i64{});
+        check(response_read_deadline_post_commit_send_body, i64{});
         check(response_read_deadline_post_commit_close_after_drain, false);
         check(response_read_deadline_post_commit_terminal_pending, false);
         check(response_read_deadline_post_commit_pump_pending, false);
@@ -1500,9 +1510,9 @@ struct ConnectionBase {
     // `tls` above); io_uring leaves `tls` null and uses `tls_engine`.
     TlsEngine tls_engine;
     u8* tls_in_slice;  // ciphertext arriving from the network (recv lands here)
-    Buffer tls_in_buf;
+    SliceBuffer tls_in_buf;
     u8* tls_out_slice;  // ciphertext to send: handshake flights + encrypted app data
-    Buffer tls_out_buf;
+    SliceBuffer tls_out_buf;
     // A tls_out_buf send is in flight; the buffer cannot be reused until its CQE.
     bool tls_out_inflight;
     // Bytes the in-flight raw send covers. Read-ahead may append more ciphertext
@@ -1544,6 +1554,11 @@ struct ConnectionBase {
     // retained across fragmented depth-one reparses and consumed only by the
     // bounded exact local-response successor predicate.
     bool http1_pipeline_boundary_owners_settled;
+    // A response mutation may pin the pre-override request in send_buf. Such a
+    // snapshot reserves the retry prefix but is not replayable after rewriting.
+    bool retry_req_snapshot_replayable;
+    bool response_mutations_snapshotted;
+    bool req_malformed;  // true if request body is malformed (reject)
 
     void copy_http1_pipeline_state_from(const ConnectionBase& source) {
         pipeline_depth = source.pipeline_depth;
@@ -1561,9 +1576,9 @@ struct ConnectionBase {
     }
 
     // Body streaming state (proxy large body support)
-    u32 req_header_end;        // offset past request headers (\r\n\r\n)
-    u32 req_content_length;    // original Content-Length value (for send capping)
-    u32 req_initial_send_len;  // max bytes to send in initial upstream forward
+    decltype(HttpParser::header_end) req_header_end;  // offset past request headers (\r\n\r\n)
+    i64 req_content_length;    // original Content-Length value (for send capping)
+    i64 req_initial_send_len;  // max bytes to send in initial upstream forward
     // Idle-reuse retry snapshot length. When a request is forwarded to a REUSED
     // pooled upstream socket, recv_buf is reset at request-sent (so pipelined
     // downstream bytes read during the wait flow through pipeline_recover, and the
@@ -1576,12 +1591,6 @@ struct ConnectionBase {
     // [0, retry_req_send_len) instead of recv_buf. Reset at the per-request boundary
     // like the reuse flags.
     u32 retry_req_send_len;
-    // A response mutation may pin the pre-override request in send_buf. Such a
-    // snapshot still reserves the retry prefix for pipeline_stash layout, but it
-    // is not replayable when the upstream received rewritten request bytes.
-    bool retry_req_snapshot_replayable;
-    bool response_mutations_snapshotted;
-    bool req_malformed;  // true if request body is malformed (reject)
     // Non-zero when the explicit source request policy has rewritten recv_buf.
     // This is reset at the request boundary and is deliberately separate from
     // the route/config lifetime: the bytes are owned by this connection slice.
@@ -1672,7 +1681,7 @@ struct ConnectionBase {
         recv_buf.reset();
     }
 
-    void consume_request_receive_buffer(u32 count) {
+    void consume_request_receive_buffer(i64 count) {
         clear_raw_request_target_witness();
         recv_buf.consume(count);
     }
@@ -1702,23 +1711,24 @@ struct ConnectionBase {
             req_header_end > req_initial_send_len || !recv_buf.valid() || recv_buf.is_released())
             return invalid;
 
-        const u32 capacity = recv_buf.capacity();
+        const u32 capacity = recv_buf.capacity_u32();
         const u32 count = recv_buf.len();
         if (recv_slice == nullptr || recv_slice_capacity == 0 || capacity != recv_slice_capacity ||
             count > capacity || req_header_end > count || req_initial_send_len > count ||
             req_raw_target_offset >= req_header_end)
             return invalid;
-        const i64 target_end =
-            static_cast<i64>(req_raw_target_offset) + static_cast<i64>(req_raw_target_length);
-        if (target_end >= static_cast<i64>(req_header_end) ||
-            target_end > static_cast<i64>(count) || target_end > static_cast<i64>(capacity))
+        const i64 target_end = range_int{req_raw_target_offset}.template to<i64>() +
+                               range_int{req_raw_target_length}.template to<i64>();
+        if (target_end >= range_int{req_header_end}.template to<i64>() ||
+            target_end > range_int{count}.template to<i64>() ||
+            target_end > range_int{capacity}.template to<i64>())
             return invalid;
 
         const u8* base = recv_buf.data();
         const uintptr_t address = reinterpret_cast<uintptr_t>(base);
         uintptr_t address_end = 0;
         if (base != recv_slice || address < 4096 ||
-            __builtin_add_overflow(address, static_cast<uintptr_t>(capacity), &address_end))
+            !raw_byte_span_address_end(base, capacity, &address_end))
             return invalid;
 
         const char* method = nullptr;
@@ -1764,7 +1774,8 @@ struct ConnectionBase {
                 return invalid;
         }
         if (method == nullptr ||
-            req_raw_target_offset != static_cast<u32>(static_cast<i64>(method_length) + 1) ||
+            req_raw_target_offset !=
+                wrapping_add(range_int{method_length}.template to<u32>(), u32{1}) ||
             method_length >= req_header_end || base[method_length] != ' ')
             return invalid;
         for (u32 i = 0; i < method_length; i++) {
@@ -1776,17 +1787,20 @@ struct ConnectionBase {
         // Bounds above are proven before these bytes are examined.
         const bool h10 = req_http_version == static_cast<u8>(HttpVersion::Http10);
         const bool h11 = req_http_version == static_cast<u8>(HttpVersion::Http11);
-        if ((!h10 && !h11) || base[static_cast<i64>(req_raw_target_offset) - 1] != ' ' ||
+        if ((!h10 && !h11) ||
+            base[range_int{req_raw_target_offset}.template to<i64>() - 1] != ' ' ||
             base[req_raw_target_offset] != '/' || base[target_end] != ' ' ||
-            target_end + 11 > static_cast<i64>(req_header_end) || base[target_end + 1] != 'H' ||
-            base[target_end + 2] != 'T' || base[target_end + 3] != 'T' ||
-            base[target_end + 4] != 'P' || base[target_end + 5] != '/' ||
-            base[target_end + 6] != '1' || base[target_end + 7] != '.' ||
+            target_end + 11 > range_int{req_header_end}.template to<i64>() ||
+            base[target_end + 1] != 'H' || base[target_end + 2] != 'T' ||
+            base[target_end + 3] != 'T' || base[target_end + 4] != 'P' ||
+            base[target_end + 5] != '/' || base[target_end + 6] != '1' ||
+            base[target_end + 7] != '.' ||
             base[target_end + 8] != static_cast<u8>(h11 ? '1' : '0') ||
             base[target_end + 9] != '\r' || base[target_end + 10] != '\n')
             return invalid;
         return {RawRequestTargetWitnessState::Valid,
-                {reinterpret_cast<const char*>(base + static_cast<i64>(req_raw_target_offset)),
+                {reinterpret_cast<const char*>(base +
+                                               range_int{req_raw_target_offset}.template to<i64>()),
                  req_raw_target_length}};
     }
 
@@ -1798,17 +1812,20 @@ struct ConnectionBase {
         const u32 episode = req_metadata_episode;
         const RawRequestTargetWitnessResult witness = checked_raw_request_target();
         if (witness.state == RawRequestTargetWitnessState::Valid) {
-            if (witness.target.len == 0 ||
-                witness.target.len > kAccessLogObservedStrictH1TargetMax) {
+            if (witness.target.len.value() == 0 ||
+                witness.target.len.value() > kAccessLogObservedStrictH1TargetMax) {
                 access_log_target_snapshot.target_state = AccessLogTargetState::Invalid;
             } else {
                 const Str kTarget =
                     path_only ? access_log_target_path_prefix(witness.target) : witness.target;
-                access_log_target_snapshot.target_length = static_cast<u16>(kTarget.len);
-                if (kTarget.len > kAccessLogCompleteTargetMax) {
+                if (!kTarget.len.to(&access_log_target_snapshot.target_length)) {
+                    access_log_target_snapshot.target_state = AccessLogTargetState::Invalid;
+                    return;
+                }
+                if (kTarget.len.value() > kAccessLogCompleteTargetMax) {
                     access_log_target_snapshot.target_state = AccessLogTargetState::OverLimit;
                 } else {
-                    for (u32 i = 0; i < kTarget.len; i++)
+                    for (i64 i = 0; i < kTarget.len.value(); i++)
                         access_log_target_snapshot.path[i] = kTarget.ptr[i];
                     access_log_target_snapshot.target_state = AccessLogTargetState::Complete;
                 }
@@ -1852,7 +1869,7 @@ struct ConnectionBase {
     bool req_upgrade_is_websocket;   // the request Upgrade list offered "websocket"
     bool resp_upgrade_is_websocket;  // the backend 101 selected "websocket" (gates terminate)
     BodyMode req_body_mode;
-    u32 req_body_remaining;          // bytes left for request body (Content-Length)
+    i64 req_body_remaining;          // bytes left for request body (Content-Length)
     ChunkedParser req_chunk_parser;  // for chunked request body end detection
     // True once any request-body byte has started streaming upstream (recv_buf is
     // reset + refilled with body chunks, so the original headers+body are gone).
@@ -1860,9 +1877,9 @@ struct ConnectionBase {
     // reused-socket retry predicate refuses it. Reset at the per-request boundary.
     bool req_body_streamed;
     BodyMode resp_body_mode;
-    u32 resp_body_remaining;          // bytes left for Content-Length mode
+    i64 resp_body_remaining;          // bytes left for Content-Length mode
     ChunkedParser resp_chunk_parser;  // for chunked mode end detection
-    u32 resp_body_sent;               // total response body bytes sent (for access log)
+    i64 resp_body_sent;               // total response body bytes sent (for access log)
     u32 upstream_send_len;            // bytes from upstream_recv_buf in current client send
 
     // io_uring multishot recv tracking: true while the multishot SQE is
@@ -1973,10 +1990,10 @@ struct ConnectionBase {
     // Access-log metadata captured from the request/peer.
     u8 req_method;
     // Raw HTTP/1 request bytes received downstream and assigned to this request boundary.
-    u32 downstream_req_size;
+    i64 downstream_req_size;
     // Internal request/upstream-policy length bookkeeping; not the preserved downstream access
     // size or actual partial-send telemetry.
-    u32 req_size;
+    i64 req_size;
     u32 peer_addr;
     u16 peer_port;
     char routing_host_bytes[254]{};
@@ -2054,10 +2071,10 @@ struct ConnectionBase {
     // (the io_uring loop trims their dirty pages once idle for a few seconds).
     u8* recv_slice;
     // Last actual origin write, used only by the opt-in upload idle timeout.
-    u64 upstream_write_idle_progress_us = 0;
+    i64 upstream_write_idle_progress_us = 0;
     u8* send_slice;
-    Buffer recv_buf;
-    Buffer send_buf;
+    SliceBuffer recv_buf;
+    SliceBuffer send_buf;
     // JSON results own slices until the request completes. Never point a
     // pending response at a thread-local helper workspace.
     SliceArena json_arena{};
@@ -2083,7 +2100,7 @@ struct ConnectionBase {
     // 3. Client Recv during response streaming polluting upstream body data
     // Lazy-allocated: only proxy connections pay the cost.
     u8* upstream_recv_slice;
-    Buffer upstream_recv_buf;
+    SliceBuffer upstream_recv_buf;
     ResponseBodyChain response_body_tail{};
     ChainDirectRecvOwner chain_direct_recv_owner{};
     RelayOwner relay_owner{};
@@ -2114,19 +2131,18 @@ struct ConnectionBase {
     }
     BufferedSendVector response_send_vector{};
     // Only chain-owned committed bytes may cross a node boundary in one send.
-    u32 buffered_response_send_span_size() const {
-        const u32 first = buffered_response_front_size();
+    [[nodiscard]] i64 buffered_response_send_span_size() const {
+        const i64 first = buffered_response_front_size();
         if (tls_active || upstream_recv_buf.len() != 0 ||
             response_read_deadline_buffering != ForwardResponseBufferingMode::Bounded ||
             response_body_tail.head == nullptr || response_body_tail.head->next == nullptr)
             return first;
         const auto* next = response_body_tail.head->next;
-        const u32 second =
-            static_cast<u32>(static_cast<i64>(next->len) - static_cast<i64>(next->offset));
-        return static_cast<u32>(static_cast<i64>(first) + static_cast<i64>(second));
+        const i64 second = (range_int{next->len} - range_int{next->offset}).value();
+        return first + second;
     }
     bool buffered_response_send_range_is_valid(u32 len) const {
-        const u32 first = buffered_response_front_size();
+        const i64 first = buffered_response_front_size();
         if (len <= first) return true;
         if (len > buffered_response_send_span_size() || response_body_tail.head == nullptr ||
             response_body_tail.head->next == nullptr || upstream_recv_buf.len() != 0)
@@ -2134,17 +2150,17 @@ struct ConnectionBase {
         const auto* next = response_body_tail.head->next;
         return response_send_vector.first_source == buffered_response_data() &&
                response_send_vector.second_source ==
-                   ResponseBodyChain::payload(next) + static_cast<i64>(next->offset) &&
+                   ResponseBodyChain::payload(next) + range_int{next->offset}.template to<i64>() &&
                response_send_vector.first_size == first && response_send_vector.total_size == len;
     }
-    u32 buffered_response_len() const {
-        return static_cast<u32>(static_cast<i64>(upstream_recv_buf.len()) +
-                                static_cast<i64>(response_body_tail.size));
+    [[nodiscard]] i64 buffered_response_len() const {
+        const i64 prefix = upstream_recv_buf.len();
+        return prefix + response_body_tail.size;
     }
     const u8* buffered_response_data() const {
         return upstream_recv_buf.len() ? upstream_recv_buf.data() : response_body_tail.data();
     }
-    u32 buffered_response_front_size() const {
+    [[nodiscard]] i64 buffered_response_front_size() const {
         return upstream_recv_buf.len() ? upstream_recv_buf.len() : response_body_tail.front_size();
     }
 
@@ -2206,7 +2222,7 @@ struct ConnectionBase {
     void reset() {
         // Loop retirement must release this CPU-only slice before slot reuse.
         if (ws_handshake_slice != nullptr || ws_handshake_phase != WsHandshakePhase::None)
-            __builtin_trap();
+            RUT_TRAP("Connection %u reset before releasing its WebSocket handshake slice", id);
         json_arena.destroy();
         jit_response_body = {};
         jit_response_body_valid = false;
@@ -2351,8 +2367,8 @@ struct ConnectionBase {
         ws_forward_text_count = 0;
         ws_c2u.reset();
         ws_u2c.reset();
-        ws_c2u.message_len = 0;
-        ws_u2c.message_len = 0;
+        ws_c2u.message_len = {};
+        ws_u2c.message_len = {};
         ws_c2u_msg = nullptr;
         ws_u2c_msg = nullptr;
         ws_c2u_out = nullptr;

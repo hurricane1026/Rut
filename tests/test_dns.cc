@@ -144,7 +144,7 @@ struct Peer {
 int resolve(DnsResolver& r, DnsQuery& q, u16 port, u64& expires, u64 epoch = 1) {
     for (u32 i = 0; i < 1500; ++i) {
         const int status = r.resolve(
-            q, "cache.example", htonl(INADDR_LOOPBACK), port, epoch, jwt_monotonic_ms(), expires);
+            q, "cache.example", htonl(INADDR_LOOPBACK), port, epoch, jwt_monotonic_ms(), &expires);
         if (status) return status;
         usleep(1000);
     }
@@ -165,6 +165,37 @@ NetReply call(NetClientWorker& w,
     return {};
 }
 }  // namespace
+TEST(dns, resolver_rejects_host_larger_than_query_storage) {
+    DnsResolver resolver{};
+    DnsQuery query{};
+    char host[255]{};
+    memset(host, 'a', sizeof(host) - 1);
+    u64 expires = 0;
+    CHECK_EQ(resolver.resolve(query, host, 0, 0, 1, 1, &expires), -1);
+    CHECK_EQ(query.phase, 0u);
+    CHECK_EQ(query.valid_until, 0u);
+    CHECK_EQ(expires, 0u);
+}
+
+TEST(dns, maximum_hostname_and_exact_question_capacity) {
+    char host[255]{};
+    memset(host, 'a', 254);
+    host[63] = host[127] = host[191] = host[253] = '.';
+    CHECK(dns_hostname(host));
+    CHECK_EQ(strlen(host), 253u);
+    u8 question[271]{};
+    CHECK_EQ(dns_question(host, 123, question, -1), 0);
+    CHECK_EQ(dns_question(host, 123, question, 1LL << 32), 0);
+    DnsResult invalid;
+    CHECK(dns_answer(question, -1, host, 123, invalid) == DnsAnswer::Invalid);
+    CHECK(dns_answer(question, 1LL << 32, host, 123, invalid) == DnsAnswer::Invalid);
+    CHECK_EQ(dns_question(host, 123, question, sizeof(question) - 1), 0u);
+    CHECK_EQ(dns_question(host, 123, question, sizeof(question)), sizeof(question));
+
+    host[253] = 'a';
+    CHECK(!dns_hostname(host));
+}
+
 TEST(dns, hostname_policy_normalizes_and_rejects_ambiguous_or_dynamic_targets) {
     NetEndpoint e;
     CHECK(net_endpoint(
@@ -194,7 +225,9 @@ TEST(dns, hostname_policy_normalizes_and_rejects_ambiguous_or_dynamic_targets) {
 }
 TEST(dns, parser_binds_id_question_and_owner_and_rejects_bad_compression) {
     u8 packet[512]{};
-    const u32 n = dns_question("cache.example", 123, packet, sizeof(packet));
+    range_int<0, sizeof(packet) + 1> question_size;
+    REQUIRE(question_size.try_set(dns_question("cache.example", 123, packet, sizeof(packet))));
+    const auto n = question_size.to<decltype(DnsQuery::question_size)>();
     REQUIRE(n > 12);
     const u32 len = response(packet, n);
     DnsResult result;
@@ -213,7 +246,9 @@ TEST(dns, parser_binds_id_question_and_owner_and_rejects_bad_compression) {
 }
 TEST(dns, parser_cname_reordering_ttl_and_unrelated_glue) {
     u8 packet[512]{};
-    const u32 n = dns_question("cache.example", 9, packet, sizeof(packet));
+    range_int<0, sizeof(packet) + 1> question_size;
+    REQUIRE(question_size.try_set(dns_question("cache.example", 9, packet, sizeof(packet))));
+    const auto n = question_size.to<decltype(DnsQuery::question_size)>();
     // A for alias.example precedes CNAME cache.example -> alias.example.
     put(packet + 2, 0x8180);
     put(packet + 6, 2);
@@ -384,7 +419,9 @@ int main(int argc, char** argv) {
 
 TEST(dns, distinct_address_overflow_is_reported_without_counting_duplicates) {
     u8 packet[512]{};
-    const u32 question = dns_question("cache.example", 7, packet, sizeof(packet));
+    range_int<0, sizeof(packet) + 1> question_size;
+    REQUIRE(question_size.try_set(dns_question("cache.example", 7, packet, sizeof(packet))));
+    const auto question = question_size.to<decltype(DnsQuery::question_size)>();
     REQUIRE(question > 0);
     u32 end = question;
     const u8 record[] = {0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 127, 0, 0, 1};

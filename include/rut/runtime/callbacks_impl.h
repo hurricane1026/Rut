@@ -1,6 +1,9 @@
 #pragma once
 
+#include "rut/common/byte_span.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/forward_target.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/access_log_live_producer.h"
@@ -12,6 +15,7 @@
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/connection_capacity.h"
 #include "rut/runtime/consistent_hash.h"
+#include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_cache_connection.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/io_event.h"
@@ -106,9 +110,8 @@ inline void record_backend_result(u16 upstream_id, u32 backend_idx, bool success
     if (h->fails < 0xffff) h->fails++;
     if (h->fails >= kBackendFailThreshold) {
         u64 eject_until = 0;
-        h->eject_until_us = __builtin_add_overflow(now_us, kBackendEjectCooldownUs, &eject_until)
-                                ? ~u64{0}
-                                : eject_until;
+        h->eject_until_us =
+            add_overflow(now_us, kBackendEjectCooldownUs, &eject_until) ? ~u64{0} : eject_until;
     }
 }
 
@@ -396,12 +399,13 @@ inline bool upstream_capacity_available(const UpstreamTarget& target, u16 uid, u
     i64 configured = 0;
     i64 healthy = 0;
     for (u32 i = 0; i < target.addr_count; ++i) {
-        configured += static_cast<i64>(target.weights[i]);
+        configured += range_int{target.weights[i]}.template to<i64>();
         if (backend_initially_ready(target, uid, i) && !backend_ejected(uid, i, now))
-            healthy += static_cast<i64>(target.weights[i]);
+            healthy += range_int{target.weights[i]}.template to<i64>();
     }
     return configured != 0 &&
-           healthy * 100 >= configured * static_cast<i64>(target.minimum_healthy_weight_percent);
+           healthy * 100 >=
+               configured * range_int{target.minimum_healthy_weight_percent}.template to<i64>();
 }
 
 // Choose the regular tier while any enabled, ready and healthy regular target
@@ -463,7 +467,7 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
     }
     if (strict && !upstream_capacity_available(target, uid, now)) return count;
     auto& state = cfg->backend_selection[shard];
-    const u32 site_index = static_cast<u32>(static_cast<i64>(spec.site) - 1);
+    const u32 site_index = wrapping_sub(range_int{spec.site}.template to<u32>(), u32{1});
     auto& cursor = state.cursor[site_index];
     const auto& weights = cfg->upstreams[uid].weights;
     bool any_healthy = false;
@@ -483,8 +487,8 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
         if ((strict || any_healthy) && backend_ejected(uid, i, now)) continue;
         // Compare exact active/weight ratios without division or narrowing.
         if (spec.policy == LoadBalancePolicy::LeastRequests && best != count) {
-            const u64 lhs = static_cast<u64>(state.active[uid][i]) * weights[best];
-            const u64 rhs = static_cast<u64>(state.active[uid][best]) * weights[i];
+            const i64 lhs = range_int{state.active[uid][i]}.template to<i64>() * weights[best];
+            const i64 rhs = range_int{state.active[uid][best]}.template to<i64>() * weights[i];
             if (lhs > rhs) continue;
             if (lhs < rhs) eligible = 0;
         }
@@ -508,11 +512,19 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
         if ((eligible & (1u << i)) == 0) continue;
         // Eight u16 weights total at most 524280; the maintained i32 credits
         // therefore remain representable after each bounded update.
-        current[i] = static_cast<i32>(static_cast<i64>(current[i]) + static_cast<i64>(weights[i]));
-        total += static_cast<i64>(weights[i]);
+        if (!(range_int{current[i]} + range_int{weights[i]}).to(&current[i])) return count;
+        total += range_int{weights[i]}.template to<i64>();
         if (best == count || current[i] > current[best]) best = i;
     }
-    current[best] = static_cast<i32>(static_cast<i64>(current[best]) - total);
+    constexpr i64 kMaxWeight = UINT16_MAX;
+    constexpr i64 kMaxWeightedTotal =
+        (range_constant<UpstreamTarget::kMaxBackends>() * range_constant<kMaxWeight>() +
+         range_constant<1>())
+            .value();
+    range_int<0, kMaxWeightedTotal> bounded_total;
+    if (!bounded_total.try_set(total) ||
+        !(range_int{current[best]} - bounded_total).to(&current[best]))
+        return count;
     cursor = static_cast<u16>((static_cast<i32>(best) + 1) % static_cast<i32>(count));
     return best;
 }
@@ -560,7 +572,8 @@ inline u32 format_probe_host(char* out, const struct sockaddr_in& addr) {
         port = static_cast<u16>(port / 10);
     }
     for (u32 i = 0; i < t; i++)
-        out[w++] = tmp[static_cast<u32>(static_cast<i64>(t) - 1 - static_cast<i64>(i))];
+        out[w++] = tmp[wrapping_sub(wrapping_sub(range_int{t}.template to<u32>(), u32{1}),
+                                    range_int{i}.template to<u32>())];
     return w;
 }
 
@@ -568,7 +581,7 @@ inline u32 format_probe_host(char* out, const struct sockaddr_in& addr) {
 // User-Agent: rut-healthcheck\r\n\r\n` into the connection-owned recv_buf (a
 // probe never receives client bytes, so recv_buf is free for the request).
 inline bool build_probe_request(Connection& conn, const UpstreamTarget& target, u32 backend_idx) {
-    Buffer& buf = conn.recv_buf;
+    auto& buf = conn.recv_buf;
     static constexpr char kGet[] = "GET ";
     static constexpr char kProto[] = " HTTP/1.1\r\nHost: ";
     static constexpr char kTail[] = "\r\nConnection: close\r\nUser-Agent: rut-healthcheck\r\n";
@@ -576,48 +589,62 @@ inline bool build_probe_request(Connection& conn, const UpstreamTarget& target, 
     static constexpr char kCrLf[] = "\r\n";
     char host[24];
     constexpr i64 kSeparators =
-        static_cast<i64>(sizeof(kColon)) - 1 + static_cast<i64>(sizeof(kCrLf)) - 1;
-    static_assert(static_cast<i64>(sizeof(kGet)) - 1 + static_cast<i64>(sizeof(target.hc_path)) -
-                      1 + static_cast<i64>(sizeof(kProto)) - 1 +
-                      static_cast<i64>(sizeof(target.hc_host)) - 1 +
-                      static_cast<i64>(sizeof(kTail)) - 1 + static_cast<i64>(sizeof(kCrLf)) - 1 +
-                      static_cast<i64>(ActiveHealthHeaders::kMaxCount) *
-                          (static_cast<i64>(ActiveHealthHeaders::kMaxName) +
-                           static_cast<i64>(ActiveHealthHeaders::kMaxValue) + kSeparators) <=
-                  static_cast<i64>(SlicePool::kSliceSize));
+        range_int<(sizeof(kColon)), __int128_t{(sizeof(kColon))} + 1>{}.template to<i64>() - 1 +
+        range_int<(sizeof(kCrLf)), __int128_t{(sizeof(kCrLf))} + 1>{}.template to<i64>() - 1;
+    static_assert(
+        range_int<(sizeof(kGet)), __int128_t{(sizeof(kGet))} + 1>{}.template to<i64>() - 1 +
+            range_int<(sizeof(target.hc_path)), __int128_t{(sizeof(target.hc_path))} + 1>{}
+                .template to<i64>() -
+            1 + range_int<(sizeof(kProto)), __int128_t{(sizeof(kProto))} + 1>{}.template to<i64>() -
+            1 +
+            range_int<(sizeof(target.hc_host)), __int128_t{(sizeof(target.hc_host))} + 1>{}
+                .template to<i64>() -
+            1 + range_int<(sizeof(kTail)), __int128_t{(sizeof(kTail))} + 1>{}.template to<i64>() -
+            1 + range_int<(sizeof(kCrLf)), __int128_t{(sizeof(kCrLf))} + 1>{}.template to<i64>() -
+            1 +
+            range_int{ActiveHealthHeaders::kMaxCount}.template to<i64>() *
+                (range_int{ActiveHealthHeaders::kMaxName}.template to<i64>() +
+                 range_int{ActiveHealthHeaders::kMaxValue}.template to<i64>() + kSeparators) <=
+        range_int{SlicePool::kSliceSize}.template to<i64>());
     static_assert(sizeof(host) <= sizeof(target.hc_host));
     // Buffer::write can truncate; preflight against the actual available capacity.
     const i64 host_bytes =
-        target.hc_host_len ? static_cast<i64>(target.hc_host_len) : static_cast<i64>(sizeof(host));
-    i64 required = static_cast<i64>(sizeof(kGet)) - 1 +
-                   static_cast<i64>(target.hc_path_len ? target.hc_path_len : 1) +
-                   static_cast<i64>(sizeof(kProto)) - 1 + host_bytes +
-                   static_cast<i64>(sizeof(kTail)) - 1 + static_cast<i64>(sizeof(kCrLf)) - 1;
+        target.hc_host_len
+            ? range_int{target.hc_host_len}.template to<i64>()
+            : range_int<(sizeof(host)), __int128_t{(sizeof(host))} + 1>{}.template to<i64>();
+    i64 required =
+        range_int<(sizeof(kGet)), __int128_t{(sizeof(kGet))} + 1>{}.template to<i64>() - 1 +
+        range_int{target.hc_path_len ? target.hc_path_len : 1}.template to<i64>() +
+        range_int<(sizeof(kProto)), __int128_t{(sizeof(kProto))} + 1>{}.template to<i64>() - 1 +
+        host_bytes +
+        range_int<(sizeof(kTail)), __int128_t{(sizeof(kTail))} + 1>{}.template to<i64>() - 1 +
+        range_int<(sizeof(kCrLf)), __int128_t{(sizeof(kCrLf))} + 1>{}.template to<i64>() - 1;
     for (u32 i = 0; i < target.hc_headers.count; ++i)
-        required += static_cast<i64>(target.hc_headers.entries[i].name_len) +
-                    static_cast<i64>(target.hc_headers.entries[i].value_len) + kSeparators;
-    if (required > static_cast<i64>(buf.write_avail())) return false;
-    buf.write(reinterpret_cast<const u8*>(kGet), sizeof(kGet) - 1);
+        required += range_int{target.hc_headers.entries[i].name_len}.template to<i64>() +
+                    range_int{target.hc_headers.entries[i].value_len}.template to<i64>() +
+                    kSeparators;
+    if (required > range_int{buf.write_avail()}.template to<i64>()) return false;
+    buf.append_up_to_capacity(reinterpret_cast<const u8*>(kGet), sizeof(kGet) - 1);
     if (target.hc_path_len > 0)
-        buf.write(reinterpret_cast<const u8*>(target.hc_path), target.hc_path_len);
+        buf.append_up_to_capacity(reinterpret_cast<const u8*>(target.hc_path), target.hc_path_len);
     else
-        buf.write(reinterpret_cast<const u8*>("/"), 1);
-    buf.write(reinterpret_cast<const u8*>(kProto), sizeof(kProto) - 1);
+        buf.append_up_to_capacity(reinterpret_cast<const u8*>("/"), 1);
+    buf.append_up_to_capacity(reinterpret_cast<const u8*>(kProto), sizeof(kProto) - 1);
     if (target.hc_host_len) {
-        buf.write(reinterpret_cast<const u8*>(target.hc_host), target.hc_host_len);
+        buf.append_up_to_capacity(reinterpret_cast<const u8*>(target.hc_host), target.hc_host_len);
     } else {
         const u32 kHostLen = format_probe_host(host, target.addrs[backend_idx]);
-        buf.write(reinterpret_cast<const u8*>(host), kHostLen);
+        buf.append_up_to_capacity(reinterpret_cast<const u8*>(host), kHostLen);
     }
-    buf.write(reinterpret_cast<const u8*>(kTail), sizeof(kTail) - 1);
+    buf.append_up_to_capacity(reinterpret_cast<const u8*>(kTail), sizeof(kTail) - 1);
     for (u32 i = 0; i < target.hc_headers.count; ++i) {
         const auto& entry = target.hc_headers.entries[i];
-        buf.write(reinterpret_cast<const u8*>(entry.name), entry.name_len);
-        buf.write(reinterpret_cast<const u8*>(kColon), sizeof(kColon) - 1);
-        buf.write(reinterpret_cast<const u8*>(entry.value), entry.value_len);
-        buf.write(reinterpret_cast<const u8*>(kCrLf), sizeof(kCrLf) - 1);
+        buf.append_up_to_capacity(reinterpret_cast<const u8*>(entry.name), entry.name_len);
+        buf.append_up_to_capacity(reinterpret_cast<const u8*>(kColon), sizeof(kColon) - 1);
+        buf.append_up_to_capacity(reinterpret_cast<const u8*>(entry.value), entry.value_len);
+        buf.append_up_to_capacity(reinterpret_cast<const u8*>(kCrLf), sizeof(kCrLf) - 1);
     }
-    buf.write(reinterpret_cast<const u8*>(kCrLf), sizeof(kCrLf) - 1);
+    buf.append_up_to_capacity(reinterpret_cast<const u8*>(kCrLf), sizeof(kCrLf) - 1);
     return true;
 }
 
@@ -773,8 +800,8 @@ bool start_health_probe(Loop* loop, u16 upstream_idx, u32 backend_idx) {
     // io_uring reads the connect address after submission. Keep it in an owned,
     // otherwise unused send slice instead of borrowing a reloadable config.
     conn.send_buf.reset();
-    conn.send_buf.write(reinterpret_cast<const u8*>(&target.addrs[backend_idx]),
-                        sizeof(target.addrs[backend_idx]));
+    conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&target.addrs[backend_idx]),
+                                        sizeof(target.addrs[backend_idx]));
 
     conn.set_slots(nullptr, nullptr, nullptr, &on_probe_connected<Loop>);
     if (!loop->submit_connect(conn, conn.send_buf.data(), sizeof(target.addrs[backend_idx]))) {
@@ -895,13 +922,8 @@ void on_probe_response(void* lp, Connection& conn, IoEvent ev) {
             (target->hc_unhealthy_statuses.empty() && !target->hc_thresholds.classified()) ||
             status != ParseStatus::Complete || resp.status_code >= 200 || resp.status_code == 101)
             break;
-        const u32 remaining = static_cast<u32>(static_cast<i64>(conn.upstream_recv_buf.len()) -
-                                               static_cast<i64>(parser.header_end));
-        const u8* src = conn.upstream_recv_buf.data() + static_cast<i64>(parser.header_end);
-        conn.upstream_recv_buf.reset();
-        __builtin_memmove(conn.upstream_recv_buf.write_ptr(), src, remaining);
-        conn.upstream_recv_buf.commit(remaining);
-        if (remaining == 0) {
+        conn.upstream_recv_buf.consume(parser.header_end);
+        if (conn.upstream_recv_buf.len() == 0) {
             if (ev.result <= 0) break;
             if (!loop->submit_recv_upstream(conn)) free_probe_conn(loop, conn);
             return;
@@ -940,8 +962,9 @@ void on_probe_response(void* lp, Connection& conn, IoEvent ev) {
     free_probe_conn(loop, conn);
 }
 
-u8 map_log_method(HttpMethod method);
-u8 parse_log_method_fallback(const u8* data, u32 len, u32* method_len);
+// CONNECT and OPTIONS are the longest methods recognized by the fallback.
+using LogMethodLength = range_int<0, 8>;
+[[nodiscard]] u8 parse_log_method_fallback(const u8* data, i64 len, LogMethodLength* method_len);
 void capture_request_metadata(Connection& conn);
 
 template <typename Loop>
@@ -958,7 +981,7 @@ bool handle_configured_strict_local_response_in_scope(
     const RouteConfig* config,
     u16 policy_id,
     const RouteConfig::StrictLocalResponseView& view);
-u32 pipeline_leftover(const Connection& conn);
+[[nodiscard]] i64 pipeline_leftover(const Connection& conn);
 PipelineTransitionResult pipeline_transition_status(const Connection& conn);
 PipelineTransitionResult pipeline_advance(Connection& conn);
 PipelineTransitionResult pipeline_shift(Connection& conn);
@@ -997,26 +1020,22 @@ inline bool ordinary_local_response_request_boundary_reusable(const Connection& 
         // metadata.  Re-parse exactly its alleged body span so neither a
         // truncated terminal chunk nor successor bytes hidden beyond the real
         // terminal chunk can make a local response reusable.
-        const u8* body = conn.recv_buf.data() + static_cast<i64>(conn.req_header_end);
-        const u32 body_len = static_cast<u32>(static_cast<i64>(conn.req_initial_send_len) -
-                                              static_cast<i64>(conn.req_header_end));
+        const u8* body = conn.recv_buf.data() + range_int{conn.req_header_end}.template to<i64>();
+        const i64 body_len = conn.req_initial_send_len - range_int{conn.req_header_end}.value();
         if (body_len == 0) return false;
         ChunkedParser probe;
         probe.reset();
-        u32 offset = 0;
+        i64 offset = 0;
         while (offset < body_len) {
-            u32 consumed = 0;
-            u32 out_start = 0;
-            u32 out_len = 0;
+            i64 consumed = 0;
+            i64 out_start = 0;
+            i64 out_len = 0;
+            range_int<0, __int128_t{UINT32_MAX} + 1> remaining;
+            if (!remaining.try_set(body_len - offset)) return false;
             const ChunkStatus status =
-                probe.feed(body + static_cast<i64>(offset),
-                           static_cast<u32>(static_cast<i64>(body_len) - static_cast<i64>(offset)),
-                           &consumed,
-                           &out_start,
-                           &out_len);
-            if (static_cast<i64>(consumed) > static_cast<i64>(body_len) - static_cast<i64>(offset))
-                return false;
-            offset = static_cast<u32>(static_cast<i64>(offset) + static_cast<i64>(consumed));
+                probe.feed(body + offset, remaining.value(), &consumed, &out_start, &out_len);
+            if (consumed < 0 || consumed > remaining.value()) return false;
+            offset += consumed;
             if (status == ChunkStatus::Done)
                 return probe.state == ChunkedParser::State::Complete && offset == body_len;
             if (status == ChunkStatus::Error || consumed == 0) return false;
@@ -1033,10 +1052,11 @@ inline bool ordinary_local_response_request_boundary_reusable(const Connection& 
         return conn.req_body_mode == BodyMode::None && conn.req_body_remaining == 0 &&
                conn.req_initial_send_len == conn.req_header_end;
     }
-    const i64 exact_end =
-        static_cast<i64>(conn.req_header_end) + static_cast<i64>(conn.req_content_length);
+    range_int<0, __int128_t{UINT32_MAX} + 1> initial_send;
+    if (!initial_send.try_set(conn.req_initial_send_len)) return false;
+    const i64 body_len = (initial_send - range_int{conn.req_header_end}).value();
     return conn.req_body_mode == BodyMode::ContentLength && conn.req_body_remaining == 0 &&
-           exact_end == conn.req_initial_send_len;
+           conn.req_content_length == body_len;
 }
 
 // During the initial upstream connect, recv_buf can gain the remainder of the
@@ -1060,17 +1080,23 @@ inline bool refresh_initial_connect_request_boundary(Connection& conn) {
         request.has_upgrade_header || request.target_has_fragment ||
         request.method == HttpMethod::Unknown || map_log_method(request.method) != conn.req_method)
         return false;
-    const u32 body_len = static_cast<u32>(static_cast<i64>(conn.recv_buf.len()) -
-                                          static_cast<i64>(parser.header_end));
+    using BufferOffset = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    const auto kHeaderEnd = range_int{parser.header_end};
+    const auto kBufferedSize = range_int{conn.recv_buf.len()};
+    BufferOffset body_len;
+    if (!body_len.try_set((kBufferedSize - kHeaderEnd).value())) return false;
     if (request.has_content_length) {
         if (!request_content_length_identity_is_valid(request) ||
             request.content_length != conn.req_content_length || request.chunked ||
-            request.content_length > body_len)
+            request.content_length > body_len.value())
             return false;
+        range_int<0, __int128_t{UINT32_MAX} + 1> buffered_body;
+        if (!buffered_body.try_set(request.content_length)) return false;
+        const i64 initial_send_len = (range_int{parser.header_end} + buffered_body).value();
+        if (initial_send_len > conn.recv_buf.len()) return false;
         conn.req_body_mode = request.content_length == 0 ? BodyMode::None : BodyMode::ContentLength;
         conn.req_body_remaining = 0;
-        conn.req_initial_send_len = static_cast<u32>(static_cast<i64>(parser.header_end) +
-                                                     static_cast<i64>(request.content_length));
+        conn.req_initial_send_len = initial_send_len;
         conn.downstream_req_size = conn.req_initial_send_len;
         conn.req_size = conn.req_initial_send_len;
         conn.request_body_fully_buffered = true;
@@ -1079,31 +1105,32 @@ inline bool refresh_initial_connect_request_boundary(Connection& conn) {
     if (request.chunked) {
         ChunkedParser probe;
         probe.reset();
-        u32 pos = 0;
-        while (pos < body_len && probe.state != ChunkedParser::State::Complete) {
-            u32 consumed = 0, out_start = 0, out_len = 0;
-            const ChunkStatus status = probe.feed(
-                conn.recv_buf.data() + static_cast<i64>(parser.header_end) + static_cast<i64>(pos),
-                static_cast<u32>(static_cast<i64>(body_len) - static_cast<i64>(pos)),
-                &consumed,
-                &out_start,
-                &out_len);
-            if (static_cast<i64>(consumed) > static_cast<i64>(body_len) - static_cast<i64>(pos) ||
-                consumed == 0 || status == ChunkStatus::Error)
+        BufferOffset pos;
+        while (pos.value() < body_len.value() && probe.state != ChunkedParser::State::Complete) {
+            i64 consumed = 0, out_start = 0, out_len = 0;
+            BufferOffset remaining;
+            if (!remaining.try_set((body_len - pos).value())) return false;
+            const ChunkStatus status = probe.feed(conn.recv_buf.data() + (kHeaderEnd + pos).index(),
+                                                  remaining.value(),
+                                                  &consumed,
+                                                  &out_start,
+                                                  &out_len);
+            BufferOffset consumed_bytes;
+            if (!consumed_bytes.try_set(consumed) || consumed > remaining.value() ||
+                consumed == 0 || status == ChunkStatus::Error ||
+                !pos.try_set((pos + consumed_bytes).value()))
                 return false;
-            pos = static_cast<u32>(static_cast<i64>(pos) + static_cast<i64>(consumed));
         }
         if (probe.state != ChunkedParser::State::Complete) return false;
         conn.req_body_mode = BodyMode::Chunked;
         conn.req_body_remaining = 0;
         conn.req_chunk_parser = probe;
-        conn.req_initial_send_len =
-            static_cast<u32>(static_cast<i64>(parser.header_end) + static_cast<i64>(pos));
+        conn.req_initial_send_len = (kHeaderEnd + pos).value();
         conn.downstream_req_size = conn.req_initial_send_len;
         conn.req_size = conn.req_initial_send_len;
         return true;
     }
-    if (body_len != 0) return false;
+    if (body_len.value() != 0) return false;
     conn.req_body_mode = BodyMode::None;
     conn.req_body_remaining = 0;
     conn.req_initial_send_len = parser.header_end;
@@ -1229,35 +1256,39 @@ inline bool pre_route_strict_local_response_wire_is_admitted(const Connection& c
         parser.header_end != conn.recv_buf.len() || request.method == HttpMethod::Unknown ||
         route_method_key(request.method) != selected_method_key ||
         request.version != HttpVersion::Http11 || request.path.ptr == nullptr ||
-        request.path.len == 0 || request.path.ptr[0] != '/' || request.path_canon.ptr == nullptr ||
-        request.target_has_fragment || request.has_content_length ||
-        request.content_length_count != 0 || request.chunked ||
+        request.path.len.value() == 0 || request.path.ptr[0] != '/' ||
+        request.path_canon.ptr == nullptr || request.target_has_fragment ||
+        request.has_content_length || request.content_length_count != 0 || request.chunked ||
         request.transfer_encoding != RequestTransferEncoding::None || request.upgrade ||
         request.has_upgrade_header || !request.connection_close)
         return false;
-    for (u32 i = 0; i < request.path.len; i++)
+    for (i64 i = 0; i < request.path.len.value(); i++)
         if (request.path.ptr[i] == '?' || request.path.ptr[i] == '#') return false;
 
-    u32 host_count = 0;
-    u32 connection_count = 0;
-    for (u32 i = 0; i < request.header_count; i++) {
+    bool host_seen = false;
+    bool connection_seen = false;
+    for (i64 i = 0; i < request.header_count; i++) {
         const Header& header = request.headers[i];
-        if (http_header_name_eq_ci(header.name.ptr, header.name.len, "host", 4)) {
-            if (++host_count != 1 || header.value.len == 0) return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "connection", 10)) {
-            if (++connection_count != 1 || header.value.len != 5 ||
-                !http_header_name_eq_ci(header.value.ptr, header.value.len, "close", 5))
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "host", 4)) {
+            if (host_seen || header.value.len.value() == 0) return false;
+            host_seen = true;
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "connection", 10)) {
+            if (connection_seen || header.value.len.value() != 5 ||
+                !http_header_name_eq_ci(header.value.ptr, header.value.len.value(), "close", 5))
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "content-length", 14) ||
+            connection_seen = true;
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "content-length", 14) ||
                    http_header_name_eq_ci(
-                       header.name.ptr, header.name.len, "transfer-encoding", 17) ||
-                   http_header_name_eq_ci(header.name.ptr, header.name.len, "te", 2) ||
-                   http_header_name_eq_ci(header.name.ptr, header.name.len, "expect", 6) ||
-                   http_header_name_eq_ci(header.name.ptr, header.name.len, "upgrade", 7)) {
+                       header.name.ptr, header.name.len.value(), "transfer-encoding", 17) ||
+                   http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "te", 2) ||
+                   http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "expect", 6) ||
+                   http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "upgrade", 7)) {
             return false;
         }
     }
-    return host_count == 1 && connection_count == 1;
+    return host_seen && connection_seen;
 }
 
 inline bool pre_route_strict_local_response_request_is_admitted(const Connection& conn,
@@ -1323,28 +1354,31 @@ inline bool exact_strict_local_response_fresh_method_wire_is_admitted(
             ParseStatus::Complete ||
         parser.header_end != conn.recv_buf.len() || request.method != expected_raw_method ||
         request.version != HttpVersion::Http11 || request.path.ptr == nullptr ||
-        request.path.len == 0 || request.path.ptr[0] != '/' || request.path_canon.ptr == nullptr ||
-        request.has_content_length || request.content_length_count != 0 || request.chunked ||
+        request.path.len.value() == 0 || request.path.ptr[0] != '/' ||
+        request.path_canon.ptr == nullptr || request.has_content_length ||
+        request.content_length_count != 0 || request.chunked ||
         request.transfer_encoding != RequestTransferEncoding::None || request.upgrade ||
         request.has_upgrade_header || !request.connection_close)
         return false;
 
-    for (u32 i = 0; i < request.path.len; i++)
+    for (i64 i = 0; i < request.path.len.value(); i++)
         if (request.path.ptr[i] == '?' || request.path.ptr[i] == '#') return false;
 
-    u32 connection_count = 0;
-    for (u32 i = 0; i < request.header_count; i++) {
+    decltype(request.header_count) connection_count = 0;
+    for (decltype(request.header_count) i = 0; i < request.header_count; i++) {
         const Header& header = request.headers[i];
-        if (http_header_name_eq_ci(header.name.ptr, header.name.len, "connection", 10)) {
-            if (++connection_count != 1 || header.value.len != 5 ||
-                !http_header_name_eq_ci(header.value.ptr, header.value.len, "close", 5))
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "connection", 10)) {
+            if (connection_count != 0 || header.value.len.value() != 5 ||
+                !http_header_name_eq_ci(header.value.ptr, header.value.len.value(), "close", 5))
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "content-length", 14) ||
+            connection_count = 1;
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "content-length", 14) ||
                    http_header_name_eq_ci(
-                       header.name.ptr, header.name.len, "transfer-encoding", 17) ||
-                   http_header_name_eq_ci(header.name.ptr, header.name.len, "te", 2) ||
-                   http_header_name_eq_ci(header.name.ptr, header.name.len, "expect", 6) ||
-                   http_header_name_eq_ci(header.name.ptr, header.name.len, "upgrade", 7)) {
+                       header.name.ptr, header.name.len.value(), "transfer-encoding", 17) ||
+                   http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "te", 2) ||
+                   http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "expect", 6) ||
+                   http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "upgrade", 7)) {
             return false;
         }
     }
@@ -1500,9 +1534,9 @@ void format_response_with_body(Connection& conn,
 // no effective header remains to suppress the normal text/plain default.
 struct ResponseHeaderKV {
     const char* key_data;
-    u32 key_len;
+    i64 key_len;
     const char* value_data;
-    u32 value_len;
+    i64 value_len;
 };
 // `headers_only` omits the successful-response body, for either staged-body
 // ownership or HEAD; `fallback_headers_only` carries HEAD semantics into overflow.
@@ -1520,13 +1554,14 @@ bool format_response_with_body_and_headers(Connection& conn,
                                            HttpVersion response_version = HttpVersion::Http11);
 
 inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, u16 policy_id);
-inline bool materialize_request_target_transform(Connection& conn, const RouteConfig& config);
-inline bool build_redirect_response(const Connection& conn,
-                                    const RouteConfig& config,
-                                    u16 policy_id,
-                                    u8* out,
-                                    u32 out_cap,
-                                    u32* out_len);
+[[nodiscard]] inline bool materialize_request_target_transform(Connection& conn,
+                                                               const RouteConfig& config);
+[[nodiscard]] inline bool build_redirect_response(const Connection& conn,
+                                                  const RouteConfig& config,
+                                                  u16 policy_id,
+                                                  u8* out,
+                                                  i64 out_cap,
+                                                  i64* out_len);
 inline bool stage_redirect_response(Connection& conn, const RouteConfig& config, u16 policy_id);
 enum class RequestPolicyBodyState : u8 { Invalid, Complete, Waiting };
 RequestPolicyBodyState inspect_request_policy_body(const Connection& conn, u16 policy_id);
@@ -1621,28 +1656,29 @@ inline bool inspect_response_read_deadline_coalesced_get_phase1(const Connection
     ParsedRequest request;
     parser.reset();
     request.reset();
-    if (parser.parse(conn.recv_buf.data(), conn.req_initial_send_len, &request) !=
+    if (parser.parse(conn.recv_buf.data(), conn.req_header_end, &request) !=
             ParseStatus::Complete ||
         parser.header_end != conn.req_initial_send_len || request.method != HttpMethod::GET ||
         request.version != HttpVersion::Http11 || request.path.ptr == nullptr ||
-        request.path.len == 0 || request.path.ptr[0] != '/' || request.has_content_length ||
+        request.path.len.value() == 0 || request.path.ptr[0] != '/' || request.has_content_length ||
         request.chunked || request.upgrade || request.has_upgrade_header)
         return false;
-    u32 host_count = 0;
-    u32 connection_count = 0;
-    for (u32 i = 0; i < request.header_count; ++i) {
+    decltype(request.header_count) host_count = 0;
+    decltype(request.header_count) connection_count = 0;
+    for (decltype(request.header_count) i = 0; i < request.header_count; ++i) {
         const Header& header = request.headers[i];
         const Str name = header.name;
-        if (http_header_name_eq_ci(name.ptr, name.len, "host", 4)) {
-            if (++host_count > 1 || header.value.len == 0) return false;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "connection", 10)) {
+        if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
+            if (host_count != 0 || header.value.len.value() == 0) return false;
+            host_count = 1;
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "connection", 10)) {
             if (!request_connection_field_restates_default_persistence(header, &connection_count))
                 return false;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "content-length", 14) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "transfer-encoding", 17) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "te", 2) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "expect", 6) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "upgrade", 7)) {
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "content-length", 14) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "transfer-encoding", 17) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "te", 2) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "expect", 6) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "upgrade", 7)) {
             return false;
         }
     }
@@ -1669,40 +1705,42 @@ inline bool inspect_response_read_deadline_fixed_upload_request(
         route_method_key(request.method) !=
             route_method_key(static_cast<LogHttpMethod>(conn.req_method)) ||
         request.version != HttpVersion::Http11 || request.path.ptr == nullptr ||
-        request.path.len == 0 || request.path.ptr[0] != '/' || !request.has_content_length ||
-        request.content_length == 0 || request.chunked || request.upgrade ||
-        request.has_upgrade_header)
+        request.path.len.value() == 0 || request.path.ptr[0] != '/' ||
+        !request.has_content_length || request.content_length == 0 || request.chunked ||
+        request.upgrade || request.has_upgrade_header)
         return false;
-    u32 host_count = 0;
-    u32 content_length_count = 0;
-    u32 connection_count = 0;
+    decltype(request.header_count) host_count = 0;
+    decltype(request.header_count) content_length_count = 0;
+    decltype(request.header_count) connection_count = 0;
     const bool options = conn.req_method == static_cast<u8>(LogHttpMethod::Options);
-    for (u32 i = 0; i < request.header_count; ++i) {
+    for (decltype(request.header_count) i = 0; i < request.header_count; ++i) {
         const Header& header = request.headers[i];
         const Str name = header.name;
-        if (http_header_name_eq_ci(name.ptr, name.len, "host", 4)) {
-            if (++host_count > 1 || header.value.len == 0) return false;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "content-length", 14)) {
-            if (++content_length_count > 1) return false;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "connection", 10)) {
+        if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
+            if (host_count != 0 || header.value.len.value() == 0) return false;
+            host_count = 1;
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "content-length", 14)) {
+            if (content_length_count != 0) return false;
+            content_length_count = 1;
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "connection", 10)) {
             if (!request_connection_field_restates_default_persistence(header, &connection_count))
                 return false;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "transfer-encoding", 17) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "te", 2) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "expect", 6) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "upgrade", 7) ||
-                   (options && (http_header_name_eq_ci(name.ptr, name.len, "max-forwards", 12) ||
-                                http_header_name_eq_ci(name.ptr, name.len, "origin", 6) ||
-                                (name.len >= 15 &&
-                                 http_header_name_eq_ci(name.ptr, 15, "access-control-", 15))))) {
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "transfer-encoding", 17) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "te", 2) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "expect", 6) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "upgrade", 7) ||
+                   (options &&
+                    (http_header_name_eq_ci(name.ptr, name.len.value(), "max-forwards", 12) ||
+                     http_header_name_eq_ci(name.ptr, name.len.value(), "origin", 6) ||
+                     (name.len.value() >= 15 &&
+                      http_header_name_eq_ci(name.ptr, 15, "access-control-", 15))))) {
             return false;
         }
     }
-    const i64 total =
-        static_cast<i64>(parser.header_end) + static_cast<i64>(request.content_length);
+    const i64 total = range_int{parser.header_end}.template to<i64>() + (request.content_length);
     if (host_count != 1 || content_length_count != 1 ||
         total > static_cast<i64>(conn.recv_buf.capacity()) ||
-        static_cast<i64>(conn.recv_buf.len()) > total)
+        range_int{conn.recv_buf.len()}.template to<i64>() > total)
         return false;
     out->header_end = parser.header_end;
     out->content_length = request.content_length;
@@ -1780,11 +1818,11 @@ inline bool response_read_deadline_fixed_upload_route_stable(const Connection& c
         conn.request_body_fully_buffered || conn.req_body_streamed)
         return false;
     if (conn.recv_buf.len() < proof.raw_header_end) return false;
-    const u32 buffered_body = static_cast<u32>(static_cast<i64>(conn.recv_buf.len()) -
-                                               static_cast<i64>(proof.raw_header_end));
+    const u32 buffered_body = wrapping_sub(range_int{conn.recv_buf.len()}.template to<u32>(),
+                                           range_int{proof.raw_header_end}.template to<u32>());
     if (buffered_body > proof.raw_content_length ||
-        conn.req_body_remaining != static_cast<u32>(static_cast<i64>(proof.raw_content_length) -
-                                                    static_cast<i64>(buffered_body)))
+        conn.req_body_remaining != range_int{proof.raw_content_length}.template to<i64>() -
+                                       range_int{buffered_body}.template to<i64>())
         return false;
     return !require_complete ||
            (conn.recv_buf.len() == proof.raw_total_length && conn.req_body_remaining == 0);
@@ -1827,7 +1865,8 @@ bool prepare_response_read_deadline_preflight_for_mode(Loop* loop,
             loop->close_conn(conn);
             return false;
         }
-        const auto& bundle = config->policy_bundles[static_cast<u32>(static_cast<i64>(id) - 1)];
+        const auto& bundle =
+            config->policy_bundles[wrapping_sub(range_int{id}.template to<u32>(), u32{1})];
         const bool complete_buffering =
             forward_response_buffering_uses_content_length_machinery(bundle.response_buffering);
         if (!forward_response_buffering_mode_valid(bundle.response_buffering)) {
@@ -1847,12 +1886,12 @@ bool prepare_response_read_deadline_preflight_for_mode(Loop* loop,
             loop->close_conn(conn);
             return false;
         }
-        const auto& response = config->response_policies[static_cast<u32>(
-            static_cast<i64>(bundle.response_policy_id) - 1)];
-        const auto& failure = config->failure_policies[static_cast<u32>(
-            static_cast<i64>(bundle.failure_policy_id) - 1)];
-        const auto& timeout = config->failure_policies[static_cast<u32>(
-            static_cast<i64>(bundle.timeout_failure_policy_id) - 1)];
+        const auto& response = config->response_policies[wrapping_sub(
+            range_int{bundle.response_policy_id}.template to<u32>(), u32{1})];
+        const auto& failure = config->failure_policies[wrapping_sub(
+            range_int{bundle.failure_policy_id}.template to<u32>(), u32{1})];
+        const auto& timeout = config->failure_policies[wrapping_sub(
+            range_int{bundle.timeout_failure_policy_id}.template to<u32>(), u32{1})];
         const ResponseReadDeadlineProfile profile = classify_response_read_deadline_profile(
             conn, response, failure, timeout, bundle.response_buffering, conn.request_policy_id);
         const bool fixed_upload = response_read_deadline_profile_is_fixed_upload(profile);
@@ -1982,8 +2021,8 @@ bool prepare_response_read_deadline_preflight_for_mode(Loop* loop,
             // selects ID1. Keep raw identity neutral until that admission. A
             // coalesced GET already has an immutable request/suffix boundary.
             if (!exact_bodyless_get_precise_preflight) {
-                proof.raw_header_end = conn.req_initial_send_len;
-                proof.raw_total_length = conn.req_initial_send_len;
+                proof.raw_header_end = conn.req_header_end;
+                proof.raw_total_length = conn.req_header_end;
             }
         }
         if (fixed_upload) {
@@ -2009,7 +2048,7 @@ bool prepare_response_read_deadline_preflight(Loop* loop,
 }
 
 template <typename Loop>
-void on_request_complete(Loop* loop, Connection& conn, u16 status, u32 resp_size);
+void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size);
 
 template <typename Loop>
 void on_response_sent(void* lp, Connection& conn, IoEvent ev);
@@ -2106,7 +2145,7 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
                       candidate->alloc_ws_handshake_slice();
                       candidate->free_ws_handshake_slice(static_cast<u8*>(nullptr));
                   }) {
-        u32 validated_offers_len = 0;
+        i64 validated_offers_len = 0;
         const WsHandshakeRequestResult validation = ws_prepare_handshake(conn.recv_buf.data(),
                                                                          conn.req_header_end,
                                                                          nullptr,
@@ -2134,7 +2173,7 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
             reply(503, false);
             return false;
         }
-        u32 offers_len = 0;
+        i64 offers_len = 0;
         const WsHandshakeRequestResult result = ws_prepare_handshake(conn.recv_buf.data(),
                                                                      conn.req_header_end,
                                                                      slice,
@@ -2160,29 +2199,34 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
             return false;
         }
         conn.ws_client_header_len = conn.req_header_end;
-        if (conn.ws_subprotocol.len != 0) {
+        if (conn.ws_subprotocol.len.value() != 0) {
             const u32 kOldHeader = conn.req_header_end;
-            const u32 kNewHeader = ws_restrict_subprotocol(
+            const i64 new_header_length = ws_restrict_subprotocol(
                 conn.recv_slice, kOldHeader, conn.recv_buf.len(), conn.ws_subprotocol);
-            if (kNewHeader == 0) {
+            decltype(conn.req_header_end) new_header = 0;
+            if (new_header_length <= 0 || new_header_length > kOldHeader ||
+                !range_int{new_header_length}.to(&new_header)) {
                 loop->free_ws_handshake_slice(slice);
                 reply(503, false);
                 return false;
             }
-            const u32 kRemoved =
-                static_cast<u32>(static_cast<i64>(kOldHeader) - static_cast<i64>(kNewHeader));
+            const decltype(conn.req_header_end) kNewHeader = new_header;
+            const i64 kRemoved = range_int{kOldHeader}.value() - range_int{kNewHeader}.value();
             conn.req_header_end = kNewHeader;
-            conn.recv_buf.set_len(static_cast<u32>(static_cast<i64>(conn.recv_buf.len()) -
-                                                   static_cast<i64>(kRemoved)));
+            conn.recv_buf.set_len(range_int{conn.recv_buf.len()}.value() - kRemoved);
             if (conn.req_initial_send_len != 0)
                 conn.req_initial_send_len =
-                    conn.req_initial_send_len > kRemoved
-                        ? static_cast<u32>(static_cast<i64>(conn.req_initial_send_len) -
-                                           static_cast<i64>(kRemoved))
-                        : 0;
+                    conn.req_initial_send_len > kRemoved ? conn.req_initial_send_len - kRemoved : 0;
+        }
+        range_int<0, range_constant<SlicePool::kSliceSize>().value() + 1> bounded_offers;
+        if (!bounded_offers.try_set(offers_len)) {
+            loop->free_ws_handshake_slice(slice);
+            reply(503, false);
+            return false;
         }
         conn.ws_handshake_slice = slice;
-        conn.ws_handshake_offers_len = offers_len;
+        conn.ws_handshake_offers_len =
+            bounded_offers.template to<decltype(conn.ws_handshake_offers_len)>();
         conn.ws_handshake_phase = WsHandshakePhase::Prepared;
         return true;
     } else {
@@ -2234,8 +2278,8 @@ inline bool deferred_canonical_selection_route_is_valid(const Connection& conn,
         !complete_content_length_route_method_is_admitted(route->method) ||
         !config->policy_bundle_id_is_valid(route->preflight_forward_policy_bundle_id))
         return false;
-    const auto& bundle = config->policy_bundles[static_cast<u32>(
-        static_cast<i64>(route->preflight_forward_policy_bundle_id) - 1)];
+    const auto& bundle = config->policy_bundles[wrapping_sub(
+        range_int{route->preflight_forward_policy_bundle_id}.template to<u32>(), u32{1})];
     return response_read_timeout_seconds_valid(bundle.response_read_timeout_seconds) &&
            forward_response_buffering_uses_content_length_machinery(bundle.response_buffering);
 }
@@ -2256,8 +2300,8 @@ inline bool deferred_request_framing_selection_route_is_valid(const Connection& 
         (route->method != kRouteMethodHead && route->method != kRouteMethodGet) ||
         !config->policy_bundle_id_is_valid(route->preflight_forward_policy_bundle_id))
         return false;
-    const auto& bundle = config->policy_bundles[static_cast<u32>(
-        static_cast<i64>(route->preflight_forward_policy_bundle_id) - 1)];
+    const auto& bundle = config->policy_bundles[wrapping_sub(
+        range_int{route->preflight_forward_policy_bundle_id}.template to<u32>(), u32{1})];
     if (!response_read_timeout_seconds_valid(bundle.response_read_timeout_seconds) ||
         !config->response_policy_id_is_valid(bundle.response_policy_id) ||
         !config->failure_policy_id_is_valid(bundle.failure_policy_id) ||
@@ -2266,22 +2310,22 @@ inline bool deferred_request_framing_selection_route_is_valid(const Connection& 
     if (route->method == kRouteMethodHead &&
         (bundle.response_buffering != ForwardResponseBufferingMode::None ||
          !admitted_fixed_upload_head_timeout_policies_valid(
-             config->response_policies[static_cast<u32>(
-                 static_cast<i64>(bundle.response_policy_id) - 1)],
-             config->failure_policies[static_cast<u32>(static_cast<i64>(bundle.failure_policy_id) -
-                                                       1)],
-             config->failure_policies[static_cast<u32>(
-                 static_cast<i64>(bundle.timeout_failure_policy_id) - 1)])))
+             config->response_policies[wrapping_sub(
+                 range_int{bundle.response_policy_id}.template to<u32>(), u32{1})],
+             config->failure_policies[wrapping_sub(
+                 range_int{bundle.failure_policy_id}.template to<u32>(), u32{1})],
+             config->failure_policies[wrapping_sub(
+                 range_int{bundle.timeout_failure_policy_id}.template to<u32>(), u32{1})])))
         return false;
     if (route->method == kRouteMethodGet &&
         (!forward_response_buffering_uses_content_length_machinery(bundle.response_buffering) ||
          !admitted_complete_content_length_buffering_policies_valid(
-             config->response_policies[static_cast<u32>(
-                 static_cast<i64>(bundle.response_policy_id) - 1)],
-             config->failure_policies[static_cast<u32>(static_cast<i64>(bundle.failure_policy_id) -
-                                                       1)],
-             config->failure_policies[static_cast<u32>(
-                 static_cast<i64>(bundle.timeout_failure_policy_id) - 1)])))
+             config->response_policies[wrapping_sub(
+                 range_int{bundle.response_policy_id}.template to<u32>(), u32{1})],
+             config->failure_policies[wrapping_sub(
+                 range_int{bundle.failure_policy_id}.template to<u32>(), u32{1})],
+             config->failure_policies[wrapping_sub(
+                 range_int{bundle.timeout_failure_policy_id}.template to<u32>(), u32{1})])))
         return false;
     return true;
 }
@@ -2366,16 +2410,17 @@ bool prepare_clean_strict_upstream_retirement(Loop* loop, Connection& conn);
 // directly into tls_out_buf instead of calling client_send, keeps the same
 // byte-rate accounting (otherwise watermark backpressure would bound memory but
 // not enforce the configured rate).
-inline void throttle_advance(Connection& conn, u32 len) {
+using ThrottleBytes = range_int<0, __int128_t{UINT32_MAX} + 1>;
+
+inline void throttle_advance(Connection& conn, ThrottleBytes len) {
     if (conn.throttle_down_bps == 0) return;
     const u64 kNowNs = monotonic_ns();
     const u64 kBase = (kNowNs > conn.throttle_tat_ns) ? kNowNs : conn.throttle_tat_ns;
-    // len*1e9/bps at full precision per chunk (a precomputed ns-per-byte would
-    // truncate to 0 above ~1 GB/s). len*1e9 <= ~4.3e18 for u32 len, within u64.
-    const i64 delta_ns = static_cast<i64>(len) * static_cast<i64>(1'000'000'000) /
-                         static_cast<i64>(conn.throttle_down_bps);
+    // The bounded byte count keeps the product within i64.
+    const i64 delta_ns = len.scaled_by<1'000'000'000>().value() /
+                         range_int{conn.throttle_down_bps}.template to<i64>();
     u64 next_tat = 0;
-    if (__builtin_add_overflow(kBase, static_cast<u64>(delta_ns), &next_tat)) next_tat = UINT64_MAX;
+    if (add_overflow(kBase, static_cast<u64>(delta_ns), &next_tat)) next_tat = UINT64_MAX;
     conn.throttle_tat_ns = next_tat;
 }
 
@@ -2399,10 +2444,14 @@ inline bool proxy_body_complete(const Connection& conn) {
 // forward-declared there. May close the connection — callers must re-check
 // tls_active before touching conn again.
 template <typename Loop>
-void proxy_tls_parked_drained(Loop* loop, Connection& conn, u32 newly) {
-    conn.resp_body_sent =
-        static_cast<u32>(static_cast<i64>(conn.resp_body_sent) + static_cast<i64>(newly));
-    throttle_advance(conn, newly);
+void proxy_tls_parked_drained(Loop* loop, Connection& conn, i64 newly) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> admitted;
+    if (!admitted.try_set(newly) || conn.resp_body_sent < 0 ||
+        !try_add_to(&conn.resp_body_sent, admitted.value())) {
+        loop->close_conn(conn);
+        return;
+    }
+    throttle_advance(conn, admitted);
     if (conn.tls_send_off < conn.tls_send_len) return;  // remainder still partial
     conn.upstream_send_len = conn.tls_send_len;
     // The multishot recv may have raced more body into upstream_recv_buf behind the
@@ -2447,8 +2496,10 @@ void proxy_tls_parked_drained(Loop* loop, Connection& conn, u32 newly) {
 }
 
 template <typename Loop>
-bool client_send(Loop* loop, Connection& conn, const u8* buf, u32 len) {
-    throttle_advance(conn, len);
+[[nodiscard]] bool client_send(Loop* loop, Connection& conn, const u8* buf, i64 len) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> admitted;
+    if (!admitted.try_set(len)) return false;
+    throttle_advance(conn, admitted);
     return loop->submit_send(conn, buf, len);
 }
 
@@ -2516,8 +2567,7 @@ bool throttle_pause_before_pump(Loop* loop, Connection& conn, u32 pending_remain
     if (conn.throttle_down_bps == 0) return false;
     const u64 kNowNs = monotonic_ns();
     if (conn.throttle_tat_ns <= kNowNs) return false;  // not ahead → budget available
-    u64 kDelayNs = 0;
-    (void)__builtin_sub_overflow(conn.throttle_tat_ns, kNowNs, &kDelayNs);
+    const u64 kDelayNs = wrapping_sub(conn.throttle_tat_ns, kNowNs);
     conn.throttle_paused = true;
     conn.throttle_pending_len = pending_remaining;  // stash for resume
     if constexpr (requires { loop->pause_upstream_recv(conn); }) {
@@ -2559,8 +2609,7 @@ void throttle_resume(Loop* loop, Connection& conn) {
         const u64 kNowNs = monotonic_ns();
         if (conn.throttle_tat_ns > kNowNs) {
             // Budget not recovered yet — re-park for the remaining deficit.
-            u64 kDelayNs = 0;
-            (void)__builtin_sub_overflow(conn.throttle_tat_ns, kNowNs, &kDelayNs);
+            const u64 kDelayNs = wrapping_sub(conn.throttle_tat_ns, kNowNs);
             bool armed = false;
             if constexpr (requires { loop->arm_throttle_timer(conn, kDelayNs); }) {
                 armed = loop->arm_throttle_timer(conn, kDelayNs);
@@ -2622,40 +2671,41 @@ inline bool http_cache_cors_mutations_admitted(const Connection& conn) {
         const u64 begin = reinterpret_cast<u64>(value.ptr);
         const u64 base = reinterpret_cast<u64>(buffer.data());
         // Reject even a zero-length view pointing into a buffer we will rewrite.
-        u64 distance = 0;
-        if (begin >= base) {
-            (void)__builtin_sub_overflow(begin, base, &distance);
-            return distance < buffer.capacity();
-        }
-        (void)__builtin_sub_overflow(base, begin, &distance);
-        return value.len > distance;
+        if (begin >= base) return wrapping_sub(begin, base) < buffer.capacity();
+        return value.len.value() > wrapping_sub(base, begin);
     };
     for (u32 i = 0; i < conn.resp_header_mutation_count; ++i) {
         const auto& m = conn.resp_header_mutations[i];
-        if (m.name.ptr == nullptr || (m.value.len != 0 && m.value.ptr == nullptr) ||
+        if (m.name.ptr == nullptr || (m.value.len.value() != 0 && m.value.ptr == nullptr) ||
             aliases_buffer(m.name, conn.send_buf) || aliases_buffer(m.value, conn.send_buf) ||
             aliases_buffer(m.name, conn.response_header_buf) ||
             aliases_buffer(m.value, conn.response_header_buf) ||
             aliases_buffer(m.name, conn.upstream_recv_buf) ||
             aliases_buffer(m.value, conn.upstream_recv_buf))
             return false;
-        const bool vary = http_header_name_eq_ci(m.name.ptr, m.name.len, "vary", 4);
+        const bool vary = http_header_name_eq_ci(m.name.ptr, m.name.len.value(), "vary", 4);
         const bool cors =
-            http_header_name_eq_ci(m.name.ptr, m.name.len, "access-control-allow-origin", 27) ||
             http_header_name_eq_ci(
-                m.name.ptr, m.name.len, "access-control-allow-credentials", 32) ||
-            http_header_name_eq_ci(m.name.ptr, m.name.len, "access-control-allow-methods", 28) ||
-            http_header_name_eq_ci(m.name.ptr, m.name.len, "access-control-allow-headers", 28) ||
-            http_header_name_eq_ci(m.name.ptr, m.name.len, "access-control-max-age", 22) ||
-            http_header_name_eq_ci(m.name.ptr, m.name.len, "access-control-expose-headers", 29);
+                m.name.ptr, m.name.len.value(), "access-control-allow-origin", 27) ||
+            http_header_name_eq_ci(
+                m.name.ptr, m.name.len.value(), "access-control-allow-credentials", 32) ||
+            http_header_name_eq_ci(
+                m.name.ptr, m.name.len.value(), "access-control-allow-methods", 28) ||
+            http_header_name_eq_ci(
+                m.name.ptr, m.name.len.value(), "access-control-allow-headers", 28) ||
+            http_header_name_eq_ci(m.name.ptr, m.name.len.value(), "access-control-max-age", 22) ||
+            http_header_name_eq_ci(
+                m.name.ptr, m.name.len.value(), "access-control-expose-headers", 29);
         const bool remove = m.mode == Mode::Remove;
         if (vary && (m.value.ptr == nullptr ||
-                     !http_header_name_eq_ci(m.value.ptr, m.value.len, "origin", 6)))
+                     !http_header_name_eq_ci(m.value.ptr, m.value.len.value(), "origin", 6)))
             return false;
         if ((!cors || (m.mode != Mode::Set && !remove)) && !(vary && m.mode == Mode::Add))
             return false;
-        if (validate_response_header(
-                m.name.ptr, m.name.len, remove ? "" : m.value.ptr, remove ? 0 : m.value.len) !=
+        if (validate_response_header(m.name.ptr,
+                                     m.name.len,
+                                     remove ? "" : m.value.ptr,
+                                     remove ? StrLength{} : m.value.len) !=
             HttpHeaderValidation::Ok)
             return false;
     }
@@ -2680,7 +2730,7 @@ bool try_http_cache_response(Loop* loop, Connection& conn, u16 upstream) {
     conn.send_buf.reset();
     conn.http_cache_route = (conn.http_cache_route << 16) | upstream;
     const bool keep_alive = conn.keep_alive && conn.req_keep_alive;
-    u32 length = 0;
+    i64 length = 0;
     const bool replay_mutations =
         conn.resp_header_mutation_count != 0 && http_cache_cors_mutations_admitted(conn);
     const auto result = http_cache_lookup(conn,
@@ -2689,7 +2739,7 @@ bool try_http_cache_response(Loop* loop, Connection& conn, u16 upstream) {
                                           keep_alive,
                                           conn.send_buf.write_ptr(),
                                           conn.send_buf.write_avail(),
-                                          length,
+                                          &length,
                                           replay_mutations);
     if (result != HttpCache::Result::Hit && result != HttpCache::Result::OnlyCachedMiss)
         return false;
@@ -2714,21 +2764,21 @@ bool try_http_cache_response(Loop* loop, Connection& conn, u16 upstream) {
             ParsedResponse response;
             parser.reset();
             response.reset();
-            if (parser.parse(conn.upstream_recv_buf.data(), length, &response) !=
-                    ParseStatus::Complete ||
+            if (parser.parse(conn.upstream_recv_buf.data(),
+                             conn.upstream_recv_buf.len(),
+                             &response) != ParseStatus::Complete ||
                 !build_h1_forward_response_headers(
                     conn, parser.header_end, loop->is_draining(), false)) {
                 loop->close_conn(conn);
                 return true;
             }
-            const u32 body_len =
-                static_cast<u32>(static_cast<i64>(length) - static_cast<i64>(parser.header_end));
+            const i64 body_len = length - range_int{parser.header_end}.value();
             conn.send_buf.reset();
             if (conn.send_buf.write(conn.response_header_buf.data(),
                                     conn.response_header_buf.len()) !=
                     conn.response_header_buf.len() ||
                 conn.send_buf.write(
-                    conn.upstream_recv_buf.data() + static_cast<i64>(parser.header_end),
+                    conn.upstream_recv_buf.data() + range_int{parser.header_end}.template to<i64>(),
                     body_len) != body_len) {
                 loop->close_conn(conn);
                 return true;
@@ -2737,7 +2787,7 @@ bool try_http_cache_response(Loop* loop, Connection& conn, u16 upstream) {
         }
     }
     conn.transition_to_sending(&on_response_sent<Loop>);
-    client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+    send_terminal_response(loop, conn);
     return true;
 }
 
@@ -3020,15 +3070,17 @@ bool retry_reused_upstream(Loop* loop, Connection& conn) {
 template <typename Loop>
 void handle_early_upstream_recv(Loop* loop, Connection& conn, IoEvent ev, bool send_in_flight);
 
-inline u32 request_completion_duration_us(u64 now_us, u64 start_us, bool owns_completion) {
+[[nodiscard]] inline u32 request_completion_duration_us(u64 now_us,
+                                                        u64 start_us,
+                                                        bool owns_completion) {
     if (!owns_completion) return 0;
     u64 duration_us = 0;
-    if (__builtin_sub_overflow(now_us, start_us, &duration_us)) return 0;
+    if (sub_overflow(now_us, start_us, &duration_us)) return 0;
     return duration_us > UINT32_MAX ? UINT32_MAX : static_cast<u32>(duration_us);
 }
 
 template <typename Loop>
-void on_request_complete(Loop* loop, Connection& conn, u16 status, u32 resp_size) {
+void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size) {
 #if RUT_ENABLE_WEBSOCKET
     // The handshake owner is needed through the response decision. Every ordinary
     // response completion (including a non-101 response) retires it here before
@@ -3047,6 +3099,8 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, u32 resp_size
         loop->metrics->on_request_complete(kDurationUs);
     }
 
+    constexpr auto kMaxRecordedBytes = range_constant<UINT32_MAX>();
+    const auto kResponseBytes = range_int{resp_size}.max(range_constant<0>());
     const bool legacy_access_log_enabled = loop->access_log != nullptr;
     const bool live_access_log_enabled = loop->live_access_log != nullptr;
     if (legacy_access_log_enabled && live_access_log_enabled) {
@@ -3058,8 +3112,11 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, u32 resp_size
         entry.status = status;
         entry.method = conn.req_method;
         entry.shard_id = conn.shard_id;
-        entry.resp_size = resp_size;
-        entry.req_size = conn.downstream_req_size;
+        entry.resp_size = kResponseBytes.min(kMaxRecordedBytes).to<AccessLogEntry::Bytes>();
+        entry.req_size = range_int{conn.downstream_req_size}
+                             .max(range_constant<0>())
+                             .min(kMaxRecordedBytes)
+                             .to<AccessLogEntry::Bytes>();
         entry.addr = conn.peer_addr;
         entry.upstream_us = conn.upstream_us;
         // Every access-enabled production entry uses an explicit state. A snapshot must belong
@@ -3129,8 +3186,12 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, u32 resp_size
         auto* cap = cap_entry;
         __builtin_memset(cap, 0, sizeof(*cap));
         cap->timestamp_us = realtime_us();
-        cap->req_content_length = conn.req_content_length;
-        cap->resp_content_length = resp_size;
+        cap->req_content_length = range_int{conn.req_content_length}
+                                      .max(range_constant<0>())
+                                      .min(kMaxRecordedBytes)
+                                      .to<CaptureEntry::ContentLength>();
+        cap->resp_content_length =
+            kResponseBytes.min(kMaxRecordedBytes).to<CaptureEntry::ContentLength>();
         cap->resp_status = status;
         cap->raw_header_len = conn.capture_header_len;
         cap->peer_port = conn.peer_port;
@@ -3223,26 +3284,29 @@ inline bool http1_raw_header_has_transfer_encoding(const u8* data, u32 header_en
                        (data[name_start] == ' ' || data[name_start] == '\t'))
                     name_start++;
                 while (name_end > name_start &&
-                       (data[static_cast<u32>(static_cast<i64>(name_end) - 1)] == ' ' ||
-                        data[static_cast<u32>(static_cast<i64>(name_end) - 1)] == '\t'))
-                    name_end = static_cast<u32>(static_cast<i64>(name_end) - 1);
-                if (static_cast<i64>(name_end) - static_cast<i64>(name_start) == 17 &&
-                    http_header_name_eq_ci(
-                        reinterpret_cast<const char*>(data + static_cast<i64>(name_start)),
-                        static_cast<u32>(static_cast<i64>(name_end) - static_cast<i64>(name_start)),
-                        "transfer-encoding",
-                        17))
+                       (data[wrapping_sub(range_int{name_end}.template to<u32>(), u32{1})] == ' ' ||
+                        data[wrapping_sub(range_int{name_end}.template to<u32>(), u32{1})] == '\t'))
+                    name_end = wrapping_sub(range_int{name_end}.template to<u32>(), u32{1});
+                if (range_int{name_end}.template to<i64>() -
+                            range_int{name_start}.template to<i64>() ==
+                        17 &&
+                    http_header_name_eq_ci(reinterpret_cast<const char*>(
+                                               data + range_int{name_start}.template to<i64>()),
+                                           wrapping_sub(range_int{name_end}.template to<u32>(),
+                                                        range_int{name_start}.template to<u32>()),
+                                           "transfer-encoding",
+                                           17))
                     return true;
             }
         }
 
         request_line = false;
-        pos = static_cast<u32>(
-            static_cast<i64>(line_end) +
-            (data[line_end] == '\r' && static_cast<i64>(line_end) + 1 < header_end &&
-                     data[static_cast<u32>(static_cast<i64>(line_end) + 1)] == '\n'
-                 ? 2
-                 : 1));
+        const u32 line_break =
+            data[line_end] == '\r' && range_int{line_end}.template to<i64>() + 1 < header_end &&
+                    data[wrapping_add(range_int{line_end}.template to<u32>(), u32{1})] == '\n'
+                ? 2u
+                : 1u;
+        if (!(range_int{line_end} + range_int{line_break}).to(&pos)) return false;
     }
     return false;
 }
@@ -3302,11 +3366,18 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     pre_parser.reset();
     const ParseStatus pre_status =
         pre_parser.parse(conn.recv_buf.data(), conn.recv_buf.len(), &pre_req);
-    const u32 raw_header_end =
+    const i64 scanned_header_end =
         pre_parser.header_end != 0 ? pre_parser.header_end
         : pre_status == ParseStatus::Error
-            ? simd::find_header_end(conn.recv_buf.data(), conn.recv_buf.len(), 0)
-            : 0u;
+            ? simd::find_header_end(
+                  conn.recv_buf.data(), range_int{conn.recv_buf.len()}, range_constant<0>())
+            : 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_header_end;
+    if (!bounded_header_end.try_set(scanned_header_end)) {
+        loop->close_conn(conn);
+        return;
+    }
+    const auto raw_header_end = bounded_header_end.to<decltype(pre_parser.header_end)>();
     const bool raw_header_complete = raw_header_end != 0;
     if (pre_status == ParseStatus::Incomplete ||
         (pre_status == ParseStatus::Error && !raw_header_complete)) {
@@ -3358,7 +3429,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     // from a fresh keep-alive request whose bytes arrived early, so it runs at
     // depth 0 and its suffix coalesces behind it. The burst advances one
     // settled boundary at a time with no depth limit.
-    const bool successor_has_suffix = conn.req_initial_send_len != 0 && !conn.req_malformed &&
+    const bool successor_has_suffix = conn.req_initial_send_len > 0 && !conn.req_malformed &&
                                       conn.recv_buf.len() > conn.req_initial_send_len;
     // TLS has no depth-1 token path at all, so a settled TLS successor always
     // re-bases.
@@ -3564,7 +3635,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                                ordinary_local_response_version(conn));
         conn.keep_alive = false;
         conn.transition_to_sending(&on_response_sent<Loop>);
-        client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+        send_terminal_response(loop, conn);
         return;
     }
 
@@ -3744,11 +3815,11 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         RateLimitKeyInput key_in;
         key_in.peer_addr = conn.peer_addr;
         key_in.req_buf = conn.recv_buf.data();
-        key_in.req_header_end = conn.req_header_end;
+        key_in.req_header_end = range_int{conn.req_header_end}.template to<i64>();
         key_in.path = conn.req_path;
-        key_in.path_len = path_len;
+        key_in.path_len = range_int{path_len}.template to<i64>();
         key_in.params = route_params;
-        key_in.param_count = route_param_count;
+        key_in.param_count = range_int{route_param_count}.template to<i64>();
         const RateLimitDecision rate_limit = rate_limit_decision(
             loop, route->rate_limit, route->rate_limit_ids, key_in, monotonic_us());
         if constexpr (requires { loop->metrics; }) {
@@ -3786,7 +3857,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
             }
             conn.keep_alive = false;
             conn.transition_to_sending(&on_response_sent<Loop>);
-            client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+            send_terminal_response(loop, conn);
             return;
         }
     }
@@ -3869,7 +3940,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                                    ordinary_local_response_version(conn));
             conn.keep_alive = false;
             conn.transition_to_sending(&on_response_sent<Loop>);
-            client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+            send_terminal_response(loop, conn);
             return;
         }
         // Upstream concurrency cap: if the backend is already at its in-flight
@@ -3887,7 +3958,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                     conn, 503, /*keep_alive=*/false, http1_request_is_head(conn));
                 conn.keep_alive = false;
                 conn.transition_to_sending(&on_response_sent<Loop>);
-                client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+                send_terminal_response(loop, conn);
                 return;
             }
             conn.upstream_slot_held = true;
@@ -3969,7 +4040,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
             format_static_response(conn, 502, false, http1_request_is_head(conn));
             conn.keep_alive = false;
             conn.transition_to_sending(&on_response_sent<Loop>);
-            client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+            send_terminal_response(loop, conn);
             return;
         }
         conn.upstream_fd = kUpstreamFd;
@@ -3981,7 +4052,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
             format_static_response(conn, 502, false, http1_request_is_head(conn));
             conn.keep_alive = false;
             conn.transition_to_sending(&on_response_sent<Loop>);
-            client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+            send_terminal_response(loop, conn);
             return;
         }
         arm_connect_timeout(loop, conn, target);
@@ -3995,7 +4066,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                                conn.req_method == static_cast<u8>(LogHttpMethod::Head),
                                ordinary_local_response_version(conn));
         conn.transition_to_sending(&on_response_sent<Loop>);
-        client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+        send_terminal_response(loop, conn);
     } else if (route && route->action == RouteAction::JitHandler && route->fn) {
         if (route->needs_req_body) {
             if (conn.req_body_mode == BodyMode::Chunked) {
@@ -4007,7 +4078,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                                        ordinary_local_response_version(conn));
                 conn.keep_alive = false;
                 conn.transition_to_sending(&on_response_sent<Loop>);
-                client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+                send_terminal_response(loop, conn);
                 return;
             }
             if (conn.req_body_mode == BodyMode::ContentLength && conn.req_body_remaining > 0) {
@@ -4028,7 +4099,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         const u32 jit_request_len =
             conn.response_read_deadline_state == ResponseReadDeadlineState::Preflight &&
                     inspect_response_read_deadline_coalesced_get_phase1(conn)
-                ? conn.req_initial_send_len
+                ? conn.req_header_end
                 : conn.recv_buf.len();
         auto outcome = invoke_jit_handler(route->fn,
                                           static_cast<void*>(&conn),
@@ -4047,16 +4118,31 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         if (response_version == HttpVersion::Http11 && !headers_only) {
             conn.send_buf.reset();
             if (conn.keep_alive)
-                conn.send_buf.write(reinterpret_cast<const u8*>(kResponse200), kResponse200Len);
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(kResponse200),
+                                                    kResponse200Len);
             else
-                conn.send_buf.write(reinterpret_cast<const u8*>(kResponse200Close),
-                                    kResponse200CloseLen);
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(kResponse200Close),
+                                                    kResponse200CloseLen);
         } else {
             format_static_response(conn, 200, conn.keep_alive, headers_only, response_version);
         }
         conn.transition_to_sending(&on_response_sent<Loop>);
-        client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+        send_terminal_response(loop, conn);
     }
+}
+
+[[nodiscard]] inline bool checked_buffered_request_end(const Connection& conn,
+                                                       i64 remaining,
+                                                       i64* end) {
+    range_int<0> content, pending;
+    if (!end || !content.try_set(conn.req_content_length) || !pending.try_set(remaining))
+        return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> buffered_body;
+    if (!buffered_body.try_set((content - pending).value())) return false;
+    const auto candidate = range_int{conn.req_header_end} + buffered_body;
+    if (candidate.value() > conn.recv_buf.len()) return false;
+    *end = candidate.value();
+    return true;
 }
 
 template <typename Loop>
@@ -4073,16 +4159,32 @@ void on_jit_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
 
+    if (conn.req_body_remaining < 0) {
+        loop->close_conn(conn);
+        return;
+    }
     u32 consume = static_cast<u32>(ev.result);
-    if (consume > conn.req_body_remaining) consume = conn.req_body_remaining;
-    conn.req_body_remaining =
-        static_cast<u32>(static_cast<i64>(conn.req_body_remaining) - static_cast<i64>(consume));
-    (void)__builtin_add_overflow(
-        conn.downstream_req_size, static_cast<u64>(consume), &conn.downstream_req_size);
-    (void)__builtin_add_overflow(conn.req_size, static_cast<u64>(consume), &conn.req_size);
-    conn.req_initial_send_len = static_cast<u32>(
-        static_cast<i64>(conn.req_header_end) +
-        (static_cast<i64>(conn.req_content_length) - static_cast<i64>(conn.req_body_remaining)));
+    if (range_int{consume}.template to<i64>() > conn.req_body_remaining)
+        consume = range_int(conn.req_body_remaining)
+                      .max(range_int(u32{0}))
+                      .min(range_int(UINT32_MAX))
+                      .to<u32>();
+    if (conn.downstream_req_size < 0 || conn.req_size < 0 ||
+        range_int{consume}.template to<i64>() > INT64_MAX - conn.downstream_req_size ||
+        range_int{consume}.template to<i64>() > INT64_MAX - conn.req_size) {
+        loop->close_conn(conn);
+        return;
+    }
+    const i64 remaining = conn.req_body_remaining - range_int{consume}.template to<i64>();
+    i64 initial_send_len = 0;
+    if (!checked_buffered_request_end(conn, remaining, &initial_send_len)) {
+        loop->close_conn(conn);
+        return;
+    }
+    conn.req_body_remaining = remaining;
+    conn.downstream_req_size += range_int{consume}.template to<i64>();
+    conn.req_size += range_int{consume}.template to<i64>();
+    conn.req_initial_send_len = initial_send_len;
 
     if (conn.req_body_remaining > 0) {
         conn.transition_to_reading_body(&on_jit_request_body_recvd<Loop>);
@@ -4140,6 +4242,10 @@ void on_request_policy_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
 
+    if (conn.req_body_remaining < 0) {
+        loop->close_conn(conn);
+        return;
+    }
     u32 consume = static_cast<u32>(ev.result);
     if (fixed_upload) {
         const auto& proof = conn.response_read_deadline_upload;
@@ -4157,23 +4263,38 @@ void on_request_policy_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         // buffer delta exactly once; later records either find the body slot
         // cleared at completion or observe a zero delta while the same live recv
         // remains armed. Never clamp bytes past the promised request boundary.
-        consume = static_cast<u32>(static_cast<i64>(conn.recv_buf.len()) -
-                                   static_cast<i64>(conn.req_initial_send_len));
+        if (conn.req_initial_send_len < 0 ||
+            !range_int{range_int{conn.recv_buf.len()}.value() - conn.req_initial_send_len}.to(
+                &consume)) {
+            loop->close_conn(conn);
+            return;
+        }
         if (consume > conn.req_body_remaining) {
             loop->close_conn(conn);
             return;
         }
     } else if (consume > conn.req_body_remaining) {
-        consume = conn.req_body_remaining;
+        consume = range_int(conn.req_body_remaining)
+                      .max(range_int(u32{0}))
+                      .min(range_int(UINT32_MAX))
+                      .to<u32>();
     }
-    conn.req_body_remaining =
-        static_cast<u32>(static_cast<i64>(conn.req_body_remaining) - static_cast<i64>(consume));
-    (void)__builtin_add_overflow(
-        conn.downstream_req_size, static_cast<u64>(consume), &conn.downstream_req_size);
-    (void)__builtin_add_overflow(conn.req_size, static_cast<u64>(consume), &conn.req_size);
-    conn.req_initial_send_len = static_cast<u32>(
-        static_cast<i64>(conn.req_header_end) +
-        (static_cast<i64>(conn.req_content_length) - static_cast<i64>(conn.req_body_remaining)));
+    if (conn.downstream_req_size < 0 || conn.req_size < 0 ||
+        range_int{consume}.template to<i64>() > INT64_MAX - conn.downstream_req_size ||
+        range_int{consume}.template to<i64>() > INT64_MAX - conn.req_size) {
+        loop->close_conn(conn);
+        return;
+    }
+    const i64 remaining = conn.req_body_remaining - range_int{consume}.template to<i64>();
+    i64 initial_send_len = 0;
+    if (!checked_buffered_request_end(conn, remaining, &initial_send_len)) {
+        loop->close_conn(conn);
+        return;
+    }
+    conn.req_body_remaining = remaining;
+    conn.downstream_req_size += range_int{consume}.template to<i64>();
+    conn.req_size += range_int{consume}.template to<i64>();
+    conn.req_initial_send_len = initial_send_len;
     if (conn.req_body_remaining > 0) {
         if (fixed_upload && !response_read_deadline_fixed_upload_route_stable(conn, false)) {
             loop->close_conn(conn);
@@ -4226,13 +4347,14 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
         loop->close_conn(conn);
         return;
     }
-    if (static_cast<i64>(kResult) >
-        (static_cast<i64>(kSendLen) - static_cast<i64>(conn.send_progress))) {
+    if (range_int{kResult}.template to<i64>() >
+        (range_int{kSendLen}.template to<i64>() -
+         range_int{conn.send_progress}.template to<i64>())) {
         loop->close_conn(conn);
         return;
     }
-    conn.send_progress =
-        static_cast<u32>(static_cast<i64>(conn.send_progress) + static_cast<i64>(kResult));
+    conn.send_progress = wrapping_add(range_int{conn.send_progress}.template to<u32>(),
+                                      range_int{kResult}.template to<u32>());
 
     if (conn.send_progress < kSendLen) {
         if (kResult == 0u) {
@@ -4241,12 +4363,15 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
             return;
         }
 
-        const u32 kRemaining =
-            static_cast<u32>(static_cast<i64>(kSendLen) - static_cast<i64>(conn.send_progress));
+        const auto kRemaining =
+            (range_int{kSendLen} - range_int{conn.send_progress}).max(range_constant<0>());
         conn.transition_to_sending(&on_response_sent<Loop>);
         const u8* src =
             conn.local_body_send_len != 0 ? conn.local_body_cursor : conn.send_buf.data();
-        if (!client_send(loop, conn, src + static_cast<i64>(conn.send_progress), kRemaining) &&
+        if (!client_send(loop,
+                         conn,
+                         src + range_int{conn.send_progress}.template to<i64>(),
+                         kRemaining.to<decltype(conn.send_progress)>()) &&
             conn.fd >= 0)
             loop->close_conn(conn);
         return;
@@ -4254,7 +4379,7 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
 
     conn.send_progress = 0;
     if (conn.local_body_send_len != 0) {
-        conn.local_body_cursor += static_cast<i64>(conn.local_body_send_len);
+        conn.local_body_cursor += range_int{conn.local_body_send_len}.template to<i64>();
         conn.local_body_send_len = 0;
     }
     if (conn.local_body_remaining != 0) {
@@ -4269,7 +4394,8 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
                                              : kMaxDirectBodySend)
                                       : conn.local_body_remaining;
         conn.local_body_remaining =
-            static_cast<u32>(static_cast<i64>(conn.local_body_remaining) - static_cast<i64>(n));
+            wrapping_sub(range_int{conn.local_body_remaining}.template to<u32>(),
+                         range_int{n}.template to<u32>());
         conn.local_body_send_len = n;
         conn.transition_to_sending(&on_response_sent<Loop>);
         if constexpr (requires(Loop* l, Connection& c) { l->submit_send_file(c, 0, 0u, 0u); }) {
@@ -4282,7 +4408,7 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
                     static_cast<u32>(conn.local_body_cursor - conn.local_body_base),
                     n);
                 if (outcome == decltype(outcome)::Armed) {
-                    throttle_advance(conn, n);
+                    throttle_advance(conn, range_int{n});
                     return;
                 }
                 if (outcome == decltype(outcome)::CompletedSync) {
@@ -4297,7 +4423,7 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
                     // CQE. submit_send_file left pending_ops/send_armed
                     // untouched for this outcome, matching the fact that no
                     // SQE — and so no completion — is outstanding.
-                    throttle_advance(conn, n);
+                    throttle_advance(conn, range_int{n});
                     IoEvent synthetic{};
                     synthetic.conn_id = conn.id;
                     synthetic.type = IoEventType::Send;
@@ -4367,37 +4493,31 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
 template <typename Loop>
 void on_jit_wait_send_sent(void* lp, Connection& conn, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
-    const u32 kSendLen = conn.send_buf.len();
-    const u32 kResult = ev.result < 0 ? 0u : static_cast<u32>(ev.result);
-
-    if (ev.result < 0) {
+    const i64 kSendLen = range_int{conn.send_buf.len()}.value();
+    const i64 kResult = ev.result;
+    const i64 kProgress = range_int{conn.send_progress}.value();
+    if (kResult < 0 || kProgress > kSendLen || kResult > kSendLen - kProgress) {
         loop->close_conn(conn);
         return;
     }
-
-    if (conn.send_progress > kSendLen) {
+    const i64 kNext = kProgress + kResult;
+    if (!range_int{kNext}.to(&conn.send_progress)) {
         loop->close_conn(conn);
         return;
     }
-    if (static_cast<i64>(kResult) >
-        (static_cast<i64>(kSendLen) - static_cast<i64>(conn.send_progress))) {
-        loop->close_conn(conn);
-        return;
-    }
-    conn.send_progress =
-        static_cast<u32>(static_cast<i64>(conn.send_progress) + static_cast<i64>(kResult));
-
-    if (conn.send_progress < kSendLen) {
-        if (kResult == 0u) {
+    if (kNext < kSendLen) {
+        if (kResult == 0) {
             loop->close_conn(conn);
             return;
         }
-
-        const u32 kRemaining =
-            static_cast<u32>(static_cast<i64>(kSendLen) - static_cast<i64>(conn.send_progress));
         conn.transition_to_sending(&on_jit_wait_send_sent<Loop>);
-        client_send(
-            loop, conn, conn.send_buf.data() + static_cast<i64>(conn.send_progress), kRemaining);
+        if (!client_send(loop, conn, conn.send_buf.data() + kNext, kSendLen - kNext) &&
+            conn.fd >= 0)
+            loop->close_conn(conn);
+        return;
+    }
+    if (!range_int{kSendLen}.to(&conn.resume_event_result)) {
+        loop->close_conn(conn);
         return;
     }
 
@@ -4406,7 +4526,6 @@ void on_jit_wait_send_sent(void* lp, Connection& conn, IoEvent ev) {
     conn.transition_to_exec_handler_wait();
     conn.recv_paused_for_send = false;
     conn.resume_event_kind = jit::YieldKind::Send;
-    conn.resume_event_result = static_cast<i32>(kSendLen);
     resume_jit_handler<Loop>(loop, conn);
 }
 
@@ -4422,11 +4541,12 @@ inline bool collect_effective_response_headers(const Connection& conn,
     if (conn.resp_header_mutation_overflow) return false;
     if (static_set_index != 0 && cfg != nullptr &&
         static_set_index <= cfg->response_header_set_count) {
-        const auto& ref =
-            cfg->response_header_sets[static_cast<u16>(static_cast<i64>(static_set_index) - 1)];
+        const auto& ref = cfg->response_header_sets[wrapping_sub(
+            range_int{static_set_index}.template to<u16>(), u16{1})];
         if (ref.count > capacity) return false;
         for (u16 i = 0; i < ref.count; i++) {
-            const u32 index = static_cast<u32>(static_cast<i64>(ref.offset) + static_cast<i64>(i));
+            const u32 index = wrapping_add(range_int{ref.offset}.template to<u32>(),
+                                           range_int{i}.template to<u32>());
             out[*out_count] = {cfg->header_keys[index].data,
                                cfg->header_keys[index].len,
                                cfg->header_values[index].data,
@@ -4440,28 +4560,35 @@ inline bool collect_effective_response_headers(const Connection& conn,
         if (validate_response_header(mutation.name.ptr,
                                      mutation.name.len,
                                      remove ? "" : mutation.value.ptr,
-                                     remove ? 0 : mutation.value.len) != HttpHeaderValidation::Ok)
+                                     remove ? StrLength{} : mutation.value.len) !=
+            HttpHeaderValidation::Ok)
             return false;
         if (out_suppress_default_content_type != nullptr &&
-            http_header_name_eq_ci(mutation.name.ptr, mutation.name.len, "content-type", 12))
+            http_header_name_eq_ci(
+                mutation.name.ptr, mutation.name.len.value(), "content-type", 12))
             *out_suppress_default_content_type = remove;
         if (mutation.mode != Connection::RespHeaderMutationMode::Add) {
             for (u32 i = 0; i < *out_count;) {
-                if (!http_header_name_eq_ci(
-                        out[i].key_data, out[i].key_len, mutation.name.ptr, mutation.name.len)) {
+                if (!http_header_name_eq_ci(out[i].key_data,
+                                            out[i].key_len,
+                                            mutation.name.ptr,
+                                            mutation.name.len.value())) {
                     i++;
                     continue;
                 }
-                for (u32 move = static_cast<u32>(static_cast<i64>(i) + 1); move < *out_count;
+                for (u32 move = wrapping_add(range_int{i}.template to<u32>(), u32{1});
+                     move < *out_count;
                      move++)
-                    out[static_cast<u32>(static_cast<i64>(move) - 1)] = out[move];
+                    out[wrapping_sub(range_int{move}.template to<u32>(), u32{1})] = out[move];
                 (*out_count)--;
             }
         }
         if (!remove) {
             if (*out_count >= capacity) return false;
-            out[(*out_count)++] = {
-                mutation.name.ptr, mutation.name.len, mutation.value.ptr, mutation.value.len};
+            out[(*out_count)++] = {mutation.name.ptr,
+                                   mutation.name.len.value(),
+                                   mutation.value.ptr,
+                                   mutation.value.len.value()};
         }
     }
     return true;
@@ -4470,12 +4597,13 @@ inline bool collect_effective_response_headers(const Connection& conn,
 inline bool response_mutation_survives(const Connection& conn, u32 index) {
     const auto& current = conn.resp_header_mutations[index];
     if (current.mode == Connection::RespHeaderMutationMode::Remove) return false;
-    for (u32 i = static_cast<u32>(static_cast<i64>(index) + 1); i < conn.resp_header_mutation_count;
+    for (u32 i = wrapping_add(range_int{index}.template to<u32>(), u32{1});
+         i < conn.resp_header_mutation_count;
          i++) {
         const auto& later = conn.resp_header_mutations[i];
         if (later.mode != Connection::RespHeaderMutationMode::Add &&
             http_header_name_eq_ci(
-                current.name.ptr, current.name.len, later.name.ptr, later.name.len))
+                current.name.ptr, current.name.len.value(), later.name.ptr, later.name.len.value()))
             return false;
     }
     return true;
@@ -4525,98 +4653,87 @@ inline bool build_h1_forward_response_headers(Connection& conn,
         // nomination or negotiated upgrade/WebSocket handshake fields after
         // tunnel mode was chosen from the original upstream response.
         if (conn.resp_status == 101 &&
-            (http_header_name_eq_ci(mutation.name.ptr, mutation.name.len, "connection", 10) ||
-             http_header_name_eq_ci(mutation.name.ptr, mutation.name.len, "upgrade", 7) ||
+            (http_header_name_eq_ci(
+                 mutation.name.ptr, mutation.name.len.value(), "connection", 10) ||
+             http_header_name_eq_ci(mutation.name.ptr, mutation.name.len.value(), "upgrade", 7) ||
              http_header_name_eq_ci(
-                 mutation.name.ptr, mutation.name.len, "sec-websocket-protocol", 22) ||
+                 mutation.name.ptr, mutation.name.len.value(), "sec-websocket-protocol", 22) ||
              http_header_name_eq_ci(
-                 mutation.name.ptr, mutation.name.len, "sec-websocket-extensions", 24) ||
+                 mutation.name.ptr, mutation.name.len.value(), "sec-websocket-extensions", 24) ||
              http_header_name_eq_ci(
-                 mutation.name.ptr, mutation.name.len, "sec-websocket-accept", 20)))
+                 mutation.name.ptr, mutation.name.len.value(), "sec-websocket-accept", 20)))
             return false;
         if (validate_response_header(mutation.name.ptr,
                                      mutation.name.len,
                                      remove ? "" : mutation.value.ptr,
-                                     remove ? 0 : mutation.value.len) != HttpHeaderValidation::Ok)
+                                     remove ? StrLength{} : mutation.value.len) !=
+            HttpHeaderValidation::Ok)
             return false;
     }
 
+    // The admitted upstream span is at most UINT32_MAX bytes; every cursor
+    // remains within that span, leaving ample room for delimiter lookahead.
+    const i64 kHeaderLen = range_int{header_len}.template to<i64>();
     const u8* data = conn.upstream_recv_buf.data();
-    auto write = [&](const void* src, u32 len) {
-        return conn.response_header_buf.write(static_cast<const u8*>(src), len) == len;
+    auto write = [&](const void* src, i64 len) {
+        return conn.response_header_buf.write(src, len) == len;
     };
     auto connection_value_nominates =
-        [&](const u8* value, u32 value_len, const char* name, u32 name_len) {
-            u32 pos = 0;
+        [&](const u8* value, i64 value_len, const char* name, i64 name_len) {
+            i64 pos = 0;
             while (pos < value_len) {
                 while (pos < value_len &&
                        (value[pos] == ',' || value[pos] == ' ' || value[pos] == '\t'))
-                    pos = static_cast<u32>(static_cast<i64>(pos) + 1);
-                const u32 start = pos;
-                while (pos < value_len && value[pos] != ',')
-                    pos = static_cast<u32>(static_cast<i64>(pos) + 1);
-                u32 end = pos;
-                while (end > start && (value[static_cast<u32>(static_cast<i64>(end) - 1)] == ' ' ||
-                                       value[static_cast<u32>(static_cast<i64>(end) - 1)] == '\t'))
-                    end = static_cast<u32>(static_cast<i64>(end) - 1);
+                    pos = pos + 1;
+                const i64 start = pos;
+                while (pos < value_len && value[pos] != ',') pos = pos + 1;
+                i64 end = pos;
+                while (end > start && (value[end - 1] == ' ' || value[end - 1] == '\t'))
+                    end = end - 1;
                 if (end > start &&
                     http_header_name_eq_ci(
-                        reinterpret_cast<const char*>(value + static_cast<i64>(start)),
-                        static_cast<u32>(static_cast<i64>(end) - static_cast<i64>(start)),
-                        name,
-                        name_len))
+                        reinterpret_cast<const char*>(value + start), end - start, name, name_len))
                     return true;
             }
             return false;
         };
-    auto upstream_connection_nominates = [&](const char* name, u32 name_len) {
+    auto upstream_connection_nominates = [&](const char* name, i64 name_len) {
         // A successful 101 switches to a raw tunnel, whose Connection/Upgrade
         // handshake must remain byte-compatible with the upstream response.
         if (conn.resp_status == 101) return false;
-        u32 line_start = 0;
-        while (static_cast<i64>(line_start) + 1 < header_len &&
-               (data[line_start] != '\r' ||
-                data[static_cast<u32>(static_cast<i64>(line_start) + 1)] != '\n'))
-            line_start = static_cast<u32>(static_cast<i64>(line_start) + 1);
-        if (static_cast<i64>(line_start) + 1 >= header_len) return false;
-        line_start = static_cast<u32>(static_cast<i64>(line_start) + 2);
-        while (static_cast<i64>(line_start) + 1 < header_len &&
-               (data[line_start] != '\r' ||
-                data[static_cast<u32>(static_cast<i64>(line_start) + 1)] != '\n')) {
-            u32 line_end = line_start;
-            while (static_cast<i64>(line_end) + 1 < header_len &&
-                   (data[line_end] != '\r' ||
-                    data[static_cast<u32>(static_cast<i64>(line_end) + 1)] != '\n'))
-                line_end = static_cast<u32>(static_cast<i64>(line_end) + 1);
-            if (static_cast<i64>(line_end) + 1 >= header_len) return false;
-            u32 colon = line_start;
-            while (colon < line_end && data[colon] != ':')
-                colon = static_cast<u32>(static_cast<i64>(colon) + 1);
+        i64 line_start = 0;
+        while (line_start + 1 < kHeaderLen &&
+               (data[line_start] != '\r' || data[line_start + 1] != '\n'))
+            line_start = line_start + 1;
+        if (line_start + 1 >= kHeaderLen) return false;
+        line_start = line_start + 2;
+        while (line_start + 1 < kHeaderLen &&
+               (data[line_start] != '\r' || data[line_start + 1] != '\n')) {
+            i64 line_end = line_start;
+            while (line_end + 1 < kHeaderLen &&
+                   (data[line_end] != '\r' || data[line_end + 1] != '\n'))
+                line_end = line_end + 1;
+            if (line_end + 1 >= kHeaderLen) return false;
+            i64 colon = line_start;
+            while (colon < line_end && data[colon] != ':') colon = colon + 1;
             if (colon == line_end) return false;
-            u32 field_name_end = colon;
+            i64 field_name_end = colon;
             while (field_name_end > line_start &&
-                   (data[static_cast<u32>(static_cast<i64>(field_name_end) - 1)] == ' ' ||
-                    data[static_cast<u32>(static_cast<i64>(field_name_end) - 1)] == '\t'))
-                field_name_end = static_cast<u32>(static_cast<i64>(field_name_end) - 1);
-            if (http_header_name_eq_ci(
-                    reinterpret_cast<const char*>(data + static_cast<i64>(line_start)),
-                    static_cast<u32>(static_cast<i64>(field_name_end) -
-                                     static_cast<i64>(line_start)),
-                    "connection",
-                    10) &&
-                connection_value_nominates(
-                    data + static_cast<i64>(colon) + 1,
-                    static_cast<u32>(static_cast<i64>(line_end) - static_cast<i64>(colon) - 1),
-                    name,
-                    name_len))
+                   (data[field_name_end - 1] == ' ' || data[field_name_end - 1] == '\t'))
+                field_name_end = field_name_end - 1;
+            if (http_header_name_eq_ci(reinterpret_cast<const char*>(data + line_start),
+                                       field_name_end - line_start,
+                                       "connection",
+                                       10) &&
+                connection_value_nominates(data + colon + 1, line_end - colon - 1, name, name_len))
                 return true;
-            line_start = static_cast<u32>(static_cast<i64>(line_end) + 2);
+            line_start = line_end + 2;
         }
         return false;
     };
     const bool nominated_framing = upstream_connection_nominates("content-length", 14) ||
                                    upstream_connection_nominates("transfer-encoding", 17);
-    auto base_suppressed = [&](const char* name, u32 name_len) {
+    auto base_suppressed = [&](const char* name, i64 name_len) {
         const bool framing = http_header_name_eq_ci(name, name_len, "content-length", 14) ||
                              http_header_name_eq_ci(name, name_len, "transfer-encoding", 17);
         // Even a malformed upstream Connection nomination must not strip the
@@ -4630,12 +4747,13 @@ inline bool build_h1_forward_response_headers(Connection& conn,
         for (u32 i = 0; i < conn.resp_header_mutation_count; i++) {
             const auto& mutation = conn.resp_header_mutations[i];
             if (mutation.mode != Connection::RespHeaderMutationMode::Add &&
-                http_header_name_eq_ci(name, name_len, mutation.name.ptr, mutation.name.len))
+                http_header_name_eq_ci(
+                    name, name_len, mutation.name.ptr, mutation.name.len.value()))
                 return true;
         }
         return false;
     };
-    auto nominated_mutation = [&](const u8* token, u32 token_len) {
+    auto nominated_mutation = [&](const u8* token, i64 token_len) {
         for (u32 i = 0; i < conn.resp_header_mutation_count; i++) {
             const auto& mutation = conn.resp_header_mutations[i];
             // A final Remove has no emitted mutation, but it still removes the
@@ -4647,113 +4765,86 @@ inline bool build_h1_forward_response_headers(Connection& conn,
             if (http_header_name_eq_ci(reinterpret_cast<const char*>(token),
                                        token_len,
                                        mutation.name.ptr,
-                                       mutation.name.len))
+                                       mutation.name.len.value()))
                 return true;
         }
         return false;
     };
-    auto connection_nominates_mutation = [&](const u8* value, u32 value_len) {
-        u32 pos = 0;
+    auto connection_nominates_mutation = [&](const u8* value, i64 value_len) {
+        i64 pos = 0;
         while (pos < value_len) {
             while (pos < value_len &&
                    (value[pos] == ',' || value[pos] == ' ' || value[pos] == '\t'))
-                pos = static_cast<u32>(static_cast<i64>(pos) + 1);
-            const u32 start = pos;
-            while (pos < value_len && value[pos] != ',')
-                pos = static_cast<u32>(static_cast<i64>(pos) + 1);
-            u32 end = pos;
-            while (end > start && (value[static_cast<u32>(static_cast<i64>(end) - 1)] == ' ' ||
-                                   value[static_cast<u32>(static_cast<i64>(end) - 1)] == '\t'))
-                end = static_cast<u32>(static_cast<i64>(end) - 1);
-            if (end > start && nominated_mutation(value + static_cast<i64>(start),
-                                                  static_cast<u32>(static_cast<i64>(end) -
-                                                                   static_cast<i64>(start))))
-                return true;
+                pos = pos + 1;
+            const i64 start = pos;
+            while (pos < value_len && value[pos] != ',') pos = pos + 1;
+            i64 end = pos;
+            while (end > start && (value[end - 1] == ' ' || value[end - 1] == '\t')) end = end - 1;
+            if (end > start && nominated_mutation(value + start, end - start)) return true;
         }
         return false;
     };
-    auto write_filtered_connection = [&](const u8* value, u32 value_len) {
+    auto write_filtered_connection = [&](const u8* value, i64 value_len) {
         static constexpr char kConnection[] = "Connection: ";
         static constexpr char kCommaSpace[] = ", ";
         static constexpr char kCrLf[] = "\r\n";
         bool wrote_header = false;
-        u32 pos = 0;
+        i64 pos = 0;
         while (pos < value_len) {
             while (pos < value_len &&
                    (value[pos] == ',' || value[pos] == ' ' || value[pos] == '\t'))
-                pos = static_cast<u32>(static_cast<i64>(pos) + 1);
-            const u32 start = pos;
-            while (pos < value_len && value[pos] != ',')
-                pos = static_cast<u32>(static_cast<i64>(pos) + 1);
-            u32 end = pos;
-            while (end > start && (value[static_cast<u32>(static_cast<i64>(end) - 1)] == ' ' ||
-                                   value[static_cast<u32>(static_cast<i64>(end) - 1)] == '\t'))
-                end = static_cast<u32>(static_cast<i64>(end) - 1);
-            if (end == start || nominated_mutation(value + static_cast<i64>(start),
-                                                   static_cast<u32>(static_cast<i64>(end) -
-                                                                    static_cast<i64>(start))))
-                continue;
+                pos = pos + 1;
+            const i64 start = pos;
+            while (pos < value_len && value[pos] != ',') pos = pos + 1;
+            i64 end = pos;
+            while (end > start && (value[end - 1] == ' ' || value[end - 1] == '\t')) end = end - 1;
+            if (end == start || nominated_mutation(value + start, end - start)) continue;
             if (!wrote_header) {
                 if (!write(kConnection, sizeof(kConnection) - 1)) return false;
                 wrote_header = true;
             } else if (!write(kCommaSpace, sizeof(kCommaSpace) - 1)) {
                 return false;
             }
-            if (!write(value + static_cast<i64>(start),
-                       static_cast<u32>(static_cast<i64>(end) - static_cast<i64>(start))))
-                return false;
+            if (!write(value + start, end - start)) return false;
         }
         return !wrote_header || write(kCrLf, sizeof(kCrLf) - 1);
     };
 
     conn.response_header_buf.reset();
-    u32 line_start = 0;
-    u32 line_end = 0;
-    while (
-        static_cast<i64>(line_end) + 1 < header_len &&
-        (data[line_end] != '\r' || data[static_cast<u32>(static_cast<i64>(line_end) + 1)] != '\n'))
-        line_end = static_cast<u32>(static_cast<i64>(line_end) + 1);
-    if (static_cast<i64>(line_end) + 1 >= header_len ||
-        !write(data, static_cast<u32>(static_cast<i64>(line_end) + 2)))
-        return false;
-    line_start = static_cast<u32>(static_cast<i64>(line_end) + 2);
-    while (static_cast<i64>(line_start) + 1 < header_len &&
-           (data[line_start] != '\r' ||
-            data[static_cast<u32>(static_cast<i64>(line_start) + 1)] != '\n')) {
+    i64 line_start = 0;
+    i64 line_end = 0;
+    while (line_end + 1 < kHeaderLen && (data[line_end] != '\r' || data[line_end + 1] != '\n'))
+        line_end = line_end + 1;
+    if (line_end + 1 >= kHeaderLen || !write(data, line_end + 2)) return false;
+    line_start = line_end + 2;
+    while (line_start + 1 < kHeaderLen &&
+           (data[line_start] != '\r' || data[line_start + 1] != '\n')) {
         line_end = line_start;
-        while (static_cast<i64>(line_end) + 1 < header_len &&
-               (data[line_end] != '\r' ||
-                data[static_cast<u32>(static_cast<i64>(line_end) + 1)] != '\n'))
-            line_end = static_cast<u32>(static_cast<i64>(line_end) + 1);
-        if (static_cast<i64>(line_end) + 1 >= header_len) return false;
-        u32 colon = line_start;
+        while (line_end + 1 < kHeaderLen && (data[line_end] != '\r' || data[line_end + 1] != '\n'))
+            line_end = line_end + 1;
+        if (line_end + 1 >= kHeaderLen) return false;
+        i64 colon = line_start;
         while (colon < line_end && data[colon] != ':') colon++;
         if (colon == line_end) return false;
-        u32 name_end = colon;
-        while (name_end > line_start &&
-               (data[static_cast<u32>(static_cast<i64>(name_end) - 1)] == ' ' ||
-                data[static_cast<u32>(static_cast<i64>(name_end) - 1)] == '\t'))
-            name_end = static_cast<u32>(static_cast<i64>(name_end) - 1);
-        const bool is_connection = http_header_name_eq_ci(
-            reinterpret_cast<const char*>(data + static_cast<i64>(line_start)),
-            static_cast<u32>(static_cast<i64>(name_end) - static_cast<i64>(line_start)),
-            "connection",
-            10);
-        if (!base_suppressed(
-                reinterpret_cast<const char*>(data + static_cast<i64>(line_start)),
-                static_cast<u32>(static_cast<i64>(name_end) - static_cast<i64>(line_start)))) {
-            const u8* value = data + static_cast<i64>(colon) + 1;
-            const u32 value_len =
-                static_cast<u32>(static_cast<i64>(line_end) - static_cast<i64>(colon) - 1);
+        i64 name_end = colon;
+        while (name_end > line_start && (data[name_end - 1] == ' ' || data[name_end - 1] == '\t'))
+            name_end = name_end - 1;
+        const bool is_connection =
+            http_header_name_eq_ci(reinterpret_cast<const char*>(data + line_start),
+                                   name_end - line_start,
+                                   "connection",
+                                   10);
+        if (!base_suppressed(reinterpret_cast<const char*>(data + line_start),
+                             name_end - line_start)) {
+            const u8* value = data + colon + 1;
+            const i64 value_len = line_end - colon - 1;
             if (is_connection && connection_nominates_mutation(value, value_len)) {
                 if (!write_filtered_connection(value, value_len)) return false;
-            } else if (!write(data + static_cast<i64>(line_start),
-                              static_cast<u32>(static_cast<i64>(line_end) + 2 -
-                                               static_cast<i64>(line_start)))) {
+            } else if (!write(data + line_start, line_end + 2 - line_start)) {
                 return false;
             }
         }
-        line_start = static_cast<u32>(static_cast<i64>(line_end) + 2);
+        line_start = line_end + 2;
     }
 
     static const char kColonSpace[] = ": ";
@@ -4761,8 +4852,8 @@ inline bool build_h1_forward_response_headers(Connection& conn,
     for (u32 i = 0; i < conn.resp_header_mutation_count; i++) {
         if (!response_mutation_survives(conn, i)) continue;
         const auto& mutation = conn.resp_header_mutations[i];
-        if (!write(mutation.name.ptr, mutation.name.len) || !write(kColonSpace, 2) ||
-            !write(mutation.value.ptr, mutation.value.len) || !write(kCrLf, 2))
+        if (!write(mutation.name.ptr, mutation.name.len.value()) || !write(kColonSpace, 2) ||
+            !write(mutation.value.ptr, mutation.value.len.value()) || !write(kCrLf, 2))
             return false;
     }
     static const char kConnectionClose[] = "Connection: close\r\n";
@@ -4851,13 +4942,15 @@ void handle_jit_outcome(Loop* loop,
             const RouteConfig* cfg = conn.request_config;
             if (outcome.response_body_idx == 0xffffu) {
                 constexpr u32 kMaxHeaders =
-                    static_cast<u32>(static_cast<i64>(RouteConfig::kMaxHeadersPerSet) +
-                                     static_cast<i64>(Connection::kMaxRespHeaderMutations));
+                    wrapping_add(range_int{RouteConfig::kMaxHeadersPerSet}.template to<u32>(),
+                                 range_int{Connection::kMaxRespHeaderMutations}.template to<u32>());
                 ResponseHeaderKV headers[kMaxHeaders];
                 u32 count = 0;
                 bool suppress_type = false;
+                u32 physical_body_len = 0;
                 const bool ok =
                     conn.jit_response_body_valid &&
+                    conn.jit_response_body.len.to(&physical_body_len) &&
                     collect_effective_response_headers(conn,
                                                        cfg,
                                                        outcome.response_headers_idx,
@@ -4868,7 +4961,7 @@ void handle_jit_outcome(Loop* loop,
                     format_response_with_body_and_headers(conn,
                                                           outcome.status_code,
                                                           conn.jit_response_body.ptr,
-                                                          conn.jit_response_body.len,
+                                                          physical_body_len,
                                                           headers,
                                                           count,
                                                           effective_keep_alive,
@@ -4893,8 +4986,8 @@ void handle_jit_outcome(Loop* loop,
             const bool segmented_body =
                 has_body && outcome.status_code >= 200 && outcome.status_code != 204 &&
                 outcome.status_code != 205 && outcome.status_code != 304 &&
-                cfg->response_bodies[static_cast<i64>(outcome.response_body_idx) - 1].len >
-                    RouteConfig::kResponseBodyPoolBytes;
+                cfg->response_bodies[range_int{outcome.response_body_idx}.template to<i64>() - 1]
+                        .len > RouteConfig::kResponseBodyPoolBytes;
             bool direct_file_body = false;
             // io_uring can send a sealed memfd after the header completes. Keep
             // the segmented formatter header-only for every large body; this
@@ -4904,7 +4997,8 @@ void handle_jit_outcome(Loop* loop,
                           }) {
                 if (segmented_body && !is_head && !conn.tls_active) {
                     const auto& body =
-                        cfg->response_bodies[static_cast<i64>(outcome.response_body_idx) - 1];
+                        cfg->response_bodies
+                            [range_int{outcome.response_body_idx}.template to<i64>() - 1];
                     direct_file_body = body.data != nullptr && body.file_fd() >= 0;
                 }
             }
@@ -4912,8 +5006,8 @@ void handle_jit_outcome(Loop* loop,
                 outcome.response_headers_idx != 0 && cfg != nullptr &&
                 outcome.response_headers_idx <= cfg->response_header_set_count;
             constexpr u32 kMaxEffectiveHeaders =
-                static_cast<u32>(static_cast<i64>(RouteConfig::kMaxHeadersPerSet) +
-                                 static_cast<i64>(Connection::kMaxRespHeaderMutations));
+                wrapping_add(range_int{RouteConfig::kMaxHeadersPerSet}.template to<u32>(),
+                             range_int{Connection::kMaxRespHeaderMutations}.template to<u32>());
             ResponseHeaderKV kvs[kMaxEffectiveHeaders];
             u32 header_count = 0;
             bool suppress_default_content_type = false;
@@ -4947,7 +5041,8 @@ void handle_jit_outcome(Loop* loop,
                 bool body_is_fallback = false;
                 if (has_body) {
                     const auto& body =
-                        cfg->response_bodies[static_cast<i64>(outcome.response_body_idx) - 1];
+                        cfg->response_bodies
+                            [range_int{outcome.response_body_idx}.template to<i64>() - 1];
                     body_data = body.data;
                     body_len = body.len;
                 } else if (body_idx_invalid || !has_header_set) {
@@ -4979,7 +5074,8 @@ void handle_jit_outcome(Loop* loop,
                                                           ordinary_local_response_version(conn));
             } else if (has_body) {
                 const auto& body =
-                    cfg->response_bodies[static_cast<i64>(outcome.response_body_idx) - 1];
+                    cfg->response_bodies[range_int{outcome.response_body_idx}.template to<i64>() -
+                                         1];
                 format_response_with_body(conn,
                                           outcome.status_code,
                                           body.data,
@@ -4996,18 +5092,20 @@ void handle_jit_outcome(Loop* loop,
             }
             if (segmented_body && response_formatted && !is_head) {
                 const auto& body =
-                    cfg->response_bodies[static_cast<i64>(outcome.response_body_idx) - 1];
+                    cfg->response_bodies[range_int{outcome.response_body_idx}.template to<i64>() -
+                                         1];
                 const u32 n = direct_file_body ? 0
                                                : (body.len < conn.send_buf.write_avail()
                                                       ? body.len
                                                       : conn.send_buf.write_avail());
-                conn.local_response_size = static_cast<u32>(static_cast<i64>(conn.send_buf.len()) +
-                                                            static_cast<i64>(body.len));
-                conn.send_buf.write(reinterpret_cast<const u8*>(body.data), n);
+                conn.local_response_size =
+                    wrapping_add(range_int{conn.send_buf.len()}.template to<u32>(),
+                                 range_int{body.len}.template to<u32>());
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(body.data), n);
                 conn.local_body_cursor =
-                    reinterpret_cast<const u8*>(body.data) + static_cast<i64>(n);
-                conn.local_body_remaining =
-                    static_cast<u32>(static_cast<i64>(body.len) - static_cast<i64>(n));
+                    reinterpret_cast<const u8*>(body.data) + range_int{n}.template to<i64>();
+                conn.local_body_remaining = wrapping_sub(range_int{body.len}.template to<u32>(),
+                                                         range_int{n}.template to<u32>());
                 conn.local_body_base = reinterpret_cast<const u8*>(body.data);
                 conn.local_body_file_fd = body.file_fd();
             }
@@ -5033,7 +5131,9 @@ void handle_jit_outcome(Loop* loop,
                 return;
             }
             conn.resp_status =
-                config->redirect_policies[static_cast<i64>(outcome.redirect_policy_id) - 1]
+                config
+                    ->redirect_policies[range_int{outcome.redirect_policy_id}.template to<i64>() -
+                                        1]
                     .status_code;
             conn.keep_alive = false;
             release_completed_jit_json(conn);
@@ -5114,8 +5214,9 @@ void handle_jit_outcome(Loop* loop,
             auto upstream_target_matches = [&]() {
                 if (conn.upstream_fd < 0) return false;
                 if (outcome.timer_ms == 0) return true;
-                return conn.upstream_idx ==
-                       static_cast<u16>(static_cast<i64>(outcome.timer_ms) - 1);
+                u16 upstream_index = 0;
+                return (range_int{outcome.timer_ms} - range_int<1, 2>{}).to(&upstream_index) &&
+                       conn.upstream_idx == upstream_index;
             };
             if constexpr (requires { Loop::kSupportsEventYieldResume; }) {
                 if (!Loop::kSupportsEventYieldResume) {
@@ -5163,7 +5264,8 @@ void handle_jit_outcome(Loop* loop,
             } else if (contract.primary == jit::YieldArm::UpstreamConnect &&
                        outcome.timer_ms != 0) {
                 const RouteConfig* config = conn.request_config;
-                const u32 upstream_id = static_cast<u32>(static_cast<i64>(outcome.timer_ms) - 1);
+                const u32 upstream_id =
+                    wrapping_sub(range_int{outcome.timer_ms}.template to<u32>(), u32{1});
                 if (!config || upstream_id >= config->upstream_count) {
                     send_bad_gateway(/*ordinary_local_error=*/true);
                     return;
@@ -5384,7 +5486,8 @@ void handle_jit_outcome(Loop* loop,
                     return;
                 }
                 const auto& bundle =
-                    config->policy_bundles[static_cast<i64>(outcome.policy_bundle_id) - 1];
+                    config->policy_bundles[range_int{outcome.policy_bundle_id}.template to<i64>() -
+                                           1];
                 forward_response_policy_id = bundle.response_policy_id;
                 forward_failure_policy_id = bundle.failure_policy_id;
                 forward_timeout_failure_policy_id = bundle.timeout_failure_policy_id;
@@ -5420,11 +5523,12 @@ void handle_jit_outcome(Loop* loop,
                     config->timeout_failure_policy_id_is_valid(forward_timeout_failure_policy_id)) {
                     outcome_profile = classify_response_read_deadline_profile(
                         conn,
-                        config->response_policies[static_cast<i64>(forward_response_policy_id) - 1],
-                        config->failure_policies[static_cast<i64>(forward_failure_policy_id) - 1],
-                        config
-                            ->failure_policies[static_cast<i64>(forward_timeout_failure_policy_id) -
-                                               1],
+                        config->response_policies
+                            [range_int{forward_response_policy_id}.template to<i64>() - 1],
+                        config->failure_policies
+                            [range_int{forward_failure_policy_id}.template to<i64>() - 1],
+                        config->failure_policies
+                            [range_int{forward_timeout_failure_policy_id}.template to<i64>() - 1],
                         forward_response_buffering,
                         outcome.request_policy_id);
                 }
@@ -5648,8 +5752,8 @@ void handle_jit_outcome(Loop* loop,
                         if (coalesced_get || bodyless_get_materialization)
                             proof.upstream_id = outcome.upstream_id;
                         if (bodyless_get_materialization) {
-                            proof.raw_header_end = conn.req_initial_send_len;
-                            proof.raw_total_length = conn.req_initial_send_len;
+                            proof.raw_header_end = conn.req_header_end;
+                            proof.raw_total_length = conn.req_header_end;
                         }
                     }
                 } else if (header_only_head_materialization) {
@@ -5692,12 +5796,13 @@ void handle_jit_outcome(Loop* loop,
                     forward_response_policy_id != 0 && forward_failure_policy_id != 0 &&
                     forward_timeout_failure_policy_id != 0 &&
                     admitted_fixed_upload_head_timeout_policies_valid(
-                        config->response_policies[static_cast<u32>(
-                            static_cast<i64>(forward_response_policy_id) - 1)],
-                        config->failure_policies[static_cast<u32>(
-                            static_cast<i64>(forward_failure_policy_id) - 1)],
-                        config->failure_policies[static_cast<u32>(
-                            static_cast<i64>(forward_timeout_failure_policy_id) - 1)]);
+                        config->response_policies[wrapping_sub(
+                            range_int{forward_response_policy_id}.template to<u32>(), u32{1})],
+                        config->failure_policies[wrapping_sub(
+                            range_int{forward_failure_policy_id}.template to<u32>(), u32{1})],
+                        config->failure_policies[wrapping_sub(
+                            range_int{forward_timeout_failure_policy_id}.template to<u32>(),
+                            u32{1})]);
                 fixed_upload_head_admitted =
                     fixed_upload_head_policies_admitted &&
                     (fixed_upload_head_initial_phase || staged_fixed_head_continuation);
@@ -5713,8 +5818,9 @@ void handle_jit_outcome(Loop* loop,
                 }
                 const bool general_target =
                     config->target_transform_id_is_valid(conn.target_transform_id) &&
-                    config->target_transforms[static_cast<u32>(
-                                                  static_cast<i64>(conn.target_transform_id) - 1)]
+                    config
+                            ->target_transforms[wrapping_sub(
+                                range_int{conn.target_transform_id}.template to<u32>(), u32{1})]
                             .mode != ForwardTargetTransformMode::CleanPrefix;
                 const u16 target_response_policy_id = forward_response_policy_id;
                 const u16 target_failure_policy_id = forward_failure_policy_id;
@@ -5727,11 +5833,12 @@ void handle_jit_outcome(Loop* loop,
                      !config->timeout_failure_policy_id_is_valid(
                          target_timeout_failure_policy_id)) ||
                     (target_failure_policy_id != 0 &&
-                     !failure_policy_runtime_supported(config->failure_policies[static_cast<u32>(
-                         static_cast<i64>(target_failure_policy_id) - 1)])) ||
+                     !failure_policy_runtime_supported(config->failure_policies[wrapping_sub(
+                         range_int{target_failure_policy_id}.template to<u32>(), u32{1})])) ||
                     (target_timeout_failure_policy_id != 0 &&
-                     !failure_policy_runtime_supported(config->failure_policies[static_cast<u32>(
-                         static_cast<i64>(target_timeout_failure_policy_id) - 1)])) ||
+                     !failure_policy_runtime_supported(config->failure_policies[wrapping_sub(
+                         range_int{target_timeout_failure_policy_id}.template to<u32>(),
+                         u32{1})])) ||
                     !forward_policy_head_modes_compatible(*config,
                                                           target_response_policy_id,
                                                           target_failure_policy_id,
@@ -5757,8 +5864,8 @@ void handle_jit_outcome(Loop* loop,
                     return;
                 }
                 if (target_response_policy_id != 0 &&
-                    !response_policy_runtime_supported(config->response_policies[static_cast<u32>(
-                        static_cast<i64>(target_response_policy_id) - 1)])) {
+                    !response_policy_runtime_supported(config->response_policies[wrapping_sub(
+                        range_int{target_response_policy_id}.template to<u32>(), u32{1})])) {
                     reject_response_policy(loop, conn);
                     return;
                 }
@@ -5780,8 +5887,8 @@ void handle_jit_outcome(Loop* loop,
                 if (target_response_policy_id != 0) {
                     response_policy_request_connection =
                         config
-                            ->response_policies[static_cast<u32>(
-                                static_cast<i64>(target_response_policy_id) - 1)]
+                            ->response_policies[wrapping_sub(
+                                range_int{target_response_policy_id}.template to<u32>(), u32{1})]
                             .connection == ResponsePolicyConnection::Request;
                 }
                 if (!general_target &&
@@ -5859,13 +5966,14 @@ void handle_jit_outcome(Loop* loop,
             }
             bool suppress_body_head =
                 forward_response_policy_id != 0 &&
-                config->response_policies[static_cast<u32>(
-                                              static_cast<i64>(forward_response_policy_id) - 1)]
+                config
+                        ->response_policies[wrapping_sub(
+                            range_int{forward_response_policy_id}.template to<u32>(), u32{1})]
                         .head_mode == ResponsePolicyHeadMode::SuppressBody &&
                 response_policy_suppress_head_admitted(
                     conn,
-                    config->response_policies[static_cast<u32>(
-                        static_cast<i64>(forward_response_policy_id) - 1)],
+                    config->response_policies[wrapping_sub(
+                        range_int{forward_response_policy_id}.template to<u32>(), u32{1})],
                     forward_failure_policy_id != 0,
                     outcome.request_policy_id);
             if (fixed_upload_head_admitted) {
@@ -5873,11 +5981,13 @@ void handle_jit_outcome(Loop* loop,
             }
             const bool suppress_failure_head =
                 forward_response_policy_id != 0 && forward_failure_policy_id != 0 &&
-                config->response_policies[static_cast<u32>(
-                                              static_cast<i64>(forward_response_policy_id) - 1)]
+                config
+                        ->response_policies[wrapping_sub(
+                            range_int{forward_response_policy_id}.template to<u32>(), u32{1})]
                         .head_mode == ResponsePolicyHeadMode::SuppressBody &&
-                config->failure_policies[static_cast<u32>(
-                                             static_cast<i64>(forward_failure_policy_id) - 1)]
+                config
+                        ->failure_policies[wrapping_sub(
+                            range_int{forward_failure_policy_id}.template to<u32>(), u32{1})]
                         .head_mode == FailurePolicyHeadMode::SuppressBody &&
                 suppress_body_head;
             // Validate the selected failure disposition before request-body
@@ -5885,16 +5995,16 @@ void handle_jit_outcome(Loop* loop,
             // upstream resource can be touched. Only the paired SuppressBody
             // contract below is executable in this increment.
             if (forward_failure_policy_id != 0 &&
-                !failure_policy_runtime_supported(config->failure_policies[static_cast<u32>(
-                    static_cast<i64>(forward_failure_policy_id) - 1)]) &&
+                !failure_policy_runtime_supported(config->failure_policies[wrapping_sub(
+                    range_int{forward_failure_policy_id}.template to<u32>(), u32{1})]) &&
                 !suppress_failure_head) {
                 reject_response_policy(loop, conn);
                 return;
             }
             if (forward_timeout_failure_policy_id != 0 &&
                 (!config->timeout_failure_policy_id_is_valid(forward_timeout_failure_policy_id) ||
-                 (!failure_policy_runtime_supported(config->failure_policies[static_cast<u32>(
-                      static_cast<i64>(forward_timeout_failure_policy_id) - 1)]) &&
+                 (!failure_policy_runtime_supported(config->failure_policies[wrapping_sub(
+                      range_int{forward_timeout_failure_policy_id}.template to<u32>(), u32{1})]) &&
                   !suppress_failure_head))) {
                 reject_response_policy(loop, conn);
                 return;
@@ -5904,8 +6014,9 @@ void handle_jit_outcome(Loop* loop,
             // explicit-close HEAD domain before request-policy body waiting,
             // rewriting, or any upstream resource is touched.
             if (forward_failure_policy_id != 0 &&
-                config->failure_policies[static_cast<u32>(
-                                             static_cast<i64>(forward_failure_policy_id) - 1)]
+                config
+                        ->failure_policies[wrapping_sub(
+                            range_int{forward_failure_policy_id}.template to<u32>(), u32{1})]
                         .head_mode == FailurePolicyHeadMode::SuppressBody &&
                 !suppress_failure_head) {
                 reject_response_policy(loop, conn);
@@ -6073,8 +6184,8 @@ void handle_jit_outcome(Loop* loop,
                         return;
                     }
                     proof.rewritten_header_end = conn.req_header_end;
-                    proof.rewritten_total_length = conn.req_initial_send_len;
-                    proof.expected_upload_length = conn.req_initial_send_len;
+                    proof.rewritten_total_length = conn.req_header_end;
+                    proof.expected_upload_length = conn.req_header_end;
                 }
                 if (conn.response_read_deadline_profile ==
                         ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
@@ -6098,7 +6209,7 @@ void handle_jit_outcome(Loop* loop,
                         conn.req_initial_send_len != conn.req_header_end ||
                         conn.req_initial_send_len > conn.recv_buf.len() ||
                         rewritten_parser.parse(conn.recv_buf.data(),
-                                               conn.req_initial_send_len,
+                                               conn.req_header_end,
                                                &rewritten_request) != ParseStatus::Complete ||
                         rewritten_parser.header_end != conn.req_initial_send_len ||
                         rewritten_request.method != HttpMethod::GET ||
@@ -6109,8 +6220,8 @@ void handle_jit_outcome(Loop* loop,
                         return;
                     }
                     proof.rewritten_header_end = conn.req_header_end;
-                    proof.rewritten_total_length = conn.req_initial_send_len;
-                    proof.expected_upload_length = conn.req_initial_send_len;
+                    proof.rewritten_total_length = conn.req_header_end;
+                    proof.expected_upload_length = conn.req_header_end;
                 }
                 if (response_read_deadline_profile_is_fixed_upload(
                         conn.response_read_deadline_profile)) {
@@ -6157,8 +6268,8 @@ void handle_jit_outcome(Loop* loop,
                         return;
                     }
                     proof.rewritten_header_end = conn.req_header_end;
-                    proof.rewritten_total_length = conn.req_initial_send_len;
-                    proof.expected_upload_length = conn.req_initial_send_len;
+                    proof.rewritten_total_length = conn.req_header_end;
+                    proof.expected_upload_length = conn.req_header_end;
                 }
                 request_policy_prepared = true;
             }
@@ -6172,8 +6283,8 @@ void handle_jit_outcome(Loop* loop,
                 config->response_policy_id_is_valid(forward_response_policy_id)) {
                 response_policy_request_connection =
                     config
-                        ->response_policies[static_cast<u32>(
-                            static_cast<i64>(forward_response_policy_id) - 1)]
+                        ->response_policies[wrapping_sub(
+                            range_int{forward_response_policy_id}.template to<u32>(), u32{1})]
                         .connection == ResponsePolicyConnection::Request;
             }
             if ((forward_response_policy_id != 0 || has_failure_policy) &&
@@ -6202,8 +6313,8 @@ void handle_jit_outcome(Loop* loop,
                 return;
             }
             if (forward_response_policy_id != 0 &&
-                !response_policy_runtime_supported(config->response_policies[static_cast<u32>(
-                    static_cast<i64>(forward_response_policy_id) - 1)]) &&
+                !response_policy_runtime_supported(config->response_policies[wrapping_sub(
+                    range_int{forward_response_policy_id}.template to<u32>(), u32{1})]) &&
                 !suppress_body_head) {
                 reject_response_policy(loop, conn);
                 return;
@@ -6473,38 +6584,48 @@ inline bool fixed_upload_head_timeout_response_is_stable(const Connection& conn,
     parsed.reset();
     if (parser.parse(response, response_len, &parsed) != ParseStatus::Complete ||
         parser.header_end != response_len || parsed.version != HttpVersion::Http11 ||
-        parsed.status_code != policy.status_code || parsed.reason.len != policy.reason.len ||
-        (policy.reason.len != 0 &&
-         __builtin_memcmp(parsed.reason.ptr, policy.reason.ptr, policy.reason.len) != 0) ||
-        parsed.content_length_count != 1 || parsed.content_length != policy.body.len ||
+        parsed.status_code != policy.status_code ||
+        parsed.reason.len.value() != policy.reason.len.value() ||
+        (policy.reason.len.value() != 0 &&
+         __builtin_memcmp(parsed.reason.ptr, policy.reason.ptr, policy.reason.len.value()) != 0) ||
+        parsed.content_length_count != 1 || parsed.content_length != policy.body.len.value() ||
         parsed.chunked || parsed.headers_truncated)
         return false;
 
-    u32 server_count = 0;
-    u32 date_count = 0;
-    u32 content_type_count = 0;
-    u32 connection_count = 0;
-    for (u32 i = 0; i < parsed.header_count; ++i) {
+    decltype(parsed.header_count) server_count = 0;
+    decltype(parsed.header_count) date_count = 0;
+    decltype(parsed.header_count) content_type_count = 0;
+    decltype(parsed.header_count) connection_count = 0;
+    for (decltype(parsed.header_count) i = 0; i < parsed.header_count; ++i) {
         const Header& header = parsed.headers[i];
-        if (http_header_name_eq_ci(header.name.ptr, header.name.len, "server", 6)) {
-            ++server_count;
-            if (header.value.len != policy.server.len ||
-                (policy.server.len != 0 &&
-                 __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len) != 0))
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "server", 6)) {
+            if (server_count != 0) return false;
+            server_count = 1;
+            if (header.value.len.value() != policy.server.len.value() ||
+                (policy.server.len.value() != 0 &&
+                 __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len.value()) !=
+                     0))
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "date", 4)) {
-            ++date_count;
-            if (header.value.len != 29) return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "content-type", 12)) {
-            ++content_type_count;
-            if (header.value.len != policy.content_type.len ||
-                (policy.content_type.len != 0 &&
-                 __builtin_memcmp(
-                     header.value.ptr, policy.content_type.ptr, policy.content_type.len) != 0))
+        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "date", 4)) {
+            if (date_count != 0) return false;
+            date_count = 1;
+            if (header.value.len.value() != 29) return false;
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "content-type", 12)) {
+            if (content_type_count != 0) return false;
+            content_type_count = 1;
+            if (header.value.len.value() != policy.content_type.len.value() ||
+                (policy.content_type.len.value() != 0 &&
+                 __builtin_memcmp(header.value.ptr,
+                                  policy.content_type.ptr,
+                                  policy.content_type.len.value()) != 0))
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "connection", 10)) {
-            ++connection_count;
-            if (header.value.len != 10 || __builtin_memcmp(header.value.ptr, "keep-alive", 10) != 0)
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "connection", 10)) {
+            if (connection_count != 0) return false;
+            connection_count = 1;
+            if (header.value.len.value() != 10 ||
+                __builtin_memcmp(header.value.ptr, "keep-alive", 10) != 0)
                 return false;
         }
     }
@@ -6710,6 +6831,12 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
         loop->close_conn(c);
         return;
     }
+    const u64 now_us = monotonic_us();
+    // RUT_INTEGER_RANGE: the monotonic clock and retry deadline use the full u64 range.
+    if (add_overflow(now_us, u64{3'000'000}, &c.connect_retry_deadline_us)) {
+        loop->close_conn(c);
+        return;
+    }
     const bool tls = target.tls.enabled;
     if (tls) {
         if (!c.h1_tls_upstream) {
@@ -6745,9 +6872,6 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
     c.connect_retry_attempts = c.upstream_attempts;
     c.connect_retry_backend_idx = c.upstream_backend_idx;
     c.connect_retry_attempted_backends = c.upstream_attempted_backends;
-    const u64 now_us = monotonic_us();
-    if (__builtin_add_overflow(now_us, u64{3'000'000}, &c.connect_retry_deadline_us))
-        c.connect_retry_deadline_us = ~u64{0};
     c.set_slots(&on_connect_retry_downstream<Loop>, nullptr, nullptr, nullptr);
     loop->timer.refresh(&c, 1);
 }
@@ -6809,13 +6933,12 @@ inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn) {
             !config->timeout_failure_policy_id_is_valid(conn.timeout_failure_policy_id))
             return false;
 
-        const auto& response = config->response_policies[static_cast<u32>(
-            static_cast<i64>(conn.response_policy_id) - 1)];
-        const auto& failure =
-            config
-                ->failure_policies[static_cast<u32>(static_cast<i64>(conn.failure_policy_id) - 1)];
-        const auto& timeout = config->failure_policies[static_cast<u32>(
-            static_cast<i64>(conn.timeout_failure_policy_id) - 1)];
+        const auto& response = config->response_policies[wrapping_sub(
+            range_int{conn.response_policy_id}.template to<u32>(), u32{1})];
+        const auto& failure = config->failure_policies[wrapping_sub(
+            range_int{conn.failure_policy_id}.template to<u32>(), u32{1})];
+        const auto& timeout = config->failure_policies[wrapping_sub(
+            range_int{conn.timeout_failure_policy_id}.template to<u32>(), u32{1})];
         const ResponseReadDeadlineProfile profile =
             explicit_deadline_expiry ? conn.response_read_deadline_profile
                                      : ResponseReadDeadlineProfile::HeaderOnlyHead;
@@ -6946,8 +7069,8 @@ inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn) {
             conn.http1_prebuilt_wait != 0 ||
             conn.http1_prebuilt_disposition != Http1RequestBufferDisposition::None ||
             conn.http1_prebuilt_request_prefix_len != 0 ||
-            conn.pending_ops != static_cast<u32>(static_cast<i64>(conn.recv_armed) + 1) ||
-            loop->keepalive_timeout == 0 || loop->keepalive_timeout >= TimerWheel::kSlots)
+            conn.pending_ops != (conn.recv_armed ? 2u : 1u) || loop->keepalive_timeout == 0 ||
+            loop->keepalive_timeout >= TimerWheel::kSlots)
             return false;
 
         if (fixed_upload_head &&
@@ -6995,17 +7118,20 @@ inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn) {
                 ParseStatus::Complete ||
             timeout_response.version != HttpVersion::Http11 ||
             timeout_response.status_code != timeout.status_code ||
-            timeout_response.reason.len != timeout.reason.len ||
-            (timeout.reason.len != 0 &&
-             __builtin_memcmp(
-                 timeout_response.reason.ptr, timeout.reason.ptr, timeout.reason.len) != 0) ||
+            timeout_response.reason.len.value() != timeout.reason.len.value() ||
+            (timeout.reason.len.value() != 0 &&
+             __builtin_memcmp(timeout_response.reason.ptr,
+                              timeout.reason.ptr,
+                              timeout.reason.len.value()) != 0) ||
             timeout_response.content_length_count != 1 ||
-            timeout_response.content_length != timeout.body.len || timeout_response.chunked ||
-            timeout_response.headers_truncated || timeout_parser.header_end > response_len ||
-            (suppress_body ? timeout_parser.header_end != response_len
-                           : timeout_response.content_length !=
-                                 static_cast<u32>(static_cast<i64>(response_len) -
-                                                  static_cast<i64>(timeout_parser.header_end))))
+            timeout_response.content_length != timeout.body.len.value() ||
+            timeout_response.chunked || timeout_response.headers_truncated ||
+            timeout_parser.header_end > response_len ||
+            (suppress_body
+                 ? timeout_parser.header_end != response_len
+                 : timeout_response.content_length !=
+                       wrapping_sub(range_int{response_len}.template to<u32>(),
+                                    range_int{timeout_parser.header_end}.template to<u32>())))
             return false;
         if (fixed_upload_head &&
             !fixed_upload_head_timeout_response_is_stable(conn, timeout, scratch, response_len))
@@ -7015,6 +7141,8 @@ inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn) {
         // live deadline.  D2 validates these fields again before publishing a
         // byte, independently of the header parser's transient views.
         if (explicit_deadline_expiry) {
+            u32 physical_timeout_body_len = 0;
+            if (!timeout.body.len.to(&physical_timeout_body_len)) return false;
             conn.http1_prebuilt_response_layout =
                 suppress_body ? Http1PrebuiltResponseLayout::HeaderOnlyHead
                               : Http1PrebuiltResponseLayout::FullContentLengthNonHead;
@@ -7032,9 +7160,9 @@ inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn) {
             conn.http1_prebuilt_body_len =
                 (fixed_upload_head || header_only_head_explicit_close ||
                  header_only_head_keep_alive)
-                    ? timeout.body.len
-                    : static_cast<u32>(static_cast<i64>(response_len) -
-                                       static_cast<i64>(timeout_parser.header_end));
+                    ? physical_timeout_body_len
+                    : wrapping_sub(range_int{response_len}.template to<u32>(),
+                                   range_int{timeout_parser.header_end}.template to<u32>());
             conn.http1_prebuilt_status = timeout.status_code;
         }
 
@@ -7122,8 +7250,8 @@ void respond_upstream_timeout(Loop* loop, Connection& conn) {
         if (!conn.resp_header_mutation_overflow && conn.response_header_buf.valid() &&
             conn.stabilize_response_mutations(source, source_len)) {
             constexpr u32 kMaxEffectiveHeaders =
-                static_cast<u32>(static_cast<i64>(RouteConfig::kMaxHeadersPerSet) +
-                                 static_cast<i64>(Connection::kMaxRespHeaderMutations));
+                wrapping_add(range_int{RouteConfig::kMaxHeadersPerSet}.template to<u32>(),
+                             range_int{Connection::kMaxRespHeaderMutations}.template to<u32>());
             ResponseHeaderKV headers[kMaxEffectiveHeaders];
             u32 header_count = 0;
             if (collect_effective_response_headers(
@@ -7166,12 +7294,14 @@ void respond_upstream_timeout(Loop* loop, Connection& conn) {
             "Gateway Timeout";
         conn.send_buf.reset();
         if (http1_request_is_head(conn)) {
-            conn.send_buf.write(
+            conn.send_buf.append_up_to_capacity(
                 reinterpret_cast<const u8*>(k504),
-                static_cast<u32>(static_cast<i64>(sizeof(k504)) - 1 -
-                                 (static_cast<i64>(sizeof("Gateway Timeout")) - 1)));
+                (range_int<sizeof(k504), __int128_t{sizeof(k504)} + 1>{} -
+                 range_int<sizeof("Gateway Timeout"), __int128_t{sizeof("Gateway Timeout")} + 1>{})
+                    .template to<i64>());
         } else {
-            conn.send_buf.write(reinterpret_cast<const u8*>(k504), sizeof(k504) - 1);
+            conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k504),
+                                                sizeof(k504) - 1);
         }
     }
     conn.keep_alive = false;
@@ -7263,8 +7393,8 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
                 response.status_code == 204 || response.status_code == 205 ||
                 response.status_code == 304;
             if (response.status_code >= 200 && response.has_content_length && !response_bodyless &&
-                static_cast<i64>(probe_len) <
-                    static_cast<i64>(parser.header_end) + static_cast<i64>(response.content_length))
+                response.content_length >
+                    (range_int{probe_len} - range_int{parser.header_end}).value())
                 break;
             if (response.status_code == 101 || response.status_code >= 200) {
                 complete_early_response = true;
@@ -7272,9 +7402,9 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
                 break;
             }
             if (parser.header_end == 0 || parser.header_end >= probe_len) break;
-            probe_data += static_cast<i64>(parser.header_end);
-            probe_len =
-                static_cast<u32>(static_cast<i64>(probe_len) - static_cast<i64>(parser.header_end));
+            probe_data += range_int{parser.header_end}.template to<i64>();
+            probe_len = wrapping_sub(range_int{probe_len}.template to<u32>(),
+                                     range_int{parser.header_end}.template to<u32>());
         }
     }
     // A 101 commits the Upgrade tunnel, so a lossy successor cannot be
@@ -7299,11 +7429,16 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
     const bool intermediate_body_send_owner =
         conn.state == ConnState::Proxying && conn.upstream_send_armed &&
         conn.on_upstream_send == &on_request_body_sent<Loop> && !conn.upstream_abandoned &&
-        conn.req_initial_send_len <= conn.recv_buf.len();
+        conn.req_initial_send_len >= 0 && conn.req_initial_send_len <= conn.recv_buf.len();
     if (intermediate_body_send_owner) {
-        const u8* suffix = conn.recv_buf.data() + static_cast<i64>(conn.req_initial_send_len);
-        const u32 suffix_len = static_cast<u32>(static_cast<i64>(conn.recv_buf.len()) -
-                                                static_cast<i64>(conn.req_initial_send_len));
+        const u8* suffix =
+            conn.recv_buf.data() + range_int{conn.req_initial_send_len}.template to<i64>();
+        decltype(conn.req_header_end) suffix_len = 0;
+        if (!range_int{range_int{conn.recv_buf.len()}.value() - conn.req_initial_send_len}.to(
+                &suffix_len)) {
+            loop->close_conn(conn);
+            return;
+        }
         bool complete_suffix = false;
         if (conn.req_body_mode == BodyMode::ContentLength) {
             complete_suffix = conn.req_body_remaining <= suffix_len;
@@ -7311,14 +7446,20 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
             ChunkedParser probe = conn.req_chunk_parser;
             u32 pos = 0;
             while (pos < suffix_len && probe.state != ChunkedParser::State::Complete) {
-                u32 consumed = 0, out_start = 0, out_len = 0;
-                const ChunkStatus status = probe.feed(
-                    suffix + static_cast<i64>(pos),
-                    static_cast<u32>(static_cast<i64>(suffix_len) - static_cast<i64>(pos)),
-                    &consumed,
-                    &out_start,
-                    &out_len);
-                pos = static_cast<u32>(static_cast<i64>(pos) + static_cast<i64>(consumed));
+                i64 consumed = 0, out_start = 0, out_len = 0;
+                const ChunkStatus status =
+                    probe.feed(suffix + range_int{pos}.template to<i64>(),
+                               wrapping_sub(range_int{suffix_len}.template to<u32>(),
+                                            range_int{pos}.template to<u32>()),
+                               &consumed,
+                               &out_start,
+                               &out_len);
+                range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
+                if (!consumed_bytes.try_set(consumed) ||
+                    !(range_int{pos} + consumed_bytes).to(&pos)) {
+                    break;
+                }
+
                 if (status == ChunkStatus::Error || consumed == 0) break;
             }
             complete_suffix = probe.state == ChunkedParser::State::Complete;
@@ -7354,8 +7495,8 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
     // successor was lost in the overflowing CQE.
     if (initial_request_send_owner<Loop>(conn) && conn.req_body_mode == BodyMode::ContentLength &&
         conn.req_content_length != 0 && conn.req_header_end <= conn.recv_buf.len() &&
-        conn.req_content_length <= static_cast<u32>(static_cast<i64>(conn.recv_buf.len()) -
-                                                    static_cast<i64>(conn.req_header_end))) {
+        conn.req_content_length <= range_int{conn.recv_buf.len()}.template to<i64>() -
+                                       range_int{conn.req_header_end}.template to<i64>()) {
         // The initial upstream send still owns completion. Keep the buffered
         // current-request bytes available for that send and discard any lossy
         // successor after its completion; do not publish upload completion yet.
@@ -7374,21 +7515,31 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
         return;
     }
     if (initial_request_send_owner<Loop>(conn) && conn.req_body_mode == BodyMode::Chunked &&
-        conn.req_initial_send_len <= conn.recv_buf.len()) {
+        conn.req_initial_send_len >= 0 && conn.req_initial_send_len <= conn.recv_buf.len()) {
         ChunkedParser probe = conn.req_chunk_parser;
-        const u8* suffix = conn.recv_buf.data() + static_cast<i64>(conn.req_initial_send_len);
-        const u32 suffix_len = static_cast<u32>(static_cast<i64>(conn.recv_buf.len()) -
-                                                static_cast<i64>(conn.req_initial_send_len));
+        const u8* suffix =
+            conn.recv_buf.data() + range_int{conn.req_initial_send_len}.template to<i64>();
+        decltype(conn.req_header_end) suffix_len = 0;
+        if (!range_int{range_int{conn.recv_buf.len()}.value() - conn.req_initial_send_len}.to(
+                &suffix_len)) {
+            loop->close_conn(conn);
+            return;
+        }
         u32 pos = 0;
         while (pos < suffix_len && probe.state != ChunkedParser::State::Complete) {
-            u32 consumed = 0, out_start = 0, out_len = 0;
+            i64 consumed = 0, out_start = 0, out_len = 0;
             const ChunkStatus status =
-                probe.feed(suffix + static_cast<i64>(pos),
-                           static_cast<u32>(static_cast<i64>(suffix_len) - static_cast<i64>(pos)),
+                probe.feed(suffix + range_int{pos}.template to<i64>(),
+                           wrapping_sub(range_int{suffix_len}.template to<u32>(),
+                                        range_int{pos}.template to<u32>()),
                            &consumed,
                            &out_start,
                            &out_len);
-            pos = static_cast<u32>(static_cast<i64>(pos) + static_cast<i64>(consumed));
+            range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
+            if (!consumed_bytes.try_set(consumed) || !(range_int{pos} + consumed_bytes).to(&pos)) {
+                break;
+            }
+
             if (status == ChunkStatus::Error || consumed == 0) break;
         }
         if (probe.state == ChunkedParser::State::Complete) {
@@ -7444,11 +7595,13 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
         "Payload Too Large";
     conn.send_buf.reset();
     if (http1_request_is_head(conn)) {
-        conn.send_buf.write(reinterpret_cast<const u8*>(k413),
-                            static_cast<u32>(static_cast<i64>(sizeof(k413)) - 1 -
-                                             (static_cast<i64>(sizeof("Payload Too Large")) - 1)));
+        conn.send_buf.append_up_to_capacity(
+            reinterpret_cast<const u8*>(k413),
+            (range_int<sizeof(k413), __int128_t{sizeof(k413)} + 1>{} -
+             range_int<sizeof("Payload Too Large"), __int128_t{sizeof("Payload Too Large")} + 1>{})
+                .template to<i64>());
     } else {
-        conn.send_buf.write(reinterpret_cast<const u8*>(k413), sizeof(k413) - 1);
+        conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k413), sizeof(k413) - 1);
     }
     conn.keep_alive = false;
     conn.resp_status = 413;
@@ -7523,29 +7676,40 @@ inline bool rewrite_request_line_path(Connection& conn) {
     if (!forward_target_valid(conn.req_path_override)) return false;
     u8* buf = conn.recv_slice;
     const u32 total = conn.recv_buf.len();
-    if (buf == nullptr || total == 0) return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_initial;
+    if (buf == nullptr || total == 0 || !bounded_initial.try_set(conn.req_initial_send_len) ||
+        bounded_initial.value() > total)
+        return false;
     // Request line: METHOD SP PATH SP VERSION CRLF — locate the two spaces.
     u32 i = 0;
     while (i < total && buf[i] != ' ' && buf[i] != '\r' && buf[i] != '\n') i++;
     if (i >= total || buf[i] != ' ') return false;
-    const u32 path_start = static_cast<u32>(static_cast<i64>(i) + 1);
+    const u32 path_start = wrapping_add(range_int{i}.template to<u32>(), u32{1});
     u32 j = path_start;
     while (j < total && buf[j] != ' ' && buf[j] != '\r' && buf[j] != '\n') j++;
     if (j >= total || buf[j] != ' ') return false;
-    const u32 old_len = static_cast<u32>(static_cast<i64>(j) - static_cast<i64>(path_start));
-    const u32 new_len = conn.req_path_override.len;
-    if (new_len == 0) return false;
-    const i64 delta = static_cast<i64>(new_len) - static_cast<i64>(old_len);
-    if (delta > 0 && static_cast<i64>(total) + delta > static_cast<i64>(conn.recv_buf.capacity()))
+    const u32 old_len =
+        wrapping_sub(range_int{j}.template to<u32>(), range_int{path_start}.template to<u32>());
+    u32 new_len;
+    if (!range_int{conn.req_path_override.len.value()}.to(&new_len) || new_len == 0) return false;
+    const i64 delta = range_int{new_len}.template to<i64>() - range_int{old_len}.template to<i64>();
+    if (delta > 0 && range_int{total}.template to<i64>() + delta > (conn.recv_buf.capacity()))
+        return false;
+    u32 tail_length = 0, new_total = 0, tail_destination = 0;
+    if (!(range_int{total} - range_int{j}).to(&tail_length) ||
+        !range_int{range_int{total}.template to<i64>() + delta}.to(&new_total) ||
+        !range_int{range_int{j}.template to<i64>() + delta}.to(&tail_destination) ||
+        new_total > conn.recv_buf.capacity() || tail_destination > new_total)
         return false;
     if (delta != 0) {
-        __builtin_memmove(buf + (static_cast<i64>(j) + delta),
-                          buf + static_cast<i64>(j),
-                          static_cast<size_t>(static_cast<i64>(total) - static_cast<i64>(j)));
+        __builtin_memmove(buf + range_int{tail_destination}.template to<i64>(),
+                          buf + range_int{j}.template to<i64>(),
+                          tail_length);
     }
     conn.clear_raw_request_target_witness();
-    __builtin_memcpy(buf + static_cast<i64>(path_start), conn.req_path_override.ptr, new_len);
-    conn.recv_buf.set_len(static_cast<u32>(static_cast<i64>(total) + delta));
+    __builtin_memcpy(
+        buf + range_int{path_start}.template to<i64>(), conn.req_path_override.ptr, new_len);
+    conn.recv_buf.set_len(new_total);
     // The path sits at the front of the request, so every absolute offset past
     // it shifts by delta: the initial-forward length AND req_header_end (which
     // the ContentLength body-streaming path uses to locate later body bytes in
@@ -7554,10 +7718,10 @@ inline bool rewrite_request_line_path(Connection& conn) {
     // stale views here but are not read after routing.
     if (delta != 0) {
         if (conn.req_initial_send_len > 0) {
-            const i64 adj = static_cast<i64>(conn.req_initial_send_len) + delta;
-            conn.req_initial_send_len = adj > 0 ? static_cast<u32>(adj) : 0;
+            const i64 adj = bounded_initial.value() + delta;
+            conn.req_initial_send_len = adj > 0 ? adj : 0;
         }
-        const i64 he = static_cast<i64>(conn.req_header_end) + delta;
+        const i64 he = range_int{conn.req_header_end}.template to<i64>() + delta;
         conn.req_header_end = he > 0 ? static_cast<u32>(he) : 0;
     }
     return true;
@@ -7574,90 +7738,97 @@ inline bool rewrite_request_line_path(Connection& conn) {
 // override can't fit recv_buf (so the caller fails the request closed rather than
 // forwarding it with a security-sensitive override silently dropped); true on a
 // no-op or full success.
-inline bool request_header_override_line_length(u32 name_len, u32 value_len, u32* out) {
-    const i64 wide = static_cast<i64>(name_len) + 2 + static_cast<i64>(value_len) + 2;
-    if (wide > static_cast<i64>(UINT32_MAX)) return false;
-    *out = static_cast<u32>(wide);
+[[nodiscard]] inline bool request_header_override_line_length(i64 name_len,
+                                                              i64 value_len,
+                                                              i64* out) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> name, value, length;
+    if (!out || !name.try_set(name_len) || !value.try_set(value_len) ||
+        !length.try_set((name + value + range_constant<4>()).value()))
+        return false;
+    *out = length.value();
     return true;
 }
 
 inline bool apply_request_header_overrides(Connection& conn) {
     if (conn.req_body_override_failed) return false;
     if (conn.req_header_override_count == 0 && !conn.req_header_override_overflow) return true;
-    // More overrides were requested than the table holds (direct-RIR only): a
-    // dropped override must not be forwarded as a silent no-op — fail closed.
     if (conn.req_header_override_overflow) return false;
     u8* buf = conn.recv_slice;
-    if (buf == nullptr) return false;  // overrides recorded but no buffer → fail closed
+    if (buf == nullptr) return false;
 
-    // In-place splice: replace buf[pos, pos+old_span) with "Name: Value\r\n"
-    // (write_line) or with nothing (deletion of a duplicate). Adjusts the buffer
-    // length, req_header_end and req_initial_send_len by the delta. Returns false
-    // — leaving the buffer untouched — only when a grow would exceed capacity.
+    // Validate every resulting extent before moving any bytes. The buffer may
+    // include pipelined bytes beyond the header; the splice preserves them.
     auto splice =
-        [&](u32 pos, u32 old_span, const Str& name, const Str& val, bool write_line) -> bool {
-        const u32 total = conn.recv_buf.len();
-        u32 checked_line_len = 0;
-        if (!request_header_override_line_length(name.len, val.len, &checked_line_len))
+        [&](i64 pos, i64 old_span, const Str& name, const Str& val, bool write_line) -> bool {
+        using Extent = range_int<0, __int128_t{UINT32_MAX} + 1>;
+        Extent total, capacity, start, removed, initial, header_end, inserted;
+        i64 line_len = 0;
+        if (!total.try_set(conn.recv_buf.len()) || !capacity.try_set(conn.recv_buf.capacity()) ||
+            !start.try_set(pos) || !removed.try_set(old_span) ||
+            !initial.try_set(conn.req_initial_send_len) ||
+            !header_end.try_set(conn.req_header_end) || initial.value() > total.value() ||
+            header_end.value() > total.value() ||
+            !request_header_override_line_length(name.len.value(), val.len.value(), &line_len) ||
+            !inserted.try_set(write_line ? line_len : 0))
             return false;
-        const u32 ins_len = write_line ? checked_line_len : 0;  // ": " + CRLF
-        const i64 delta = static_cast<i64>(ins_len) - static_cast<i64>(old_span);
-        if (delta > 0 &&
-            static_cast<i64>(total) + delta > static_cast<i64>(conn.recv_buf.capacity()))
+        Extent tail_src, tail_destination, tail_length, new_total, new_header, new_initial;
+        if (!tail_src.try_set((start + removed).value()) || tail_src.value() > total.value() ||
+            tail_src.value() > header_end.value() ||
+            !tail_length.try_set((total - tail_src).value()) ||
+            !tail_destination.try_set((start + inserted).value()) ||
+            !new_total.try_set((total - removed + inserted).value()) ||
+            new_total.value() > capacity.value() ||
+            !new_header.try_set((header_end - removed + inserted).value()) ||
+            new_header.value() > new_total.value())
             return false;
-        const u32 tail_src = static_cast<u32>(static_cast<i64>(pos) + static_cast<i64>(old_span));
-        if (delta != 0)
+        const auto initial_after = initial - removed + inserted;
+        if (initial.value() > start.value()) {
+            if (!new_initial.try_set(initial_after.value() > 0 ? initial_after.value() : 0))
+                return false;
+        } else if (!new_initial.try_set(initial.value())) {
+            return false;
+        }
+        if (new_initial.value() > new_total.value()) return false;
+        if (tail_destination.value() != tail_src.value())
             __builtin_memmove(
-                buf + (static_cast<i64>(tail_src) + delta),
-                buf + static_cast<i64>(tail_src),
-                static_cast<size_t>(static_cast<i64>(total) - static_cast<i64>(tail_src)));
+                buf + tail_destination.index(), buf + tail_src.index(), tail_length.to_u64());
         if (write_line) {
-            u32 p = pos;
-            for (u32 i = 0; i < name.len; i++)
-                buf[static_cast<i64>(p++)] = static_cast<u8>(name.ptr[i]);
+            i64 p = start.value();
+            for (i64 i = 0; i < name.len.value(); i++) buf[p++] = byte_value(name.ptr[i]);
             buf[p++] = ':';
             buf[p++] = ' ';
-            for (u32 i = 0; i < val.len; i++)
-                buf[static_cast<i64>(p++)] = static_cast<u8>(val.ptr[i]);
+            for (i64 i = 0; i < val.len.value(); i++) buf[p++] = byte_value(val.ptr[i]);
             buf[p++] = '\r';
             buf[p++] = '\n';
         }
-        conn.recv_buf.set_len(static_cast<u32>(static_cast<i64>(total) + delta));
-        if (delta != 0) {
-            const i64 he = static_cast<i64>(conn.req_header_end) + delta;
-            conn.req_header_end = he > 0 ? static_cast<u32>(he) : 0;
-            if (conn.req_initial_send_len > pos) {
-                const i64 adj = static_cast<i64>(conn.req_initial_send_len) + delta;
-                conn.req_initial_send_len = adj > 0 ? static_cast<u32>(adj) : 0;
-            }
-        }
+        conn.recv_buf.set_len(new_total.value());
+        conn.req_header_end = new_header.to<decltype(conn.req_header_end)>();
+        conn.req_initial_send_len = new_initial.value();
         return true;
     };
 
-    // Find the first header field named `name` (case-insensitive) at or after `from`
-    // within the live header block; on success sets [*fs,*fe) (fe just past its LF).
-    auto find_field = [&](const Str& name, u32 from, u32* fs, u32* fe) -> bool {
-        const u32 total = conn.recv_buf.len();
-        const u32 hend = conn.req_header_end;
-        if (hend < 4 || hend > total) return false;
-        u32 hstart = 0;
-        while (hstart < hend && buf[hstart] != '\n') hstart++;  // past the request line
+    // Search only within the parsed header, preserving duplicate order.
+    auto find_field = [&](const Str& name, i64 from, i64* fs, i64* fe) -> bool {
+        const i64 total = conn.recv_buf.len();
+        const i64 hend = conn.req_header_end;
+        if (hend < 4 || hend > total || from < 0) return false;
+        i64 hstart = 0;
+        while (hstart < hend && buf[hstart] != '\n') hstart++;
         if (hstart >= hend) return false;
         hstart++;
-        const u32 hbody = static_cast<u32>(static_cast<i64>(hend) - 2);
-        for (u32 i = from < hstart ? hstart : from; i < hbody;) {
-            const u32 ls = i;
-            u32 colon = ls;
+        const i64 hbody = hend - 2;
+        for (i64 i = from < hstart ? hstart : from; i < hbody;) {
+            const i64 ls = i;
+            i64 colon = ls;
             while (colon < hbody && buf[colon] != ':' && buf[colon] != '\n') colon++;
-            u32 le = ls;
+            i64 le = ls;
             while (le < hbody && buf[le] != '\n') le++;
-            le = le < hbody ? static_cast<u32>(static_cast<i64>(le) + 1) : hbody;
+            if (le < hbody) le++;
             if (colon < hbody && buf[colon] == ':' &&
-                http_header_name_eq_ci(
-                    reinterpret_cast<const char*>(buf + static_cast<i64>(ls)),
-                    static_cast<u32>(static_cast<i64>(colon) - static_cast<i64>(ls)),
-                    name.ptr,
-                    name.len)) {
+                http_header_name_eq_ci(reinterpret_cast<const char*>(buf + ls),
+                                       colon - ls,
+                                       name.ptr,
+                                       name.len.value())) {
                 *fs = ls;
                 *fe = le;
                 return true;
@@ -7675,13 +7846,12 @@ inline bool apply_request_header_overrides(Connection& conn) {
     // memory, so they never alias recv_buf and this never trips for compiled .rut.)
     const uintptr_t kBufLo = reinterpret_cast<uintptr_t>(buf);
     uintptr_t kBufHi = 0;
-    if (__builtin_add_overflow(kBufLo, static_cast<uintptr_t>(conn.recv_buf.capacity()), &kBufHi))
-        return false;
+    if (!raw_byte_span_address_end(buf, conn.recv_buf.capacity(), &kBufHi)) return false;
     auto aliases_recv_buf = [&](const Str& s) {
         if (s.ptr == nullptr) return false;
         const uintptr_t p = reinterpret_cast<uintptr_t>(s.ptr);
         uintptr_t end = 0;
-        if (__builtin_add_overflow(p, static_cast<uintptr_t>(s.len), &end)) return true;
+        if (!raw_byte_span_address_end(s.ptr, s.len.value(), &end)) return true;
         return p < kBufHi && end > kBufLo;
     };
 
@@ -7690,68 +7860,53 @@ inline bool apply_request_header_overrides(Connection& conn) {
         const Str val = conn.req_header_overrides[oi].value;
         const bool append = (conn.req_header_append_mask & (1u << oi)) != 0;
         const bool remove = (conn.req_header_remove_mask & (1u << oi)) != 0;
-        if (remove && (append || val.len != 0)) return false;
+        if (remove && (append || val.len.value() != 0)) return false;
         // Validate at the choke point before any byte reaches the wire. The DSL
         // parser already validates literals at compile time, but overrides recorded
         // directly through RIR are otherwise unchecked — an empty/non-tchar name, a
         // value carrying CR/LF or other control bytes (header injection), or a
         // reserved framing name (Content-Length/Transfer-Encoding/Connection) must
         // fail the request closed, never be forwarded.
-        if (name.ptr == nullptr || (val.len != 0 && val.ptr == nullptr)) return false;
+        if (name.ptr == nullptr || (val.len.value() != 0 && val.ptr == nullptr)) return false;
         if (validate_response_header(name.ptr, name.len, val.ptr, val.len) !=
             HttpHeaderValidation::Ok)
             return false;
         if (aliases_recv_buf(name) || aliases_recv_buf(val)) return false;
 
-        const u32 total = conn.recv_buf.len();
-        const u32 hend = conn.req_header_end;
+        const i64 total = conn.recv_buf.len();
+        const i64 hend = conn.req_header_end;
         // A configured override must be applied; if the request has no usable parsed
         // header block (e.g. a lenient request line that set no req_header_end) we
         // can't place it, so fail closed instead of forwarding without it.
         if (hend < 4 || hend > total) return false;
 
-        u32 line_len = 0;
-        if (!request_header_override_line_length(name.len, val.len, &line_len)) return false;
-        u32 fs = 0, fe = 0, search_from = 0;
+        i64 line_len = 0;
+        if (!request_header_override_line_length(name.len.value(), val.len.value(), &line_len))
+            return false;
+        i64 fs = 0, fe = 0, search_from = 0;
         if (remove) {
-            // Search again at the deletion point after every splice so adjacent
-            // duplicates (including mixed case) cannot survive a removal.
             while (find_field(name, search_from, &fs, &fe)) {
-                if (!splice(fs,
-                            static_cast<u32>(static_cast<i64>(fe) - static_cast<i64>(fs)),
-                            name,
-                            val,
-                            /*write_line=*/false))
-                    return false;
+                if (!splice(fs, fe - fs, name, val, false)) return false;
                 search_from = fs;
             }
             continue;
         }
         if (append) {
-            const u32 hbody = static_cast<u32>(static_cast<i64>(conn.req_header_end) - 2);
-            if (!splice(hbody, 0, name, val, /*write_line=*/true)) return false;
+            const i64 hbody = range_int{conn.req_header_end}.value() - 2;
+            if (!splice(hbody, 0, name, val, true)) return false;
             continue;
         }
         if (find_field(name, 0, &fs, &fe)) {
-            if (!splice(fs,
-                        static_cast<u32>(static_cast<i64>(fe) - static_cast<i64>(fs)),
-                        name,
-                        val,
-                        /*write_line=*/true))
-                return false;
-            search_from = static_cast<u32>(static_cast<i64>(fs) + static_cast<i64>(line_len));
+            if (!splice(fs, fe - fs, name, val, true)) return false;
+            search_from = fs + line_len;
         } else {
-            const u32 hbody = static_cast<u32>(static_cast<i64>(conn.req_header_end) - 2);
-            if (!splice(hbody, 0, name, val, /*write_line=*/true)) return false;
-            search_from = static_cast<u32>(static_cast<i64>(hbody) + static_cast<i64>(line_len));
+            const i64 hbody = range_int{conn.req_header_end}.value() - 2;
+            if (!splice(hbody, 0, name, val, true)) return false;
+            search_from = hbody + line_len;
         }
-        // Drop any remaining same-named fields (deletion never grows → never fails).
-        while (find_field(name, search_from, &fs, &fe))
-            splice(fs,
-                   static_cast<u32>(static_cast<i64>(fe) - static_cast<i64>(fs)),
-                   name,
-                   val,
-                   false);
+        while (find_field(name, search_from, &fs, &fe)) {
+            if (!splice(fs, fe - fs, name, val, false)) return false;
+        }
     }
     return true;
 }
@@ -7766,54 +7921,44 @@ inline void strip_ws_extensions(Connection& conn) {
     u8* buf = conn.recv_slice;
     if (buf == nullptr) return;
     static constexpr char kHdr[] = "sec-websocket-extensions:";
-    static constexpr u32 kHdrLen = sizeof(kHdr) - 1;
-    // Scan ONLY the parsed header block — never the coalesced post-upgrade frame bytes a
-    // client may have packed after the request, and remove EVERY matching field (repeated
-    // HTTP header fields are legal), so the backend can't still negotiate an extension.
-    u32 limit = conn.req_header_end > 0 ? conn.req_header_end : conn.recv_buf.len();
-    if (limit > conn.recv_buf.len()) limit = conn.recv_buf.len();
-    u32 i = 0;
-    while (static_cast<i64>(i) + static_cast<i64>(kHdrLen) <= static_cast<i64>(limit)) {
+    static constexpr i64 kHdrLen = sizeof(kHdr) - 1;
+    // Restrict scanning to the parsed header; any coalesced frame is opaque.
+    const i64 total = range_int{conn.recv_buf.len()}.value();
+    i64 limit = conn.req_header_end > 0 ? range_int{conn.req_header_end}.value() : total;
+    if (limit > total) limit = total;
+    i64 length = total;
+    i64 i = 0;
+    while (i + kHdrLen <= limit) {
         bool match = true;
-        for (u32 j = 0; j < kHdrLen; j++) {
-            u8 c = buf[static_cast<i64>(i) + static_cast<i64>(j)];
-            if (c >= 'A' && c <= 'Z')
-                c = static_cast<u8>(static_cast<i64>(c) - static_cast<i64>('A') + 'a');
-            if (c != static_cast<u8>(kHdr[j])) {
+        for (i64 j = 0; j < kHdrLen; j++) {
+            if (ascii_lower(buf[i + j]) != byte_value(kHdr[j])) {
                 match = false;
                 break;
             }
         }
         if (match) {
-            const u32 total = conn.recv_buf.len();
-            u32 line_end = i;
-            while (line_end < total && buf[line_end] != '\n') line_end++;
-            if (line_end < total) line_end++;  // include the LF
-            const u32 removed = static_cast<u32>(static_cast<i64>(line_end) - static_cast<i64>(i));
-            __builtin_memmove(
-                buf + static_cast<i64>(i),
-                buf + static_cast<i64>(line_end),
-                static_cast<size_t>(static_cast<i64>(total) - static_cast<i64>(line_end)));
-            conn.recv_buf.set_len(
-                static_cast<u32>(static_cast<i64>(total) - static_cast<i64>(removed)));
-            limit = static_cast<u32>(static_cast<i64>(limit) - static_cast<i64>(removed));
-            if (conn.req_initial_send_len > i) {
+            i64 line_end = i;
+            while (line_end < limit && buf[line_end] != '\n') line_end++;
+            if (line_end == limit) return;  // never consume bytes beyond the header block
+            line_end++;                     // include the LF
+            const i64 removed = line_end - i;
+            range_int<0, __int128_t{UINT32_MAX} + 1> tail;
+            if (!tail.try_set(length - line_end)) return;
+            __builtin_memmove(buf + i, buf + line_end, tail.to_u64());
+            length -= removed;
+            conn.recv_buf.set_len(length);
+            limit -= removed;
+            if (conn.req_initial_send_len > i)
                 conn.req_initial_send_len =
-                    conn.req_initial_send_len > removed
-                        ? static_cast<u32>(static_cast<i64>(conn.req_initial_send_len) -
-                                           static_cast<i64>(removed))
-                        : 0;
-            }
+                    conn.req_initial_send_len > removed ? conn.req_initial_send_len - removed : 0;
             if (conn.req_header_end > i) {
-                conn.req_header_end = conn.req_header_end > removed
-                                          ? static_cast<u32>(static_cast<i64>(conn.req_header_end) -
-                                                             static_cast<i64>(removed))
-                                          : 0;
+                const i64 header_length = range_int{conn.req_header_end}.value() - removed;
+                if (!range_int{header_length}.to(&conn.req_header_end)) return;
             }
             continue;  // re-check at i (the next field) for duplicates
         }
-        while (i < limit && buf[i] != '\n') i++;  // skip to next line
-        i++;
+        while (i < limit && buf[i] != '\n') i++;
+        if (i < limit) i++;
     }
 }
 #endif
@@ -7824,8 +7969,8 @@ inline void strip_ws_extensions(Connection& conn) {
 // validation and size check happens before the first recv_buf mutation.
 // Explicit general prefix modes share the ordinary request-line rewriter.
 // The legacy clean-prefix profile below retains its existing admission contract.
-inline bool materialize_general_target_transform(Connection& conn,
-                                                 const ForwardTargetTransformSpec& spec) {
+[[nodiscard]] inline bool materialize_general_target_transform(
+    Connection& conn, const ForwardTargetTransformSpec& spec) {
     if (!forward_target_transform_spec_valid(spec) || conn.req_path_overridden ||
         conn.req_body_overridden || conn.req_malformed || conn.req_header_override_overflow ||
         conn.resp_header_mutation_pending_count != conn.resp_header_mutation_count ||
@@ -7840,46 +7985,61 @@ inline bool materialize_general_target_transform(Connection& conn,
         conn.req_initial_send_len > conn.recv_buf.len() || !forward_target_valid(request.path))
         return false;
     auto& arena = conn.json_arena;
-    auto allocate = [&](u32 bytes) -> char* {
+    auto allocate = [&] [[nodiscard]] (i64 bytes) -> char* {
+        range_int<0, 262145> requested;
+        if (!requested.try_set(bytes)) return nullptr;
+        const auto remaining = range_constant<262144>() - requested;
         if (arena.backend.pool == nullptr || (!arena.current && !arena.init(arena.backend.pool)) ||
-            static_cast<i64>(arena.space_used()) >
-                static_cast<i64>(262144) - static_cast<i64>(bytes))
+            arena.space_used() > remaining.to_u64())
             return nullptr;
         return static_cast<char*>(arena.alloc(bytes));
     };
     Str target = request.path;
+    range_int<1, kMaxForwardTargetBytes + 1> request_path_len;
+    range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> strip_prefix_len,
+        replace_prefix_len;
+    if (!request_path_len.try_set(request.path.len.value()) ||
+        !strip_prefix_len.try_set(spec.strip_prefix.len.value()) ||
+        !replace_prefix_len.try_set(spec.replace_prefix.len.value()))
+        return false;
     if (spec.mode == ForwardTargetTransformMode::NormalizedPrefix) {
-        char* normalized = allocate(target.len);
-        u32 length = 0;
-        if (!normalized || !normalize_forward_target(target, normalized, target.len, &length))
+        char* normalized = allocate(request_path_len.value());
+        i64 length = 0;
+        if (!normalized ||
+            !normalize_forward_target(target, normalized, request_path_len.value(), &length))
             return false;
         target = {normalized, length};
     }
-    u32 path_length = 0;
-    while (path_length < target.len && target.ptr[path_length] != '?') path_length++;
-    if (spec.strip_prefix.len > path_length ||
-        __builtin_memcmp(target.ptr, spec.strip_prefix.ptr, spec.strip_prefix.len) != 0)
+    range_int<1, kMaxForwardTargetBytes + 1> target_len;
+    if (!target_len.try_set(target.len.value())) return false;
+    range_int<0, kMaxForwardTargetBytes + 1> path_length;
+    while (path_length.value() < target_len.value() && target.ptr[path_length.index()] != '?') {
+        if (!path_length.try_set((path_length + range_constant<1>()).value())) return false;
+    }
+    if (strip_prefix_len.value() > path_length.value() ||
+        __builtin_memcmp(target.ptr, spec.strip_prefix.ptr, strip_prefix_len.to_u64()) != 0)
         return false;
-    const u32 kTail =
-        static_cast<u32>(static_cast<i64>(target.len) - static_cast<i64>(spec.strip_prefix.len));
-    const i64 kSize_wide = static_cast<i64>(spec.replace_prefix.len) + static_cast<i64>(kTail);
-    if (kSize_wide > static_cast<i64>(UINT32_MAX)) return false;
-    const u32 kSize = static_cast<u32>(kSize_wide);
-    if (kSize > 8192) return false;
-    char* rewritten = allocate(kSize);
+    range_int<0, kMaxForwardTargetBytes + 1> tail;
+    if (!tail.try_set((target_len - strip_prefix_len).value())) return false;
+    range_int<0, kMaxForwardTargetBytes + 1> size;
+    if (!size.try_set((replace_prefix_len + tail).value())) return false;
+    char* rewritten = allocate(size.value());
     if (rewritten == nullptr) return false;
-    __builtin_memcpy(rewritten, spec.replace_prefix.ptr, spec.replace_prefix.len);
-    __builtin_memcpy(rewritten + static_cast<i64>(spec.replace_prefix.len),
-                     target.ptr + static_cast<i64>(spec.strip_prefix.len),
-                     kTail);
-    u32 final_length = kSize;
+    __builtin_memcpy(rewritten, spec.replace_prefix.ptr, replace_prefix_len.to_u64());
+    __builtin_memcpy(rewritten + replace_prefix_len.index(),
+                     target.ptr + strip_prefix_len.index(),
+                     tail.to_u64());
+    i64 final_length = size.value();
     if (spec.mode == ForwardTargetTransformMode::NormalizedPrefix &&
-        !normalize_forward_target({rewritten, kSize}, rewritten, kSize, &final_length))
+        !normalize_forward_target(
+            {rewritten, size.value()}, rewritten, size.value(), &final_length))
         return false;
     if (!forward_target_valid({rewritten, final_length})) return false;
-    const i64 kFinalBytes = static_cast<i64>(conn.recv_buf.len()) + static_cast<i64>(final_length) -
-                            static_cast<i64>(request.path.len);
-    if (kFinalBytes < 0 || static_cast<u64>(kFinalBytes) > conn.recv_buf.capacity()) return false;
+    range_int<1, kMaxForwardTargetBytes + 1> final_length_bounded;
+    if (!final_length_bounded.try_set(final_length)) return false;
+    const auto kFinalBytes =
+        range_int{conn.recv_buf.len()} + final_length_bounded - request_path_len;
+    if (kFinalBytes < 0 || kFinalBytes > conn.recv_buf.capacity()) return false;
     // H2 has already stabilized response values before constructing its synth;
     // its send_buf contains protocol frames and must not be used as H1 scratch.
     if (conn.protocol != ConnProtocol::Http2 &&
@@ -7897,15 +8057,18 @@ inline bool materialize_general_target_transform(Connection& conn,
     return true;
 }
 
-inline bool materialize_request_target_transform(Connection& conn, const RouteConfig& config) {
+[[nodiscard]] inline bool materialize_request_target_transform(Connection& conn,
+                                                               const RouteConfig& config) {
     if (!conn.target_transform_recorded) return true;
     if (config.target_transform_id_is_valid(conn.target_transform_id) &&
-        config.target_transforms[static_cast<u32>(static_cast<i64>(conn.target_transform_id) - 1)]
+        config
+                .target_transforms[wrapping_sub(
+                    range_int{conn.target_transform_id}.template to<u32>(), u32{1})]
                 .mode != ForwardTargetTransformMode::CleanPrefix)
         return materialize_general_target_transform(
             conn,
-            config.target_transforms[static_cast<u32>(static_cast<i64>(conn.target_transform_id) -
-                                                      1)]);
+            config.target_transforms[wrapping_sub(
+                range_int{conn.target_transform_id}.template to<u32>(), u32{1})]);
     if (!config.target_transform_id_is_valid(conn.target_transform_id) ||
         conn.protocol == ConnProtocol::Http2 || conn.tls_active || conn.req_path_overridden ||
         conn.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
@@ -7918,24 +8081,24 @@ inline bool materialize_request_target_transform(Connection& conn, const RouteCo
         return false;
 
     u8* data = conn.recv_slice;
-    const u32 total = conn.recv_buf.len();
-    if (data == nullptr || conn.recv_buf.data() != data || total == 0) return false;
+    const auto total = range_int{conn.recv_buf.len()};
+    if (data == nullptr || conn.recv_buf.data() != data || total.value() == 0) return false;
 
     HttpParser parser;
     ParsedRequest req;
     parser.reset();
-    if (parser.parse(data, total, &req) != ParseStatus::Complete ||
+    if (parser.parse(data, total.value(), &req) != ParseStatus::Complete ||
         req.version == HttpVersion::Unknown || req.has_content_length || req.chunked ||
         req.upgrade || req.has_upgrade_header || parser.header_end != conn.req_header_end ||
         conn.req_initial_send_len != parser.header_end)
         return false;
-    auto header_name_eq = [](const Str& name, const char* literal, u32 literal_len) {
-        if (name.len != literal_len) return false;
-        for (u32 i = 0; i < name.len; i++) {
-            u8 a = static_cast<u8>(name.ptr[i]);
-            u8 b = static_cast<u8>(literal[i]);
-            if (a >= 'A' && a <= 'Z') a = static_cast<u8>(static_cast<i64>(a) + ('a' - 'A'));
-            if (b >= 'A' && b <= 'Z') b = static_cast<u8>(static_cast<i64>(b) + ('a' - 'A'));
+    auto header_name_eq = [](const Str& name, const char* literal, i64 literal_len) {
+        if (name.len.value() != literal_len) return false;
+        for (i64 i = 0; i < name.len.value(); i++) {
+            u8 a = byte_value(name.ptr[i]);
+            u8 b = byte_value(literal[i]);
+            a = ascii_lower(a);
+            b = ascii_lower(b);
             if (a != b) return false;
         }
         return true;
@@ -7948,105 +8111,113 @@ inline bool materialize_request_target_transform(Connection& conn, const RouteCo
     }
     if (req.version != HttpVersion::Http11) return false;
 
-    const uintptr_t base = reinterpret_cast<uintptr_t>(data);
-    uintptr_t limit = 0;
-    if (__builtin_add_overflow(base, static_cast<uintptr_t>(total), &limit)) return false;
-    const uintptr_t path_addr = reinterpret_cast<uintptr_t>(req.path.ptr);
-    uintptr_t path_remaining = 0;
-    uintptr_t path_offset = 0;
-    if (path_addr < base || path_addr > limit ||
-        __builtin_sub_overflow(limit, path_addr, &path_remaining) ||
-        req.path.len > path_remaining || __builtin_sub_overflow(path_addr, base, &path_offset))
+    range_int<0, __int128_t{UINT32_MAX} + 1> target_len;
+    if (!target_len.try_set(req.path.len.value())) return false;
+    i64 target_start_value = 0;
+    if (!byte_span_offset_within(
+            data, total.value(), req.path.ptr, target_len.value(), &target_start_value))
         return false;
-    const u32 target_start = static_cast<u32>(path_offset);
-    const u32 target_len = req.path.len;
-    if (target_len == 0 || data[target_start] != '/') return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> target_start;
+    if (!target_start.try_set(target_start_value)) return false;
+    if (target_len.value() == 0 || data[target_start.index()] != '/') return false;
+    const u8* path = data + target_start.index();
 
-    for (u32 i = 0; i < target_len; i++) {
-        if (data[static_cast<i64>(target_start) + static_cast<i64>(i)] == '#') return false;
-    }
-
-    u32 path_len = target_len;
-    for (u32 i = 0; i < target_len; i++) {
-        if (data[static_cast<i64>(target_start) + static_cast<i64>(i)] == '?') {
-            path_len = i;
-            break;
+    range_int<0, __int128_t{UINT32_MAX} + 1> position;
+    i64 path_length = target_len.value();
+    bool found_query = false;
+    while (position.value() < target_len.value()) {
+        const u8 c = path[position.index()];
+        if (c == '#') return false;
+        if (!found_query && c == '?') {
+            path_length = position.value();
+            found_query = true;
         }
+        if (!position.try_set((position + range_constant<1>()).value())) return false;
     }
-    if (path_len == 0) return false;
+    if (path_length == 0) return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> path_len;
+    if (!path_len.try_set(path_length)) return false;
 
-    const u8* path = data + static_cast<i64>(target_start);
-    for (u32 i = 0; i < path_len; i++) {
-        const u8 c = path[i];
+    position = {};
+    while (position.value() < path_len.value()) {
+        const u8 c = path[position.index()];
         if (c < 0x21 || c == 0x7f || c == '%' || c == '#') return false;
-        if (i > 0 && c == '/' && path[static_cast<i64>(i) - 1] == '/') return false;
-    }
-    u32 segment_start = 1;
-    for (u32 i = 1; i <= path_len; i++) {
-        if (i != path_len && path[i] != '/') continue;
-        const u32 segment_len =
-            static_cast<u32>(static_cast<i64>(i) - static_cast<i64>(segment_start));
-        if ((segment_len == 1 && path[static_cast<i64>(segment_start)] == '.') ||
-            (segment_len == 2 && path[static_cast<i64>(segment_start)] == '.' &&
-             path[static_cast<i64>(segment_start) + 1] == '.'))
+        if (position.value() > 0 && c == '/' &&
+            path[(position - range_constant<1>()).max(range_int<0, 1>{}).index()] == '/')
             return false;
-        segment_start = static_cast<u32>(static_cast<i64>(i) + 1);
+        if (!position.try_set((position + range_constant<1>()).value())) return false;
+    }
+    range_int<1, __int128_t{UINT32_MAX} + 2> segment_start = range_constant<1>();
+    range_int<1, __int128_t{UINT32_MAX} + 2> segment_position = range_constant<1>();
+    while (segment_position.value() <= path_len.value()) {
+        if (segment_position.value() == path_len.value() || path[segment_position.index()] == '/') {
+            const i64 segment_len = (segment_position - segment_start).value();
+            if ((segment_len == 1 && path[segment_start.index()] == '.') ||
+                (segment_len == 2 && path[segment_start.index()] == '.' &&
+                 path[(segment_start + range_constant<1>()).index()] == '.'))
+                return false;
+            if (!segment_start.try_set((segment_position + range_constant<1>()).value()))
+                return false;
+        }
+        if (!segment_position.try_set((segment_position + range_constant<1>()).value()))
+            return false;
     }
 
-    const auto& spec =
-        config.target_transforms[static_cast<u32>(static_cast<i64>(conn.target_transform_id) - 1)];
-    if (!forward_target_transform_spec_valid(spec) || path_len < spec.strip_prefix.len ||
-        __builtin_memcmp(path, spec.strip_prefix.ptr, spec.strip_prefix.len) != 0)
+    range_int<1, __int128_t{kMaxForwardTargetTransforms} + 1> transform_id;
+    if (!transform_id.try_set(conn.target_transform_id)) return false;
+    const auto& spec = config.target_transforms[(transform_id - range_constant<1>()).index()];
+    range_int<0, __int128_t{UINT32_MAX} + 1> strip_prefix_len, replace_prefix_len;
+    if (!strip_prefix_len.try_set(spec.strip_prefix.len.value()) ||
+        !replace_prefix_len.try_set(spec.replace_prefix.len.value()) ||
+        !forward_target_transform_spec_valid(spec) || path_len.value() < strip_prefix_len.value() ||
+        __builtin_memcmp(path, spec.strip_prefix.ptr, strip_prefix_len.to_u64()) != 0)
         return false;
 
-    const u32 suffix_len =
-        static_cast<u32>(static_cast<i64>(path_len) - static_cast<i64>(spec.strip_prefix.len));
-    const u32 query_len =
-        static_cast<u32>(static_cast<i64>(target_len) - static_cast<i64>(path_len));
-    const i64 new_target_len_wide = static_cast<i64>(spec.replace_prefix.len) +
-                                    static_cast<i64>(suffix_len) + static_cast<i64>(query_len);
-    if (new_target_len_wide < 0) return false;
-    const u64 new_target_len = static_cast<u64>(new_target_len_wide);
-    const i64 delta = static_cast<i64>(new_target_len) - static_cast<i64>(target_len);
-    const i64 final_total = static_cast<i64>(total) + delta;
-    if (new_target_len > 0xffffffffu || final_total < 0 ||
-        static_cast<u64>(final_total) > conn.recv_buf.capacity())
+    range_int<0, __int128_t{UINT32_MAX} + 1> suffix_len, query_len;
+    if (!suffix_len.try_set((path_len - strip_prefix_len).value()) ||
+        !query_len.try_set((target_len - path_len).value()))
+        return false;
+    const auto new_target_len = replace_prefix_len + suffix_len + query_len;
+    const auto length_delta = new_target_len - target_len;
+    const i64 delta = length_delta.value();
+    const auto final_total = total + length_delta;
+    if (new_target_len.value() > UINT32_MAX || final_total.value() < 0 ||
+        final_total.value() > conn.recv_buf.capacity())
         return false;
 
-    const u32 target_end =
-        static_cast<u32>(static_cast<i64>(target_start) + static_cast<i64>(target_len));
-    const u32 new_target_end =
-        static_cast<u32>(static_cast<i64>(target_start) + static_cast<i64>(new_target_len));
-    const u32 suffix_start =
-        static_cast<u32>(static_cast<i64>(target_start) + static_cast<i64>(spec.strip_prefix.len));
-    const u32 suffix_dest = static_cast<u32>(static_cast<i64>(target_start) +
-                                             static_cast<i64>(spec.replace_prefix.len));
+    const auto target_end = target_start + target_len;
+    range_int<0, __int128_t{UINT32_MAX} + 1> new_target_end, initial_send_len, buffer_len,
+        header_end;
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_initial;
+    if (!bounded_initial.try_set(conn.req_initial_send_len) ||
+        !new_target_end.try_set((target_start + new_target_len).value()) ||
+        !header_end.try_set((range_int{conn.req_header_end} + length_delta).value()) ||
+        !initial_send_len.try_set((bounded_initial + length_delta).value()) ||
+        !buffer_len.try_set(final_total.value()))
+        return false;
+    const auto suffix_start = target_start + strip_prefix_len;
+    const auto suffix_dest = target_start + replace_prefix_len;
+    range_int<0, __int128_t{UINT32_MAX} + 1> suffix_copy_len, trailing_len;
+    if (!suffix_copy_len.try_set((suffix_len + query_len).value()) ||
+        !trailing_len.try_set((total - target_end).value()))
+        return false;
     conn.clear_raw_request_target_witness();
     if (delta < 0) {
         __builtin_memmove(
-            data + static_cast<i64>(suffix_dest),
-            data + static_cast<i64>(suffix_start),
-            static_cast<size_t>(static_cast<i64>(suffix_len) + static_cast<i64>(query_len)));
+            data + suffix_dest.index(), data + suffix_start.index(), suffix_copy_len.to_u64());
         __builtin_memmove(
-            data + static_cast<i64>(new_target_end),
-            data + static_cast<i64>(target_end),
-            static_cast<size_t>(static_cast<i64>(total) - static_cast<i64>(target_end)));
+            data + new_target_end.index(), data + target_end.index(), trailing_len.to_u64());
     } else {
         __builtin_memmove(
-            data + static_cast<i64>(target_end) + delta,
-            data + static_cast<i64>(target_end),
-            static_cast<size_t>(static_cast<i64>(total) - static_cast<i64>(target_end)));
+            data + new_target_end.index(), data + target_end.index(), trailing_len.to_u64());
         __builtin_memmove(
-            data + static_cast<i64>(suffix_dest),
-            data + static_cast<i64>(suffix_start),
-            static_cast<size_t>(static_cast<i64>(suffix_len) + static_cast<i64>(query_len)));
+            data + suffix_dest.index(), data + suffix_start.index(), suffix_copy_len.to_u64());
     }
     __builtin_memcpy(
-        data + static_cast<i64>(target_start), spec.replace_prefix.ptr, spec.replace_prefix.len);
-    conn.recv_buf.set_len(static_cast<u32>(final_total));
-    conn.req_header_end = static_cast<u32>(static_cast<i64>(conn.req_header_end) + delta);
-    conn.req_initial_send_len =
-        static_cast<u32>(static_cast<i64>(conn.req_initial_send_len) + delta);
+        data + target_start.index(), spec.replace_prefix.ptr, replace_prefix_len.to_u64());
+    conn.recv_buf.set_len(buffer_len.value());
+    conn.req_header_end = header_end.to<decltype(conn.req_header_end)>();
+    conn.req_initial_send_len = initial_send_len.value();
     if (conn.response_mutations_snapshotted) conn.retry_req_snapshot_replayable = false;
     conn.target_transform_recorded = false;
     conn.target_transform_id = 0;
@@ -8057,9 +8228,9 @@ inline bool request_policy_name_eq(const u8* p, u32 n, const char* q, u32 qn) {
     if (n != qn) return false;
     for (u32 i = 0; i < n; i++) {
         u8 a = p[i];
-        u8 b = static_cast<u8>(q[i]);
-        if (a >= 'A' && a <= 'Z') a = static_cast<u8>(static_cast<i64>(a) + ('a' - 'A'));
-        if (b >= 'A' && b <= 'Z') b = static_cast<u8>(static_cast<i64>(b) + ('a' - 'A'));
+        u8 b = byte_value(q[i]);
+        a = ascii_lower(a);
+        b = ascii_lower(b);
         if (a != b) return false;
     }
     return true;
@@ -8170,8 +8341,9 @@ inline bool request_policy_host_authority_byte_is_valid(u8 c) {
     }
 }
 
-inline bool request_policy_host_authority_is_valid(const u8* p, u32 n) {
-    for (u32 i = 0; i < n; i++) {
+[[nodiscard]] inline bool request_policy_host_authority_is_valid(const u8* p, i64 n) {
+    if (n < 0 || (n != 0 && !p)) return false;
+    for (i64 i = 0; i < n; i++) {
         if (!request_policy_host_authority_byte_is_valid(p[i])) return false;
     }
     return true;
@@ -8408,7 +8580,7 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
     ParsedRequest req;
     parser.reset();
     if (parser.parse(data, len, &req) != ParseStatus::Complete || req.path.ptr == nullptr ||
-        req.path.len == 0 || req.path.ptr[0] != '/')
+        req.path.len.value() == 0 || req.path.ptr[0] != '/')
         return RequestPolicyBodyState::Invalid;
     // ID4 (host: .preserve) only: HTTP request targets cannot carry a URI
     // fragment (RFC 7230 §5.3); `apply_preserve_host_lowercase_request_
@@ -8428,7 +8600,7 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
          conn.req_body_mode != BodyMode::None || conn.req_body_remaining != 0))
         return RequestPolicyBodyState::Invalid;
 
-    const u8* end = data + static_cast<i64>(parser.header_end);
+    const u8* end = data + range_int{parser.header_end}.template to<i64>();
     const u8* line_end = data;
     while (line_end + 1 < end && !(line_end[0] == '\r' && line_end[1] == '\n')) line_end++;
     if (line_end + 1 >= end) return RequestPolicyBodyState::Invalid;
@@ -8684,12 +8856,12 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
         return RequestPolicyBodyState::Invalid;
     if (has_te && !request_policy_preserves_host(policy_id)) return RequestPolicyBodyState::Invalid;
     if (!req.has_content_length ||
-        static_cast<i64>(req.content_length) >
-            static_cast<i64>(conn.recv_buf.capacity()) - static_cast<i64>(parser.header_end))
+        (req.content_length) >
+            (conn.recv_buf.capacity()) - range_int{parser.header_end}.template to<i64>())
         return RequestPolicyBodyState::Invalid;
     if (request_policy_places_content_length_after_host(policy_id) && req.content_length == 0)
         return RequestPolicyBodyState::Invalid;
-    const i64 required = static_cast<i64>(parser.header_end) + static_cast<i64>(req.content_length);
+    const i64 required = range_int{parser.header_end}.template to<i64>() + (req.content_length);
     if (required > static_cast<i64>(conn.recv_buf.capacity()))
         return RequestPolicyBodyState::Invalid;
     // INVARIANT: every rejection above this line depends only on headers,
@@ -8846,12 +9018,11 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     // body; the check here is retained too, as defense in depth.
     if (req.target_has_fragment) return false;
     const u32 body_len = req.has_content_length ? req.content_length : 0;
-    const u8* end = data + static_cast<i64>(parser.header_end);
+    const u8* end = data + range_int{parser.header_end}.template to<i64>();
     const u8* line_end = data;
     while (line_end + 1 < end && !(line_end[0] == '\r' && line_end[1] == '\n')) line_end++;
     const u8* path_ptr = reinterpret_cast<const u8*>(req.path.ptr);
-    if (line_end + 1 >= end || path_ptr < data ||
-        path_ptr + static_cast<i64>(req.path.len) > line_end)
+    if (line_end + 1 >= end || path_ptr < data || path_ptr + req.path.len.value() > line_end)
         return false;
     const u8* header_end = end - 2;
 
@@ -9097,16 +9268,20 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     // admission enforce.
     u32 measured_len = 0;
     bool measuring = true;
-    auto append = [&](const u8* p, u32 n) {
+    auto append = [&](const u8* p, i64 length) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> size;
+        if (!size.try_set(length)) return false;
+        const u32 n = size.to<u32>();
         if (measuring) {
-            u32 next = 0;
-            if (__builtin_add_overflow(measured_len, n, &next)) return false;
-            measured_len = next;
+            const auto capacity = range_int(conn.send_buf.capacity_u32());
+            const auto end = range_int(measured_len) + range_int(n);
+            if (end.value() > capacity.value()) return false;
+            measured_len = end.min(capacity).to<u32>();
             return true;
         }
         if (conn.send_buf.len() > conn.send_buf.capacity() ||
-            static_cast<i64>(n) >
-                static_cast<i64>(conn.send_buf.capacity()) - static_cast<i64>(conn.send_buf.len()))
+            range_int{n}.template to<i64>() >
+                (conn.send_buf.capacity()) - range_int{conn.send_buf.len()}.template to<i64>())
             return false;
         return conn.send_buf.write(p, n) == n;
     };
@@ -9116,7 +9291,7 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     auto append_lower = [&](const u8* p, u32 n) {
         for (u32 i = 0; i < n; i++) {
             u8 c = p[i];
-            if (c >= 'A' && c <= 'Z') c = static_cast<u8>(static_cast<i64>(c) + ('a' - 'A'));
+            c = ascii_lower(c);
             if (!append(&c, 1)) return false;
         }
         return true;
@@ -9128,7 +9303,7 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
         measured_len = 0;
         conn.send_buf.reset();
         const u32 method_prefix = static_cast<u32>(path_ptr - data);
-        if (!append(data, method_prefix) || !append(path_ptr, req.path.len) ||
+        if (!append(data, method_prefix) || !append(path_ptr, req.path.len.value()) ||
             !append_lit(" ", 1) || !append_lit(request_policy_version(policy_id), 8) ||
             !append_lit("\r\n", 2))
             return false;
@@ -9322,12 +9497,14 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
 
         new_header_len = measuring ? measured_len : conn.send_buf.len();
         const u32 body_start = parser.header_end;
-        const i64 request_end_wide = static_cast<i64>(body_start) + static_cast<i64>(body_len);
-        if (request_end_wide > static_cast<i64>(len)) return false;
+        const i64 request_end_wide =
+            range_int{body_start}.template to<i64>() + range_int{body_len}.template to<i64>();
+        if (request_end_wide > range_int{len}.template to<i64>()) return false;
         const u32 request_end = static_cast<u32>(request_end_wide);
-        if (!append(data + static_cast<i64>(body_start), body_len) ||
-            !append(data + static_cast<i64>(request_end),
-                    static_cast<u32>(static_cast<i64>(len) - static_cast<i64>(request_end))))
+        if (!append(data + range_int{body_start}.template to<i64>(), body_len) ||
+            !append(data + range_int{request_end}.template to<i64>(),
+                    wrapping_sub(range_int{len}.template to<u32>(),
+                                 range_int{request_end}.template to<u32>())))
             return false;
 
         if (measuring &&
@@ -9339,8 +9516,8 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     if (conn.recv_buf.write(conn.send_buf.data(), conn.send_buf.len()) != conn.send_buf.len())
         return false;
     conn.req_header_end = new_header_len;
-    conn.req_initial_send_len =
-        static_cast<u32>(static_cast<i64>(new_header_len) + static_cast<i64>(body_len));
+    conn.req_initial_send_len = wrapping_add(range_int{new_header_len}.template to<u32>(),
+                                             range_int{body_len}.template to<u32>());
     conn.req_size = conn.req_initial_send_len;
     conn.req_keep_alive = true;
     conn.request_policy_id = policy_id;
@@ -9394,22 +9571,22 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
         conn.response_read_deadline_upload.raw_total_length != 0 &&
         conn.response_read_deadline_upload.raw_total_length == conn.req_initial_send_len &&
         conn.req_initial_send_len < len;
-    const u32 original_request_end = conn.req_initial_send_len;
+    const auto original_request_end = conn.response_read_deadline_upload.raw_total_length;
     const u32 original_successor_len =
-        coalesced_phase1
-            ? static_cast<u32>(static_cast<i64>(len) - static_cast<i64>(original_request_end))
-            : 0;
+        coalesced_phase1 ? wrapping_sub(range_int{len}.template to<u32>(),
+                                        range_int{original_request_end}.template to<u32>())
+                         : 0;
     HttpParser parser;
     ParsedRequest req;
     parser.reset();
     if (parser.parse(data, len, &req) != ParseStatus::Complete) return false;
     const u32 body_len = req.has_content_length ? req.content_length : 0;
-    const u8* end = data + static_cast<i64>(parser.header_end);
+    const u8* end = data + range_int{parser.header_end}.template to<i64>();
     const u8* line_end = data;
     while (line_end + 1 < end && !(line_end[0] == '\r' && line_end[1] == '\n')) line_end++;
     const u8* path_ptr = reinterpret_cast<const u8*>(req.path.ptr);
-    if (static_cast<i64>(line_end - data) + 1 >= static_cast<i64>(parser.header_end) ||
-        path_ptr < data || path_ptr + static_cast<i64>(req.path.len) > line_end)
+    if ((line_end - data) + 1 >= range_int{parser.header_end}.template to<i64>() ||
+        path_ptr < data || path_ptr + req.path.len.value() > line_end)
         return false;
     const bool trim_sp_preserve_htab = request_policy_trims_sp_preserves_htab(policy_id);
     u64 measured_id3_length = 0;
@@ -9437,15 +9614,14 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
                               static_cast<u8>(ip >> 16),
                               static_cast<u8>(ip >> 8),
                               static_cast<u8>(ip)};
-        i64 measured =
-            static_cast<i64>(path_ptr - data) + static_cast<i64>(req.path.len) + 1 + 8 + 2;
+        i64 measured = (path_ptr - data) + req.path.len.value() + 1 + 8 + 2;
         measured += 6 + 2;
         for (u8 oi = 0; oi < 4; ++oi) {
             if (oi != 0) ++measured;
-            measured += static_cast<i64>(decimal_len(octets[oi]));
+            measured += range_int{decimal_len(octets[oi])}.template to<i64>();
         }
         const u16 port = ntohs(endpoint.sin_port);
-        if (port != 80) measured += 1 + static_cast<i64>(decimal_len(port));
+        if (port != 80) measured += 1 + range_int{decimal_len(port)}.template to<i64>();
         const u8* measured_hs = line_end + 2;
         const u8* measured_header_end = end - 2;
         u32 measured_index = 0;
@@ -9458,25 +9634,12 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
             while (colon < measured_le && *colon != ':') ++colon;
             const u32 name_len = static_cast<u32>(colon - measured_hs);
             const Header& parsed_header = req.headers[measured_index++];
-            const uintptr_t data_addr = reinterpret_cast<uintptr_t>(data);
-            uintptr_t data_end = 0;
-            if (__builtin_add_overflow(data_addr, static_cast<uintptr_t>(len), &data_end))
-                return false;
-            const uintptr_t name_addr = reinterpret_cast<uintptr_t>(parsed_header.name.ptr);
-            const uintptr_t raw_addr = reinterpret_cast<uintptr_t>(parsed_header.raw_value.ptr);
+            // Match the parser spans to boundaries already found in this buffer.
             if (colon == measured_hs || colon == measured_le ||
-                parsed_header.name.len != name_len ||
-                name_addr != reinterpret_cast<uintptr_t>(measured_hs) || raw_addr < data_addr ||
-                raw_addr > data_end || ([&] {
-                    uintptr_t raw_end = 0;
-                    return __builtin_add_overflow(
-                               raw_addr,
-                               static_cast<uintptr_t>(parsed_header.raw_value.len),
-                               &raw_end) ||
-                           raw_end > data_end;
-                }()) ||
+                parsed_header.name.len.value() != name_len ||
+                parsed_header.name.ptr != reinterpret_cast<const char*>(measured_hs) ||
                 parsed_header.raw_value.ptr != reinterpret_cast<const char*>(colon + 1) ||
-                parsed_header.raw_value.len != static_cast<u32>(measured_le - colon - 1))
+                range_int(parsed_header.raw_value.len.value()).value() != measured_le - (colon + 1))
                 return false;
             const bool drop =
                 request_policy_name_eq(measured_hs, name_len, "content-length", 14) ||
@@ -9488,16 +9651,14 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
                 request_policy_name_eq(measured_hs, name_len, "upgrade", 7) ||
                 request_policy_name_eq(measured_hs, name_len, "transfer-encoding", 17);
             if (!drop) {
-                u32 value_start = 0;
-                u32 value_end = parsed_header.raw_value.len;
+                i64 value_start = 0;
+                i64 value_end = parsed_header.raw_value.len.value();
                 while (value_start < value_end && parsed_header.raw_value.ptr[value_start] == ' ')
                     ++value_start;
-                while (value_end > value_start &&
-                       parsed_header.raw_value
-                               .ptr[static_cast<u32>(static_cast<i64>(value_end) - 1)] == ' ')
-                    value_end = static_cast<u32>(static_cast<i64>(value_end) - 1);
-                measured += static_cast<i64>(name_len) + 2 + static_cast<i64>(value_end) -
-                            static_cast<i64>(value_start) + 2;
+                while (value_end > value_start && parsed_header.raw_value.ptr[value_end - 1] == ' ')
+                    --value_end;
+                measured +=
+                    range_int{name_len}.template to<i64>() + 2 + value_end - value_start + 2;
             }
             measured_hs = measured_le + 2;
         }
@@ -9509,10 +9670,13 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
         measured_id3_length = static_cast<u64>(measured);
     }
 
-    auto append = [&](const u8* p, u32 n) {
+    auto append = [&](const u8* p, i64 length) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> size;
+        if (!size.try_set(length)) return false;
+        const u32 n = size.to<u32>();
         if (conn.send_buf.len() > conn.send_buf.capacity() ||
-            static_cast<i64>(n) >
-                static_cast<i64>(conn.send_buf.capacity()) - static_cast<i64>(conn.send_buf.len()))
+            range_int{n}.template to<i64>() >
+                (conn.send_buf.capacity()) - range_int{conn.send_buf.len()}.template to<i64>())
             return false;
         return conn.send_buf.write(p, n) == n;
     };
@@ -9523,10 +9687,10 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
         char digits[10];
         u32 n = 0;
         do {
-            digits[n++] = static_cast<char>('0' + static_cast<i64>(value % 10));
+            digits[n++] = last_decimal_digit(value);
             value /= 10;
         } while (value != 0);
-        for (i64 i = static_cast<i64>(n); i > 0; i--) {
+        for (i64 i = range_int{n}.template to<i64>(); i > 0; i--) {
             if (!append(reinterpret_cast<const u8*>(&digits[i - 1]), 1)) return false;
         }
         return true;
@@ -9534,8 +9698,9 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
 
     conn.send_buf.reset();
     const u32 method_prefix = static_cast<u32>(path_ptr - data);
-    if (!append(data, method_prefix) || !append(path_ptr, req.path.len) || !append_lit(" ", 1) ||
-        !append_lit(request_policy_version(policy_id), 8) || !append_lit("\r\n", 2))
+    if (!append(data, method_prefix) || !append(path_ptr, req.path.len.value()) ||
+        !append_lit(" ", 1) || !append_lit(request_policy_version(policy_id), 8) ||
+        !append_lit("\r\n", 2))
         return false;
 
     char authority[32];
@@ -9551,7 +9716,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
         char digits[3];
         i64 dn = 0;
         do {
-            digits[dn++] = static_cast<char>('0' + static_cast<i64>(v % 10));
+            digits[dn++] = last_decimal_digit(v);
             v /= 10;
         } while (v != 0);
         while (dn > 0) authority[authority_len++] = digits[--dn];
@@ -9563,7 +9728,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
         i64 dn = 0;
         u32 v = port;
         do {
-            digits[dn++] = static_cast<char>('0' + static_cast<i64>(v % 10));
+            digits[dn++] = last_decimal_digit(v);
             v /= 10;
         } while (v != 0);
         while (dn > 0) authority[authority_len++] = digits[--dn];
@@ -9605,28 +9770,12 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
             if (trim_sp_preserve_htab) {
                 if (parsed_header_index >= req.header_count) return false;
                 const Header& parsed_header = req.headers[parsed_header_index];
-                const uintptr_t data_addr = reinterpret_cast<uintptr_t>(data);
-                uintptr_t data_end = 0;
-                if (__builtin_add_overflow(data_addr, static_cast<uintptr_t>(len), &data_end))
+                if (parsed_header.name.len.value() != name_len ||
+                    parsed_header.name.ptr != reinterpret_cast<const char*>(hs) ||
+                    parsed_header.raw_value.ptr != reinterpret_cast<const char*>(value_start) ||
+                    range_int(parsed_header.raw_value.len.value()).value() !=
+                        value_end - value_start)
                     return false;
-                const uintptr_t name_addr = reinterpret_cast<uintptr_t>(parsed_header.name.ptr);
-                const uintptr_t raw_addr = reinterpret_cast<uintptr_t>(parsed_header.raw_value.ptr);
-                if (parsed_header.name.len != name_len ||
-                    name_addr != reinterpret_cast<uintptr_t>(hs) || raw_addr < data_addr ||
-                    raw_addr > data_end || ([&] {
-                        uintptr_t raw_end = 0;
-                        return __builtin_add_overflow(
-                                   raw_addr,
-                                   static_cast<uintptr_t>(parsed_header.raw_value.len),
-                                   &raw_end) ||
-                               raw_end > data_end;
-                    }()) ||
-                    parsed_header.raw_value.ptr != reinterpret_cast<const char*>(colon + 1) ||
-                    parsed_header.raw_value.len !=
-                        static_cast<u32>(static_cast<i64>(le - colon) - 1))
-                    return false;
-                value_start = reinterpret_cast<const u8*>(parsed_header.raw_value.ptr);
-                value_end = value_start + static_cast<i64>(parsed_header.raw_value.len);
                 while (value_start < value_end && *value_start == ' ') value_start++;
                 while (value_end > value_start && value_end[-1] == ' ') value_end--;
             } else {
@@ -9646,25 +9795,26 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
     if (!append_lit("\r\n", 2)) return false;
     const u32 new_header_len = conn.send_buf.len();
     if (trim_sp_preserve_htab &&
-        measured_id3_length !=
-            static_cast<u64>(static_cast<i64>(new_header_len) + static_cast<i64>(body_len)))
+        measured_id3_length != (range_int{new_header_len} + range_int{body_len}).to_u64())
         return false;
     const u32 body_start = parser.header_end;
-    const i64 request_end_wide = static_cast<i64>(body_start) + static_cast<i64>(body_len);
-    if (request_end_wide < 0 || request_end_wide > static_cast<i64>(len)) return false;
+    const i64 request_end_wide =
+        range_int{body_start}.template to<i64>() + range_int{body_len}.template to<i64>();
+    if (request_end_wide < 0 || request_end_wide > range_int{len}.template to<i64>()) return false;
     const u32 request_end = static_cast<u32>(request_end_wide);
     if (request_policy_trims_sp_preserves_htab(policy_id) && len != request_end &&
         !coalesced_phase1)
         return false;
-    if (!append(data + static_cast<i64>(body_start), body_len) ||
-        !append(data + static_cast<i64>(request_end),
-                static_cast<u32>(static_cast<i64>(len) - static_cast<i64>(request_end))))
+    if (!append(data + range_int{body_start}.template to<i64>(), body_len) ||
+        !append(data + range_int{request_end}.template to<i64>(),
+                wrapping_sub(range_int{len}.template to<u32>(),
+                             range_int{request_end}.template to<u32>())))
         return false;
     if (coalesced_phase1 &&
         (request_end != original_request_end || conn.send_buf.len() < original_successor_len ||
-         __builtin_memcmp(conn.send_buf.data() + static_cast<i64>(conn.send_buf.len()) -
-                              static_cast<i64>(original_successor_len),
-                          data + static_cast<i64>(original_request_end),
+         __builtin_memcmp(conn.send_buf.data() + range_int{conn.send_buf.len()}.template to<i64>() -
+                              range_int{original_successor_len}.template to<i64>(),
+                          data + range_int{original_request_end}.template to<i64>(),
                           original_successor_len) != 0))
         return false;
     if (conn.send_buf.len() > conn.recv_buf.capacity()) return false;
@@ -9672,8 +9822,8 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
     if (conn.recv_buf.write(conn.send_buf.data(), conn.send_buf.len()) != conn.send_buf.len())
         return false;
     conn.req_header_end = new_header_len;
-    conn.req_initial_send_len =
-        static_cast<u32>(static_cast<i64>(new_header_len) + static_cast<i64>(body_len));
+    conn.req_initial_send_len = wrapping_add(range_int{new_header_len}.template to<u32>(),
+                                             range_int{body_len}.template to<u32>());
     conn.req_size = conn.req_initial_send_len;
     conn.req_keep_alive = true;
     conn.request_policy_id = policy_id;
@@ -9699,7 +9849,7 @@ inline void reject_request_policy(Loop* loop, Connection& conn) {
     format_static_response(conn, 400, /*keep_alive=*/false, http1_request_is_head(conn));
     conn.keep_alive = false;
     conn.transition_to_sending(&on_response_sent<Loop>);
-    client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+    send_terminal_response(loop, conn);
 }
 
 template <typename Loop>
@@ -9713,7 +9863,7 @@ inline void reject_response_policy(Loop* loop, Connection& conn) {
     format_static_response(conn, 400, /*keep_alive=*/false, http1_request_is_head(conn));
     conn.keep_alive = false;
     conn.transition_to_sending(&on_response_sent<Loop>);
-    client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+    send_terminal_response(loop, conn);
 }
 
 // Keep a snapshotted request prefix pinned while pipeline_stash appends later
@@ -9876,12 +10026,13 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
             if (http1_request_is_head(conn)) {
                 format_static_response(conn, 500, /*keep_alive=*/false, /*headers_only=*/true);
             } else {
-                conn.send_buf.write(reinterpret_cast<const u8*>(k500), sizeof(k500) - 1);
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k500),
+                                                    sizeof(k500) - 1);
             }
             conn.keep_alive = false;
             conn.resp_status = kStatusInternalServerError;
             conn.transition_to_sending(&on_response_sent<Loop>);
-            client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+            send_terminal_response(loop, conn);
             return;
         }
     }
@@ -9889,26 +10040,32 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
     // The gateway negotiates its client role independently of the downstream.
     // A retry snapshot already contains this canonical offer.
     if (conn.is_ws_terminate_route && conn.req_wants_upgrade && conn.retry_req_send_len == 0) {
-        const u32 kOldHeader = conn.req_header_end;
-        const u32 kOldTotal = conn.recv_buf.len();
-        const u32 kNewHeader = ws_rewrite_extensions(
-            conn.recv_slice, kOldHeader, kOldTotal, conn.recv_buf.capacity(), kWsDeflateOffer);
-        if (!kNewHeader) {
+        const auto kOldHeader = range_int{conn.req_header_end};
+        const i64 kOldTotal = conn.recv_buf.len();
+        const i64 kNewHeader = ws_rewrite_extensions(conn.recv_slice,
+                                                     kOldHeader.value(),
+                                                     kOldTotal,
+                                                     conn.recv_buf.capacity(),
+                                                     kWsDeflateOffer);
+        range_int<0, __int128_t{UINT32_MAX} + 1> header_end;
+        if (!kNewHeader || !header_end.try_set(kNewHeader)) {
             loop->close_conn(conn);
             return;
         }
-        const i64 new_total = static_cast<i64>(kOldTotal) - static_cast<i64>(kOldHeader) +
-                              static_cast<i64>(kNewHeader);
-        if (new_total < 0 || new_total > static_cast<i64>(conn.recv_buf.capacity())) {
-            loop->close_conn(conn);
-            return;
+        if (conn.req_initial_send_len >= kOldHeader) {
+            range_int<0, __int128_t{UINT32_MAX} + 1> bounded_initial;
+            if (!bounded_initial.try_set(conn.req_initial_send_len)) {
+                loop->close_conn(conn);
+                return;
+            }
+            const auto next = bounded_initial - kOldHeader + header_end;
+            if (!next.to(&conn.req_initial_send_len)) {
+                loop->close_conn(conn);
+                return;
+            }
         }
-        conn.recv_buf.set_len(static_cast<u32>(new_total));
-        conn.req_header_end = kNewHeader;
-        if (conn.req_initial_send_len >= kOldHeader)
-            conn.req_initial_send_len =
-                static_cast<u32>(static_cast<i64>(conn.req_initial_send_len) -
-                                 static_cast<i64>(kOldHeader) + static_cast<i64>(kNewHeader));
+        conn.recv_buf.set_len(kOldTotal - kOldHeader.value() + kNewHeader);
+        conn.req_header_end = header_end.to<decltype(conn.req_header_end)>();
     }
 #endif
     // Pick the request source. A retried fresh connect (after a reused socket died
@@ -9921,10 +10078,16 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
         req_src = conn.send_buf.data();
         req_send_len = conn.retry_req_send_len;
     } else {
+        if (conn.req_initial_send_len < 0) {
+            loop->close_conn(conn);
+            return;
+        }
         req_src = conn.recv_buf.data();
-        req_send_len =
-            conn.req_initial_send_len > 0 ? conn.req_initial_send_len : conn.recv_buf.len();
-        if (req_send_len > conn.recv_buf.len()) req_send_len = conn.recv_buf.len();
+        const auto initial = range_int{conn.req_initial_send_len}.max(range_constant<0>());
+        const auto available = range_int{conn.recv_buf.len()};
+        req_send_len = conn.req_initial_send_len > 0
+                           ? initial.min(available).to<decltype(req_send_len)>()
+                           : conn.recv_buf.len();
     }
     if (response_read_deadline_profile_is_fixed_upload(conn.response_read_deadline_profile)) {
         auto& proof = conn.response_read_deadline_upload;
@@ -10002,7 +10165,7 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
 // ~16 KiB and paced uploads to a slow origin hit this. Lossless streaming (a
 // parked-CQE FIFO in wait()) is a follow-up.
 template <typename Loop>
-void continue_request_body(Loop* loop, Connection& conn, u32 sent) {
+void continue_request_body(Loop* loop, Connection& conn, i64 sent) {
     conn.consume_request_receive_buffer(sent);
     conn.set_slots(&on_request_body_recvd<Loop>, nullptr, &on_early_upstream_recvd<Loop>, nullptr);
     const bool tls_overflow_pending = conn.tls_recv_overflow_prefix_len != 0;
@@ -10116,7 +10279,8 @@ void on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
          (conn.req_body_mode == BodyMode::Chunked &&
           conn.req_chunk_parser.state == ChunkedParser::State::Complete));
     if (conn.req_body_lossy_successor && lossy_current_request_complete &&
-        conn.retry_req_send_len == 0 && conn.req_initial_send_len <= conn.recv_buf.len())
+        conn.retry_req_send_len == 0 && conn.req_initial_send_len >= 0 &&
+        conn.req_initial_send_len <= conn.recv_buf.len())
         conn.recv_buf.set_len(conn.req_initial_send_len);
     const bool fixed_upload =
         conn.response_read_deadline_state == ResponseReadDeadlineState::Validated &&
@@ -10321,9 +10485,15 @@ void on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
                    conn.response_read_deadline_state == ResponseReadDeadlineState::None &&
                    request_resendable_from_recv_buf(conn) &&
                    conn.recv_buf.len() <= conn.send_buf.capacity()) {
+            const i64 initial_len = conn.req_initial_send_len;
+            decltype(conn.retry_req_send_len) saved_initial_len;
+            if (!range_int{initial_len}.to(&saved_initial_len)) {
+                loop->close_conn(conn);
+                return;
+            }
             conn.send_buf.reset();
-            conn.send_buf.write(conn.recv_buf.data(), conn.req_initial_send_len);
-            conn.retry_req_send_len = conn.req_initial_send_len;
+            conn.send_buf.append_up_to_capacity(conn.recv_buf.data(), initial_len);
+            conn.retry_req_send_len = saved_initial_len;
             conn.retry_req_snapshot_replayable = true;
         }
         if (!pipeline_stash(conn)) {
@@ -10402,7 +10572,7 @@ void on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
 // (RFC 7540 §8.1.2.2) and content-length (http2_write_response re-derives it).
 inline bool h2_drop_response_header(Str name) {
     const char* const kName = name.ptr;
-    const u32 kLen = name.len;
+    const i64 kLen = name.len.value();
     return http_header_name_eq_ci(kName, kLen, "connection", 10) ||
            http_header_name_eq_ci(kName, kLen, "keep-alive", 10) ||
            http_header_name_eq_ci(kName, kLen, "proxy-connection", 16) ||
@@ -10418,22 +10588,16 @@ inline bool h2_drop_response_header(Str name) {
 // separated, case-insensitive, with optional surrounding whitespace.
 inline bool h2_name_in_connection_tokens(Str connection_value, Str name) {
     const char* const kV = connection_value.ptr;
-    const u32 kN = connection_value.len;
-    u32 i = 0;
+    const i64 kN = connection_value.len.value();
+    i64 i = 0;
     while (i < kN) {
-        while (i < kN && (kV[i] == ' ' || kV[i] == '\t' || kV[i] == ','))
-            i = static_cast<u32>(static_cast<i64>(i) + 1);
-        const u32 kStart = i;
-        while (i < kN && kV[i] != ',') i = static_cast<u32>(static_cast<i64>(i) + 1);
-        u32 end = i;  // trim trailing whitespace
-        while (end > kStart &&
-               (kV[static_cast<i64>(end) - 1] == ' ' || kV[static_cast<i64>(end) - 1] == '\t'))
-            end = static_cast<u32>(static_cast<i64>(end) - 1);
-        if (end > kStart && http_header_name_eq_ci(
-                                kV + static_cast<i64>(kStart),
-                                static_cast<u32>(static_cast<i64>(end) - static_cast<i64>(kStart)),
-                                name.ptr,
-                                name.len))
+        while (i < kN && (kV[i] == ' ' || kV[i] == '\t' || kV[i] == ',')) ++i;
+        const i64 kStart = i;
+        while (i < kN && kV[i] != ',') ++i;
+        i64 end = i;  // trim trailing whitespace
+        while (end > kStart && (kV[end - 1] == ' ' || kV[end - 1] == '\t')) --end;
+        if (end > kStart &&
+            http_header_name_eq_ci(kV + kStart, end - kStart, name.ptr, name.len.value()))
             return true;
     }
     return false;
@@ -10489,7 +10653,7 @@ void h2_proxy_flush(Loop* loop, Connection& conn, const u8* src, u32 resp_len) {
     loop->timer.refresh(&conn, loop->keepalive_timeout);
     conn.send_progress = 0;
     conn.send_buf.reset();
-    conn.send_buf.write(src, resp_len);
+    conn.send_buf.append_up_to_capacity(src, resp_len);
     conn.keep_alive = true;
     conn.transition_to_sending(&on_h2_sent<Loop>);
     if (!loop->submit_send(conn, conn.send_buf.data(), conn.send_buf.len())) {
@@ -10532,17 +10696,18 @@ void h2_proxy_fail(
             if (validate_response_header(mutation.name.ptr,
                                          mutation.name.len,
                                          remove ? "" : mutation.value.ptr,
-                                         remove ? 0 : mutation.value.len) !=
+                                         remove ? StrLength{} : mutation.value.len) !=
                 HttpHeaderValidation::Ok)
                 valid = false;
-            if (remove || h2_is_prohibited_response_header(mutation.name.ptr, mutation.name.len))
+            if (remove ||
+                h2_is_prohibited_response_header(mutation.name.ptr, mutation.name.len.value()))
                 continue;
             if (header_count >= Connection::kMaxRespHeaderMutations) {
                 valid = false;
                 break;
             }
-            headers[header_count++] = {{mutation.name.ptr, mutation.name.len},
-                                       {mutation.value.ptr, mutation.value.len}};
+            headers[header_count++] = {{mutation.name.ptr, mutation.name.len.value()},
+                                       {mutation.value.ptr, mutation.value.len.value()}};
         }
         if (valid)
             h2_emit_response(d, kStreamId, status, headers, header_count, nullptr, 0);
@@ -10592,15 +10757,18 @@ void h2_proxy_finish(Loop* loop,
     // invalidation bookkeeping here for unsafe cache-fill requests.
     http_cache_observe_status(conn, resp.status_code);
     if (!is_head) {
-        const i64 total_len = static_cast<i64>(hdr_end) + static_cast<i64>(body_len);
-        if (total_len < 0 || total_len > static_cast<i64>(conn.upstream_recv_buf.len())) {
+        const i64 total_len =
+            range_int{hdr_end}.template to<i64>() + range_int{body_len}.template to<i64>();
+        if (total_len < 0 ||
+            total_len > range_int{conn.upstream_recv_buf.len()}.template to<i64>()) {
             h2_proxy_fail(loop, conn, 502);
             return;
         }
-        http_cache_complete(conn, conn.upstream_recv_buf.data(), static_cast<u32>(total_len));
+        http_cache_complete(conn, conn.upstream_recv_buf.data(), total_len);
     }
-    constexpr u32 kMaxForwardHeaders = static_cast<u32>(
-        static_cast<i64>(kMaxHeaders) + static_cast<i64>(Connection::kMaxRespHeaderMutations));
+    constexpr u32 kMaxForwardHeaders =
+        wrapping_add(range_int{kMaxHeaders}.template to<u32>(),
+                     range_int{Connection::kMaxRespHeaderMutations}.template to<u32>());
     hpack::Header hdrs[kMaxForwardHeaders];
     u32 nhdrs = 0;
     for (u32 i = 0; i < resp.header_count && nhdrs < kMaxHeaders; i++) {
@@ -10608,7 +10776,7 @@ void h2_proxy_finish(Loop* loop,
         // content-length is normally dropped (http2_write_response re-derives it
         // from the DATA body), but a HEAD response carries no DATA, so keep the
         // upstream's so the client learns the corresponding GET body size.
-        if (http_header_name_eq_ci(kName.ptr, kName.len, "content-length", 14)) {
+        if (http_header_name_eq_ci(kName.ptr, kName.len.value(), "content-length", 14)) {
             if (!is_head) continue;
         } else if (h2_drop_response_header(kName)) {
             continue;
@@ -10618,7 +10786,7 @@ void h2_proxy_finish(Loop* loop,
         bool nominated = false;
         for (u32 j = 0; j < resp.header_count && !nominated; j++) {
             if (http_header_name_eq_ci(
-                    resp.headers[j].name.ptr, resp.headers[j].name.len, "connection", 10))
+                    resp.headers[j].name.ptr, resp.headers[j].name.len.value(), "connection", 10))
                 nominated = h2_name_in_connection_tokens(resp.headers[j].value, kName);
         }
         if (nominated) continue;
@@ -10642,20 +10810,24 @@ void h2_proxy_finish(Loop* loop,
         if (validate_response_header(mutation.name.ptr,
                                      mutation.name.len,
                                      remove ? "" : mutation.value.ptr,
-                                     remove ? 0 : mutation.value.len) != HttpHeaderValidation::Ok) {
+                                     remove ? StrLength{} : mutation.value.len) !=
+            HttpHeaderValidation::Ok) {
             h2_proxy_fail(loop, conn, 500);
             return;
         }
         if (mutation.mode != Connection::RespHeaderMutationMode::Add) {
             for (u32 i = 0; i < nhdrs;) {
-                if (!http_header_name_eq_ci(
-                        hdrs[i].name.ptr, hdrs[i].name.len, mutation.name.ptr, mutation.name.len)) {
+                if (!http_header_name_eq_ci(hdrs[i].name.ptr,
+                                            hdrs[i].name.len.value(),
+                                            mutation.name.ptr,
+                                            mutation.name.len.value())) {
                     i++;
                     continue;
                 }
-                for (u32 move = static_cast<u32>(static_cast<i64>(i) + 1); move < nhdrs; move++)
-                    hdrs[static_cast<i64>(move) - 1] = hdrs[move];
-                nhdrs = static_cast<u32>(static_cast<i64>(nhdrs) - 1);
+                for (u32 move = wrapping_add(range_int{i}.template to<u32>(), u32{1}); move < nhdrs;
+                     move++)
+                    hdrs[range_int{move}.template to<i64>() - 1] = hdrs[move];
+                nhdrs = wrapping_sub(range_int{nhdrs}.template to<u32>(), u32{1});
             }
         }
         if (!remove && !h2_drop_response_header(mutation.name)) {
@@ -10669,13 +10841,14 @@ void h2_proxy_finish(Loop* loop,
         }
     }
     if (body_len != 0) {
-        const i64 recv_len = static_cast<i64>(conn.upstream_recv_buf.len());
-        const i64 hdr_end_wide = static_cast<i64>(hdr_end);
-        const i64 body_len_wide = static_cast<i64>(body_len);
-        if (body_len_wide > static_cast<i64>(Http2Conn::kBodySynthCap) || hdr_end_wide > recv_len ||
-            body_len_wide > recv_len - hdr_end_wide || conn.upstream_send_armed ||
-            conn.on_upstream_send != nullptr || h2->async_synth_sent != h2->async_synth_len ||
-            conn.h2_proxy_synth_quarantined || h2->outbound_stream != 0) {
+        const i64 recv_len = range_int{conn.upstream_recv_buf.len()}.template to<i64>();
+        const i64 hdr_end_wide = range_int{hdr_end}.template to<i64>();
+        const i64 body_len_wide = range_int{body_len}.template to<i64>();
+        if (body_len_wide > range_int{Http2Conn::kBodySynthCap}.template to<i64>() ||
+            hdr_end_wide > recv_len || body_len_wide > recv_len - hdr_end_wide ||
+            conn.upstream_send_armed || conn.on_upstream_send != nullptr ||
+            h2->async_synth_sent != h2->async_synth_len || conn.h2_proxy_synth_quarantined ||
+            h2->outbound_stream != 0) {
             h2_proxy_fail(loop, conn, 502);
             return;
         }
@@ -10710,7 +10883,7 @@ void h2_proxy_finish(Loop* loop,
         }
         H2PumpStatus pump_status = H2PumpStatus::Blocked;
         const u32 data_len = h2_pump_outbound(
-            *h2, conn.send_buf.write_ptr(), conn.send_buf.write_avail(), pump_status);
+            *h2, conn.send_buf.write_ptr(), conn.send_buf.write_avail(), &pump_status);
         if (pump_status == H2PumpStatus::Invalid) {
             h2_clear_outbound(*h2);
             loop->close_conn(conn);
@@ -10727,8 +10900,8 @@ void h2_proxy_finish(Loop* loop,
     }
 
     // Bodyless proxy responses retain the existing bounded header path.
-    const i64 body_offset = static_cast<i64>(hdr_end);
-    if (body_offset > static_cast<i64>(conn.upstream_recv_buf.len())) {
+    const i64 body_offset = range_int{hdr_end}.template to<i64>();
+    if (body_offset > range_int{conn.upstream_recv_buf.len()}.template to<i64>()) {
         h2_proxy_fail(loop, conn, 502);
         return;
     }
@@ -10806,11 +10979,11 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             h2_proxy_fail(loop, conn, 502);
             return;
         }
-        const u32 kRem = static_cast<u32>(static_cast<i64>(conn.upstream_recv_buf.len()) -
-                                          static_cast<i64>(kHdrEnd));
+        const u32 kRem = wrapping_sub(range_int{conn.upstream_recv_buf.len()}.template to<u32>(),
+                                      range_int{kHdrEnd}.template to<u32>());
         if (kRem > 0 && conn.upstream_recv_slice)
             __builtin_memmove(conn.upstream_recv_slice,
-                              conn.upstream_recv_slice + static_cast<i64>(kHdrEnd),
+                              conn.upstream_recv_slice + range_int{kHdrEnd}.template to<i64>(),
                               kRem);
         conn.upstream_recv_buf.reset();
         if (kRem > 0) {
@@ -10847,8 +11020,8 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         h2_proxy_fail(loop, conn, 502);
         return;
     }
-    const u32 kHaveBody = static_cast<u32>(static_cast<i64>(conn.upstream_recv_buf.len()) -
-                                           static_cast<i64>(kHdrEnd));
+    const u32 kHaveBody = wrapping_sub(range_int{conn.upstream_recv_buf.len()}.template to<u32>(),
+                                       range_int{kHdrEnd}.template to<u32>());
     u32 body_len = 0;
     bool complete = false;
     if (resp.chunked) {
@@ -10909,7 +11082,7 @@ void h2_on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
     // until the full request is written, then read the response.
     Http2Conn* h2 = conn.h2;
     u32 next_sent = 0;
-    if (__builtin_add_overflow(h2->async_synth_sent, static_cast<u32>(ev.result), &next_sent) ||
+    if (add_overflow(h2->async_synth_sent, static_cast<u32>(ev.result), &next_sent) ||
         next_sent > h2->async_synth_len) {
         h2_proxy_fail(loop, conn, 502);
         return;
@@ -10917,10 +11090,11 @@ void h2_on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
     h2->async_synth_sent = next_sent;
     if (h2->async_synth_sent < h2->async_synth_len) {
         // Slot is still h2_on_upstream_request_sent, so the next send CQE re-enters.
-        if (!loop->submit_send_upstream(conn,
-                                        h2->pending_synth + static_cast<i64>(h2->async_synth_sent),
-                                        static_cast<u32>(static_cast<i64>(h2->async_synth_len) -
-                                                         static_cast<i64>(h2->async_synth_sent))))
+        if (!loop->submit_send_upstream(
+                conn,
+                h2->pending_synth + range_int{h2->async_synth_sent}.template to<i64>(),
+                wrapping_sub(range_int{h2->async_synth_len}.template to<u32>(),
+                             range_int{h2->async_synth_sent}.template to<u32>())))
             h2_proxy_fail(loop, conn, 502);
         return;
     }
@@ -11036,14 +11210,14 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
             return;
         }
         conn.upstream_recv_buf.reset();
-        u32 length = 0;
+        i64 length = 0;
         const auto result = http_cache_lookup(conn,
                                               h2->pending_synth,
                                               h2->async_synth_len,
                                               true,
                                               conn.upstream_recv_buf.write_ptr(),
                                               conn.upstream_recv_buf.write_avail(),
-                                              length);
+                                              &length);
         if (result == HttpCache::Result::OnlyCachedMiss) {
             h2_proxy_fail(loop, conn, 504);
             return;
@@ -11057,8 +11231,9 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
             ParsedResponse response;
             parser.reset();
             response.reset();
-            if (parser.parse(conn.upstream_recv_buf.data(), length, &response) !=
-                ParseStatus::Complete) {
+            if (parser.parse(conn.upstream_recv_buf.data(),
+                             conn.upstream_recv_buf.len(),
+                             &response) != ParseStatus::Complete) {
                 h2_proxy_fail(loop, conn, 502);
                 return;
             }
@@ -11235,23 +11410,25 @@ void on_complete_response_sent(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
 
-    const u32 header_len = conn.response_header_buf.len();
-    const u32 body_len = conn.response_read_deadline_post_commit_declared_body;
-    const u32 raw_header_end = conn.response_read_deadline_post_commit_raw_header_end;
-    const i64 header_body_len = static_cast<i64>(header_len) + static_cast<i64>(body_len);
-    const i64 raw_body_len = static_cast<i64>(raw_header_end) + static_cast<i64>(body_len);
-    if (header_body_len > static_cast<i64>(UINT32_MAX) ||
-        static_cast<u32>(ev.result) != static_cast<u32>(header_body_len) ||
+    const i64 header_len = conn.response_header_buf.len();
+    const i64 body_len = conn.response_read_deadline_post_commit_declared_body;
+    const i64 raw_header_end = conn.response_read_deadline_post_commit_raw_header_end;
+    if (header_len < 0 || body_len < 0 || raw_header_end < 0 || header_len > INT64_MAX - body_len ||
+        raw_header_end > INT64_MAX - body_len) {
+        loop->close_conn(conn);
+        return;
+    }
+    const i64 header_body_len = header_len + body_len;
+    const i64 raw_body_len = raw_header_end + body_len;
+    if (ev.result != header_body_len ||
         conn.response_read_deadline_post_commit_origin_received != body_len ||
         conn.response_read_deadline_post_commit_send_body != body_len ||
         conn.response_read_deadline_post_commit_downstream_submitted != body_len ||
         conn.response_read_deadline_post_commit_downstream_completed != 0 ||
         conn.response_read_deadline_post_commit_inflight_body != body_len ||
-        conn.resp_body_mode != BodyMode::ContentLength ||
-        static_cast<i64>(conn.resp_body_sent) != header_body_len || conn.resp_body_remaining != 0 ||
-        raw_body_len > static_cast<i64>(UINT32_MAX) ||
-        static_cast<i64>(conn.upstream_send_len) != raw_body_len ||
-        static_cast<i64>(conn.upstream_recv_buf.len()) != raw_body_len) {
+        conn.resp_body_mode != BodyMode::ContentLength || conn.resp_body_sent != header_body_len ||
+        conn.resp_body_remaining != 0 || conn.upstream_send_len != raw_body_len ||
+        conn.upstream_recv_buf.len() != raw_body_len) {
         loop->close_conn(conn);
         return;
     }
@@ -11291,7 +11468,7 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
             conn.upstream_recv_cancel_inflight || conn.upstream_recv_pause_rearm_pending ||
             conn.upstream_recv_paused_for_send || !conn.response_read_timer_owner_is_neutral())
             return;
-        if constexpr (requires(Loop* candidate, Connection& c, u32 target) {
+        if constexpr (requires(Loop* candidate, Connection& c, i64 target) {
                           candidate->finish_bounded_content_length_release(c, target, true, false);
                       }) {
             if (!loop->finish_bounded_content_length_release(
@@ -11307,16 +11484,17 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
             return;
         }
     }
-    const u32 received = conn.response_read_deadline_post_commit_origin_received;
-    const u32 completed = conn.response_read_deadline_post_commit_downstream_completed;
-    if (completed > received || static_cast<i64>(conn.buffered_response_len()) !=
-                                    static_cast<i64>(received) - static_cast<i64>(completed)) {
+    const i64 received = conn.response_read_deadline_post_commit_origin_received;
+    const i64 completed = conn.response_read_deadline_post_commit_downstream_completed;
+    if (completed > received ||
+        range_int{conn.buffered_response_len()}.template to<i64>() !=
+            range_int{received}.template to<i64>() - range_int{completed}.template to<i64>()) {
         loop->close_conn(conn);
         return;
     }
     const bool complete_buffering = forward_response_buffering_uses_content_length_machinery(
         conn.response_read_deadline_buffering);
-    const u32 publish_body =
+    const i64 publish_body =
         conn.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded
             ? conn.response_read_deadline_post_commit_release_target
         : complete_buffering ? conn.response_read_deadline_post_commit_send_body
@@ -11325,9 +11503,8 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
         loop->close_conn(conn);
         return;
     }
-    const u32 remaining =
-        static_cast<u32>(static_cast<i64>(publish_body) - static_cast<i64>(completed));
-    u32 front = conn.buffered_response_front_size();
+    const i64 remaining = publish_body - completed;
+    i64 front = conn.buffered_response_front_size();
     // Study: combine complete already-published nodes up to a byte budget.
     // Never wait for a node or clip the next one just to fill a vector.
     const bool study_gather = [loop] {
@@ -11338,14 +11515,16 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
     if (study_gather && !conn.tls_active && conn.response_body_tail.head &&
         conn.response_body_tail.head->next && conn.upstream_recv_buf.len() == 0) {
         const auto* next = conn.response_body_tail.head->next;
-        const u32 next_len =
-            static_cast<u32>(static_cast<i64>(next->len) - static_cast<i64>(next->offset));
-        if (next_len >= 32 * 1024) {
-            const u32 combined = conn.buffered_response_send_span_size();
-            if (combined <= remaining && combined <= 512 * 1024) front = combined;
+        const i64 next_len =
+            range_int{next->len}.template to<i64>() - range_int{next->offset}.template to<i64>();
+        constexpr i64 kGatherNodeMin = 32768;
+        constexpr i64 kGatherBudget = 524288;
+        if (next_len >= kGatherNodeMin) {
+            const i64 combined = conn.buffered_response_send_span_size();
+            if (combined <= remaining && combined <= kGatherBudget) front = combined;
         }
     }
-    const u32 available = remaining < front ? remaining : front;
+    const i64 available = remaining < front ? remaining : front;
     if (available == 0) {
         if (conn.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded &&
             !conn.response_read_deadline_post_commit_close_after_drain &&
@@ -11354,14 +11533,21 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
         const bool combined_send_marker =
             conn.response_read_deadline_send_kind == ResponseReadDeadlineSendKind::Combined ||
             conn.on_send == &on_complete_response_sent<Loop>;
-        const u32 combined_header_len = conn.response_header_buf.len();
-        const u32 combined_body_len = conn.response_read_deadline_post_commit_declared_body;
+        const i64 combined_header_len = conn.response_header_buf.len();
+        const i64 combined_body_len = conn.response_read_deadline_post_commit_declared_body;
+        const bool response_body_sent_valid =
+            combined_header_len >= 0 && publish_body >= 0 &&
+            combined_header_len <= INT64_MAX - publish_body &&
+            conn.resp_body_sent == combined_header_len + publish_body;
+        i64 combined_total = 0;
+        const bool kCombinedTotalValid =
+            combined_header_len >= 0 && combined_body_len >= 0 &&
+            combined_header_len <= INT64_MAX - combined_body_len &&
+            (combined_total = combined_header_len + combined_body_len, true);
         const bool combined_terminal_valid =
-            combined_body_len != 0 &&
-            static_cast<i64>(combined_header_len) + static_cast<i64>(combined_body_len) <=
-                static_cast<i64>(UINT32_MAX) &&
-            complete_buffering && conn.state == ConnState::Sending && conn.req_start_us != 0 &&
-            !conn.epoch_held && conn.on_send == &on_complete_response_sent<Loop> &&
+            combined_body_len != 0 && kCombinedTotalValid && complete_buffering &&
+            conn.state == ConnState::Sending && conn.req_start_us != 0 && !conn.epoch_held &&
+            conn.on_send == &on_complete_response_sent<Loop> &&
             conn.response_read_deadline_send_kind == ResponseReadDeadlineSendKind::Combined &&
             !conn.response_read_deadline_send_owner_active &&
             conn.response_read_deadline_send_owner_generation != 0 &&
@@ -11382,13 +11568,10 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
             conn.response_read_deadline_post_commit_inflight_body == 0 &&
             conn.response_read_deadline_post_commit_declared_body == combined_body_len &&
             conn.response_read_deadline_send_src == conn.response_header_buf.data() &&
-            static_cast<i64>(conn.response_read_deadline_send_len) ==
-                static_cast<i64>(combined_header_len) + static_cast<i64>(combined_body_len) &&
+            conn.response_read_deadline_send_len == combined_total &&
             conn.response_read_deadline_send_fd == conn.fd && conn.resp_body_remaining == 0 &&
-            static_cast<i64>(conn.resp_body_sent) ==
-                static_cast<i64>(combined_header_len) + static_cast<i64>(combined_body_len) &&
-            conn.upstream_send_len == 0 && conn.upstream_recv_buf.len() == 0 && !conn.send_armed &&
-            conn.send_progress == 0;
+            conn.resp_body_sent == combined_total && conn.upstream_send_len == 0 &&
+            conn.upstream_recv_buf.len() == 0 && !conn.send_armed && conn.send_progress == 0;
         if (combined_send_marker && !combined_terminal_valid) {
             loop->close_conn(conn);
             return;
@@ -11405,13 +11588,12 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
                 conn.response_read_deadline_post_commit_inflight_body == 0 && !conn.send_armed &&
                 !conn.response_read_deadline_send_owner_active && conn.send_progress == 0 &&
                 (conn.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded
-                     ? static_cast<i64>(conn.resp_body_remaining) ==
-                           static_cast<i64>(conn.response_read_deadline_post_commit_declared_body) -
-                               static_cast<i64>(publish_body)
+                     ? range_int{conn.resp_body_remaining}.template to<i64>() ==
+                           range_int{conn.response_read_deadline_post_commit_declared_body}
+                                   .template to<i64>() -
+                               range_int{publish_body}.template to<i64>()
                      : conn.resp_body_remaining == 0) &&
-                static_cast<i64>(conn.resp_body_sent) ==
-                    static_cast<i64>(conn.response_header_buf.len()) +
-                        static_cast<i64>(publish_body);
+                response_body_sent_valid;
             const bool combined_completion_valid = combined_terminal_valid;
             const bool completion_callback_valid =
                 publish_body == 0
@@ -11468,23 +11650,27 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
         }
         return;
     }
-    if (conn.response_read_deadline_post_commit_downstream_submitted != completed ||
-        available > conn.resp_body_remaining) {
+    if (available <= 0 || available > UINT32_MAX || available > front ||
+        conn.response_read_deadline_post_commit_downstream_submitted != completed ||
+        completed < 0 || available > INT64_MAX - completed || conn.resp_body_sent < 0 ||
+        available > INT64_MAX - conn.resp_body_sent || available > conn.resp_body_remaining) {
         loop->close_conn(conn);
         return;
     }
-    conn.response_read_deadline_post_commit_downstream_submitted = static_cast<u32>(
-        static_cast<i64>(conn.response_read_deadline_post_commit_downstream_submitted) +
-        static_cast<i64>(available));
+    range_int<1, __int128_t{UINT32_MAX} + 1> bounded_send_len;
+    if (!bounded_send_len.try_set(available)) {
+        loop->close_conn(conn);
+        return;
+    }
+    const u32 send_len = bounded_send_len.to<u32>();
+    conn.response_read_deadline_post_commit_downstream_submitted = completed + available;
     conn.response_read_deadline_post_commit_inflight_body = available;
-    conn.resp_body_remaining =
-        static_cast<u32>(static_cast<i64>(conn.resp_body_remaining) - static_cast<i64>(available));
-    conn.resp_body_sent =
-        static_cast<u32>(static_cast<i64>(conn.resp_body_sent) + static_cast<i64>(available));
-    conn.upstream_send_len = available;
+    conn.resp_body_remaining -= range_int{available}.template to<i64>();
+    conn.resp_body_sent += range_int{available}.template to<i64>();
+    conn.upstream_send_len = send_len;
     conn.response_read_deadline_post_commit_phase = ResponseReadDeadlinePostCommitPhase::BodySend;
     conn.transition_to_sending(&on_response_body_sent<Loop>);
-    if (!client_send(loop, conn, conn.buffered_response_data(), available))
+    if (!client_send(loop, conn, conn.buffered_response_data(), send_len))
         close_conn_if_live(loop, conn);
 }
 
@@ -11514,8 +11700,11 @@ bool start_upstream_body_relay(Loop* loop, Connection& conn, u32 send_len) {
         conn.upstream_relay_slice = sending;
         conn.upstream_recv_buf.bind(next, loop->relay_buffer_capacity(next));
         conn.upstream_relay_send_len = send_len;
-        conn.resp_body_sent =
-            static_cast<u32>(static_cast<i64>(conn.resp_body_sent) + static_cast<i64>(send_len));
+        if (range_int{send_len}.template to<i64>() > INT64_MAX - conn.resp_body_sent) {
+            close_conn_if_live(loop, conn);
+            return true;
+        }
+        conn.resp_body_sent += range_int{send_len}.template to<i64>();
         conn.state = ConnState::Sending;
         conn.set_slots(
             nullptr, &on_response_body_sent<Loop>, &on_response_body_recvd<Loop>, nullptr);
@@ -11629,6 +11818,10 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     if (conn.upstream_relay_send_len != 0) return;
 
     const u32 kDataLen = conn.upstream_recv_buf.len();
+    if (conn.resp_body_mode == BodyMode::ContentLength && conn.resp_body_remaining < 0) {
+        loop->close_conn(conn);
+        return;
+    }
     if (conn.response_policy_id != 0 && conn.resp_body_mode == BodyMode::ContentLength &&
         kDataLen > conn.resp_body_remaining) {
         // The strict profile cannot safely recover from bytes beyond its exact
@@ -11637,26 +11830,34 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         loop->close_conn(conn);
         return;
     }
-    u32 send_len = kDataLen;
+    i64 send_len = range_int{kDataLen}.value();
 
     if (conn.resp_body_mode == BodyMode::ContentLength) {
-        u32 consume = kDataLen;
-        if (consume > conn.resp_body_remaining) consume = conn.resp_body_remaining;
-        conn.resp_body_remaining = static_cast<u32>(static_cast<i64>(conn.resp_body_remaining) -
-                                                    static_cast<i64>(consume));
+        const u32 consume = conn.resp_body_remaining < range_int{kDataLen}.template to<i64>()
+                                ? range_int(conn.resp_body_remaining)
+                                      .max(range_int(u32{0}))
+                                      .min(range_int(UINT32_MAX))
+                                      .to<u32>()
+                                : kDataLen;
+        conn.resp_body_remaining -= range_int{consume}.template to<i64>();
         send_len = consume;
     } else if (conn.resp_body_mode == BodyMode::Chunked) {
         const u8* body_data = conn.upstream_recv_buf.data();
-        u32 pos = 0;
-        while (pos < kDataLen) {
-            u32 consumed = 0, out_start = 0, out_len = 0;
-            const ChunkStatus kChunkStatus = conn.resp_chunk_parser.feed(
-                body_data + static_cast<i64>(pos),
-                static_cast<u32>(static_cast<i64>(kDataLen) - static_cast<i64>(pos)),
-                &consumed,
-                &out_start,
-                &out_len);
-            pos = static_cast<u32>(static_cast<i64>(pos) + static_cast<i64>(consumed));
+        range_int<0, __int128_t{UINT32_MAX} + 1> pos;
+        while (pos.value() < kDataLen) {
+            i64 consumed = 0, out_start = 0, out_len = 0;
+            const ChunkStatus kChunkStatus =
+                conn.resp_chunk_parser.feed(body_data + pos.value(),
+                                            (range_int{kDataLen} - pos).value(),
+                                            &consumed,
+                                            &out_start,
+                                            &out_len);
+            range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
+            if (!consumed_bytes.try_set(consumed) || !pos.try_set((pos + consumed_bytes).value())) {
+                loop->close_conn(conn);
+                return;
+            }
+
             if (kChunkStatus == ChunkStatus::Done) break;
             if (kChunkStatus == ChunkStatus::Error) {
                 loop->close_conn(conn);
@@ -11664,7 +11865,13 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
             }
             if (kChunkStatus == ChunkStatus::NeedMore) break;
         }
-        send_len = pos;
+        send_len = pos.value();
+    }
+
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_send;
+    if (!bounded_send.try_set(send_len)) {
+        loop->close_conn(conn);
+        return;
     }
 
     // Proxy-over-TLS on io_uring: encrypt this body chunk straight into the owned
@@ -11679,27 +11886,32 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                   }) {
         if (conn.uses_iouring_tls()) {
             conn.tls_proxy_stream = true;
-            u32 enc = 0;
-            const TlsFill kFill =
-                tls_fill_output<Loop>(loop, conn, conn.upstream_recv_buf.data(), send_len, enc);
-            if (kFill == TlsFill::Fatal) {
+            i64 encrypted = 0;
+            const TlsFill kFill = tls_fill_output<Loop>(
+                loop, conn, conn.upstream_recv_buf.data(), send_len, &encrypted);
+            range_int<0, __int128_t{UINT32_MAX} + 1> physical;
+            if (kFill == TlsFill::Fatal || !physical.try_set(encrypted)) {
                 loop->close_conn(conn);
                 return;
             }
+            const u32 enc = physical.to<u32>();
             if (kFill != TlsFill::Done) {
                 // NeedRoom (buffer filled mid-chunk) or NeedRead (SSL_write needs
                 // peer input, e.g. a TLS 1.3 KeyUpdate during the response). Park
                 // the unencrypted tail and pause the upstream read; the drain (and,
                 // for NeedRead, the next client recv) re-encrypt it via
                 // proxy_tls_parked_drained rather than truncating the download.
-                conn.resp_body_sent =
-                    static_cast<u32>(static_cast<i64>(conn.resp_body_sent) + static_cast<i64>(enc));
-                throttle_advance(conn, enc);
+                decltype(conn.tls_send_len) remaining = 0;
+                if (!(bounded_send - physical).to(&remaining) ||
+                    !try_add_to(&conn.resp_body_sent, physical.value())) {
+                    loop->close_conn(conn);
+                    return;
+                }
+                throttle_advance(conn, physical);
                 conn.upstream_send_len = enc;
                 consume_upstream_sent(conn);  // shift past encrypted; tail now at front
                 conn.tls_send_src = conn.upstream_recv_buf.data();
-                conn.tls_send_len =
-                    static_cast<u32>(static_cast<i64>(send_len) - static_cast<i64>(enc));
+                conn.tls_send_len = remaining;
                 conn.tls_send_off = 0;
                 // Cancel the multishot recv; the cancel SQE can fail to queue under
                 // SQ pressure, leaving it live — fail closed rather than overflow.
@@ -11713,10 +11925,11 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                 }
                 return;
             }
-            conn.resp_body_sent =
-                static_cast<u32>(static_cast<i64>(conn.resp_body_sent) +
-                                 static_cast<i64>(enc));  // enc == send_len on Done
-            throttle_advance(conn, enc);
+            if (!try_add_to(&conn.resp_body_sent, physical.value())) {
+                loop->close_conn(conn);
+                return;
+            }
+            throttle_advance(conn, physical);
             const bool kBodyDone = proxy_body_complete(conn);
             conn.upstream_send_len = enc;
             const u32 kRemaining = consume_upstream_sent(conn);  // shift past encrypted chunk
@@ -11772,25 +11985,33 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                       candidate->arm_response_splice_after_prefix(c, n);
                   }) {
         if (!body_idle_configured(loop, conn) &&
-            loop->arm_response_splice_after_prefix(conn, send_len)) {
+            loop->arm_response_splice_after_prefix(
+                conn, bounded_send.to<decltype(conn.upstream_send_len)>())) {
             // The serialized prefix is sent by the ordinary Send owner.  The
             // splice state machine is admitted only from its completion, after
             // upstream_recv_buf and all old recv ownership are neutral.
             conn.relay_owner.admit_after_prefix = true;
         } else if (!body_idle_configured(loop, conn) &&
-                   start_upstream_body_relay<Loop>(loop, conn, send_len)) {
+                   start_upstream_body_relay<Loop>(
+                       loop, conn, bounded_send.to<decltype(conn.upstream_send_len)>())) {
             return;
         }
     } else if (!body_idle_configured(loop, conn) &&
-               start_upstream_body_relay<Loop>(loop, conn, send_len)) {
+               start_upstream_body_relay<Loop>(
+                   loop, conn, bounded_send.to<decltype(conn.upstream_send_len)>())) {
         return;
     }
 
-    conn.resp_body_sent =
-        static_cast<u32>(static_cast<i64>(conn.resp_body_sent) + static_cast<i64>(send_len));
-    conn.upstream_send_len = send_len;
+    i64 next_sent = conn.resp_body_sent;
+    if (!try_add_to(&next_sent, bounded_send.value())) {
+        loop->close_conn(conn);
+        return;
+    }
+    conn.resp_body_sent = next_sent;
+    conn.upstream_send_len = bounded_send.to<decltype(conn.upstream_send_len)>();
     conn.transition_to_sending(&on_response_body_sent<Loop>);
-    client_send(loop, conn, conn.upstream_recv_buf.data(), send_len);
+    if (!client_send(loop, conn, conn.upstream_recv_buf.data(), send_len) && conn.fd >= 0)
+        loop->close_conn(conn);
 }
 
 // The proxy response body is fully forwarded: release the upstream slot,
@@ -11887,7 +12108,7 @@ void proxy_stream_complete(Loop* loop, Connection& conn) {
             loop->close_conn(conn);
             return;
         }
-        if (static_cast<i64>(kStashLen) + static_cast<i64>(kLateLen) >
+        if (range_int{kStashLen}.template to<i64>() + range_int{kLateLen}.template to<i64>() >
             static_cast<i64>(conn.recv_buf.capacity())) {
             conn.pipeline_stash_len = 0;
             conn.send_buf.reset();
@@ -11901,12 +12122,13 @@ void proxy_stream_complete(Loop* loop, Connection& conn) {
         }
         conn.pipeline_stash_len = 0;
         conn.upstream_recv_buf.reset();
-        conn.upstream_recv_buf.write(conn.recv_buf.data(), kLateLen);
+        conn.upstream_recv_buf.append_up_to_capacity(conn.recv_buf.data(), kLateLen);
         conn.reset_request_receive_buffer();
-        conn.recv_buf.write(conn.send_buf.data() + static_cast<i64>(conn.retry_req_send_len),
-                            kStashLen);
+        conn.recv_buf.append_up_to_capacity(
+            conn.send_buf.data() + range_int{conn.retry_req_send_len}.template to<i64>(),
+            kStashLen);
         conn.retry_req_send_len = 0;
-        conn.recv_buf.write(conn.upstream_recv_buf.data(), kLateLen);
+        conn.recv_buf.append_up_to_capacity(conn.upstream_recv_buf.data(), kLateLen);
         conn.upstream_recv_buf.reset();
         conn.send_buf.reset();
         pipeline_dispatch<Loop>(loop, conn);
@@ -11946,7 +12168,10 @@ void on_response_body_sent(void* lp, Connection& conn, IoEvent ev) {
 
     if (conn.response_read_deadline_post_commit_phase !=
         ResponseReadDeadlinePostCommitPhase::None) {
-        const u32 inflight = conn.response_read_deadline_post_commit_inflight_body;
+        const i64 inflight = conn.response_read_deadline_post_commit_inflight_body;
+        const i64 completed = conn.response_read_deadline_post_commit_downstream_completed;
+        const i64 declared = conn.response_read_deadline_post_commit_declared_body;
+        i64 next_completed = 0;
         const bool send_owner_valid = [&]() {
             if constexpr (requires(
                               const Loop* candidate, const Connection& c, const IoEvent& event) {
@@ -11958,23 +12183,20 @@ void on_response_body_sent(void* lp, Connection& conn, IoEvent ev) {
             }
             return false;
         }();
-        if (!send_owner_valid || ev.result <= 0 || static_cast<u32>(ev.result) != inflight ||
-            inflight == 0 ||
+        if (!send_owner_valid || ev.result <= 0 || ev.result != inflight || inflight == 0 ||
             conn.response_read_deadline_post_commit_phase !=
                 ResponseReadDeadlinePostCommitPhase::BodySend ||
             !response_read_deadline_post_commit_is_stable(conn) ||
             conn.upstream_send_len != inflight ||
-            !conn.buffered_response_send_range_is_valid(inflight) ||
-            static_cast<i64>(conn.response_read_deadline_post_commit_downstream_completed) +
-                    static_cast<i64>(inflight) >
-                static_cast<i64>(UINT32_MAX)) {
+            !conn.buffered_response_send_range_is_valid(inflight) || completed < 0 ||
+            declared < 0 || completed > declared || inflight > declared - completed ||
+            completed > INT64_MAX - inflight) {
             loop->close_conn(conn);
             return;
         }
+        next_completed = completed + inflight;
         conn.clear_response_read_deadline_send_owner();
-        conn.response_read_deadline_post_commit_downstream_completed = static_cast<u32>(
-            static_cast<i64>(conn.response_read_deadline_post_commit_downstream_completed) +
-            static_cast<i64>(inflight));
+        conn.response_read_deadline_post_commit_downstream_completed = next_completed;
         if constexpr (requires { loop->study_completed_responses; }) {
             ++loop->study_body_sends;
             if (conn.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded &&
@@ -12143,9 +12365,10 @@ void handle_early_upstream_recv(Loop* loop, Connection& conn, IoEvent ev, bool s
         const u32 kInterimEnd = resp_parser.header_end;
         const u32 kTotal = conn.upstream_recv_buf.len();
         if (kInterimEnd < kTotal) {
-            const u32 kRemaining =
-                static_cast<u32>(static_cast<i64>(kTotal) - static_cast<i64>(kInterimEnd));
-            const u8* src = conn.upstream_recv_buf.data() + static_cast<i64>(kInterimEnd);
+            const u32 kRemaining = wrapping_sub(range_int{kTotal}.template to<u32>(),
+                                                range_int{kInterimEnd}.template to<u32>());
+            const u8* src =
+                conn.upstream_recv_buf.data() + range_int{kInterimEnd}.template to<i64>();
             conn.upstream_recv_buf.reset();
             u8* dst = conn.upstream_recv_buf.write_ptr();
             __builtin_memmove(dst, src, kRemaining);
@@ -12385,25 +12608,36 @@ void on_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     }
 
     const u32 kDataLen = conn.recv_buf.len();
-    u32 send_len = kDataLen;
+    i64 send_len = range_int{kDataLen}.value();
     if (conn.req_body_mode == BodyMode::ContentLength) {
-        u32 consume = kDataLen;
-        if (consume > conn.req_body_remaining) consume = conn.req_body_remaining;
-        conn.req_body_remaining =
-            static_cast<u32>(static_cast<i64>(conn.req_body_remaining) - static_cast<i64>(consume));
+        if (conn.req_body_remaining < 0) {
+            loop->close_conn(conn);
+            return;
+        }
+        const u32 consume = conn.req_body_remaining < range_int{kDataLen}.template to<i64>()
+                                ? range_int(conn.req_body_remaining)
+                                      .max(range_int(u32{0}))
+                                      .min(range_int(UINT32_MAX))
+                                      .to<u32>()
+                                : kDataLen;
         send_len = consume;
     } else if (conn.req_body_mode == BodyMode::Chunked) {
         const u8* body_data = conn.recv_buf.data();
-        u32 pos = 0;
-        while (pos < kDataLen) {
-            u32 consumed = 0, out_start = 0, out_len = 0;
-            const ChunkStatus kChunkStatus = conn.req_chunk_parser.feed(
-                body_data + static_cast<i64>(pos),
-                static_cast<u32>(static_cast<i64>(kDataLen) - static_cast<i64>(pos)),
-                &consumed,
-                &out_start,
-                &out_len);
-            pos = static_cast<u32>(static_cast<i64>(pos) + static_cast<i64>(consumed));
+        range_int<0, __int128_t{UINT32_MAX} + 1> pos;
+        while (pos.value() < kDataLen) {
+            i64 consumed = 0, out_start = 0, out_len = 0;
+            const ChunkStatus kChunkStatus =
+                conn.req_chunk_parser.feed(body_data + pos.value(),
+                                           (range_int{kDataLen} - pos).value(),
+                                           &consumed,
+                                           &out_start,
+                                           &out_len);
+            range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
+            if (!consumed_bytes.try_set(consumed) || !pos.try_set((pos + consumed_bytes).value())) {
+                loop->close_conn(conn);
+                return;
+            }
+
             if (kChunkStatus == ChunkStatus::Done) break;
             if (kChunkStatus == ChunkStatus::Error) {
                 loop->close_conn(conn);
@@ -12411,12 +12645,23 @@ void on_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
             }
             if (kChunkStatus == ChunkStatus::NeedMore) break;
         }
-        send_len = pos;
+        send_len = pos.value();
     }
 
-    conn.downstream_req_size =
-        static_cast<u32>(static_cast<i64>(conn.downstream_req_size) + static_cast<i64>(send_len));
-    conn.req_size = static_cast<u32>(static_cast<i64>(conn.req_size) + static_cast<i64>(send_len));
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_send;
+    i64 next_downstream = conn.downstream_req_size;
+    i64 next_request = conn.req_size;
+    if (!bounded_send.try_set(send_len) || conn.downstream_req_size < 0 || conn.req_size < 0 ||
+        !try_add_to(&next_downstream, bounded_send.value()) ||
+        !try_add_to(&next_request, bounded_send.value())) {
+        loop->close_conn(conn);
+        return;
+    }
+    if (conn.req_body_mode == BodyMode::ContentLength)
+        conn.req_body_remaining =
+            (range_int{conn.req_body_remaining}.max(range_constant<0>()) - bounded_send).value();
+    conn.downstream_req_size = next_downstream;
+    conn.req_size = next_request;
     conn.req_initial_send_len = send_len;
     conn.set_slots(nullptr,
                    nullptr,
@@ -12447,8 +12692,9 @@ void on_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
 template <typename Loop>
 bool ws_arm_terminate(Loop* loop, Connection& conn) {
     if constexpr (requires(Loop* lp, Connection& c) { lp->alloc_ws_terminate_bufs(c); }) {
-        const u32 kCap = conn.ws_max_message_size;
-        if (!ws_valid_message_capacity(kCap)) return false;
+        range_int<1, kWsMaxMessageCapacity + 1> cap;
+        if (!cap.try_set(conn.ws_max_message_size)) return false;
+        const u64 kCap = cap.to_u64();
         if (!loop->alloc_ws_terminate_bufs(conn)) return false;
         conn.ws_c2u.reset();
         conn.ws_c2u.masked = true;       // client->upstream is client-role on both ends → masked
@@ -12541,22 +12787,24 @@ bool ws_resume_client_recv(Loop* loop, Connection& conn) {
 // bytes are read after the FIN — otherwise the drain-then-close contract (stop
 // reading new data) would be violated and the tunnel would keep relaying.
 template <typename Loop>
-void ws_stop_upstream_poll(Loop* loop, Connection& conn) {
+[[nodiscard]] bool ws_stop_upstream_poll(Loop* loop, Connection& conn) {
     if constexpr (requires(Loop* lp, Connection& c) { lp->ws_unpoll_upstream(c); }) {
         loop->ws_unpoll_upstream(conn);
     } else if constexpr (requires(Loop* lp, Connection& c) { lp->pause_upstream_recv(c); }) {
-        (void)loop->pause_upstream_recv(conn);  // async: cancel the multishot recv
+        return loop->pause_upstream_recv(conn);
     }
+    return true;
 }
 
 // Symmetric to ws_stop_upstream_poll for the client fd.
 template <typename Loop>
-void ws_stop_client_poll(Loop* loop, Connection& conn) {
+[[nodiscard]] bool ws_stop_client_poll(Loop* loop, Connection& conn) {
     if constexpr (requires(Loop* lp, Connection& c) { lp->ws_unpoll_client(c); }) {
         loop->ws_unpoll_client(conn);
     } else if constexpr (requires(Loop* lp, Connection& c) { lp->pause_recv(c); }) {
-        (void)loop->pause_recv(conn);  // async: cancel the multishot recv
+        return loop->pause_recv(conn);
     }
+    return true;
 }
 
 // True for backends whose recv eagerly consumes socket data into a provided
@@ -12624,7 +12872,7 @@ bool ws_receive_closing(Loop* loop, Connection& conn) {
     auto& inspector = FromClient ? conn.ws_c2u : conn.ws_u2c;
     bool& received = FromClient ? conn.ws_close_client_received : conn.ws_close_upstream_received;
     const bool kEof = FromClient ? conn.ws_client_eof : conn.ws_upstream_eof;
-    auto consume = [&](u32 count) {
+    auto consume = [&](i64 count) {
         if constexpr (FromClient)
             conn.consume_request_receive_buffer(count);
         else
@@ -12632,7 +12880,7 @@ bool ws_receive_closing(Loop* loop, Connection& conn) {
     };
     if (!received && input.len() != 0) {
         u8 ping[kWsMaxControlPayload];
-        u32 ping_len = 0, consumed = 0;
+        i64 ping_len = 0, consumed = 0;
         const WsClosingRead kStatus =
             ws_read_closing(inspector, input.data(), input.len(), ping, &ping_len, &consumed);
         if (kStatus == WsClosingRead::Error) return false;
@@ -12642,9 +12890,9 @@ bool ws_receive_closing(Loop* loop, Connection& conn) {
         if (kStatus == WsClosingRead::Ping) {
             u8* frame = FromClient ? conn.ws_close_frame_client : conn.ws_close_frame_upstream;
             u64& rng = FromClient ? conn.ws_u2c.mask_rng : conn.ws_c2u.mask_rng;
-            const u32 kFrameSize = ws_emit_pong_frame(
+            const i64 kFrameSize = ws_emit_pong_frame(
                 frame, sizeof(conn.ws_close_frame_client), !FromClient, rng, ping, ping_len);
-            if (kFrameSize == 0) return false;
+            if (kFrameSize <= 0) return false;
             if constexpr (FromClient) {
                 if (!client_send(loop, conn, frame, kFrameSize)) return false;
                 conn.ws_upstream_send_pending = true;
@@ -12658,9 +12906,9 @@ bool ws_receive_closing(Loop* loop, Connection& conn) {
     if (received || kEof) {
         consume(input.len());  // trailing bytes cannot create more application events
         if constexpr (FromClient)
-            ws_stop_client_poll(loop, conn);
+            return ws_stop_client_poll(loop, conn);
         else
-            ws_stop_upstream_poll(loop, conn);
+            return ws_stop_upstream_poll(loop, conn);
     }
     return true;
 }
@@ -12715,24 +12963,24 @@ bool ws_drive_close(Loop* loop, Connection& conn) {
         }
     }
     if (conn.ws_close_client_need && !conn.ws_upstream_send_pending) {
-        const u32 kFrameSize = ws_emit_close_payload(conn.ws_close_frame_client,
+        const i64 kFrameSize = ws_emit_close_payload(conn.ws_close_frame_client,
                                                      sizeof(conn.ws_close_frame_client),
                                                      false,
                                                      conn.ws_u2c.mask_rng,
                                                      conn.ws_close_payload);
-        if (kFrameSize == 0 || !client_send(loop, conn, conn.ws_close_frame_client, kFrameSize))
+        if (kFrameSize <= 0 || !client_send(loop, conn, conn.ws_close_frame_client, kFrameSize))
             return false;
         conn.ws_upstream_send_pending = true;
         conn.ws_close_client_need = false;
         conn.ws_close_client_inflight = true;
     }
     if (conn.ws_close_upstream_need && !conn.ws_client_send_pending) {
-        const u32 kFrameSize = ws_emit_close_payload(conn.ws_close_frame_upstream,
+        const i64 kFrameSize = ws_emit_close_payload(conn.ws_close_frame_upstream,
                                                      sizeof(conn.ws_close_frame_upstream),
                                                      true,
                                                      conn.ws_c2u.mask_rng,
                                                      conn.ws_close_payload);
-        if (kFrameSize == 0 ||
+        if (kFrameSize <= 0 ||
             !loop->submit_send_upstream(conn, conn.ws_close_frame_upstream, kFrameSize))
             return false;
         conn.ws_client_send_pending = true;
@@ -12808,14 +13056,16 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
     if (conn.is_ws_terminate) {
         // Reassemble and inspect frames into a separate output slice. Keep the input
         // until the send drains, then consume the parsed prefix and retain any tail.
-        u32 consumed = 0, produced = 0;
+        range_int<1, kWsMaxMessageCapacity + 1> message_cap;
+        if (!message_cap.try_set(conn.ws_max_message_size)) return false;
+        i64 consumed = 0, produced = 0;
         const WsInspectStatus st = ws_inspect(conn.ws_c2u,
                                               conn.recv_buf.data(),
                                               conn.recv_buf.len(),
                                               conn.ws_c2u_out,
                                               conn.ws_buffer_capacity(),
                                               conn.ws_c2u_msg,
-                                              conn.ws_max_message_size,
+                                              message_cap.value(),
                                               conn.ws_handler,
                                               &conn,
                                               &consumed,
@@ -12900,14 +13150,16 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
         // terminate mode: a throttle park would re-enter this function and re-inspect the
         // same (already advanced) reassembler state — terminate + @throttle is a later
         // combination.
-        u32 consumed = 0, produced = 0;
+        range_int<1, kWsMaxMessageCapacity + 1> message_cap;
+        if (!message_cap.try_set(conn.ws_max_message_size)) return false;
+        i64 consumed = 0, produced = 0;
         const WsInspectStatus st = ws_inspect(conn.ws_u2c,
                                               conn.upstream_recv_buf.data(),
                                               conn.upstream_recv_buf.len(),
                                               conn.ws_u2c_out,
                                               conn.ws_buffer_capacity(),
                                               conn.ws_u2c_msg,
-                                              conn.ws_max_message_size,
+                                              message_cap.value(),
                                               conn.ws_handler,
                                               &conn,
                                               &consumed,
@@ -12997,9 +13249,7 @@ bool ws_drain_pump(Loop* loop, Connection& conn) {
         if (!ws_try_send_client_to_upstream(loop, conn)) return false;
     if (!conn.ws_upstream_send_pending && conn.upstream_recv_buf.len() > 0)
         if (!ws_try_send_upstream_to_client(loop, conn)) return false;
-    ws_stop_client_poll(loop, conn);
-    ws_stop_upstream_poll(loop, conn);
-    return true;
+    return ws_stop_client_poll(loop, conn) && ws_stop_upstream_poll(loop, conn);
 }
 
 template <typename Loop>
@@ -13265,7 +13515,7 @@ void on_ws_pre_tunnel_upstream_recv(void* lp, Connection& conn, IoEvent ev) {
         // Stop polling the hung-up upstream fd so a slow 101 drain to the client
         // doesn't spin the level-triggered loop on redelivered EPOLLHUP. The fd
         // is still ::closed by close_conn once the tunnel is entered/torn down.
-        ws_stop_upstream_poll(loop, conn);
+        if (!ws_stop_upstream_poll(loop, conn)) close_conn_if_live(loop, conn);
         return;
     }
     if (!ws_pause_upstream_recv(loop, conn)) close_conn_if_live(loop, conn);
@@ -13409,21 +13659,22 @@ void on_ws_101_sent(void* lp, Connection& conn, IoEvent ev) {
 }
 // Case-insensitive scan of a comma/whitespace-separated header value for an exact token
 // (optionally carrying a "/version" suffix), e.g. "websocket" in "h2c, websocket".
-inline bool ws_value_has_token(const char* v, u32 vlen, const char* tok, u32 tlen) {
+[[nodiscard]] inline bool ws_value_has_token(const char* v, i64 vlen, const char* tok, i64 tlen) {
+    if (vlen < 0 || tlen < 0 || (vlen != 0 && !v) || (tlen != 0 && !tok)) return false;
     auto lc = [](char ch) {
         return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
     };
-    u32 i = 0;
+    i64 i = 0;
     while (i < vlen) {
         while (i < vlen && (v[i] == ' ' || v[i] == '\t' || v[i] == ',')) i++;
         if (i >= vlen) break;
-        const u32 ts = i;
+        const i64 ts = i;
         while (i < vlen && v[i] != ',' && v[i] != ' ' && v[i] != '\t') i++;
-        const u32 n = static_cast<u32>(static_cast<i64>(i) - static_cast<i64>(ts));
-        if (n >= tlen && (n == tlen || v[static_cast<i64>(ts) + static_cast<i64>(tlen)] == '/')) {
+        const i64 n = i - ts;
+        if (n >= tlen && (n == tlen || v[ts + tlen] == '/')) {
             bool eq = true;
-            for (u32 k = 0; k < tlen; k++) {
-                if (lc(v[static_cast<i64>(ts) + static_cast<i64>(k)]) != lc(tok[k])) {
+            for (i64 k = 0; k < tlen; k++) {
+                if (lc(v[ts + k]) != lc(tok[k])) {
                     eq = false;
                     break;
                 }
@@ -13436,8 +13687,10 @@ inline bool ws_value_has_token(const char* v, u32 vlen, const char* tok, u32 tle
 
 #endif  // RUT_ENABLE_WEBSOCKET
 
-inline bool response_policy_name_eq(Str name, const char* literal, u32 len) {
-    return name.len == len && http_header_name_eq_ci(name.ptr, name.len, literal, len);
+template <size_t N>
+[[nodiscard]] inline bool response_policy_name_eq(Str name, const char (&literal)[N]) {
+    const Str token = lit_str(literal);
+    return http_header_name_eq_ci(name.ptr, name.len.value(), token.ptr, token.len.value());
 }
 
 // The #252 body slice is eligible for the strict #253 response profile only
@@ -13504,16 +13757,16 @@ inline bool forward_policy_head_modes_compatible(const RouteConfig& config,
                                                  u16 timeout_failure_policy_id) {
     const bool response_suppress =
         response_policy_id != 0 &&
-        config.response_policies[static_cast<i64>(response_policy_id) - 1].head_mode ==
+        config.response_policies[range_int{response_policy_id}.template to<i64>() - 1].head_mode ==
             ResponsePolicyHeadMode::SuppressBody;
     const bool failure_suppress =
         failure_policy_id != 0 &&
-        config.failure_policies[static_cast<i64>(failure_policy_id) - 1].head_mode ==
+        config.failure_policies[range_int{failure_policy_id}.template to<i64>() - 1].head_mode ==
             FailurePolicyHeadMode::SuppressBody;
     const bool timeout_failure_suppress =
         timeout_failure_policy_id != 0 &&
-        config.failure_policies[static_cast<i64>(timeout_failure_policy_id) - 1].head_mode ==
-            FailurePolicyHeadMode::SuppressBody;
+        config.failure_policies[range_int{timeout_failure_policy_id}.template to<i64>() - 1]
+                .head_mode == FailurePolicyHeadMode::SuppressBody;
     if (timeout_failure_policy_id != 0 && (response_policy_id == 0 || failure_policy_id == 0 ||
                                            timeout_failure_suppress != failure_suppress))
         return false;
@@ -13576,18 +13829,18 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
     bool upgrade_value_nonempty = false;
     for (u32 i = 0; i < req.header_count; i++) {
         if (http_header_name_eq_ci(
-                req.headers[i].name.ptr, req.headers[i].name.len, "upgrade", 7) &&
-            req.headers[i].value.len != 0)
+                req.headers[i].name.ptr, req.headers[i].name.len.value(), "upgrade", 7) &&
+            req.headers[i].value.len.value() != 0)
             upgrade_value_nonempty = true;
     }
     if (req.method != HttpMethod::HEAD || req.version != HttpVersion::Http11 ||
-        req.path.ptr == nullptr || req.path.len == 0 || req.path.ptr[0] != '/' ||
+        req.path.ptr == nullptr || req.path.len.value() == 0 || req.path.ptr[0] != '/' ||
         req.has_content_length || req.chunked ||
         (id4_route ? (req.upgrade && upgrade_value_nonempty)
                    : (req.upgrade || upgrade_value_nonempty)))
         return false;
-    u32 host_count = 0;
-    u32 connection_count = 0;
+    decltype(req.header_count) host_count = 0;
+    decltype(req.header_count) connection_count = 0;
     // Set only for ID4 when the single `Connection` header carries a
     // case-insensitive `close` token among its comma-separated,
     // OWS-trimmed tokens (each of which -- other than a genuine `upgrade`
@@ -13603,14 +13856,16 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
     // of the raw-presence `conn.req_client_has_expect` cache field.
     bool expect_semantically_present = false;
     const Header* host = nullptr;
-    for (u32 i = 0; i < req.header_count; i++) {
+    for (decltype(req.header_count) i = 0; i < req.header_count; i++) {
         const Header& header = req.headers[i];
         const Str name = header.name;
-        if (http_header_name_eq_ci(name.ptr, name.len, "host", 4)) {
-            if (++host_count > 1) return false;
+        if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
+            if (host_count != 0) return false;
+            host_count = 1;
             host = &header;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "connection", 10)) {
-            connection_count++;
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "connection", 10)) {
+            // Count each field once, so connection_count stays bounded by req.header_count.
+            ++connection_count;
             if (id4_route) {
                 // ID4's ordinary serializer path
                 // (`apply_preserve_host_lowercase_request_policy`) admits
@@ -13647,7 +13902,7 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
                 // physical field, so e.g. `Connection: TE` followed by a
                 // separate `Connection: X-Foo` is the union of both.
                 const char* value_start = header.value.ptr;
-                const char* value_end = value_start + static_cast<i64>(header.value.len);
+                const char* value_end = value_start + header.value.len.value();
                 const char* tok = value_start;
                 while (tok <= value_end) {
                     const char* tok_end = tok;
@@ -13672,10 +13927,11 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
                     tok = tok_end + 1;
                 }
             } else if (connection_count > 1 ||
-                       !((header.value.len == 5 &&
-                          http_header_name_eq_ci(header.value.ptr, header.value.len, "close", 5)) ||
+                       !((header.value.len.value() == 5 &&
+                          http_header_name_eq_ci(
+                              header.value.ptr, header.value.len.value(), "close", 5)) ||
                          (paired_failure && http_connection_value_is_exact_keep_alive(
-                                                header.value.ptr, header.value.len)))) {
+                                                header.value.ptr, header.value.len.value())))) {
                 // Non-ID4 policies keep the original closed contract: at
                 // most one physical `Connection` field, and its value must
                 // be exactly the single literal token `close`, or -- with a
@@ -13683,10 +13939,10 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
                 // HTTP/1.1 default admitted below.
                 return false;
             }
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "content-length", 14) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "transfer-encoding", 17)) {
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "content-length", 14) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "transfer-encoding", 17)) {
             if (!conn.request_policy_id || paired_failure) return false;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "expect", 6)) {
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "expect", 6)) {
             // An empty or OWS-only `Expect` field carries no expectation at
             // all (RFC 9110 defines only the "100-continue" expect-value),
             // matching `inspect_request_policy_body`'s `has_expect`
@@ -13698,12 +13954,12 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
             // already OWS-trimmed by the parser, so a zero length here means
             // exactly that. A semantically present (non-empty) value keeps
             // the original closed contract (Codex round-15 review, PR #696).
-            if (header.value.len != 0) {
+            if (header.value.len.value() != 0) {
                 expect_semantically_present = true;
                 if (!conn.request_policy_id || paired_failure) return false;
             }
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "te", 2) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "upgrade", 7)) {
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "te", 2) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "upgrade", 7)) {
             // ID4's serializer canonicalizes every physical `TE` field
             // regardless of its value and unconditionally strips a bare,
             // non-nominated `Upgrade` field (`drop_fixed` in
@@ -13728,34 +13984,36 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
         }
     }
     auto valid_authority = [](Str value) {
-        if (value.ptr == nullptr || value.len == 0 || value.len > 255) return false;
-        u32 colon = value.len;
-        for (u32 i = 0; i < value.len; i++) {
-            const u8 c = static_cast<u8>(value.ptr[i]);
+        if (value.ptr == nullptr || value.len.value() == 0 || value.len.value() > 255) return false;
+        i64 colon = value.len.value();
+        for (i64 i = 0; i < value.len.value(); i++) {
+            const u8 c = byte_value(value.ptr[i]);
             if (c <= 0x20 || c == 0x7f || c == '/' || c == '?' || c == '#' || c == '@' ||
                 c == '[' || c == ']' || c == ',' || c == '\\')
                 return false;
             if (c == ':') {
-                if (colon != value.len) return false;
+                if (colon != value.len.value()) return false;
                 colon = i;
             }
         }
         if (colon == 0) return false;
-        const bool has_port = colon != value.len;
+        const bool has_port = colon != value.len.value();
         if (has_port) {
-            if (static_cast<i64>(colon) + 1 == static_cast<i64>(value.len)) return false;
-            u32 port = 0;
-            for (u32 i = static_cast<u32>(static_cast<i64>(colon) + 1); i < value.len; i++) {
-                const u8 c = static_cast<u8>(value.ptr[i]);
-                if (c < '0' || c > '9' || port > 6553u || (port == 6553u && c > '5')) return false;
-                port = static_cast<u32>(static_cast<i64>(port) * 10 + static_cast<i64>(c) -
-                                        static_cast<i64>('0'));
+            if (colon + 1 == value.len.value()) return false;
+            range_int<0, 65536> port;
+            for (i64 i = colon + 1; i < value.len.value(); i++) {
+                const u8 c = byte_value(value.ptr[i]);
+                if (c < '0' || c > '9') return false;
+                range_int<0, 10> digit;
+                if (!digit.try_set(range_int{c}.value() - '0') ||
+                    !port.try_set((port.scaled_by<10>() + digit).value()))
+                    return false;
             }
-            if (port == 0) return false;
+            if (port.value() == 0) return false;
         }
-        const u32 host_len = has_port ? colon : value.len;
-        for (u32 i = 0; i < host_len; i++) {
-            const u8 c = static_cast<u8>(value.ptr[i]);
+        const i64 host_len = has_port ? colon : value.len.value();
+        for (i64 i = 0; i < host_len; i++) {
+            const u8 c = byte_value(value.ptr[i]);
             const bool alpha_num =
                 (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
             if (!alpha_num && c != '.' && c != '-' && c != '_') return false;
@@ -13782,9 +14040,9 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
     const bool authority_ok =
         host != nullptr &&
         (request_policy_preserves_host(request_policy_id)
-             ? (host->value.len != 0 &&
+             ? (host->value.len.value() != 0 &&
                 request_policy_host_authority_is_valid(reinterpret_cast<const u8*>(host->value.ptr),
-                                                       host->value.len))
+                                                       host->value.len.value()))
              : valid_authority(host->value));
     // A count limit on physical `Connection` fields only applies to non-ID4
     // policies here: ID4 aggregates every physical field above (Codex
@@ -13946,8 +14204,8 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
         fixed_upload_head.content_length == conn.req_content_length &&
         conn.req_initial_send_len == conn.recv_buf.len() &&
         static_cast<i64>(conn.req_body_remaining) ==
-            static_cast<i64>(fixed_upload_head.total_length) -
-                static_cast<i64>(conn.recv_buf.len()))
+            range_int{fixed_upload_head.total_length}.template to<i64>() -
+                range_int{conn.recv_buf.len()}.template to<i64>())
         return ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead;
 
     // A bounded fixed-upload profile keeps the complete request private until
@@ -13979,7 +14237,8 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
         fixed_upload.content_length == conn.req_content_length &&
         conn.req_initial_send_len == conn.recv_buf.len() &&
         static_cast<i64>(conn.req_body_remaining) ==
-            static_cast<i64>(fixed_upload.total_length) - static_cast<i64>(conn.recv_buf.len()))
+            range_int{fixed_upload.total_length}.template to<i64>() -
+                range_int{conn.recv_buf.len()}.template to<i64>())
         return ResponseReadDeadlineProfile::FixedContentLengthUploadNonHeadContentLengthZero;
 
     // The second admitted profile is deliberately a raw, bodyless HTTP/1.1
@@ -14015,7 +14274,7 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
     if (conn.recv_buf.data() == nullptr || conn.recv_buf.len() == 0)
         return ResponseReadDeadlineProfile::None;
     const bool coalesced_get = inspect_response_read_deadline_coalesced_get_phase1(conn);
-    const u32 request_view_len = coalesced_get ? conn.req_initial_send_len : conn.recv_buf.len();
+    const auto request_view_len = coalesced_get ? conn.req_header_end : conn.recv_buf.len();
     HttpParser parser;
     ParsedRequest request;
     parser.reset();
@@ -14024,30 +14283,34 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
         route_method_key(request.method) !=
             route_method_key(static_cast<LogHttpMethod>(conn.req_method)) ||
         request.version != HttpVersion::Http11 || request.path.ptr == nullptr ||
-        request.path.len == 0 || request.path.ptr[0] != '/')
+        request.path.len.value() == 0 || request.path.ptr[0] != '/')
         return ResponseReadDeadlineProfile::None;
-    u32 host_count = 0;
-    u32 connection_count = 0;
-    u32 connection_keep_alive_count = 0;
-    for (u32 i = 0; i < request.header_count; ++i) {
+    decltype(request.header_count) host_count = 0;
+    decltype(request.header_count) connection_count = 0;
+    decltype(request.header_count) connection_keep_alive_count = 0;
+    for (decltype(request.header_count) i = 0; i < request.header_count; ++i) {
         const Str name = request.headers[i].name;
-        if (http_header_name_eq_ci(name.ptr, name.len, "host", 4)) {
-            if (++host_count > 1 || request.headers[i].value.len == 0)
+        if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
+            if (host_count != 0 || request.headers[i].value.len.value() == 0)
                 return ResponseReadDeadlineProfile::None;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "connection", 10)) {
+            host_count = 1;
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "connection", 10)) {
+            if (connection_count != 0) return ResponseReadDeadlineProfile::None;
             const Header& header = request.headers[i];
-            if (http_connection_value_is_exact_keep_alive(header.value.ptr, header.value.len)) {
-                ++connection_keep_alive_count;
-            } else if (header.value.len != 5 ||
-                       !http_header_name_eq_ci(header.value.ptr, header.value.len, "close", 5)) {
+            if (http_connection_value_is_exact_keep_alive(header.value.ptr,
+                                                          header.value.len.value())) {
+                connection_keep_alive_count = 1;
+            } else if (header.value.len.value() != 5 ||
+                       !http_header_name_eq_ci(
+                           header.value.ptr, header.value.len.value(), "close", 5)) {
                 return ResponseReadDeadlineProfile::None;
             }
-            if (++connection_count > 1) return ResponseReadDeadlineProfile::None;
-        } else if (http_header_name_eq_ci(name.ptr, name.len, "content-length", 14) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "transfer-encoding", 17) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "te", 2) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "expect", 6) ||
-                   http_header_name_eq_ci(name.ptr, name.len, "upgrade", 7)) {
+            connection_count = 1;
+        } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "content-length", 14) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "transfer-encoding", 17) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "te", 2) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "expect", 6) ||
+                   http_header_name_eq_ci(name.ptr, name.len.value(), "upgrade", 7)) {
             return ResponseReadDeadlineProfile::None;
         }
     }
@@ -14100,19 +14363,27 @@ inline bool build_bounded_local_response_bytes(const Connection& conn,
     if (out_len == nullptr) return false;
     *out_len = 0;
     if (out == nullptr) return false;
+    u32 physical_body_len;
+    if (!range_int{policy.body.len.value()}.to(&physical_body_len)) return false;
     u32 pos = 0;
-    auto put = [&](const u8* data, u32 len) {
-        if ((data == nullptr && len != 0) ||
-            static_cast<i64>(len) > static_cast<i64>(out_cap) - static_cast<i64>(pos))
+    auto put = [&](const u8* data, i64 len) {
+        u32 physical_length;
+        if ((data == nullptr && len != 0) || !range_int{len}.to(&physical_length) ||
+            range_int{physical_length}.template to<i64>() >
+                range_int{out_cap}.template to<i64>() - range_int{pos}.template to<i64>())
             return false;
         // Bulk copy (overlap-safe for borrowed views); a byte loop here was
         // the dominant cost of serving ~4 KiB local responses.
-        if (len != 0) __builtin_memmove(out + static_cast<i64>(pos), data, len);
-        pos = static_cast<u32>(static_cast<i64>(pos) + static_cast<i64>(len));
+        if (physical_length != 0)
+            __builtin_memmove(out + range_int{pos}.template to<i64>(), data, physical_length);
+        pos = wrapping_add(range_int{pos}.template to<u32>(),
+                           range_int{physical_length}.template to<u32>());
         return true;
     };
     auto put_lit = [&](const char* text) {
-        return put(reinterpret_cast<const u8*>(text), static_cast<u32>(__builtin_strlen(text)));
+        StrLength length;
+        return length.try_set(__builtin_strlen(text)) &&
+               put(reinterpret_cast<const u8*>(text), length.value());
     };
     char status[3] = {static_cast<char>('0' + policy.status_code / 100),
                       static_cast<char>('0' + (policy.status_code / 10) % 10),
@@ -14124,15 +14395,16 @@ inline bool build_bounded_local_response_bytes(const Connection& conn,
     const bool keep_alive = conn.keep_alive && conn.req_client_keep_alive;
     const auto order_kind = detail::local_reply_header_order_kind(policy.header_order);
     if (order_kind == detail::LocalReplyHeaderOrderKind::Synthesized) {
-        const u32 length_len = strict_response_dec(length, policy.body.len);
+        const u32 length_len = strict_response_dec(length, physical_body_len);
         if (!put_lit("HTTP/1.1 ") || !put(reinterpret_cast<const u8*>(status), 3) ||
             !put_lit(" ") ||
-            !put(reinterpret_cast<const u8*>(policy.reason.ptr), policy.reason.len) ||
+            !put(reinterpret_cast<const u8*>(policy.reason.ptr), policy.reason.len.value()) ||
             !put_lit("\r\nServer: ") ||
-            !put(reinterpret_cast<const u8*>(policy.server.ptr), policy.server.len) ||
+            !put(reinterpret_cast<const u8*>(policy.server.ptr), policy.server.len.value()) ||
             !put_lit("\r\nDate: ") || !put(reinterpret_cast<const u8*>(date), date_len) ||
             !put_lit("\r\nContent-Type: ") ||
-            !put(reinterpret_cast<const u8*>(policy.content_type.ptr), policy.content_type.len) ||
+            !put(reinterpret_cast<const u8*>(policy.content_type.ptr),
+                 policy.content_type.len.value()) ||
             !put_lit("\r\nContent-Length: ") ||
             !put(reinterpret_cast<const u8*>(length), length_len) || !put_lit("\r\nConnection: "))
             return false;
@@ -14140,7 +14412,8 @@ inline bool build_bounded_local_response_bytes(const Connection& conn,
         // HEAD suppresses configured representation bytes, while connection:
         // request still follows the parsed client request's lifetime.
         if (!put_lit(keep_alive ? "keep-alive\r\n\r\n" : "close\r\n\r\n") ||
-            (!suppress_body && !put(reinterpret_cast<const u8*>(policy.body.ptr), policy.body.len)))
+            (!suppress_body &&
+             !put(reinterpret_cast<const u8*>(policy.body.ptr), policy.body.len.value())))
             return false;
         *out_len = pos;
         return true;
@@ -14154,21 +14427,23 @@ inline bool build_bounded_local_response_bytes(const Connection& conn,
     // `LengthTypeDateServer` is the bodied shape, e.g. a 503 connect failure
     // (`content-length, content-type, date, server, [connection: close]`).
     if (!put_lit("HTTP/1.1 ") || !put(reinterpret_cast<const u8*>(status), 3) || !put_lit(" ") ||
-        !put(reinterpret_cast<const u8*>(policy.reason.ptr), policy.reason.len) || !put_lit("\r\n"))
+        !put(reinterpret_cast<const u8*>(policy.reason.ptr), policy.reason.len.value()) ||
+        !put_lit("\r\n"))
         return false;
     if (order_kind == detail::LocalReplyHeaderOrderKind::LengthTypeDateServer) {
-        const u32 length_len = strict_response_dec(length, policy.body.len);
+        const u32 length_len = strict_response_dec(length, physical_body_len);
         if (!put_lit("content-length: ") || !put(reinterpret_cast<const u8*>(length), length_len) ||
             !put_lit("\r\ncontent-type: ") ||
-            !put(reinterpret_cast<const u8*>(policy.content_type.ptr), policy.content_type.len) ||
+            !put(reinterpret_cast<const u8*>(policy.content_type.ptr),
+                 policy.content_type.len.value()) ||
             !put_lit("\r\ndate: ") || !put(reinterpret_cast<const u8*>(date), date_len) ||
             !put_lit("\r\nserver: ") ||
-            !put(reinterpret_cast<const u8*>(policy.server.ptr), policy.server.len))
+            !put(reinterpret_cast<const u8*>(policy.server.ptr), policy.server.len.value()))
             return false;
     } else {
         if (!put_lit("date: ") || !put(reinterpret_cast<const u8*>(date), date_len) ||
             !put_lit("\r\nserver: ") ||
-            !put(reinterpret_cast<const u8*>(policy.server.ptr), policy.server.len))
+            !put(reinterpret_cast<const u8*>(policy.server.ptr), policy.server.len.value()))
             return false;
     }
     if (!keep_alive && !put_lit("\r\nconnection: close")) return false;
@@ -14176,7 +14451,8 @@ inline bool build_bounded_local_response_bytes(const Connection& conn,
         !put_lit("\r\ncontent-length: 0"))
         return false;
     if (!put_lit("\r\n\r\n")) return false;
-    if (!suppress_body && !put(reinterpret_cast<const u8*>(policy.body.ptr), policy.body.len))
+    if (!suppress_body &&
+        !put(reinterpret_cast<const u8*>(policy.body.ptr), policy.body.len.value()))
         return false;
     *out_len = pos;
     return true;
@@ -14204,8 +14480,11 @@ inline bool build_no_content204_response_bytes(const Connection& conn,
     // The fixed portion includes the 29-byte RFC-style Date produced below.
     // Complete-tuple validation caps server.len at 64, so this addition cannot
     // overflow u32.
-    const u32 required = static_cast<u32>(static_cast<i64>(keep_alive ? 98u : 93u) +
-                                          static_cast<i64>(policy.server.len));
+    range_int<0, 65> server_len;
+    u32 required = 0;
+    if (!server_len.try_set(policy.server.len.value()) ||
+        !(range_int{keep_alive ? 98u : 93u} + server_len).to(&required))
+        return false;
     if (out_cap < required) return false;
 
     char date[32];
@@ -14215,18 +14494,19 @@ inline bool build_no_content204_response_bytes(const Connection& conn,
     u32 pos = 0;
     auto put = [&](const void* data, u32 len) {
         if ((data == nullptr && len != 0) || pos > required ||
-            static_cast<i64>(len) > static_cast<i64>(required) - static_cast<i64>(pos))
+            range_int{len}.template to<i64>() >
+                range_int{required}.template to<i64>() - range_int{pos}.template to<i64>())
             return false;
         const auto* bytes = static_cast<const u8*>(data);
-        if (len != 0) __builtin_memmove(out + static_cast<i64>(pos), bytes, len);
-        pos = static_cast<u32>(static_cast<i64>(pos) + static_cast<i64>(len));
+        if (len != 0) __builtin_memmove(out + range_int{pos}.template to<i64>(), bytes, len);
+        pos = wrapping_add(range_int{pos}.template to<u32>(), range_int{len}.template to<u32>());
         return true;
     };
     auto put_lit = [&](const char* text) {
         return put(text, static_cast<u32>(__builtin_strlen(text)));
     };
     if (!put_lit("HTTP/1.1 204 No Content\r\nServer: ") ||
-        !put(policy.server.ptr, policy.server.len) || !put_lit("\r\nDate: ") ||
+        !put(policy.server.ptr, server_len.to<u32>()) || !put_lit("\r\nDate: ") ||
         !put(date, date_len) || !put_lit("\r\nConnection: ") ||
         !put_lit(keep_alive ? "keep-alive\r\n\r\n" : "close\r\n\r\n") || pos != required)
         return false;
@@ -14303,7 +14583,8 @@ bool handle_configured_strict_local_response_in_scope(
         method_key >= kStrictLocalResponseMethodSlots)
         return fail_closed();
 
-    const auto& policy = config->strict_local_response_policies[static_cast<i64>(policy_id) - 1];
+    const auto& policy =
+        config->strict_local_response_policies[range_int{policy_id}.template to<i64>() - 1];
     const bool is_head = method == LogHttpMethod::Head;
     if ((is_head && policy.head_mode != StrictLocalResponseHeadMode::SuppressBody) ||
         (!is_head && policy.head_mode != StrictLocalResponseHeadMode::Reject &&
@@ -14362,7 +14643,7 @@ inline bool build_failure_policy_response(const Connection& conn,
         return false;
     return build_failure_policy_response_from_spec(
         conn,
-        config.failure_policies[static_cast<i64>(conn.failure_policy_id) - 1],
+        config.failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1],
         suppress_body,
         out,
         out_cap,
@@ -14381,7 +14662,7 @@ inline bool build_timeout_failure_policy_response(const Connection& conn,
         return false;
     return build_failure_policy_response_from_spec(
         conn,
-        config.failure_policies[static_cast<i64>(conn.timeout_failure_policy_id) - 1],
+        config.failure_policies[range_int{conn.timeout_failure_policy_id}.template to<i64>() - 1],
         suppress_body,
         out,
         out_cap,
@@ -14401,7 +14682,8 @@ inline bool fixed_upload_head_preconnect_failure_response_is_stable(
         response == nullptr || response_len == 0 ||
         !config.failure_policy_id_is_valid(conn.failure_policy_id))
         return false;
-    const auto& policy = config.failure_policies[static_cast<i64>(conn.failure_policy_id) - 1];
+    const auto& policy =
+        config.failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1];
     HttpResponseParser parser;
     ParsedResponse parsed;
     parser.reset();
@@ -14409,44 +14691,52 @@ inline bool fixed_upload_head_preconnect_failure_response_is_stable(
     if (parser.parse(response, response_len, &parsed) != ParseStatus::Complete ||
         parser.header_end != response_len || parsed.version != HttpVersion::Http11 ||
         parsed.status_code != kStatusBadGateway || parsed.status_code != policy.status_code ||
-        parsed.reason.len != policy.reason.len ||
-        (parsed.reason.len != 0 &&
-         __builtin_memcmp(parsed.reason.ptr, policy.reason.ptr, parsed.reason.len) != 0) ||
-        parsed.content_length_count != 1 || parsed.content_length != policy.body.len ||
+        parsed.reason.len.value() != policy.reason.len.value() ||
+        (parsed.reason.len.value() != 0 &&
+         __builtin_memcmp(parsed.reason.ptr, policy.reason.ptr, parsed.reason.len.value()) != 0) ||
+        parsed.content_length_count != 1 || parsed.content_length != policy.body.len.value() ||
         parsed.chunked || parsed.headers_truncated)
         return false;
 
-    u32 server_count = 0;
-    u32 date_count = 0;
-    u32 content_type_count = 0;
-    u32 connection_count = 0;
+    decltype(parsed.header_count) server_count = 0;
+    decltype(parsed.header_count) date_count = 0;
+    decltype(parsed.header_count) content_type_count = 0;
+    decltype(parsed.header_count) connection_count = 0;
     const bool keep_alive = conn.keep_alive && conn.req_client_keep_alive;
-    for (u32 i = 0; i < parsed.header_count; ++i) {
+    for (decltype(parsed.header_count) i = 0; i < parsed.header_count; ++i) {
         const Header& header = parsed.headers[i];
-        if (http_header_name_eq_ci(header.name.ptr, header.name.len, "server", 6)) {
-            ++server_count;
-            if (header.value.len != policy.server.len ||
-                (policy.server.len != 0 &&
-                 __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len) != 0))
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "server", 6)) {
+            if (server_count != 0) return false;
+            server_count = 1;
+            if (header.value.len.value() != policy.server.len.value() ||
+                (policy.server.len.value() != 0 &&
+                 __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len.value()) !=
+                     0))
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "date", 4)) {
-            ++date_count;
+        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "date", 4)) {
+            if (date_count != 0) return false;
+            date_count = 1;
             if (require_normalized_date
                     ? !response_read_deadline_http_date_is_normalized(header.value)
-                    : header.value.len != 29)
+                    : header.value.len.value() != 29)
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "content-type", 12)) {
-            ++content_type_count;
-            if (header.value.len != policy.content_type.len ||
-                (policy.content_type.len != 0 &&
-                 __builtin_memcmp(
-                     header.value.ptr, policy.content_type.ptr, policy.content_type.len) != 0))
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "content-type", 12)) {
+            if (content_type_count != 0) return false;
+            content_type_count = 1;
+            if (header.value.len.value() != policy.content_type.len.value() ||
+                (policy.content_type.len.value() != 0 &&
+                 __builtin_memcmp(header.value.ptr,
+                                  policy.content_type.ptr,
+                                  policy.content_type.len.value()) != 0))
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "connection", 10)) {
-            ++connection_count;
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "connection", 10)) {
+            if (connection_count != 0) return false;
+            connection_count = 1;
             const char* expected = keep_alive ? "keep-alive" : "close";
             const u32 expected_len = keep_alive ? 10u : 5u;
-            if (header.value.len != expected_len ||
+            if (header.value.len.value() != expected_len ||
                 __builtin_memcmp(header.value.ptr, expected, expected_len) != 0)
                 return false;
         }
@@ -14519,7 +14809,7 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
                 conn.req_method, conn.response_read_deadline_route_method) ||
             !config->policy_bundle_id_is_valid(bundle_id))
             return false;
-        const auto& bundle = config->policy_bundles[static_cast<i64>(bundle_id) - 1];
+        const auto& bundle = config->policy_bundles[range_int{bundle_id}.template to<i64>() - 1];
         if (!response_read_timeout_seconds_valid(bundle.response_read_timeout_seconds) ||
             bundle.response_read_timeout_seconds != conn.response_read_deadline_seconds ||
             bundle.response_buffering != conn.response_read_deadline_buffering ||
@@ -14533,11 +14823,13 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
                 conn, conn.response_read_deadline_upload))
             return false;
         const auto& response =
-            config->response_policies[static_cast<i64>(bundle.response_policy_id) - 1];
+            config->response_policies[range_int{bundle.response_policy_id}.template to<i64>() - 1];
         const auto& failure =
-            config->failure_policies[static_cast<i64>(bundle.failure_policy_id) - 1];
+            config->failure_policies[range_int{bundle.failure_policy_id}.template to<i64>() - 1];
         const auto& timeout =
-            config->failure_policies[static_cast<i64>(bundle.timeout_failure_policy_id) - 1];
+            config
+                ->failure_policies[range_int{bundle.timeout_failure_policy_id}.template to<i64>() -
+                                   1];
         if (!admitted_response_policy_valid(response) ||
             !admitted_forward_failure_policy_valid(failure) ||
             !admitted_forward_timeout_failure_policy_valid(timeout) ||
@@ -14627,13 +14919,13 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
                 proof.upstream_id != conn.upstream_idx ||
                 proof.request_policy_id != conn.request_policy_id || proof.raw_header_end == 0 ||
                 proof.raw_content_length == 0 ||
-                static_cast<i64>(proof.raw_total_length) !=
-                    static_cast<i64>(proof.raw_header_end) +
-                        static_cast<i64>(proof.raw_content_length) ||
+                range_int{proof.raw_total_length}.template to<i64>() !=
+                    range_int{proof.raw_header_end}.template to<i64>() +
+                        range_int{proof.raw_content_length}.template to<i64>() ||
                 proof.rewritten_header_end == 0 ||
-                static_cast<i64>(proof.rewritten_total_length) !=
-                    static_cast<i64>(proof.rewritten_header_end) +
-                        static_cast<i64>(proof.raw_content_length) ||
+                range_int{proof.rewritten_total_length}.template to<i64>() !=
+                    range_int{proof.rewritten_header_end}.template to<i64>() +
+                        range_int{proof.raw_content_length}.template to<i64>() ||
                 proof.expected_upload_length != proof.rewritten_total_length ||
                 proof.upload_episode != 0 || proof.downstream_close ||
                 (fixed_upload_head
@@ -14799,7 +15091,8 @@ inline void respond_validated_preconnect_failure(Loop* loop,
     // Envoy 503 connect-failure layout), so bookkeeping must match it rather
     // than assume the legacy 502 shape.
     const u16 policy_status =
-        conn.request_config->failure_policies[static_cast<i64>(conn.failure_policy_id) - 1]
+        conn.request_config
+            ->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1]
             .status_code;
     conn.clear_slots();
     conn.upstream_abandoned = true;
@@ -14906,7 +15199,8 @@ inline void respond_validated_connect_completion_failure(Loop* loop,
     // Envoy 503 connect-failure layout), so bookkeeping must match it rather
     // than assume the legacy 502 shape.
     const u16 policy_status =
-        conn.request_config->failure_policies[static_cast<i64>(conn.failure_policy_id) - 1]
+        conn.request_config
+            ->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1]
             .status_code;
     conn.clear_slots();
     conn.upstream_abandoned = true;
@@ -15031,7 +15325,8 @@ inline void respond_upstream_connect_failure(Loop* loop,
             // serialized (e.g. a 503 Envoy connect-failure layout); bookkeeping
             // must match the wire response, not the legacy 502 fallback.
             policy_status =
-                conn.request_config->failure_policies[static_cast<i64>(conn.failure_policy_id) - 1]
+                conn.request_config
+                    ->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1]
                     .status_code;
         }
     }
@@ -15057,8 +15352,8 @@ inline void respond_upstream_connect_failure(Loop* loop,
             if (!conn.resp_header_mutation_overflow && conn.response_header_buf.valid() &&
                 conn.stabilize_response_mutations(source, source_len)) {
                 constexpr u32 kMaxEffectiveHeaders =
-                    static_cast<u32>(static_cast<i64>(RouteConfig::kMaxHeadersPerSet) +
-                                     static_cast<i64>(Connection::kMaxRespHeaderMutations));
+                    wrapping_add(range_int{RouteConfig::kMaxHeadersPerSet}.template to<u32>(),
+                                 range_int{Connection::kMaxRespHeaderMutations}.template to<u32>());
                 ResponseHeaderKV headers[kMaxEffectiveHeaders];
                 u32 header_count = 0;
                 if (collect_effective_response_headers(conn,
@@ -15119,20 +15414,19 @@ inline void respond_upstream_connect_failure(Loop* loop,
     }
     conn.resp_status = policy_status;
     conn.transition_to_sending(&on_response_sent<Loop>);
-    client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+    send_terminal_response(loop, conn);
 }
 
 inline bool strict_response_forbidden(Str name) {
-    if (response_policy_name_eq(name, "keep-alive", 10) || response_policy_name_eq(name, "te", 2) ||
-        response_policy_name_eq(name, "trailer", 7) ||
-        response_policy_name_eq(name, "transfer-encoding", 17) ||
-        response_policy_name_eq(name, "upgrade", 7) ||
-        response_policy_name_eq(name, "proxy-connection", 16) ||
-        response_policy_name_eq(name, "location", 8) ||
-        response_policy_name_eq(name, "refresh", 7) ||
-        response_policy_name_eq(name, "last-modified", 13))
+    if (response_policy_name_eq(name, "keep-alive") || response_policy_name_eq(name, "te") ||
+        response_policy_name_eq(name, "trailer") ||
+        response_policy_name_eq(name, "transfer-encoding") ||
+        response_policy_name_eq(name, "upgrade") ||
+        response_policy_name_eq(name, "proxy-connection") ||
+        response_policy_name_eq(name, "location") || response_policy_name_eq(name, "refresh") ||
+        response_policy_name_eq(name, "last-modified"))
         return true;
-    if (name.len >= 8 && http_header_name_eq_ci(name.ptr, 8, "x-accel-", 8)) return true;
+    if (name.len.value() >= 8 && http_header_name_eq_ci(name.ptr, 8, "x-accel-", 8)) return true;
     return false;
 }
 
@@ -15140,10 +15434,11 @@ inline u32 strict_response_dec(char* out, u32 value) {
     char tmp[10];
     u32 n = 0;
     do {
-        tmp[n++] = static_cast<char>('0' + static_cast<i64>(value % 10));
+        tmp[n++] = last_decimal_digit(value);
         value /= 10;
     } while (value != 0);
-    for (u32 i = 0; i < n; i++) out[i] = tmp[static_cast<i64>(n) - static_cast<i64>(i) - 1];
+    for (u32 i = 0; i < n; i++)
+        out[i] = tmp[range_int{n}.template to<i64>() - range_int{i}.template to<i64>() - 1];
     return n;
 }
 
@@ -15151,22 +15446,22 @@ inline u32 strict_response_date(char* out, u64 now_us) {
     // HTTP dates have second precision. Each shard runs on one thread, so
     // reuse that thread's formatted second without sharing mutable state.
     struct DateCache {
-        u64 second = 0;
+        time_t second = 0;
         char bytes[29]{};
         bool valid = false;
     };
     static thread_local DateCache cache{};
-    const u64 kSecond = now_us / 1000000ULL;
-    if (cache.valid && cache.second == kSecond) {
+    time_t second;
+    if (!bounded_quotient<1'000'000>(now_us).try_to_signed(&second)) return 0;
+    if (cache.valid && cache.second == second) {
         __builtin_memcpy(out, cache.bytes, sizeof(cache.bytes));
         return sizeof(cache.bytes);
     }
     static constexpr const char* kWeek[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
     static constexpr const char* kMonth[] = {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    time_t t = static_cast<time_t>(kSecond);
     struct tm tm;
-    if (gmtime_r(&t, &tm) == nullptr) return 0;
+    if (gmtime_r(&second, &tm) == nullptr) return 0;
     char* p = out;
     auto two = [&](int v) {
         *p++ = static_cast<char>('0' + v / 10);
@@ -15197,7 +15492,7 @@ inline u32 strict_response_date(char* out, u64 now_us) {
     const u32 kLen = static_cast<u32>(p - out);
     if (kLen == sizeof(cache.bytes)) {
         __builtin_memcpy(cache.bytes, out, sizeof(cache.bytes));
-        cache.second = kSecond;
+        cache.second = second;
         cache.valid = true;
     }
     return kLen;
@@ -15209,59 +15504,59 @@ struct RedirectAuthorityView {
     u16 port = 0;
 };
 
-inline bool redirect_name_eq(Str name, const char* literal, u32 literal_len) {
-    return name.len == literal_len &&
-           http_header_name_eq_ci(name.ptr, name.len, literal, literal_len);
+[[nodiscard]] inline bool redirect_name_eq(Str name, const char* literal, i64 literal_len) {
+    return name.len.value() == literal_len &&
+           http_header_name_eq_ci(name.ptr, name.len.value(), literal, literal_len);
 }
 
 inline bool redirect_connection_close(Str value) {
-    u32 start = 0;
-    while (start < value.len && (value.ptr[start] == ' ' || value.ptr[start] == '\t')) start++;
-    u32 end = value.len;
-    while (end > start && (value.ptr[static_cast<i64>(end) - 1] == ' ' ||
-                           value.ptr[static_cast<i64>(end) - 1] == '\t'))
-        end--;
-    return static_cast<i64>(end) - static_cast<i64>(start) == 5 &&
-           http_header_name_eq_ci(value.ptr + static_cast<i64>(start), 5, "close", 5);
+    i64 start = 0;
+    while (start < value.len.value() && (value.ptr[start] == ' ' || value.ptr[start] == '\t'))
+        start++;
+    i64 end = value.len.value();
+    while (end > start && (value.ptr[end - 1] == ' ' || value.ptr[end - 1] == '\t')) --end;
+    return end - start == 5 && http_header_name_eq_ci(value.ptr + start, 5, "close", 5);
 }
 
 inline bool redirect_authority_syntax_valid(Str value, RedirectAuthorityView* out) {
-    if (out == nullptr || value.ptr == nullptr || value.len == 0 || value.len > 255) return false;
-    u32 colon = value.len;
-    for (u32 i = 0; i < value.len; i++) {
-        const u8 c = static_cast<u8>(value.ptr[i]);
+    if (out == nullptr || value.ptr == nullptr || value.len.value() == 0 || value.len.value() > 255)
+        return false;
+    i64 colon = value.len.value();
+    for (i64 i = 0; i < value.len.value(); i++) {
+        const u8 c = byte_value(value.ptr[i]);
         if (c <= 0x20 || c == 0x7f || c == '/' || c == '?' || c == '#' || c == '@' || c == '[' ||
             c == ']' || c == ',' || c == '\\')
             return false;
         if (c == ':') {
-            if (colon != value.len) return false;
+            if (colon != value.len.value()) return false;
             colon = i;
         }
     }
     if (colon == 0) return false;
-    const bool has_port = colon != value.len;
-    u32 parsed_port = 0;
+    const bool has_port = colon != value.len.value();
+    range_int<0, 65536> parsed_port;
     if (has_port) {
-        if (static_cast<i64>(colon) + 1 == static_cast<i64>(value.len)) return false;
-        for (u32 i = static_cast<u32>(static_cast<i64>(colon) + 1); i < value.len; i++) {
-            const u8 c = static_cast<u8>(value.ptr[i]);
+        if (colon + 1 == value.len.value()) return false;
+        for (i64 i = colon + 1; i < value.len.value(); i++) {
+            const u8 c = byte_value(value.ptr[i]);
             if (c < '0' || c > '9') return false;
-            if (parsed_port > 6553u || (parsed_port == 6553u && c > '5')) return false;
-            parsed_port = static_cast<u32>(static_cast<i64>(parsed_port) * 10 +
-                                           static_cast<i64>(c) - static_cast<i64>('0'));
+            range_int<0, 10> digit;
+            if (!digit.try_set(range_int{c}.value() - '0') ||
+                !parsed_port.try_set((parsed_port.scaled_by<10>() + digit).value()))
+                return false;
         }
-        if (parsed_port == 0) return false;
+        if (parsed_port.value() == 0) return false;
     }
-    const u32 host_len = has_port ? colon : value.len;
-    for (u32 i = 0; i < host_len; i++) {
-        const u8 c = static_cast<u8>(value.ptr[i]);
+    const i64 host_len = has_port ? colon : value.len.value();
+    for (i64 i = 0; i < host_len; i++) {
+        const u8 c = byte_value(value.ptr[i]);
         const bool alpha_num =
             (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
         if (!alpha_num && c != '.' && c != '-' && c != '_') return false;
     }
     out->value = value;
     out->has_port = has_port;
-    out->port = static_cast<u16>(parsed_port);
+    out->port = parsed_port.to<u16>();
     return true;
 }
 
@@ -15270,13 +15565,13 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
     return actual_port != 0 && (!authority.has_port || authority.port == actual_port);
 }
 
-inline bool redirect_origin_request_valid(const Connection& conn,
-                                          bool require_listener_port_match,
-                                          ParsedRequest* out_req,
-                                          u32* out_target_start,
-                                          u32* out_path_len,
-                                          u32* out_query_len,
-                                          RedirectAuthorityView* out_authority) {
+[[nodiscard]] inline bool redirect_origin_request_valid(const Connection& conn,
+                                                        bool require_listener_port_match,
+                                                        ParsedRequest* out_req,
+                                                        i64* out_target_start,
+                                                        i64* out_path_len,
+                                                        i64* out_query_len,
+                                                        RedirectAuthorityView* out_authority) {
     if (out_req == nullptr || out_target_start == nullptr || out_path_len == nullptr ||
         out_query_len == nullptr || out_authority == nullptr || conn.recv_slice == nullptr ||
         conn.recv_buf.data() != conn.recv_slice || conn.recv_buf.len() == 0 ||
@@ -15290,28 +15585,28 @@ inline bool redirect_origin_request_valid(const Connection& conn,
         out_req->version != HttpVersion::Http11 || out_req->has_content_length ||
         out_req->chunked || out_req->upgrade || out_req->has_upgrade_header)
         return false;
-    const uintptr_t base = reinterpret_cast<uintptr_t>(conn.recv_buf.data());
-    const uintptr_t path_addr = reinterpret_cast<uintptr_t>(out_req->path.ptr);
-    uintptr_t path_offset = 0;
-    if (path_addr < base || __builtin_sub_overflow(path_addr, base, &path_offset) ||
-        path_offset > conn.recv_buf.len() ||
-        static_cast<i64>(out_req->path.len) >
-            static_cast<i64>(conn.recv_buf.len()) - static_cast<i64>(path_offset))
+    const i64 target_len = out_req->path.len.value();
+    i64 target_start;
+    if (!byte_span_offset_within(conn.recv_buf.data(),
+                                 conn.recv_buf.len(),
+                                 out_req->path.ptr,
+                                 target_len,
+                                 &target_start))
         return false;
-    const u32 target_start = static_cast<u32>(path_offset);
-    const u32 target_len = out_req->path.len;
     if (target_len == 0 || out_req->path.ptr[0] != '/') return false;
 
-    u32 host_count = 0;
-    u32 connection_count = 0;
+    decltype(out_req->header_count) host_count = 0;
+    decltype(out_req->header_count) connection_count = 0;
     const Header* host = nullptr;
-    for (u32 i = 0; i < out_req->header_count; i++) {
+    for (decltype(out_req->header_count) i = 0; i < out_req->header_count; i++) {
         const Header& header = out_req->headers[i];
         if (redirect_name_eq(header.name, "host", 4)) {
-            if (++host_count > 1) return false;
+            if (host_count != 0) return false;
+            host_count = 1;
             host = &header;
         } else if (redirect_name_eq(header.name, "connection", 10)) {
-            if (++connection_count > 1 || !redirect_connection_close(header.value)) return false;
+            if (connection_count != 0 || !redirect_connection_close(header.value)) return false;
+            connection_count = 1;
         } else if (redirect_name_eq(header.name, "content-length", 14) ||
                    redirect_name_eq(header.name, "transfer-encoding", 17) ||
                    redirect_name_eq(header.name, "te", 2) ||
@@ -15326,45 +15621,49 @@ inline bool redirect_origin_request_valid(const Connection& conn,
          !redirect_legacy_authority_matches_listener(*out_authority, conn.listener_context.port)))
         return false;
 
-    u32 path_len = target_len;
-    for (u32 i = 0; i < target_len; i++) {
-        const u8 c = static_cast<u8>(out_req->path.ptr[i]);
+    i64 path_len = target_len;
+    for (i64 i = 0; i < target_len; i++) {
+        const u8 c = byte_value(out_req->path.ptr[i]);
         if (c == '?') {
             path_len = i;
             break;
         }
         if (c == '#' || c < 0x21 || c == 0x7f) return false;
     }
-    for (u32 i = path_len; i < target_len; i++) {
-        const u8 c = static_cast<u8>(out_req->path.ptr[i]);
+    for (i64 i = path_len; i < target_len; i++) {
+        const u8 c = byte_value(out_req->path.ptr[i]);
         if (c == '#' || c < 0x21 || c == 0x7f) return false;
     }
     if (path_len == 0) return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_target, bounded_path;
+    if (!bounded_target.try_set(target_len) || !bounded_path.try_set(path_len)) return false;
     *out_target_start = target_start;
-    *out_path_len = path_len;
-    *out_query_len = static_cast<u32>(static_cast<i64>(target_len) - static_cast<i64>(path_len));
+    *out_path_len = bounded_path.value();
+    *out_query_len = (bounded_target - bounded_path).value();
     return true;
 }
 
-inline bool build_redirect_response(const Connection& conn,
-                                    const RouteConfig& config,
-                                    u16 policy_id,
-                                    u8* out,
-                                    u32 out_cap,
-                                    u32* out_len) {
+[[nodiscard]] inline bool build_redirect_response(const Connection& conn,
+                                                  const RouteConfig& config,
+                                                  u16 policy_id,
+                                                  u8* out,
+                                                  i64 out_cap,
+                                                  i64* out_len) {
     if (out_len == nullptr) return false;
     *out_len = 0;
-    if (out == nullptr || conn.tls_active || !conn.listener_context.valid() ||
+    if (out == nullptr || out_cap < 0 || conn.tls_active || !conn.listener_context.valid() ||
         conn.listener_context.transport != ListenerTransport::Cleartext ||
         !config.redirect_policy_id_is_valid(policy_id))
         return false;
+    range_int<1, __int128_t{kMaxRedirectPolicies} + 1> checked_policy_id;
+    if (!checked_policy_id.try_set(policy_id)) return false;
     const auto& policy =
-        config.redirect_policies[static_cast<u32>(static_cast<i64>(policy_id) - 1)];
+        config.redirect_policies[(checked_policy_id - range_constant<1>()).index()];
     if (!redirect_policy_spec_valid(policy)) return false;
     const bool legacy_profile = policy.authority == RedirectPolicyAuthority::RequestHost;
 
     ParsedRequest req{};
-    u32 target_start = 0, path_len = 0, query_len = 0;
+    i64 target_start = 0, path_len = 0, query_len = 0;
     RedirectAuthorityView authority{};
     if (!redirect_origin_request_valid(
             conn, legacy_profile, &req, &target_start, &path_len, &query_len, &authority))
@@ -15374,84 +15673,99 @@ inline bool build_redirect_response(const Connection& conn,
                       static_cast<char>('0' + (policy.status_code / 10) % 10),
                       static_cast<char>('0' + policy.status_code % 10)};
     char date[32];
-    char body_len[10];
-    char actual_port[10];
-    const i64 date_len_wide = strict_response_date(date, realtime_us());
-    const i64 body_len_digits_wide = strict_response_dec(body_len, policy.body.len);
-    const u32 date_len = static_cast<u32>(date_len_wide);
-    const u32 body_len_digits = static_cast<u32>(body_len_digits_wide);
-    const u32 actual_port_digits =
-        legacy_profile ? strict_response_dec(actual_port, conn.listener_context.port) : 0;
-    if (date_len == 0 || (legacy_profile && actual_port_digits == 0)) return false;
+    char body_scratch[kFormatIntegerBufferSize];
+    char port_scratch[kFormatIntegerBufferSize];
+    const Str body_digits = format_integer(policy.body.len.value(), body_scratch);
+    const Str port_digits = format_integer(conn.listener_context.port, port_scratch);
+    const i64 date_len = strict_response_date(date, realtime_us());
+    if (date_len == 0) return false;
 
     const Str location_authority = legacy_profile ? authority.value : policy.static_authority;
     const bool append_listener_port = legacy_profile && !authority.has_port;
-    const i64 authority_len_wide =
-        static_cast<i64>(location_authority.len) +
-        (append_listener_port ? 1 + static_cast<i64>(actual_port_digits) : 0);
-    if (authority_len_wide < 0 || authority_len_wide > UINT32_MAX) return false;
-    const i64 authority_len = authority_len_wide;
-    const i64 location_query_len = legacy_profile ? static_cast<i64>(query_len) : 0;
-    u64 required = 0;
-    auto add = [&](u64 n) {
-        u64 next = 0;
-        if (__builtin_add_overflow(required, n, &next) || next > UINT32_MAX) return false;
-        required = next;
-        return true;
-    };
-    auto add_i64 = [&](i64 n) { return n >= 0 && add(static_cast<u64>(n)); };
+    const i64 location_query_len = legacy_profile ? query_len : 0;
     static constexpr char kLocationPrefix[] = "\r\nLocation: http://";
     static constexpr char kLegacyTail[] = "\r\nConnection: close\r\n\r\n";
     static constexpr char kFixedLocationPrefix[] = "\r\nConnection: close\r\nLocation: http://";
     static constexpr char kFixedTail[] = "\r\n\r\n";
-    if (!add_i64(9 + 3 + 1 + static_cast<i64>(policy.reason.len)) ||
-        !add_i64(10 + static_cast<i64>(policy.server.len)) || !add_i64(8 + date_len_wide) ||
-        !add_i64(16 + static_cast<i64>(policy.content_type.len)) ||
-        !add_i64(18 + body_len_digits_wide) ||
-        !add_i64(static_cast<i64>(legacy_profile ? sizeof(kLocationPrefix)
-                                                 : sizeof(kFixedLocationPrefix)) -
-                 1 + authority_len) ||
-        !add_i64(static_cast<i64>(policy.target_path.len) + location_query_len) ||
-        !add_i64(static_cast<i64>(legacy_profile ? sizeof(kLegacyTail) : sizeof(kFixedTail)) - 1) ||
-        !add_i64(policy.body.len) || required > out_cap)
+    constexpr i64 kCommonBytes =
+        range_constant<
+            sizeof("HTTP/1.1 000 \r\nServer: \r\nDate: \r\nContent-Type: \r\nContent-Length: ") -
+            1>()
+            .value();
+    constexpr i64 kLegacyBytes = kCommonBytes +
+                                 range_constant<sizeof(kLocationPrefix) - 1>().value() +
+                                 range_constant<sizeof(kLegacyTail) - 1>().value();
+    constexpr i64 kFixedBytes = kCommonBytes +
+                                range_constant<sizeof(kFixedLocationPrefix) - 1>().value() +
+                                range_constant<sizeof(kFixedTail) - 1>().value();
+    range_int<0, __int128_t{kMaxRedirectReasonLen} + 1> reason_len;
+    range_int<0, __int128_t{kMaxRedirectServerLen} + 1> server_len;
+    range_int<0, __int128_t{kMaxRedirectContentTypeLen} + 1> content_type_len;
+    range_int<0, __int128_t{kMaxRedirectTargetPathLen} + 1> target_path_len;
+    range_int<0, __int128_t{kMaxRedirectBodyLen} + 1> body_bytes;
+    range_int<0, 256> authority_len;
+    range_int<0, __int128_t{UINT32_MAX} + 1> query_bytes;
+    range_int<0, 30> date_bytes;
+    range_int<0, __int128_t{kFormatIntegerBufferSize} + 1> body_digit_count;
+    range_int<0, __int128_t{kFormatIntegerBufferSize} + 1> port_digit_count;
+    if (!reason_len.try_set(policy.reason.len.value()) ||
+        !server_len.try_set(policy.server.len.value()) ||
+        !content_type_len.try_set(policy.content_type.len.value()) ||
+        !target_path_len.try_set(policy.target_path.len.value()) ||
+        !body_bytes.try_set(policy.body.len.value()) ||
+        !authority_len.try_set(location_authority.len.value()) ||
+        !query_bytes.try_set(location_query_len) || !date_bytes.try_set(date_len) ||
+        !body_digit_count.try_set(body_digits.len.value()) ||
+        !port_digit_count.try_set(append_listener_port ? port_digits.len.value() : 0))
         return false;
+    range_int<0, kLegacyBytes + kFixedBytes + 1> fixed_bytes;
+    range_int<0, 2> port_colon;
+    if (!fixed_bytes.try_set(legacy_profile ? kLegacyBytes : kFixedBytes) ||
+        !port_colon.try_set(append_listener_port ? 1 : 0))
+        return false;
+    auto required = fixed_bytes + reason_len + server_len + date_bytes + content_type_len +
+                    body_digit_count + authority_len + port_colon + port_digit_count +
+                    target_path_len + query_bytes + body_bytes;
+    if (required.value() > out_cap) return false;
 
-    u32 pos = 0;
-    auto put = [&](const void* data, u32 len) {
-        if (static_cast<i64>(len) > static_cast<i64>(out_cap) - static_cast<i64>(pos)) return false;
-        if (len != 0) __builtin_memcpy(out + static_cast<i64>(pos), data, len);
-        pos = static_cast<u32>(static_cast<i64>(pos) + static_cast<i64>(len));
+    decltype(required) pos{};
+    auto put = [&](const void* data, auto count) {
+        auto next = pos;
+        if (!next.try_set((pos + count).value()) || next.value() > required.value() ||
+            (count.value() != 0 && data == nullptr))
+            return false;
+        if (count.value() != 0) __builtin_memcpy(out + pos.index(), data, count.to_u64());
+        pos = next;
         return true;
     };
-    auto put_lit = [&](const char* value) {
-        return put(value, static_cast<u32>(__builtin_strlen(value)));
+    auto put_lit = [&]<size_t N>(const char (&value)[N]) {
+        return put(value, range_constant<N - 1>());
     };
-    if (!put_lit("HTTP/1.1 ") || !put(status, 3) || !put_lit(" ") ||
-        !put(policy.reason.ptr, policy.reason.len) || !put_lit("\r\nServer: ") ||
-        !put(policy.server.ptr, policy.server.len) || !put_lit("\r\nDate: ") ||
-        !put(date, date_len) || !put_lit("\r\nContent-Type: ") ||
-        !put(policy.content_type.ptr, policy.content_type.len) ||
-        !put_lit("\r\nContent-Length: ") || !put(body_len, body_len_digits) ||
-        !(legacy_profile ? put(kLocationPrefix, sizeof(kLocationPrefix) - 1)
-                         : put(kFixedLocationPrefix, sizeof(kFixedLocationPrefix) - 1)) ||
-        !put(location_authority.ptr, location_authority.len) ||
-        (append_listener_port && (!put_lit(":") || !put(actual_port, actual_port_digits))) ||
-        !put(policy.target_path.ptr, policy.target_path.len) ||
-        !put(conn.recv_buf.data() + static_cast<i64>(target_start) + static_cast<i64>(path_len),
-             location_query_len) ||
-        !(legacy_profile ? put(kLegacyTail, sizeof(kLegacyTail) - 1)
-                         : put(kFixedTail, sizeof(kFixedTail) - 1)) ||
-        !put(policy.body.ptr, policy.body.len))
+    range_int<0, __int128_t{UINT32_MAX} + 1> target_offset, path_offset;
+    if (!target_offset.try_set(target_start) || !path_offset.try_set(path_len)) return false;
+    if (!put_lit("HTTP/1.1 ") || !put(status, range_constant<3>()) || !put_lit(" ") ||
+        !put(policy.reason.ptr, reason_len) || !put_lit("\r\nServer: ") ||
+        !put(policy.server.ptr, server_len) || !put_lit("\r\nDate: ") || !put(date, date_bytes) ||
+        !put_lit("\r\nContent-Type: ") || !put(policy.content_type.ptr, content_type_len) ||
+        !put_lit("\r\nContent-Length: ") || !put(body_digits.ptr, body_digit_count) ||
+        !(legacy_profile ? put_lit(kLocationPrefix) : put_lit(kFixedLocationPrefix)) ||
+        !put(location_authority.ptr, authority_len) ||
+        (append_listener_port && (!put_lit(":") || !put(port_digits.ptr, port_digit_count))) ||
+        !put(policy.target_path.ptr, target_path_len) ||
+        !put(conn.recv_buf.data() + (target_offset + path_offset).index(), query_bytes) ||
+        !(legacy_profile ? put_lit(kLegacyTail) : put_lit(kFixedTail)) ||
+        !put(policy.body.ptr, body_bytes))
         return false;
-    *out_len = pos;
+    *out_len = pos.value();
     return true;
 }
 
 inline bool stage_redirect_response(Connection& conn, const RouteConfig& config, u16 policy_id) {
     u8 scratch[SlicePool::kSliceSize];
-    const u32 cap =
-        conn.send_buf.capacity() < sizeof(scratch) ? conn.send_buf.capacity() : sizeof(scratch);
-    u32 len = 0;
+    const i64 cap = conn.send_buf.capacity() < range_constant<sizeof(scratch)>().value()
+                        ? conn.send_buf.capacity()
+                        : range_constant<sizeof(scratch)>().value();
+    i64 len = 0;
     if (!build_redirect_response(conn, config, policy_id, scratch, cap, &len)) return false;
     conn.send_buf.reset();
     return conn.send_buf.write(scratch, len) == len;
@@ -15634,8 +15948,8 @@ inline bool build_upstream_order_response_headers(
     bool draining = false) {
     if (conn.response_policy_id == 0 || conn.response_policy_id > config.response_policy_count)
         return false;
-    const auto& policy =
-        config.response_policies[static_cast<u32>(static_cast<i64>(conn.response_policy_id) - 1)];
+    const auto& policy = config.response_policies[wrapping_sub(
+        range_int{conn.response_policy_id}.template to<u32>(), u32{1})];
     if (purpose != Http1PrebuiltResponsePurpose::None || !admitted_response_policy_valid(policy) ||
         policy.header_order != ResponsePolicyHeaderOrder::Upstream ||
         resp.version != HttpVersion::Http11 || resp.status_code < 200 || resp.status_code > 599 ||
@@ -15649,8 +15963,8 @@ inline bool build_upstream_order_response_headers(
     // `parse_response` accepts) is not a rejection here. The control-character
     // scan still runs — it is a no-op on a zero-length reason and still
     // catches a malformed nonempty one before the canonical replacement.
-    for (u32 i = 0; i < resp.reason.len; i++) {
-        const u8 c = static_cast<u8>(resp.reason.ptr[i]);
+    for (i64 i = 0; i < resp.reason.len.value(); i++) {
+        const u8 c = byte_value(resp.reason.ptr[i]);
         if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
     }
     // See the comment on `kEnvoyInlineResponseHeaders` above: Envoy stores
@@ -15693,12 +16007,13 @@ inline bool build_upstream_order_response_headers(
         const Str name = resp.headers[i].name;
         for (u32 t = 0; t < kEnvoyInlineResponseHeaderCount; t++) {
             const Str inline_name = kEnvoyInlineResponseHeaders[t];
-            if (name.len != inline_name.len ||
-                !http_header_name_eq_ci(name.ptr, name.len, inline_name.ptr, inline_name.len))
+            if (name.len.value() != inline_name.len.value() ||
+                !http_header_name_eq_ci(
+                    name.ptr, name.len.value(), inline_name.ptr, inline_name.len.value()))
                 continue;
-            const bool always_dropped = response_policy_name_eq(name, "keep-alive", 10) ||
-                                        response_policy_name_eq(name, "upgrade", 7) ||
-                                        response_policy_name_eq(name, "proxy-connection", 16);
+            const bool always_dropped = response_policy_name_eq(name, "keep-alive") ||
+                                        response_policy_name_eq(name, "upgrade") ||
+                                        response_policy_name_eq(name, "proxy-connection");
             if (!always_dropped && !response_policy_hides_header(policy, name) &&
                 ++inline_header_counts[t] > 1)
                 return false;
@@ -15715,20 +16030,26 @@ inline bool build_upstream_order_response_headers(
         // Http1ResponseCodeDetails::InvalidTransferEncoding, RFC 7230 §3.3.3).
         // Match that fail-closed behavior instead of merely filtering the
         // header.
-        if (response_policy_name_eq(name, "transfer-encoding", 17)) return false;
+        if (response_policy_name_eq(name, "transfer-encoding")) return false;
     }
     Str reason{};
     if (!canonical_status_reason(resp.status_code, &reason)) return false;
     conn.response_header_buf.reset();
-    auto put = [&](const char* p, u32 n) {
-        return conn.response_header_buf.write(reinterpret_cast<const u8*>(p), n) == n;
+    auto put = [&](const char* p, i64 n) {
+        u32 physical_length;
+        if ((n != 0 && !p) || !range_int{n}.to(&physical_length)) return false;
+        return conn.response_header_buf.write(reinterpret_cast<const u8*>(p), physical_length) ==
+               physical_length;
     };
-    auto put_lit = [&](const char* p) { return put(p, static_cast<u32>(__builtin_strlen(p))); };
+    auto put_lit = [&](const char* p) {
+        StrLength length;
+        return length.try_set(__builtin_strlen(p)) && put(p, length.value());
+    };
     char line[3] = {static_cast<char>('0' + resp.status_code / 100),
                     static_cast<char>('0' + (resp.status_code / 10) % 10),
                     static_cast<char>('0' + resp.status_code % 10)};
-    if (!put_lit("HTTP/1.1 ") || !put(line, 3) || !put_lit(" ") || !put(reason.ptr, reason.len) ||
-        !put_lit("\r\n"))
+    if (!put_lit("HTTP/1.1 ") || !put(line, 3) || !put_lit(" ") ||
+        !put(reason.ptr, reason.len.value()) || !put_lit("\r\n"))
         return false;
     bool seen_date = false;
     bool seen_server = false;
@@ -15742,7 +16063,7 @@ inline bool build_upstream_order_response_headers(
         // it is not honored here — mirroring how the fixed-order
         // `Synthesized` profile always re-emits it independent of the hide
         // list (it is never routed through that profile's own hide check).
-        const bool is_content_length = response_policy_name_eq(name, "content-length", 14);
+        const bool is_content_length = response_policy_name_eq(name, "content-length");
         // `server` is handled by the dedicated branch below regardless of
         // `hide_headers`: Envoy's `server_header_transformation: OVERWRITE`
         // replaces the upstream `Server` value in place rather than dropping
@@ -15750,7 +16071,7 @@ inline bool build_upstream_order_response_headers(
         // `hide_headers` entry naming `server` must not route it through the
         // generic hide check here (mirrors the `content-length` carve-out
         // just above).
-        const bool is_server = response_policy_name_eq(name, "server", 6);
+        const bool is_server = response_policy_name_eq(name, "server");
         // Codex round-19 review (PR #698): this fixed set must match exactly
         // what Envoy's `ConnectionManagerUtility::mutateResponseHeaders`
         // (source/common/http/conn_manager_utility.cc, v1.39.1) removes for a
@@ -15768,22 +16089,22 @@ inline bool build_upstream_order_response_headers(
         // response encoding path (source/common/http/http1/codec_impl.cc).
         // Both are ordinary headers a real Envoy forwards unchanged on a
         // fixed-length (`Content-Length`) response, so this profile must too.
-        if (!is_server && (response_policy_name_eq(name, "connection", 10) ||
-                           response_policy_name_eq(name, "keep-alive", 10) ||
-                           response_policy_name_eq(name, "proxy-connection", 16) ||
-                           response_policy_name_eq(name, "upgrade", 7) ||
-                           response_policy_name_eq(name, "transfer-encoding", 17) ||
+        if (!is_server && (response_policy_name_eq(name, "connection") ||
+                           response_policy_name_eq(name, "keep-alive") ||
+                           response_policy_name_eq(name, "proxy-connection") ||
+                           response_policy_name_eq(name, "upgrade") ||
+                           response_policy_name_eq(name, "transfer-encoding") ||
                            (!is_content_length && response_policy_hides_header(policy, name))))
             continue;
         if (is_server) {
             if (seen_server) continue;
             seen_server = true;
-            if (!put_lit("server: ") || !put(policy.server.ptr, policy.server.len) ||
+            if (!put_lit("server: ") || !put(policy.server.ptr, policy.server.len.value()) ||
                 !put_lit("\r\n"))
                 return false;
             continue;
         }
-        if (response_policy_name_eq(name, "date", 4)) seen_date = true;
+        if (response_policy_name_eq(name, "date")) seen_date = true;
         // Trim both leading and trailing optional whitespace (RFC 7230
         // §3.2.4 OWS), matching how the response parser exposes `h.value`
         // and how the Envoy-compatible request serializer trims both ends
@@ -15791,24 +16112,21 @@ inline bool build_upstream_order_response_headers(
         // OWS here would forward the upstream's raw trailing whitespace
         // byte for byte, a wire mismatch Envoy's header-map serialization
         // does not reproduce.
-        u32 start = 0;
-        while (start < h.raw_value.len &&
+        if (h.raw_value.len.value() != 0 && h.raw_value.ptr == nullptr) return false;
+        i64 start = 0;
+        while (start < h.raw_value.len.value() &&
                (h.raw_value.ptr[start] == ' ' || h.raw_value.ptr[start] == '\t'))
             start++;
-        u32 end = h.raw_value.len;
-        while (end > start && (h.raw_value.ptr[static_cast<i64>(end) - 1] == ' ' ||
-                               h.raw_value.ptr[static_cast<i64>(end) - 1] == '\t'))
+        i64 end = h.raw_value.len.value();
+        while (end > start && (h.raw_value.ptr[end - 1] == ' ' || h.raw_value.ptr[end - 1] == '\t'))
             end--;
-        for (u32 c = 0; c < name.len; c++) {
+        for (i64 c = 0; c < name.len.value(); c++) {
             char lower = name.ptr[c];
             if (lower >= 'A' && lower <= 'Z') lower = static_cast<char>(lower + 32);
             if (!put(&lower, 1)) return false;
         }
-        if (!put_lit(": ") ||
-            !put(h.raw_value.ptr + static_cast<i64>(start),
-                 static_cast<u32>(static_cast<i64>(end) - static_cast<i64>(start))) ||
-            !put_lit("\r\n"))
-            return false;
+        const char* value = start == 0 ? h.raw_value.ptr : h.raw_value.ptr + start;
+        if (!put_lit(": ") || !put(value, end - start) || !put_lit("\r\n")) return false;
     }
     if (!seen_date) {
         char date[32];
@@ -15816,8 +16134,8 @@ inline bool build_upstream_order_response_headers(
         if (date_len == 0 || !put_lit("date: ") || !put(date, date_len) || !put_lit("\r\n"))
             return false;
     }
-    if (!seen_server &&
-        (!put_lit("server: ") || !put(policy.server.ptr, policy.server.len) || !put_lit("\r\n")))
+    if (!seen_server && (!put_lit("server: ") ||
+                         !put(policy.server.ptr, policy.server.len.value()) || !put_lit("\r\n")))
         return false;
     const bool policy_keep_alive =
         policy.connection == ResponsePolicyConnection::KeepAlive ||
@@ -15847,7 +16165,8 @@ inline bool build_strict_response_headers(
     bool draining = false) {
     if (conn.response_policy_id == 0 || conn.response_policy_id > config.response_policy_count)
         return false;
-    const auto& policy = config.response_policies[static_cast<i64>(conn.response_policy_id) - 1];
+    const auto& policy =
+        config.response_policies[range_int{conn.response_policy_id}.template to<i64>() - 1];
     if (policy.header_order == ResponsePolicyHeaderOrder::Upstream)
         return build_upstream_order_response_headers(conn, config, resp, purpose, draining);
     const bool strict_no_body_metadata =
@@ -15858,47 +16177,55 @@ inline bool build_strict_response_headers(
         resp.status_code == 205 ||
         (strict_no_body_metadata ? resp.status_code != 304 || resp.content_length == 0
                                  : resp.status_code == 304) ||
-        resp.headers_truncated || resp.content_length_count != 1 || !resp.has_content_length ||
-        resp.chunked || resp.reason.len == 0)
+        resp.headers_truncated || resp.content_length < 0 || resp.content_length_count != 1 ||
+        !resp.has_content_length || resp.chunked || resp.reason.len.value() == 0)
         return false;
-    for (u32 i = 0; i < resp.reason.len; i++) {
-        const u8 c = static_cast<u8>(resp.reason.ptr[i]);
+    for (i64 i = 0; i < resp.reason.len.value(); i++) {
+        const u8 c = byte_value(resp.reason.ptr[i]);
         if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
     }
-    u32 connection_count = 0;
-    u32 content_type_count = 0;
+    decltype(resp.header_count) connection_count = 0;
+    decltype(resp.header_count) content_type_count = 0;
     Str content_type{};
-    for (u32 i = 0; i < resp.header_count; i++) {
+    for (decltype(resp.header_count) i = 0; i < resp.header_count; i++) {
         const Header& header = resp.headers[i];
         const Str name = header.name;
-        if (response_policy_name_eq(name, "connection", 10)) {
+        if (response_policy_name_eq(name, "connection")) {
             // The policy always synthesizes the sole downstream Connection
             // field. Consume at most one upstream field; duplicate hop-by-hop
             // metadata is ambiguous and remains fail-closed.
-            if (++connection_count > 1) return false;
-        } else if (response_policy_name_eq(name, "content-type", 12)) {
+            if (connection_count != 0) return false;
+            connection_count = 1;
+        } else if (response_policy_name_eq(name, "content-type")) {
             // Validate the complete typed-field inventory before applying the
             // hide policy so malformed or duplicate metadata never disappears.
-            if (++content_type_count > 1 || !response_policy_safe_content_type(header.value))
+            if (content_type_count != 0 || !response_policy_safe_content_type(header.value))
                 return false;
+            content_type_count = 1;
             content_type = header.value;
         } else if (strict_response_forbidden(name)) {
             return false;
         }
     }
     conn.response_header_buf.reset();
-    auto put = [&](const char* p, u32 n) {
-        return conn.response_header_buf.write(reinterpret_cast<const u8*>(p), n) == n;
+    auto put = [&](const char* p, i64 n) {
+        u32 physical_length;
+        if ((n != 0 && !p) || !range_int{n}.to(&physical_length)) return false;
+        return conn.response_header_buf.write(reinterpret_cast<const u8*>(p), physical_length) ==
+               physical_length;
     };
-    auto put_lit = [&](const char* p) { return put(p, static_cast<u32>(__builtin_strlen(p))); };
-    char num[10];
+    auto put_lit = [&](const char* p) {
+        StrLength length;
+        return length.try_set(__builtin_strlen(p)) && put(p, length.value());
+    };
+    char num[kFormatIntegerBufferSize];
     char line[32];
     line[0] = static_cast<char>('0' + resp.status_code / 100);
     line[1] = static_cast<char>('0' + (resp.status_code / 10) % 10);
     line[2] = static_cast<char>('0' + resp.status_code % 10);
     if (!put_lit("HTTP/1.1 ") || !put(line, 3) || !put_lit(" ") ||
-        !put(resp.reason.ptr, resp.reason.len) || !put_lit("\r\nServer: ") ||
-        !put(policy.server.ptr, policy.server.len) || !put_lit("\r\nDate: "))
+        !put(resp.reason.ptr, resp.reason.len.value()) || !put_lit("\r\nServer: ") ||
+        !put(policy.server.ptr, policy.server.len.value()) || !put_lit("\r\nDate: "))
         return false;
     char date[32];
     const u32 date_len = strict_response_date(date, realtime_us());
@@ -15907,11 +16234,14 @@ inline bool build_strict_response_headers(
         content_type_count == 1 && !response_policy_hides_header(policy, kContentTypeName);
     if (date_len == 0 || !put(date, date_len) ||
         (emit_content_type &&
-         (!put_lit("\r\nContent-Type: ") || !put(content_type.ptr, content_type.len))) ||
+         (!put_lit("\r\nContent-Type: ") || !put(content_type.ptr, content_type.len.value()))) ||
         !put_lit("\r\nContent-Length: "))
         return false;
-    const u32 num_len = strict_response_dec(num, resp.content_length);
-    if (!put(num, num_len) || !put_lit("\r\nConnection: ")) return false;
+    const Str content_length = format_integer(resp.content_length, num);
+    range_int<1, __int128_t{kFormatIntegerBufferSize} + 1> content_length_size;
+    if (!content_length_size.try_set(content_length.len.value()) ||
+        !put(content_length.ptr, content_length_size.to<u32>()) || !put_lit("\r\nConnection: "))
+        return false;
     const bool policy_keep_alive =
         policy.connection == ResponsePolicyConnection::KeepAlive ||
         (policy.connection == ResponsePolicyConnection::Request && conn.req_client_keep_alive);
@@ -15920,24 +16250,22 @@ inline bool build_strict_response_headers(
     const bool effective_keep_alive = conn.keep_alive && policy_keep_alive;
     conn.keep_alive = effective_keep_alive;
     if (!put_lit(effective_keep_alive ? "keep-alive\r\n" : "close\r\n")) return false;
-    for (u32 i = 0; i < resp.header_count; i++) {
+    for (decltype(resp.header_count) i = 0; i < resp.header_count; i++) {
         const Header& h = resp.headers[i];
-        if (response_policy_name_eq(h.name, "connection", 10) ||
-            response_policy_name_eq(h.name, "date", 4) ||
-            response_policy_name_eq(h.name, "server", 6) ||
-            response_policy_name_eq(h.name, "content-length", 14) ||
-            response_policy_name_eq(h.name, "content-type", 12) ||
+        if (response_policy_name_eq(h.name, "connection") ||
+            response_policy_name_eq(h.name, "date") || response_policy_name_eq(h.name, "server") ||
+            response_policy_name_eq(h.name, "content-length") ||
+            response_policy_name_eq(h.name, "content-type") ||
             response_policy_hides_header(policy, h.name))
             continue;
-        if (!put(h.name.ptr, h.name.len) || !put_lit(": ")) return false;
-        u32 start = 0;
-        while (start < h.raw_value.len &&
+        if (!put(h.name.ptr, h.name.len.value()) || !put_lit(": ")) return false;
+        if (h.raw_value.len.value() != 0 && h.raw_value.ptr == nullptr) return false;
+        i64 start = 0;
+        while (start < h.raw_value.len.value() &&
                (h.raw_value.ptr[start] == ' ' || h.raw_value.ptr[start] == '\t'))
             start++;
-        if (!put(h.raw_value.ptr + static_cast<i64>(start),
-                 static_cast<u32>(static_cast<i64>(h.raw_value.len) - static_cast<i64>(start))) ||
-            !put_lit("\r\n"))
-            return false;
+        const char* value = start == 0 ? h.raw_value.ptr : h.raw_value.ptr + start;
+        if (!put(value, h.raw_value.len.value() - start) || !put_lit("\r\n")) return false;
     }
     return put_lit("\r\n");
 }
@@ -16009,15 +16337,19 @@ inline bool configured_forward_failure_status_line_witness(const u8* data,
         return false;
     const u8 d0 = data[9], d1 = data[10], d2 = data[11];
     if (d0 < '0' || d0 > '9' || d1 < '0' || d1 > '9' || d2 < '0' || d2 > '9') return false;
-    const u16 status =
-        static_cast<u16>(((static_cast<i64>(d0) - '0') * 100) +
-                         ((static_cast<i64>(d1) - '0') * 10) + (static_cast<i64>(d2) - '0'));
+    range_int<0, 10> hundreds, tens, ones;
+    if (!hundreds.try_set(range_int{d0}.template to<i64>() - '0') ||
+        !tens.try_set(range_int{d1}.template to<i64>() - '0') ||
+        !ones.try_set(range_int{d2}.template to<i64>() - '0'))
+        return false;
+    const u16 status = (hundreds.template scaled_by<100>() + tens.template scaled_by<10>() + ones)
+                           .template to<u16>();
     if (status < 100u || status > 599u) return false;
     u32 pos = 12u;
     if (pos >= len || (data[pos] != ' ' && data[pos] != '\r')) return false;
     while (pos < len && data[pos] != '\r') pos++;
-    if (static_cast<i64>(pos) + 1 >= static_cast<i64>(len) ||
-        data[static_cast<i64>(pos) + 1] != '\n')
+    if (range_int{pos}.template to<i64>() + 1 >= range_int{len}.template to<i64>() ||
+        data[range_int{pos}.template to<i64>() + 1] != '\n')
         return false;
     if (status_out != nullptr) *status_out = status;
     return true;
@@ -16082,9 +16414,8 @@ inline bool try_prebuilt_fixed_upload_head_configured_failure(
             ev.copy_witness != IoEventCopyWitness::Full ||
             ev.copy_deadline_generation != generation ||
             ev.copy_deadline_profile != static_cast<u8>(profile) ||
-            ev.copy_deadline_method != method || ev.copy_end < ev.copy_begin ||
-            static_cast<i64>(ev.copy_end) - static_cast<i64>(ev.copy_begin) !=
-                static_cast<i64>(static_cast<u32>(ev.result)) ||
+            ev.copy_deadline_method != method || ev.copy_begin < 0 || ev.copy_end < ev.copy_begin ||
+            ev.copy_end - ev.copy_begin != ev.result ||
             ev.copy_end != conn.upstream_recv_buf.len() ||
             (!terminal_event &&
              ev.copy_begin != (progress_batch ? conn.response_read_deadline_progress_bytes : 0u)) ||
@@ -16110,8 +16441,8 @@ inline bool try_prebuilt_fixed_upload_head_configured_failure(
                 terminal_response.content_length_count == 1 &&
                 terminal_response.has_content_length && !terminal_response.chunked &&
                 terminal_parser.header_end <= conn.upstream_recv_buf.len() &&
-                static_cast<i64>(conn.upstream_recv_buf.len()) -
-                        static_cast<i64>(terminal_parser.header_end) >
+                range_int{conn.upstream_recv_buf.len()}.template to<i64>() -
+                        range_int{terminal_parser.header_end}.template to<i64>() >
                     terminal_response.content_length)
                 return false;
         }
@@ -16167,7 +16498,7 @@ inline bool try_prebuilt_fixed_upload_head_configured_failure(
             return false;
         }
 
-        const auto& bundle = config->policy_bundles[static_cast<i64>(bundle_id) - 1];
+        const auto& bundle = config->policy_bundles[range_int{bundle_id}.template to<i64>() - 1];
         if (bundle.response_buffering != buffering ||
             bundle.response_policy_id != conn.response_policy_id ||
             bundle.failure_policy_id != conn.failure_policy_id ||
@@ -16176,7 +16507,7 @@ inline bool try_prebuilt_fixed_upload_head_configured_failure(
             return false;
         }
         const auto& failure =
-            config->failure_policies[static_cast<i64>(conn.failure_policy_id) - 1];
+            config->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1];
         if (failure.version != ForwardFailurePolicyVersion::Http11 ||
             failure.status_code != kStatusBadGateway ||
             failure.connection != ForwardFailurePolicyConnection::Request ||
@@ -16283,9 +16614,11 @@ inline bool try_prebuilt_strict_parse_failure(Loop* loop, Connection& conn) {
             return false;
 
         const auto& response =
-            conn.request_config->response_policies[static_cast<i64>(conn.response_policy_id) - 1];
+            conn.request_config
+                ->response_policies[range_int{conn.response_policy_id}.template to<i64>() - 1];
         const auto& failure =
-            conn.request_config->failure_policies[static_cast<i64>(conn.failure_policy_id) - 1];
+            conn.request_config
+                ->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1];
         if (response.version != ResponsePolicyVersion::Http11 ||
             response.framing != ResponsePolicyFraming::ContentLength ||
             response.connection != ResponsePolicyConnection::Request ||
@@ -16357,12 +16690,12 @@ inline void reject_strict_response(
         "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 11\r\n"
         "Connection: close\r\n\r\nBad Gateway";
     conn.send_buf.reset();
-    conn.send_buf.write(reinterpret_cast<const u8*>(k502), sizeof(k502) - 1);
+    conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k502), sizeof(k502) - 1);
     conn.keep_alive = false;
     conn.resp_status = kStatusBadGateway;
     conn.upstream_keep_alive = false;
     conn.transition_to_sending(&on_response_sent<Loop>);
-    client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+    send_terminal_response(loop, conn);
 }
 
 template <typename Loop>
@@ -16467,9 +16800,10 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
 
     if (conn.upstream_start_us != 0) {
         const u64 first_response_us = monotonic_us();
-        u64 elapsed_us = 0;
-        (void)__builtin_sub_overflow(first_response_us, conn.upstream_start_us, &elapsed_us);
-        conn.upstream_us = static_cast<u32>(elapsed_us);
+        const u64 kElapsedUs = first_response_us >= conn.upstream_start_us
+                                   ? wrapping_sub(first_response_us, conn.upstream_start_us)
+                                   : 0;
+        conn.upstream_us = bounded_remainder<(u64{1} << 32)>(kElapsedUs).template to<u32>();
         conn.upstream_start_us = 0;
         if constexpr (requires { loop->study_note_first_response(conn, first_response_us); }) {
             if (ev.result > 0 || conn.upstream_recv_buf.len() != 0)
@@ -16631,12 +16965,13 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 "\r\n"
                 "Bad Gateway";
             conn.send_buf.reset();
-            conn.send_buf.write(reinterpret_cast<const u8*>(k502), sizeof(k502) - 1);
+            conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k502),
+                                                sizeof(k502) - 1);
         }
         conn.keep_alive = false;
         conn.resp_status = kStatusBadGateway;
         conn.transition_to_sending(&on_response_sent<Loop>);
-        client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+        send_terminal_response(loop, conn);
         return;
     }
 
@@ -16644,10 +16979,10 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         loop, conn.h2 ? conn.h2->async_cfg : conn.request_config, conn, resp.status_code);
     http_cache_observe_status(conn, resp.status_code);
     if (conn.http_cache_token.generation) {
-        u32 total = 0;
+        i64 total = 0;
         if (local_http_cache().pending(conn.http_cache_token) &&
             HttpCache::response_can_buffer(
-                conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), total)) {
+                conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), &total)) {
             if (conn.upstream_recv_buf.len() < total) {
                 if (ev.result <= 0) {
                     local_http_cache().cancel(conn.http_cache_token);
@@ -16694,14 +17029,14 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             config->response_policy_id_is_valid(conn.response_policy_id) &&
             config->failure_policy_id_is_valid(conn.failure_policy_id) &&
             config->timeout_failure_policy_id_is_valid(conn.timeout_failure_policy_id) &&
-            config->policy_bundles[static_cast<i64>(explicit_bundle_id) - 1].response_policy_id ==
-                conn.response_policy_id &&
-            config->policy_bundles[static_cast<i64>(explicit_bundle_id) - 1].failure_policy_id ==
-                conn.failure_policy_id &&
-            config->policy_bundles[static_cast<i64>(explicit_bundle_id) - 1]
+            config->policy_bundles[range_int{explicit_bundle_id}.template to<i64>() - 1]
+                    .response_policy_id == conn.response_policy_id &&
+            config->policy_bundles[range_int{explicit_bundle_id}.template to<i64>() - 1]
+                    .failure_policy_id == conn.failure_policy_id &&
+            config->policy_bundles[range_int{explicit_bundle_id}.template to<i64>() - 1]
                     .timeout_failure_policy_id == conn.timeout_failure_policy_id &&
-            config->policy_bundles[static_cast<i64>(explicit_bundle_id) - 1].response_buffering ==
-                explicit_buffering &&
+            config->policy_bundles[range_int{explicit_bundle_id}.template to<i64>() - 1]
+                    .response_buffering == explicit_buffering &&
             (!forward_response_buffering_uses_content_length_machinery(explicit_buffering) ||
              (complete_content_length_route_method_is_admitted(explicit_route_method) &&
               (complete_content_length_request_policy_is_admitted(conn.request_policy_id) ||
@@ -16712,7 +17047,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                     static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab))) &&
               explicit_upload.request_policy_id == conn.request_policy_id)) &&
             response_read_timeout_seconds_valid(
-                config->policy_bundles[static_cast<i64>(explicit_bundle_id) - 1]
+                config->policy_bundles[range_int{explicit_bundle_id}.template to<i64>() - 1]
                     .response_read_timeout_seconds) &&
             explicit_method == conn.req_method &&
             (fixed_upload
@@ -16739,13 +17074,14 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                                   explicit_buffering))
                  : response_read_deadline_non_head_method_admitted(explicit_method)) &&
             response_read_deadline_route_method_matches(explicit_method, explicit_route_method) &&
-            config->response_policies[static_cast<i64>(conn.response_policy_id) - 1].head_mode ==
-                (fixed_upload_head ? ResponsePolicyHeadMode::SuppressBody
-                                   : ResponsePolicyHeadMode::Reject) &&
-            config->failure_policies[static_cast<i64>(conn.failure_policy_id) - 1].head_mode ==
-                (fixed_upload_head ? FailurePolicyHeadMode::SuppressBody
-                                   : FailurePolicyHeadMode::Reject) &&
-            config->failure_policies[static_cast<i64>(conn.timeout_failure_policy_id) - 1]
+            config->response_policies[range_int{conn.response_policy_id}.template to<i64>() - 1]
+                    .head_mode == (fixed_upload_head ? ResponsePolicyHeadMode::SuppressBody
+                                                     : ResponsePolicyHeadMode::Reject) &&
+            config->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1]
+                    .head_mode == (fixed_upload_head ? FailurePolicyHeadMode::SuppressBody
+                                                     : FailurePolicyHeadMode::Reject) &&
+            config->failure_policies[range_int{conn.timeout_failure_policy_id}.template to<i64>() -
+                                     1]
                     .head_mode == (fixed_upload_head ? FailurePolicyHeadMode::SuppressBody
                                                      : FailurePolicyHeadMode::Reject);
         const bool strict_common =
@@ -16765,10 +17101,11 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             conn.req_header_override_count == 0 && !conn.req_header_override_overflow &&
             strict_response_upload_ready(conn);
         const u32 raw_header_end = resp_parser.header_end;
-        const u32 raw_total = conn.buffered_response_len();
-        const i64 raw_body_len = raw_total >= raw_header_end ? static_cast<i64>(raw_total) -
-                                                                   static_cast<i64>(raw_header_end)
-                                                             : -1;
+        const i64 raw_total = conn.buffered_response_len();
+        const i64 raw_body_len = raw_total >= raw_header_end
+                                     ? range_int{raw_total}.template to<i64>() -
+                                           range_int{raw_header_end}.template to<i64>()
+                                     : -1;
         const CompleteContentLengthResponseClassification complete_content_length_classification =
             classify_complete_content_length_response(resp);
         const bool strict_cl0 = strict_common && !fixed_upload_head && resp.status_code == 200 &&
@@ -16798,11 +17135,8 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             strict_common && resp.status_code == 200 && !fixed_upload &&
             explicit_buffering == ForwardResponseBufferingMode::None &&
             explicit_method == static_cast<u8>(LogHttpMethod::Get) && resp.content_length > 0 &&
-            raw_header_end <= conn.upstream_recv_buf.capacity() &&
-            static_cast<i64>(resp.content_length) <=
-                static_cast<i64>(conn.upstream_recv_buf.capacity()) -
-                    static_cast<i64>(raw_header_end) &&
-            raw_body_len >= 0 && raw_body_len <= static_cast<i64>(resp.content_length);
+            raw_header_end <= conn.upstream_recv_buf.capacity() && raw_body_len >= 0 &&
+            raw_body_len <= (resp.content_length);
         const bool strict_positive_head =
             strict_common && fixed_upload_head &&
             explicit_buffering == ForwardResponseBufferingMode::None && resp.status_code == 200 &&
@@ -16889,9 +17223,10 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             output_response.version != HttpVersion::Http11 ||
             output_response.status_code != resp.status_code ||
             output_response.status_code != conn.resp_status ||
-            output_response.reason.len != resp.reason.len ||
-            (resp.reason.len != 0 &&
-             __builtin_memcmp(output_response.reason.ptr, resp.reason.ptr, resp.reason.len) != 0) ||
+            output_response.reason.len.value() != resp.reason.len.value() ||
+            (resp.reason.len.value() != 0 &&
+             __builtin_memcmp(
+                 output_response.reason.ptr, resp.reason.ptr, resp.reason.len.value()) != 0) ||
             output_response.content_length_count != 1 ||
             output_response.content_length != resp.content_length || output_response.chunked ||
             output_parser.header_end != output_len) {
@@ -16915,7 +17250,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                                        Connection& c,
                                        const IoEvent& event,
                                        u32 header_end,
-                                       u32 declared) {
+                                       i64 declared) {
                                   candidate->begin_complete_content_length_buffering(
                                       c, event, header_end, declared);
                               }) {
@@ -16932,7 +17267,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                                    Connection& c,
                                    const IoEvent& event,
                                    u32 header_end,
-                                   u32 declared) {
+                                   i64 declared) {
                               candidate->begin_response_read_deadline_body_stream(
                                   c, event, header_end, declared);
                           }) {
@@ -17071,11 +17406,11 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         for (u32 i = 0; i < resp.header_count; i++) {
             const Str nm = resp.headers[i].name;
             const Str vl = resp.headers[i].value;
-            if (ws_value_has_token(nm.ptr, nm.len, "upgrade", 7)) {
-                if (ws_value_has_token(vl.ptr, vl.len, "websocket", 9))
+            if (ws_value_has_token(nm.ptr, nm.len.value(), "upgrade", 7)) {
+                if (ws_value_has_token(vl.ptr, vl.len.value(), "websocket", 9))
                     conn.resp_upgrade_is_websocket = true;
-            } else if (ws_value_has_token(nm.ptr, nm.len, "sec-websocket-extensions", 24)) {
-                if (vl.len > 0) resp_has_ws_ext = true;
+            } else if (ws_value_has_token(nm.ptr, nm.len.value(), "sec-websocket-extensions", 24)) {
+                if (vl.len.value() > 0) resp_has_ws_ext = true;
             }
         }
         if (conn.is_ws_terminate_route && resp_has_ws_ext && !conn.ws_upstream_deflate.enabled) {
@@ -17084,7 +17419,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         }
         conn.ws_upgrade_response_len = resp_parser.header_end;
         const u8* upgrade_response = conn.upstream_recv_buf.data();
-        u32 upgrade_response_len = conn.ws_upgrade_response_len;
+        i64 upgrade_response_len = conn.ws_upgrade_response_len;
         if (conn.resp_header_mutation_count != 0) {
             if (!build_h1_forward_response_headers(
                     conn, conn.ws_upgrade_response_len, /*draining=*/false, false)) {
@@ -17117,13 +17452,13 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 }
             }
             char extension[192]{};
-            const u32 kExtensionLength = ws_format_deflate_agreement(
+            const i64 kExtensionLength = ws_format_deflate_agreement(
                 conn.ws_downstream_deflate, extension, sizeof(extension));
             if (conn.ws_downstream_deflate.enabled && !kExtensionLength) {
                 loop->close_conn(conn);
                 return;
             }
-            const u32 kRewritten = ws_rewrite_extensions(conn.response_header_slice,
+            const i64 kRewritten = ws_rewrite_extensions(conn.response_header_slice,
                                                          conn.response_header_buf.len(),
                                                          conn.response_header_buf.len(),
                                                          conn.response_header_buf.capacity(),
@@ -17132,11 +17467,11 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 loop->close_conn(conn);
                 return;
             }
+            upgrade_response_len = kRewritten;
             conn.response_header_buf.set_len(kRewritten);
             conn.ws_negotiated_subprotocol =
                 ws_selected_subprotocol(conn.response_header_buf.data(), kRewritten);
             upgrade_response = conn.response_header_buf.data();
-            upgrade_response_len = kRewritten;
         }
         conn.ws_upgrade_sent_len = upgrade_response_len;
         conn.ws_pre_tunnel_upstream_closed = false;
@@ -17158,7 +17493,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         // client FIN during a backpressured 101 send would spin the loop on
         // redelivered Recv/0. It preserves the 101 send's EPOLLOUT and cancels
         // the io_uring recv; on_ws_101_sent re-arms once the tunnel is up.
-        ws_stop_client_poll(loop, conn);
+        if (!ws_stop_client_poll(loop, conn)) close_conn_if_live(loop, conn);
         return;
     }
 #endif
@@ -17167,9 +17502,10 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         const u32 kInterimEnd = resp_parser.header_end;
         const u32 kTotal = conn.upstream_recv_buf.len();
         if (kInterimEnd < kTotal) {
-            const u32 kRemaining =
-                static_cast<u32>(static_cast<i64>(kTotal) - static_cast<i64>(kInterimEnd));
-            const u8* src = conn.upstream_recv_buf.data() + static_cast<i64>(kInterimEnd);
+            const u32 kRemaining = wrapping_sub(range_int{kTotal}.template to<u32>(),
+                                                range_int{kInterimEnd}.template to<u32>());
+            const u8* src =
+                conn.upstream_recv_buf.data() + range_int{kInterimEnd}.template to<i64>();
             conn.upstream_recv_buf.reset();
             u8* dst = conn.upstream_recv_buf.write_ptr();
             __builtin_memmove(dst, src, kRemaining);
@@ -17198,8 +17534,8 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             conn.resp_header_mutation_pending_overflow || conn.resp_header_mutation_overflow ||
             !conn.request_config || !strict_response_upload_ready(conn) ||
             (conn.upstream_recv_buf.len() > resp_parser.header_end &&
-             static_cast<i64>(conn.upstream_recv_buf.len()) -
-                     static_cast<i64>(resp_parser.header_end) >
+             range_int{conn.upstream_recv_buf.len()}.template to<i64>() -
+                     range_int{resp_parser.header_end}.template to<i64>() >
                  static_cast<i64>(resp.content_length)) ||
             !build_strict_response_headers(conn,
                                            *conn.request_config,
@@ -17211,8 +17547,8 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         }
         if (conn.response_policy_suppress_body &&
             (conn.upstream_recv_buf.len() < resp_parser.header_end ||
-             static_cast<i64>(conn.upstream_recv_buf.len()) -
-                     static_cast<i64>(resp_parser.header_end) >
+             range_int{conn.upstream_recv_buf.len()}.template to<i64>() -
+                     range_int{resp_parser.header_end}.template to<i64>() >
                  static_cast<i64>(resp.content_length))) {
             // A coalesced body may be absent or shorter than the advertised
             // representation; it is discarded below. Bytes beyond the exact
@@ -17247,14 +17583,19 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             conn.upstream_recv_buf.reset();
             if (!abandon_strict_upstream(loop, conn)) return;
             conn.transition_to_sending(&on_proxy_response_sent<Loop>);
-            client_send(
-                loop, conn, conn.response_header_buf.data(), conn.response_header_buf.len());
+            if (!client_send(
+                    loop, conn, conn.response_header_buf.data(), conn.response_header_buf.len()) &&
+                conn.fd >= 0)
+                loop->close_conn(conn);
             return;
         }
         const bool complete = conn.resp_body_remaining == 0;
         conn.transition_to_sending(complete ? &on_proxy_response_sent<Loop>
                                             : &on_response_header_sent<Loop>);
-        client_send(loop, conn, conn.response_header_buf.data(), conn.response_header_buf.len());
+        if (!client_send(
+                loop, conn, conn.response_header_buf.data(), conn.response_header_buf.len()) &&
+            conn.fd >= 0)
+            loop->close_conn(conn);
         return;
     }
 
@@ -17307,10 +17648,10 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
 
     const u32 kHeaderLen = resp_parser.header_end;
     const u32 kTotalLen = conn.upstream_recv_buf.len();
-    const u32 kInitialBodyLen =
-        kTotalLen > kHeaderLen
-            ? static_cast<u32>(static_cast<i64>(kTotalLen) - static_cast<i64>(kHeaderLen))
-            : 0;
+    const u32 kInitialBodyLen = kTotalLen > kHeaderLen
+                                    ? wrapping_sub(range_int{kTotalLen}.template to<u32>(),
+                                                   range_int{kHeaderLen}.template to<u32>())
+                                    : 0;
 
     if (conn.resp_header_mutation_count != 0 || force_downstream_close_header) {
         // Keep the body in upstream_recv_buf while rewritten headers drain, but
@@ -17319,17 +17660,25 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         // with the connection-owned parser after the header send completes.
         if (conn.resp_body_mode == BodyMode::Chunked && kInitialBodyLen > 0) {
             ChunkedParser probe = conn.resp_chunk_parser;
-            const u8* body_start = conn.upstream_recv_buf.data() + static_cast<i64>(kHeaderLen);
+            const u8* body_start =
+                conn.upstream_recv_buf.data() + range_int{kHeaderLen}.template to<i64>();
             u32 pos = 0;
             while (pos < kInitialBodyLen) {
-                u32 consumed = 0, out_start = 0, out_len = 0;
-                const ChunkStatus kChunkStatus = probe.feed(
-                    body_start + static_cast<i64>(pos),
-                    static_cast<u32>(static_cast<i64>(kInitialBodyLen) - static_cast<i64>(pos)),
-                    &consumed,
-                    &out_start,
-                    &out_len);
-                pos = static_cast<u32>(static_cast<i64>(pos) + static_cast<i64>(consumed));
+                i64 consumed = 0, out_start = 0, out_len = 0;
+                const ChunkStatus kChunkStatus =
+                    probe.feed(body_start + range_int{pos}.template to<i64>(),
+                               wrapping_sub(range_int{kInitialBodyLen}.template to<u32>(),
+                                            range_int{pos}.template to<u32>()),
+                               &consumed,
+                               &out_start,
+                               &out_len);
+                range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
+                if (!consumed_bytes.try_set(consumed) ||
+                    !(range_int{pos} + consumed_bytes).to(&pos)) {
+                    loop->close_conn(conn);
+                    return;
+                }
+
                 if (kChunkStatus == ChunkStatus::Error) {
                     (void)detach_upstream_close_only(loop, conn);
                     static const char k502[] =
@@ -17339,11 +17688,12 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                         "\r\n"
                         "Bad Gateway";
                     conn.send_buf.reset();
-                    conn.send_buf.write(reinterpret_cast<const u8*>(k502), sizeof(k502) - 1);
+                    conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k502),
+                                                        sizeof(k502) - 1);
                     conn.keep_alive = false;
                     conn.resp_status = kStatusBadGateway;
                     conn.transition_to_sending(&on_response_sent<Loop>);
-                    client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+                    send_terminal_response(loop, conn);
                     return;
                 }
                 if (kChunkStatus == ChunkStatus::NeedMore || kChunkStatus == ChunkStatus::Done)
@@ -17368,31 +17718,48 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             conn.transition_to_sending(&on_proxy_response_sent<Loop>);
         else
             conn.transition_to_sending(&on_response_header_sent<Loop>);
-        client_send(loop, conn, conn.response_header_buf.data(), conn.response_header_buf.len());
+        if (!client_send(
+                loop, conn, conn.response_header_buf.data(), conn.response_header_buf.len()) &&
+            conn.fd >= 0)
+            loop->close_conn(conn);
         return;
     }
 
     if (conn.resp_body_mode == BodyMode::ContentLength && kInitialBodyLen > 0) {
-        u32 consume = kInitialBodyLen;
-        if (consume > conn.resp_body_remaining) consume = conn.resp_body_remaining;
-        conn.resp_body_remaining = static_cast<u32>(static_cast<i64>(conn.resp_body_remaining) -
-                                                    static_cast<i64>(consume));
+        if (conn.resp_body_remaining < 0) {
+            loop->close_conn(conn);
+            return;
+        }
+        const u32 consume = conn.resp_body_remaining < range_int{kInitialBodyLen}.template to<i64>()
+                                ? range_int(conn.resp_body_remaining)
+                                      .max(range_int(u32{0}))
+                                      .min(range_int(UINT32_MAX))
+                                      .to<u32>()
+                                : kInitialBodyLen;
+        conn.resp_body_remaining -= range_int{consume}.template to<i64>();
     }
 
     bool chunked_done = false;
     u32 chunked_consumed = kInitialBodyLen;
     if (conn.resp_body_mode == BodyMode::Chunked && kInitialBodyLen > 0) {
-        const u8* body_start = conn.upstream_recv_buf.data() + static_cast<i64>(kHeaderLen);
+        const u8* body_start =
+            conn.upstream_recv_buf.data() + range_int{kHeaderLen}.template to<i64>();
         u32 pos = 0;
         while (pos < kInitialBodyLen) {
-            u32 consumed = 0, out_start = 0, out_len = 0;
+            i64 consumed = 0, out_start = 0, out_len = 0;
             const ChunkStatus kChunkStatus = conn.resp_chunk_parser.feed(
-                body_start + static_cast<i64>(pos),
-                static_cast<u32>(static_cast<i64>(kInitialBodyLen) - static_cast<i64>(pos)),
+                body_start + range_int{pos}.template to<i64>(),
+                wrapping_sub(range_int{kInitialBodyLen}.template to<u32>(),
+                             range_int{pos}.template to<u32>()),
                 &consumed,
                 &out_start,
                 &out_len);
-            pos = static_cast<u32>(static_cast<i64>(pos) + static_cast<i64>(consumed));
+            range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
+            if (!consumed_bytes.try_set(consumed) || !(range_int{pos} + consumed_bytes).to(&pos)) {
+                loop->close_conn(conn);
+                return;
+            }
+
             if (kChunkStatus == ChunkStatus::Done) {
                 chunked_done = true;
                 break;
@@ -17406,11 +17773,12 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                     "\r\n"
                     "Bad Gateway";
                 conn.send_buf.reset();
-                conn.send_buf.write(reinterpret_cast<const u8*>(k502), sizeof(k502) - 1);
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k502),
+                                                    sizeof(k502) - 1);
                 conn.keep_alive = false;
                 conn.resp_status = kStatusBadGateway;
                 conn.transition_to_sending(&on_response_sent<Loop>);
-                client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+                send_terminal_response(loop, conn);
                 return;
             }
             if (kChunkStatus == ChunkStatus::NeedMore) break;
@@ -17437,31 +17805,36 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         u8* d = const_cast<u8*>(conn.upstream_recv_buf.data());
         const u32 kLen = conn.upstream_recv_buf.len();
         const u32 kHdrEnd = (resp_parser.header_end >= kHeaderEndLen)
-                                ? static_cast<u32>(static_cast<i64>(resp_parser.header_end) -
-                                                   static_cast<i64>(kHeaderEndLen))
+                                ? wrapping_sub(range_int{resp_parser.header_end}.template to<u32>(),
+                                               range_int{kHeaderEndLen}.template to<u32>())
                                 : 0;
 
         bool rewritten = false;
         if (kHdrEnd > 0) {
-            for (u32 j = 0; static_cast<i64>(j) + 14 <= static_cast<i64>(kHdrEnd); j++) {
-                if (d[j] == '\r' && d[static_cast<i64>(j) + 1] == '\n' &&
-                    ascii_ci_eq(d + static_cast<i64>(j) + 2, "connection", 10) &&
-                    d[static_cast<i64>(j) + 12] == ':') {
-                    u32 val_start = static_cast<u32>(static_cast<i64>(j) + 13);
+            for (u32 j = 0;
+                 range_int{j}.template to<i64>() + 14 <= range_int{kHdrEnd}.template to<i64>();
+                 j++) {
+                if (d[j] == '\r' && d[range_int{j}.template to<i64>() + 1] == '\n' &&
+                    ascii_ci_eq(d + range_int{j}.template to<i64>() + 2, "connection", 10) &&
+                    d[range_int{j}.template to<i64>() + 12] == ':') {
+                    u32 val_start = wrapping_add(range_int{j}.template to<u32>(), u32{13});
                     while (val_start < kHdrEnd && d[val_start] == ' ') val_start++;
                     u32 val_end = val_start;
-                    while (static_cast<i64>(val_end) + 1 < static_cast<i64>(kHdrEnd) &&
-                           (d[val_end] != '\r' || d[static_cast<i64>(val_end) + 1] != '\n'))
+                    while (range_int{val_end}.template to<i64>() + 1 <
+                               range_int{kHdrEnd}.template to<i64>() &&
+                           (d[val_end] != '\r' ||
+                            d[range_int{val_end}.template to<i64>() + 1] != '\n'))
                         val_end++;
-                    const u32 kValLen =
-                        static_cast<u32>(static_cast<i64>(val_end) - static_cast<i64>(val_start));
+                    const u32 kValLen = wrapping_sub(range_int{val_end}.template to<u32>(),
+                                                     range_int{val_start}.template to<u32>());
                     if (kValLen >= 5) {
                         d[val_start] = 'c';
-                        d[static_cast<i64>(val_start) + 1] = 'l';
-                        d[static_cast<i64>(val_start) + 2] = 'o';
-                        d[static_cast<i64>(val_start) + 3] = 's';
-                        d[static_cast<i64>(val_start) + 4] = 'e';
-                        for (u32 k = static_cast<u32>(static_cast<i64>(val_start) + 5); k < val_end;
+                        d[range_int{val_start}.template to<i64>() + 1] = 'l';
+                        d[range_int{val_start}.template to<i64>() + 2] = 'o';
+                        d[range_int{val_start}.template to<i64>() + 3] = 's';
+                        d[range_int{val_start}.template to<i64>() + 4] = 'e';
+                        for (u32 k = wrapping_add(range_int{val_start}.template to<u32>(), u32{5});
+                             k < val_end;
                              k++)
                             d[k] = ' ';
                         rewritten = true;
@@ -17472,12 +17845,12 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         }
 
         if (!rewritten && kHdrEnd > 0) {
-            const u32 kBodyStart =
-                static_cast<u32>(static_cast<i64>(kHdrEnd) + static_cast<i64>(kHeaderEndLen));
-            const u32 kRawBodyLen =
-                kLen > kBodyStart
-                    ? static_cast<u32>(static_cast<i64>(kLen) - static_cast<i64>(kBodyStart))
-                    : 0;
+            const u32 kBodyStart = wrapping_add(range_int{kHdrEnd}.template to<u32>(),
+                                                range_int{kHeaderEndLen}.template to<u32>());
+            const u32 kRawBodyLen = kLen > kBodyStart
+                                        ? wrapping_sub(range_int{kLen}.template to<u32>(),
+                                                       range_int{kBodyStart}.template to<u32>())
+                                        : 0;
             u32 body_len = kRawBodyLen;
             if (conn.resp_body_mode == BodyMode::None)
                 body_len = 0;
@@ -17485,14 +17858,19 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                      body_len > resp.content_length)
                 body_len = resp.content_length;
             static const char kConnClose[] = "Connection: close\r\n";
-            const i64 drain_len = static_cast<i64>(kHdrEnd) + static_cast<i64>(kConnCloseLen) +
-                                  static_cast<i64>(kHeaderEndLen) + static_cast<i64>(body_len);
+            const i64 drain_len = range_int{kHdrEnd}.template to<i64>() +
+                                  range_int{kConnCloseLen}.template to<i64>() +
+                                  range_int{kHeaderEndLen}.template to<i64>() +
+                                  range_int{body_len}.template to<i64>();
             if (drain_len <= static_cast<i64>(conn.send_buf.capacity())) {
                 conn.send_buf.reset();
-                conn.send_buf.write(d, static_cast<u32>(static_cast<i64>(kHdrEnd) + 2));
-                conn.send_buf.write(reinterpret_cast<const u8*>(kConnClose), kConnCloseLen);
-                conn.send_buf.write(d + static_cast<i64>(kHdrEnd) + 2,
-                                    static_cast<u32>(static_cast<i64>(body_len) + 2));
+                conn.send_buf.append_up_to_capacity(
+                    d, wrapping_add(range_int{kHdrEnd}.template to<u32>(), u32{2}));
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(kConnClose),
+                                                    kConnCloseLen);
+                conn.send_buf.append_up_to_capacity(
+                    d + range_int{kHdrEnd}.template to<i64>() + 2,
+                    wrapping_add(range_int{body_len}.template to<u32>(), u32{2}));
                 conn.keep_alive = false;
                 conn.resp_body_sent = conn.send_buf.len();
                 const bool kDrainBodyDone =
@@ -17506,7 +17884,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                     conn.transition_to_sending(&on_response_sent<Loop>);
                 }
                 conn.upstream_send_len = conn.upstream_recv_buf.len();
-                client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+                send_terminal_response(loop, conn);
                 return;
             }
         }
@@ -17526,7 +17904,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         body_complete = chunked_done;
     }
 
-    u32 actual_body = kInitialBodyLen;
+    i64 actual_body = range_int{kInitialBodyLen}.value();
     if (conn.resp_body_mode == BodyMode::None)
         actual_body = 0;
     else if (conn.resp_body_mode == BodyMode::ContentLength &&
@@ -17534,11 +17912,18 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         actual_body = resp.content_length;
     else if (conn.resp_body_mode == BodyMode::Chunked)
         actual_body = chunked_consumed;
-    u32 initial_send_len =
-        static_cast<u32>(static_cast<i64>(kHeaderLen) + static_cast<i64>(actual_body));
-
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_body;
+    if (!bounded_body.try_set(actual_body)) {
+        loop->close_conn(conn);
+        return;
+    }
+    const auto total_send = range_int{kHeaderLen} + bounded_body;
+    if (!total_send.to(&conn.upstream_send_len)) {
+        loop->close_conn(conn);
+        return;
+    }
+    const i64 initial_send_len = total_send.value();
     conn.resp_body_sent = initial_send_len;
-    conn.upstream_send_len = initial_send_len;
 
     // Response bytes are now headed to the client — past this point a timeout
     // cannot inject a 504 (the tick will close instead).
@@ -17546,10 +17931,14 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
 
     if (body_complete) {
         conn.transition_to_sending(&on_proxy_response_sent<Loop>);
-        client_send(loop, conn, conn.upstream_recv_buf.data(), initial_send_len);
+        if (!client_send(loop, conn, conn.upstream_recv_buf.data(), initial_send_len) &&
+            conn.fd >= 0)
+            loop->close_conn(conn);
     } else {
         conn.transition_to_sending(&on_response_header_sent<Loop>);
-        client_send(loop, conn, conn.upstream_recv_buf.data(), initial_send_len);
+        if (!client_send(loop, conn, conn.upstream_recv_buf.data(), initial_send_len) &&
+            conn.fd >= 0)
+            loop->close_conn(conn);
     }
 }
 
@@ -17594,7 +17983,7 @@ void continue_http1_request_boundary(Loop* loop, Connection& conn) {
             loop->close_conn(conn);
             return;
         }
-        if (static_cast<i64>(kStashLen) + static_cast<i64>(kLateLen) >
+        if (range_int{kStashLen}.template to<i64>() + range_int{kLateLen}.template to<i64>() >
             static_cast<i64>(conn.recv_buf.capacity())) {
             conn.pipeline_stash_len = 0;
             conn.send_buf.reset();
@@ -17608,12 +17997,13 @@ void continue_http1_request_boundary(Loop* loop, Connection& conn) {
         }
         conn.pipeline_stash_len = 0;
         conn.upstream_recv_buf.reset();
-        conn.upstream_recv_buf.write(conn.recv_buf.data(), kLateLen);
+        conn.upstream_recv_buf.append_up_to_capacity(conn.recv_buf.data(), kLateLen);
         conn.reset_request_receive_buffer();
-        conn.recv_buf.write(conn.send_buf.data() + static_cast<i64>(conn.retry_req_send_len),
-                            kStashLen);
+        conn.recv_buf.append_up_to_capacity(
+            conn.send_buf.data() + range_int{conn.retry_req_send_len}.template to<i64>(),
+            kStashLen);
         conn.retry_req_send_len = 0;
-        conn.recv_buf.write(conn.upstream_recv_buf.data(), kLateLen);
+        conn.recv_buf.append_up_to_capacity(conn.upstream_recv_buf.data(), kLateLen);
         conn.upstream_recv_buf.reset();
         conn.send_buf.reset();
         pipeline_dispatch<Loop>(loop, conn);

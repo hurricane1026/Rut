@@ -17,15 +17,26 @@ constexpr bool supports_hash_arithmetic =
 static_assert(!supports_hash_arithmetic<decltype(CacheTable::Slot::key_hash)>);
 
 static_assert(CacheTable::round_capacity(1u << 31) == (1u << 31));
-static_assert(CacheTable::round_capacity((1u << 31) + 1u) == 0);
-static_assert(CacheTable::round_capacity(UINT32_MAX) == 0);
+static_assert(CacheTable::round_capacity((1u << 31) + 1u).value() == (1LL << 32));
+static_assert(CacheTable::round_capacity(UINT32_MAX).value() == (1LL << 32));
+static_assert(CacheTable::round_capacity(-1) == 0);
+static_assert(CacheTable::round_capacity(CacheTable::kMappedSlotEnd) == 0);
 
 TEST(cache_table, capacity_rounds_up_to_pow2_min_4) {
-    CHECK_EQ(CacheTable::round_capacity(1), 4u);
-    CHECK_EQ(CacheTable::round_capacity(4), 4u);
-    CHECK_EQ(CacheTable::round_capacity(5), 8u);
-    CHECK_EQ(CacheTable::round_capacity(1024), 1024u);
-    CHECK_EQ(CacheTable::round_capacity(100000), 131072u);
+    CHECK_EQ(CacheTable::round_capacity(1).value(), 4u);
+    CHECK_EQ(CacheTable::round_capacity(4).value(), 4u);
+    CHECK_EQ(CacheTable::round_capacity(5).value(), 8u);
+    CHECK_EQ(CacheTable::round_capacity(1024).value(), 1024u);
+    CHECK_EQ(CacheTable::round_capacity(100000).value(), 131072u);
+}
+
+TEST(cache_table, unrepresentable_rounded_capacity_is_rejected) {
+    CacheTable table{};
+    REQUIRE(table.init(4, 1));
+    CHECK_FALSE(table.init(UINT32_MAX, 1));
+    CHECK_EQ(table.slots, nullptr);
+    CHECK_EQ(table.slot_count.value(), 0);
+    CHECK_EQ(table.set_count.value(), 0);
 }
 
 TEST(cache_table, miss_then_set_get_roundtrip_and_update) {
@@ -46,7 +57,7 @@ TEST(cache_table, four_way_evicts_min_value_slot) {
     // capacity 4 → exactly one set: every key lands in it.
     CacheTable t{};
     REQUIRE(t.init(4, 0x9999u));
-    CHECK_EQ(t.set_count, 1u);
+    CHECK_EQ(t.set_count.value(), 1);
     t.set(1, 50);
     t.set(2, 10);  // the min-value entry
     t.set(3, 70);
@@ -65,6 +76,21 @@ TEST(cache_table, four_way_evicts_min_value_slot) {
     t.destroy();
 }
 
+TEST(cache_table, distinct_keys_keep_their_upper_bits) {
+    CacheTable table{};
+    REQUIRE(table.init(4, 7));
+    constexpr u64 low = UINT32_MAX;
+    constexpr u64 high = UINT64_MAX;
+    table.set(low, 11);
+    table.set(high, 22);
+    i64 value = 0;
+    REQUIRE(table.get(low, &value));
+    CHECK_EQ(value, 11);
+    REQUIRE(table.get(high, &value));
+    CHECK_EQ(value, 22);
+    table.destroy();
+}
+
 TEST(cache_table, seed_changes_slot_assignment) {
     // The seeded mix must actually depend on the seed (hash-flood defense):
     // some key out of a small sample must map to a different set under a
@@ -75,13 +101,22 @@ TEST(cache_table, seed_changes_slot_assignment) {
     REQUIRE(b.init(1024, 0x2222u));
     bool any_differs = false;
     for (u32 key = 1; key <= 64 && !any_differs; key++) {
-        const u64 ha = a.set_index(a.hash_key(key));
-        const u64 hb = b.set_index(b.hash_key(key));
+        const i64 ha = a.set_index(a.hash_key(key)).index();
+        const i64 hb = b.set_index(b.hash_key(key)).index();
         any_differs = ha != hb;
     }
     CHECK(any_differs);
     a.destroy();
     b.destroy();
+}
+
+TEST(cache_table, large_set_mask_preserves_low_hash_bits) {
+    CacheTable table{};
+    const CacheTable::KeyHash most_bits_set{UINT64_MAX};
+    CHECK_EQ(table.set_index(most_bits_set).index(), UINT32_MAX);
+    REQUIRE(table.set_count.try_set(i64{1} << 29));
+    CHECK_EQ(table.set_index(most_bits_set).index(), (1LL << 29) - 1);
+    CHECK_EQ(table.set_index({u64{1} << 29}).index(), 0);
 }
 
 TEST(cache_table, reinit_resets_state) {
@@ -91,13 +126,13 @@ TEST(cache_table, reinit_resets_state) {
     REQUIRE(t.init(128, 7));  // capacity change → fresh table
     i64 v = 0;
     CHECK(!t.get(9, &v));
-    CHECK_EQ(t.slot_count, 128u);
+    CHECK_EQ(t.slot_count.value(), 128);
     t.destroy();
 }
 
 TEST(cache_table, registry_publish_seeds_once) {
     cache_registry_set_seed(0xDEADBEEFu);
-    const u32 caps[2] = {64, 128};
+    const i64 caps[2] = {64, 128};
     const u64 idents[2] = {cache_instance_identity("a", 1), cache_instance_identity("b", 1)};
     cache_registry_publish(caps, idents, 2);
     auto& reg = cache_registry();
@@ -108,7 +143,7 @@ TEST(cache_table, registry_publish_seeds_once) {
 }
 
 TEST(cache_table, owned_publication_only_unpublishes_matching_owner) {
-    const u32 caps[1] = {64};
+    const i64 caps[1] = {64};
     const u64 identities[1] = {cache_instance_identity("owned", 5)};
     int first_owner = 0;
     int second_owner = 0;
@@ -123,8 +158,25 @@ TEST(cache_table, owned_publication_only_unpublishes_matching_owner) {
     CHECK(cache_registry().owner.load(std::memory_order_acquire) == nullptr);
 }
 
+TEST(cache_table, malformed_registry_inputs_leave_publication_intact) {
+    const i64 caps[] = {64};
+    const u64 identities[] = {cache_instance_identity("owned", 5)};
+    int owner = 0;
+    cache_registry_publish(caps, identities, 1, &owner);
+    auto& reg = cache_registry();
+    const auto generation = reg.generation.load(std::memory_order_acquire);
+    cache_registry_publish(caps, identities, -1);
+    cache_registry_publish(nullptr, identities, 1);
+    cache_registry_publish(caps, nullptr, 1);
+    CHECK_EQ(reg.generation.load(std::memory_order_acquire), generation);
+    CHECK_EQ(reg.count.load(std::memory_order_relaxed), 1);
+    CHECK_EQ(reg.capacities[0].load(std::memory_order_relaxed), caps[0]);
+    CHECK_EQ(reg.owner.load(std::memory_order_relaxed), &owner);
+    REQUIRE(cache_registry_unpublish_if_owner(&owner));
+}
+
 TEST(cache_table, owner_withdrawal_revalidates_under_writer_lock) {
-    const u32 caps[1] = {64};
+    const i64 caps[1] = {64};
     const u64 identities[1] = {cache_instance_identity("owned", 5)};
     int old_owner = 0;
     int new_owner = 0;

@@ -15,9 +15,9 @@ void compare(rut::test::TestCase* _tc, i64 value) {
     const int kLength = snprintf(expected, sizeof(expected), "%lld", static_cast<long long>(value));
     const Str kActual = format_integer(value, scratch);
     CHECK(kLength > 0);
-    CHECK_EQ(kActual.len, static_cast<u32>(kLength));
-    CHECK(kActual.ptr >= scratch && kActual.ptr + kActual.len == scratch + sizeof(scratch));
-    CHECK_EQ(memcmp(kActual.ptr, expected, kActual.len), 0);
+    CHECK_EQ(kActual.len.value(), kLength);
+    CHECK(kActual.ptr >= scratch && kActual.ptr + kActual.len.value() == scratch + sizeof(scratch));
+    CHECK_EQ(memcmp(kActual.ptr, expected, kActual.len.value()), 0);
     for (const char* p = scratch; p < kActual.ptr; ++p) CHECK_EQ(*p, 0x5a);
 }
 }  // namespace
@@ -72,8 +72,8 @@ TEST(format_integer, scratch_can_end_at_an_unreadable_page) {
         char expected[32];
         const int kLength =
             snprintf(expected, sizeof(expected), "%lld", static_cast<long long>(value));
-        CHECK_EQ(kActual.len, static_cast<u32>(kLength));
-        CHECK_EQ(memcmp(kActual.ptr, expected, kActual.len), 0);
+        CHECK_EQ(kActual.len.value(), kLength);
+        CHECK_EQ(memcmp(kActual.ptr, expected, kActual.len.value()), 0);
         CHECK_EQ(memory[kPage - 21], 0x5a);
     }
     CHECK_EQ(munmap(memory, kPage * 2), 0);

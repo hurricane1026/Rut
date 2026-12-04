@@ -6,8 +6,8 @@ namespace rut {
 
 struct TimerControl {
     void* context = nullptr;
-    bool (*cancel)(void*, const char*, u32) = nullptr;
-    i64 (*schedule)(void*, const char*, u32, i64) = nullptr;
+    bool (*cancel)(void*, const char*, i64) = nullptr;
+    i64 (*schedule)(void*, const char*, i64, i64) = nullptr;
     bool (*change)(void*, i64, i64, bool) = nullptr;
 };
 

@@ -88,6 +88,7 @@ TEST(route_select, has_boundary_sensitive_overlap_root_catchall_not_sensitive) {
 
 TEST(route_select, has_boundary_sensitive_overlap_empty_or_disjoint) {
     CHECK(!has_boundary_sensitive_overlap(nullptr, 0));
+    CHECK(!has_boundary_sensitive_overlap(nullptr, -1));
     Str disjoint[] = {S("/api"), S("/admin"), S("/oauth")};
     CHECK(!has_boundary_sensitive_overlap(disjoint, 3));
 }
@@ -120,6 +121,7 @@ TEST(route_select, needs_segment_aware_requires_parameters) {
 
 TEST(route_select, needs_segment_aware_empty_config) {
     CHECK(!needs_segment_aware(nullptr, 0));
+    CHECK(!needs_segment_aware(nullptr, -1));
 }
 
 int main(int argc, char** argv) {

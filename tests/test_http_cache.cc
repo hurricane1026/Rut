@@ -15,13 +15,14 @@ HttpCache::Key key(const char* headers = "",
     std::string request =
         std::string("GET ") + path + " HTTP/1.1\r\nHost: example.com\r\n" + headers + "\r\n";
     HttpCache::Key result;
-    HttpCache::make_key(reinterpret_cast<const u8*>(request.data()),
-                        request.size(),
-                        config,
-                        route,
-                        false,
-                        0,
-                        result);
+    [[maybe_unused]] const bool parsed =
+        HttpCache::make_key(reinterpret_cast<const u8*>(request.data()),
+                            request.size(),
+                            config,
+                            route,
+                            false,
+                            0,
+                            result);
     return result;
 }
 std::string response(const char* headers = "Cache-Control: max-age=60\r\n",
@@ -37,9 +38,9 @@ bool store(HttpResponseCache<Store>& cache,
            u32 ttl = 60,
            u64 time = 1000000) {
     u8 output[HttpCache::kMaxResponse];
-    u32 written = 0;
+    i64 written = 0;
     HttpCache::Token token;
-    if (cache.begin(request, ttl, time, true, output, sizeof(output), written, token) !=
+    if (cache.begin(request, ttl, time, true, output, sizeof(output), &written, token) !=
         HttpCache::Result::Miss)
         return false;
     return cache.commit(token, reinterpret_cast<const u8*>(wire.data()), wire.size(), time, kWall);
@@ -50,9 +51,9 @@ HttpCache::Result lookup(HttpResponseCache<Store>& cache,
                          u64 now,
                          std::string* wire = nullptr) {
     u8 output[HttpCache::kMaxResponse];
-    u32 written = 0;
+    i64 written = 0;
     HttpCache::Token token;
-    auto result = cache.begin(request, 60, now, true, output, sizeof(output), written, token);
+    auto result = cache.begin(request, 60, now, true, output, sizeof(output), &written, token);
     if (wire) wire->assign(reinterpret_cast<const char*>(output), written);
     cache.cancel(token);
     return result;
@@ -116,6 +117,20 @@ TEST(http_cache, cache_control_age_date_and_vary_are_not_ignored) {
     CHECK(lookup(*cache, key(), 3999999) == HttpCache::Result::Hit);
     CHECK(lookup(*cache, key(), 4000000) == HttpCache::Result::Miss);
 }
+TEST(http_cache, expires_across_leap_day_uses_calendar_seconds) {
+    constexpr u64 kLeapWall = 951868799ull * 1000000;  // Tue, 29 Feb 2000 23:59:59 GMT
+    const char wire[] =
+        "HTTP/1.1 200 OK\r\n"
+        "Date: Tue, 29 Feb 2000 23:59:59 GMT\r\n"
+        "Expires: Wed, 01 Mar 2000 00:00:01 GMT\r\n"
+        "Content-Length: 1\r\n\r\nx";
+    HttpCachePolicy::Fill fill{};
+    fill.ttl = 60;
+    HttpCachePolicy::Record record{};
+    REQUIRE(HttpCachePolicy::prepare_record(
+        fill, reinterpret_cast<const u8*>(wire), sizeof(wire) - 1, 0, kLeapWall, record));
+    CHECK_EQ(record.expires_us, 2000000u);
+}
 TEST(http_cache, cache_control_max_age_saturates_without_narrowing_wrap) {
     const auto max = key("Cache-Control: max-age=4294967295\r\n");
     const auto just_over = key("Cache-Control: max-age=4294967296\r\n");
@@ -124,9 +139,9 @@ TEST(http_cache, cache_control_max_age_saturates_without_narrowing_wrap) {
     CHECK(max.eligible);
     CHECK(just_over.eligible);
     CHECK(long_over.eligible);
-    CHECK_EQ(max.max_age, UINT32_MAX);
-    CHECK_EQ(just_over.max_age, UINT32_MAX);
-    CHECK_EQ(long_over.max_age, UINT32_MAX);
+    CHECK_EQ(max.max_age.value(), UINT32_MAX);
+    CHECK_EQ(just_over.max_age.value(), UINT32_MAX);
+    CHECK_EQ(long_over.max_age.value(), UINT32_MAX);
 }
 TEST(http_cache, variants_hosts_queries_routes_and_configurations_are_isolated) {
     auto cache = std::make_unique<HttpCache>();
@@ -157,29 +172,30 @@ TEST(http_cache, request_freshness_and_only_if_cached) {
 TEST(http_cache, incomplete_cancelled_evicted_and_invalidated_fills_cannot_publish) {
     auto cache = std::make_unique<HttpCache>();
     u8 out[HttpCache::kMaxResponse];
-    u32 written;
+    i64 written;
     HttpCache::Token token;
     auto request = key();
-    REQUIRE(cache->begin(request, 60, 1, true, out, sizeof(out), written, token) ==
+    REQUIRE(cache->begin(request, 60, 1, true, out, sizeof(out), &written, token) ==
             HttpCache::Result::Miss);
     const auto wire = response();
     CHECK(
         !cache->commit(token, reinterpret_cast<const u8*>(wire.data()), wire.size() - 1, 1, kWall));
-    REQUIRE(cache->begin(request, 60, 1, true, out, sizeof(out), written, token) ==
+    REQUIRE(cache->begin(request, 60, 1, true, out, sizeof(out), &written, token) ==
             HttpCache::Result::Miss);
     cache->invalidate_host(request.config, request.host);
     CHECK(!cache->commit(token, reinterpret_cast<const u8*>(wire.data()), wire.size(), 1, kWall));
-    REQUIRE(cache->begin(request, 60, 1, true, out, sizeof(out), written, token) ==
+    REQUIRE(cache->begin(request, 60, 1, true, out, sizeof(out), &written, token) ==
             HttpCache::Result::Miss);
     cache->cancel(token);
     CHECK(!cache->commit(token, reinterpret_cast<const u8*>(wire.data()), wire.size(), 1, kWall));
-    REQUIRE(cache->begin(request, 60, 1, true, out, sizeof(out), written, token) ==
+    REQUIRE(cache->begin(request, 60, 1, true, out, sizeof(out), &written, token) ==
             HttpCache::Result::Miss);
     for (u32 i = 0; i < MemoryHttpCacheStore::kCapacity + 1; ++i) {
         auto another = request;
         another.bytes[0] = static_cast<char>(i + 1);
         HttpCache::Token ignored;
-        cache->begin(another, 60, 1, true, out, sizeof(out), written, ignored);
+        [[maybe_unused]] const auto result =
+            cache->begin(another, 60, 1, true, out, sizeof(out), &written, ignored);
     }
     CHECK(!cache->commit(token, reinterpret_cast<const u8*>(wire.data()), wire.size(), 1, kWall));
 }
@@ -187,15 +203,17 @@ TEST(http_cache, response_delay_ttl_cap_and_overflow) {
     auto cache = std::make_unique<HttpCache>();
     auto request = key();
     u8 out[HttpCache::kMaxResponse];
-    u32 written;
+    i64 written;
     HttpCache::Token token;
     const auto wire = response();
-    cache->begin(request, 5, 1000000, true, out, sizeof(out), written, token);
+    REQUIRE(cache->begin(request, 5, 1000000, true, out, sizeof(out), &written, token) ==
+            HttpCache::Result::Miss);
     REQUIRE(cache->commit(
         token, reinterpret_cast<const u8*>(wire.data()), wire.size(), 3500000, kWall));
     CHECK(lookup(*cache, request, 5999999) == HttpCache::Result::Hit);
     CHECK(lookup(*cache, request, 6000000) == HttpCache::Result::Miss);
-    cache->begin(request, 60, ~u64{0} - 1, true, out, sizeof(out), written, token);
+    REQUIRE(cache->begin(request, 60, ~u64{0} - 1, true, out, sizeof(out), &written, token) ==
+            HttpCache::Result::Miss);
     CHECK(!cache->commit(
         token, reinterpret_cast<const u8*>(wire.data()), wire.size(), ~u64{0} - 1, kWall));
 }
@@ -204,7 +222,7 @@ namespace {
 // Exercise the policy without the memory store's layout or generation counter.
 struct UnavailableStore : HttpCacheStorage {
     bool find(KeyView, Record&) const { return false; }
-    Token reserve(KeyView, u32, u64) { return {}; }
+    Token reserve(KeyView, i64, u64) { return {}; }
     bool inspect(Token, Fill&) const { return false; }
     bool publish(Token, const Record&) { return false; }
     void cancel(Token) {}
@@ -243,6 +261,25 @@ TEST(http_cache, alternative_storage_uses_the_same_http_freshness_and_serializat
     std::string wire;
     CHECK(lookup(cache, key(), 3000000, &wire) == HttpCache::Result::Hit);
     CHECK(wire.ends_with("hello") && wire.find("Age: 4\r\n") != std::string::npos);
+    const auto request = key();
+    HttpCacheStorage::Record record;
+    REQUIRE(SnapshotStore{}.find(
+        {request.bytes, request.len, request.hash, request.config, request.host}, record));
+    u8 output[128]{};
+    i64 written = -1;
+    CHECK_FALSE(
+        HttpCachePolicy::read_response(request, record, 3000000, true, output, -1, &written));
+    CHECK_EQ(written, 0);
+    REQUIRE(HttpCachePolicy::read_response(
+        request, record, 3000000, true, output, sizeof(output), &written));
+    const i64 exact = written;
+    REQUIRE(exact > 0);
+    CHECK_FALSE(HttpCachePolicy::read_response(
+        request, record, 3000000, true, output, exact - 1, &written));
+    CHECK_EQ(written, 0);
+    REQUIRE(
+        HttpCachePolicy::read_response(request, record, 3000000, true, output, exact, &written));
+    CHECK_EQ(written, exact);
     CHECK(lookup(cache, key(), 6000000) == HttpCache::Result::Bypass);
     CHECK(lookup(cache, key("Cache-Control: max-age=1\r\n"), 3000000) == HttpCache::Result::Bypass);
     CHECK(lookup(cache, key("Cache-Control: only-if-cached\r\n"), 6000000) ==
@@ -251,17 +288,17 @@ TEST(http_cache, alternative_storage_uses_the_same_http_freshness_and_serializat
 TEST(http_cache, invalid_storage_records_cannot_read_past_the_payload) {
     const u8 truncated[] = "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nhello";
     u8 output[HttpCache::kMaxResponse];
-    u32 written;
+    i64 written;
     HttpCacheStorage::Record record{truncated, sizeof(truncated) - 1, 1, 10000000, 0};
-    CHECK(
-        !HttpCachePolicy::read_response(key(), record, 100, true, output, sizeof(output), written));
+    CHECK(!HttpCachePolicy::read_response(
+        key(), record, 100, true, output, sizeof(output), &written));
     record.response = nullptr;
-    CHECK(
-        !HttpCachePolicy::read_response(key(), record, 100, true, output, sizeof(output), written));
+    CHECK(!HttpCachePolicy::read_response(
+        key(), record, 100, true, output, sizeof(output), &written));
     record.response = truncated;
     record.response_len = HttpCache::kMaxResponse + 1;
-    CHECK(
-        !HttpCachePolicy::read_response(key(), record, 100, true, output, sizeof(output), written));
+    CHECK(!HttpCachePolicy::read_response(
+        key(), record, 100, true, output, sizeof(output), &written));
 }
 TEST(http_cache, rejected_storage_write_cannot_leave_a_published_response) {
     auto cache = std::make_unique<HttpResponseCache<RejectingStore>>();
@@ -272,6 +309,8 @@ TEST(http_cache, storage_owns_bytes_and_rejects_stale_operations) {
     auto storage = std::make_unique<MemoryHttpCacheStore>();
     char bytes[] = "key";
     HttpCacheStorage::KeyView view{bytes, 3, 42, 1, 2};
+    CHECK_EQ(storage->reserve(view, -1, 100).generation, 0u);
+    CHECK_EQ(storage->reserve(view, i64{UINT32_MAX} + 1, 100).generation, 0u);
     const auto token = storage->reserve(view, 30, 100);
     HttpCacheStorage::Fill fill;
     REQUIRE(storage->inspect(token, fill));
@@ -311,4 +350,38 @@ TEST(http_cache, storage_owns_bytes_and_rejects_stale_operations) {
 }
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
+}
+
+TEST(http_cache, buffered_length_checks_exact_limit_before_publication) {
+    constexpr u32 cap = HttpCacheStorage::kMaxResponse - 256;
+    char wire[128]{};
+    const int header_len =
+        std::snprintf(wire, sizeof(wire), "HTTP/1.1 200 OK\r\nContent-Length: %05u\r\n\r\n", 0u);
+    REQUIRE(header_len > 0);
+    const u32 bounded_header_len = range_int{header_len}.max(range_int<0, 1>{}).to<u32>();
+    const u32 body_len = wrapping_sub(cap, bounded_header_len);
+    REQUIRE(std::snprintf(
+                wire, sizeof(wire), "HTTP/1.1 200 OK\r\nContent-Length: %05u\r\n\r\n", body_len) ==
+            header_len);
+    i64 total = 99;
+    CHECK(!HttpCachePolicy::response_can_buffer(reinterpret_cast<const u8*>(wire), -1, &total));
+    CHECK_EQ(total, 99);
+    CHECK(!HttpCachePolicy::response_can_buffer(
+        reinterpret_cast<const u8*>(wire), 1LL << 32, &total));
+    CHECK_EQ(total, 99);
+    CHECK(HttpCachePolicy::response_can_buffer(
+        reinterpret_cast<const u8*>(wire), header_len, &total));
+    CHECK_EQ(total, cap);
+    REQUIRE(std::snprintf(wire,
+                          sizeof(wire),
+                          "HTTP/1.1 200 OK\r\nContent-Length: %05u\r\n\r\n",
+                          body_len + 1) == header_len);
+    total = 99;
+    CHECK(!HttpCachePolicy::response_can_buffer(
+        reinterpret_cast<const u8*>(wire), header_len, &total));
+    CHECK_EQ(total, 99u);
+    constexpr char negative[] = "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n";
+    CHECK(!HttpCachePolicy::response_can_buffer(
+        reinterpret_cast<const u8*>(negative), sizeof(negative) - 1, &total));
+    CHECK_EQ(total, 99u);
 }

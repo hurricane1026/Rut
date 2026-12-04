@@ -27,10 +27,10 @@ void counted_free(void* pointer, const char*, int) {
 
 bool decode_base64url(Str input, char* output, u32 capacity, u32& length) {
     length = 0;
-    if (!input.ptr || input.len % 4 == 1) return false;
+    if (!input.ptr || input.len.value() % 4 == 1) return false;
     u32 accumulator = 0;
     u32 bits = 0;
-    for (u32 i = 0; i < input.len; ++i) {
+    for (u32 i = 0; i < input.len.value(); ++i) {
         const char c = input.ptr[i];
         u32 value;
         if (c >= 'A' && c <= 'Z')
@@ -57,18 +57,19 @@ bool decode_base64url(Str input, char* output, u32 capacity, u32& length) {
 }
 
 bool authenticate(Str token, Str key, char* payload, u32 capacity, u32& payload_len) {
-    u32 first = token.len;
-    u32 second = token.len;
-    for (u32 i = 0; i < token.len; ++i) {
+    u32 first = token.len.value();
+    u32 second = token.len.value();
+    for (u32 i = 0; i < token.len.value(); ++i) {
         if (token.ptr[i] != '.') continue;
-        if (first == token.len)
+        if (first == token.len.value())
             first = i;
-        else if (second == token.len)
+        else if (second == token.len.value())
             second = i;
         else
             return false;
     }
-    if (first == token.len || second == token.len || first == 0 || second <= first + 1)
+    if (first == token.len.value() || second == token.len.value() || first == 0 ||
+        second <= first + 1)
         return false;
     char header[128];
     u32 header_len = 0;
@@ -77,7 +78,7 @@ bool authenticate(Str token, Str key, char* payload, u32 capacity, u32& payload_
         return false;
     char signature[32];
     u32 signature_len = 0;
-    if (!decode_base64url({token.ptr + second + 1, token.len - second - 1},
+    if (!decode_base64url({token.ptr + second + 1, token.len.value() - second - 1},
                           signature,
                           sizeof(signature),
                           signature_len) ||
@@ -89,7 +90,7 @@ bool authenticate(Str token, Str key, char* payload, u32 capacity, u32& payload_
                               reinterpret_cast<const u8*>(token.ptr),
                               second,
                               reinterpret_cast<const u8*>(key.ptr),
-                              key.len,
+                              key.len.value(),
                               1,
                               expected,
                               sizeof(expected),
@@ -341,10 +342,10 @@ TEST(jwt_hs256_issue, issues_jti_with_bounded_validation_and_verified_signature)
                                    token,
                                    sizeof(token),
                                    length));
-    const u32 fixed_payload = static_cast<u32>(
-        lit_str(
-            "{\"sub\":\"s\",\"iss\":\"i\",\"aud\":\"a\",\"jti\":\"\",\"iat\":1000,\"exp\":1001}")
-            .len);
+    const Str fixed_text = lit_str(
+        "{\"sub\":\"s\",\"iss\":\"i\",\"aud\":\"a\",\"jti\":\"\",\"iat\":1000,\"exp\":1001}");
+    u32 fixed_payload = 0;
+    REQUIRE(fixed_text.len.to(&fixed_payload));
     char boundary[kMaxJwtHs256PayloadBytes];
     for (char& byte : boundary) byte = 'x';
     const u32 exact_id_length = kMaxJwtHs256PayloadBytes - fixed_payload;
@@ -670,7 +671,7 @@ TEST(jwt_hs256_issue, scope_list_preserves_bytes_and_matches_independent_signatu
     CHECK(!jwt_has_scope(document, {payload, payload_len}, scope));
 
     // A whole-list limit does not relax the existing combined payload bound.
-    const u32 overhead = payload_len - scope.len;
+    const u32 overhead = payload_len - scope.len.value();
     char large_scopes[json::kMaxBytes + 1];
     for (u32 i = 0; i < sizeof(large_scopes); ++i) large_scopes[i] = i % 2 == 0 ? 'a' : ' ';
     const u32 exact_scope_bytes = kMaxJwtHs256PayloadBytes - overhead;
@@ -708,4 +709,19 @@ TEST(jwt_hs256_issue, scope_list_preserves_bytes_and_matches_independent_signatu
 
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
+}
+
+TEST(jwt_hs256_issue, rejects_oversized_span_before_overlap_checks) {
+    char output[128]{};
+    u32 length = 17;
+    CHECK(!jwt_hs256_issue({"x", INT64_MAX},
+                           lit_str("sub"),
+                           lit_str("iss"),
+                           lit_str("aud"),
+                           1,
+                           1,
+                           output,
+                           sizeof(output),
+                           length));
+    CHECK_EQ(length, 0u);
 }

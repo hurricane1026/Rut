@@ -10,7 +10,7 @@ bool normalized_equals(Str raw, Str expected) {
     u32 output_len = 999;
     if (normalize_exact_path_slashes(raw, output, sizeof(output), &output_len) !=
             ExactPathNormalizationResult::Success ||
-        output_len != expected.len)
+        output_len != expected.len.value())
         return false;
     return (Str{output, output_len}).eq(expected);
 }

@@ -264,7 +264,7 @@ bool KqueueBackend::queue(u32 id, IoEventType type, i32 result, u32 episode, u8 
     return true;
 }
 
-u32 KqueueBackend::pop_pending(IoEvent* event, Connection* conns, u32 max_conns) {
+[[nodiscard]] i64 KqueueBackend::pop_pending(IoEvent* event, Connection* conns, i64 max_conns) {
     while (pending_count) {
         const IoEvent candidate = pending_[--pending_count];
         if (io_event_is_upstream(candidate.type) &&
@@ -298,12 +298,16 @@ bool KqueueBackend::arm_send(u32 id, SendState& state) {
 // may coexist with EOF, and a half-closed peer may still receive our response.
 i32 KqueueBackend::flush_send(SendState& state, SSL* ssl) {
     while (state.remaining) {
+        range_int<0, __int128_t{INT32_MAX} + 1> remaining;
+        int tls_length = 0;
+        if (!remaining.try_set(state.remaining) || !remaining.try_to_signed(&tls_length))
+            return -EOVERFLOW;
         ssize_t written;
         errno = 0;
         if (state.tls) {
             if (!ssl) return -EINVAL;
             ERR_clear_error();
-            written = SSL_write(ssl, state.src + state.offset, static_cast<int>(state.remaining));
+            written = SSL_write(ssl, state.src + range_int{state.offset}.index(), tls_length);
             if (written <= 0) {
                 const int error = SSL_get_error(ssl, static_cast<int>(written));
                 if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE) {
@@ -314,16 +318,23 @@ i32 KqueueBackend::flush_send(SendState& state, SSL* ssl) {
                 return tls_error(ssl, static_cast<int>(written));
             }
         } else {
-            written =
-                send(state.fd, state.src + state.offset, state.remaining, platform::kSendFlags);
+            written = send(state.fd,
+                           state.src + range_int{state.offset}.index(),
+                           remaining.to_u64(),
+                           platform::kSendFlags);
             if (written < 0 && errno == EINTR) continue;
             if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return kWouldBlock;
             if (written <= 0) return written == 0 ? -EPIPE : -errno;
         }
-        state.offset += static_cast<u32>(written);
-        state.remaining -= static_cast<u32>(written);
+        range_int<1, __int128_t{INT32_MAX} + 1> completed;
+        if (!completed.try_set(written) ||
+            !advance_send_bytes(
+                &state.offset, &state.remaining, completed.to<decltype(state.remaining)>()))
+            return -EOVERFLOW;
     }
-    return static_cast<i32>(state.offset);
+    decltype(IoEvent::result) result = 0;
+    if (!range_int{state.offset}.to(&result)) return -EOVERFLOW;
+    return result;
 }
 
 bool KqueueBackend::finish_send(u32 id, SendState& state, SSL* ssl, IoEvent& event) {
@@ -347,10 +358,22 @@ bool KqueueBackend::finish_send(u32 id, SendState& state, SSL* ssl, IoEvent& eve
     return true;
 }
 
-bool KqueueBackend::start_send(i32 fd, u32 id, const u8* buf, u32 len, bool upstream, u32 episode) {
-    if (id >= kMaxFdMap || !send_result_fits(len) || (upstream && !valid_owner(id, episode)) ||
-        (len != 0 && !buf))
+[[nodiscard]] bool KqueueBackend::start_send(decltype(Connection::fd) fd,
+                                             i64 connection,
+                                             const u8* buf,
+                                             i64 length,
+                                             bool upstream,
+                                             i64 episode_value) {
+    range_int<0, kMaxFdMap> bounded_id;
+    range_int<0, __int128_t{INT32_MAX} + 1> bounded_length;
+    range_int<0, __int128_t{kIoUserDataMaxUpstreamEpisode} + 1> bounded_episode;
+    if (!bounded_id.try_set(connection) || !bounded_length.try_set(length) ||
+        !bounded_episode.try_set(episode_value) || (length != 0 && !buf))
         return false;
+    const auto id = bounded_id.to<decltype(IoEvent::conn_id)>();
+    const auto len = bounded_length.to<decltype(SendState::remaining)>();
+    const auto episode = bounded_episode.to<decltype(IoEvent::upstream_episode)>();
+    if (upstream && !valid_owner(id, episode)) return false;
     auto& state = upstream ? upstream_send_state[id] : send_state[id];
     if (state.remaining || state.src || state.fd >= 0) return false;
     if (pending_count == kPendingCap && len == 0) return false;
@@ -372,11 +395,15 @@ bool KqueueBackend::start_send(i32 fd, u32 id, const u8* buf, u32 len, bool upst
     return true;
 }
 
-bool KqueueBackend::add_send(i32 fd, u32 id, const u8* buf, u32 len) {
+[[nodiscard]] bool KqueueBackend::add_send(decltype(Connection::fd) fd,
+                                           i64 id,
+                                           const u8* buf,
+                                           i64 len) {
     return start_send(fd, id, buf, len, false, 0);
 }
 
-bool KqueueBackend::add_send_upstream(i32 fd, u32 id, const u8* buf, u32 len, u32 episode) {
+[[nodiscard]] bool KqueueBackend::add_send_upstream(
+    decltype(Connection::fd) fd, i64 id, const u8* buf, i64 len, i64 episode) {
     return start_send(fd, id, buf, len, true, episode);
 }
 
@@ -387,11 +414,13 @@ bool KqueueBackend::add_recv_tls(Connection& conn) {
     return true;
 }
 
-bool KqueueBackend::add_send_tls(Connection& conn, const u8* buf, u32 len) {
-    const u32 id = conn.id;
-    if (id >= kMaxFdMap || !send_result_fits(len) || send_state[id].remaining ||
+[[nodiscard]] bool KqueueBackend::add_send_tls(Connection& conn, const u8* buf, i64 length) {
+    const auto id = conn.id;
+    range_int<0, __int128_t{INT32_MAX} + 1> bounded_length;
+    if (id >= kMaxFdMap || !bounded_length.try_set(length) || send_state[id].remaining ||
         send_state[id].src || send_state[id].fd >= 0)
         return false;
+    const auto len = bounded_length.to<decltype(SendState::remaining)>();
     if (pending_count == kPendingCap && len == 0) return false;
     const int previous_fd = downstream_fd_map[id];
     SSL* const previous_tls = downstream_tls_[id];
@@ -412,11 +441,23 @@ bool KqueueBackend::add_send_tls(Connection& conn, const u8* buf, u32 len) {
     return true;
 }
 
-bool KqueueBackend::add_connect(i32 fd, u32 id, const void* addr, u32 len, u32 episode) {
+[[nodiscard]] bool KqueueBackend::add_connect(decltype(Connection::fd) fd,
+                                              i64 connection,
+                                              const void* addr,
+                                              i64 address_length,
+                                              i64 episode_value) {
+    range_int<0, kMaxFdMap> bounded_id;
+    range_int<1, __int128_t{kIoUserDataMaxUpstreamEpisode} + 1> bounded_episode;
+    socklen_t native_length = 0;
+    if (!bounded_id.try_set(connection) || !bounded_episode.try_set(episode_value) ||
+        !range_int{address_length}.try_to_unsigned(&native_length))
+        return false;
+    const auto id = bounded_id.to<decltype(IoEvent::conn_id)>();
+    const auto episode = bounded_episode.to<decltype(IoEvent::upstream_episode)>();
     if (!valid_owner(id, episode) || pending_count == kPendingCap) return false;
     upstream_fd_map[id] = fd;
     upstream_read_[id] = ReadMode::Disabled;
-    const int result = connect(fd, static_cast<const sockaddr*>(addr), len);
+    const int result = connect(fd, static_cast<const sockaddr*>(addr), native_length);
     if (result == 0) return queue(id, IoEventType::UpstreamConnect, 0, episode);
     if (errno != EINPROGRESS) return queue(id, IoEventType::UpstreamConnect, -errno, episode);
     if (change(kqueue_fd,
@@ -523,9 +564,12 @@ bool KqueueBackend::receive(Connection& conn, bool upstream, IoEvent& event) {
     return true;
 }
 
-u32 KqueueBackend::wait(
-    IoEvent* events, u32 max_events, Connection* conns, u32 max_conns, u32 maintenance_timeout_ms) {
-    if (max_events == 0 || failure_code()) return 0;
+[[nodiscard]] i64 KqueueBackend::wait(
+    IoEvent* events, i64 max_events, Connection* conns, i64 max_conns, i64 maintenance_timeout_ms) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_timeout;
+    if (max_events <= 0 || max_conns < 0 || !bounded_timeout.try_set(maintenance_timeout_ms) ||
+        failure_code())
+        return 0;
     if (pending_count && pending_streak_ < kPendingBurstQuota)
         return pop_pending(events, conns, max_conns);
     if (tls_read_hint_ < kMaxFdMap && tls_read_hint_ < max_conns && conns) {
@@ -540,12 +584,16 @@ u32 KqueueBackend::wait(
     // and connection slots before the next wait, so never cache a stale batch.
     struct kevent64_s ready;
     const struct timespec zero{};
-    const struct timespec maintenance_timeout = {
-        static_cast<time_t>(maintenance_timeout_ms / 1000u),
-        static_cast<long>((maintenance_timeout_ms % 1000u) * 1000000u)};
-    const struct timespec* timeout = pending_count                       ? &zero
-                                     : maintenance_timeout_ms == ~u32{0} ? nullptr
-                                                                         : &maintenance_timeout;
+    struct timespec maintenance_timeout{};
+    const auto seconds = bounded_timeout.divided_by<1000>();
+    const auto nanoseconds = bounded_remainder<1000>(bounded_timeout.to_u64()).scaled_by<1000000>();
+    if (!seconds.try_to_signed(&maintenance_timeout.tv_sec) ||
+        !nanoseconds.try_to_signed(&maintenance_timeout.tv_nsec))
+        return 0;
+    const struct timespec* timeout = pending_count ? &zero
+                                     : maintenance_timeout_ms == kInfiniteWait
+                                         ? nullptr
+                                         : &maintenance_timeout;
     int n;
     do {
         n = kevent64(kqueue_fd, nullptr, 0, &ready, 1, 0, timeout);

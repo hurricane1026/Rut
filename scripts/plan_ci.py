@@ -25,7 +25,7 @@ def classify(paths):
             pass
         else:
             native = True  # Unknown inputs conservatively require native checks.
-        formatting |= path.endswith(('.cc', '.h'))
+        formatting |= path.endswith(('.cc', '.h')) or path == 'scripts/setup_llvm_apt.sh'
         models |= path.startswith('models/') or any(
             token in path for token in ('model', 'mutation', 'verifier', 'scheduler', 'timer', 'retirement'))
     return {'native': native, 'format': formatting, 'models': models}

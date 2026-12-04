@@ -11,6 +11,10 @@
 #include <string>
 #include <vector>
 
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
+
 using namespace rut;
 
 namespace {
@@ -24,6 +28,24 @@ constexpr Str S(const char* s) {
 // ============================================================================
 // Basic byte-prefix semantics — parity with byte_radix
 // ============================================================================
+
+TEST(route_art, response_body_signed_lengths_are_bounded_and_failure_atomic) {
+    auto cfg = std::make_unique<RouteConfig>();
+    static const char data[1 << 20]{};
+    CHECK_EQ(cfg->add_response_body(data, -1), 0);
+    CHECK_EQ(cfg->add_response_body(data, 1LL << 32), 0);
+    CHECK_EQ(cfg->response_body_count, 0);
+    CHECK_EQ(cfg->body_pool_used, 0);
+    REQUIRE_EQ(cfg->add_response_body(data, RouteConfig::kResponseBodyPoolBytes), 1);
+    CHECK_EQ(cfg->add_response_body(data, 1), 0);
+    CHECK_EQ(cfg->body_pool_used, RouteConfig::kResponseBodyPoolBytes);
+    CHECK_EQ(cfg->add_response_body_view(data, -1), 0);
+    CHECK_EQ(cfg->add_response_body_view(data, (1LL << 20) + 1), 0);
+    CHECK_EQ(cfg->add_response_body_view(nullptr, 1), 0);
+    CHECK_EQ(cfg->response_body_count, 1);
+    REQUIRE_EQ(cfg->add_response_body_view(data, 1LL << 20), 2);
+    CHECK_EQ(cfg->response_bodies[1].len, 1LL << 20);
+}
 
 TEST(route_art, exact_match_single_route) {
     ArtTrie t;
@@ -148,6 +170,44 @@ TEST(route_art, method_post_put_patch_are_distinct) {
     CHECK_EQ(t.match(S("/x"), kRouteMethodPatch), 30u);
     CHECK_EQ(t.match(S("/x"), 'G'), TrieNode::kInvalidRoute);
 }
+
+#if defined(__linux__)
+namespace {
+u32 art_jit_probe_calls = 0;
+u16 art_jit_probe(const char*, u32, u8) {
+    ++art_jit_probe_calls;
+    return 0;
+}
+}  // namespace
+
+TEST(route_config, wide_canonical_path_falls_back_to_native_art) {
+    constexpr size_t kLength = size_t{UINT32_MAX} + 2;
+    void* mapping = mmap(nullptr,
+                         kLength,
+                         PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
+                         -1,
+                         0);
+    if (mapping == MAP_FAILED) SKIP("large sparse mapping unavailable");
+    struct Mapping {
+        void* ptr;
+        ~Mapping() { munmap(ptr, kLength); }
+    } cleanup{mapping};
+    auto* bytes = ::new (mapping) char[kLength];
+    bytes[0] = 'x';
+    bytes[1] = 'y';
+    bytes[2] = 'z';
+    bytes[kLength - 1] = 'x';
+    RouteConfig cfg;
+    REQUIRE(cfg.add_static("/xy", 0, 200));
+    cfg.install_art_jit_fn(&art_jit_probe);
+    art_jit_probe_calls = 0;
+    CHECK(cfg.match_canonical(lit_str("xy"), 0) != nullptr);
+    CHECK_EQ(art_jit_probe_calls, 1u);
+    CHECK(cfg.match_canonical({bytes, kLength}, 0) == nullptr);
+    CHECK_EQ(art_jit_probe_calls, 1u);
+}
+#endif
 
 TEST(route_config, post_put_patch_are_distinct_on_art_dispatch) {
     RouteConfig cfg;
@@ -428,7 +488,7 @@ TEST(route_art, atomic_insert_on_pool_exhaustion) {
     // leaf, then attempt another single-leaf insert. The second insert
     // must fail without changing the pool count.
     p1_paths[4][0] = '/';
-    p1_paths[4][1] = static_cast<char>('e');
+    p1_paths[4][1] = char{'e'};
     p1_paths[4][2] = '\0';
     REQUIRE(t.insert(Str{p1_paths[4], 2}, 0, 9000));  // succeeds, fills last slot
     REQUIRE_EQ(t.n4_count(), ArtTrie::kMaxN4);
@@ -598,7 +658,7 @@ TEST(route_config, unmatched_empty_body_lifetime_owned_ranges_and_reset) {
         REQUIRE(cfg->install_unmatched_policy_table(&p, 1, ids));
     }
     REQUIRE(cfg->unmatched_policy_table_is_valid());
-    CHECK_EQ(cfg->strict_local_response_policies[0].body.len, 0u);
+    CHECK_EQ(cfg->strict_local_response_policies[0].body.len.value(), 0u);
     CHECK(cfg->strict_local_response_policies[0].body.ptr >= cfg->strict_local_response_bytes);
     CHECK(cfg->strict_local_response_policies[0].body.ptr <=
           cfg->strict_local_response_bytes + cfg->strict_local_response_bytes_used);
@@ -647,7 +707,7 @@ TEST(route_config, unmatched_copy_rebases_integer_addresses_without_pointer_subt
     // array provenance cannot be assumed by the copy/rebase implementation.
     auto numeric_view = [](Str value) {
         return Str{reinterpret_cast<const char*>(reinterpret_cast<uintptr_t>(value.ptr)),
-                   value.len};
+                   value.len.value()};
     };
     for (u32 i = 0; i < source->strict_local_response_policy_count; i++) {
         auto& stored = source->strict_local_response_policies[i];
@@ -671,7 +731,7 @@ TEST(route_config, unmatched_copy_rebases_integer_addresses_without_pointer_subt
 
     // The actual array-one-past numeric address is only valid for an empty view.
     // A nonempty view must reject before any destination byte changes.
-    one_past.len = 1;
+    REQUIRE(one_past.try_set_len(1));
     auto rejected = std::make_unique<RouteConfig>();
     REQUIRE(rejected->add_static("/kept", kRouteMethodGet, 207));
     std::vector<u8> before(sizeof(RouteConfig));
@@ -1254,8 +1314,8 @@ TEST(route_config, no_content204_owned_install_normalizes_empty_views_and_dedupl
                  StrictLocalResponseProfile::NoContent204);
         CHECK(owned.content_type.ptr != nullptr);
         CHECK(owned.body.ptr != nullptr);
-        CHECK_EQ(owned.content_type.len, 0u);
-        CHECK_EQ(owned.body.len, 0u);
+        CHECK_EQ(owned.content_type.len.value(), 0u);
+        CHECK_EQ(owned.body.len.value(), 0u);
         CHECK(installed->strict_local_response_bytes_owned(owned.content_type));
         CHECK(installed->strict_local_response_bytes_owned(owned.body));
     }
@@ -1347,4 +1407,51 @@ TEST(route_art, segment_prefix_promoted_nodes) {
         CHECK_EQ(t.match(S("/a@/child"), 'G'), 1u);
         CHECK_EQ(t.match(S("/a@child"), 'G'), 0u);
     }
+}
+
+TEST(route_config, jwt_configuration_pools_bound_signed_lengths_and_preserve_deduplication) {
+    static_assert(Rs256Policy::kMaxText == Es256Policy::kMaxText);
+    static_assert(Rs256Policies::kMaxPolicies == Es256Policies::kMaxPolicies);
+    auto cfg = std::make_unique<RouteConfig>();
+    std::string text(Rs256Policy::kMaxText + 1, 'x');
+    static constexpr char kNames[] = "abcdefgh";
+    for (i64 i = 0; i < Rs256Policies::kMaxPolicies; ++i) {
+        range_int<0, Rs256Policies::kMaxPolicies> slot;
+        REQUIRE(slot.try_set(i));
+        text[slot.index()] = kNames[slot.index()];
+        const Str value{text.data(), range_constant<Rs256Policy::kMaxText>().value()};
+        REQUIRE(cfg->add_rs256_configuration(value));
+        REQUIRE(cfg->add_es256_configuration(value));
+        CHECK(cfg->rs256_configurations[slot.index()].eq(value));
+        CHECK(cfg->es256_configurations[slot.index()].eq(value));
+    }
+    CHECK_EQ(cfg->rs256_configuration_bytes_used, sizeof(cfg->rs256_configuration_bytes));
+    CHECK_EQ(cfg->es256_configuration_bytes_used, sizeof(cfg->es256_configuration_bytes));
+    text[0] = 'z';
+    const Str new_value{text.data(), range_constant<Rs256Policy::kMaxText>().value()};
+    CHECK_FALSE(cfg->add_rs256_configuration(new_value));
+    CHECK_FALSE(cfg->add_es256_configuration(new_value));
+    text[0] = 'a';
+    CHECK(cfg->add_rs256_configuration(new_value));
+    CHECK(cfg->add_es256_configuration(new_value));
+    CHECK_EQ(cfg->rs256_configuration_count, Rs256Policies::kMaxPolicies);
+    CHECK_EQ(cfg->es256_configuration_count, Es256Policies::kMaxPolicies);
+
+    auto partial = std::make_unique<RouteConfig>();
+    partial->rs256_configuration_bytes_used = sizeof(partial->rs256_configuration_bytes) - 1;
+    partial->es256_configuration_bytes_used = sizeof(partial->es256_configuration_bytes) - 1;
+    const Str two = lit_str("ab");
+    CHECK_FALSE(partial->add_rs256_configuration(two));
+    CHECK_FALSE(partial->add_es256_configuration(two));
+    CHECK_EQ(partial->rs256_configuration_count, 0u);
+    CHECK_EQ(partial->es256_configuration_count, 0u);
+    CHECK_EQ(partial->rs256_configuration_bytes_used,
+             sizeof(partial->rs256_configuration_bytes) - 1);
+    CHECK_EQ(partial->es256_configuration_bytes_used,
+             sizeof(partial->es256_configuration_bytes) - 1);
+    CHECK_FALSE(partial->add_rs256_configuration(Str{text.data(), 0}));
+    CHECK_FALSE(partial->add_es256_configuration(Str{text.data(), 0}));
+    const Str oversize{text.data(), range_constant<Rs256Policy::kMaxText + 1>().value()};
+    CHECK_FALSE(partial->add_rs256_configuration(oversize));
+    CHECK_FALSE(partial->add_es256_configuration(oversize));
 }

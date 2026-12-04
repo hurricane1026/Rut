@@ -4,6 +4,10 @@
 #include "rut/runtime/crypto_c.h"
 
 namespace rut {
+[[nodiscard]] static bool try_legacy_len(i64 length, u32* out) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> checked;
+    return checked.try_set(length) && checked.to(out);
+}
 static_assert(static_cast<u32>(HashAlgorithm::Md5) == RUT_CRYPTO_MD5_V1);
 static_assert(static_cast<u32>(HashAlgorithm::Sha1) == RUT_CRYPTO_SHA1_V1);
 static_assert(static_cast<u32>(HashAlgorithm::Sha224) == RUT_CRYPTO_SHA224_V1);
@@ -31,13 +35,18 @@ bool hash_digest_parts(HashAlgorithm algorithm,
     output_len = 0;
     if ((!parts && count) || count > 16) return false;
     rut_crypto_span_v1 spans[16]{};
-    for (u32 i = 0; i < count; ++i)
-        spans[i] = {reinterpret_cast<const u8*>(parts[i].ptr), parts[i].len};
+    for (u32 i = 0; i < count; ++i) {
+        u32 length = 0;
+        if (!try_legacy_len(parts[i].len.value(), &length)) return false;
+        spans[i] = {reinterpret_cast<const u8*>(parts[i].ptr), length};
+    }
+    u32 key_len = 0;
+    if (!try_legacy_len(key.len.value(), &key_len)) return false;
     return rut_crypto_digest_unbounded_internal(static_cast<u32>(algorithm),
                                                 spans,
                                                 count,
                                                 reinterpret_cast<const u8*>(key.ptr),
-                                                key.len,
+                                                key_len,
                                                 keyed ? 1u : 0u,
                                                 output,
                                                 capacity,
@@ -50,11 +59,15 @@ bool hash_hex(HashAlgorithm algorithm,
               bool keyed,
               char (&output)[kMaxHashHexBytes],
               u32& output_len) {
+    u32 data_len = 0;
+    u32 key_len = 0;
+    if (!try_legacy_len(data.len.value(), &data_len) || !try_legacy_len(key.len.value(), &key_len))
+        return false;
     return rut_crypto_digest_hex_v1(static_cast<u32>(algorithm),
                                     reinterpret_cast<const u8*>(data.ptr),
-                                    data.len,
+                                    data_len,
                                     keyed ? reinterpret_cast<const u8*>(key.ptr) : nullptr,
-                                    keyed ? key.len : 0,
+                                    keyed ? key_len : 0,
                                     keyed ? 1u : 0u,
                                     reinterpret_cast<u8*>(output),
                                     sizeof(output),

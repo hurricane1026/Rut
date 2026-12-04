@@ -1,3 +1,4 @@
+#include "rut/common/range_int.h"
 #include "rut/runtime/parse_integer.h"
 #include "rut/runtime/parse_ip.h"
 
@@ -62,20 +63,20 @@ static bool serve(int fd, u16 port, const MMDB_s& database) {
             return false;
         }
         const auto result = country(database, {request, static_cast<u32>(length)});
-        (void)sendto(fd,
-                     result.ptr ? result.ptr : "",
-                     result.len,
-                     0,
-                     reinterpret_cast<const sockaddr*>(&peer),
-                     peer_size);
+        sendto(fd,
+               result.ptr ? result.ptr : "",
+               result.len.to_u64(),
+               0,
+               reinterpret_cast<const sockaddr*>(&peer),
+               peer_size);
     }
 }
 
 int main(int argc, char** argv) {
     i64 port;
-    if (argc != 3 || strlen(argv[2]) > 5 ||
-        !parse_integer32({argv[2], static_cast<u32>(strlen(argv[2]))}, port) || port < 0 ||
-        port > 65535) {
+    range_int<0, 6> port_length;
+    if (argc != 3 || !port_length.try_set(strnlen(argv[2], 6)) ||
+        !parse_integer32({argv[2], port_length.to<u32>()}, &port) || port < 0 || port > 65535) {
         fprintf(stderr, "Usage: rut-geoip DATABASE.mmdb PORT\n");
         return 1;
     }

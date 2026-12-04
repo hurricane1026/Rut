@@ -8,9 +8,14 @@ template <typename = void>
 inline void* operator new(decltype(sizeof(0)), void* p) noexcept {
     return p;
 }
+template <typename = void>
+[[nodiscard]] inline void* operator new[](decltype(sizeof(0)), void* p) noexcept {
+    return p;
+}
 #else
 #ifndef RUE_PLACEMENT_NEW_DECLARED
 #define RUE_PLACEMENT_NEW_DECLARED
 void* operator new(decltype(sizeof(0)), void* p) noexcept;
+[[nodiscard]] void* operator new[](decltype(sizeof(0)), void* p) noexcept;
 #endif
 #endif

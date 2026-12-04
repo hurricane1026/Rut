@@ -9,7 +9,7 @@
 // ============================================================
 
 // Search for a substring in a Buffer's data.
-static bool buf_contains(const Buffer& buf, const char* needle) {
+static bool buf_contains(const SliceBuffer& buf, const char* needle) {
     const char* data = reinterpret_cast<const char*>(buf.data());
     rut::u32 len = buf.len();
     rut::u32 nlen = 0;
@@ -97,7 +97,7 @@ struct DrainProxyF {
 
 TEST(drain_config, defaults) {
     rut::DrainConfig cfg;
-    CHECK_EQ(cfg.period_secs, 30u);
+    CHECK_EQ(cfg.period_secs, 30);
 }
 
 // === should_drain_close ===
@@ -119,6 +119,10 @@ TEST(drain_prob, always_true_zero_period) {
     for (rut::u32 id = 0; id < 100; id++) {
         CHECK(rut::should_drain_close(id, 1000, 1000, 0));
     }
+}
+
+TEST(drain_prob, clock_before_drain_start_closes) {
+    CHECK(should_drain_close(1, UINT64_MAX, 0, 30));
 }
 
 TEST(drain_prob, none_at_start) {
@@ -362,4 +366,19 @@ TEST(drain_pool, all_slices_returned_after_drain) {
 
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
+}
+
+TEST(drain_prob, wide_period_does_not_narrow_elapsed) {
+    constexpr rut::i64 period = (rut::i64{1} << 32) + 10;
+    CHECK(!rut::should_drain_close(1, 0, 0, period));
+    CHECK(!rut::should_drain_close(1, 0, 2, period));
+    CHECK(rut::should_drain_close(
+        1, 0, rut::range_int{period}.max(rut::range_constant<0>()).to_u64(), period));
+    CHECK(rut::should_drain_close(1, 0, 0, -1));
+    CHECK(rut::should_drain_close(-1, 0, 0, period));
+}
+
+TEST(drain_prob, wide_period_does_not_close_every_connection_early) {
+    constexpr rut::i64 period = rut::i64{1} << 50;
+    CHECK_FALSE(rut::should_drain_close(1, 0, rut::u64{1} << 32, period));
 }

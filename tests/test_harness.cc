@@ -76,7 +76,7 @@ namespace {
 static u64 json_allocating_handler(void* conn, jit::HandlerCtx*, const u8*, u32, void*) {
     u8 has_value = 0;
     const char* out = nullptr;
-    u32 out_len = 0;
+    i64 out_len = 0;
     i64 out_number = 0;
     rut_helper_json(conn,
                     nullptr,
@@ -242,6 +242,24 @@ TEST(harness_handler, advances_virtual_time_for_timer_yield) {
     CHECK_EQ(result.terminal.status_code, 205);
     CHECK_EQ(result.harness.handler_resumes, 1u);
     CHECK_EQ(result.harness.virtual_time_us, 25000u);
+}
+
+TEST(harness_handler, deadline_input_must_fit_before_applying_the_signed_clock_cap) {
+    harness::HandlerExecution execution{};
+    execution.init(&immediate_handler, nullptr, nullptr, 0);
+    harness::DeterministicHandlerSpec driver{execution};
+    driver.initial_virtual_time_us = 1;
+    harness::HarnessSpec spec{};
+    spec.layer = harness::ExecutionLayer::Handler;
+    spec.limits.max_virtual_time_us = UINT64_MAX - 1;
+
+    const auto at_limit = harness::drive_handler_deterministically(driver, spec);
+    CHECK_EQ(at_limit.harness.outcome, harness::Outcome::Passed);
+
+    spec.limits.max_virtual_time_us = UINT64_MAX;
+    const auto over_limit = harness::drive_handler_deterministically(driver, spec);
+    CHECK_EQ(over_limit.harness.outcome, harness::Outcome::Invalid);
+    CHECK_FALSE(over_limit.has_terminal);
 }
 
 TEST(harness_handler, rejects_wrong_execution_layer) {
@@ -728,13 +746,15 @@ TEST(harness_scenario, activates_rs256_policies_for_scenario_shard) {
     char token_bytes[4096]{};
     const Str token =
         fixture.sign(test::Rs256Fixture::header, test::Rs256Fixture::claims, token_bytes);
-    REQUIRE(token.len != 0);
+    REQUIRE(token.len.value() != 0);
+    i32 token_length = 0;
+    REQUIRE(token.len.to(&token_length));
     char request[8192]{};
     const int request_length = ::snprintf(request,
                                           sizeof(request),
                                           "GET /auth HTTP/1.1\r\nHost: test\r\n"
                                           "Authorization: Bearer %.*s\r\n\r\n",
-                                          static_cast<int>(token.len),
+                                          token_length,
                                           token.ptr);
     REQUIRE(request_length > 0);
     scenario.request_data = reinterpret_cast<const u8*>(request);
@@ -810,13 +830,15 @@ TEST(harness_scenario, activates_es256_policies_for_scenario_shard) {
     char token_bytes[4096]{};
     const Str kToken =
         fixture.sign(test::Es256Fixture::header, test::Es256Fixture::claims, token_bytes);
-    REQUIRE(kToken.len != 0);
+    REQUIRE(kToken.len.value() != 0);
+    i32 kToken_length = 0;
+    REQUIRE(kToken.len.to(&kToken_length));
     char request[8192]{};
     const int kRequestLength = ::snprintf(request,
                                           sizeof(request),
                                           "GET /auth HTTP/1.1\r\nHost: test\r\n"
                                           "Authorization: Bearer %.*s\r\n\r\n",
-                                          static_cast<int>(kToken.len),
+                                          kToken_length,
                                           kToken.ptr);
     REQUIRE(kRequestLength > 0);
     scenario.request_data = reinterpret_cast<const u8*>(request);
@@ -1226,6 +1248,17 @@ TEST(harness_scenario, handler_clock_and_timer_deadline_start_at_scenario_time) 
     REQUIRE(timer_result.has_terminal);
     CHECK_EQ(timer_result.terminal.status_code, 205);
     CHECK_EQ(timer_result.harness.virtual_time_us, 128456u);
+
+    scenario.now_us = u64{INT64_MAX};
+    const auto limit_result = harness::drive_scenario(scenario, spec);
+    CHECK_EQ(limit_result.harness.outcome, harness::Outcome::Failed);
+    REQUIRE(limit_result.harness.has_reached_limit);
+    CHECK_EQ(limit_result.harness.reached_limit, harness::LimitKind::VirtualDuration);
+    CHECK_EQ(limit_result.harness.virtual_time_us, u64{INT64_MAX});
+
+    ++scenario.now_us;
+    const auto invalid_clock = harness::drive_scenario(scenario, spec);
+    CHECK_EQ(invalid_clock.harness.outcome, harness::Outcome::Invalid);
     CHECK_EQ(target.destroy(), harness::CleanupOutcome::Clean);
 }
 

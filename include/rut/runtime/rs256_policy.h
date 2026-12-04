@@ -40,15 +40,15 @@ private:
     Rs256KeySet keys_;
     char issuer_[kMaxName]{};
     char audience_[kMaxName]{};
-    u32 issuer_len_ = 0;
-    u32 audience_len_ = 0;
+    i64 issuer_len_ = 0;
+    i64 audience_len_ = 0;
     char revoked_jtis_[kMaxRevokedJtis][kMaxJtiBytes]{};
-    u32 revoked_lengths_[kMaxRevokedJtis]{};
-    u32 revoked_count_ = 0;
+    i64 revoked_lengths_[kMaxRevokedJtis]{};
+    i64 revoked_count_ = 0;
     bool require_jti_ = false;
     i64 issued_after_ = 0;
     char type_bytes[kMaxJwtTypeBytes]{};
-    u32 type_length = 0;
+    i64 type_length = 0;
     Remote remote_{};
 };
 
@@ -64,15 +64,15 @@ public:
     ~Rs256Policies() { destroy(); }
     bool load(const Str* configurations, u32 count);
     bool activate(u32 shard);
-    bool verify(u32 shard,
-                Str configuration,
-                json::Document& document,
-                Str token,
-                i64 now,
-                char* payload,
-                u32 capacity,
-                u32& length,
-                u64 monotonic_ms = ~u64{0});
+    [[nodiscard]] bool verify(u32 shard,
+                              Str configuration,
+                              json::Document& document,
+                              Str token,
+                              i64 now,
+                              char* payload,
+                              i64 capacity,
+                              i64* length,
+                              u64 monotonic_ms = ~u64{0});
     // Shard maintenance only: never called from the verifier. No blocking DNS,
     // readiness waits, lazy initialization or token-triggered refresh.
     void maintain(u32 shard, u64 monotonic_ms = ~u64{0});

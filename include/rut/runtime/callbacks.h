@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/io_event.h"
@@ -8,6 +9,7 @@
 namespace rut {
 
 enum class HttpMethod : u8;
+[[nodiscard]] u8 map_log_method(HttpMethod method);
 
 struct EpollEventLoop;
 struct IoUringEventLoop;
@@ -76,9 +78,9 @@ template <typename Loop>
 void on_response_sent(void* lp, Connection& conn, IoEvent ev);
 
 template <typename Loop>
-void on_request_complete(Loop* lp, Connection& conn, u16 status, u32 resp_size);
+void on_request_complete(Loop* lp, Connection& conn, u16 status, i64 resp_size);
 template <typename Loop>
-bool client_send(Loop*, Connection&, const u8*, u32);
+[[nodiscard]] bool client_send(Loop*, Connection&, const u8*, i64);
 
 template <typename Loop>
 void on_jit_wait_send_sent(void* lp, Connection& conn, IoEvent ev);
@@ -217,14 +219,14 @@ inline bool tls_partial_initial_connect_request_owner(const Connection& conn) {
         return false;
     if (conn.req_body_mode == BodyMode::ContentLength) {
         if (!conn.req_client_has_content_length || conn.req_client_has_transfer_encoding ||
-            conn.req_content_length == 0 || conn.req_body_remaining == 0 ||
+            conn.req_content_length <= 0 || conn.req_body_remaining <= 0 ||
             conn.req_body_remaining > conn.req_content_length)
             return false;
-        const u64 body_received = static_cast<u64>(static_cast<i64>(conn.req_content_length) -
-                                                   static_cast<i64>(conn.req_body_remaining));
-        return static_cast<u64>(conn.req_initial_send_len) ==
-               static_cast<u64>(static_cast<i64>(conn.req_header_end) +
-                                static_cast<i64>(body_received));
+        const i64 body_received = conn.req_content_length - conn.req_body_remaining;
+        // The sum of the header and body can exceed u32. Compare the full i64 result.
+        if (body_received > INT64_MAX - range_int{conn.req_header_end}.to<i64>()) return false;
+        return range_int{conn.req_initial_send_len}.to<i64>() ==
+               range_int{conn.req_header_end}.to<i64>() + body_received;
     }
     // Chunked partial-send ownership needs a fresh parse of the exact captured
     // body prefix. Until that proof is available, leave it on the conservative 413 path.
@@ -400,7 +402,8 @@ extern template void on_body_send_with_early_response<IoUringEventLoop>(void*,
                                                                         IoEvent);
 
 inline u8 ascii_lower(u8 c) {
-    if (c >= 'A' && c <= 'Z') return static_cast<u8>(static_cast<i64>(c) + ('a' - 'A'));
+    range_int<'A', 'Z' + 1> uppercase;
+    if (uppercase.try_set(c)) return (uppercase + range_int<'a' - 'A', 'a' - 'A' + 1>{}).to<u8>();
     return c;
 }
 

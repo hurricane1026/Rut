@@ -87,7 +87,7 @@ Str str(const std::string& s) {
 }
 
 std::string to_string(Str s) {
-    return std::string(s.ptr, s.len);
+    return std::string(s.ptr, s.len.value());
 }
 
 // ── Subprocess helpers (adapted from tests/test_nginx_convert.cc) ─────
@@ -1543,7 +1543,7 @@ TEST(envoy_convert, api_all_capabilities_matches_golden) {
     auto lowered = lower_heap(parsed.value(), all_true);
     REQUIRE(*lowered);
     const Str golden = lit_str(kEnvoyMilestoneSGolden);
-    REQUIRE_EQ((*lowered).value().len, golden.len);
+    REQUIRE_EQ((*lowered).value().len, golden.len.value());
     CHECK((*lowered).value().view().eq(golden));
     CHECK_EQ((*lowered).value().data[(*lowered).value().len], '\0');
     CHECK_LT((*lowered).value().len, envoy::RutSource::kCapacity);
@@ -2409,7 +2409,7 @@ TEST(envoy_convert, api_forged_malformed_cluster_name_rejected) {
     auto parsed = envoy::parse_bootstrap_json(str(text), doc);
     REQUIRE(parsed);
     REQUIRE_EQ(parsed.value().clusters.len, 2u);
-    REQUIRE_EQ(parsed.value().clusters[0].name.len, 7u);  // "backend"
+    REQUIRE_EQ(parsed.value().clusters[0].name.len.value(), 7u);  // "backend"
     const envoy::RutCapabilities all_true{true, true, true};
 
     // A null-backed name, the same length as clusters[0]'s ("backend", 7
@@ -2459,7 +2459,7 @@ TEST(envoy_convert, api_forged_malformed_load_assignment_name_rejected) {
     auto parsed = envoy::parse_bootstrap_json(str(text), doc);
     REQUIRE(parsed);
     REQUIRE_EQ(parsed.value().clusters.len, 2u);
-    REQUIRE_EQ(parsed.value().clusters[1].name.len, 11u);  // "api_backend"
+    REQUIRE_EQ(parsed.value().clusters[1].name.len.value(), 11u);  // "api_backend"
     REQUIRE(parsed.value().clusters[1].load_assignment_name_present);
     const envoy::RutCapabilities all_true{true, true, true};
 
@@ -2596,7 +2596,7 @@ TEST(envoy_convert, golden_routes_a_prefix_then_root) {
     auto lowered = lower_heap(parsed.value(), all_true);
     REQUIRE(*lowered);
     const Str golden = lit_str(kEnvoyRoutesAGolden);
-    REQUIRE_EQ((*lowered).value().len, golden.len);
+    REQUIRE_EQ((*lowered).value().len, golden.len.value());
     CHECK((*lowered).value().view().eq(golden));
 }
 
@@ -2622,7 +2622,7 @@ TEST(envoy_convert, token_budget_goldens_match_the_real_lexer) {
     REQUIRE(lexed_a);
     CHECK_EQ(lexed_a.value().tokens.len, 1156u);
     CHECK_LT(lexed_a.value().tokens.len, LexedTokens::kMaxTokens);
-    CHECK_EQ(golden_a.len, 8371u);
+    CHECK_EQ(golden_a.len.value(), 8371u);
 
     const Str golden_b = lit_str(kEnvoyRoutesBGolden);
     const auto lexed_b = lex(golden_b);
@@ -2704,7 +2704,7 @@ TEST(envoy_convert, golden_routes_b_root_then_prefix) {
     auto lowered = lower_heap(parsed.value(), all_true);
     REQUIRE(*lowered);
     const Str golden = lit_str(kEnvoyRoutesBGolden);
-    REQUIRE_EQ((*lowered).value().len, golden.len);
+    REQUIRE_EQ((*lowered).value().len, golden.len.value());
     CHECK((*lowered).value().view().eq(golden));
 }
 
@@ -2734,7 +2734,7 @@ TEST(envoy_convert, shadowed_siblings_dropped_before_registration) {
     auto lowered = lower_heap(parsed.value(), all_true);
     REQUIRE(*lowered);
     const Str golden = lit_str(kEnvoyRoutesShadowedSiblingsGolden);
-    REQUIRE_EQ((*lowered).value().len, golden.len);
+    REQUIRE_EQ((*lowered).value().len, golden.len.value());
     CHECK((*lowered).value().view().eq(golden));
 
     const auto lexed = lex((*lowered).value().view());
@@ -2879,7 +2879,7 @@ TEST(envoy_convert, golden_routes_c_exact_then_root) {
     auto lowered = lower_heap(parsed.value(), all_true);
     REQUIRE(*lowered);
     const Str golden = lit_str(kEnvoyRoutesCGolden);
-    REQUIRE_EQ((*lowered).value().len, golden.len);
+    REQUIRE_EQ((*lowered).value().len, golden.len.value());
     CHECK((*lowered).value().view().eq(golden));
 }
 
@@ -2901,7 +2901,7 @@ TEST(envoy_convert, golden_routes_g_duplicate_exact_deduped) {
     auto lowered = lower_heap(parsed.value(), all_true);
     REQUIRE(*lowered);
     const Str golden = lit_str(kEnvoyRoutesCGolden);
-    REQUIRE_EQ((*lowered).value().len, golden.len);
+    REQUIRE_EQ((*lowered).value().len, golden.len.value());
     CHECK((*lowered).value().view().eq(golden));
 
     const auto lexed = lex((*lowered).value().view());
@@ -3002,7 +3002,7 @@ TEST(envoy_convert, golden_routes_f_exact_then_own_prefix_not_blocked) {
     auto lowered = lower_heap(parsed.value(), all_true);
     REQUIRE(*lowered);
     const Str golden = lit_str(kEnvoyRoutesFGolden);
-    REQUIRE_EQ((*lowered).value().len, golden.len);
+    REQUIRE_EQ((*lowered).value().len, golden.len.value());
     CHECK((*lowered).value().view().eq(golden));
     const std::string out = to_string((*lowered).value().view());
     CHECK(out.find("route exact \"/api\"") == std::string::npos);

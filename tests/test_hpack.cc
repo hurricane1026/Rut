@@ -21,45 +21,45 @@ bool bytes_eq(const u8* a, const u8* b, u32 n) {
 TEST(hpack_int, c1_1_small_value_5bit) {
     // C.1.1: 10 encoded with a 5-bit prefix fits in the prefix → 0x0a.
     u8 buf[8];
-    u32 n = hpack::encode_integer(buf, 10, 5, 0x00);
+    i64 n = hpack::encode_integer(buf, 10, 5, 0x00);
     CHECK_EQ(n, 1u);
     CHECK_EQ(buf[0], 0x0a);
-    u32 v = 0;
-    CHECK_EQ(hpack::decode_integer(buf, n, 5, &v), 1u);
+    i64 v = 0;
+    CHECK_EQ(hpack::decode_u32_integer(buf, n, 5, &v), 1u);
     CHECK_EQ(v, 10u);
 }
 
 TEST(hpack_int, c1_2_multibyte_5bit) {
     // C.1.2: 1337 with a 5-bit prefix → 0x1f 0x9a 0x0a.
     u8 buf[8];
-    u32 n = hpack::encode_integer(buf, 1337, 5, 0x00);
+    i64 n = hpack::encode_integer(buf, 1337, 5, 0x00);
     CHECK_EQ(n, 3u);
     const u8 want[] = {0x1f, 0x9a, 0x0a};
     CHECK(bytes_eq(buf, want, 3));
-    u32 v = 0;
-    CHECK_EQ(hpack::decode_integer(buf, n, 5, &v), 3u);
+    i64 v = 0;
+    CHECK_EQ(hpack::decode_u32_integer(buf, n, 5, &v), 3u);
     CHECK_EQ(v, 1337u);
 }
 
 TEST(hpack_int, c1_3_full_byte_prefix) {
     // C.1.3: 42 with an 8-bit prefix → 0x2a.
     u8 buf[8];
-    u32 n = hpack::encode_integer(buf, 42, 8, 0x00);
+    i64 n = hpack::encode_integer(buf, 42, 8, 0x00);
     CHECK_EQ(n, 1u);
     CHECK_EQ(buf[0], 0x2a);
-    u32 v = 0;
-    CHECK_EQ(hpack::decode_integer(buf, n, 8, &v), 1u);
+    i64 v = 0;
+    CHECK_EQ(hpack::decode_u32_integer(buf, n, 8, &v), 1u);
     CHECK_EQ(v, 42u);
 }
 
 TEST(hpack_int, prefix_flag_bits_preserved) {
     // The high (8 - prefix_bits) bits carry representation flags untouched.
     u8 buf[8];
-    u32 n = hpack::encode_integer(buf, 2, 6, 0xc0);
+    i64 n = hpack::encode_integer(buf, 2, 6, 0xc0);
     CHECK_EQ(n, 1u);
     CHECK_EQ(buf[0], 0xc2);
-    u32 v = 0;
-    CHECK_EQ(hpack::decode_integer(buf, n, 6, &v), 1u);
+    i64 v = 0;
+    CHECK_EQ(hpack::decode_u32_integer(buf, n, 6, &v), 1u);
     CHECK_EQ(v, 2u);
 }
 
@@ -67,9 +67,9 @@ TEST(hpack_int, roundtrip_boundaries) {
     const u32 vals[] = {0, 30, 31, 32, 127, 128, 16383, 16384, 0xfffffffeu, 0xffffffffu};
     for (u32 k = 0; k < sizeof(vals) / sizeof(vals[0]); k++) {
         u8 buf[8];
-        u32 n = hpack::encode_integer(buf, vals[k], 5, 0x00);
-        u32 v = 0;
-        CHECK_EQ(hpack::decode_integer(buf, n, 5, &v), n);
+        i64 n = hpack::encode_integer(buf, vals[k], 5, 0x00);
+        i64 v = 0;
+        CHECK_EQ(hpack::decode_u32_integer(buf, n, 5, &v), n);
         CHECK_EQ(v, vals[k]);
     }
 }
@@ -77,15 +77,43 @@ TEST(hpack_int, roundtrip_boundaries) {
 TEST(hpack_int, decode_truncated_is_error) {
     // First octet says "continuation follows" but no more bytes.
     u8 buf[1] = {0x1f};
-    u32 v = 0;
-    CHECK_EQ(hpack::decode_integer(buf, 1, 5, &v), 0u);
+    i64 v = 0;
+    CHECK_EQ(hpack::decode_u32_integer(buf, 1, 5, &v), 0u);
+}
+
+TEST(hpack_int, rejects_invalid_prefix_width_without_publishing) {
+    const u8 invalid_widths[] = {0, 9, 64, 255};
+    for (const u8 width : invalid_widths) {
+        u8 bytes[6] = {42};
+        i64 value = 123;
+        CHECK_EQ(hpack::decode_u32_integer(bytes, sizeof(bytes), width, &value), 0u);
+        CHECK_EQ(value, 123u);
+        CHECK_EQ(hpack::encode_integer(bytes, 1, width, 0), 0u);
+        CHECK_EQ(bytes[0], 42);
+    }
+}
+
+TEST(hpack_int, encode_rejects_out_of_range_value_without_writes) {
+    u8 output[8] = {0x5a};
+    CHECK_EQ(hpack::encode_integer(output, -1, 5, 0), 0);
+    CHECK_EQ(
+        hpack::encode_integer(output, (range_int{UINT32_MAX} + range_constant<1>()).value(), 5, 0),
+        0);
+    CHECK_EQ(output[0], 0x5a);
+}
+
+TEST(hpack_int, negative_length_preserves_output) {
+    const u8 input[] = {42};
+    i64 value = 123;
+    CHECK_EQ(hpack::decode_u32_integer(input, -1, 5, &value), 0);
+    CHECK_EQ(value, 123);
 }
 
 TEST(hpack_int, decode_overflow_is_error) {
     // A continuation that pushes the value past 32 bits must fail.
     u8 buf[] = {0x1f, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10};
-    u32 v = 0;
-    CHECK_EQ(hpack::decode_integer(buf, sizeof(buf), 5, &v), 0u);
+    i64 v = 0;
+    CHECK_EQ(hpack::decode_u32_integer(buf, sizeof(buf), 5, &v), 0u);
 }
 
 // === Huffman (RFC 7541 §5.2 / App. B, examples C.4 / C.6) ===
@@ -96,9 +124,9 @@ TEST(hpack_huffman, every_symbol_roundtrips) {
     for (u32 s = 0; s < 256; s++) {
         const u8 in = static_cast<u8>(s);
         u8 enc[8];
-        u32 n = hpack::huffman_encode(enc, &in, 1);
+        i64 n = hpack::huffman_encode(enc, &in, 1);
         u8 dec[8];
-        i32 d = hpack::huffman_decode(dec, sizeof(dec), enc, n);
+        i64 d = hpack::huffman_decode(dec, sizeof(dec), enc, n);
         CHECK_EQ(d, 1);
         CHECK_EQ(dec[0], in);
     }
@@ -108,15 +136,15 @@ TEST(hpack_huffman, all_bytes_stream_roundtrips) {
     u8 all[256];
     for (u32 i = 0; i < 256; i++) all[i] = static_cast<u8>(i);
     u8 enc[1024];
-    u32 n = hpack::huffman_encode(enc, all, 256);
+    i64 n = hpack::huffman_encode(enc, all, 256);
     u8 dec[256];
-    i32 d = hpack::huffman_decode(dec, sizeof(dec), enc, n);
+    i64 d = hpack::huffman_decode(dec, sizeof(dec), enc, n);
     CHECK_EQ(d, 256);
     CHECK(bytes_eq(dec, all, 256));
 }
 
 TEST(hpack_huffman, bounded_header_block_length_uses_full_bit_count) {
-    constexpr i64 kMaxInput = static_cast<i64>(~u32{0});
+    constexpr i64 kMaxInput = i64{~u32{0}};
     constexpr i64 kMaxBits = kMaxInput * 30;
     static_assert(kMaxBits < 0x7fffffffffffffffLL);
     static_assert(hpack::huffman_encoded_bytes_from_bits(kMaxBits) > kMaxInput);
@@ -130,11 +158,11 @@ TEST(hpack_huffman, rfc_c4_1_www_example_com) {
     const char* s = "www.example.com";
     const u8 want[] = {0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff};
     u8 enc[32];
-    u32 n = hpack::huffman_encode(enc, reinterpret_cast<const u8*>(s), 15);
+    i64 n = hpack::huffman_encode(enc, reinterpret_cast<const u8*>(s), 15);
     CHECK_EQ(n, sizeof(want));
     CHECK(bytes_eq(enc, want, n));
     u8 dec[32];
-    i32 d = hpack::huffman_decode(dec, sizeof(dec), want, sizeof(want));
+    i64 d = hpack::huffman_decode(dec, sizeof(dec), want, sizeof(want));
     CHECK_EQ(d, 15);
     CHECK(bytes_eq(dec, reinterpret_cast<const u8*>(s), 15));
 }
@@ -143,7 +171,7 @@ TEST(hpack_huffman, rfc_c4_2_no_cache) {
     const char* s = "no-cache";
     const u8 want[] = {0xa8, 0xeb, 0x10, 0x64, 0x9c, 0xbf};
     u8 enc[16];
-    u32 n = hpack::huffman_encode(enc, reinterpret_cast<const u8*>(s), 8);
+    i64 n = hpack::huffman_encode(enc, reinterpret_cast<const u8*>(s), 8);
     CHECK_EQ(n, sizeof(want));
     CHECK(bytes_eq(enc, want, n));
 }
@@ -152,13 +180,26 @@ TEST(hpack_huffman, rfc_c6_1_private) {
     const char* s = "private";
     const u8 want[] = {0xae, 0xc3, 0x77, 0x1a, 0x4b};
     u8 enc[16];
-    u32 n = hpack::huffman_encode(enc, reinterpret_cast<const u8*>(s), 7);
+    i64 n = hpack::huffman_encode(enc, reinterpret_cast<const u8*>(s), 7);
     CHECK_EQ(n, sizeof(want));
     CHECK(bytes_eq(enc, want, n));
     u8 dec[16];
-    i32 d = hpack::huffman_decode(dec, sizeof(dec), want, sizeof(want));
+    i64 d = hpack::huffman_decode(dec, sizeof(dec), want, sizeof(want));
     CHECK_EQ(d, 7);
     CHECK(bytes_eq(dec, reinterpret_cast<const u8*>(s), 7));
+}
+
+TEST(hpack_huffman, invalid_signed_spans_are_rejected_before_access) {
+    u8 byte = 0x5a;
+    CHECK_EQ(hpack::huffman_encoded_len(&byte, -1), -1);
+    CHECK_EQ(hpack::huffman_encoded_len(&byte, INT64_MAX), -1);
+    CHECK_EQ(hpack::huffman_encode(&byte, &byte, -1), -1);
+    CHECK_EQ(hpack::huffman_encode(&byte, &byte, INT64_MAX), -1);
+    CHECK_EQ(hpack::huffman_decode(&byte, -1, &byte, 1), -1);
+    CHECK_EQ(hpack::huffman_decode(&byte, 1, &byte, -1), -1);
+    CHECK_EQ(byte, 0x5a);
+    CHECK_EQ(hpack::huffman_encode(nullptr, nullptr, 0), 0);
+    CHECK_EQ(hpack::huffman_decode(nullptr, 0, nullptr, 0), 0);
 }
 
 TEST(hpack_huffman, decode_eos_symbol_is_error) {
@@ -177,13 +218,23 @@ TEST(hpack_huffman, decode_overflow_is_error) {
 
 // === String literals (RFC 7541 §5.2) ===
 
+TEST(hpack_string, encode_rejects_out_of_range_length_without_writes) {
+    u8 output[4] = {0x5a, 0x5a, 0x5a, 0x5a};
+    const u8 input = 0;
+    CHECK_EQ(hpack::encode_string(output, &input, -1), 0);
+    CHECK_EQ(
+        hpack::encode_string(output, &input, (range_int{UINT32_MAX} + range_constant<1>()).value()),
+        0);
+    for (u8 value : output) CHECK_EQ(value, 0x5a);
+}
+
 TEST(hpack_string, plain_roundtrip) {
     const char* s = "custom-key";
     u8 enc[32];
     u32 n = hpack::encode_string(enc, reinterpret_cast<const u8*>(s), 10);
     u8 out[32];
-    u32 out_len = 0;
-    u32 consumed = hpack::decode_string(enc, n, out, sizeof(out), &out_len);
+    i64 out_len = 0;
+    i64 consumed = hpack::decode_string(enc, n, out, sizeof(out), &out_len);
     CHECK_EQ(consumed, n);
     CHECK_EQ(out_len, 10u);
     CHECK(bytes_eq(out, reinterpret_cast<const u8*>(s), 10));
@@ -208,17 +259,35 @@ TEST(hpack_string, chooses_huffman_when_shorter) {
     CHECK_EQ(enc[0] & 0x7f, 12u);  // Huffman length
     CHECK_EQ(n, 13u);              // 1 header + 12 payload
     u8 out[32];
-    u32 out_len = 0;
+    i64 out_len = 0;
     CHECK_EQ(hpack::decode_string(enc, n, out, sizeof(out), &out_len), n);
     CHECK_EQ(out_len, 15u);
     CHECK(bytes_eq(out, reinterpret_cast<const u8*>(s), 15));
+}
+
+TEST(hpack_string, chooses_plain_when_huffman_length_ties) {
+    const u8 input[] = {'a'};
+    u8 encoded[2] = {};
+    CHECK_EQ(hpack::encode_string(encoded, input, 1), 2);
+    CHECK_EQ(encoded[0], 1);
+    CHECK_EQ(encoded[1], 'a');
+}
+
+TEST(hpack_string, negative_spans_preserve_output) {
+    const u8 input[] = {1, 'a'};
+    u8 output[] = {0x5a};
+    i64 length = 123;
+    CHECK_EQ(hpack::decode_string(input, -1, output, 1, &length), 0);
+    CHECK_EQ(hpack::decode_string(input, 2, output, -1, &length), 0);
+    CHECK_EQ(length, 123);
+    CHECK_EQ(output[0], 0x5a);
 }
 
 TEST(hpack_string, decode_truncated_payload_is_error) {
     // Header claims length 5 but only 2 payload bytes follow.
     const u8 buf[] = {0x05, 'a', 'b'};
     u8 out[16];
-    u32 out_len = 0;
+    i64 out_len = 0;
     CHECK_EQ(hpack::decode_string(buf, sizeof(buf), out, sizeof(out), &out_len), 0u);
 }
 
@@ -238,6 +307,27 @@ Str cstr(const char* s) {
 }
 }  // namespace
 
+TEST(hpack_decode, signed_bounds_reject_before_publishing_count) {
+    hpack::DynamicTable dyn;
+    dyn.init(4096);
+    const u8 block[] = {0x82};
+    u8 output[16]{};
+    hpack::Header headers[1]{};
+    i64 count = 77;
+    CHECK_FALSE(
+        hpack::decode_header_block(dyn, block, -1, output, sizeof(output), headers, 1, &count));
+    CHECK_EQ(count, 77);
+    CHECK_FALSE(
+        hpack::decode_header_block(dyn, block, sizeof(block), output, -1, headers, 1, &count));
+    CHECK_EQ(count, 77);
+    CHECK_FALSE(hpack::decode_header_block(
+        dyn, block, sizeof(block), output, sizeof(output), headers, -1, &count));
+    CHECK_EQ(count, 77);
+    REQUIRE(hpack::decode_header_block(
+        dyn, block, sizeof(block), output, sizeof(output), headers, 1, &count));
+    CHECK_EQ(count, 1);
+}
+
 TEST(hpack_decode, c2_1_literal_incremental) {
     // C.2.1: custom-key: custom-header, added to the dynamic table.
     const u8 block[] = {0x40, 0x0a, 'c', 'u', 's', 't', 'o', 'm', '-', 'k', 'e', 'y', 0x0d,
@@ -246,7 +336,7 @@ TEST(hpack_decode, c2_1_literal_incremental) {
     dyn.init(4096);
     u8 out[256];
     hpack::Header hs[8];
-    u32 n = 0;
+    i64 n = 0;
     REQUIRE(hpack::decode_header_block(dyn, block, sizeof(block), out, sizeof(out), hs, 8, &n));
     CHECK_EQ(n, 1u);
     CHECK(hdr_is(hs[0], "custom-key", "custom-header"));
@@ -261,7 +351,7 @@ TEST(hpack_decode, c2_4_indexed) {
     dyn.init(4096);
     u8 out[64];
     hpack::Header hs[4];
-    u32 n = 0;
+    i64 n = 0;
     REQUIRE(hpack::decode_header_block(dyn, block, sizeof(block), out, sizeof(out), hs, 4, &n));
     CHECK_EQ(n, 1u);
     CHECK(hdr_is(hs[0], ":method", "GET"));
@@ -274,7 +364,7 @@ TEST(hpack_decode, c3_request_sequence_shared_context) {
     dyn.init(4096);
     u8 out[512];
     hpack::Header hs[16];
-    u32 n = 0;
+    i64 n = 0;
 
     // C.3.1
     const u8 b1[] = {0x82, 0x86, 0x84, 0x41, 0x0f, 'w', 'w', 'w', '.', 'e',
@@ -319,7 +409,7 @@ TEST(hpack_decode, huffman_literal_value) {
     dyn.init(4096);
     u8 out[64];
     hpack::Header hs[4];
-    u32 n = 0;
+    i64 n = 0;
     REQUIRE(hpack::decode_header_block(dyn, block, sizeof(block), out, sizeof(out), hs, 4, &n));
     CHECK_EQ(n, 1u);
     CHECK(hdr_is(hs[0], ":authority", "www.example.com"));
@@ -330,7 +420,7 @@ TEST(hpack_decode, size_update_evicts) {
     dyn.init(4096);
     u8 out[256];
     hpack::Header hs[4];
-    u32 n = 0;
+    i64 n = 0;
     // Add custom-key: custom-header (size 55).
     const u8 add[] = {0x40, 0x0a, 'c', 'u', 's', 't', 'o', 'm', '-', 'k', 'e', 'y', 0x0d,
                       'c',  'u',  's', 't', 'o', 'm', '-', 'h', 'e', 'a', 'd', 'e', 'r'};
@@ -348,7 +438,7 @@ TEST(hpack_decode, eviction_drops_oldest) {
     dyn.init(60);  // room for one ~55-octet entry
     u8 out[256];
     hpack::Header hs[4];
-    u32 n = 0;
+    i64 n = 0;
     const u8 a[] = {0x40, 0x0a, 'c', 'u', 's', 't', 'o', 'm', '-', 'k', 'e', 'y', 0x0d,
                     'c',  'u',  's', 't', 'o', 'm', '-', 'h', 'e', 'a', 'd', 'e', 'r'};  // 55
     REQUIRE(hpack::decode_header_block(dyn, a, sizeof(a), out, sizeof(out), hs, 4, &n));
@@ -370,7 +460,7 @@ TEST(hpack_decode, bad_index_is_error) {
     dyn.init(4096);
     u8 out[64];
     hpack::Header hs[4];
-    u32 n = 0;
+    i64 n = 0;
     const u8 block[] = {0xff, 0x00};  // indexed, index 62 with empty dynamic table
     CHECK_FALSE(hpack::decode_header_block(dyn, block, sizeof(block), out, sizeof(out), hs, 4, &n));
 }
@@ -390,7 +480,7 @@ TEST(hpack_encode, roundtrip_static_name) {
     dyn.init(4096);
     u8 dbuf[64];
     hpack::Header hs[4];
-    u32 c = 0;
+    i64 c = 0;
     REQUIRE(hpack::decode_header_block(dyn, out, n, dbuf, sizeof(dbuf), hs, 4, &c));
     CHECK_EQ(c, 1u);
     CHECK(hdr_is(hs[0], ":path", "/sample/path"));
@@ -403,7 +493,7 @@ TEST(hpack_encode, roundtrip_literal_name_and_value) {
     dyn.init(4096);
     u8 dbuf[64];
     hpack::Header hs[4];
-    u32 c = 0;
+    i64 c = 0;
     REQUIRE(hpack::decode_header_block(dyn, out, n, dbuf, sizeof(dbuf), hs, 4, &c));
     CHECK_EQ(c, 1u);
     CHECK(hdr_is(hs[0], "x-custom", "a-value"));
@@ -463,7 +553,7 @@ TEST(hpack_fuzz, encode_decode_roundtrip) {
 
         hpack::DynamicTable dyn;
         dyn.init(4096);
-        u32 dn = 0;
+        i64 dn = 0;
         REQUIRE(hpack::decode_header_block(dyn, block, bp, scratch, sizeof(scratch), out, 64, &dn));
         REQUIRE(dn == nh);
         for (u32 i = 0; i < nh; i++) {
@@ -485,7 +575,7 @@ TEST(hpack_encoder, dynamic_indexing_roundtrip) {
     u8 block[256];
     u8 scratch[256];
     hpack::Header out[8];
-    u32 n = 0;
+    i64 n = 0;
 
     // First occurrence: literal with incremental indexing → added to both tables.
     u32 b1 = enc.encode(block, cstr("custom-key"), cstr("custom-value"));
@@ -501,6 +591,19 @@ TEST(hpack_encoder, dynamic_indexing_roundtrip) {
     CHECK(hdr_is(out[0], "custom-key", "custom-value"));
 }
 
+TEST(hpack_encoder, rejects_inconsistent_eviction_counters) {
+    hpack::Encoder enc;
+    enc.init(4096);
+    u8 block[256];
+    REQUIRE(enc.encode(block, cstr("custom-key"), cstr("custom-value")) > 0);
+    enc.dyn.byte_used = 0;
+
+    CHECK_FALSE(enc.set_table_size(0));
+    CHECK_EQ(enc.dyn.nent, 1u);
+    CHECK_EQ(enc.dyn.max_size, 4096u);
+    CHECK_EQ(enc.emit_pending_size_update(block), 0u);
+}
+
 // A shrink-then-grow between header blocks (e.g. peer SETTINGS 0 then 4096) must
 // signal the SMALLEST size first (RFC 7541 §4.2), so the decoder evicts in
 // lockstep — signalling only the final size would leave the decoder's entries in
@@ -513,7 +616,7 @@ TEST(hpack_encoder, shrink_then_grow_signals_minimum_size) {
     u8 block[256];
     u8 scratch[256];
     hpack::Header out[8];
-    u32 n = 0;
+    i64 n = 0;
 
     // Round-trip a field so BOTH tables hold one dynamic entry.
     u32 b = enc.encode(block, cstr("custom-key"), cstr("custom-value"));
@@ -522,19 +625,22 @@ TEST(hpack_encoder, shrink_then_grow_signals_minimum_size) {
     CHECK_EQ(dec.nent, 1u);
 
     // Peer shrinks the table to 0 then back to 4096 before the next block.
-    enc.set_table_size(0);
+    CHECK(enc.set_table_size(0));
     CHECK_EQ(enc.dyn.nent, 0u);  // encoder evicted at the shrink
-    enc.set_table_size(4096);
+    CHECK(enc.set_table_size(4096));
 
     // The next block leads with the size updates. A correct encoder signals 0
     // first (decoder evicts its entry) then 4096; signalling only 4096 would
     // leave dec.nent == 1 and desync.
-    u32 bp = enc.emit_pending_size_update(block);
+    i64 bp = enc.emit_pending_size_update(block);
     REQUIRE(bp >= 2u);                // two §6.3 updates: 0 then 4096
     CHECK_EQ(block[0] & 0xe0, 0x20);  // first instruction is a size update
     bp += enc.encode(block + bp, cstr(":status"), cstr("200"));
     n = 0;
-    REQUIRE(hpack::decode_header_block(dec, block, bp, scratch, sizeof(scratch), out, 8, &n));
+    u32 encoded_len;
+    REQUIRE(range_int{bp}.to(&encoded_len));
+    REQUIRE(
+        hpack::decode_header_block(dec, block, encoded_len, scratch, sizeof(scratch), out, 8, &n));
     CHECK_EQ(n, 1u);
     CHECK(hdr_is(out[0], ":status", "200"));
     CHECK_EQ(dec.nent, 0u);         // decoder evicted at the signalled shrink
@@ -544,17 +650,27 @@ TEST(hpack_encoder, shrink_then_grow_signals_minimum_size) {
 // A peer that advertises a smaller SETTINGS_HEADER_TABLE_SIZE must make the
 // encoder (a) cap its dynamic table, (b) lead the next block with a §6.3 size
 // update, and (c) stay in sync with a decoder bounded to the same size.
+TEST(hpack_encoder, invalid_table_size_preserves_state) {
+    hpack::Encoder enc;
+    enc.init(4096);
+    u8 original[sizeof(enc)];
+    __builtin_memcpy(original, &enc, sizeof(enc));
+    CHECK_FALSE(enc.set_table_size(-1));
+    CHECK_FALSE(enc.set_table_size((range_int{UINT32_MAX} + range_constant<1>()).value()));
+    CHECK_EQ(__builtin_memcmp(original, &enc, sizeof(enc)), 0);
+}
+
 TEST(hpack_encoder, honors_peer_table_size_with_size_update) {
     hpack::Encoder enc;
     enc.init(4096);
     // Index a field so the table is non-empty before the shrink.
     u8 warm[256];
-    enc.encode(warm, cstr("custom-key"), cstr("custom-value"));
+    REQUIRE(enc.encode(warm, cstr("custom-key"), cstr("custom-value")) > 0);
     CHECK_EQ(enc.dyn.nent, 1u);
 
     // Peer shrinks the table to 0 → no dynamic entries may survive, and a size
     // update must be armed.
-    enc.set_table_size(0);
+    CHECK(enc.set_table_size(0));
     CHECK_EQ(enc.dyn.max_size, 0u);
     CHECK_EQ(enc.dyn.nent, 0u);  // everything evicted
     CHECK_EQ(enc.pending_size_update, 0);
@@ -564,20 +680,23 @@ TEST(hpack_encoder, honors_peer_table_size_with_size_update) {
     hpack::DynamicTable dec;
     dec.init(0);
     u8 block[256];
-    u32 bp = enc.emit_pending_size_update(block);
+    i64 bp = enc.emit_pending_size_update(block);
     REQUIRE(bp >= 1u);
     CHECK_EQ(block[0] & 0xe0, 0x20);        // 001xxxxx
     CHECK_EQ(enc.pending_size_update, -1);  // disarmed after emit
     bp += enc.encode(block + bp, cstr(":status"), cstr("200"));
     u8 scratch[256];
     hpack::Header out[8];
-    u32 n = 0;
-    REQUIRE(hpack::decode_header_block(dec, block, bp, scratch, sizeof(scratch), out, 8, &n));
+    i64 n = 0;
+    u32 encoded_len;
+    REQUIRE(range_int{bp}.to(&encoded_len));
+    REQUIRE(
+        hpack::decode_header_block(dec, block, encoded_len, scratch, sizeof(scratch), out, 8, &n));
     CHECK_EQ(n, 1u);
     CHECK(hdr_is(out[0], ":status", "200"));
 
     // An unchanged advertisement arms nothing (no spurious updates per SETTINGS).
-    enc.set_table_size(0);
+    CHECK(enc.set_table_size(0));
     CHECK_EQ(enc.pending_size_update, -1);
 }
 
@@ -612,7 +731,7 @@ TEST(hpack_encoder, sequence_stays_in_sync_with_decoder) {
 
         u8 scratch[1024];
         hpack::Header out[16];
-        u32 n = 0;
+        i64 n = 0;
         REQUIRE(hpack::decode_header_block(dec, block, bp, scratch, sizeof(scratch), out, 16, &n));
         REQUIRE(n == 4u);
         for (u32 i = 0; i < 4; i++) {
@@ -621,6 +740,148 @@ TEST(hpack_encoder, sequence_stays_in_sync_with_decoder) {
         }
     }
     CHECK(last_size < first_size);  // dynamic indexing compressed the repeats
+}
+
+TEST(hpack_encoder, oversized_entry_clears_table_and_keeps_peer_in_sync) {
+    hpack::Encoder enc;
+    enc.init(4096);
+    hpack::DynamicTable dec;
+    dec.init(4096);
+    u8 block[20000];
+    u8 scratch[12000];
+    hpack::Header out[8];
+    i64 n = 0;
+
+    // Seed both sides so that clearing can be checked through the old dynamic
+    // index as well as through the table counters.
+    i64 warm = enc.encode(block, cstr("seed"), cstr("entry"));
+    REQUIRE(warm > 0);
+    REQUIRE(hpack::decode_header_block(dec, block, warm, scratch, sizeof(scratch), out, 8, &n));
+    CHECK_EQ(enc.dyn.nent, 1u);
+    CHECK_EQ(dec.nent, 1u);
+
+    static char huge_name[5000];
+    static char huge_value[5000];
+    for (u32 i = 0; i < sizeof(huge_name); ++i) huge_name[i] = 'n';
+    for (u32 i = 0; i < sizeof(huge_value); ++i) huge_value[i] = 'v';
+    const Str huge_name_view{huge_name, sizeof(huge_name)};
+    const Str huge_value_view{huge_value, sizeof(huge_value)};
+
+    const i64 encoded = enc.encode(block, huge_name_view, huge_value_view);
+    REQUIRE(encoded > 0);
+    CHECK_EQ(enc.dyn.nent, 0u);
+    CHECK_EQ(enc.dyn.byte_used, 0u);
+    CHECK_EQ(enc.dyn.table_size, 0u);
+    CHECK_EQ(enc.dyn.max_size, 4096u);
+    REQUIRE(hpack::decode_header_block(dec, block, encoded, scratch, sizeof(scratch), out, 8, &n));
+    CHECK_EQ(n, 1u);
+    CHECK(out[0].name.eq(huge_name_view));
+    CHECK(out[0].value.eq(huge_value_view));
+    CHECK_EQ(dec.nent, 0u);
+    CHECK_EQ(dec.byte_used, 0u);
+    CHECK_EQ(dec.table_size, 0u);
+    CHECK_EQ(dec.max_size, 4096u);
+
+    // The seeded entry must not remain addressable after the clear.  A new
+    // entry can still be indexed immediately, proving both sides recovered.
+    const u8 old_index[] = {0xbe};  // static-count + first dynamic entry
+    CHECK_FALSE(hpack::decode_header_block(
+        dec, old_index, sizeof(old_index), scratch, sizeof(scratch), out, 8, &n));
+    const i64 after = enc.encode(block, cstr("after"), cstr("clear"));
+    REQUIRE(after > 0);
+    REQUIRE(hpack::decode_header_block(dec, block, after, scratch, sizeof(scratch), out, 8, &n));
+    CHECK_EQ(dec.nent, 1u);
+    const i64 indexed = enc.encode(block, cstr("after"), cstr("clear"));
+    CHECK_EQ(indexed, 1);
+    REQUIRE(hpack::decode_header_block(dec, block, indexed, scratch, sizeof(scratch), out, 8, &n));
+    CHECK(hdr_is(out[0], "after", "clear"));
+}
+
+TEST(hpack_encoder, oversized_entry_exact_table_boundary) {
+    hpack::Encoder enc;
+    enc.init(4096);
+    hpack::DynamicTable dec;
+    dec.init(4096);
+    u8 block[12000];
+    u8 scratch[5000];
+    hpack::Header out[4];
+    i64 n = 0;
+    static char name[4001];
+    static char value[64];
+    for (u32 i = 0; i < 4001; ++i) name[i] = 'n';
+    for (u32 i = 0; i < sizeof(value); ++i) value[i] = 'v';
+
+    // 4000 + 64 + 32 == the negotiated table size: it fits exactly.
+    const Str exact_name{name, 4000};
+    const Str exact_value{value, sizeof(value)};
+    const i64 exact = enc.encode(block, exact_name, exact_value);
+    REQUIRE(exact > 0);
+    REQUIRE(hpack::decode_header_block(dec, block, exact, scratch, sizeof(scratch), out, 4, &n));
+    CHECK_EQ(enc.dyn.nent, 1u);
+    CHECK_EQ(enc.dyn.table_size, 4096u);
+    CHECK_EQ(dec.nent, 1u);
+    CHECK_EQ(dec.table_size, 4096u);
+
+    // Adding one payload byte makes a valid entry larger than the table.  It
+    // must clear and succeed, rather than fail the whole header block.
+    const Str one_over{name, 4001};
+    const i64 oversized = enc.encode(block, one_over, exact_value);
+    REQUIRE(oversized > 0);
+    REQUIRE(
+        hpack::decode_header_block(dec, block, oversized, scratch, sizeof(scratch), out, 4, &n));
+    CHECK_EQ(enc.dyn.nent, 0u);
+    CHECK_EQ(dec.nent, 0u);
+    CHECK_EQ(enc.dyn.max_size, 4096u);
+    CHECK_EQ(dec.max_size, 4096u);
+}
+
+TEST(hpack_encoder, oversized_value_clears_table_and_roundtrips) {
+    hpack::Encoder enc;
+    enc.init(4096);
+    hpack::DynamicTable dec;
+    dec.init(4096);
+    u8 block[12000];
+    u8 scratch[6000];
+    hpack::Header out[4];
+    i64 n = 0;
+
+    i64 warm = enc.encode(block, cstr("seed"), cstr("entry"));
+    REQUIRE(warm > 0);
+    REQUIRE(hpack::decode_header_block(dec, block, warm, scratch, sizeof(scratch), out, 4, &n));
+    CHECK_EQ(enc.dyn.nent, 1u);
+    CHECK_EQ(dec.nent, 1u);
+
+    static char huge_value[5000];
+    for (u32 i = 0; i < sizeof(huge_value); ++i) huge_value[i] = 'v';
+    const Str small_name = cstr("small-name");
+    const Str oversized_value{huge_value, sizeof(huge_value)};
+    const i64 encoded = enc.encode(block, small_name, oversized_value);
+    REQUIRE(encoded > 0);
+    CHECK_EQ(enc.dyn.nent, 0u);
+    CHECK_EQ(enc.dyn.byte_used, 0u);
+    CHECK_EQ(enc.dyn.table_size, 0u);
+    CHECK_EQ(enc.dyn.max_size, 4096u);
+    REQUIRE(hpack::decode_header_block(dec, block, encoded, scratch, sizeof(scratch), out, 4, &n));
+    CHECK_EQ(n, 1u);
+    CHECK(out[0].name.eq(small_name));
+    CHECK(out[0].value.eq(oversized_value));
+    CHECK_EQ(dec.nent, 0u);
+    CHECK_EQ(dec.byte_used, 0u);
+    CHECK_EQ(dec.table_size, 0u);
+    CHECK_EQ(dec.max_size, 4096u);
+}
+
+TEST(hpack_encoder, malformed_carrier_does_not_mutate_dynamic_table) {
+    hpack::Encoder enc;
+    enc.init(4096);
+    u8 block[256];
+    REQUIRE(enc.encode(block, cstr("seed"), cstr("entry")) > 0);
+    u8 before[sizeof(enc.dyn)];
+    __builtin_memcpy(before, &enc.dyn, sizeof(before));
+
+    CHECK_EQ(enc.encode(block, Str{nullptr, 1}, cstr("value")), -1);
+    CHECK(bytes_eq(before, reinterpret_cast<const u8*>(&enc.dyn), sizeof(before)));
+    CHECK_EQ(hpack::encode_header(block, Str{nullptr, 1}, cstr("value")), -1);
 }
 
 int main(int argc, char** argv) {

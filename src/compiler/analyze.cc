@@ -2,6 +2,7 @@
 
 #include "rut/common/http_header_validation.h"
 #include "rut/common/http_query.h"
+#include "rut/common/range_int.h"
 #include "rut/common/route_host.h"
 #include "rut/common/shard_limits.h"
 #include "rut/common/types.h"
@@ -59,14 +60,11 @@ namespace {
 // single-threaded per shard.
 static thread_local HirGeneratedNames** g_analyze_owned_buffers = nullptr;
 
-struct GeneratedNameSegment {
-    const char* ptr;
-    u32 len;
-};
+using GeneratedNameSegment = Str;
 
-static FrontendResult<Str> store_generated_name(HirGeneratedNames*& store,
-                                                const GeneratedNameSegment* segments,
-                                                u32 segment_count);
+[[nodiscard]] static FrontendResult<Str> store_generated_name(HirGeneratedNames** store_ptr,
+                                                              const GeneratedNameSegment* segments,
+                                                              i64 segment_count);
 
 struct ScopedAnalyzeOwnedBuffers {
     HirGeneratedNames** previous;
@@ -81,28 +79,30 @@ struct ScopedAnalyzeOwnedBuffers {
 // outlives the source AstFile and any HirModule copy.
 static FrontendResult<Str> intern_owned_response_body(Str body) {
     if (g_analyze_owned_buffers == nullptr || body.ptr == nullptr) return body;
-    const GeneratedNameSegment segment{body.ptr, body.len};
-    return store_generated_name(*g_analyze_owned_buffers, &segment, 1);
+    const GeneratedNameSegment segment = body;
+    return store_generated_name(g_analyze_owned_buffers, &segment, 1);
 }
 
 // Store analyzer-generated string bytes in the shared, refcounted HIR store.
 // A plain HirModule::owned_strings entry is destroyed with an imported module
 // before the copied HIR is lowered, leaving any Str view dangling.
 static FrontendResult<Str> intern_analysis_string(const HirModule& mod, std::string value) {
+    Str value_view;
+    if (!Str::try_make(value.data(), value.size(), &value_view))
+        return frontend_error(FrontendError::OutOfMemory, {});
     if (g_analyze_owned_buffers == nullptr) {
         auto& storage = const_cast<HirModule&>(mod).owned_strings;
         storage.push_back(std::move(value));
         const auto& owned = storage.back();
-        return Str{owned.data(), static_cast<u32>(owned.size())};
+        return Str{owned.data(), value_view.len};
     }
-    const GeneratedNameSegment segment{value.data(), static_cast<u32>(value.size())};
-    return store_generated_name(*g_analyze_owned_buffers, &segment, 1);
+    return store_generated_name(g_analyze_owned_buffers, &value_view, 1);
 }
 
 static Str intern_generated_name(const std::string& value) {
     g_stable_generated_names.push_back(value);
     const auto& kept = g_stable_generated_names.back();
-    return {kept.c_str(), static_cast<u32>(kept.size())};
+    return {kept.c_str(), kept.size()};
 }
 
 // Fix-it detail for bare guards on non-bool values (DESIGN.md §3.6).
@@ -126,17 +126,19 @@ constexpr Str kReqHeaderMutationOrderDetail = lit_str(
 constexpr Str kWsTailDetail =
     lit_str("a WebSocket message handler must be the route's final top-level statement");
 
-static bool ws_prelude_contains_terminate(const AstStatement* stmt, u32 depth = 0) {
+[[nodiscard]] static bool ws_prelude_contains_terminate(const AstStatement* stmt, i64 depth = 0) {
     if (stmt == nullptr) return false;
     if (stmt->kind == AstStmtKind::WsTerminate) return true;
-    if (depth > 1024) return true;
-    if (ws_prelude_contains_terminate(stmt->then_stmt, depth + 1) ||
-        ws_prelude_contains_terminate(stmt->else_stmt, depth + 1))
+    range_int<0, 1025> admitted_depth;
+    if (!admitted_depth.try_set(depth)) return true;
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
+    if (ws_prelude_contains_terminate(stmt->then_stmt, next_depth) ||
+        ws_prelude_contains_terminate(stmt->else_stmt, next_depth))
         return true;
     for (u32 i = 0; i < stmt->block_stmts.len; i++)
-        if (ws_prelude_contains_terminate(stmt->block_stmts[i], depth + 1)) return true;
+        if (ws_prelude_contains_terminate(stmt->block_stmts[i], next_depth)) return true;
     for (u32 i = 0; i < stmt->match_arms.len; i++)
-        if (ws_prelude_contains_terminate(stmt->match_arms[i].stmt, depth + 1)) return true;
+        if (ws_prelude_contains_terminate(stmt->match_arms[i].stmt, next_depth)) return true;
     return false;
 }
 #endif
@@ -240,21 +242,25 @@ constexpr Str kMatchI64Detail =
     lit_str("match on an i64 subject is not supported yet; compare with if/guard instead");
 
 static std::string str_to_std_string(Str s) {
-    return std::string(s.ptr, s.len);
+    return std::string(s.ptr, s.len.value());
 }
 
 static Str stash_owned_string(std::deque<std::string>& store, const std::string& value) {
     store.push_back(value);
     const auto& kept = store.back();
-    return {kept.c_str(), static_cast<u32>(kept.size())};
+    return {kept.c_str(), kept.size()};
 }
 
 #if RUT_VALIDATE_REGEX_WITH_VECTORSCAN
 static bool validate_regex_literal(Str pattern, std::string* error) {
+    if (pattern.ptr == nullptr) return false;
+    range_int<0, kI64ExclusiveEnd> pattern_range;
+    if (!pattern_range.try_set(pattern.len.value())) return false;
+    const size_t pattern_len = pattern_range.to_u64();
     std::string wrapped;
-    wrapped.reserve(static_cast<size_t>(pattern.len) + 7);
+    wrapped.reserve(pattern_len + size_t{7});
     wrapped.append("^(?:", 4);
-    wrapped.append(pattern.ptr, pattern.len);
+    wrapped.append(pattern.ptr, pattern_len);
     wrapped.append(")$", 2);
 
     hs_database_t* db = nullptr;
@@ -276,13 +282,33 @@ static bool validate_regex_literal(Str pattern, std::string* error) {
 }
 #endif
 
-static bool type_shape_is_simple_importable(const HirTypeKind type,
-                                            u32 variant_index,
-                                            u32 struct_index,
-                                            u32 tuple_len,
-                                            const HirTypeKind* tuple_types,
-                                            const u32* tuple_variant_indices,
-                                            const u32* tuple_struct_indices) {
+// The view borrows the compact element arrays used by HIR tuple shapes.
+// Keep its element representation tied to the actual storage, not merely
+// to the current tuple length field width.
+static_assert(__is_same(decltype(HirStruct::FieldDecl::tuple_len)*,
+                        decltype(&HirStruct::FieldDecl::tuple_variant_indices[0])));
+static_assert(__is_same(decltype(HirStruct::FieldDecl::tuple_len)*,
+                        decltype(&HirStruct::FieldDecl::tuple_struct_indices[0])));
+static_assert(__is_same(decltype(HirStruct::FieldDecl::tuple_len)*,
+                        decltype(&HirVariant::CaseDecl::payload_tuple_variant_indices[0])));
+static_assert(__is_same(decltype(HirStruct::FieldDecl::tuple_len)*,
+                        decltype(&HirVariant::CaseDecl::payload_tuple_struct_indices[0])));
+static_assert(__is_same(decltype(HirStruct::FieldDecl::tuple_len)*,
+                        decltype(&HirExpr::tuple_variant_indices[0])));
+static_assert(__is_same(decltype(HirStruct::FieldDecl::tuple_len)*,
+                        decltype(&HirExpr::tuple_struct_indices[0])));
+
+struct HirTupleShapeView {
+    i64 len;
+    const HirTypeKind* types;
+    const decltype(HirStruct::FieldDecl::tuple_len)* variant_indices;
+    const decltype(HirStruct::FieldDecl::tuple_len)* struct_indices;
+};
+
+[[nodiscard]] static bool type_shape_is_simple_importable(const HirTypeKind type,
+                                                          i64 variant_index,
+                                                          i64 struct_index,
+                                                          const HirTupleShapeView& tuple) {
     switch (type) {
         case HirTypeKind::Bool:
         case HirTypeKind::I32:
@@ -304,23 +330,23 @@ static bool type_shape_is_simple_importable(const HirTypeKind type,
             return struct_index != 0xffffffffu;
         case HirTypeKind::Variant:
             return variant_index != 0xffffffffu;
-        case HirTypeKind::Tuple:
-            for (u32 i = 0; i < tuple_len; i++) {
-                if (tuple_types[i] == HirTypeKind::Struct && tuple_struct_indices[i] != 0xffffffffu)
+        case HirTypeKind::Tuple: {
+            range_int<0, range_constant<kMaxTupleSlots>().value() + 1> count;
+            if (!count.try_set(tuple.len)) return false;
+            for (i64 i = 0; i < count.value(); i++) {
+                if (tuple.types[i] == HirTypeKind::Struct && tuple.struct_indices[i] != 0xffffffffu)
                     continue;
-                if (tuple_types[i] == HirTypeKind::Variant &&
-                    tuple_variant_indices[i] != 0xffffffffu)
+                if (tuple.types[i] == HirTypeKind::Variant &&
+                    tuple.variant_indices[i] != 0xffffffffu)
                     continue;
-                if (!type_shape_is_simple_importable(tuple_types[i],
-                                                     tuple_variant_indices[i],
-                                                     tuple_struct_indices[i],
-                                                     0,
-                                                     nullptr,
-                                                     nullptr,
-                                                     nullptr))
+                if (!type_shape_is_simple_importable(tuple.types[i],
+                                                     tuple.variant_indices[i],
+                                                     tuple.struct_indices[i],
+                                                     {0, nullptr, nullptr, nullptr}))
                     return false;
             }
             return true;
+        }
         default:
             return false;
     }
@@ -362,17 +388,15 @@ static bool same_type_shape_node(const HirTypeShape& lhs, const HirTypeShape& rh
     return true;
 }
 
+[[nodiscard]]
 static FrontendResult<u32> intern_hir_type_shape(HirModule* mod,
                                                  HirTypeKind type,
-                                                 u32 generic_index,
-                                                 u32 variant_index,
-                                                 u32 struct_index,
-                                                 u32 tuple_len,
-                                                 const HirTypeKind* tuple_types,
-                                                 const u32* tuple_variant_indices,
-                                                 const u32* tuple_struct_indices,
+                                                 i64 generic_index,
+                                                 i64 variant_index,
+                                                 i64 struct_index,
+                                                 const HirTupleShapeView& tuple,
                                                  Span span,
-                                                 u32 array_elem_shape_index = 0xffffffffu) {
+                                                 i64 array_elem_shape_index = 0xffffffffLL) {
     // Normalize: HirExpr's variant_index defaults to 0 (not the 0xffffffffu
     // sentinel), so callers that pass `out.variant_index` for a non-Variant
     // type accidentally poison dedup. Force the index fields to sentinel
@@ -380,14 +404,23 @@ static FrontendResult<u32> intern_hir_type_shape(HirModule* mod,
     if (type != HirTypeKind::Variant) variant_index = 0xffffffffu;
     if (type != HirTypeKind::Struct) struct_index = 0xffffffffu;
     if (type != HirTypeKind::Generic) generic_index = 0xffffffffu;
+    range_int<0, UINT32_MAX + 1LL> generic_slot;
+    range_int<0, UINT32_MAX + 1LL> variant_slot;
+    range_int<0, UINT32_MAX + 1LL> struct_slot;
+    range_int<0, UINT32_MAX + 1LL> array_slot;
+    range_int<0, range_constant<kMaxTupleSlots>().value() + 1> tuple_count;
+    if (!generic_slot.try_set(generic_index) || !variant_slot.try_set(variant_index) ||
+        !struct_slot.try_set(struct_index) || !array_slot.try_set(array_elem_shape_index) ||
+        !tuple_count.try_set(tuple.len))
+        return frontend_error(FrontendError::UnsupportedSyntax, span);
     HirTypeShape shape{};
     shape.type = type;
-    shape.generic_index = generic_index;
-    shape.variant_index = variant_index;
-    shape.struct_index = struct_index;
-    shape.tuple_len = tuple_len;
+    shape.generic_index = generic_slot.to<decltype(shape.generic_index)>();
+    shape.variant_index = variant_slot.to<decltype(shape.variant_index)>();
+    shape.struct_index = struct_slot.to<decltype(shape.struct_index)>();
+    shape.tuple_len = tuple_count.to<decltype(shape.tuple_len)>();
     shape.array_elem_shape_index = (type == HirTypeKind::Array || type == HirTypeKind::Collected)
-                                       ? array_elem_shape_index
+                                       ? array_slot.to<decltype(shape.array_elem_shape_index)>()
                                        : 0xffffffffu;
     shape.is_concrete =
         type == HirTypeKind::Bool || type == HirTypeKind::I32 || type == HirTypeKind::I64 ||
@@ -402,27 +435,24 @@ static FrontendResult<u32> intern_hir_type_shape(HirModule* mod,
         // shape is actually resolved. Element shape is already interned (the
         // caller passed array_elem_shape_index), so just look it up.
         shape.is_concrete = array_elem_shape_index < mod->type_shapes.len &&
-                            mod->type_shapes[array_elem_shape_index].is_concrete;
+                            mod->type_shapes[array_slot.index()].is_concrete;
     }
     if (type == HirTypeKind::Tuple) {
         shape.is_concrete = true;
-        for (u32 i = 0; i < tuple_len; i++) {
-            const auto elem_type = tuple_types[i];
-            const u32 elem_generic_index =
-                elem_type == HirTypeKind::Generic ? tuple_struct_indices[i] : 0xffffffffu;
-            const u32 elem_variant_index =
-                elem_type == HirTypeKind::Variant ? tuple_variant_indices[i] : 0xffffffffu;
-            const u32 elem_struct_index =
-                elem_type == HirTypeKind::Struct ? tuple_struct_indices[i] : 0xffffffffu;
+        for (i64 i = 0; i < tuple_count.value(); i++) {
+            const auto elem_type = tuple.types[i];
+            const i64 elem_generic_index =
+                elem_type == HirTypeKind::Generic ? tuple.struct_indices[i] : 0xffffffffu;
+            const i64 elem_variant_index =
+                elem_type == HirTypeKind::Variant ? tuple.variant_indices[i] : 0xffffffffu;
+            const i64 elem_struct_index =
+                elem_type == HirTypeKind::Struct ? tuple.struct_indices[i] : 0xffffffffu;
             auto elem_shape = intern_hir_type_shape(mod,
                                                     elem_type,
                                                     elem_generic_index,
                                                     elem_variant_index,
                                                     elem_struct_index,
-                                                    0,
-                                                    nullptr,
-                                                    nullptr,
-                                                    nullptr,
+                                                    {0, nullptr, nullptr, nullptr},
                                                     span);
             if (!elem_shape) return core::make_unexpected(elem_shape.error());
             shape.tuple_elem_shape_indices[i] = elem_shape.value();
@@ -513,6 +543,10 @@ struct GenericBinding {
     u32 tuple_variant_indices[kMaxTupleSlots]{};
     u32 tuple_struct_indices[kMaxTupleSlots]{};
 };
+static_assert(__is_same(decltype(HirStruct::FieldDecl::tuple_len)*,
+                        decltype(&GenericBinding::tuple_variant_indices[0])));
+static_assert(__is_same(decltype(HirStruct::FieldDecl::tuple_len)*,
+                        decltype(&GenericBinding::tuple_struct_indices[0])));
 
 static FrontendResult<u32> instantiate_struct(HirModule* mod,
                                               u32 template_struct_index,
@@ -533,18 +567,16 @@ static FrontendResult<HirTypeKind> instantiate_deferred_named_type(
     u32& out_struct_index,
     Span span);
 
-static FrontendResult<void> fill_bound_binding_from_type_metadata(GenericBinding* binding,
-                                                                  HirModule* mod,
-                                                                  HirTypeKind type,
-                                                                  u32 generic_index,
-                                                                  u32 variant_index,
-                                                                  u32 struct_index,
-                                                                  u32 tuple_len,
-                                                                  const HirTypeKind* tuple_types,
-                                                                  const u32* tuple_variant_indices,
-                                                                  const u32* tuple_struct_indices,
-                                                                  u32 shape_index,
-                                                                  Span span);
+[[nodiscard]] static FrontendResult<void> fill_bound_binding_from_type_metadata(
+    GenericBinding* binding,
+    HirModule* mod,
+    HirTypeKind type,
+    i64 generic_index,
+    i64 variant_index,
+    i64 struct_index,
+    const HirTupleShapeView& tuple,
+    i64 shape_index,
+    Span span);
 
 static bool resolve_alias_associated_binding(GenericBinding* out,
                                              const HirModule& mod,
@@ -590,14 +622,12 @@ static bool generic_binding_satisfies_error_constraint(const HirModule& mod,
     return false;
 }
 
+[[nodiscard]]
 static bool hir_type_shape_satisfies_eq_constraint(const HirModule& mod,
                                                    HirTypeKind type,
-                                                   u32 variant_index,
-                                                   u32 struct_index,
-                                                   u32 tuple_len,
-                                                   const HirTypeKind* tuple_types,
-                                                   const u32* tuple_variant_indices,
-                                                   const u32* tuple_struct_indices,
+                                                   i64 variant_index,
+                                                   i64 struct_index,
+                                                   const HirTupleShapeView& tuple,
                                                    bool* struct_visiting,
                                                    bool* variant_visiting) {
     switch (type) {
@@ -614,26 +644,27 @@ static bool hir_type_shape_satisfies_eq_constraint(const HirModule& mod,
         case HirTypeKind::ByteSize:
         case HirTypeKind::IP:
             return true;
-        case HirTypeKind::Tuple:
-            for (u32 i = 0; i < tuple_len; i++) {
+        case HirTypeKind::Tuple: {
+            range_int<0, range_constant<kMaxTupleSlots>().value() + 1> count;
+            if (!count.try_set(tuple.len)) return false;
+            for (i64 i = 0; i < count.value(); i++) {
                 if (!hir_type_shape_satisfies_eq_constraint(mod,
-                                                            tuple_types[i],
-                                                            tuple_variant_indices[i],
-                                                            tuple_struct_indices[i],
-                                                            0,
-                                                            nullptr,
-                                                            nullptr,
-                                                            nullptr,
+                                                            tuple.types[i],
+                                                            tuple.variant_indices[i],
+                                                            tuple.struct_indices[i],
+                                                            {0, nullptr, nullptr, nullptr},
                                                             struct_visiting,
                                                             variant_visiting))
                     return false;
             }
             return true;
+        }
         case HirTypeKind::Struct: {
-            if (struct_index >= mod.structs.len) return false;
-            if (struct_visiting[struct_index]) return true;
-            struct_visiting[struct_index] = true;
-            const auto& st = mod.structs[struct_index];
+            range_int<0, range_constant<HirModule::kMaxStructs>().value()> index;
+            if (!index.try_set(struct_index) || struct_index >= mod.structs.len) return false;
+            if (struct_visiting[index.index()]) return true;
+            struct_visiting[index.index()] = true;
+            const auto& st = mod.structs[index.index()];
             for (u32 i = 0; i < st.fields.len; i++) {
                 const auto& field = st.fields[i];
                 const bool ok = field.is_error_type ||
@@ -641,25 +672,26 @@ static bool hir_type_shape_satisfies_eq_constraint(const HirModule& mod,
                                                                        field.type,
                                                                        field.variant_index,
                                                                        field.struct_index,
-                                                                       field.tuple_len,
-                                                                       field.tuple_types,
-                                                                       field.tuple_variant_indices,
-                                                                       field.tuple_struct_indices,
+                                                                       {field.tuple_len,
+                                                                        field.tuple_types,
+                                                                        field.tuple_variant_indices,
+                                                                        field.tuple_struct_indices},
                                                                        struct_visiting,
                                                                        variant_visiting);
                 if (!ok) {
-                    struct_visiting[struct_index] = false;
+                    struct_visiting[index.index()] = false;
                     return false;
                 }
             }
-            struct_visiting[struct_index] = false;
+            struct_visiting[index.index()] = false;
             return true;
         }
         case HirTypeKind::Variant: {
-            if (variant_index >= mod.variants.len) return false;
-            if (variant_visiting[variant_index]) return true;
-            variant_visiting[variant_index] = true;
-            const auto& variant = mod.variants[variant_index];
+            range_int<0, range_constant<HirModule::kMaxVariants>().value()> index;
+            if (!index.try_set(variant_index) || variant_index >= mod.variants.len) return false;
+            if (variant_visiting[index.index()]) return true;
+            variant_visiting[index.index()] = true;
+            const auto& variant = mod.variants[index.index()];
             for (u32 i = 0; i < variant.cases.len; i++) {
                 const auto& c = variant.cases[i];
                 if (!c.has_payload) continue;
@@ -667,17 +699,17 @@ static bool hir_type_shape_satisfies_eq_constraint(const HirModule& mod,
                                                             c.payload_type,
                                                             c.payload_variant_index,
                                                             c.payload_struct_index,
-                                                            c.payload_tuple_len,
-                                                            c.payload_tuple_types,
-                                                            c.payload_tuple_variant_indices,
-                                                            c.payload_tuple_struct_indices,
+                                                            {c.payload_tuple_len,
+                                                             c.payload_tuple_types,
+                                                             c.payload_tuple_variant_indices,
+                                                             c.payload_tuple_struct_indices},
                                                             struct_visiting,
                                                             variant_visiting)) {
-                    variant_visiting[variant_index] = false;
+                    variant_visiting[index.index()] = false;
                     return false;
                 }
             }
-            variant_visiting[variant_index] = false;
+            variant_visiting[index.index()] = false;
             return true;
         }
         default:
@@ -694,22 +726,20 @@ static bool generic_binding_satisfies_eq_constraint(const HirModule& mod,
                                                   binding.type,
                                                   binding.variant_index,
                                                   binding.struct_index,
-                                                  binding.tuple_len,
-                                                  binding.tuple_types,
-                                                  binding.tuple_variant_indices,
-                                                  binding.tuple_struct_indices,
+                                                  {binding.tuple_len,
+                                                   binding.tuple_types,
+                                                   binding.tuple_variant_indices,
+                                                   binding.tuple_struct_indices},
                                                   struct_visiting,
                                                   variant_visiting);
 }
 
+[[nodiscard]]
 static bool hir_type_shape_satisfies_ord_constraint(const HirModule& mod,
                                                     HirTypeKind type,
-                                                    u32 variant_index,
-                                                    u32 struct_index,
-                                                    u32 tuple_len,
-                                                    const HirTypeKind* tuple_types,
-                                                    const u32* tuple_variant_indices,
-                                                    const u32* tuple_struct_indices,
+                                                    i64 variant_index,
+                                                    i64 struct_index,
+                                                    const HirTupleShapeView& tuple,
                                                     bool* struct_visiting,
                                                     bool* variant_visiting) {
     switch (type) {
@@ -721,54 +751,56 @@ static bool hir_type_shape_satisfies_ord_constraint(const HirModule& mod,
         // ByteSize is an ordered scalar; lower_rir emits a native compare.
         case HirTypeKind::ByteSize:
             return true;
-        case HirTypeKind::Tuple:
-            for (u32 i = 0; i < tuple_len; i++) {
+        case HirTypeKind::Tuple: {
+            range_int<0, range_constant<kMaxTupleSlots>().value() + 1> count;
+            if (!count.try_set(tuple.len)) return false;
+            for (i64 i = 0; i < count.value(); i++) {
                 if (!hir_type_shape_satisfies_ord_constraint(mod,
-                                                             tuple_types[i],
-                                                             tuple_variant_indices[i],
-                                                             tuple_struct_indices[i],
-                                                             0,
-                                                             nullptr,
-                                                             nullptr,
-                                                             nullptr,
+                                                             tuple.types[i],
+                                                             tuple.variant_indices[i],
+                                                             tuple.struct_indices[i],
+                                                             {0, nullptr, nullptr, nullptr},
                                                              struct_visiting,
                                                              variant_visiting))
                     return false;
             }
             return true;
+        }
         case HirTypeKind::Struct: {
-            if (struct_index >= mod.structs.len) return false;
-            if (struct_visiting[struct_index]) return true;
-            struct_visiting[struct_index] = true;
-            const auto& st = mod.structs[struct_index];
+            range_int<0, range_constant<HirModule::kMaxStructs>().value()> index;
+            if (!index.try_set(struct_index) || struct_index >= mod.structs.len) return false;
+            if (struct_visiting[index.index()]) return true;
+            struct_visiting[index.index()] = true;
+            const auto& st = mod.structs[index.index()];
             for (u32 i = 0; i < st.fields.len; i++) {
                 const auto& field = st.fields[i];
                 if (field.is_error_type) {
-                    struct_visiting[struct_index] = false;
+                    struct_visiting[index.index()] = false;
                     return false;
                 }
                 if (!hir_type_shape_satisfies_ord_constraint(mod,
                                                              field.type,
                                                              field.variant_index,
                                                              field.struct_index,
-                                                             field.tuple_len,
-                                                             field.tuple_types,
-                                                             field.tuple_variant_indices,
-                                                             field.tuple_struct_indices,
+                                                             {field.tuple_len,
+                                                              field.tuple_types,
+                                                              field.tuple_variant_indices,
+                                                              field.tuple_struct_indices},
                                                              struct_visiting,
                                                              variant_visiting)) {
-                    struct_visiting[struct_index] = false;
+                    struct_visiting[index.index()] = false;
                     return false;
                 }
             }
-            struct_visiting[struct_index] = false;
+            struct_visiting[index.index()] = false;
             return true;
         }
         case HirTypeKind::Variant: {
-            if (variant_index >= mod.variants.len) return false;
-            if (variant_visiting[variant_index]) return true;
-            variant_visiting[variant_index] = true;
-            const auto& variant = mod.variants[variant_index];
+            range_int<0, range_constant<HirModule::kMaxVariants>().value()> index;
+            if (!index.try_set(variant_index) || variant_index >= mod.variants.len) return false;
+            if (variant_visiting[index.index()]) return true;
+            variant_visiting[index.index()] = true;
+            const auto& variant = mod.variants[index.index()];
             for (u32 i = 0; i < variant.cases.len; i++) {
                 const auto& c = variant.cases[i];
                 if (!c.has_payload) continue;
@@ -776,17 +808,17 @@ static bool hir_type_shape_satisfies_ord_constraint(const HirModule& mod,
                                                              c.payload_type,
                                                              c.payload_variant_index,
                                                              c.payload_struct_index,
-                                                             c.payload_tuple_len,
-                                                             c.payload_tuple_types,
-                                                             c.payload_tuple_variant_indices,
-                                                             c.payload_tuple_struct_indices,
+                                                             {c.payload_tuple_len,
+                                                              c.payload_tuple_types,
+                                                              c.payload_tuple_variant_indices,
+                                                              c.payload_tuple_struct_indices},
                                                              struct_visiting,
                                                              variant_visiting)) {
-                    variant_visiting[variant_index] = false;
+                    variant_visiting[index.index()] = false;
                     return false;
                 }
             }
-            variant_visiting[variant_index] = false;
+            variant_visiting[index.index()] = false;
             return true;
         }
         default:
@@ -803,10 +835,10 @@ static bool generic_binding_satisfies_ord_constraint(const HirModule& mod,
                                                    binding.type,
                                                    binding.variant_index,
                                                    binding.struct_index,
-                                                   binding.tuple_len,
-                                                   binding.tuple_types,
-                                                   binding.tuple_variant_indices,
-                                                   binding.tuple_struct_indices,
+                                                   {binding.tuple_len,
+                                                    binding.tuple_types,
+                                                    binding.tuple_variant_indices,
+                                                    binding.tuple_struct_indices},
                                                    struct_visiting,
                                                    variant_visiting);
 }
@@ -827,13 +859,16 @@ static bool same_generic_binding_type_shape(const GenericBinding& lhs, const Gen
     return true;
 }
 
+[[nodiscard]]
 static bool same_variant_instance_shape(const HirVariant& variant,
-                                        u32 template_variant_index,
+                                        i64 template_variant_index,
                                         const GenericBinding* bindings,
-                                        u32 binding_count) {
+                                        i64 binding_count) {
     if (variant.template_variant_index != template_variant_index) return false;
     if (variant.instance_type_arg_count != binding_count) return false;
-    for (u32 i = 0; i < binding_count; i++) {
+    range_int<0, range_constant<HirVariant::kMaxTypeParams>().value() + 1> count;
+    if (!count.try_set(binding_count)) return false;
+    for (i64 i = 0; i < count.value(); i++) {
         if (variant.instance_type_args[i] != bindings[i].type) return false;
         if (variant.instance_generic_indices[i] != bindings[i].generic_index) return false;
         if (variant.instance_variant_indices[i] != bindings[i].variant_index) return false;
@@ -843,7 +878,9 @@ static bool same_variant_instance_shape(const HirVariant& variant,
             variant.instance_shape_indices[i] != bindings[i].shape_index)
             return false;
         if (variant.instance_tuple_lens[i] != bindings[i].tuple_len) return false;
-        for (u32 ti = 0; ti < bindings[i].tuple_len; ti++) {
+        range_int<0, range_constant<kMaxTupleSlots>().value() + 1> tuple_count;
+        if (!tuple_count.try_set(bindings[i].tuple_len)) return false;
+        for (i64 ti = 0; ti < tuple_count.value(); ti++) {
             if (variant.instance_tuple_types[i][ti] != bindings[i].tuple_types[ti]) return false;
             if (variant.instance_tuple_variant_indices[i][ti] !=
                 bindings[i].tuple_variant_indices[ti])
@@ -953,10 +990,10 @@ static FrontendResult<u32> instantiate_variant(HirModule* mod,
                                                        case_decl.payload_generic_index,
                                                        case_decl.payload_variant_index,
                                                        case_decl.payload_struct_index,
-                                                       case_decl.payload_tuple_len,
-                                                       case_decl.payload_tuple_types,
-                                                       case_decl.payload_tuple_variant_indices,
-                                                       case_decl.payload_tuple_struct_indices,
+                                                       {case_decl.payload_tuple_len,
+                                                        case_decl.payload_tuple_types,
+                                                        case_decl.payload_tuple_variant_indices,
+                                                        case_decl.payload_tuple_struct_indices},
                                                        span);
             if (!payload_shape) return core::make_unexpected(payload_shape.error());
             case_decl.payload_shape_index = payload_shape.value();
@@ -996,10 +1033,10 @@ static FrontendResult<HirTypeKind> instantiate_deferred_named_type(
                                                             0xffffffffu,
                                                             type_args[i].variant_index,
                                                             type_args[i].struct_index,
-                                                            type_args[i].tuple_len,
-                                                            type_args[i].tuple_types,
-                                                            type_args[i].tuple_variant_indices,
-                                                            type_args[i].tuple_struct_indices,
+                                                            {type_args[i].tuple_len,
+                                                             type_args[i].tuple_types,
+                                                             type_args[i].tuple_variant_indices,
+                                                             type_args[i].tuple_struct_indices},
                                                             type_args[i].shape_index,
                                                             span);
         if (!filled) return core::make_unexpected(filled.error());
@@ -1027,13 +1064,16 @@ static FrontendResult<HirTypeKind> instantiate_deferred_named_type(
     return frontend_error(FrontendError::UnsupportedSyntax, span);
 }
 
+[[nodiscard]]
 static bool same_struct_instance_shape(const HirStruct& st,
-                                       u32 template_struct_index,
+                                       i64 template_struct_index,
                                        const GenericBinding* bindings,
-                                       u32 binding_count) {
+                                       i64 binding_count) {
     if (st.template_struct_index != template_struct_index) return false;
     if (st.instance_type_arg_count != binding_count) return false;
-    for (u32 i = 0; i < binding_count; i++) {
+    range_int<0, range_constant<HirStruct::kMaxTypeParams>().value() + 1> count;
+    if (!count.try_set(binding_count)) return false;
+    for (i64 i = 0; i < count.value(); i++) {
         if (st.instance_type_args[i] != bindings[i].type) return false;
         if (st.instance_generic_indices[i] != bindings[i].generic_index) return false;
         if (st.instance_variant_indices[i] != bindings[i].variant_index) return false;
@@ -1042,7 +1082,9 @@ static bool same_struct_instance_shape(const HirStruct& st,
             st.instance_shape_indices[i] != bindings[i].shape_index)
             return false;
         if (st.instance_tuple_lens[i] != bindings[i].tuple_len) return false;
-        for (u32 ti = 0; ti < bindings[i].tuple_len; ti++) {
+        range_int<0, range_constant<kMaxTupleSlots>().value() + 1> tuple_count;
+        if (!tuple_count.try_set(bindings[i].tuple_len)) return false;
+        for (i64 ti = 0; ti < tuple_count.value(); ti++) {
             if (st.instance_tuple_types[i][ti] != bindings[i].tuple_types[ti]) return false;
             if (st.instance_tuple_variant_indices[i][ti] != bindings[i].tuple_variant_indices[ti])
                 return false;
@@ -1145,10 +1187,10 @@ static FrontendResult<u32> instantiate_struct(HirModule* mod,
                                                  field.generic_index,
                                                  field.variant_index,
                                                  field.struct_index,
-                                                 field.tuple_len,
-                                                 field.tuple_types,
-                                                 field.tuple_variant_indices,
-                                                 field.tuple_struct_indices,
+                                                 {field.tuple_len,
+                                                  field.tuple_types,
+                                                  field.tuple_variant_indices,
+                                                  field.tuple_struct_indices},
                                                  span);
         if (!field_shape) return core::make_unexpected(field_shape.error());
         field.shape_index = field_shape.value();
@@ -1177,10 +1219,10 @@ static FrontendResult<void> refresh_concrete_struct_instances(HirModule* mod) {
                                                       refreshed.instance_generic_indices[bi],
                                                       refreshed.instance_variant_indices[bi],
                                                       refreshed.instance_struct_indices[bi],
-                                                      refreshed.instance_tuple_lens[bi],
-                                                      refreshed.instance_tuple_types[bi],
-                                                      refreshed.instance_tuple_variant_indices[bi],
-                                                      refreshed.instance_tuple_struct_indices[bi],
+                                                      {refreshed.instance_tuple_lens[bi],
+                                                       refreshed.instance_tuple_types[bi],
+                                                       refreshed.instance_tuple_variant_indices[bi],
+                                                       refreshed.instance_tuple_struct_indices[bi]},
                                                       refreshed.instance_shape_indices[bi],
                                                       refreshed.span);
             if (!filled) return core::make_unexpected(filled.error());
@@ -1243,10 +1285,10 @@ static FrontendResult<void> refresh_concrete_struct_instances(HirModule* mod) {
                                                      field.generic_index,
                                                      field.variant_index,
                                                      field.struct_index,
-                                                     field.tuple_len,
-                                                     field.tuple_types,
-                                                     field.tuple_variant_indices,
-                                                     field.tuple_struct_indices,
+                                                     {field.tuple_len,
+                                                      field.tuple_types,
+                                                      field.tuple_variant_indices,
+                                                      field.tuple_struct_indices},
                                                      refreshed.span);
             if (!field_shape) return core::make_unexpected(field_shape.error());
             field.shape_index = field_shape.value();
@@ -1300,10 +1342,10 @@ static FrontendResult<void> refresh_concrete_variant_instances(HirModule* mod) {
                                                       refreshed.instance_generic_indices[bi],
                                                       refreshed.instance_variant_indices[bi],
                                                       refreshed.instance_struct_indices[bi],
-                                                      refreshed.instance_tuple_lens[bi],
-                                                      refreshed.instance_tuple_types[bi],
-                                                      refreshed.instance_tuple_variant_indices[bi],
-                                                      refreshed.instance_tuple_struct_indices[bi],
+                                                      {refreshed.instance_tuple_lens[bi],
+                                                       refreshed.instance_tuple_types[bi],
+                                                       refreshed.instance_tuple_variant_indices[bi],
+                                                       refreshed.instance_tuple_struct_indices[bi]},
                                                       refreshed.instance_shape_indices[bi],
                                                       refreshed.span);
             if (!filled) return core::make_unexpected(filled.error());
@@ -1376,10 +1418,10 @@ static FrontendResult<void> refresh_concrete_variant_instances(HirModule* mod) {
                                                            case_decl.payload_generic_index,
                                                            case_decl.payload_variant_index,
                                                            case_decl.payload_struct_index,
-                                                           case_decl.payload_tuple_len,
-                                                           case_decl.payload_tuple_types,
-                                                           case_decl.payload_tuple_variant_indices,
-                                                           case_decl.payload_tuple_struct_indices,
+                                                           {case_decl.payload_tuple_len,
+                                                            case_decl.payload_tuple_types,
+                                                            case_decl.payload_tuple_variant_indices,
+                                                            case_decl.payload_tuple_struct_indices},
                                                            refreshed.span);
                 if (!payload_shape) return core::make_unexpected(payload_shape.error());
                 case_decl.payload_shape_index = payload_shape.value();
@@ -1508,12 +1550,12 @@ static Str resolve_alias_target_leaf(const HirModule& mod, Str name) {
 static Str import_namespace_name(Str path, bool has_alias, Str alias) {
     if (has_alias) return alias;
     const char* ptr = path.ptr;
-    u32 len = path.len;
-    u32 start = 0;
-    for (u32 i = 0; i < len; i++) {
+    i64 len = path.len.value();
+    i64 start = 0;
+    for (i64 i = 0; i < len; i++) {
         if (ptr[i] == '/' || ptr[i] == '\\') start = i + 1;
     }
-    u32 end = len;
+    i64 end = len;
     if (end >= 4 && ptr[end - 4] == '.' && ptr[end - 3] == 'r' && ptr[end - 2] == 'u' &&
         ptr[end - 1] == 't')
         end -= 4;
@@ -1531,20 +1573,21 @@ static bool is_route_param_name_byte(char c) {
 }
 
 static bool route_path_has_param(Str path, Str name) {
-    u32 segment_start = 0;
-    while (segment_start < path.len) {
-        while (segment_start < path.len && path.ptr[segment_start] == '/') segment_start++;
-        u32 segment_end = segment_start;
-        while (segment_end < path.len && path.ptr[segment_end] != '/') segment_end++;
+    i64 segment_start = 0;
+    while (segment_start < path.len.value()) {
+        while (segment_start < path.len.value() && path.ptr[segment_start] == '/') segment_start++;
+        i64 segment_end = segment_start;
+        while (segment_end < path.len.value() && path.ptr[segment_end] != '/') segment_end++;
         if (segment_end > segment_start && path.ptr[segment_start] == ':') {
-            const u32 name_start = segment_start + 1;
-            u32 name_end = name_start;
+            const i64 name_start = segment_start + 1;
+            i64 name_end = name_start;
             while (name_end < segment_end && is_route_param_name_byte(path.ptr[name_end]))
                 name_end++;
             if (name_end == segment_end && name_end > name_start &&
                 Str{path.ptr + name_start, name_end - name_start}.eq(name))
                 return true;
         }
+        if (segment_end == path.len.value()) break;
         segment_start = segment_end + 1;
     }
     return false;
@@ -1632,8 +1675,10 @@ static FrontendResult<void> validate_import_namespace_bindings(
                 for (u32 fi = 0; fi < other.module->functions.len; fi++) {
                     const auto& fn = other.module->functions[fi];
                     const bool hidden_runtime_fn =
-                        (fn.name.len >= 7 && __builtin_memcmp(fn.name.ptr, "__impl_", 7) == 0) ||
-                        (fn.name.len >= 8 && __builtin_memcmp(fn.name.ptr, "__proto_", 8) == 0);
+                        (fn.name.len.value() >= 7 &&
+                         __builtin_memcmp(fn.name.ptr, "__impl_", 7) == 0) ||
+                        (fn.name.len.value() >= 8 &&
+                         __builtin_memcmp(fn.name.ptr, "__proto_", 8) == 0);
                     if (!hidden_runtime_fn && fn.name.eq(ns))
                         return frontend_error(
                             FrontendError::UnsupportedSyntax, imports[ii].span, ns);
@@ -1798,15 +1843,17 @@ static bool type_param_constraints_have_associated_type(
     return false;
 }
 
+[[nodiscard]]
 static bool impl_matches_type(const HirModule& mod,
                               const HirImpl& impl,
                               HirTypeKind type,
-                              u32 struct_index) {
+                              i64 struct_index) {
     if (impl.type != type) return false;
     if (type == HirTypeKind::Struct) {
         if (!impl.is_generic_template) return impl.struct_index == struct_index;
-        if (struct_index >= mod.structs.len) return false;
-        return mod.structs[struct_index].template_struct_index == impl.struct_index;
+        range_int<0, range_constant<HirModule::kMaxStructs>().value()> index;
+        if (!index.try_set(struct_index) || struct_index >= mod.structs.len) return false;
+        return mod.structs[index.index()].template_struct_index == impl.struct_index;
     }
     return impl.struct_index == 0xffffffffu;
 }
@@ -1829,10 +1876,10 @@ static FrontendResult<bool> fill_impl_generic_bindings(const HirModule& mod,
                                                             st.instance_generic_indices[i],
                                                             st.instance_variant_indices[i],
                                                             st.instance_struct_indices[i],
-                                                            st.instance_tuple_lens[i],
-                                                            st.instance_tuple_types[i],
-                                                            st.instance_tuple_variant_indices[i],
-                                                            st.instance_tuple_struct_indices[i],
+                                                            {st.instance_tuple_lens[i],
+                                                             st.instance_tuple_types[i],
+                                                             st.instance_tuple_variant_indices[i],
+                                                             st.instance_tuple_struct_indices[i]},
                                                             st.instance_shape_indices[i],
                                                             impl.span);
         if (!filled) return core::make_unexpected(filled.error());
@@ -1840,9 +1887,10 @@ static FrontendResult<bool> fill_impl_generic_bindings(const HirModule& mod,
     return true;
 }
 
+[[nodiscard]]
 static const HirImpl* find_impl_for_type(const HirModule& mod,
                                          HirTypeKind type,
-                                         u32 struct_index,
+                                         i64 struct_index,
                                          Str method_name) {
     const HirImpl* match = nullptr;
     for (u32 i = 0; i < mod.impls.len; i++) {
@@ -1872,19 +1920,22 @@ static const HirImplMethod* find_impl_method(const HirImpl& impl, Str name) {
 // Concatenate segments into one HIR-owned, nothrow-allocated name. Allocation
 // failure returns FrontendError::OutOfMemory so the -fno-exceptions build never
 // terminates. The buffer is freed with the owning HirModule::generated_names.
-static FrontendResult<Str> store_generated_name(HirGeneratedNames*& store,
-                                                const GeneratedNameSegment* segments,
-                                                u32 segment_count) {
-    u32 len = 0;
-    for (u32 i = 0; i < segment_count; i++) {
-        if (segments[i].len > 0xffffffffu - len)
+[[nodiscard]] static FrontendResult<Str> store_generated_name(HirGeneratedNames** store_ptr,
+                                                              const GeneratedNameSegment* segments,
+                                                              i64 segment_count) {
+    HirGeneratedNames*& store = *store_ptr;
+    StrLength len;
+    for (i64 i = 0; i < segment_count; i++) {
+        if (segments[i].len.value() != 0 && segments[i].ptr == nullptr)
             return frontend_error(FrontendError::OutOfMemory, {});
-        len += segments[i].len;
+        i64 next = 0;
+        if (add_overflow(len.value(), segments[i].len.value(), &next) || !len.try_set(next))
+            return frontend_error(FrontendError::OutOfMemory, {});
     }
     // Preserve the non-null sentinel used for an explicitly empty response
     // body without asking mmap for a zero-length mapping.
     static char empty_generated_name = '\0';
-    if (len == 0) return Str{&empty_generated_name, 0};
+    if (len.value() == 0) return Str{&empty_generated_name, 0};
     if (store == nullptr) {
         void* owner_region = mmap(nullptr,
                                   sizeof(HirGeneratedNames),
@@ -1904,9 +1955,13 @@ static FrontendResult<Str> store_generated_name(HirGeneratedNames*& store,
     char* buf = static_cast<char*>(store->arena.alloc(len));
     auto* node = store->arena.alloc_t<HirGeneratedName>();
     if (buf == nullptr || node == nullptr) return frontend_error(FrontendError::OutOfMemory, {});
-    u32 off = 0;
-    for (u32 i = 0; i < segment_count; i++) {
-        for (u32 j = 0; j < segments[i].len; j++) buf[off++] = segments[i].ptr[j];
+    StrLength off;
+    for (i64 i = 0; i < segment_count; i++) {
+        if (segments[i].len.value() == 0) continue;
+        __builtin_memcpy(buf + off.index(), segments[i].ptr, segments[i].len.to_u64());
+        i64 next = 0;
+        if (add_overflow(off.value(), segments[i].len.value(), &next) || !off.try_set(next))
+            return frontend_error(FrontendError::OutOfMemory, {});
     }
     node->text = buf;
     node->len = len;
@@ -1918,34 +1973,34 @@ static FrontendResult<Str> store_generated_name(HirGeneratedNames*& store,
 static FrontendResult<Str> make_protocol_default_function_name(HirGeneratedNames*& store,
                                                                Str protocol_name,
                                                                Str method_name) {
-    static constexpr char kPrefix[] = "__proto_";
-    const GeneratedNameSegment segments[] = {{kPrefix, sizeof(kPrefix) - 1u},
-                                             {protocol_name.ptr, protocol_name.len},
-                                             {"_", 1u},
-                                             {method_name.ptr, method_name.len}};
-    return store_generated_name(store, segments, sizeof(segments) / sizeof(segments[0]));
+    const GeneratedNameSegment segments[] = {
+        lit_str("__proto_"), protocol_name, lit_str("_"), method_name};
+    return store_generated_name(&store, segments, 4);
 }
 
+[[nodiscard]]
 static bool impl_targets_overlap(const HirModule& mod,
                                  const HirImpl& impl,
                                  HirTypeKind type,
-                                 u32 struct_index,
+                                 i64 struct_index,
                                  bool is_generic_template) {
     if (impl.type != type) return false;
     if (type != HirTypeKind::Struct) return impl.struct_index == 0xffffffffu;
     if (impl.is_generic_template && is_generic_template) return impl.struct_index == struct_index;
     if (!impl.is_generic_template && !is_generic_template) return impl.struct_index == struct_index;
     if (impl.is_generic_template) {
-        if (struct_index >= mod.structs.len) return false;
-        return mod.structs[struct_index].template_struct_index == impl.struct_index;
+        range_int<0, range_constant<HirModule::kMaxStructs>().value()> index;
+        if (!index.try_set(struct_index) || struct_index >= mod.structs.len) return false;
+        return mod.structs[index.index()].template_struct_index == impl.struct_index;
     }
     if (impl.struct_index >= mod.structs.len) return false;
     return mod.structs[impl.struct_index].template_struct_index == struct_index;
 }
 
+[[nodiscard]]
 static bool impl_matches_exact_target(const HirImpl& impl,
                                       HirTypeKind type,
-                                      u32 struct_index,
+                                      i64 struct_index,
                                       bool is_generic_template) {
     return impl.type == type && impl.struct_index == struct_index &&
            impl.is_generic_template == is_generic_template;
@@ -1955,14 +2010,9 @@ static FrontendResult<Str> make_impl_function_name(HirGeneratedNames*& store,
                                                    Str protocol_name,
                                                    Str type_name,
                                                    Str method_name) {
-    static constexpr char kPrefix[] = "__impl_";
-    const GeneratedNameSegment segments[] = {{kPrefix, sizeof(kPrefix) - 1u},
-                                             {protocol_name.ptr, protocol_name.len},
-                                             {"_", 1u},
-                                             {type_name.ptr, type_name.len},
-                                             {"_", 1u},
-                                             {method_name.ptr, method_name.len}};
-    return store_generated_name(store, segments, sizeof(segments) / sizeof(segments[0]));
+    const GeneratedNameSegment segments[] = {
+        lit_str("__impl_"), protocol_name, lit_str("_"), type_name, lit_str("_"), method_name};
+    return store_generated_name(&store, segments, 6);
 }
 
 static FrontendResult<Str> make_impl_target_name(const AstTypeRef& ref) {
@@ -1980,7 +2030,7 @@ static FrontendResult<Str> make_impl_target_name(const AstTypeRef& ref) {
             return out;
         }
         std::string out;
-        if (cur.namespace_name.len != 0) {
+        if (cur.namespace_name.len.value() != 0) {
             out += str_to_std_string(cur.namespace_name);
             out += "__";
         }
@@ -2056,14 +2106,16 @@ static HirTypeKind resolve_named_type(const HirModule& mod,
 }
 
 static bool ast_type_ref_contains_response(const AstTypeRef& ref) {
-    if (!ref.is_tuple && ref.namespace_name.len == 0 && ref.name.eq({"Response", 8})) return true;
+    if (!ref.is_tuple && ref.namespace_name.len.value() == 0 && ref.name.eq({"Response", 8}))
+        return true;
     const u32 arg_count =
         ref.type_args.len > ref.type_arg_names.len ? ref.type_args.len : ref.type_arg_names.len;
     for (u32 i = 0; i < arg_count; i++) {
         if (i < ref.type_args.len && ref.type_args[i] != nullptr) {
             if (ast_type_ref_contains_response(*ref.type_args[i])) return true;
         } else if (i < ref.type_arg_names.len && ref.type_arg_names[i].eq({"Response", 8}) &&
-                   (i >= ref.type_arg_namespaces.len || ref.type_arg_namespaces[i].len == 0)) {
+                   (i >= ref.type_arg_namespaces.len ||
+                    ref.type_arg_namespaces[i].len.value() == 0)) {
             return true;
         }
     }
@@ -2080,19 +2132,21 @@ static bool ast_type_ref_contains_response(const AstTypeRef& ref) {
     return false;
 }
 
-static AstTypeRef get_ast_type_arg_ref(const AstTypeRef& ref, u32 index) {
-    if (index < ref.type_args.len && ref.type_args[index] != nullptr) return *ref.type_args[index];
+[[nodiscard]] static AstTypeRef get_ast_type_arg_ref(const AstTypeRef& ref, i64 index) {
+    if (index >= 0 && index < ref.type_args.len && ref.type_args[index] != nullptr)
+        return *ref.type_args[index];
     AstTypeRef out{};
-    if (index < ref.type_arg_names.len) out.name = ref.type_arg_names[index];
-    if (index < ref.type_arg_namespaces.len) out.namespace_name = ref.type_arg_namespaces[index];
+    if (index >= 0 && index < ref.type_arg_names.len) out.name = ref.type_arg_names[index];
+    if (index >= 0 && index < ref.type_arg_namespaces.len)
+        out.namespace_name = ref.type_arg_namespaces[index];
     return out;
 }
 
-static AstTypeRef get_ast_tuple_elem_ref(const AstTypeRef& ref, u32 index) {
-    if (index < ref.tuple_elem_types.len && ref.tuple_elem_types[index] != nullptr)
+[[nodiscard]] static AstTypeRef get_ast_tuple_elem_ref(const AstTypeRef& ref, i64 index) {
+    if (index >= 0 && index < ref.tuple_elem_types.len && ref.tuple_elem_types[index] != nullptr)
         return *ref.tuple_elem_types[index];
     AstTypeRef out{};
-    if (index < ref.tuple_elem_names.len) out.name = ref.tuple_elem_names[index];
+    if (index >= 0 && index < ref.tuple_elem_names.len) out.name = ref.tuple_elem_names[index];
     return out;
 }
 
@@ -2122,7 +2176,7 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
     if (!ref.is_tuple) {
         Str resolved_name = ref.name;
         bool resolved_import_namespace_type = false;
-        if (type_params != nullptr && ref.namespace_name.len != 0) {
+        if (type_params != nullptr && ref.namespace_name.len.value() != 0) {
             const u32 base_generic_index =
                 find_generic_param_index(*type_params, ref.namespace_name);
             if (base_generic_index < type_params->len) {
@@ -2136,7 +2190,7 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                 return HirTypeKind::Associated;
             }
         }
-        if (ref.namespace_name.len != 0) {
+        if (ref.namespace_name.len.value() != 0) {
             if (!resolve_import_namespace_type_name(
                     mod, ref.namespace_name, ref.name, resolved_name))
                 return frontend_error(FrontendError::UnsupportedSyntax, span, ref.name);
@@ -2152,7 +2206,7 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
         // variant fields — all of Phase 5's scope) cannot carry the array
         // element shape, so silently accepting Array there would lose type
         // info. Reject so users get a clear error at the declaration site.
-        if (ref.namespace_name.len == 0 &&
+        if (ref.namespace_name.len.value() == 0 &&
             (resolved_name.eq(Str{"Array", 5}) || resolved_name.eq(lit_str("Collected")))) {
             if (array_elem_shape_index_out == nullptr)
                 return frontend_error(FrontendError::UnsupportedSyntax, span, ref.name);
@@ -2191,10 +2245,10 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                                                     0xffffffffu,
                                                     elem_variant_index,
                                                     elem_struct_index,
-                                                    elem_tuple_len,
-                                                    elem_tuple_types,
-                                                    elem_tuple_variant_indices,
-                                                    elem_tuple_struct_indices,
+                                                    {elem_tuple_len,
+                                                     elem_tuple_types,
+                                                     elem_tuple_variant_indices,
+                                                     elem_tuple_struct_indices},
                                                     span,
                                                     elem_nested_array_shape);
             if (!elem_shape) return core::make_unexpected(elem_shape.error());
@@ -2202,7 +2256,7 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
             return resolved_name.eq(lit_str("Collected")) ? HirTypeKind::Collected
                                                           : HirTypeKind::Array;
         }
-        if (type_params != nullptr && ref.namespace_name.len == 0) {
+        if (type_params != nullptr && ref.namespace_name.len.value() == 0) {
             const u32 type_param_index = find_generic_param_index(*type_params, resolved_name);
             if (type_param_index < type_params->len) {
                 if (ref.type_arg_names.len != 0)
@@ -2211,7 +2265,7 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                 return HirTypeKind::Generic;
             }
         }
-        if (ref.namespace_name.len == 0 || resolved_import_namespace_type) {
+        if (ref.namespace_name.len.value() == 0 || resolved_import_namespace_type) {
             const HirTypeAlias* alias = find_type_alias(mod, resolved_name);
             if (alias != nullptr) {
                 if (ref.type_arg_names.len != alias->type_params.len)
@@ -2226,7 +2280,7 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                 };
                 std::function<FrontendResult<AstTypeRef>(const AstTypeRef&)> substitute_ref =
                     [&](const AstTypeRef& input) -> FrontendResult<AstTypeRef> {
-                    if (!input.is_tuple && input.namespace_name.len == 0 &&
+                    if (!input.is_tuple && input.namespace_name.len.value() == 0 &&
                         input.type_arg_names.len == 0) {
                         for (u32 ai = 0; ai < alias->type_params.len; ai++) {
                             if (input.name.eq(alias->type_params[ai]))
@@ -2315,10 +2369,10 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                                                                   arg_generic_index,
                                                                   arg_variant_index,
                                                                   arg_struct_index,
-                                                                  arg_tuple_len,
-                                                                  arg_tuple_types,
-                                                                  arg_tuple_variant_indices,
-                                                                  arg_tuple_struct_indices,
+                                                                  {arg_tuple_len,
+                                                                   arg_tuple_types,
+                                                                   arg_tuple_variant_indices,
+                                                                   arg_tuple_struct_indices},
                                                                   0xffffffffu,
                                                                   span);
                         if (!filled) return core::make_unexpected(filled.error());
@@ -2352,7 +2406,7 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                                                       arm.rhs_type_param);
                             GenericBinding lhs_binding = alias_bindings[lhs_index];
                             GenericBinding rhs_binding = alias_bindings[rhs_index];
-                            if (arm.associated_name.len != 0 &&
+                            if (arm.associated_name.len.value() != 0 &&
                                 !resolve_alias_associated_binding(&lhs_binding,
                                                                   mod,
                                                                   alias_bindings[lhs_index],
@@ -2361,7 +2415,7 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                                 return frontend_error(FrontendError::UnsupportedSyntax,
                                                       alias->span,
                                                       arm.associated_name);
-                            if (arm.rhs_associated_name.len != 0 &&
+                            if (arm.rhs_associated_name.len.value() != 0 &&
                                 !resolve_alias_associated_binding(&rhs_binding,
                                                                   mod,
                                                                   alias_bindings[rhs_index],
@@ -2377,7 +2431,7 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                             continue;
                         }
                         Str protocol_name = arm.constraint;
-                        if (arm.constraint_namespace.len != 0 &&
+                        if (arm.constraint_namespace.len.value() != 0 &&
                             !resolve_import_namespace_type_name(
                                 mod, arm.constraint_namespace, arm.constraint, protocol_name))
                             return frontend_error(
@@ -2412,7 +2466,7 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
 
                 auto substituted = substitute_ref(*selected_target);
                 if (!substituted) return core::make_unexpected(substituted.error());
-                if (!substituted->is_tuple && substituted->namespace_name.len == 0 &&
+                if (!substituted->is_tuple && substituted->namespace_name.len.value() == 0 &&
                     substituted->name.eq(alias->name))
                     return frontend_error(FrontendError::UnsupportedSyntax, span, ref.name);
                 for (u32 si = 0; si < alias_stack->len; si++) {
@@ -2480,10 +2534,10 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                                                                     type_generic_index,
                                                                     type_variant_index,
                                                                     type_struct_index,
-                                                                    elem_tuple_len,
-                                                                    elem_tuple_types,
-                                                                    elem_tuple_variant_indices,
-                                                                    elem_tuple_struct_indices,
+                                                                    {elem_tuple_len,
+                                                                     elem_tuple_types,
+                                                                     elem_tuple_variant_indices,
+                                                                     elem_tuple_struct_indices},
                                                                     0xffffffffu,
                                                                     span);
                 if (!filled) return core::make_unexpected(filled.error());
@@ -2537,10 +2591,10 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                                                                     type_generic_index,
                                                                     type_variant_index,
                                                                     type_struct_index,
-                                                                    elem_tuple_len,
-                                                                    elem_tuple_types,
-                                                                    elem_tuple_variant_indices,
-                                                                    elem_tuple_struct_indices,
+                                                                    {elem_tuple_len,
+                                                                     elem_tuple_types,
+                                                                     elem_tuple_variant_indices,
+                                                                     elem_tuple_struct_indices},
                                                                     0xffffffffu,
                                                                     span);
                 if (!filled) return core::make_unexpected(filled.error());
@@ -2599,6 +2653,48 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
     return HirTypeKind::Tuple;
 }
 
+// i64 is currently a function-signature-only carrier for wide runtime helper
+// lengths. Keep the shared type resolver closed over storage declarations and
+// make this exception explicit at the function parameter/result boundary.
+[[nodiscard]] static FrontendResult<HirTypeKind> resolve_function_signature_type_ref(
+    const HirModule& mod,
+    const AstTypeRef& ref,
+    const FixedVec<HirFunction::TypeParamDecl, HirFunction::kMaxTypeParams>* type_params,
+    u32* generic_index,
+    u32* variant_index,
+    u32* struct_index,
+    u32* tuple_len,
+    HirTypeKind* tuple_types,
+    u32* tuple_variant_indices,
+    u32* tuple_struct_indices,
+    Span span,
+    u32* array_elem_shape_index_out = nullptr,
+    Str* associated_name_out = nullptr) {
+    if (!ref.is_tuple && ref.namespace_name.len.value() == 0 && ref.type_arg_names.len == 0 &&
+        ref.type_args.len == 0 && ref.name.eq({"i64", 3})) {
+        if (generic_index) *generic_index = 0xffffffffu;
+        *variant_index = 0xffffffffu;
+        *struct_index = 0xffffffffu;
+        *tuple_len = 0;
+        if (array_elem_shape_index_out) *array_elem_shape_index_out = 0xffffffffu;
+        if (associated_name_out) *associated_name_out = {};
+        return HirTypeKind::I64;
+    }
+    return resolve_func_type_ref(mod,
+                                 ref,
+                                 type_params,
+                                 generic_index,
+                                 *variant_index,
+                                 *struct_index,
+                                 *tuple_len,
+                                 tuple_types,
+                                 tuple_variant_indices,
+                                 tuple_struct_indices,
+                                 span,
+                                 array_elem_shape_index_out,
+                                 associated_name_out);
+}
+
 static u32 collection_element_shape(const HirModule& mod, u32 index) {
     if (index < mod.type_shapes.len && mod.type_shapes[index].type == HirTypeKind::Collected)
         return mod.type_shapes[index].array_elem_shape_index;
@@ -2642,13 +2738,18 @@ static bool same_hir_type_shape(const HirExpr& lhs, const HirExpr& rhs) {
     return true;
 }
 
-static bool same_hir_shape_index(const HirModule& mod, u32 lhs_shape_index, u32 rhs_shape_index) {
+[[nodiscard]] static bool same_hir_shape_index(const HirModule& mod,
+                                               i64 lhs_shape_index,
+                                               i64 rhs_shape_index) {
     if (lhs_shape_index == rhs_shape_index) return true;
     if (lhs_shape_index == 0xffffffffu || rhs_shape_index == 0xffffffffu) return false;
-    if (lhs_shape_index >= mod.type_shapes.len || rhs_shape_index >= mod.type_shapes.len)
+    range_int<0, range_constant<HirModule::kMaxTypeShapes>().value()> lhs_index;
+    range_int<0, range_constant<HirModule::kMaxTypeShapes>().value()> rhs_index;
+    if (!lhs_index.try_set(lhs_shape_index) || !rhs_index.try_set(rhs_shape_index) ||
+        lhs_shape_index >= mod.type_shapes.len || rhs_shape_index >= mod.type_shapes.len)
         return false;
-    const auto& lhs = mod.type_shapes[lhs_shape_index];
-    const auto& rhs = mod.type_shapes[rhs_shape_index];
+    const auto& lhs = mod.type_shapes[lhs_index.index()];
+    const auto& rhs = mod.type_shapes[rhs_index.index()];
     if (lhs.type != rhs.type) return false;
     if (lhs.generic_index != rhs.generic_index) return false;
     if (lhs.variant_index != rhs.variant_index) return false;
@@ -2719,40 +2820,47 @@ static HirExpr make_expected_param_expr(const HirFunction::ParamDecl& param) {
     return expected;
 }
 
-static FrontendResult<void> fill_bound_binding_from_type_metadata(GenericBinding* binding,
-                                                                  HirModule* mod,
-                                                                  HirTypeKind type,
-                                                                  u32 generic_index,
-                                                                  u32 variant_index,
-                                                                  u32 struct_index,
-                                                                  u32 tuple_len,
-                                                                  const HirTypeKind* tuple_types,
-                                                                  const u32* tuple_variant_indices,
-                                                                  const u32* tuple_struct_indices,
-                                                                  u32 shape_index,
-                                                                  Span span) {
+[[nodiscard]] static FrontendResult<void> fill_bound_binding_from_type_metadata(
+    GenericBinding* binding,
+    HirModule* mod,
+    HirTypeKind type,
+    i64 generic_index,
+    i64 variant_index,
+    i64 struct_index,
+    const HirTupleShapeView& tuple,
+    i64 shape_index,
+    Span span) {
+    range_int<0, UINT32_MAX + 1LL> generic_slot;
+    range_int<0, UINT32_MAX + 1LL> variant_slot;
+    range_int<0, UINT32_MAX + 1LL> struct_slot;
+    range_int<0, UINT32_MAX + 1LL> shape_slot;
+    range_int<0, range_constant<kMaxTupleSlots>().value() + 1> count;
+    if (!generic_slot.try_set(generic_index) || !variant_slot.try_set(variant_index) ||
+        !struct_slot.try_set(struct_index) || !shape_slot.try_set(shape_index) ||
+        !count.try_set(tuple.len))
+        return frontend_error(FrontendError::UnsupportedSyntax, span);
     binding->bound = true;
     binding->type = type;
-    binding->generic_index = generic_index;
-    binding->variant_index = variant_index;
-    binding->struct_index = struct_index;
-    binding->tuple_len = tuple_len;
-    for (u32 ti = 0; ti < tuple_len; ti++) {
-        binding->tuple_types[ti] = tuple_types[ti];
-        binding->tuple_variant_indices[ti] = tuple_variant_indices[ti];
-        binding->tuple_struct_indices[ti] = tuple_struct_indices[ti];
+    binding->generic_index = generic_slot.to<decltype(binding->generic_index)>();
+    binding->variant_index = variant_slot.to<decltype(binding->variant_index)>();
+    binding->struct_index = struct_slot.to<decltype(binding->struct_index)>();
+    binding->tuple_len = count.to<decltype(binding->tuple_len)>();
+    for (i64 ti = 0; ti < count.value(); ti++) {
+        binding->tuple_types[ti] = tuple.types[ti];
+        binding->tuple_variant_indices[ti] = tuple.variant_indices[ti];
+        binding->tuple_struct_indices[ti] = tuple.struct_indices[ti];
     }
-    binding->shape_index = shape_index;
+    binding->shape_index = shape_slot.to<decltype(binding->shape_index)>();
     if (binding->shape_index == 0xffffffffu) {
         auto computed_shape = intern_hir_type_shape(mod,
                                                     binding->type,
                                                     binding->generic_index,
                                                     binding->variant_index,
                                                     binding->struct_index,
-                                                    binding->tuple_len,
-                                                    binding->tuple_types,
-                                                    binding->tuple_variant_indices,
-                                                    binding->tuple_struct_indices,
+                                                    {binding->tuple_len,
+                                                     binding->tuple_types,
+                                                     binding->tuple_variant_indices,
+                                                     binding->tuple_struct_indices},
                                                     span);
         if (!computed_shape) return core::make_unexpected(computed_shape.error());
         binding->shape_index = computed_shape.value();
@@ -2782,10 +2890,10 @@ static FrontendResult<void> concretize_named_instance_shape(HirExpr* expr,
                         variant.instance_generic_indices[i],
                         variant.instance_variant_indices[i],
                         variant.instance_struct_indices[i],
-                        variant.instance_tuple_lens[i],
-                        variant.instance_tuple_types[i],
-                        variant.instance_tuple_variant_indices[i],
-                        variant.instance_tuple_struct_indices[i],
+                        {variant.instance_tuple_lens[i],
+                         variant.instance_tuple_types[i],
+                         variant.instance_tuple_variant_indices[i],
+                         variant.instance_tuple_struct_indices[i]},
                         variant.instance_shape_indices[i],
                         expr->span);
                     if (!filled) return core::make_unexpected(filled.error());
@@ -2818,10 +2926,10 @@ static FrontendResult<void> concretize_named_instance_shape(HirExpr* expr,
                                                               st.instance_generic_indices[i],
                                                               st.instance_variant_indices[i],
                                                               st.instance_struct_indices[i],
-                                                              st.instance_tuple_lens[i],
-                                                              st.instance_tuple_types[i],
-                                                              st.instance_tuple_variant_indices[i],
-                                                              st.instance_tuple_struct_indices[i],
+                                                              {st.instance_tuple_lens[i],
+                                                               st.instance_tuple_types[i],
+                                                               st.instance_tuple_variant_indices[i],
+                                                               st.instance_tuple_struct_indices[i]},
                                                               st.instance_shape_indices[i],
                                                               expr->span);
                     if (!filled) return core::make_unexpected(filled.error());
@@ -2849,10 +2957,10 @@ static FrontendResult<void> concretize_named_instance_shape(HirExpr* expr,
                                            expr->generic_index,
                                            expr->variant_index,
                                            expr->struct_index,
-                                           expr->tuple_len,
-                                           expr->tuple_types,
-                                           expr->tuple_variant_indices,
-                                           expr->tuple_struct_indices,
+                                           {expr->tuple_len,
+                                            expr->tuple_types,
+                                            expr->tuple_variant_indices,
+                                            expr->tuple_struct_indices},
                                            expr->span);
         if (!shape) return core::make_unexpected(shape.error());
         expr->shape_index = shape.value();
@@ -2916,27 +3024,36 @@ static bool impl_matches_binding(const HirModule& mod,
     return mod.structs[binding.struct_index].template_struct_index == impl.struct_index;
 }
 
-static void fill_binding_from_struct_instance_arg(GenericBinding* binding,
-                                                  const HirStruct& st,
-                                                  u32 arg_index) {
+[[nodiscard]] static bool fill_binding_from_struct_instance_arg(GenericBinding* binding,
+                                                                const HirStruct& st,
+                                                                i64 arg_index) {
+    range_int<0, range_constant<HirStruct::kMaxTypeParams>().value()> index;
+    if (!index.try_set(arg_index) || arg_index >= st.instance_type_arg_count) return false;
+    range_int<0, range_constant<kMaxTupleSlots>().value() + 1> tuple_count;
+    if (st.instance_type_args[index.index()] == HirTypeKind::Tuple &&
+        !tuple_count.try_set(st.instance_tuple_lens[index.index()]))
+        return false;
+
     binding->bound = true;
-    binding->type = st.instance_type_args[arg_index];
+    binding->type = st.instance_type_args[index.index()];
     binding->generic_index = binding->type == HirTypeKind::Generic
-                                 ? st.instance_generic_indices[arg_index]
+                                 ? st.instance_generic_indices[index.index()]
                                  : 0xffffffffu;
     binding->variant_index = binding->type == HirTypeKind::Variant
-                                 ? st.instance_variant_indices[arg_index]
+                                 ? st.instance_variant_indices[index.index()]
                                  : 0xffffffffu;
-    binding->struct_index =
-        binding->type == HirTypeKind::Struct ? st.instance_struct_indices[arg_index] : 0xffffffffu;
-    binding->shape_index = st.instance_shape_indices[arg_index];
+    binding->struct_index = binding->type == HirTypeKind::Struct
+                                ? st.instance_struct_indices[index.index()]
+                                : 0xffffffffu;
+    binding->shape_index = st.instance_shape_indices[index.index()];
     binding->tuple_len =
-        binding->type == HirTypeKind::Tuple ? st.instance_tuple_lens[arg_index] : 0;
-    for (u32 ti = 0; ti < binding->tuple_len; ti++) {
-        binding->tuple_types[ti] = st.instance_tuple_types[arg_index][ti];
-        binding->tuple_variant_indices[ti] = st.instance_tuple_variant_indices[arg_index][ti];
-        binding->tuple_struct_indices[ti] = st.instance_tuple_struct_indices[arg_index][ti];
+        binding->type == HirTypeKind::Tuple ? st.instance_tuple_lens[index.index()] : 0;
+    for (i64 ti = 0; ti < tuple_count.value(); ti++) {
+        binding->tuple_types[ti] = st.instance_tuple_types[index.index()][ti];
+        binding->tuple_variant_indices[ti] = st.instance_tuple_variant_indices[index.index()][ti];
+        binding->tuple_struct_indices[ti] = st.instance_tuple_struct_indices[index.index()][ti];
     }
+    return true;
 }
 
 static void apply_binding_metadata_to_expr(HirExpr* out, const GenericBinding& binding) {
@@ -3002,10 +3119,10 @@ static FrontendResult<void> concretize_tuple_associated_shape(
                                        expr->generic_index,
                                        expr->variant_index,
                                        expr->struct_index,
-                                       expr->tuple_len,
-                                       expr->tuple_types,
-                                       expr->tuple_variant_indices,
-                                       expr->tuple_struct_indices,
+                                       {expr->tuple_len,
+                                        expr->tuple_types,
+                                        expr->tuple_variant_indices,
+                                        expr->tuple_struct_indices},
                                        expr->span);
     if (!shape) return core::make_unexpected(shape.error());
     expr->shape_index = shape.value();
@@ -3062,8 +3179,12 @@ static bool resolve_associated_binding_expr(HirExpr* out,
                 const auto& concrete = mod.structs[binding.struct_index];
                 if (concrete.template_struct_index == impl.struct_index) {
                     GenericBinding impl_bindings[HirStruct::kMaxTypeParams]{};
-                    for (u32 bi = 0; bi < concrete.instance_type_arg_count; bi++)
-                        fill_binding_from_struct_instance_arg(&impl_bindings[bi], concrete, bi);
+                    range_int<0, range_constant<HirStruct::kMaxTypeParams>().value() + 1> count;
+                    if (!count.try_set(concrete.instance_type_arg_count)) return false;
+                    for (i64 bi = 0; bi < count.value(); bi++)
+                        if (!fill_binding_from_struct_instance_arg(
+                                &impl_bindings[bi], concrete, bi))
+                            return false;
                     if (assoc->type == HirTypeKind::Generic &&
                         assoc->generic_index < concrete.instance_type_arg_count) {
                         apply_binding_metadata_to_expr(&candidate,
@@ -3125,8 +3246,11 @@ static bool resolve_alias_associated_binding(GenericBinding* out,
             const auto& concrete = mod.structs[binding.struct_index];
             if (concrete.template_struct_index == impl.struct_index) {
                 GenericBinding impl_bindings[HirStruct::kMaxTypeParams]{};
-                for (u32 bi = 0; bi < concrete.instance_type_arg_count; bi++)
-                    fill_binding_from_struct_instance_arg(&impl_bindings[bi], concrete, bi);
+                range_int<0, range_constant<HirStruct::kMaxTypeParams>().value() + 1> count;
+                if (!count.try_set(concrete.instance_type_arg_count)) return false;
+                for (i64 bi = 0; bi < count.value(); bi++)
+                    if (!fill_binding_from_struct_instance_arg(&impl_bindings[bi], concrete, bi))
+                        return false;
                 if (assoc->type == HirTypeKind::Generic &&
                     assoc->generic_index < concrete.instance_type_arg_count) {
                     apply_binding_metadata_to_expr(&resolved, impl_bindings[assoc->generic_index]);
@@ -3149,10 +3273,10 @@ static bool resolve_alias_associated_binding(GenericBinding* out,
                                                             resolved.generic_index,
                                                             resolved.variant_index,
                                                             resolved.struct_index,
-                                                            resolved.tuple_len,
-                                                            resolved.tuple_types,
-                                                            resolved.tuple_variant_indices,
-                                                            resolved.tuple_struct_indices,
+                                                            {resolved.tuple_len,
+                                                             resolved.tuple_types,
+                                                             resolved.tuple_variant_indices,
+                                                             resolved.tuple_struct_indices},
                                                             resolved.shape_index,
                                                             span);
         if (!filled) return false;
@@ -3407,17 +3531,15 @@ static FrontendResult<void> apply_declared_type_to_expr(HirExpr* expr,
                                           stmt.span,
                                           &array_elem_shape_index);
     if (!declared) return core::make_unexpected(declared.error());
-    auto declared_shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
-                                                declared.value(),
-                                                0xffffffffu,
-                                                variant_index,
-                                                struct_index,
-                                                tuple_len,
-                                                tuple_types,
-                                                tuple_variant_indices,
-                                                tuple_struct_indices,
-                                                stmt.span,
-                                                array_elem_shape_index);
+    auto declared_shape =
+        intern_hir_type_shape(const_cast<HirModule*>(&mod),
+                              declared.value(),
+                              0xffffffffu,
+                              variant_index,
+                              struct_index,
+                              {tuple_len, tuple_types, tuple_variant_indices, tuple_struct_indices},
+                              stmt.span,
+                              array_elem_shape_index);
     if (!declared_shape) return core::make_unexpected(declared_shape.error());
     if (expr->type == HirTypeKind::Unknown && (expr->may_nil || expr->may_error)) {
         expr->type = declared.value();
@@ -3471,17 +3593,15 @@ static FrontendResult<HirExpr> analyze_empty_array_lit_with_declared_type(const 
     if (!declared) return core::make_unexpected(declared.error());
     if (declared.value() != HirTypeKind::Array || array_elem_shape_index >= mod.type_shapes.len)
         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
-    auto declared_shape = intern_hir_type_shape(&mod,
-                                                declared.value(),
-                                                0xffffffffu,
-                                                variant_index,
-                                                struct_index,
-                                                tuple_len,
-                                                tuple_types,
-                                                tuple_variant_indices,
-                                                tuple_struct_indices,
-                                                stmt.span,
-                                                array_elem_shape_index);
+    auto declared_shape =
+        intern_hir_type_shape(&mod,
+                              declared.value(),
+                              0xffffffffu,
+                              variant_index,
+                              struct_index,
+                              {tuple_len, tuple_types, tuple_variant_indices, tuple_struct_indices},
+                              stmt.span,
+                              array_elem_shape_index);
     if (!declared_shape) return core::make_unexpected(declared_shape.error());
 
     HirExpr out{};
@@ -3538,10 +3658,10 @@ static FrontendResult<HirExpr> analyze_expr(const AstExpr& expr,
                                             const HirLocal* locals,
                                             u32 local_count,
                                             const MatchPayloadBinding* binding);
-static bool is_static_for_iter_expr(const HirExpr& expr,
-                                    const HirLocal* locals,
-                                    u32 local_count,
-                                    u32 depth = 0);
+[[nodiscard]] static bool is_static_for_iter_expr(const HirExpr& expr,
+                                                  const HirLocal* locals,
+                                                  i64 local_count,
+                                                  i64 depth = 0);
 static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                                                        HirRoute* route,
                                                        const HirModule& mod,
@@ -3587,9 +3707,12 @@ struct WsOutputLiteralBounds {
 static WsOutputLiteralBounds ws_output_literal_bounds(
     const HirExpr& value, const HirLocal* locals, u32 count, u32& visits, u32 depth = 0) {
     if (++visits > 4096 || depth > 128) return {0, true, false};
-    if (value.kind == HirExprKind::StrLit)
-        return {value.str_value.len, ws_valid_text_payload(value.str_value)};
-    if (value.kind == HirExprKind::BytesLit) return {value.str_value.len, true};
+    if (value.kind == HirExprKind::StrLit || value.kind == HirExprKind::BytesLit) {
+        u32 length = 0;
+        if (!range_int(value.str_value.len.value()).to(&length)) return {0, true, false};
+        return {length,
+                value.kind == HirExprKind::BytesLit || ws_valid_text_payload(value.str_value)};
+    }
     if (value.kind == HirExprKind::LocalRef) {
         for (u32 i = 0; i < count; ++i)
             if (locals[i].ref_index == value.local_index)
@@ -3603,7 +3726,7 @@ static WsOutputLiteralBounds ws_output_literal_bounds(
     if (value.kind == HirExprKind::StringConcat && value.lhs && value.rhs) {
         const auto kLhs = ws_output_literal_bounds(*value.lhs, locals, count, visits, depth + 1);
         const auto kRhs = ws_output_literal_bounds(*value.rhs, locals, count, visits, depth + 1);
-        const u64 kSize = static_cast<u64>(kLhs.minimum) + kRhs.minimum;
+        const u64 kSize = u64{kLhs.minimum} + kRhs.minimum;
         return {kSize > 0xffffffffu ? 0xffffffffu : static_cast<u32>(kSize),
                 kLhs.valid_utf8 && kRhs.valid_utf8,
                 kLhs.complete && kRhs.complete};
@@ -3756,6 +3879,16 @@ static bool bitwise_namespace_receiver(const AstExpr& lhs) {
 // form: `mask | bitwise.and(_, 3)`).
 static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
 
+// Preserve the modulo-2^64 representation used by constant-folded wrapping operations.
+[[nodiscard]] static constexpr u64 unsigned_wrapping_value(i64 value) {
+    if (value >= 0) return range_int{value}.max(range_int<0, 1>{}).to_u64();
+    const i64 inverted = -(value + 1L);
+    return ~range_int{inverted}.max(range_int<0, 1>{}).to_u64();
+}
+static_assert(unsigned_wrapping_value(0) == 0 && unsigned_wrapping_value(-1) == UINT64_MAX &&
+              unsigned_wrapping_value(INT64_MIN) == (u64{1} << 63) &&
+              unsigned_wrapping_value(INT64_MAX) == INT64_MAX);
+
 static FrontendResult<HirExpr> analyze_bitwise_namespace_call(const AstExpr& expr,
                                                               HirRoute* route,
                                                               const HirModule& mod,
@@ -3769,7 +3902,7 @@ static FrontendResult<HirExpr> analyze_bitwise_namespace_call(const AstExpr& exp
         if (pipe_lhs == nullptr)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, arg.span, lit_str("placeholder outside pipe"));
-        if (arg.int_value <= 0 || arg.int_value > static_cast<i32>(kMaxTupleSlots))
+        if (arg.int_value <= 0 || arg.int_value > i32{kMaxTupleSlots})
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   arg.span,
                                   lit_str("placeholder slot out of range"));
@@ -3801,10 +3934,10 @@ static FrontendResult<HirExpr> analyze_bitwise_namespace_call(const AstExpr& exp
                                            slot.generic_index,
                                            slot.variant_index,
                                            slot.struct_index,
-                                           slot.tuple_len,
-                                           slot.tuple_types,
-                                           slot.tuple_variant_indices,
-                                           slot.tuple_struct_indices,
+                                           {slot.tuple_len,
+                                            slot.tuple_types,
+                                            slot.tuple_variant_indices,
+                                            slot.tuple_struct_indices},
                                            arg.span);
         if (!shape) return core::make_unexpected(shape.error());
         slot.shape_index = shape.value();
@@ -3866,20 +3999,19 @@ static FrontendResult<HirExpr> analyze_bitwise_namespace_call(const AstExpr& exp
         i64 folded = 0;
         switch (bit_kind) {
             case HirExprKind::BitAnd:
-                folded = static_cast<i64>(static_cast<u64>(a) & static_cast<u64>(n));
+                folded = a & n;
                 break;
             case HirExprKind::BitOr:
-                folded = static_cast<i64>(static_cast<u64>(a) | static_cast<u64>(n));
+                folded = a | n;
                 break;
             case HirExprKind::BitXor:
-                folded = static_cast<i64>(static_cast<u64>(a) ^ static_cast<u64>(n));
+                folded = a ^ n;
                 break;
             case HirExprKind::BitShl:
                 folded = static_cast<u64>(n) >= width
                              ? 0
-                             : (is64 ? static_cast<i64>(static_cast<u64>(a) << n)
-                                     : static_cast<i64>(static_cast<i32>(static_cast<u32>(a)
-                                                                         << static_cast<u32>(n))));
+                             : (is64 ? signed_wrapping_value(unsigned_wrapping_value(a) << n)
+                                     : range_int{i32(u32(a) << u32(n))}.to<i64>());
                 break;
             case HirExprKind::BitShr:
                 // Arithmetic shift at the operand width; i32 values stored in
@@ -3936,17 +4068,17 @@ static i32 fold_arith_i32(HirExprKind kind, i32 a, i32 b) {
 
 // 64-bit twin of fold_arith_i32, same total semantics at i64 width.
 static i64 fold_arith_i64(HirExprKind kind, i64 a, i64 b) {
-    const bool ovf = a == static_cast<i64>(0x8000000000000000ull) && b == -1;
+    const bool ovf = a == INT64_MIN && b == -1;
     switch (kind) {
         case HirExprKind::Add:
-            return static_cast<i64>(static_cast<u64>(a) + static_cast<u64>(b));
+            return signed_wrapping_value(unsigned_wrapping_value(a) + unsigned_wrapping_value(b));
         case HirExprKind::Sub:
-            return static_cast<i64>(static_cast<u64>(a) - static_cast<u64>(b));
+            return signed_wrapping_value(unsigned_wrapping_value(a) - unsigned_wrapping_value(b));
         case HirExprKind::Mul:
-            return static_cast<i64>(static_cast<u64>(a) * static_cast<u64>(b));
+            return signed_wrapping_value(unsigned_wrapping_value(a) * unsigned_wrapping_value(b));
         case HirExprKind::Div:
             if (b == 0) return 0;
-            return ovf ? static_cast<i64>(0x8000000000000000ull) : a / b;
+            return ovf ? INT64_MIN : a / b;
         case HirExprKind::Mod:
             if (b == 0) return 0;
             return ovf ? 0 : a % b;
@@ -4005,12 +4137,15 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         rhs->type == HirTypeKind::Str && !lhs->may_nil && !lhs->may_error && !rhs->may_nil &&
         !rhs->may_error) {
         if (lhs->kind == HirExprKind::StrLit && rhs->kind == HirExprKind::StrLit) {
-            if (rhs->str_value.len > 262144 || lhs->str_value.len > 262144 - rhs->str_value.len)
+            if (rhs->str_value.len.value() > 262144 ||
+                lhs->str_value.len.value() > 262144 - rhs->str_value.len.value())
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.span,
                                       lit_str("String concatenation exceeds its byte budget"));
-            std::string text(lhs->str_value.ptr ? lhs->str_value.ptr : "", lhs->str_value.len);
-            if (rhs->str_value.len) text.append(rhs->str_value.ptr, rhs->str_value.len);
+            std::string text(lhs->str_value.ptr ? lhs->str_value.ptr : "",
+                             lhs->str_value.len.value());
+            if (rhs->str_value.len.value())
+                text.append(rhs->str_value.ptr, rhs->str_value.len.value());
             auto owned = intern_analysis_string(mod, std::move(text));
             if (!owned) return core::make_unexpected(owned.error());
             HirExpr literal{};
@@ -4052,10 +4187,10 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         out.kind = HirExprKind::IntLit;
         out.type = lhs->type;
         out.span = expr.span;
-        out.int_value = is_i64 ? fold_arith_i64(arith_kind, lhs->int_value, rhs->int_value)
-                               : static_cast<i64>(fold_arith_i32(arith_kind,
-                                                                 static_cast<i32>(lhs->int_value),
-                                                                 static_cast<i32>(rhs->int_value)));
+        out.int_value =
+            is_i64 ? fold_arith_i64(arith_kind, lhs->int_value, rhs->int_value)
+                   : range_int{fold_arith_i32(arith_kind, i32(lhs->int_value), i32(rhs->int_value))}
+                         .to<i64>();
         return out;
     }
     HirExpr out{};
@@ -4085,7 +4220,7 @@ static FrontendResult<HirExpr> make_json_op(json::Op op,
     out.kind = HirExprKind::JsonOp;
     out.type = type;
     out.may_nil = optional;
-    out.int_value = static_cast<i64>(op);
+    out.int_value = u8(op);
     out.span = span;
     const HirExpr* values[] = {a, b, c};
     for (const HirExpr* value : values) {
@@ -4104,12 +4239,12 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
                                                         const HirLocal* locals,
                                                         u32 local_count) {
     if (expression.kind != HirExprKind::JsonOp ||
-        (expression.int_value != static_cast<i64>(json::Op::ConsumerAuthenticate) &&
-         expression.int_value != static_cast<i64>(json::Op::ConsumerAuthenticateQuery) &&
-         expression.int_value != static_cast<i64>(json::Op::ConsumerAuthenticateForm) &&
-         expression.int_value != static_cast<i64>(json::Op::ConsumerAuthenticateMtls)))
+        (expression.int_value != u8(json::Op::ConsumerAuthenticate) &&
+         expression.int_value != u8(json::Op::ConsumerAuthenticateQuery) &&
+         expression.int_value != u8(json::Op::ConsumerAuthenticateForm) &&
+         expression.int_value != u8(json::Op::ConsumerAuthenticateMtls)))
         return {};
-    const bool kMtls = expression.int_value == static_cast<i64>(json::Op::ConsumerAuthenticateMtls);
+    const bool kMtls = expression.int_value == u8(json::Op::ConsumerAuthenticateMtls);
     if (expression.args.len != (kMtls ? 1u : 3u) || !expression.args[kMtls ? 0 : 1])
         return frontend_error(FrontendError::UnsupportedSyntax, expression.span);
     const u32 kConfigIndex = kMtls ? 0u : 1u;
@@ -4169,7 +4304,7 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
                               expression.span,
                               lit_str("Consumer method must be compile-time configuration"));
     }
-    const bool kFields = expression.int_value != static_cast<i64>(json::Op::ConsumerAuthenticate);
+    const bool kFields = expression.int_value != u8(json::Op::ConsumerAuthenticate);
     if (kFields && !consumer_credential_name_valid(method->str_value))
         return frontend_error(FrontendError::UnsupportedSyntax,
                               expression.span,
@@ -4205,7 +4340,7 @@ static FrontendResult<void> normalize_rs256_policy(HirExpr& expression,
                                                    const HirLocal* locals,
                                                    u32 local_count) {
     if (expression.kind != HirExprKind::JsonOp ||
-        expression.int_value != static_cast<i64>(json::Op::JwtVerifyRs256))
+        expression.int_value != u8(json::Op::JwtVerifyRs256))
         return {};
     if (expression.args.len != 2 || !expression.args[1])
         return frontend_error(FrontendError::UnsupportedSyntax, expression.span);
@@ -4252,7 +4387,7 @@ static FrontendResult<void> normalize_es256_policy(HirExpr& expression,
                                                    const HirLocal* locals,
                                                    u32 local_count) {
     if (expression.kind != HirExprKind::JsonOp ||
-        expression.int_value != static_cast<i64>(json::Op::JwtVerifyEs256))
+        expression.int_value != u8(json::Op::JwtVerifyEs256))
         return {};
     if (expression.args.len != 2 || !expression.args[1])
         return frontend_error(FrontendError::UnsupportedSyntax, expression.span);
@@ -4537,7 +4672,7 @@ static FrontendResult<HirExpr> analyze_json_decode(const HirExpr& source,
         // JSON Pointer field names are compiler-owned and escaped, not pasted
         // into generated Rut source.
         std::string path = "/";
-        for (u32 j = 0; j < field.name.len; ++j) {
+        for (i64 j = 0; j < field.name.len.value(); ++j) {
             const char c = field.name.ptr[j];
             if (c == '~')
                 path += "~0";
@@ -4743,10 +4878,7 @@ static FrontendResult<HirExpr> make_string_split(const HirExpr& text,
                                          0xffffffffu,
                                          0xffffffffu,
                                          0xffffffffu,
-                                         0,
-                                         nullptr,
-                                         nullptr,
-                                         nullptr,
+                                         {0, nullptr, nullptr, nullptr},
                                          span);
     if (!element) return core::make_unexpected(element.error());
     auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
@@ -4754,10 +4886,7 @@ static FrontendResult<HirExpr> make_string_split(const HirExpr& text,
                                        0xffffffffu,
                                        0xffffffffu,
                                        0xffffffffu,
-                                       0,
-                                       nullptr,
-                                       nullptr,
-                                       nullptr,
+                                       {0, nullptr, nullptr, nullptr},
                                        span,
                                        element.value());
     if (!shape) return core::make_unexpected(shape.error());
@@ -5170,7 +5299,8 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             for (u32 fi = 0; fi < response->init.field_inits.len; fi++) {
                 const auto& field = response->init.field_inits[fi];
                 if (field.value != nullptr &&
-                    http_header_name_eq_ci(field.name.ptr, field.name.len, name.ptr, name.len)) {
+                    http_header_name_eq_ci(
+                        field.name.ptr, field.name.len.value(), name.ptr, name.len.value())) {
                     fallback = field.value;
                     break;
                 }
@@ -5406,10 +5536,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             out.kind = HirExprKind::ReqCookie;
             out.may_nil = true;
         } else if (expr.name.eq({"uniqueCookie", 12})) {
-            if (out.str_value.len == 0)
+            if (out.str_value.len.value() == 0)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
-            for (u32 i = 0; i < out.str_value.len; ++i)
-                if (!is_http_tchar(static_cast<u8>(out.str_value.ptr[i])))
+            for (i64 i = 0; i < out.str_value.len.value(); ++i)
+                if (!is_http_tchar(byte_value(out.str_value.ptr[i])))
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
             out.kind = HirExprKind::ReqUniqueCookie;
             out.may_nil = true;
@@ -5420,11 +5550,12 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             if (expr.name.eq({"getAll", 6}) || expr.name.eq({"queryAll", 8}) ||
                 expr.name.eq({"uniqueHeader", 12}) || expr.name.eq({"headerCount", 11})) {
                 const bool kQuery = expr.name.eq({"queryAll", 8});
-                if (out.str_value.len == 0 || (kQuery && !http_query_name_valid(out.str_value)))
+                if (out.str_value.len.value() == 0 ||
+                    (kQuery && !http_query_name_valid(out.str_value)))
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
                 if (!kQuery) {
-                    for (u32 i = 0; i < out.str_value.len; ++i)
-                        if (!is_http_tchar(static_cast<u8>(out.str_value.ptr[i])))
+                    for (i64 i = 0; i < out.str_value.len.value(); ++i)
+                        if (!is_http_tchar(byte_value(out.str_value.ptr[i])))
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax, expr.span, expr.name);
                 }
@@ -5438,10 +5569,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                                          0xffffffffu,
                                                          0xffffffffu,
                                                          0xffffffffu,
-                                                         0,
-                                                         nullptr,
-                                                         nullptr,
-                                                         nullptr,
+                                                         {0, nullptr, nullptr, nullptr},
                                                          expr.span);
                     if (!element) return core::make_unexpected(element.error());
                     auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
@@ -5449,10 +5577,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                                        0xffffffffu,
                                                        0xffffffffu,
                                                        0xffffffffu,
-                                                       0,
-                                                       nullptr,
-                                                       nullptr,
-                                                       nullptr,
+                                                       {0, nullptr, nullptr, nullptr},
                                                        expr.span,
                                                        element.value());
                     if (!shape) return core::make_unexpected(shape.error());
@@ -5630,7 +5755,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                       arg.span,
                                       lit_str("placeholder outside pipe"));
             const i64 kSlot = arg.int_value;
-            if (kSlot <= 0 || kSlot > static_cast<i64>(kMaxTupleSlots))
+            if (kSlot <= 0 || kSlot > kMaxTupleSlots)
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       arg.span,
                                       lit_str("placeholder slot out of range"));
@@ -5641,7 +5766,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                           lit_str("non-tuple source with non-unit placeholder"));
                 return *pipe_placeholder_source;
             }
-            if (kSlot > static_cast<i64>(pipe_placeholder_source->tuple_len))
+            if (kSlot > pipe_placeholder_source->tuple_len)
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       arg.span,
                                       lit_str("placeholder slot exceeds tuple arity"));
@@ -5665,10 +5790,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                                out.generic_index,
                                                out.variant_index,
                                                out.struct_index,
-                                               out.tuple_len,
-                                               out.tuple_types,
-                                               out.tuple_variant_indices,
-                                               out.tuple_struct_indices,
+                                               {out.tuple_len,
+                                                out.tuple_types,
+                                                out.tuple_variant_indices,
+                                                out.tuple_struct_indices},
                                                arg.span);
             if (!shape) return core::make_unexpected(shape.error());
             out.shape_index = shape.value();
@@ -5806,10 +5931,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                                             recv.type,
                                                             recv.variant_index,
                                                             recv.struct_index,
-                                                            recv.tuple_len,
-                                                            recv.tuple_types,
-                                                            recv.tuple_variant_indices,
-                                                            recv.tuple_struct_indices,
+                                                            {recv.tuple_len,
+                                                             recv.tuple_types,
+                                                             recv.tuple_variant_indices,
+                                                             recv.tuple_struct_indices},
                                                             struct_visiting,
                                                             variant_visiting)) {
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
@@ -5835,10 +5960,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                                              recv.type,
                                                              recv.variant_index,
                                                              recv.struct_index,
-                                                             recv.tuple_len,
-                                                             recv.tuple_types,
-                                                             recv.tuple_variant_indices,
-                                                             recv.tuple_struct_indices,
+                                                             {recv.tuple_len,
+                                                              recv.tuple_types,
+                                                              recv.tuple_variant_indices,
+                                                              recv.tuple_struct_indices},
                                                              struct_visiting,
                                                              variant_visiting)) {
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
@@ -5889,10 +6014,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                     recv.type == HirTypeKind::Generic ? recv.generic_index : 0xffffffffu,
                     recv.variant_index,
                     recv.struct_index,
-                    recv.tuple_len,
-                    recv.tuple_types,
-                    recv.tuple_variant_indices,
-                    recv.tuple_struct_indices,
+                    {recv.tuple_len,
+                     recv.tuple_types,
+                     recv.tuple_variant_indices,
+                     recv.tuple_struct_indices},
                     recv.shape_index,
                     expr.span);
                 if (!bound) return core::make_unexpected(bound.error());
@@ -6305,7 +6430,7 @@ static FrontendResult<HirExpr> analyze_match_pattern(const AstExpr& pattern_expr
     if (pattern_expr.kind == AstExprKind::VariantCase && is_ws_enum_type(subject.type)) {
         const bool kKind = subject.type == HirTypeKind::WebSocketMessageKind;
         const Str kDomain = kKind ? lit_str("WebSocketMessageKind") : lit_str("WebSocketDirection");
-        if (pattern_expr.lhs || (pattern_expr.name.len && !pattern_expr.name.eq(kDomain)))
+        if (pattern_expr.lhs || (pattern_expr.name.len.value() && !pattern_expr.name.eq(kDomain)))
             return frontend_error(FrontendError::UnsupportedSyntax, pattern_expr.span);
         const bool kFirst =
             pattern_expr.str_value.eq(kKind ? lit_str("text") : lit_str("clientToUpstream"));
@@ -6327,7 +6452,7 @@ static FrontendResult<HirExpr> analyze_match_pattern(const AstExpr& pattern_expr
                                            subject.error_variant_index != 0xffffffffu;
         u32 variant_index =
             subject_is_error_kind ? subject.error_variant_index : subject.variant_index;
-        if (pattern_expr.name.len != 0) {
+        if (pattern_expr.name.len.value() != 0) {
             variant_index = mod.variants.len;
             for (u32 i = 0; i < mod.variants.len; i++) {
                 if (mod.variants[i].name.eq(pattern_expr.name)) {
@@ -6480,39 +6605,40 @@ static bool uses_lexical_values(const HirRoute* route) {
     return route != nullptr && (route->is_ws_callback || route->is_lexical_helper);
 }
 
-static bool hir_has_resumable_call(const HirExpr& value, u32 depth = 0) {
-    if (depth > 128) return true;
+[[nodiscard]] static bool hir_has_resumable_call(const HirExpr& value, i64 depth = 0) {
+    range_int<0, 129> admitted_depth;
+    if (!admitted_depth.try_set(depth)) return true;
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     if (value.kind == HirExprKind::JsonOp &&
-        (value.int_value == static_cast<i64>(json::Op::HttpCall) ||
-         (value.int_value >= static_cast<i64>(json::Op::NetTcp) &&
-          value.int_value <= static_cast<i64>(json::Op::NetClose)) ||
-         value.int_value == static_cast<i64>(json::Op::NetRelease)))
+        (value.int_value == u8(json::Op::HttpCall) ||
+         (value.int_value >= u8(json::Op::NetTcp) && value.int_value <= u8(json::Op::NetClose)) ||
+         value.int_value == u8(json::Op::NetRelease)))
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
-    if (value.lhs && hir_has_resumable_call(*value.lhs, depth + 1)) return true;
-    if (value.rhs && hir_has_resumable_call(*value.rhs, depth + 1)) return true;
+    if (value.lhs && hir_has_resumable_call(*value.lhs, next_depth)) return true;
+    if (value.rhs && hir_has_resumable_call(*value.rhs, next_depth)) return true;
     for (u32 i = 0; i < value.args.len; ++i)
-        if (value.args[i] && hir_has_resumable_call(*value.args[i], depth + 1)) return true;
+        if (value.args[i] && hir_has_resumable_call(*value.args[i], next_depth)) return true;
     for (u32 i = 0; i < value.field_inits.len; ++i)
         if (value.field_inits[i].value &&
-            hir_has_resumable_call(*value.field_inits[i].value, depth + 1))
+            hir_has_resumable_call(*value.field_inits[i].value, next_depth))
             return true;
     return false;
 }
 
-static bool hir_has_net_error_query(const HirExpr& value, u32 depth = 0) {
+[[nodiscard]] static bool hir_has_net_error_query(const HirExpr& value, i64 depth = 0) {
     if (value.kind == HirExprKind::BoundValue) return false;
-    if (depth > 128) return true;
-    if (value.kind == HirExprKind::JsonOp &&
-        value.int_value == static_cast<i64>(json::Op::NetError))
-        return true;
-    if (value.lhs && hir_has_net_error_query(*value.lhs, depth + 1)) return true;
-    if (value.rhs && hir_has_net_error_query(*value.rhs, depth + 1)) return true;
+    range_int<0, 129> admitted_depth;
+    if (!admitted_depth.try_set(depth)) return true;
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
+    if (value.kind == HirExprKind::JsonOp && value.int_value == u8(json::Op::NetError)) return true;
+    if (value.lhs && hir_has_net_error_query(*value.lhs, next_depth)) return true;
+    if (value.rhs && hir_has_net_error_query(*value.rhs, next_depth)) return true;
     for (u32 i = 0; i < value.args.len; ++i)
-        if (value.args[i] && hir_has_net_error_query(*value.args[i], depth + 1)) return true;
+        if (value.args[i] && hir_has_net_error_query(*value.args[i], next_depth)) return true;
     for (u32 i = 0; i < value.field_inits.len; ++i)
         if (value.field_inits[i].value &&
-            hir_has_net_error_query(*value.field_inits[i].value, depth + 1))
+            hir_has_net_error_query(*value.field_inits[i].value, next_depth))
             return true;
     return false;
 }
@@ -6533,7 +6659,7 @@ static FrontendResult<HirExpr> function_call_body(const HirFunction& fn,
         hir_has_string_construction(fn.body) || fn.body.type == HirTypeKind::Struct ||
         fn.body.type == HirTypeKind::Tuple || fn.body.type == HirTypeKind::Variant ||
         fn.body.type == HirTypeKind::Bool || fn.body.type == HirTypeKind::Bytes ||
-        fn.body.type == HirTypeKind::Collected;
+        fn.body.type == HirTypeKind::I64 || fn.body.type == HirTypeKind::Collected;
     if (!kLexical && (!kValueBody || fn.lexical_body_index >= fn.exprs.len)) return fn.body;
     if (fn.lexical_body_index >= fn.exprs.len)
         return frontend_error(FrontendError::UnsupportedSyntax,
@@ -6544,8 +6670,10 @@ static FrontendResult<HirExpr> function_call_body(const HirFunction& fn,
 
 // Only proven immutable computations may be substituted at multiple/zero uses.
 // Unknown operations conservatively retain their evaluation at the call site.
-static bool call_argument_needs_evaluation(const HirExpr& value, u32 depth = 0) {
-    if (depth > 128) return true;
+[[nodiscard]] static bool call_argument_needs_evaluation(const HirExpr& value, i64 depth = 0) {
+    range_int<0, 129> admitted_depth;
+    if (!admitted_depth.try_set(depth)) return true;
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     if (value.kind == HirExprKind::BoundValue) return false;
     // Repeated projections of a constructed record/tuple must share one
     // evaluation rather than expanding the full constructor for every field.
@@ -6597,13 +6725,14 @@ static bool call_argument_needs_evaluation(const HirExpr& value, u32 depth = 0) 
         default:
             return true;
     }
-    if (value.lhs && call_argument_needs_evaluation(*value.lhs, depth + 1)) return true;
-    if (value.rhs && call_argument_needs_evaluation(*value.rhs, depth + 1)) return true;
+    if (value.lhs && call_argument_needs_evaluation(*value.lhs, next_depth)) return true;
+    if (value.rhs && call_argument_needs_evaluation(*value.rhs, next_depth)) return true;
     for (u32 i = 0; i < value.args.len; ++i)
-        if (value.args[i] && call_argument_needs_evaluation(*value.args[i], depth + 1)) return true;
+        if (value.args[i] && call_argument_needs_evaluation(*value.args[i], next_depth))
+            return true;
     for (u32 i = 0; i < value.field_inits.len; ++i)
         if (value.field_inits[i].value &&
-            call_argument_needs_evaluation(*value.field_inits[i].value, depth + 1))
+            call_argument_needs_evaluation(*value.field_inits[i].value, next_depth))
             return true;
     return false;
 }
@@ -6900,10 +7029,10 @@ static FrontendResult<HirExpr> instantiate_function_expr(const HirExpr& expr,
                                                                 recv->generic_index,
                                                                 recv->variant_index,
                                                                 recv->struct_index,
-                                                                recv->tuple_len,
-                                                                recv->tuple_types,
-                                                                recv->tuple_variant_indices,
-                                                                recv->tuple_struct_indices,
+                                                                {recv->tuple_len,
+                                                                 recv->tuple_types,
+                                                                 recv->tuple_variant_indices,
+                                                                 recv->tuple_struct_indices},
                                                                 recv->shape_index,
                                                                 expr.span);
             if (!filled) return core::make_unexpected(filled.error());
@@ -7120,12 +7249,14 @@ static FrontendResult<HirExpr> instantiate_function_expr(const HirExpr& expr,
         ConstValue rhs{};
         if (const_eval_expr(*out.lhs, nullptr, 0, &lhs, 0) && lhs.type == HirTypeKind::Str &&
             const_eval_expr(*out.rhs, nullptr, 0, &rhs, 0) && rhs.type == HirTypeKind::Str) {
-            if (rhs.str_value.len > 262144 || lhs.str_value.len > 262144 - rhs.str_value.len)
+            if (rhs.str_value.len.value() > 262144 ||
+                lhs.str_value.len.value() > 262144 - rhs.str_value.len.value())
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.span,
                                       lit_str("String concatenation exceeds its byte budget"));
-            std::string text(lhs.str_value.ptr ? lhs.str_value.ptr : "", lhs.str_value.len);
-            if (rhs.str_value.len) text.append(rhs.str_value.ptr, rhs.str_value.len);
+            std::string text(lhs.str_value.ptr ? lhs.str_value.ptr : "", lhs.str_value.len.value());
+            if (rhs.str_value.len.value())
+                text.append(rhs.str_value.ptr, rhs.str_value.len.value());
             auto owned = intern_analysis_string(mod, std::move(text));
             if (!owned) return core::make_unexpected(owned.error());
             out.kind = HirExprKind::StrLit;
@@ -7856,7 +7987,9 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                 if (!value) return core::make_unexpected(value.error());
                 if (value->may_nil || value->may_error ||
                     (kForward ? value->type != HirTypeKind::Str && value->type != HirTypeKind::Bytes
-                              : value->type != (i == 0 ? HirTypeKind::I32 : HirTypeKind::Str)))
+                              : (i == 0 ? (value->type != HirTypeKind::I32 &&
+                                           value->type != HirTypeKind::I64)
+                                        : value->type != HirTypeKind::Str)))
                     return frontend_error(FrontendError::UnsupportedSyntax, call.args[i]->span);
                 ConstValue known{};
                 if (const_eval_expr(value.value(), locals, local_count, &known, 0)) {
@@ -7864,13 +7997,14 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                          (known.int_value < 0 || known.int_value > 65535 ||
                           !ws_valid_close_code(static_cast<u32>(known.int_value)))) ||
                         ((!kForward && i == 1) && !ws_valid_close_reason(known.str_value)) ||
-                        (kForward &&
-                         (known.str_value.len > kWsMaxMessageCapacity ||
-                          known.str_value.len > (scratch->ws_handler.max_message_size
-                                                     ? scratch->ws_handler.max_message_size
-                                                     : kWsTerminateMessageCapacity) ||
-                          (value->type == HirTypeKind::Str &&
-                           !ws_valid_text_payload(known.str_value)))))
+                        (kForward && (known.str_value.len.value() > kWsMaxMessageCapacity ||
+                                      known.str_value.len.value() >
+                                          range_int{scratch->ws_handler.max_message_size
+                                                        ? scratch->ws_handler.max_message_size
+                                                        : kWsTerminateMessageCapacity}
+                                              .to<i64>() ||
+                                      (value->type == HirTypeKind::Str &&
+                                       !ws_valid_text_payload(known.str_value)))))
                         return frontend_error(FrontendError::UnsupportedSyntax, call.args[i]->span);
                 }
                 if (kForward || i == 1) {
@@ -7879,7 +8013,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                         ws_output_literal_bounds(value.value(), locals, local_count, visits);
                     if (!kBounds.complete)
                         return frontend_error(FrontendError::TooManyItems, call.args[i]->span);
-                    const u32 kMaximum = kForward ? (scratch->ws_handler.max_message_size
+                    const i64 kMaximum = kForward ? (scratch->ws_handler.max_message_size
                                                          ? scratch->ws_handler.max_message_size
                                                          : kWsTerminateMessageCapacity)
                                                   : 123u;
@@ -8641,8 +8775,10 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                     auto& fields = next_locals[response_index].init.field_inits;
                     if (is_set || is_remove) {
                         for (u32 fi = 0; fi < fields.len;) {
-                            if (!http_header_name_eq_ci(
-                                    fields[fi].name.ptr, fields[fi].name.len, name.ptr, name.len)) {
+                            if (!http_header_name_eq_ci(fields[fi].name.ptr,
+                                                        fields[fi].name.len.value(),
+                                                        name.ptr,
+                                                        name.len.value())) {
                                 fi++;
                                 continue;
                             }
@@ -9220,8 +9356,9 @@ static FrontendResult<HirWsClosePolicy> analyze_message_close_policy(const AstEx
         auto reason = analyze_ws_value(*call.args[1], scope, mod);
         if (!reason) return core::make_unexpected(reason.error());
         if (reason->kind != HirExprKind::StrLit || reason->type != HirTypeKind::Str ||
-            reason->str_value.len > kWsMaxCloseReasonBytes ||
-            !utf8_valid(reinterpret_cast<const u8*>(reason->str_value.ptr), reason->str_value.len))
+            reason->str_value.len.value() > kWsMaxCloseReasonBytes ||
+            !utf8_valid(reinterpret_cast<const u8*>(reason->str_value.ptr),
+                        reason->str_value.len.value()))
             return frontend_error(FrontendError::UnsupportedSyntax, call.args[1]->span);
         if (!route.exprs.push(reason.value()))
             return frontend_error(FrontendError::OutOfMemory, call.span);
@@ -9301,16 +9438,17 @@ static FrontendResult<Str> ws_json_append_path(Str source,
                                                Str path,
                                                Span span,
                                                const HirModule& mod) {
-    if (source.len > json::kMaxBytes || path.len > json::kMaxBytes - source.len)
+    if (source.len.value() > json::kMaxBytes ||
+        path.len.value() > json::kMaxBytes - source.len.value())
         return frontend_error(FrontendError::UnsupportedSyntax,
                               span,
                               lit_str("combined message JSON pointer exceeds 8192 bytes"));
-    if (source.len == 0) return path;
-    if (path.len == 0) return source;
+    if (source.len.value() == 0) return path;
+    if (path.len.value() == 0) return source;
     // An invalid relative pointer must fail rather than name a sibling.
     if (path.ptr[0] != '/') return path;
-    std::string combined(source.ptr, source.len);
-    combined.append(path.ptr, path.len);
+    std::string combined(source.ptr, source.len.value());
+    combined.append(path.ptr, path.len.value());
     return intern_analysis_string(mod, std::move(combined));
 }
 
@@ -9415,11 +9553,11 @@ static FrontendResult<void> analyze_message_text_parts(const AstExpr& expr,
         after_source = true;
         return {};
     }
-    if (text.len > kWsMaxMessageCapacity ||
-        prefix.size() + suffix.size() + text.len > kWsMaxMessageCapacity)
+    if (text.len.value() > kWsMaxMessageCapacity ||
+        prefix.size() + suffix.size() + text.len.value() > kWsMaxMessageCapacity)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
     auto& part = after_source ? suffix : prefix;
-    if (text.len != 0) part.append(text.ptr, text.len);
+    if (text.len.value() != 0) part.append(text.ptr, text.len.value());
     return {};
 }
 
@@ -9463,7 +9601,7 @@ static FrontendResult<HirWsTextRewrite> analyze_message_forward_payload(
         if (result.source != HirWsTextSource::MessageBytes)
             result.source = HirWsTextSource::LiteralBinary;
         const Str kBytes = bytes;
-        if (kBytes.len != 0) prefix.assign(kBytes.ptr, kBytes.len);
+        if (kBytes.len.value() != 0) prefix.assign(kBytes.ptr, kBytes.len.value());
     } else {
         auto parts = analyze_message_text_parts(*call.args[0],
                                                 route,
@@ -9645,7 +9783,7 @@ static FrontendResult<WsLenGuard> analyze_message_guard_cond(const AstExpr& cond
             if (value.kind == HirExprKind::StrLit) {
                 bool matched = false;
                 if (cond.kind == AstExprKind::Field && cond.name.eq(lit_str("isEmpty"))) {
-                    matched = value.str_value.len == 0;
+                    matched = value.str_value.len.value() == 0;
                 } else if (cond.kind == AstExprKind::MethodCall && cond.args.len == 1 &&
                            cond.args[0] && cond.args[0]->kind == AstExprKind::StrLit &&
                            (cond.name.eq(lit_str("hasPrefix")) ||
@@ -9655,14 +9793,14 @@ static FrontendResult<WsLenGuard> analyze_message_guard_cond(const AstExpr& cond
                         decoded_expression_string(cond.args[0]->str_value, mod, cond.span);
                     if (!needle) return core::make_unexpected(needle.error());
                     const Str kText = value.str_value;
-                    if (needle->len == 0)
+                    if (needle->len.value() == 0)
                         matched = true;
-                    else if (needle->len <= kText.len) {
-                        const u32 kLast = kText.len - needle->len;
-                        const u32 kFirst = cond.name.eq(lit_str("hasSuffix")) ? kLast : 0;
-                        const u32 kEnd = cond.name.eq(lit_str("contains")) ? kLast : kFirst;
-                        for (u32 offset = kFirst; offset <= kEnd; ++offset)
-                            if (Str{kText.ptr + offset, needle->len}.eq(needle.value())) {
+                    else if (needle->len.value() <= kText.len.value()) {
+                        const i64 kLast = kText.len.value() - needle->len.value();
+                        const i64 kFirst = cond.name.eq(lit_str("hasSuffix")) ? kLast : 0;
+                        const i64 kEnd = cond.name.eq(lit_str("contains")) ? kLast : kFirst;
+                        for (i64 offset = kFirst; offset <= kEnd; ++offset)
+                            if (Str{kText.ptr + offset, needle->len.value()}.eq(needle.value())) {
                                 matched = true;
                                 break;
                             }
@@ -10035,7 +10173,7 @@ static FrontendResult<WsLenGuard> analyze_message_guard_cond(const AstExpr& cond
         return g;
     }
     const Str kTextPattern = ws_message_text_match_pattern(cond, route.ws_handler.parameter_name);
-    if (kTextPattern.len != 0) {
+    if (kTextPattern.len.value() != 0) {
 #if RUT_VALIDATE_REGEX_WITH_VECTORSCAN
         // Same compile-time regex check the HTTP `matches()` path runs, so an invalid pattern
         // is a frontend diagnostic with a source span instead of a late JIT-compile failure.
@@ -10095,35 +10233,36 @@ static bool ws_typed_json_path(const HirExpr& expr, Str& path) {
     const HirExpr* root = &expr;
     path = {};
     if (root->kind == HirExprKind::JsonOp && root->type == HirTypeKind::Json && !root->may_nil &&
-        !root->may_error && root->int_value == static_cast<i64>(json::Op::Get) &&
-        root->args.len == 2 && root->args[0] && root->args[1] &&
-        root->args[1]->kind == HirExprKind::StrLit) {
+        !root->may_error && root->int_value == u8(json::Op::Get) && root->args.len == 2 &&
+        root->args[0] && root->args[1] && root->args[1]->kind == HirExprKind::StrLit) {
         path = root->args[1]->str_value;
-        if (path.len > json::kMaxBytes || (!path.ptr && path.len)) return false;
+        if (path.len.value() > json::kMaxBytes || (!path.ptr && path.len.value())) return false;
         root = root->args[0];
     }
     return root->kind == HirExprKind::JsonOp && root->type == HirTypeKind::Json && !root->may_nil &&
-           !root->may_error && root->int_value == static_cast<i64>(json::Op::Parse) &&
-           root->args.len == 1 && root->args[0] &&
-           ws_typed_field(*root->args[0], lit_str("text")) &&
+           !root->may_error && root->int_value == u8(json::Op::Parse) && root->args.len == 1 &&
+           root->args[0] && ws_typed_field(*root->args[0], lit_str("text")) &&
            root->args[0]->lhs->kind == HirExprKind::LocalRef &&
            root->args[0]->lhs->local_index == 0;
 }
 
 static bool ws_typed_json_scalar(const HirExpr& expr, json::Op op, Str& path) {
     return expr.kind == HirExprKind::JsonOp && !expr.may_nil && !expr.may_error &&
-           expr.int_value == static_cast<i64>(op) && expr.args.len == 1 && expr.args[0] &&
+           expr.int_value == u8(op) && expr.args.len == 1 && expr.args[0] &&
            ws_typed_json_path(*expr.args[0], path);
 }
 
+[[nodiscard]]
 static FrontendResult<u32> lower_ws_typed_condition(const HirExpr& expr,
                                                     WsVerdict verdict,
                                                     HirWsHandler& handler,
                                                     bool is_operand,
                                                     bool negate,
-                                                    u32 depth = 0) {
-    if (depth >= HirWsHandler::kMaxConditionNodes)
+                                                    i64 depth = 0) {
+    range_int<0, range_constant<HirWsHandler::kMaxConditionNodes>().value()> admitted_depth;
+    if (!admitted_depth.try_set(depth))
         return frontend_error(FrontendError::TooManyItems, expr.span);
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     if (expr.type != HirTypeKind::Bool || expr.may_nil || expr.may_error)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
     WsLenGuard node{};
@@ -10136,7 +10275,7 @@ static FrontendResult<u32> lower_ws_typed_condition(const HirExpr& expr,
         return handler.len_guards.len - 1;
     };
     const auto kChild = [&](const HirExpr& value, bool invert = false) {
-        return lower_ws_typed_condition(value, verdict, handler, true, invert, depth + 1);
+        return lower_ws_typed_condition(value, verdict, handler, true, invert, next_depth);
     };
     ConstValue known{};
     if (const_eval_expr(expr, nullptr, 0, &known, 0) && known.type == HirTypeKind::Bool) {
@@ -10202,7 +10341,7 @@ static FrontendResult<u32> lower_ws_typed_condition(const HirExpr& expr,
         }
         if (literal->kind == HirExprKind::BoolLit)
             return lower_ws_typed_condition(
-                *value, verdict, handler, is_operand, negate != !literal->bool_value, depth + 1);
+                *value, verdict, handler, is_operand, negate != !literal->bool_value, next_depth);
         // Keep equality as one node so each operand is evaluated exactly once.
         auto a = kChild(*expr.lhs);
         if (!a) return core::make_unexpected(a.error());
@@ -10355,6 +10494,7 @@ static FrontendResult<u32> analyze_ws_typed_condition(const AstExpr& expr,
 
 // Store a bounded condition tree in postorder. Only roots are source guards; children
 // are evaluated by short-circuit branches in the message-handler JIT.
+[[nodiscard]]
 static FrontendResult<u32> analyze_message_condition(const AstExpr& cond,
                                                      WsVerdict verdict,
                                                      HirRoute& route,
@@ -10363,10 +10503,12 @@ static FrontendResult<u32> analyze_message_condition(const AstExpr& cond,
                                                      WsCallbackScope& scope,
                                                      bool is_operand = false,
                                                      bool negate = false,
-                                                     u32 depth = 0) {
+                                                     i64 depth = 0) {
     auto& handler = route.ws_handler;
-    if (depth >= HirWsHandler::kMaxConditionNodes)
+    range_int<0, range_constant<HirWsHandler::kMaxConditionNodes>().value()> admitted_depth;
+    if (!admitted_depth.try_set(depth))
         return frontend_error(FrontendError::TooManyItems, cond.span);
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     // The ordinary parser desugars !x, !=, <= and >= to (predicate == false).
     // Explicit Optional<Bool> == false is an equality, not a logical negation:
     // a non-Bool JSON value must fail it, and !Optional<Bool> stays unsupported.
@@ -10376,17 +10518,17 @@ static FrontendResult<u32> analyze_message_condition(const AstExpr& cond,
     if (cond.kind == AstExprKind::Eq && cond.lhs && cond.rhs &&
         cond.rhs->kind == AstExprKind::BoolLit && !cond.rhs->bool_value && !kOptionalBoolEquality) {
         return analyze_message_condition(
-            *cond.lhs, verdict, route, mod, documents, scope, is_operand, !negate, depth + 1);
+            *cond.lhs, verdict, route, mod, documents, scope, is_operand, !negate, next_depth);
     }
     WsLenGuard node{};
     if (cond.kind == AstExprKind::And || cond.kind == AstExprKind::Or) {
         if (!cond.lhs || !cond.rhs)
             return frontend_error(FrontendError::UnsupportedSyntax, cond.span);
         auto lhs = analyze_message_condition(
-            *cond.lhs, verdict, route, mod, documents, scope, true, false, depth + 1);
+            *cond.lhs, verdict, route, mod, documents, scope, true, false, next_depth);
         if (!lhs) return core::make_unexpected(lhs.error());
         auto rhs = analyze_message_condition(
-            *cond.rhs, verdict, route, mod, documents, scope, true, false, depth + 1);
+            *cond.rhs, verdict, route, mod, documents, scope, true, false, next_depth);
         if (!rhs) return core::make_unexpected(rhs.error());
         node.accessor =
             cond.kind == AstExprKind::And ? WsLenGuard::Accessor::And : WsLenGuard::Accessor::Or;
@@ -10404,7 +10546,7 @@ static FrontendResult<u32> analyze_message_condition(const AstExpr& cond,
                 cond, verdict, handler, mod, documents, scope, is_operand, negate);
             if (typed) return typed;
             handler.len_guards.len = kSavedCount;
-            if (leaf.error().detail.len != 0) return core::make_unexpected(leaf.error());
+            if (leaf.error().detail.len.value() != 0) return core::make_unexpected(leaf.error());
             return core::make_unexpected(typed.error());
         }
         node = leaf.value();
@@ -10600,7 +10742,7 @@ static FrontendResult<HirExpr> ws_json_proof_value(const WsJsonBinding& binding,
                               span,
                               scope.route.get());
     if (!value) return value;
-    if (binding.path.len != 0) {
+    if (binding.path.len.value() != 0) {
         HirExpr pointer{};
         pointer.kind = HirExprKind::StrLit;
         pointer.type = HirTypeKind::Str;
@@ -10664,10 +10806,14 @@ static FrontendResult<HirExpr> analyze_ws_proven_value(const AstExpr& expr,
 // Helper inlining copies expression trees. Match only the concrete expression
 // forms accepted by the bounded message projection/selector lowerers, never an
 // arbitrary optional computation. No pointer identity or generated local survives.
-static bool ws_same_json_helper_expr(const HirExpr& a, const HirExpr& b, u32 depth = 0) {
-    if (depth >= HirWsHandler::kMaxConditionNodes || a.kind != b.kind || a.type != b.type ||
+[[nodiscard]] static bool ws_same_json_helper_expr(const HirExpr& a,
+                                                   const HirExpr& b,
+                                                   i64 depth = 0) {
+    range_int<0, range_constant<HirWsHandler::kMaxConditionNodes>().value()> admitted_depth;
+    if (!admitted_depth.try_set(depth) || a.kind != b.kind || a.type != b.type ||
         a.may_nil != b.may_nil || a.may_error != b.may_error)
         return false;
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     const auto kKind = a.kind;
     if (kKind != HirExprKind::BoolLit && kKind != HirExprKind::IntLit &&
         kKind != HirExprKind::StrLit && kKind != HirExprKind::BytesLit &&
@@ -10683,7 +10829,7 @@ static bool ws_same_json_helper_expr(const HirExpr& a, const HirExpr& b, u32 dep
         return false;
     const auto kSame = [&](const HirExpr* lhs, const HirExpr* rhs) {
         if (!lhs || !rhs) return lhs == rhs;
-        return ws_same_json_helper_expr(*lhs, *rhs, depth + 1);
+        return ws_same_json_helper_expr(*lhs, *rhs, next_depth);
     };
     if (!kSame(a.lhs, b.lhs) || !kSame(a.rhs, b.rhs)) return false;
     for (u32 i = 0; i < a.args.len; ++i)
@@ -10713,11 +10859,13 @@ static const WsJsonBinding* ws_json_helper_proof(const HirExpr& source,
 // Successful ordinary optional bindings can occur in helper selectors and
 // literal pointer arguments. Replace only their scoped ValueOf proofs; JSON
 // proofs keep their dedicated projection representation.
-static FrontendResult<HirExpr> ws_resolve_value_proofs(const HirExpr& value,
-                                                       WsJsonHelperProofs& proofs,
-                                                       u32 depth = 0) {
-    if (depth >= HirWsHandler::kMaxConditionNodes)
+[[nodiscard]] static FrontendResult<HirExpr> ws_resolve_value_proofs(const HirExpr& value,
+                                                                     WsJsonHelperProofs& proofs,
+                                                                     i64 depth = 0) {
+    range_int<0, range_constant<HirWsHandler::kMaxConditionNodes>().value()> admitted_depth;
+    if (!admitted_depth.try_set(depth))
         return frontend_error(FrontendError::TooManyItems, value.span);
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     if (value.kind == HirExprKind::ValueOf && value.lhs) {
         const auto* proof = ws_json_helper_proof(*value.lhs, proofs);
         if (proof && proof->kind == WsJsonBinding::Kind::Value && proof->value)
@@ -10726,7 +10874,7 @@ static FrontendResult<HirExpr> ws_resolve_value_proofs(const HirExpr& value,
     HirExpr result = value;
     const auto kChild = [&](const HirExpr* child) -> FrontendResult<HirExpr*> {
         if (!child) return static_cast<HirExpr*>(nullptr);
-        auto resolved = ws_resolve_value_proofs(*child, proofs, depth + 1);
+        auto resolved = ws_resolve_value_proofs(*child, proofs, next_depth);
         if (!resolved) return core::make_unexpected(resolved.error());
         if (!proofs.retained.push(resolved.value()))
             return frontend_error(FrontendError::OutOfMemory, child->span);
@@ -10749,12 +10897,14 @@ static FrontendResult<HirExpr> ws_resolve_value_proofs(const HirExpr& value,
 // Only earlier proven, immutable message projections may supply Json arguments.
 // Mutations, fallback expressions and helper control flow cannot masquerade as
 // a root-relative projection. Bound depth independently of helper nesting.
-static FrontendResult<Str> ws_json_proof_path(const HirExpr& value,
-                                              const HirModule& mod,
-                                              const WsJsonHelperProofs& proofs,
-                                              u32 depth = 0) {
-    if (depth >= HirWsHandler::kMaxConditionNodes)
+[[nodiscard]] static FrontendResult<Str> ws_json_proof_path(const HirExpr& value,
+                                                            const HirModule& mod,
+                                                            const WsJsonHelperProofs& proofs,
+                                                            i64 depth = 0) {
+    range_int<0, range_constant<HirWsHandler::kMaxConditionNodes>().value()> admitted_depth;
+    if (!admitted_depth.try_set(depth))
         return frontend_error(FrontendError::UnsupportedSyntax, value.span);
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     if (value.kind == HirExprKind::ValueOf && value.lhs && value.type == HirTypeKind::Json &&
         !value.may_nil && !value.may_error) {
         const auto* proof = ws_json_helper_proof(*value.lhs, proofs);
@@ -10768,13 +10918,13 @@ static FrontendResult<Str> ws_json_proof_path(const HirExpr& value,
     if (value.type != HirTypeKind::Json || value.may_nil || value.may_error ||
         value.kind != HirExprKind::JsonOp || value.args.len == 0 || !value.args[0])
         return frontend_error(FrontendError::UnsupportedSyntax, value.span);
-    if (value.int_value == static_cast<i64>(json::Op::Parse) && value.args.len == 1 &&
+    if (value.int_value == u8(json::Op::Parse) && value.args.len == 1 &&
         ws_typed_field(*value.args[0], lit_str("text")))
         return Str{};
-    if (value.int_value != static_cast<i64>(json::Op::Get) || value.args.len != 2 ||
-        !value.args[1] || value.args[1]->kind != HirExprKind::StrLit)
+    if (value.int_value != u8(json::Op::Get) || value.args.len != 2 || !value.args[1] ||
+        value.args[1]->kind != HirExprKind::StrLit)
         return frontend_error(FrontendError::UnsupportedSyntax, value.span);
-    auto source = ws_json_proof_path(*value.args[0], mod, proofs, depth + 1);
+    auto source = ws_json_proof_path(*value.args[0], mod, proofs, next_depth);
     if (!source) return core::make_unexpected(source.error());
     return ws_json_append_path(source.value(), value.args[1]->str_value, value.span, mod);
 }
@@ -10783,6 +10933,7 @@ static FrontendResult<Str> ws_json_proof_path(const HirExpr& value,
 // selector runs once; its rejected path returns absence without extracting JSON.
 // This compact fast path denotes one immutable projection. Different value
 // alternatives use continuation specialization below, without a runtime value slot.
+[[nodiscard]]
 static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
                                                   WsVerdict verdict,
                                                   HirRoute& route,
@@ -10790,9 +10941,11 @@ static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
                                                   WsJsonBinding& binding,
                                                   WsJsonHelperProofs& proofs,
                                                   bool is_operand = false,
-                                                  u32 depth = 0) {
-    if (depth >= HirWsHandler::kMaxConditionNodes)
+                                                  i64 depth = 0) {
+    range_int<0, range_constant<HirWsHandler::kMaxConditionNodes>().value()> admitted_depth;
+    if (!admitted_depth.try_set(depth))
         return frontend_error(FrontendError::TooManyItems, value.span);
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     if (value.may_error) return frontend_error(FrontendError::UnsupportedSyntax, value.span);
     if (value.kind == HirExprKind::IfElse && value.lhs && value.rhs && value.args.len == 1 &&
         value.args[0]) {
@@ -10809,7 +10962,7 @@ static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
         if (value.lhs->kind == HirExprKind::HasValue && value.lhs->lhs) {
             WsJsonBinding selected{};
             condition = lower_ws_json_optional(
-                *value.lhs->lhs, verdict, route, mod, selected, proofs, true, depth + 1);
+                *value.lhs->lhs, verdict, route, mod, selected, proofs, true, next_depth);
             if (!condition) return core::make_unexpected(condition.error());
             if (kNilThen) {
                 route.ws_handler.len_guards[condition.value()].negate ^= true;
@@ -10820,7 +10973,7 @@ static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
             auto resolved = ws_resolve_value_proofs(*value.lhs, proofs);
             if (!resolved) return core::make_unexpected(resolved.error());
             condition = lower_ws_typed_condition(
-                resolved.value(), verdict, route.ws_handler, true, kNilThen, depth + 1);
+                resolved.value(), verdict, route.ws_handler, true, kNilThen, next_depth);
             if (!condition) return core::make_unexpected(condition.error());
         }
         auto present = lower_ws_json_optional(kNilThen ? *value.args[0] : *value.rhs,
@@ -10830,7 +10983,7 @@ static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
                                               binding,
                                               proofs,
                                               true,
-                                              depth + 1);
+                                              next_depth);
         proofs.entries.len = kSavedProofs;
         if (!present) return core::make_unexpected(present.error());
         WsLenGuard node{};
@@ -10884,7 +11037,7 @@ static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
             value.span,
             lit_str("message optional bindings require a supported value or JSON projection"));
     for (const auto& projection : kWsJsonProjections) {
-        if (value.int_value != static_cast<i64>(projection.op)) continue;
+        if (value.int_value != u8(projection.op)) continue;
         binding.kind = projection.kind;
         WsLenGuard node{};
         node.verdict = verdict;
@@ -11324,8 +11477,11 @@ static AstStatement ws_remaining_body(const AstStatement& body, u32 first) {
     AstStatement tail{};
     tail.kind = AstStmtKind::Block;
     tail.span = body.span;
-    for (u32 i = first; i < body.block_stmts.len; ++i)
-        (void)tail.block_stmts.push(body.block_stmts[i]);
+    if (first < body.block_stmts.len) {
+        tail.block_stmts.len = body.block_stmts.len - first;
+        for (u32 i = 0; i < tail.block_stmts.len; ++i)
+            tail.block_stmts[i] = body.block_stmts[first + i];
+    }
     return tail;
 }
 
@@ -11692,17 +11848,17 @@ static FrontendResult<HirExpr> analyze_wait_result_expr(const AstExpr& expr, con
 
 static FrontendResult<Str> decoded_expression_string(Str raw, const HirModule& mod, Span span) {
     bool escaped = false;
-    for (u32 i = 0; i < raw.len; ++i)
+    for (i64 i = 0; i < raw.len.value(); ++i)
         if (raw.ptr[i] == '\\') escaped = true;
     if (!escaped) return raw;
     std::string text;
-    for (u32 i = 0; i < raw.len; ++i) {
+    for (i64 i = 0; i < raw.len.value(); ++i) {
         char c = raw.ptr[i];
         if (c != '\\') {
             text += c;
             continue;
         }
-        if (++i == raw.len)
+        if (++i == raw.len.value())
             return frontend_error(
                 FrontendError::UnsupportedSyntax, span, lit_str("incomplete string escape"));
         c = raw.ptr[i];
@@ -11730,14 +11886,14 @@ static FrontendResult<Str> decoded_expression_string(Str raw, const HirModule& m
                 break;
             case 'u': {
                 ++i;
-                if (i == raw.len || raw.ptr[i] != '{')
+                if (i == raw.len.value() || raw.ptr[i] != '{')
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           span,
                                           lit_str("Swift Unicode escapes use \\u{hex}"));
                 u32 cp = 0, digits = 0;
                 for (;;) {
                     ++i;
-                    if (i >= raw.len || raw.ptr[i] == '}') break;
+                    if (i >= raw.len.value() || raw.ptr[i] == '}') break;
                     const char digit = raw.ptr[i];
                     u32 value;
                     if (digit >= '0' && digit <= '9')
@@ -11756,14 +11912,20 @@ static FrontendResult<Str> decoded_expression_string(Str raw, const HirModule& m
                                               lit_str("invalid Unicode scalar escape"));
                     cp = (cp << 4) | value;
                 }
-                if (i == raw.len || digits == 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
+                if (i == raw.len.value() || digits == 0 || cp > 0x10ffff ||
+                    (cp >= 0xd800 && cp <= 0xdfff))
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           span,
                                           lit_str("invalid Unicode scalar escape"));
                 char bytes[4];
                 json::Writer out{bytes};
                 out.utf8(cp);
-                text.append(bytes, out.len);
+                range_int<0, 5> physical_length;
+                if (!physical_length.try_set(out.len))
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          span,
+                                          lit_str("invalid Unicode scalar escape"));
+                text.append(bytes, physical_length.to_u64());
                 break;
             }
             default:
@@ -11822,7 +11984,8 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         // The parser's decoded pool belongs to AstFile, not the source mmap.
         // Retain it in the module before AST/import storage can disappear.
         std::string bytes;
-        if (expr.str_value.len != 0) bytes.assign(expr.str_value.ptr, expr.str_value.len);
+        if (expr.str_value.len.value() != 0)
+            bytes.assign(expr.str_value.ptr, expr.str_value.len.value());
         auto retained = intern_analysis_string(mod, std::move(bytes));
         if (!retained) return core::make_unexpected(retained.error());
         out.kind = HirExprKind::BytesLit;
@@ -11906,19 +12069,16 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                           tuple_struct_indices,
                                                           expr.span);
                     if (!type_arg) return core::make_unexpected(type_arg.error());
-                    auto filled =
-                        fill_bound_binding_from_type_metadata(&bindings[i],
-                                                              const_cast<HirModule*>(&mod),
-                                                              type_arg.value(),
-                                                              0xffffffffu,
-                                                              type_variant_index,
-                                                              type_struct_index,
-                                                              tuple_len,
-                                                              tuple_types,
-                                                              tuple_variant_indices,
-                                                              tuple_struct_indices,
-                                                              0xffffffffu,
-                                                              expr.span);
+                    auto filled = fill_bound_binding_from_type_metadata(
+                        &bindings[i],
+                        const_cast<HirModule*>(&mod),
+                        type_arg.value(),
+                        0xffffffffu,
+                        type_variant_index,
+                        type_struct_index,
+                        {tuple_len, tuple_types, tuple_variant_indices, tuple_struct_indices},
+                        0xffffffffu,
+                        expr.span);
                     if (!filled) return core::make_unexpected(filled.error());
                 }
             } else {
@@ -11997,16 +12157,14 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         out.type = HirTypeKind::Struct;
         out.struct_index = concrete_struct_index;
         out.str_value = resolved_struct_name;
-        auto struct_shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
-                                                  out.type,
-                                                  out.generic_index,
-                                                  out.variant_index,
-                                                  out.struct_index,
-                                                  out.tuple_len,
-                                                  out.tuple_types,
-                                                  out.tuple_variant_indices,
-                                                  out.tuple_struct_indices,
-                                                  expr.span);
+        auto struct_shape = intern_hir_type_shape(
+            const_cast<HirModule*>(&mod),
+            out.type,
+            out.generic_index,
+            out.variant_index,
+            out.struct_index,
+            {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
+            expr.span);
         if (!struct_shape) return core::make_unexpected(struct_shape.error());
         out.shape_index = struct_shape.value();
         for (u32 fi = 0; fi < expr.field_inits.len; fi++) {
@@ -12268,16 +12426,14 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                                    : 0xffffffffu);
             }
         }
-        auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
-                                           out.type,
-                                           out.generic_index,
-                                           out.variant_index,
-                                           out.struct_index,
-                                           out.tuple_len,
-                                           out.tuple_types,
-                                           out.tuple_variant_indices,
-                                           out.tuple_struct_indices,
-                                           expr.span);
+        auto shape = intern_hir_type_shape(
+            const_cast<HirModule*>(&mod),
+            out.type,
+            out.generic_index,
+            out.variant_index,
+            out.struct_index,
+            {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
+            expr.span);
         if (!shape) return core::make_unexpected(shape.error());
         out.shape_index = shape.value();
         out.span = expr.span;
@@ -12432,7 +12588,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 expr.name.eq(lit_str("isBinary")))
                 out.type = HirTypeKind::Bool;
             else if (expr.name.eq(lit_str("len")))
-                out.type = HirTypeKind::I32;
+                out.type = HirTypeKind::I64;
             else if (expr.name.eq(lit_str("text")))
                 out.type = HirTypeKind::Str;
             else if (expr.name.eq(lit_str("payload")))
@@ -12631,7 +12787,8 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         return out;
     }
     if (expr.kind == AstExprKind::VariantCase) {
-        if (expr.name.len == 0) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+        if (expr.name.len.value() == 0)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
         u32 variant_index = mod.variants.len;
         for (u32 i = 0; i < mod.variants.len; i++) {
             if (mod.variants[i].name.eq(expr.name)) {
@@ -12676,19 +12833,16 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                           tuple_struct_indices,
                                                           expr.span);
                     if (!type_arg) return core::make_unexpected(type_arg.error());
-                    auto filled =
-                        fill_bound_binding_from_type_metadata(&bindings[i],
-                                                              const_cast<HirModule*>(&mod),
-                                                              type_arg.value(),
-                                                              0xffffffffu,
-                                                              type_variant_index,
-                                                              type_struct_index,
-                                                              tuple_len,
-                                                              tuple_types,
-                                                              tuple_variant_indices,
-                                                              tuple_struct_indices,
-                                                              0xffffffffu,
-                                                              expr.span);
+                    auto filled = fill_bound_binding_from_type_metadata(
+                        &bindings[i],
+                        const_cast<HirModule*>(&mod),
+                        type_arg.value(),
+                        0xffffffffu,
+                        type_variant_index,
+                        type_struct_index,
+                        {tuple_len, tuple_types, tuple_variant_indices, tuple_struct_indices},
+                        0xffffffffu,
+                        expr.span);
                     if (!filled) return core::make_unexpected(filled.error());
                 }
             } else {
@@ -12781,16 +12935,14 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         out.case_index = case_index;
         out.int_value = static_cast<i32>(case_index);
         out.str_value = expr.str_value;
-        auto variant_shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
-                                                   out.type,
-                                                   out.generic_index,
-                                                   out.variant_index,
-                                                   out.struct_index,
-                                                   out.tuple_len,
-                                                   out.tuple_types,
-                                                   out.tuple_variant_indices,
-                                                   out.tuple_struct_indices,
-                                                   expr.span);
+        auto variant_shape = intern_hir_type_shape(
+            const_cast<HirModule*>(&mod),
+            out.type,
+            out.generic_index,
+            out.variant_index,
+            out.struct_index,
+            {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
+            expr.span);
         if (!variant_shape) return core::make_unexpected(variant_shape.error());
         out.shape_index = variant_shape.value();
         return out;
@@ -12845,10 +12997,10 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                     first_elem_snapshot.generic_index,
                                                     first_elem_snapshot.variant_index,
                                                     first_elem_snapshot.struct_index,
-                                                    first_elem_snapshot.tuple_len,
-                                                    first_elem_snapshot.tuple_types,
-                                                    first_elem_snapshot.tuple_variant_indices,
-                                                    first_elem_snapshot.tuple_struct_indices,
+                                                    {first_elem_snapshot.tuple_len,
+                                                     first_elem_snapshot.tuple_types,
+                                                     first_elem_snapshot.tuple_variant_indices,
+                                                     first_elem_snapshot.tuple_struct_indices},
                                                     expr.span);
             if (!elem_shape) return core::make_unexpected(elem_shape.error());
             first_elem_shape_index = elem_shape.value();
@@ -12858,10 +13010,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                  0xffffffffu,
                                                  0xffffffffu,
                                                  0xffffffffu,
-                                                 0,
-                                                 nullptr,
-                                                 nullptr,
-                                                 nullptr,
+                                                 {0, nullptr, nullptr, nullptr},
                                                  expr.span,
                                                  first_elem_shape_index);
         if (!array_shape) return core::make_unexpected(array_shape.error());
@@ -12891,16 +13040,14 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             if (!out.args.push(&route->exprs[route->exprs.len - 1]))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
         }
-        auto tuple_shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
-                                                 out.type,
-                                                 out.generic_index,
-                                                 out.variant_index,
-                                                 out.struct_index,
-                                                 out.tuple_len,
-                                                 out.tuple_types,
-                                                 out.tuple_variant_indices,
-                                                 out.tuple_struct_indices,
-                                                 expr.span);
+        auto tuple_shape = intern_hir_type_shape(
+            const_cast<HirModule*>(&mod),
+            out.type,
+            out.generic_index,
+            out.variant_index,
+            out.struct_index,
+            {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
+            expr.span);
         if (!tuple_shape) return core::make_unexpected(tuple_shape.error());
         out.shape_index = tuple_shape.value();
         return out;
@@ -12957,7 +13104,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         out.type = HirTypeKind::Unknown;
         out.may_error = true;
         out.msg = expr.msg;
-        if (expr.name.len != 0) {
+        if (expr.name.len.value() != 0) {
             const u32 struct_index = find_struct_index(mod, expr.name);
             if (struct_index == mod.structs.len)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
@@ -13031,7 +13178,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             out.int_value = expr.lhs->int_value;
             return out;
         }
-        if (expr.lhs->kind == AstExprKind::VariantCase && expr.lhs->name.len == 0) {
+        if (expr.lhs->kind == AstExprKind::VariantCase && expr.lhs->name.len.value() == 0) {
             out.str_value = expr.lhs->str_value;
             if (route != nullptr && route->error_variant_index != 0xffffffffu) {
                 out.error_variant_index = route->error_variant_index;
@@ -13616,10 +13763,10 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                              lhs->type,
                                                              lhs->variant_index,
                                                              lhs->struct_index,
-                                                             lhs->tuple_len,
-                                                             lhs->tuple_types,
-                                                             lhs->tuple_variant_indices,
-                                                             lhs->tuple_struct_indices,
+                                                             {lhs->tuple_len,
+                                                              lhs->tuple_types,
+                                                              lhs->tuple_variant_indices,
+                                                              lhs->tuple_struct_indices},
                                                              struct_visiting,
                                                              variant_visiting)) {
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
@@ -13743,10 +13890,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                         0xffffffffu,
                                                         0xffffffffu,
                                                         0xffffffffu,
-                                                        0,
-                                                        nullptr,
-                                                        nullptr,
-                                                        nullptr,
+                                                        {0, nullptr, nullptr, nullptr},
                                                         expr.span);
                 if (!bool_shape) return core::make_unexpected(bool_shape.error());
                 missing.shape_index = bool_shape.value();
@@ -13918,31 +14062,43 @@ static FrontendResult<HirExpr> analyze_expr(const AstExpr& expr,
     return result;
 }
 
-static bool is_static_for_iter_expr(const HirExpr& expr,
-                                    const HirLocal* locals,
-                                    u32 local_count,
-                                    u32 depth) {
-    if (depth > local_count + HirRoute::kMaxLocals) return false;
+[[nodiscard]] static bool is_static_for_iter_expr(const HirExpr& expr,
+                                                  const HirLocal* locals,
+                                                  i64 local_count,
+                                                  i64 depth) {
+    constexpr i64 kMaxLocals = range_constant<HirRoute::kMaxLocals>().value();
+    range_int<0, kMaxLocals + 1> count;
+    range_int<0, kMaxLocals * 2 + 1> admitted_depth;
+    if (!count.try_set(local_count) || !admitted_depth.try_set(depth) ||
+        depth > (count + range_constant<kMaxLocals>()).value())
+        return false;
     if (expr.kind == HirExprKind::ArrayLit) return true;
     if (expr.kind != HirExprKind::LocalRef) return false;
-    for (u32 i = 0; i < local_count; i++) {
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
+    for (i64 i = 0; i < count.value(); i++) {
         if (locals[i].ref_index == expr.local_index)
-            return is_static_for_iter_expr(locals[i].init, locals, local_count, depth + 1);
+            return is_static_for_iter_expr(locals[i].init, locals, local_count, next_depth);
     }
     return false;
 }
 
-static bool static_for_iter_len(
-    const HirExpr& expr, const HirLocal* locals, u32 local_count, u32 depth, u32* len) {
-    if (depth > local_count + HirRoute::kMaxLocals) return false;
+[[nodiscard]] static bool static_for_iter_len(
+    const HirExpr& expr, const HirLocal* locals, i64 local_count, i64 depth, i64* len) {
+    constexpr i64 kMaxLocals = range_constant<HirRoute::kMaxLocals>().value();
+    range_int<0, kMaxLocals + 1> count;
+    range_int<0, kMaxLocals * 2 + 1> admitted_depth;
+    if (!count.try_set(local_count) || !admitted_depth.try_set(depth) ||
+        depth > (count + range_constant<kMaxLocals>()).value())
+        return false;
     if (expr.kind == HirExprKind::ArrayLit) {
         *len = expr.args.len;
         return true;
     }
     if (expr.kind != HirExprKind::LocalRef) return false;
-    for (u32 i = 0; i < local_count; i++) {
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
+    for (i64 i = 0; i < count.value(); i++) {
         if (locals[i].ref_index == expr.local_index)
-            return static_for_iter_len(locals[i].init, locals, local_count, depth + 1, len);
+            return static_for_iter_len(locals[i].init, locals, local_count, next_depth, len);
     }
     return false;
 }
@@ -14144,18 +14300,18 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             decoded_expression_string(expr.args[0]->str_value, mod, expr.args[0]->span);
         if (!decoded_name) return core::make_unexpected(decoded_name.error());
         const Str name = decoded_name.value();
-        if (name.len == 0 || name.len > 255)
+        if (name.len.value() == 0 || name.len.value() > 255)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, expr.span, lit_str("invalid environment name"));
         char key[256];
-        for (u32 i = 0; i < name.len; ++i) {
+        for (i64 i = 0; i < name.len.value(); ++i) {
             if (name.ptr[i] == '\0' || name.ptr[i] == '=')
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.span,
                                       lit_str("invalid environment name"));
             key[i] = name.ptr[i];
         }
-        key[name.len] = '\0';
+        key[name.len.index()] = '\0';
         const char* value = getenv(key);
         if (value == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax,
@@ -14296,7 +14452,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         out.kind = HirExprKind::JsonOp;
         out.type = HirTypeKind::Str;
         out.may_nil = true;
-        out.int_value = static_cast<i64>(json::Op::JwtIssueHs256);
+        out.int_value = u8(json::Op::JwtIssueHs256);
         out.span = expr.span;
         for (const auto& value : values) {
             if (!route->exprs.push(value))
@@ -14329,7 +14485,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         out.kind = HirExprKind::JsonOp;
         out.type = HirTypeKind::Str;
         out.may_nil = true;
-        out.int_value = static_cast<i64>(json::Op::JwtIssueHs256WithId);
+        out.int_value = u8(json::Op::JwtIssueHs256WithId);
         out.span = expr.span;
         for (const auto& value : values) {
             if (!route->exprs.push(value))
@@ -14363,7 +14519,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         out.kind = HirExprKind::JsonOp;
         out.type = HirTypeKind::Str;
         out.may_nil = true;
-        out.int_value = static_cast<i64>(json::Op::JwtIssueHs256WithIdAndScope);
+        out.int_value = u8(json::Op::JwtIssueHs256WithIdAndScope);
         out.span = expr.span;
         for (const auto& value : values) {
             if (!route->exprs.push(value))
@@ -14400,7 +14556,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         if (pipe_lhs == nullptr)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, arg.span, lit_str("placeholder outside pipe"));
-        if (arg.int_value <= 0 || arg.int_value > static_cast<i32>(kMaxTupleSlots))
+        if (arg.int_value <= 0 || arg.int_value > i32{kMaxTupleSlots})
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   arg.span,
                                   lit_str("placeholder slot out of range"));
@@ -14434,16 +14590,14 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             out.struct_index = source->tuple_struct_indices[slot_index];
         else if (out.type == HirTypeKind::Variant)
             out.variant_index = source->tuple_variant_indices[slot_index];
-        auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
-                                           out.type,
-                                           out.generic_index,
-                                           out.variant_index,
-                                           out.struct_index,
-                                           out.tuple_len,
-                                           out.tuple_types,
-                                           out.tuple_variant_indices,
-                                           out.tuple_struct_indices,
-                                           arg.span);
+        auto shape = intern_hir_type_shape(
+            const_cast<HirModule*>(&mod),
+            out.type,
+            out.generic_index,
+            out.variant_index,
+            out.struct_index,
+            {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
+            arg.span);
         if (!shape) return core::make_unexpected(shape.error());
         out.shape_index = shape.value();
         out.span = arg.span;
@@ -15566,10 +15720,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                                              0xffffffffu,
                                              0xffffffffu,
                                              step.body.tuple_struct_indices[1],
-                                             0,
-                                             nullptr,
-                                             nullptr,
-                                             nullptr,
+                                             {0, nullptr, nullptr, nullptr},
                                              expr.span);
         if (!element) return core::make_unexpected(element.error());
         auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
@@ -15577,10 +15728,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                                            0xffffffffu,
                                            0xffffffffu,
                                            0xffffffffu,
-                                           0,
-                                           nullptr,
-                                           nullptr,
-                                           nullptr,
+                                           {0, nullptr, nullptr, nullptr},
                                            expr.span,
                                            element.value());
         if (!shape) return core::make_unexpected(shape.error());
@@ -15745,18 +15893,16 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                                               tuple_struct_indices,
                                               expr.span);
         if (!type_arg) return core::make_unexpected(type_arg.error());
-        auto filled = fill_bound_binding_from_type_metadata(&generic_bindings[i],
-                                                            const_cast<HirModule*>(&mod),
-                                                            type_arg.value(),
-                                                            0xffffffffu,
-                                                            variant_index,
-                                                            struct_index,
-                                                            tuple_len,
-                                                            tuple_types,
-                                                            tuple_variant_indices,
-                                                            tuple_struct_indices,
-                                                            0xffffffffu,
-                                                            expr.span);
+        auto filled = fill_bound_binding_from_type_metadata(
+            &generic_bindings[i],
+            const_cast<HirModule*>(&mod),
+            type_arg.value(),
+            0xffffffffu,
+            variant_index,
+            struct_index,
+            {tuple_len, tuple_types, tuple_variant_indices, tuple_struct_indices},
+            0xffffffffu,
+            expr.span);
         if (!filled) return core::make_unexpected(filled.error());
         if (fn.type_params[i].has_error_constraint &&
             !generic_binding_satisfies_error_constraint(mod, generic_bindings[i]))
@@ -15811,9 +15957,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         if (!concretized) return core::make_unexpected(concretized.error());
         return out;
     };
-    const auto apply_return_type = [&](HirExpr& target,
-                                       const char* context) -> FrontendResult<void> {
-        (void)context;
+    const auto apply_return_type = [&](HirExpr& target) -> FrontendResult<void> {
         auto ret = concrete_return_expr();
         if (!ret) return core::make_unexpected(ret.error());
         if (!same_hir_type_shape(mod, target, ret.value())) {
@@ -15843,7 +15987,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
     };
     auto placeholder_slot_expr =
         [&](const HirExpr& source, i32 slot, Span span) -> FrontendResult<HirExpr> {
-        if (slot <= 0 || slot > static_cast<i32>(kMaxTupleSlots))
+        if (slot <= 0 || slot > i32{kMaxTupleSlots})
             return fail_call(span, "placeholder slot out of range", nullptr);
         if (source.type != HirTypeKind::Tuple) {
             if (slot != 1)
@@ -15864,16 +16008,14 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             out.struct_index = source.tuple_struct_indices[slot_index];
         else if (out.type == HirTypeKind::Variant)
             out.variant_index = source.tuple_variant_indices[slot_index];
-        auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
-                                           out.type,
-                                           out.generic_index,
-                                           out.variant_index,
-                                           out.struct_index,
-                                           out.tuple_len,
-                                           out.tuple_types,
-                                           out.tuple_variant_indices,
-                                           out.tuple_struct_indices,
-                                           span);
+        auto shape = intern_hir_type_shape(
+            const_cast<HirModule*>(&mod),
+            out.type,
+            out.generic_index,
+            out.variant_index,
+            out.struct_index,
+            {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
+            span);
         if (!shape) return core::make_unexpected(shape.error());
         out.shape_index = shape.value();
         out.span = span;
@@ -16103,7 +16245,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                                                   fn.type_params.len,
                                                   expr.span);
             if (!then_expr) return core::make_unexpected(then_expr.error());
-            auto pipe_then_typed = apply_return_type(then_expr.value(), "pipe conditional");
+            auto pipe_then_typed = apply_return_type(then_expr.value());
             if (!pipe_then_typed) return core::make_unexpected(pipe_then_typed.error());
             if (pipe_lhs->may_error && then_expr->may_error &&
                 (pipe_lhs->error_struct_index != then_expr->error_struct_index ||
@@ -16248,7 +16390,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
     if (!inlined) {
         return core::make_unexpected(inlined.error());
     }
-    auto return_typed = apply_return_type(inlined.value(), "direct");
+    auto return_typed = apply_return_type(inlined.value());
     if (!return_typed) return core::make_unexpected(return_typed.error());
     inlined->span = expr.span;
     // Same rule as the any/all gates: a fallible i64 has no error carrier
@@ -16272,8 +16414,8 @@ static bool push_named_error_case(FixedVec<RouteNamedErrorCase, HirVariant::kMax
 static FrontendResult<void> collect_named_error_cases_ast_expr(
     const AstExpr& expr, FixedVec<RouteNamedErrorCase, HirVariant::kMaxCases>& cases) {
     if (expr.kind == AstExprKind::Error && expr.lhs != nullptr &&
-        expr.lhs->kind == AstExprKind::VariantCase && expr.lhs->name.len == 0 &&
-        expr.lhs->str_value.len != 0) {
+        expr.lhs->kind == AstExprKind::VariantCase && expr.lhs->name.len.value() == 0 &&
+        expr.lhs->str_value.len.value() != 0) {
         if (!push_named_error_case(cases, expr.lhs->str_value))
             return frontend_error(FrontendError::TooManyItems, expr.span);
     }
@@ -16336,12 +16478,12 @@ static FrontendResult<void> collect_named_error_cases(
     // a reference, not another copy of that initializer's expression graph.
     if (expr.kind == HirExprKind::BoundValue) return {};
     if (expr.kind == HirExprKind::Error && expr.error_variant_index == 0xffffffffu &&
-        expr.str_value.len != 0) {
+        expr.str_value.len.value() != 0) {
         if (!push_named_error_case(cases, expr.str_value))
             return frontend_error(FrontendError::TooManyItems, expr.span);
     }
     if (expr.kind == HirExprKind::VariantCase && expr.variant_index == 0xffffffffu &&
-        expr.str_value.len != 0) {
+        expr.str_value.len.value() != 0) {
         if (!push_named_error_case(cases, expr.str_value))
             return frontend_error(FrontendError::TooManyItems, expr.span);
     }
@@ -16371,7 +16513,7 @@ static void patch_named_error_variant(
     u32 variant_index,
     const FixedVec<RouteNamedErrorCase, HirVariant::kMaxCases>& cases) {
     if (expr->kind == HirExprKind::VariantCase && expr->variant_index == 0xffffffffu &&
-        expr->str_value.len != 0) {
+        expr->str_value.len.value() != 0) {
         expr->variant_index = variant_index;
         for (u32 i = 0; i < cases.len; i++) {
             if (cases[i].name.eq(expr->str_value)) {
@@ -16382,7 +16524,7 @@ static void patch_named_error_variant(
         }
     }
     if (expr->kind == HirExprKind::Error && expr->error_variant_index == 0xffffffffu &&
-        expr->str_value.len != 0) {
+        expr->str_value.len.value() != 0) {
         expr->error_variant_index = variant_index;
         for (u32 i = 0; i < cases.len; i++) {
             if (cases[i].name.eq(expr->str_value)) {
@@ -16459,7 +16601,7 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
                                                   u32 local_count = 0,
                                                   const MatchPayloadBinding* binding = nullptr) {
     HirTerminator term{};
-    if (stmt.response_body_local.len != 0)
+    if (stmt.response_body_local.len.value() != 0)
         return frontend_error(FrontendError::UnsupportedSyntax,
                               stmt.span,
                               lit_str("dynamic response bodies require a direct route terminator"));
@@ -16540,7 +16682,7 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
             !redirect_policy_spec_valid(mod.redirect_policies[stmt.redirect_policy_id - 1]))
             return frontend_error(
                 FrontendError::UnsupportedSyntax, stmt.span, lit_str("invalid redirect policy"));
-        if (stmt.response_headers.len != 0 || stmt.forward_set_path.len != 0 ||
+        if (stmt.response_headers.len != 0 || stmt.forward_set_path.len.value() != 0 ||
             stmt.has_forward_set_body || stmt.forward_set_headers.len != 0)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   stmt.span,
@@ -16793,8 +16935,8 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
                     break;
                 case HirExprKind::JsonOp:
                     // String/Bytes field extraction is pure and allocation-free.
-                    if (e.int_value != static_cast<i64>(json::Op::BytesSlice) &&
-                        e.int_value != static_cast<i64>(json::Op::BytesFind))
+                    if (e.int_value != u8(json::Op::BytesSlice) &&
+                        e.int_value != u8(json::Op::BytesFind))
                         return false;
                     break;
                 default:
@@ -16808,8 +16950,9 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
                 if (e.args[i] && !self(self, *e.args[i], depth + 1)) return false;
             return true;
         };
-        if (!pure(pure, key.value(), 0) || (key->kind == HirExprKind::StrLit &&
-                                            (key->str_value.len == 0 || key->str_value.len > 4096)))
+        if (!pure(pure, key.value(), 0) ||
+            (key->kind == HirExprKind::StrLit &&
+             (key->str_value.len.value() == 0 || key->str_value.len.value() > 4096)))
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   stmt.span,
                                   lit_str("hash_key requires a bounded pure expression"));
@@ -16973,7 +17116,8 @@ static FrontendResult<void> analyze_guard_match_arms(
         if (!arm.is_wildcard) {
             HirExpr pattern{};
             if (subject.may_error && subject.error_variant_index == 0xffffffffu &&
-                arm.pattern->kind == AstExprKind::VariantCase && arm.pattern->name.len == 0) {
+                arm.pattern->kind == AstExprKind::VariantCase &&
+                arm.pattern->name.len.value() == 0) {
                 pattern.kind = HirExprKind::VariantCase;
                 pattern.type = HirTypeKind::Variant;
                 pattern.span = arm.pattern->span;
@@ -17084,7 +17228,7 @@ static Str known_error_name(const HirExpr& expr,
                             u32 local_count,
                             u32 depth) {
     if (depth > local_count) return {};
-    if (expr.kind == HirExprKind::Error && expr.str_value.len != 0) return expr.str_value;
+    if (expr.kind == HirExprKind::Error && expr.str_value.len.value() != 0) return expr.str_value;
     if (expr.kind == HirExprKind::LocalRef && expr.local_index < local_count) {
         return known_error_name(locals[expr.local_index].init, locals, local_count, depth + 1);
     }
@@ -17150,7 +17294,7 @@ static bool const_eval_expr(
             bytes.type != HirTypeKind::Bytes)
             return false;
         out->type = HirTypeKind::I32;
-        out->int_value = bytes.str_value.len;
+        out->int_value = bytes.str_value.len.value();
         return true;
     }
     if (expr.kind == HirExprKind::ConstMethod) {
@@ -17199,8 +17343,8 @@ static bool const_eval_expr(
         out->int_value =
             lhs.type == HirTypeKind::I64
                 ? fold_arith_i64(expr.kind, lhs.int_value, rhs.int_value)
-                : static_cast<i64>(fold_arith_i32(
-                      expr.kind, static_cast<i32>(lhs.int_value), static_cast<i32>(rhs.int_value)));
+                : range_int{fold_arith_i32(expr.kind, i32(lhs.int_value), i32(rhs.int_value))}
+                      .to<i64>();
         return true;
     }
     if ((expr.kind == HirExprKind::MaxInt || expr.kind == HirExprKind::MinInt) &&
@@ -17696,7 +17840,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                         FrontendError::UnsupportedSyntax, inner.span, kCacheStmtDetail);
                 if (!route->exprs.push(value.value()))
                     return frontend_error(FrontendError::OutOfMemory, inner.span);
-                if (!arm->effect_expr_indices.push(route->exprs.len - 1))
+                if (!arm->effect_expr_indices.push(range_int{route->exprs.len}.value() - 1))
                     return frontend_error(FrontendError::TooManyItems, inner.span);
                 continue;
             }
@@ -18226,13 +18370,13 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                 FrontendError::UnsupportedSyntax, stmt.expr.span, kMatchI64Detail);
         const auto state = known_value_state(subject.value(), locals, local_count, 0);
         const auto err_name = known_error_name(subject.value(), locals, local_count, 0);
-        const bool subject_is_error_kind = subject->type != HirTypeKind::Variant &&
-                                           subject->may_error &&
-                                           (subject->error_variant_index != 0xffffffffu ||
-                                            (state == KnownValueState::Error && err_name.len != 0));
+        const bool subject_is_error_kind =
+            subject->type != HirTypeKind::Variant && subject->may_error &&
+            (subject->error_variant_index != 0xffffffffu ||
+             (state == KnownValueState::Error && err_name.len.value() != 0));
         if (subject->type != HirTypeKind::Variant && subject->may_error &&
             (subject->error_variant_index != 0xffffffffu ||
-             (state == KnownValueState::Error && err_name.len != 0))) {
+             (state == KnownValueState::Error && err_name.len.value() != 0))) {
             if (state != KnownValueState::Unknown) {
                 const AstStatement::MatchArm* wildcard_arm = nullptr;
                 const AstStatement::MatchArm* selected_arm = nullptr;
@@ -18245,7 +18389,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                 if (state == KnownValueState::Error) {
                     const auto err_case = known_error_case(subject.value(), locals, local_count, 0);
                     if (!err_case.known)
-                        if (err_name.len == 0)
+                        if (err_name.len.value() == 0)
                             return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
                     for (u32 ai = 0; ai < stmt.match_arms.len; ai++) {
                         const auto& arm = stmt.match_arms[ai];
@@ -18572,8 +18716,8 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                 HirExpr pattern{};
                 const bool can_use_unpatched_named_error_pattern =
                     subject_is_error_kind && subject->error_variant_index == 0xffffffffu &&
-                    arm.pattern->kind == AstExprKind::VariantCase && arm.pattern->name.len == 0 &&
-                    arm.pattern->lhs == nullptr;
+                    arm.pattern->kind == AstExprKind::VariantCase &&
+                    arm.pattern->name.len.value() == 0 && arm.pattern->lhs == nullptr;
                 if (can_use_unpatched_named_error_pattern) {
                     pattern.kind = HirExprKind::VariantCase;
                     pattern.type = HirTypeKind::Variant;
@@ -18756,7 +18900,8 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             auto protocol =
                 decoded_expression_string(stmt.ws_subprotocol, mod, stmt.ws_subprotocol_span);
             if (!protocol) return core::make_unexpected(protocol.error());
-            if (protocol->len > SlicePool::kSliceSize || !ws_valid_subprotocol(protocol.value()))
+            if (protocol->len.value() > SlicePool::kSliceSize ||
+                !ws_valid_subprotocol(protocol.value()))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
                     stmt.ws_subprotocol_span,
@@ -18765,7 +18910,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
         }
         route->ws_handler.span = stmt.span;
         route->ws_handler.parameter_name =
-            stmt.ws_parameter_name.len ? stmt.ws_parameter_name : lit_str("message");
+            stmt.ws_parameter_name.len.value() ? stmt.ws_parameter_name : lit_str("message");
         route->control.kind = HirControlKind::Direct;
         route->control.direct_term.kind = HirTerminatorKind::ForwardUpstream;
         route->control.direct_term.span = stmt.span;
@@ -19025,7 +19170,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
     terminal.response_body_local = {};
     auto term = analyze_term(terminal, mod, route, locals, local_count, binding);
     if (!term) return core::make_unexpected(term.error());
-    if (stmt.response_body_local.len != 0) {
+    if (stmt.response_body_local.len.value() != 0) {
         const HirLocal* body = nullptr;
         for (u32 i = route->locals.len; i > 0; --i) {
             if (route->locals[i - 1].name.eq(stmt.response_body_local)) {
@@ -19050,7 +19195,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             bool has_type = false;
             for (u32 i = 0; i < term->response_headers.len; ++i)
                 if (http_header_name_eq_ci(term->response_headers[i].key.ptr,
-                                           term->response_headers[i].key.len,
+                                           term->response_headers[i].key.len.value(),
                                            "Content-Type",
                                            12))
                     has_type = true;
@@ -19153,8 +19298,8 @@ static Str import_visible_name(const ImportedModuleInfo& imported, Str original_
 }
 
 static bool is_hidden_import_runtime_function(Str name) {
-    return (name.len >= 7 && __builtin_memcmp(name.ptr, "__impl_", 7) == 0) ||
-           (name.len >= 8 && __builtin_memcmp(name.ptr, "__proto_", 8) == 0);
+    return (name.len.value() >= 7 && __builtin_memcmp(name.ptr, "__impl_", 7) == 0) ||
+           (name.len.value() >= 8 && __builtin_memcmp(name.ptr, "__proto_", 8) == 0);
 }
 
 static bool imported_module_exports_function_name(const HirModule& mod, Str name) {
@@ -19202,29 +19347,41 @@ static FrontendResult<void> validate_imported_selected_names(
 
 // Nominal IDs are module-local. Sibling imports can insert unrelated types
 // before a library, so refresh IDs by their exported name before interning shapes.
-static void remap_imported_shape_ids(const ImportedModuleInfo& imported,
-                                     const HirModule& target,
-                                     HirTypeKind type,
-                                     u32& variant,
-                                     u32& structure,
-                                     u32 tuple_len,
-                                     const HirTypeKind* tuple_types,
-                                     u32* tuple_variants,
-                                     u32* tuple_structs) {
-    const auto remap = [&](HirTypeKind kind, u32& vi, u32& si) {
-        if (kind == HirTypeKind::Struct && si < imported.module->structs.len) {
-            const Str name = import_visible_name(imported, imported.module->structs[si].name);
-            const u32 found = find_struct_index(target, name);
-            if (found < target.structs.len) si = found;
+[[nodiscard]] static bool remap_imported_shape_ids(const ImportedModuleInfo& imported,
+                                                   const HirModule& target,
+                                                   HirTypeKind type,
+                                                   auto* variant,
+                                                   auto* structure,
+                                                   i64 tuple_len,
+                                                   const auto* tuple_types,
+                                                   auto* tuple_variants,
+                                                   auto* tuple_structures) {
+    range_int<0, range_constant<kMaxTupleSlots>().value() + 1> count;
+    if (!count.try_set(tuple_len)) return false;
+    const auto remap = [&](HirTypeKind kind, auto* variant_id, auto* structure_id) {
+        const auto source_structure = range_int{*structure_id};
+        const auto source_variant = range_int{*variant_id};
+        if (kind == HirTypeKind::Struct &&
+            source_structure.value() < imported.module->structs.len) {
+            const Str name = import_visible_name(
+                imported, imported.module->structs[source_structure.index()].name);
+            const auto found = range_int{find_struct_index(target, name)};
+            if (found.value() < target.structs.len)
+                *structure_id = found.to<decltype(HirStruct::FieldDecl::struct_index)>();
         }
-        if (kind == HirTypeKind::Variant && vi < imported.module->variants.len) {
-            const Str name = import_visible_name(imported, imported.module->variants[vi].name);
-            const u32 found = find_variant_index(target, name);
-            if (found < target.variants.len) vi = found;
+        if (kind == HirTypeKind::Variant &&
+            source_variant.value() < imported.module->variants.len) {
+            const Str name = import_visible_name(
+                imported, imported.module->variants[source_variant.index()].name);
+            const auto found = range_int{find_variant_index(target, name)};
+            if (found.value() < target.variants.len)
+                *variant_id = found.to<decltype(HirStruct::FieldDecl::variant_index)>();
         }
     };
     remap(type, variant, structure);
-    for (u32 i = 0; i < tuple_len; ++i) remap(tuple_types[i], tuple_variants[i], tuple_structs[i]);
+    for (i64 i = 0; i < count.value(); ++i)
+        remap(tuple_types[i], &tuple_variants[i], &tuple_structures[i]);
+    return true;
 }
 
 static FrontendResult<void> merge_imported_functions(
@@ -19253,10 +19410,7 @@ static FrontendResult<void> merge_imported_functions(
                                            0xffffffffu,
                                            0xffffffffu,
                                            structure,
-                                           0,
-                                           nullptr,
-                                           nullptr,
-                                           nullptr,
+                                           {0, nullptr, nullptr, nullptr},
                                            span);
         if (!inner) return core::make_unexpected(inner.error());
         return intern_hir_type_shape(mod,
@@ -19264,35 +19418,34 @@ static FrontendResult<void> merge_imported_functions(
                                      0xffffffffu,
                                      0xffffffffu,
                                      0xffffffffu,
-                                     0,
-                                     nullptr,
-                                     nullptr,
-                                     nullptr,
+                                     {0, nullptr, nullptr, nullptr},
                                      span,
                                      inner.value());
     };
     auto refresh_imported_function_signature_shapes = [&](HirFunction* fn,
                                                           Span span) -> FrontendResult<void> {
-        remap_imported_shape_ids(*current_import,
-                                 *mod,
-                                 fn->return_type,
-                                 fn->return_variant_index,
-                                 fn->return_struct_index,
-                                 fn->return_tuple_len,
-                                 fn->return_tuple_types,
-                                 fn->return_tuple_variant_indices,
-                                 fn->return_tuple_struct_indices);
+        if (!remap_imported_shape_ids(*current_import,
+                                      *mod,
+                                      fn->return_type,
+                                      &fn->return_variant_index,
+                                      &fn->return_struct_index,
+                                      fn->return_tuple_len,
+                                      fn->return_tuple_types,
+                                      fn->return_tuple_variant_indices,
+                                      fn->return_tuple_struct_indices))
+            return frontend_error(FrontendError::UnsupportedSyntax, span);
         for (u32 pi = 0; pi < fn->params.len; pi++) {
             auto& param = fn->params[pi];
-            remap_imported_shape_ids(*current_import,
-                                     *mod,
-                                     param.type,
-                                     param.variant_index,
-                                     param.struct_index,
-                                     param.tuple_len,
-                                     param.tuple_types,
-                                     param.tuple_variant_indices,
-                                     param.tuple_struct_indices);
+            if (!remap_imported_shape_ids(*current_import,
+                                          *mod,
+                                          param.type,
+                                          &param.variant_index,
+                                          &param.struct_index,
+                                          param.tuple_len,
+                                          param.tuple_types,
+                                          param.tuple_variant_indices,
+                                          param.tuple_struct_indices))
+                return frontend_error(FrontendError::UnsupportedSyntax, span);
             if (param.type == HirTypeKind::Collected) {
                 auto shape = refresh_collection_shape(param.shape_index, span);
                 if (!shape) return core::make_unexpected(shape.error());
@@ -19306,10 +19459,10 @@ static FrontendResult<void> merge_imported_functions(
                                                    param.type_args[ai].generic_index,
                                                    param.type_args[ai].variant_index,
                                                    param.type_args[ai].struct_index,
-                                                   param.type_args[ai].tuple_len,
-                                                   param.type_args[ai].tuple_types,
-                                                   param.type_args[ai].tuple_variant_indices,
-                                                   param.type_args[ai].tuple_struct_indices,
+                                                   {param.type_args[ai].tuple_len,
+                                                    param.type_args[ai].tuple_types,
+                                                    param.type_args[ai].tuple_variant_indices,
+                                                    param.type_args[ai].tuple_struct_indices},
                                                    span);
                 if (!shape) return core::make_unexpected(shape.error());
                 param.type_args[ai].shape_index = shape.value();
@@ -19319,10 +19472,10 @@ static FrontendResult<void> merge_imported_functions(
                                                param.generic_index,
                                                param.variant_index,
                                                param.struct_index,
-                                               param.tuple_len,
-                                               param.tuple_types,
-                                               param.tuple_variant_indices,
-                                               param.tuple_struct_indices,
+                                               {param.tuple_len,
+                                                param.tuple_types,
+                                                param.tuple_variant_indices,
+                                                param.tuple_struct_indices},
                                                span);
             if (!shape) return core::make_unexpected(shape.error());
             param.shape_index = shape.value();
@@ -19333,10 +19486,10 @@ static FrontendResult<void> merge_imported_functions(
                                                fn->return_type_args[ai].generic_index,
                                                fn->return_type_args[ai].variant_index,
                                                fn->return_type_args[ai].struct_index,
-                                               fn->return_type_args[ai].tuple_len,
-                                               fn->return_type_args[ai].tuple_types,
-                                               fn->return_type_args[ai].tuple_variant_indices,
-                                               fn->return_type_args[ai].tuple_struct_indices,
+                                               {fn->return_type_args[ai].tuple_len,
+                                                fn->return_type_args[ai].tuple_types,
+                                                fn->return_type_args[ai].tuple_variant_indices,
+                                                fn->return_type_args[ai].tuple_struct_indices},
                                                span);
             if (!shape) return core::make_unexpected(shape.error());
             fn->return_type_args[ai].shape_index = shape.value();
@@ -19353,10 +19506,10 @@ static FrontendResult<void> merge_imported_functions(
                                                fn->return_generic_index,
                                                fn->return_variant_index,
                                                fn->return_struct_index,
-                                               fn->return_tuple_len,
-                                               fn->return_tuple_types,
-                                               fn->return_tuple_variant_indices,
-                                               fn->return_tuple_struct_indices,
+                                               {fn->return_tuple_len,
+                                                fn->return_tuple_types,
+                                                fn->return_tuple_variant_indices,
+                                                fn->return_tuple_struct_indices},
                                                span);
             if (!shape) return core::make_unexpected(shape.error());
             fn->return_shape_index = shape.value();
@@ -19364,15 +19517,16 @@ static FrontendResult<void> merge_imported_functions(
         return {};
     };
     auto refresh_imported_expr_shape = [&](HirExpr* expr, Span span) -> FrontendResult<void> {
-        remap_imported_shape_ids(*current_import,
-                                 *mod,
-                                 expr->type,
-                                 expr->variant_index,
-                                 expr->struct_index,
-                                 expr->tuple_len,
-                                 expr->tuple_types,
-                                 expr->tuple_variant_indices,
-                                 expr->tuple_struct_indices);
+        if (!remap_imported_shape_ids(*current_import,
+                                      *mod,
+                                      expr->type,
+                                      &expr->variant_index,
+                                      &expr->struct_index,
+                                      expr->tuple_len,
+                                      expr->tuple_types,
+                                      expr->tuple_variant_indices,
+                                      expr->tuple_struct_indices))
+            return frontend_error(FrontendError::UnsupportedSyntax, span);
         if (expr->type == HirTypeKind::Collected) {
             auto shape = refresh_collection_shape(expr->shape_index, span);
             if (!shape) return core::make_unexpected(shape.error());
@@ -19393,10 +19547,10 @@ static FrontendResult<void> merge_imported_functions(
                                            expr->generic_index,
                                            expr->variant_index,
                                            expr->struct_index,
-                                           expr->tuple_len,
-                                           expr->tuple_types,
-                                           expr->tuple_variant_indices,
-                                           expr->tuple_struct_indices,
+                                           {expr->tuple_len,
+                                            expr->tuple_types,
+                                            expr->tuple_variant_indices,
+                                            expr->tuple_struct_indices},
                                            span);
         if (!shape) return core::make_unexpected(shape.error());
         expr->shape_index = shape.value();
@@ -19509,10 +19663,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                            arg->generic_index,
                                            arg->variant_index,
                                            arg->struct_index,
-                                           arg->tuple_len,
-                                           arg->tuple_types,
-                                           arg->tuple_variant_indices,
-                                           arg->tuple_struct_indices,
+                                           {arg->tuple_len,
+                                            arg->tuple_types,
+                                            arg->tuple_variant_indices,
+                                            arg->tuple_struct_indices},
                                            span);
         if (!shape) return core::make_unexpected(shape.error());
         arg->shape_index = shape.value();
@@ -19568,7 +19722,7 @@ static FrontendResult<void> merge_imported_simple_decls(
                                            Str* out_ns = nullptr) -> bool {
         if (out_ns) *out_ns = ns;
         Str source_name = name;
-        if (ns.len != 0) {
+        if (ns.len.value() != 0) {
             if (!resolve_import_namespace_type_name(*imported.module, ns, name, source_name))
                 return false;
         } else if (alias_has_type_param(alias, name)) {
@@ -19642,7 +19796,7 @@ static FrontendResult<void> merge_imported_simple_decls(
             auto arm_remapped = remap_imported_alias_type_ref(arm.type, imported, alias);
             if (!arm_remapped) return arm_remapped;
             Str constraint_name = arm.constraint;
-            if (arm.constraint_namespace.len != 0) {
+            if (arm.constraint_namespace.len.value() != 0) {
                 if (!resolve_import_namespace_type_name(*imported.module,
                                                         arm.constraint_namespace,
                                                         arm.constraint,
@@ -19684,10 +19838,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                                        method.params[ai].generic_index,
                                                        method.params[ai].variant_index,
                                                        method.params[ai].struct_index,
-                                                       method.params[ai].tuple_len,
-                                                       method.params[ai].tuple_types,
-                                                       method.params[ai].tuple_variant_indices,
-                                                       method.params[ai].tuple_struct_indices,
+                                                       {method.params[ai].tuple_len,
+                                                        method.params[ai].tuple_types,
+                                                        method.params[ai].tuple_variant_indices,
+                                                        method.params[ai].tuple_struct_indices},
                                                        imported.span);
                     if (!shape) return core::make_unexpected(shape.error());
                     method.params[ai].shape_index = shape.value();
@@ -19698,10 +19852,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                                        method.return_generic_index,
                                                        method.return_variant_index,
                                                        method.return_struct_index,
-                                                       method.return_tuple_len,
-                                                       method.return_tuple_types,
-                                                       method.return_tuple_variant_indices,
-                                                       method.return_tuple_struct_indices,
+                                                       {method.return_tuple_len,
+                                                        method.return_tuple_types,
+                                                        method.return_tuple_variant_indices,
+                                                        method.return_tuple_struct_indices},
                                                        imported.span);
                     if (!shape) return core::make_unexpected(shape.error());
                     method.return_shape_index = shape.value();
@@ -19735,16 +19889,17 @@ static FrontendResult<void> merge_imported_simple_decls(
                         &imported_struct.fields[fi].type_args[ai], imported.span);
                     if (!refreshed) return core::make_unexpected(refreshed.error());
                 }
-                auto shape = intern_hir_type_shape(mod,
-                                                   imported_struct.fields[fi].type,
-                                                   imported_struct.fields[fi].generic_index,
-                                                   imported_struct.fields[fi].variant_index,
-                                                   imported_struct.fields[fi].struct_index,
-                                                   imported_struct.fields[fi].tuple_len,
-                                                   imported_struct.fields[fi].tuple_types,
-                                                   imported_struct.fields[fi].tuple_variant_indices,
-                                                   imported_struct.fields[fi].tuple_struct_indices,
-                                                   imported.span);
+                auto shape =
+                    intern_hir_type_shape(mod,
+                                          imported_struct.fields[fi].type,
+                                          imported_struct.fields[fi].generic_index,
+                                          imported_struct.fields[fi].variant_index,
+                                          imported_struct.fields[fi].struct_index,
+                                          {imported_struct.fields[fi].tuple_len,
+                                           imported_struct.fields[fi].tuple_types,
+                                           imported_struct.fields[fi].tuple_variant_indices,
+                                           imported_struct.fields[fi].tuple_struct_indices},
+                                          imported.span);
                 if (!shape) return core::make_unexpected(shape.error());
                 imported_struct.fields[fi].shape_index = shape.value();
             }
@@ -19758,10 +19913,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                 if (!type_shape_is_simple_importable(field.type,
                                                      field.variant_index,
                                                      field.struct_index,
-                                                     field.tuple_len,
-                                                     field.tuple_types,
-                                                     field.tuple_variant_indices,
-                                                     field.tuple_struct_indices)) {
+                                                     {field.tuple_len,
+                                                      field.tuple_types,
+                                                      field.tuple_variant_indices,
+                                                      field.tuple_struct_indices})) {
                     ok = false;
                     break;
                 }
@@ -19798,10 +19953,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                           imported_variant.cases[ci].payload_generic_index,
                                           imported_variant.cases[ci].payload_variant_index,
                                           imported_variant.cases[ci].payload_struct_index,
-                                          imported_variant.cases[ci].payload_tuple_len,
-                                          imported_variant.cases[ci].payload_tuple_types,
-                                          imported_variant.cases[ci].payload_tuple_variant_indices,
-                                          imported_variant.cases[ci].payload_tuple_struct_indices,
+                                          {imported_variant.cases[ci].payload_tuple_len,
+                                           imported_variant.cases[ci].payload_tuple_types,
+                                           imported_variant.cases[ci].payload_tuple_variant_indices,
+                                           imported_variant.cases[ci].payload_tuple_struct_indices},
                                           imported.span);
                 if (!shape) return core::make_unexpected(shape.error());
                 imported_variant.cases[ci].payload_shape_index = shape.value();
@@ -19816,10 +19971,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                 if (!type_shape_is_simple_importable(c.payload_type,
                                                      c.payload_variant_index,
                                                      c.payload_struct_index,
-                                                     c.payload_tuple_len,
-                                                     c.payload_tuple_types,
-                                                     c.payload_tuple_variant_indices,
-                                                     c.payload_tuple_struct_indices)) {
+                                                     {c.payload_tuple_len,
+                                                      c.payload_tuple_types,
+                                                      c.payload_tuple_variant_indices,
+                                                      c.payload_tuple_struct_indices})) {
                     ok = false;
                     break;
                 }
@@ -19872,24 +20027,25 @@ static FrontendResult<void> merge_imported_simple_decls(
             for (u32 fi = 0; fi < structure.fields.len; ++fi) {
                 auto& field = structure.fields[fi];
                 if (field.is_error_type) continue;
-                remap_imported_shape_ids(imported,
-                                         *mod,
-                                         field.type,
-                                         field.variant_index,
-                                         field.struct_index,
-                                         field.tuple_len,
-                                         field.tuple_types,
-                                         field.tuple_variant_indices,
-                                         field.tuple_struct_indices);
+                if (!remap_imported_shape_ids(imported,
+                                              *mod,
+                                              field.type,
+                                              &field.variant_index,
+                                              &field.struct_index,
+                                              field.tuple_len,
+                                              field.tuple_types,
+                                              field.tuple_variant_indices,
+                                              field.tuple_struct_indices))
+                    return frontend_error(FrontendError::UnsupportedSyntax, imported.span);
                 auto shape = intern_hir_type_shape(mod,
                                                    field.type,
                                                    field.generic_index,
                                                    field.variant_index,
                                                    field.struct_index,
-                                                   field.tuple_len,
-                                                   field.tuple_types,
-                                                   field.tuple_variant_indices,
-                                                   field.tuple_struct_indices,
+                                                   {field.tuple_len,
+                                                    field.tuple_types,
+                                                    field.tuple_variant_indices,
+                                                    field.tuple_struct_indices},
                                                    imported.span);
                 if (!shape) return core::make_unexpected(shape.error());
                 field.shape_index = shape.value();
@@ -19904,24 +20060,25 @@ static FrontendResult<void> merge_imported_simple_decls(
             for (u32 ci = 0; ci < variant.cases.len; ++ci) {
                 auto& c = variant.cases[ci];
                 if (!c.has_payload) continue;
-                remap_imported_shape_ids(imported,
-                                         *mod,
-                                         c.payload_type,
-                                         c.payload_variant_index,
-                                         c.payload_struct_index,
-                                         c.payload_tuple_len,
-                                         c.payload_tuple_types,
-                                         c.payload_tuple_variant_indices,
-                                         c.payload_tuple_struct_indices);
+                if (!remap_imported_shape_ids(imported,
+                                              *mod,
+                                              c.payload_type,
+                                              &c.payload_variant_index,
+                                              &c.payload_struct_index,
+                                              c.payload_tuple_len,
+                                              c.payload_tuple_types,
+                                              c.payload_tuple_variant_indices,
+                                              c.payload_tuple_struct_indices))
+                    return frontend_error(FrontendError::UnsupportedSyntax, imported.span);
                 auto shape = intern_hir_type_shape(mod,
                                                    c.payload_type,
                                                    c.payload_generic_index,
                                                    c.payload_variant_index,
                                                    c.payload_struct_index,
-                                                   c.payload_tuple_len,
-                                                   c.payload_tuple_types,
-                                                   c.payload_tuple_variant_indices,
-                                                   c.payload_tuple_struct_indices,
+                                                   {c.payload_tuple_len,
+                                                    c.payload_tuple_types,
+                                                    c.payload_tuple_variant_indices,
+                                                    c.payload_tuple_struct_indices},
                                                    imported.span);
                 if (!shape) return core::make_unexpected(shape.error());
                 c.payload_shape_index = shape.value();
@@ -20052,10 +20209,10 @@ static FrontendResult<void> remap_imported_impl_target(HirModule* mod,
                                                       imported_struct.instance_generic_indices[ai],
                                                       mapped_variant_index,
                                                       mapped_arg_struct_index,
-                                                      imported_struct.instance_tuple_lens[ai],
-                                                      imported_struct.instance_tuple_types[ai],
-                                                      mapped_tuple_variant_indices,
-                                                      mapped_tuple_struct_indices,
+                                                      {imported_struct.instance_tuple_lens[ai],
+                                                       imported_struct.instance_tuple_types[ai],
+                                                       mapped_tuple_variant_indices,
+                                                       mapped_tuple_struct_indices},
                                                       0xffffffffu,
                                                       span);
             if (!filled) return core::make_unexpected(filled.error());
@@ -20115,10 +20272,10 @@ static FrontendResult<void> remap_imported_impl_target(HirModule* mod,
                                                       imported_variant.instance_generic_indices[ai],
                                                       mapped_arg_variant_index,
                                                       mapped_struct_index,
-                                                      imported_variant.instance_tuple_lens[ai],
-                                                      imported_variant.instance_tuple_types[ai],
-                                                      mapped_tuple_variant_indices,
-                                                      mapped_tuple_struct_indices,
+                                                      {imported_variant.instance_tuple_lens[ai],
+                                                       imported_variant.instance_tuple_types[ai],
+                                                       mapped_tuple_variant_indices,
+                                                       mapped_tuple_struct_indices},
                                                       0xffffffffu,
                                                       span);
             if (!filled) return core::make_unexpected(filled.error());
@@ -20220,10 +20377,10 @@ static FrontendResult<void> remap_imported_impl_target(HirModule* mod,
                                                   imported_target.instance_generic_indices[bi],
                                                   mapped_variant_index,
                                                   mapped_arg_struct_index,
-                                                  imported_target.instance_tuple_lens[bi],
-                                                  imported_target.instance_tuple_types[bi],
-                                                  mapped_tuple_variant_indices,
-                                                  mapped_tuple_struct_indices,
+                                                  {imported_target.instance_tuple_lens[bi],
+                                                   imported_target.instance_tuple_types[bi],
+                                                   mapped_tuple_variant_indices,
+                                                   mapped_tuple_struct_indices},
                                                   0xffffffffu,
                                                   span);
         if (!filled) return core::make_unexpected(filled.error());
@@ -20430,7 +20587,7 @@ static FrontendResult<void> load_imported_modules(
         const auto& item = file.items[i];
         if (item.kind != AstItemKind::Import) continue;
         const bool kSystemCrypto = item.import_decl.is_system_crypto;
-        if (source_path.len == 0 && !kSystemCrypto) continue;
+        if (source_path.len.value() == 0 && !kSystemCrypto) continue;
         const auto normalized = kSystemCrypto
                                     ? str_to_std_string(kCryptoSystemPath)
                                     : resolve_file_import(base_dir, item.import_decl.path);
@@ -20446,7 +20603,7 @@ static FrontendResult<void> load_imported_modules(
         ImportedModuleInfo* existing_info = nullptr;
         for (u32 ii = 0; ii < out.len; ii++) {
             if (out[ii].is_system_crypto == kSystemCrypto &&
-                out[ii].path.eq({normalized.c_str(), static_cast<u32>(normalized.size())}) &&
+                out[ii].path.eq({normalized.c_str(), normalized.size()}) &&
                 out[ii].has_namespace_alias == item.import_decl.has_namespace_alias &&
                 (!out[ii].has_namespace_alias ||
                  out[ii].namespace_alias.eq(item.import_decl.namespace_alias))) {
@@ -20639,7 +20796,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
     wait.span = stmt.span;
     wait.event_kind = WaitEventKind::Any;
     wait.ms = timer_ms;
-    wait.arm_mask = static_cast<u8>(kWaitEventArmRecv | kWaitEventArmTimer);
+    wait.arm_mask = u8{kWaitEventArmRecv | kWaitEventArmTimer};
     const u32 wait_index = route.waits.len;
     if (!route.waits.push(wait)) return frontend_error(FrontendError::TooManyItems, stmt.span);
 
@@ -20689,7 +20846,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
         }
         if (!arm.bind_value) return {};
         for (u32 li = 0; li < scoped.len; li++) {
-            if (scoped[li].name.len != 0 && scoped[li].name.eq(arm.bind_name))
+            if (scoped[li].name.len.value() != 0 && scoped[li].name.eq(arm.bind_name))
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span, arm.bind_name);
         }
         HirLocal local{};
@@ -20909,7 +21066,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
     const auto& elem_shape = mod.type_shapes[iter_shape.array_elem_shape_index];
 
     for (u32 li = 0; li < route->locals.len; li++) {
-        if (route->locals[li].name.len != 0 && route->locals[li].name.eq(stmt.name))
+        if (route->locals[li].name.len.value() != 0 && route->locals[li].name.eq(stmt.name))
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   stmt.span,
                                   lit_str("static for-loop variable cannot shadow a local"));
@@ -21040,10 +21197,11 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                 "value before the loop"));
                 for (u32 ni = 0; ni < bstmt.tuple_let_count; ni++) {
                     const Str name = bstmt.tuple_let_names[ni];
-                    if (name.len == 0)
+                    if (name.len.value() == 0)
                         return frontend_error(FrontendError::UnsupportedSyntax, bstmt.span);
                     for (u32 li = 0; li < route->locals.len; li++) {
-                        if (route->locals[li].name.len != 0 && route->locals[li].name.eq(name))
+                        if (route->locals[li].name.len.value() != 0 &&
+                            route->locals[li].name.eq(name))
                             return frontend_error(FrontendError::UnsupportedSyntax, bstmt.span);
                     }
                     for (u32 nj = 0; nj < ni; nj++) {
@@ -21083,10 +21241,10 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                                             slot.generic_index,
                                                             slot.variant_index,
                                                             slot.struct_index,
-                                                            slot.tuple_len,
-                                                            slot.tuple_types,
-                                                            slot.tuple_variant_indices,
-                                                            slot.tuple_struct_indices,
+                                                            {slot.tuple_len,
+                                                             slot.tuple_types,
+                                                             slot.tuple_variant_indices,
+                                                             slot.tuple_struct_indices},
                                                             bstmt.span);
                     if (!slot_shape) return core::make_unexpected(slot_shape.error());
                     slot.shape_index = slot_shape.value();
@@ -21119,7 +21277,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 continue;
             }
             for (u32 li = 0; li < route->locals.len; li++) {
-                if (route->locals[li].name.len != 0 && route->locals[li].name.eq(bstmt.name))
+                if (route->locals[li].name.len.value() != 0 &&
+                    route->locals[li].name.eq(bstmt.name))
                     return frontend_error(FrontendError::UnsupportedSyntax, bstmt.span);
             }
             HirLocal local{};
@@ -21277,7 +21436,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 known_value_state(bound.value(), route->locals.data, route->locals.len, 0) !=
                     KnownValueState::Error) {
                 for (u32 li = 0; li < route->locals.len; li++) {
-                    if (route->locals[li].name.len != 0 && route->locals[li].name.eq(bstmt.name))
+                    if (route->locals[li].name.len.value() != 0 &&
+                        route->locals[li].name.eq(bstmt.name))
                         return frontend_error(FrontendError::UnsupportedSyntax, bstmt.span);
                 }
                 HirLocal local{};
@@ -21922,7 +22082,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                 return frontend_error(FrontendError::UnsupportedSyntax,
                                                       inner.expr.span);
                             for (u32 li = 0; li < arm_scoped_locals.len; li++) {
-                                if (arm_scoped_locals[li].name.len != 0 &&
+                                if (arm_scoped_locals[li].name.len.value() != 0 &&
                                     arm_scoped_locals[li].name.eq(inner.name))
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           inner.span);
@@ -22077,7 +22237,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                                   arm_scoped_locals.len,
                                                   0) != KnownValueState::Error) {
                                 for (u32 li = 0; li < arm_scoped_locals.len; li++) {
-                                    if (arm_scoped_locals[li].name.len != 0 &&
+                                    if (arm_scoped_locals[li].name.len.value() != 0 &&
                                         arm_scoped_locals[li].name.eq(inner.name))
                                         return frontend_error(FrontendError::UnsupportedSyntax,
                                                               inner.span);
@@ -22422,7 +22582,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             if (!loop.body.steps.push(step))
                 return frontend_error(FrontendError::TooManyItems, bstmt.span);
             const HirForLoop& nested_loop = route->for_loops[nested.value()];
-            u32 nested_iter_len = 0;
+            i64 nested_iter_len = 0;
             if (nested_loop.body.has_term &&
                 static_for_iter_len(nested_loop.iter_expr,
                                     route->locals.data,
@@ -23005,17 +23165,17 @@ static FrontendResult<HirModule*> analyze_file_internal(
         const auto contains = [](Span outer, Span inner) {
             return outer.start <= inner.start && inner.start <= inner.end && inner.end <= outer.end;
         };
-        const bool spans_valid = decl.path.ptr != nullptr &&
-                                 decl.path_span.start <= decl.path_span.end &&
-                                 decl.path_span.end - decl.path_span.start == decl.path.len &&
-                                 decl.path_token_span.start + 1u == decl.path_span.start &&
-                                 decl.path_span.end + 1u == decl.path_token_span.end &&
-                                 contains(decl.span, decl.path_field_span) &&
-                                 contains(decl.path_field_span, decl.path_token_span) &&
-                                 contains(decl.span, decl.format_field_span) &&
-                                 contains(decl.format_field_span, decl.format_value_span) &&
-                                 contains(decl.span, decl.publication_field_span) &&
-                                 contains(decl.publication_field_span, decl.publication_value_span);
+        const bool spans_valid =
+            decl.path.ptr != nullptr && decl.path_span.start <= decl.path_span.end &&
+            decl.path_span.end - decl.path_span.start == decl.path.len.value() &&
+            decl.path_token_span.start + 1u == decl.path_span.start &&
+            decl.path_span.end + 1u == decl.path_token_span.end &&
+            contains(decl.span, decl.path_field_span) &&
+            contains(decl.path_field_span, decl.path_token_span) &&
+            contains(decl.span, decl.format_field_span) &&
+            contains(decl.format_field_span, decl.format_value_span) &&
+            contains(decl.span, decl.publication_field_span) &&
+            contains(decl.publication_field_span, decl.publication_value_span);
         if (!spans_valid) return frontend_error(FrontendError::UnsupportedSyntax, decl.span);
 
         mod.has_access_log = true;
@@ -23032,7 +23192,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         mod.access_log.publication = decl.publication;
     }
     std::string normalized_source;
-    if (source_path.len != 0) {
+    if (source_path.len.value() != 0) {
         normalized_source =
             std::filesystem::path(str_to_std_string(source_path)).lexically_normal().string();
         for (const auto& existing : import_stack) {
@@ -23046,29 +23206,31 @@ static FrontendResult<HirModule*> analyze_file_internal(
     // false on any malformed input (non-digit, octet > 255, missing
     // dot, empty octet). `len` is the number of bytes at `s` to
     // consider (does NOT need to be NUL-terminated).
-    auto parse_ipv4 = [](const char* s, u32 len, u32& out_ip) -> bool {
+    auto parse_ipv4 = [](const char* s, i64 len, u32* out_ip) -> bool {
         u32 octets[4] = {0, 0, 0, 0};
         u32 octet_idx = 0;
         u32 digit_count = 0;
-        u32 cur = 0;
-        for (u32 i = 0; i < len; i++) {
+        range_int<0, 256> cur;
+        for (i64 i = 0; i < len; i++) {
             const char c = s[i];
             if (c == '.') {
                 if (digit_count == 0 || octet_idx >= 3) return false;
-                octets[octet_idx++] = cur;
-                cur = 0;
+                octets[octet_idx++] = cur.to<u32>();
+                cur = {};
                 digit_count = 0;
                 continue;
             }
             if (c < '0' || c > '9') return false;
-            cur = cur * 10 + static_cast<u32>(c - '0');
-            if (cur > 255) return false;
+            range_int<0, 10> digit;
+            if (!digit.try_set((range_int{byte_value(c)} - range_int<'0', '0' + 1>{}).value()) ||
+                !cur.try_set((cur.scaled_by<10>() + digit).value()))
+                return false;
             digit_count++;
             if (digit_count > 3) return false;
         }
         if (digit_count == 0 || octet_idx != 3) return false;
-        octets[3] = cur;
-        out_ip = (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3];
+        octets[3] = cur.to<u32>();
+        *out_ip = (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3];
         return true;
     };
 
@@ -23084,10 +23246,11 @@ static FrontendResult<HirModule*> analyze_file_internal(
             return frontend_error(
                 FrontendError::UnsupportedSyntax, item.state.span, kStateDeclDetail);
         // This slice supports exactly Cache<IP, i64>.
-        const bool args_ok =
-            init->type_args.len == 2 && init->type_args[0].namespace_name.len == 0 &&
-            init->type_args[0].name.eq({"IP", 2}) && init->type_args[1].namespace_name.len == 0 &&
-            init->type_args[1].name.eq({"i64", 3});
+        const bool args_ok = init->type_args.len == 2 &&
+                             init->type_args[0].namespace_name.len.value() == 0 &&
+                             init->type_args[0].name.eq({"IP", 2}) &&
+                             init->type_args[1].namespace_name.len.value() == 0 &&
+                             init->type_args[1].name.eq({"i64", 3});
         if (!args_ok)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, item.state.span, kStateDeclDetail);
@@ -23103,7 +23266,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         // hot-reload identity hashes the STORED name — two declarations
         // differing only past byte 31 would silently share identity (and
         // therefore state) across reloads.
-        if (item.state.name.len > 31)
+        if (item.state.name.len.value() > 31)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, item.state.span, kCacheNameLenDetail);
         for (u32 j = 0; j < mod.caches.len; j++) {
@@ -23139,23 +23302,26 @@ static FrontendResult<HirModule*> analyze_file_internal(
         // host, 1..65535 port) into (ip, port). Used by the backends-list
         // form; returns false on any malformed component.
         auto parse_host_port = [&](Str lit, u32& out_ip, u16& out_port) -> bool {
-            u32 colon_idx = 0xffffffffu;
-            for (u32 k = 0; k < lit.len; k++)
+            i64 colon_idx = -1;
+            for (i64 k = 0; k < lit.len.value(); k++)
                 if (lit.ptr[k] == ':') colon_idx = k;
-            if (colon_idx == 0xffffffffu || colon_idx + 1 == lit.len) return false;
+            if (colon_idx == -1 || colon_idx + 1 == lit.len.value()) return false;
             const Str host_part = {lit.ptr, colon_idx};
-            u32 port_value = 0;
-            for (u32 k = colon_idx + 1; k < lit.len; k++) {
+            range_int<0, 65536> port_value;
+            for (i64 k = colon_idx + 1; k < lit.len.value(); k++) {
                 const char c = lit.ptr[k];
                 if (c < '0' || c > '9') return false;
-                port_value = port_value * 10 + static_cast<u32>(c - '0');
-                if (port_value > 0xffffu) return false;
+                range_int<0, 10> digit;
+                if (!digit.try_set(
+                        (range_int{byte_value(c)} - range_int<'0', '0' + 1>{}).value()) ||
+                    !port_value.try_set((port_value.scaled_by<10>() + digit).value()))
+                    return false;
             }
-            if (port_value == 0) return false;
+            if (port_value.value() == 0) return false;
             u32 ip = 0;
-            if (!parse_ipv4(host_part.ptr, host_part.len, ip)) return false;
+            if (!parse_ipv4(host_part.ptr, host_part.len.value(), &ip)) return false;
             out_ip = ip;
-            out_port = static_cast<u16>(port_value);
+            out_port = port_value.to<u16>();
             return true;
         };
 
@@ -23192,28 +23358,31 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 // `at "host:port"` form — split on the LAST colon so a
                 // future IPv6 literal (`[::1]:8080`) can replace this
                 // without refactoring the field layout.
-                u32 colon_idx = 0xffffffffu;
-                for (u32 k = 0; k < lit.len; k++) {
+                i64 colon_idx = -1;
+                for (i64 k = 0; k < lit.len.value(); k++) {
                     if (lit.ptr[k] == ':') colon_idx = k;
                 }
-                if (colon_idx == 0xffffffffu || colon_idx + 1 == lit.len) {
+                if (colon_idx == -1 || colon_idx + 1 == lit.len.value()) {
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, item.upstream.addr_span, lit);
                 }
                 host_part = {lit.ptr, colon_idx};
-                port_value = 0;
-                for (u32 k = colon_idx + 1; k < lit.len; k++) {
+                range_int<0, 65536> parsed_port;
+                for (i64 k = colon_idx + 1; k < lit.len.value(); k++) {
                     const char c = lit.ptr[k];
                     if (c < '0' || c > '9') {
                         return frontend_error(
                             FrontendError::UnsupportedSyntax, item.upstream.addr_span, lit);
                     }
-                    port_value = port_value * 10 + static_cast<u32>(c - '0');
-                    if (port_value > 0xffffu) {
+                    range_int<0, 10> digit;
+                    if (!digit.try_set(
+                            (range_int{byte_value(c)} - range_int<'0', '0' + 1>{}).value()) ||
+                        !parsed_port.try_set((parsed_port.scaled_by<10>() + digit).value())) {
                         return frontend_error(
                             FrontendError::UnsupportedSyntax, item.upstream.addr_span, lit);
                     }
                 }
+                port_value = parsed_port.to<u32>();
             }
             if (port_value == 0 || port_value > 0xffffu) {
                 // Point the detail at "port" when dict-form made the
@@ -23225,15 +23394,15 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     FrontendError::UnsupportedSyntax, item.upstream.addr_span, port_detail);
             }
             u32 ip = 0;
-            if (!parse_ipv4(host_part.ptr, host_part.len, ip)) {
+            if (!parse_ipv4(host_part.ptr, host_part.len.value(), &ip)) {
                 // Only the explicit host/port form admits a single DNS name.
                 // The compiler validates it but never performs a lookup.
                 char dns_name[254]{};
-                bool valid_name = item.upstream.port_is_set && host_part.len > 0 &&
-                                  host_part.len < sizeof(dns_name) &&
+                bool valid_name = item.upstream.port_is_set && host_part.len.value() > 0 &&
+                                  host_part.len.value() < sizeof(dns_name) &&
                                   item.upstream.failover_count == 0;
                 if (valid_name) {
-                    for (u32 j = 0; j < host_part.len; ++j) {
+                    for (i64 j = 0; j < host_part.len.value(); ++j) {
                         if (host_part.ptr[j] == 0) valid_name = false;
                         dns_name[j] = host_part.ptr[j];
                     }
@@ -23250,8 +23419,9 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     // what went wrong. Falls back to the full at-form
                     // literal or to "host" for dict form.
                     const Str host_detail =
-                        host_part.len != 0 ? host_part
-                                           : (item.upstream.port_is_set ? Str{"host", 4} : lit);
+                        host_part.len.value() != 0
+                            ? host_part
+                            : (item.upstream.port_is_set ? Str{"host", 4} : lit);
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, item.upstream.addr_span, host_detail);
                 }
@@ -23268,7 +23438,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   item.upstream.addr_span,
                                   lit_str("HTTP/2 health checks are not supported"));
-        if (item.upstream.hc_https_sni_lit.len &&
+        if (item.upstream.hc_https_sni_lit.len.value() &&
             (!item.upstream.tls.enabled || item.upstream.http2 ||
              item.upstream.hc_type != ActiveHealthType::Http))
             return frontend_error(FrontendError::UnsupportedSyntax,
@@ -23285,17 +23455,19 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 decoded_expression_string(item.upstream.hc_header_values[h], mod, item.span);
             if (!decoded) return core::make_unexpected(decoded.error());
             const Str value = decoded.value();
-            if (value.len > ActiveHealthHeaders::kMaxValue ||
+            if (value.len.value() > ActiveHealthHeaders::kMaxValue ||
                 validate_response_header(name.ptr, name.len, value.ptr, value.len) !=
                     HttpHeaderValidation::Ok)
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       item.span,
                                       lit_str("invalid active health header value"));
             auto& entry = up.hc_headers.entries[h];
-            entry.name_len = static_cast<u16>(name.len);
-            entry.value_len = static_cast<u16>(value.len);
-            for (u32 j = 0; j < name.len; ++j) entry.name[j] = name.ptr[j];
-            for (u32 j = 0; j < value.len; ++j) entry.value[j] = value.ptr[j];
+            if (!name.len.to(&entry.name_len) || !value.len.to(&entry.value_len))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      item.span,
+                                      lit_str("invalid active health header value"));
+            for (i64 j = 0; j < name.len.value(); ++j) entry.name[j] = name.ptr[j];
+            for (i64 j = 0; j < value.len.value(); ++j) entry.value[j] = value.ptr[j];
         }
         up.hc_host = item.upstream.hc_host_lit;
         up.hc_path = item.upstream.hc_path_lit;
@@ -23449,7 +23621,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             std::string normalized_import_path;
             if (item.import_decl.is_system_crypto) {
                 normalized_import_path = str_to_std_string(kCryptoSystemPath);
-            } else if (source_path.len != 0) {
+            } else if (source_path.len.value() != 0) {
                 normalized_import_path = resolve_file_import(
                     std::filesystem::path(str_to_std_string(source_path)).parent_path(),
                     item.import_decl.path);
@@ -23459,8 +23631,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     continue;
                 if (!normalized_import_path.empty() &&
                     !imported_modules[ii].path.eq(
-                        {normalized_import_path.c_str(),
-                         static_cast<u32>(normalized_import_path.size())}))
+                        {normalized_import_path.c_str(), normalized_import_path.size()}))
                     continue;
                 imp.has_package_decl = imported_modules[ii].module->has_package_decl;
                 imp.package_name = imported_modules[ii].module->package_name;
@@ -23585,7 +23756,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 if (!found_param)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, item.type_alias.span, arm.type_param);
-                if (!arm.is_type_equality && arm.associated_name.len != 0)
+                if (!arm.is_type_equality && arm.associated_name.len.value() != 0)
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           item.type_alias.span,
                                           arm.associated_name);
@@ -23652,7 +23823,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 HirTypeKind* tuple_types,
                 u32* tuple_variant_indices,
                 u32* tuple_struct_indices) -> FrontendResult<HirTypeKind> {
-            if (!ref.is_tuple && ref.namespace_name.len == 0 && ref.type_arg_names.len == 0 &&
+            if (!ref.is_tuple && ref.namespace_name.len.value() == 0 &&
+                ref.type_arg_names.len == 0 &&
                 find_protocol_associated_type(proto, ref.name) != nullptr) {
                 if (generic_index) *generic_index = 0xffffffffu;
                 if (associated_name) *associated_name = ref.name;
@@ -23661,19 +23833,19 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 tuple_len = 0;
                 return HirTypeKind::Associated;
             }
-            return resolve_func_type_ref(mod,
-                                         ref,
-                                         nullptr,
-                                         generic_index,
-                                         variant_index,
-                                         struct_index,
-                                         tuple_len,
-                                         tuple_types,
-                                         tuple_variant_indices,
-                                         tuple_struct_indices,
-                                         item.protocol.span,
-                                         nullptr,
-                                         associated_name);
+            return resolve_function_signature_type_ref(mod,
+                                                       ref,
+                                                       nullptr,
+                                                       generic_index,
+                                                       &variant_index,
+                                                       &struct_index,
+                                                       &tuple_len,
+                                                       tuple_types,
+                                                       tuple_variant_indices,
+                                                       tuple_struct_indices,
+                                                       item.protocol.span,
+                                                       nullptr,
+                                                       associated_name);
         };
         for (u32 mi = 0; mi < item.protocol.methods.len; mi++) {
             HirProtocol::MethodDecl method{};
@@ -23698,10 +23870,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                          param.generic_index,
                                                          param.variant_index,
                                                          param.struct_index,
-                                                         param.tuple_len,
-                                                         param.tuple_types,
-                                                         param.tuple_variant_indices,
-                                                         param.tuple_struct_indices,
+                                                         {param.tuple_len,
+                                                          param.tuple_types,
+                                                          param.tuple_variant_indices,
+                                                          param.tuple_struct_indices},
                                                          item.protocol.span);
                 if (!param_shape) return core::make_unexpected(param_shape.error());
                 param.shape_index = param_shape.value();
@@ -23728,10 +23900,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                           method.return_generic_index,
                                                           method.return_variant_index,
                                                           method.return_struct_index,
-                                                          method.return_tuple_len,
-                                                          method.return_tuple_types,
-                                                          method.return_tuple_variant_indices,
-                                                          method.return_tuple_struct_indices,
+                                                          {method.return_tuple_len,
+                                                           method.return_tuple_types,
+                                                           method.return_tuple_variant_indices,
+                                                           method.return_tuple_struct_indices},
                                                           item.protocol.span);
                 if (!return_shape) return core::make_unexpected(return_shape.error());
                 method.return_shape_index = return_shape.value();
@@ -23816,10 +23988,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                 case_decl.payload_type_args[ai].generic_index,
                                 case_decl.payload_type_args[ai].variant_index,
                                 case_decl.payload_type_args[ai].struct_index,
-                                case_decl.payload_type_args[ai].tuple_len,
-                                case_decl.payload_type_args[ai].tuple_types,
-                                case_decl.payload_type_args[ai].tuple_variant_indices,
-                                case_decl.payload_type_args[ai].tuple_struct_indices,
+                                {case_decl.payload_type_args[ai].tuple_len,
+                                 case_decl.payload_type_args[ai].tuple_types,
+                                 case_decl.payload_type_args[ai].tuple_variant_indices,
+                                 case_decl.payload_type_args[ai].tuple_struct_indices},
                                 item.variant.span);
                             if (!arg_shape) return core::make_unexpected(arg_shape.error());
                             case_decl.payload_type_args[ai].shape_index = arg_shape.value();
@@ -23835,10 +24007,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                     case_decl.payload_type_args[ai].generic_index,
                                     case_decl.payload_type_args[ai].variant_index,
                                     case_decl.payload_type_args[ai].struct_index,
-                                    case_decl.payload_type_args[ai].tuple_len,
-                                    case_decl.payload_type_args[ai].tuple_types,
-                                    case_decl.payload_type_args[ai].tuple_variant_indices,
-                                    case_decl.payload_type_args[ai].tuple_struct_indices,
+                                    {case_decl.payload_type_args[ai].tuple_len,
+                                     case_decl.payload_type_args[ai].tuple_types,
+                                     case_decl.payload_type_args[ai].tuple_variant_indices,
+                                     case_decl.payload_type_args[ai].tuple_struct_indices},
                                     case_decl.payload_type_args[ai].shape_index,
                                     item.variant.span);
                                 if (!filled) return core::make_unexpected(filled.error());
@@ -23868,10 +24040,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                       case_decl.payload_generic_index,
                                                       case_decl.payload_variant_index,
                                                       case_decl.payload_struct_index,
-                                                      case_decl.payload_tuple_len,
-                                                      case_decl.payload_tuple_types,
-                                                      case_decl.payload_tuple_variant_indices,
-                                                      case_decl.payload_tuple_struct_indices,
+                                                      {case_decl.payload_tuple_len,
+                                                       case_decl.payload_tuple_types,
+                                                       case_decl.payload_tuple_variant_indices,
+                                                       case_decl.payload_tuple_struct_indices},
                                                       item.variant.span);
                             if (!payload_shape) return core::make_unexpected(payload_shape.error());
                             case_decl.payload_shape_index = payload_shape.value();
@@ -23900,10 +24072,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                            case_decl.payload_generic_index,
                                                            case_decl.payload_variant_index,
                                                            case_decl.payload_struct_index,
-                                                           case_decl.payload_tuple_len,
-                                                           case_decl.payload_tuple_types,
-                                                           case_decl.payload_tuple_variant_indices,
-                                                           case_decl.payload_tuple_struct_indices,
+                                                           {case_decl.payload_tuple_len,
+                                                            case_decl.payload_tuple_types,
+                                                            case_decl.payload_tuple_variant_indices,
+                                                            case_decl.payload_tuple_struct_indices},
                                                            item.variant.span);
                 if (!payload_shape) return core::make_unexpected(payload_shape.error());
                 case_decl.payload_shape_index = payload_shape.value();
@@ -23991,10 +24163,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                       field.type_args[ai].generic_index,
                                                       field.type_args[ai].variant_index,
                                                       field.type_args[ai].struct_index,
-                                                      field.type_args[ai].tuple_len,
-                                                      field.type_args[ai].tuple_types,
-                                                      field.type_args[ai].tuple_variant_indices,
-                                                      field.type_args[ai].tuple_struct_indices,
+                                                      {field.type_args[ai].tuple_len,
+                                                       field.type_args[ai].tuple_types,
+                                                       field.type_args[ai].tuple_variant_indices,
+                                                       field.type_args[ai].tuple_struct_indices},
                                                       item.struct_decl.span);
                             if (!arg_shape) return core::make_unexpected(arg_shape.error());
                             field.type_args[ai].shape_index = arg_shape.value();
@@ -24010,10 +24182,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                     field.type_args[ai].generic_index,
                                     field.type_args[ai].variant_index,
                                     field.type_args[ai].struct_index,
-                                    field.type_args[ai].tuple_len,
-                                    field.type_args[ai].tuple_types,
-                                    field.type_args[ai].tuple_variant_indices,
-                                    field.type_args[ai].tuple_struct_indices,
+                                    {field.type_args[ai].tuple_len,
+                                     field.type_args[ai].tuple_types,
+                                     field.type_args[ai].tuple_variant_indices,
+                                     field.type_args[ai].tuple_struct_indices},
                                     field.type_args[ai].shape_index,
                                     item.struct_decl.span);
                                 if (!filled) return core::make_unexpected(filled.error());
@@ -24098,10 +24270,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                          field.generic_index,
                                                          field.variant_index,
                                                          field.struct_index,
-                                                         field.tuple_len,
-                                                         field.tuple_types,
-                                                         field.tuple_variant_indices,
-                                                         field.tuple_struct_indices,
+                                                         {field.tuple_len,
+                                                          field.tuple_types,
+                                                          field.tuple_variant_indices,
+                                                          field.tuple_struct_indices},
                                                          item.struct_decl.span);
                 if (!field_shape) return core::make_unexpected(field_shape.error());
                 field.shape_index = field_shape.value();
@@ -24158,12 +24330,12 @@ static FrontendResult<HirModule*> analyze_file_internal(
 
     auto refreshed_structs = refresh_concrete_struct_instances(&mod);
     if (!refreshed_structs) {
-        if (source_path.len != 0 && !import_stack.empty()) import_stack.pop_back();
+        if (source_path.len.value() != 0 && !import_stack.empty()) import_stack.pop_back();
         return core::make_unexpected(refreshed_structs.error());
     }
     auto refreshed_variants = refresh_concrete_variant_instances(&mod);
     if (!refreshed_variants) {
-        if (source_path.len != 0 && !import_stack.empty()) import_stack.pop_back();
+        if (source_path.len.value() != 0 && !import_stack.empty()) import_stack.pop_back();
         return core::make_unexpected(refreshed_variants.error());
     }
 
@@ -24197,7 +24369,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     const auto constraint = ast_func.type_params[ti].constraints[ci];
                     Str resolved_constraint = constraint;
                     if (ci < ast_func.type_params[ti].constraint_namespaces.len &&
-                        ast_func.type_params[ti].constraint_namespaces[ci].len != 0) {
+                        ast_func.type_params[ti].constraint_namespaces[ci].len.value() != 0) {
                         if (!resolve_import_namespace_type_name(
                                 mod,
                                 ast_func.type_params[ti].constraint_namespaces[ci],
@@ -24231,10 +24403,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
         }
         if (ast_func.has_return_type) {
             const auto& ret_ref = ast_func.return_type;
-            const bool plain_response = !ret_ref.is_tuple && ret_ref.namespace_name.len == 0 &&
-                                        ret_ref.name.eq({"Response", 8}) &&
-                                        ret_ref.type_arg_names.len == 0 &&
-                                        ret_ref.type_args.len == 0;
+            const bool plain_response =
+                !ret_ref.is_tuple && ret_ref.namespace_name.len.value() == 0 &&
+                ret_ref.name.eq({"Response", 8}) && ret_ref.type_arg_names.len == 0 &&
+                ret_ref.type_args.len == 0;
             if (!plain_response && ast_type_ref_contains_response(ret_ref))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
@@ -24282,10 +24454,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                   fn.return_type_args[ai].generic_index,
                                                   fn.return_type_args[ai].variant_index,
                                                   fn.return_type_args[ai].struct_index,
-                                                  fn.return_type_args[ai].tuple_len,
-                                                  fn.return_type_args[ai].tuple_types,
-                                                  fn.return_type_args[ai].tuple_variant_indices,
-                                                  fn.return_type_args[ai].tuple_struct_indices,
+                                                  {fn.return_type_args[ai].tuple_len,
+                                                   fn.return_type_args[ai].tuple_types,
+                                                   fn.return_type_args[ai].tuple_variant_indices,
+                                                   fn.return_type_args[ai].tuple_struct_indices},
                                                   span);
                         if (!arg_shape) return core::make_unexpected(arg_shape.error());
                         fn.return_type_args[ai].shape_index = arg_shape.value();
@@ -24296,10 +24468,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             fn.return_type_args[ai].generic_index,
                             fn.return_type_args[ai].variant_index,
                             fn.return_type_args[ai].struct_index,
-                            fn.return_type_args[ai].tuple_len,
-                            fn.return_type_args[ai].tuple_types,
-                            fn.return_type_args[ai].tuple_variant_indices,
-                            fn.return_type_args[ai].tuple_struct_indices,
+                            {fn.return_type_args[ai].tuple_len,
+                             fn.return_type_args[ai].tuple_types,
+                             fn.return_type_args[ai].tuple_variant_indices,
+                             fn.return_type_args[ai].tuple_struct_indices},
                             fn.return_type_args[ai].shape_index,
                             span);
                         if (!filled) return core::make_unexpected(filled.error());
@@ -24325,33 +24497,33 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             fn.return_struct_index = concrete.value();
                         }
                     } else {
-                        auto ret_type = resolve_func_type_ref(mod,
-                                                              ret_ref,
-                                                              &fn.type_params,
-                                                              &fn.return_generic_index,
-                                                              fn.return_variant_index,
-                                                              fn.return_struct_index,
-                                                              fn.return_tuple_len,
-                                                              fn.return_tuple_types,
-                                                              fn.return_tuple_variant_indices,
-                                                              fn.return_tuple_struct_indices,
-                                                              span,
-                                                              ret_ref.name.eq(lit_str("Collected"))
-                                                                  ? &fn.return_shape_index
+                        auto ret_type = resolve_function_signature_type_ref(
+                            mod,
+                            ret_ref,
+                            &fn.type_params,
+                            &fn.return_generic_index,
+                            &fn.return_variant_index,
+                            &fn.return_struct_index,
+                            &fn.return_tuple_len,
+                            fn.return_tuple_types,
+                            fn.return_tuple_variant_indices,
+                            fn.return_tuple_struct_indices,
+                            span,
+                            ret_ref.name.eq(lit_str("Collected")) ? &fn.return_shape_index
                                                                   : nullptr,
-                                                              &fn.return_associated_name);
+                            &fn.return_associated_name);
                         if (!ret_type) return core::make_unexpected(ret_type.error());
                         fn.return_type = ret_type.value();
                     }
                 } else {
-                    auto ret_type = resolve_func_type_ref(
+                    auto ret_type = resolve_function_signature_type_ref(
                         mod,
                         ret_ref,
                         &fn.type_params,
                         &fn.return_generic_index,
-                        fn.return_variant_index,
-                        fn.return_struct_index,
-                        fn.return_tuple_len,
+                        &fn.return_variant_index,
+                        &fn.return_struct_index,
+                        &fn.return_tuple_len,
                         fn.return_tuple_types,
                         fn.return_tuple_variant_indices,
                         fn.return_tuple_struct_indices,
@@ -24362,14 +24534,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     fn.return_type = ret_type.value();
                 }
             } else {
-                auto ret_type = resolve_func_type_ref(
+                auto ret_type = resolve_function_signature_type_ref(
                     mod,
                     ast_func.return_type,
                     &fn.type_params,
                     &fn.return_generic_index,
-                    fn.return_variant_index,
-                    fn.return_struct_index,
-                    fn.return_tuple_len,
+                    &fn.return_variant_index,
+                    &fn.return_struct_index,
+                    &fn.return_tuple_len,
                     fn.return_tuple_types,
                     fn.return_tuple_variant_indices,
                     fn.return_tuple_struct_indices,
@@ -24390,10 +24562,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
             param.name = ast_func.params[pi].name;
             param.has_underscore_label = ast_func.params[pi].has_underscore_label;
             const auto& param_ref = ast_func.params[pi].type;
-            const bool plain_response = !param_ref.is_tuple && param_ref.namespace_name.len == 0 &&
-                                        param_ref.name.eq({"Response", 8}) &&
-                                        param_ref.type_arg_names.len == 0 &&
-                                        param_ref.type_args.len == 0;
+            const bool plain_response =
+                !param_ref.is_tuple && param_ref.namespace_name.len.value() == 0 &&
+                param_ref.name.eq({"Response", 8}) && param_ref.type_arg_names.len == 0 &&
+                param_ref.type_args.len == 0;
             if (!plain_response && ast_type_ref_contains_response(param_ref))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
@@ -24441,10 +24613,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                   param.type_args[ai].generic_index,
                                                   param.type_args[ai].variant_index,
                                                   param.type_args[ai].struct_index,
-                                                  param.type_args[ai].tuple_len,
-                                                  param.type_args[ai].tuple_types,
-                                                  param.type_args[ai].tuple_variant_indices,
-                                                  param.type_args[ai].tuple_struct_indices,
+                                                  {param.type_args[ai].tuple_len,
+                                                   param.type_args[ai].tuple_types,
+                                                   param.type_args[ai].tuple_variant_indices,
+                                                   param.type_args[ai].tuple_struct_indices},
                                                   span);
                         if (!arg_shape) return core::make_unexpected(arg_shape.error());
                         param.type_args[ai].shape_index = arg_shape.value();
@@ -24455,10 +24627,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             param.type_args[ai].generic_index,
                             param.type_args[ai].variant_index,
                             param.type_args[ai].struct_index,
-                            param.type_args[ai].tuple_len,
-                            param.type_args[ai].tuple_types,
-                            param.type_args[ai].tuple_variant_indices,
-                            param.type_args[ai].tuple_struct_indices,
+                            {param.type_args[ai].tuple_len,
+                             param.type_args[ai].tuple_types,
+                             param.type_args[ai].tuple_variant_indices,
+                             param.type_args[ai].tuple_struct_indices},
                             param.type_args[ai].shape_index,
                             span);
                         if (!filled) return core::make_unexpected(filled.error());
@@ -24484,14 +24656,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             param.struct_index = concrete.value();
                         }
                     } else {
-                        auto param_type = resolve_func_type_ref(
+                        auto param_type = resolve_function_signature_type_ref(
                             mod,
                             param_ref,
                             &fn.type_params,
                             &param.generic_index,
-                            param.variant_index,
-                            param.struct_index,
-                            param.tuple_len,
+                            &param.variant_index,
+                            &param.struct_index,
+                            &param.tuple_len,
                             param.tuple_types,
                             param.tuple_variant_indices,
                             param.tuple_struct_indices,
@@ -24502,14 +24674,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         param.type = param_type.value();
                     }
                 } else {
-                    auto param_type = resolve_func_type_ref(
+                    auto param_type = resolve_function_signature_type_ref(
                         mod,
                         param_ref,
                         &fn.type_params,
                         &param.generic_index,
-                        param.variant_index,
-                        param.struct_index,
-                        param.tuple_len,
+                        &param.variant_index,
+                        &param.struct_index,
+                        &param.tuple_len,
                         param.tuple_types,
                         param.tuple_variant_indices,
                         param.tuple_struct_indices,
@@ -24520,14 +24692,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     param.type = param_type.value();
                 }
             } else {
-                auto param_type = resolve_func_type_ref(
+                auto param_type = resolve_function_signature_type_ref(
                     mod,
                     param_ref,
                     &fn.type_params,
                     &param.generic_index,
-                    param.variant_index,
-                    param.struct_index,
-                    param.tuple_len,
+                    &param.variant_index,
+                    &param.struct_index,
+                    &param.tuple_len,
                     param.tuple_types,
                     param.tuple_variant_indices,
                     param.tuple_struct_indices,
@@ -24566,10 +24738,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                       fn.return_generic_index,
                                       fn.return_variant_index,
                                       fn.return_struct_index,
-                                      fn.return_tuple_len,
-                                      fn.return_tuple_types,
-                                      fn.return_tuple_variant_indices,
-                                      fn.return_tuple_struct_indices,
+                                      {fn.return_tuple_len,
+                                       fn.return_tuple_types,
+                                       fn.return_tuple_variant_indices,
+                                       fn.return_tuple_struct_indices},
                                       span,
                                       fn.return_type == HirTypeKind::Collected
                                           ? collection_element_shape(mod, fn.return_shape_index)
@@ -24583,10 +24755,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                      fn.params[pi].generic_index,
                                                      fn.params[pi].variant_index,
                                                      fn.params[pi].struct_index,
-                                                     fn.params[pi].tuple_len,
-                                                     fn.params[pi].tuple_types,
-                                                     fn.params[pi].tuple_variant_indices,
-                                                     fn.params[pi].tuple_struct_indices,
+                                                     {fn.params[pi].tuple_len,
+                                                      fn.params[pi].tuple_types,
+                                                      fn.params[pi].tuple_variant_indices,
+                                                      fn.params[pi].tuple_struct_indices},
                                                      span);
             if (!param_shape) return core::make_unexpected(param_shape.error());
             fn.params[pi].shape_index = param_shape.value();
@@ -24813,10 +24985,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                       fn.return_generic_index,
                                       fn.return_variant_index,
                                       fn.return_struct_index,
-                                      fn.return_tuple_len,
-                                      fn.return_tuple_types,
-                                      fn.return_tuple_variant_indices,
-                                      fn.return_tuple_struct_indices,
+                                      {fn.return_tuple_len,
+                                       fn.return_tuple_types,
+                                       fn.return_tuple_variant_indices,
+                                       fn.return_tuple_struct_indices},
                                       span,
                                       fn.return_type == HirTypeKind::Collected
                                           ? collection_element_shape(mod, fn.return_shape_index)
@@ -24878,7 +25050,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 decl.target.type_arg_names.len == mod.structs[templ_struct_index].type_params.len) {
                 bool all_are_placeholders = true;
                 for (u32 i = 0; i < decl.target.type_arg_names.len; i++) {
-                    if (decl.target.type_arg_names[i].len == 0)
+                    if (decl.target.type_arg_names[i].len.value() == 0)
                         return frontend_error(
                             FrontendError::UnsupportedSyntax, decl.span, decl.target.name);
                     u32 concrete_variant_index = 0xffffffffu;
@@ -24955,13 +25127,13 @@ static FrontendResult<HirModule*> analyze_file_internal(
               target_type == HirTypeKind::Str || target_type == HirTypeKind::Struct))
             return frontend_error(FrontendError::UnsupportedSyntax, item.impl_decl.span);
 
-        FixedVec<u32, AstImplDecl::kMaxProtocols> protocol_indices;
+        FixedVec<i64, AstImplDecl::kMaxProtocols> protocol_indices;
         FixedVec<HirImpl*, AstImplDecl::kMaxProtocols> impl_headers;
         for (u32 pi = 0; pi < item.impl_decl.protocols.len; pi++) {
             const Str proto_name = item.impl_decl.protocols[pi];
             Str resolved_proto_name = proto_name;
             if (pi < item.impl_decl.protocol_namespaces.len &&
-                item.impl_decl.protocol_namespaces[pi].len != 0) {
+                item.impl_decl.protocol_namespaces[pi].len.value() != 0) {
                 if (!resolve_import_namespace_type_name(mod,
                                                         item.impl_decl.protocol_namespaces[pi],
                                                         proto_name,
@@ -25035,7 +25207,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             HirAssociatedTypeBinding assoc{};
             assoc.name = assoc_ast.name;
             bool assoc_type_resolved = false;
-            if (!assoc_ast.type.is_tuple && assoc_ast.type.namespace_name.len == 0 &&
+            if (!assoc_ast.type.is_tuple && assoc_ast.type.namespace_name.len.value() == 0 &&
                 assoc_ast.type.type_arg_names.len != 0) {
                 u32 template_variant_index = 0xffffffffu;
                 u32 template_struct_index = 0xffffffffu;
@@ -25081,10 +25253,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                                      : 0xffffffffu,
                             arg_variant_index,
                             arg_struct_index,
-                            arg_tuple_len,
-                            arg_tuple_types,
-                            arg_tuple_variant_indices,
-                            arg_tuple_struct_indices,
+                            {arg_tuple_len,
+                             arg_tuple_types,
+                             arg_tuple_variant_indices,
+                             arg_tuple_struct_indices},
                             0xffffffffu,
                             item.impl_decl.span);
                         if (!filled) return core::make_unexpected(filled.error());
@@ -25131,10 +25303,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                      assoc.generic_index,
                                                      assoc.variant_index,
                                                      assoc.struct_index,
-                                                     assoc.tuple_len,
-                                                     assoc.tuple_types,
-                                                     assoc.tuple_variant_indices,
-                                                     assoc.tuple_struct_indices,
+                                                     {assoc.tuple_len,
+                                                      assoc.tuple_types,
+                                                      assoc.tuple_variant_indices,
+                                                      assoc.tuple_struct_indices},
                                                      item.impl_decl.span);
             if (!assoc_shape) return core::make_unexpected(assoc_shape.error());
             assoc.shape_index = assoc_shape.value();
@@ -25167,7 +25339,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     const auto constraint = item.func.type_params[ti].constraints[ci];
                     Str resolved_constraint = constraint;
                     if (ci < item.func.type_params[ti].constraint_namespaces.len &&
-                        item.func.type_params[ti].constraint_namespaces[ci].len != 0) {
+                        item.func.type_params[ti].constraint_namespaces[ci].len.value() != 0) {
                         if (!resolve_import_namespace_type_name(
                                 mod,
                                 item.func.type_params[ti].constraint_namespaces[ci],
@@ -25204,10 +25376,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
         }
         if (item.func.has_return_type) {
             const auto& ret_ref = item.func.return_type;
-            const bool plain_response = !ret_ref.is_tuple && ret_ref.namespace_name.len == 0 &&
-                                        ret_ref.name.eq({"Response", 8}) &&
-                                        ret_ref.type_arg_names.len == 0 &&
-                                        ret_ref.type_args.len == 0;
+            const bool plain_response =
+                !ret_ref.is_tuple && ret_ref.namespace_name.len.value() == 0 &&
+                ret_ref.name.eq({"Response", 8}) && ret_ref.type_arg_names.len == 0 &&
+                ret_ref.type_args.len == 0;
             if (!plain_response && ast_type_ref_contains_response(ret_ref))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
@@ -25255,10 +25427,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                   fn.return_type_args[ai].generic_index,
                                                   fn.return_type_args[ai].variant_index,
                                                   fn.return_type_args[ai].struct_index,
-                                                  fn.return_type_args[ai].tuple_len,
-                                                  fn.return_type_args[ai].tuple_types,
-                                                  fn.return_type_args[ai].tuple_variant_indices,
-                                                  fn.return_type_args[ai].tuple_struct_indices,
+                                                  {fn.return_type_args[ai].tuple_len,
+                                                   fn.return_type_args[ai].tuple_types,
+                                                   fn.return_type_args[ai].tuple_variant_indices,
+                                                   fn.return_type_args[ai].tuple_struct_indices},
                                                   item.func.span);
                         if (!arg_shape) return core::make_unexpected(arg_shape.error());
                         fn.return_type_args[ai].shape_index = arg_shape.value();
@@ -25269,10 +25441,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             fn.return_type_args[ai].generic_index,
                             fn.return_type_args[ai].variant_index,
                             fn.return_type_args[ai].struct_index,
-                            fn.return_type_args[ai].tuple_len,
-                            fn.return_type_args[ai].tuple_types,
-                            fn.return_type_args[ai].tuple_variant_indices,
-                            fn.return_type_args[ai].tuple_struct_indices,
+                            {fn.return_type_args[ai].tuple_len,
+                             fn.return_type_args[ai].tuple_types,
+                             fn.return_type_args[ai].tuple_variant_indices,
+                             fn.return_type_args[ai].tuple_struct_indices},
                             fn.return_type_args[ai].shape_index,
                             item.func.span);
                         if (!filled) return core::make_unexpected(filled.error());
@@ -25298,33 +25470,33 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             fn.return_struct_index = concrete.value();
                         }
                     } else {
-                        auto ret_type = resolve_func_type_ref(mod,
-                                                              ret_ref,
-                                                              &fn.type_params,
-                                                              &fn.return_generic_index,
-                                                              fn.return_variant_index,
-                                                              fn.return_struct_index,
-                                                              fn.return_tuple_len,
-                                                              fn.return_tuple_types,
-                                                              fn.return_tuple_variant_indices,
-                                                              fn.return_tuple_struct_indices,
-                                                              item.func.span,
-                                                              ret_ref.name.eq(lit_str("Collected"))
-                                                                  ? &fn.return_shape_index
+                        auto ret_type = resolve_function_signature_type_ref(
+                            mod,
+                            ret_ref,
+                            &fn.type_params,
+                            &fn.return_generic_index,
+                            &fn.return_variant_index,
+                            &fn.return_struct_index,
+                            &fn.return_tuple_len,
+                            fn.return_tuple_types,
+                            fn.return_tuple_variant_indices,
+                            fn.return_tuple_struct_indices,
+                            item.func.span,
+                            ret_ref.name.eq(lit_str("Collected")) ? &fn.return_shape_index
                                                                   : nullptr,
-                                                              &fn.return_associated_name);
+                            &fn.return_associated_name);
                         if (!ret_type) return core::make_unexpected(ret_type.error());
                         fn.return_type = ret_type.value();
                     }
                 } else {
-                    auto ret_type = resolve_func_type_ref(
+                    auto ret_type = resolve_function_signature_type_ref(
                         mod,
                         ret_ref,
                         &fn.type_params,
                         &fn.return_generic_index,
-                        fn.return_variant_index,
-                        fn.return_struct_index,
-                        fn.return_tuple_len,
+                        &fn.return_variant_index,
+                        &fn.return_struct_index,
+                        &fn.return_tuple_len,
                         fn.return_tuple_types,
                         fn.return_tuple_variant_indices,
                         fn.return_tuple_struct_indices,
@@ -25335,14 +25507,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     fn.return_type = ret_type.value();
                 }
             } else {
-                auto ret_type = resolve_func_type_ref(
+                auto ret_type = resolve_function_signature_type_ref(
                     mod,
                     ret_ref,
                     &fn.type_params,
                     &fn.return_generic_index,
-                    fn.return_variant_index,
-                    fn.return_struct_index,
-                    fn.return_tuple_len,
+                    &fn.return_variant_index,
+                    &fn.return_struct_index,
+                    &fn.return_tuple_len,
                     fn.return_tuple_types,
                     fn.return_tuple_variant_indices,
                     fn.return_tuple_struct_indices,
@@ -25364,10 +25536,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
             param.name = item.func.params[pi].name;
             param.has_underscore_label = item.func.params[pi].has_underscore_label;
             const auto& param_ref = item.func.params[pi].type;
-            const bool plain_response = !param_ref.is_tuple && param_ref.namespace_name.len == 0 &&
-                                        param_ref.name.eq({"Response", 8}) &&
-                                        param_ref.type_arg_names.len == 0 &&
-                                        param_ref.type_args.len == 0;
+            const bool plain_response =
+                !param_ref.is_tuple && param_ref.namespace_name.len.value() == 0 &&
+                param_ref.name.eq({"Response", 8}) && param_ref.type_arg_names.len == 0 &&
+                param_ref.type_args.len == 0;
             if (!plain_response && ast_type_ref_contains_response(param_ref))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
@@ -25415,10 +25587,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                   param.type_args[ai].generic_index,
                                                   param.type_args[ai].variant_index,
                                                   param.type_args[ai].struct_index,
-                                                  param.type_args[ai].tuple_len,
-                                                  param.type_args[ai].tuple_types,
-                                                  param.type_args[ai].tuple_variant_indices,
-                                                  param.type_args[ai].tuple_struct_indices,
+                                                  {param.type_args[ai].tuple_len,
+                                                   param.type_args[ai].tuple_types,
+                                                   param.type_args[ai].tuple_variant_indices,
+                                                   param.type_args[ai].tuple_struct_indices},
                                                   item.func.span);
                         if (!arg_shape) return core::make_unexpected(arg_shape.error());
                         param.type_args[ai].shape_index = arg_shape.value();
@@ -25429,10 +25601,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             param.type_args[ai].generic_index,
                             param.type_args[ai].variant_index,
                             param.type_args[ai].struct_index,
-                            param.type_args[ai].tuple_len,
-                            param.type_args[ai].tuple_types,
-                            param.type_args[ai].tuple_variant_indices,
-                            param.type_args[ai].tuple_struct_indices,
+                            {param.type_args[ai].tuple_len,
+                             param.type_args[ai].tuple_types,
+                             param.type_args[ai].tuple_variant_indices,
+                             param.type_args[ai].tuple_struct_indices},
                             param.type_args[ai].shape_index,
                             item.func.span);
                         if (!filled) return core::make_unexpected(filled.error());
@@ -25458,14 +25630,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             param.struct_index = concrete.value();
                         }
                     } else {
-                        auto param_type = resolve_func_type_ref(
+                        auto param_type = resolve_function_signature_type_ref(
                             mod,
                             param_ref,
                             &fn.type_params,
                             &param.generic_index,
-                            param.variant_index,
-                            param.struct_index,
-                            param.tuple_len,
+                            &param.variant_index,
+                            &param.struct_index,
+                            &param.tuple_len,
                             param.tuple_types,
                             param.tuple_variant_indices,
                             param.tuple_struct_indices,
@@ -25476,14 +25648,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         param.type = param_type.value();
                     }
                 } else {
-                    auto param_type = resolve_func_type_ref(
+                    auto param_type = resolve_function_signature_type_ref(
                         mod,
                         param_ref,
                         &fn.type_params,
                         &param.generic_index,
-                        param.variant_index,
-                        param.struct_index,
-                        param.tuple_len,
+                        &param.variant_index,
+                        &param.struct_index,
+                        &param.tuple_len,
                         param.tuple_types,
                         param.tuple_variant_indices,
                         param.tuple_struct_indices,
@@ -25494,14 +25666,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     param.type = param_type.value();
                 }
             } else {
-                auto param_type = resolve_func_type_ref(
+                auto param_type = resolve_function_signature_type_ref(
                     mod,
                     param_ref,
                     &fn.type_params,
                     &param.generic_index,
-                    param.variant_index,
-                    param.struct_index,
-                    param.tuple_len,
+                    &param.variant_index,
+                    &param.struct_index,
+                    &param.tuple_len,
                     param.tuple_types,
                     param.tuple_variant_indices,
                     param.tuple_struct_indices,
@@ -25537,10 +25709,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                       param.generic_index,
                                       param.variant_index,
                                       param.struct_index,
-                                      param.tuple_len,
-                                      param.tuple_types,
-                                      param.tuple_variant_indices,
-                                      param.tuple_struct_indices,
+                                      {param.tuple_len,
+                                       param.tuple_types,
+                                       param.tuple_variant_indices,
+                                       param.tuple_struct_indices},
                                       item.func.span,
                                       param.type == HirTypeKind::Collected
                                           ? collection_element_shape(mod, param.shape_index)
@@ -25557,10 +25729,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                       fn.return_generic_index,
                                       fn.return_variant_index,
                                       fn.return_struct_index,
-                                      fn.return_tuple_len,
-                                      fn.return_tuple_types,
-                                      fn.return_tuple_variant_indices,
-                                      fn.return_tuple_struct_indices,
+                                      {fn.return_tuple_len,
+                                       fn.return_tuple_types,
+                                       fn.return_tuple_variant_indices,
+                                       fn.return_tuple_struct_indices},
                                       item.func.span,
                                       fn.return_type == HirTypeKind::Collected
                                           ? collection_element_shape(mod, fn.return_shape_index)
@@ -25595,7 +25767,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
 
             const HirProtocol& proto = mod.protocols[protocol_index];
             auto qualify_self_associated_type_ref = [&](AstTypeRef ref) -> AstTypeRef {
-                if (!ref.is_tuple && ref.namespace_name.len == 0 && ref.type_arg_names.len == 0 &&
+                if (!ref.is_tuple && ref.namespace_name.len.value() == 0 &&
+                    ref.type_arg_names.len == 0 &&
                     find_protocol_associated_type(proto, ref.name) != nullptr) {
                     ref.namespace_name = Str{"Self", 4};
                 }
@@ -25662,7 +25835,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 decl.target.type_arg_names.len == mod.structs[templ_struct_index].type_params.len) {
                 bool all_are_placeholders = true;
                 for (u32 i = 0; i < decl.target.type_arg_names.len; i++) {
-                    if (decl.target.type_arg_names[i].len == 0)
+                    if (decl.target.type_arg_names[i].len.value() == 0)
                         return frontend_error(
                             FrontendError::UnsupportedSyntax, decl.span, decl.target.name);
                     u32 concrete_variant_index = 0xffffffffu;
@@ -25735,14 +25908,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
               target_type == HirTypeKind::Str || target_type == HirTypeKind::Struct))
             return frontend_error(FrontendError::UnsupportedSyntax, item.impl_decl.span);
 
-        FixedVec<u32, AstImplDecl::kMaxProtocols> protocol_indices;
+        FixedVec<i64, AstImplDecl::kMaxProtocols> protocol_indices;
         FixedVec<HirImpl, AstImplDecl::kMaxProtocols> pending_impls;
-        FixedVec<u32, AstImplDecl::kMaxProtocols> pending_impl_indices;
+        FixedVec<i64, AstImplDecl::kMaxProtocols> pending_impl_indices;
         for (u32 pi = 0; pi < item.impl_decl.protocols.len; pi++) {
             const Str proto_name = item.impl_decl.protocols[pi];
             Str resolved_proto_name = proto_name;
             if (pi < item.impl_decl.protocol_namespaces.len &&
-                item.impl_decl.protocol_namespaces[pi].len != 0) {
+                item.impl_decl.protocol_namespaces[pi].len.value() != 0) {
                 if (!resolve_import_namespace_type_name(mod,
                                                         item.impl_decl.protocol_namespaces[pi],
                                                         proto_name,
@@ -25762,7 +25935,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, item.impl_decl.span, proto_name);
             }
-            u32 existing_impl_index = 0xffffffffu;
+            i64 existing_impl_index = -1;
             for (u32 ii = 0; ii < mod.impls.len; ii++) {
                 if (mod.impls[ii].protocol_index == protocol_index &&
                     impl_targets_overlap(mod,
@@ -25781,7 +25954,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             if (!protocol_indices.push(protocol_index))
                 return frontend_error(FrontendError::TooManyItems, item.impl_decl.span);
             HirImpl impl{};
-            if (existing_impl_index != 0xffffffffu) {
+            if (existing_impl_index >= 0) {
                 impl = mod.impls[existing_impl_index];
             } else {
                 impl.span = item.impl_decl.span;
@@ -25866,7 +26039,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             HirAssociatedTypeBinding assoc{};
             assoc.name = assoc_ast.name;
             bool assoc_type_resolved = false;
-            if (!assoc_ast.type.is_tuple && assoc_ast.type.namespace_name.len == 0 &&
+            if (!assoc_ast.type.is_tuple && assoc_ast.type.namespace_name.len.value() == 0 &&
                 assoc_ast.type.type_arg_names.len != 0) {
                 u32 template_variant_index = 0xffffffffu;
                 u32 template_struct_index = 0xffffffffu;
@@ -25912,10 +26085,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                                      : 0xffffffffu,
                             arg_variant_index,
                             arg_struct_index,
-                            arg_tuple_len,
-                            arg_tuple_types,
-                            arg_tuple_variant_indices,
-                            arg_tuple_struct_indices,
+                            {arg_tuple_len,
+                             arg_tuple_types,
+                             arg_tuple_variant_indices,
+                             arg_tuple_struct_indices},
                             0xffffffffu,
                             item.impl_decl.span);
                         if (!filled) return core::make_unexpected(filled.error());
@@ -25962,10 +26135,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                      assoc.generic_index,
                                                      assoc.variant_index,
                                                      assoc.struct_index,
-                                                     assoc.tuple_len,
-                                                     assoc.tuple_types,
-                                                     assoc.tuple_variant_indices,
-                                                     assoc.tuple_struct_indices,
+                                                     {assoc.tuple_len,
+                                                      assoc.tuple_types,
+                                                      assoc.tuple_variant_indices,
+                                                      assoc.tuple_struct_indices},
                                                      item.impl_decl.span);
             if (!assoc_shape) return core::make_unexpected(assoc_shape.error());
             assoc.shape_index = assoc_shape.value();
@@ -26032,10 +26205,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                           method_generic_index,
                                                           method_variant_index,
                                                           method_struct_index,
-                                                          method_tuple_len,
-                                                          method_tuple_types,
-                                                          method_tuple_variant_indices,
-                                                          method_tuple_struct_indices,
+                                                          {method_tuple_len,
+                                                           method_tuple_types,
+                                                           method_tuple_variant_indices,
+                                                           method_tuple_struct_indices},
                                                           method_ast.span);
                 if (!method_shape) return core::make_unexpected(method_shape.error());
                 HirExpr actual{};
@@ -26098,10 +26271,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                           method_generic_index,
                                                           method_variant_index,
                                                           method_struct_index,
-                                                          method_tuple_len,
-                                                          method_tuple_types,
-                                                          method_tuple_variant_indices,
-                                                          method_tuple_struct_indices,
+                                                          {method_tuple_len,
+                                                           method_tuple_types,
+                                                           method_tuple_variant_indices,
+                                                           method_tuple_struct_indices},
                                                           method_ast.span);
                 if (!method_shape) return core::make_unexpected(method_shape.error());
                 HirExpr actual{};
@@ -26193,7 +26366,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, item.impl_decl.span, req.name);
             }
-            if (pending_impl_indices[pi] != 0xffffffffu) {
+            if (pending_impl_indices[pi] >= 0) {
                 mod.impls[pending_impl_indices[pi]] = pending_impls[pi];
             } else {
                 if (!mod.impls.push(pending_impls[pi]))
@@ -26523,7 +26696,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             for (u32 pi = 0; pi < item.impl_decl.protocols.len; pi++) {
                 Str resolved_proto_name = item.impl_decl.protocols[pi];
                 if (pi < item.impl_decl.protocol_namespaces.len &&
-                    item.impl_decl.protocol_namespaces[pi].len != 0) {
+                    item.impl_decl.protocol_namespaces[pi].len.value() != 0) {
                     if (!resolve_import_namespace_type_name(mod,
                                                             item.impl_decl.protocol_namespaces[pi],
                                                             item.impl_decl.protocols[pi],
@@ -26596,7 +26769,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         // RouteConfig::add_timer reject the surplus at load time.
         std::unique_ptr<AstRouteDecl> timer_route_view;
         if (is_timer_item) {
-            if (item.timer.name.len == 0 || item.timer.name.len > 31)
+            if (item.timer.name.len.value() == 0 || item.timer.name.len.value() > 31)
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       item.timer.span,
                                       lit_str("timer names must contain 1...31 bytes"));
@@ -26613,7 +26786,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             timer_count++;
             // A selector outside the process shard range would compile into a
             // timer that never fires on any shard.
-            if (item.timer.shard >= static_cast<i32>(kMaxShards))
+            if (item.timer.shard >= i32{kMaxShards})
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
                     item.timer.span,
@@ -26663,7 +26836,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         for (u32 di = 0; di < route_decl.decorators.len; di++) {
             const auto& attribute = route_decl.decorators[di];
             if (!attribute.name.eq(lit_str("host"))) continue;
-            if (is_timer_item || route.host.len != 0 ||
+            if (is_timer_item || route.host.len.value() != 0 ||
                 !route_host_pattern_valid(attribute.route_host))
                 return frontend_error(FrontendError::UnsupportedSyntax, attribute.span);
             route.host = attribute.route_host;
@@ -27040,7 +27213,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                 stmt.span,
                                 lit_str("response header names must be string literals"));
                         const Str name = stmt.expr.args[0]->str_value;
-                        if (validate_response_header(name.ptr, name.len, "", 0) !=
+                        if (validate_response_header(name.ptr, name.len, "", StrLength{}) !=
                             HttpHeaderValidation::Ok)
                             return frontend_error(FrontendError::UnsupportedSyntax,
                                                   stmt.expr.args[0]->span,
@@ -27131,9 +27304,9 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         if (is_set || is_remove) {
                             for (u32 fi = 0; fi < fields.len;) {
                                 if (!http_header_name_eq_ci(fields[fi].name.ptr,
-                                                            fields[fi].name.len,
+                                                            fields[fi].name.len.value(),
                                                             name.ptr,
-                                                            name.len)) {
+                                                            name.len.value())) {
                                     fi++;
                                     continue;
                                 }
@@ -27316,10 +27489,11 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             lit_str("tuple destructuring arity does not match the tuple value"));
                     for (u32 ni = 0; ni < stmt.tuple_let_count; ni++) {
                         const Str name = stmt.tuple_let_names[ni];
-                        if (name.len == 0)
+                        if (name.len.value() == 0)
                             return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
                         for (u32 li = 0; li < route.locals.len; li++) {
-                            if (route.locals[li].name.len != 0 && route.locals[li].name.eq(name))
+                            if (route.locals[li].name.len.value() != 0 &&
+                                route.locals[li].name.eq(name))
                                 return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
                         }
                         for (u32 nj = 0; nj < ni; nj++) {
@@ -27393,10 +27567,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                                 slot.generic_index,
                                                                 slot.variant_index,
                                                                 slot.struct_index,
-                                                                slot.tuple_len,
-                                                                slot.tuple_types,
-                                                                slot.tuple_variant_indices,
-                                                                slot.tuple_struct_indices,
+                                                                {slot.tuple_len,
+                                                                 slot.tuple_types,
+                                                                 slot.tuple_variant_indices,
+                                                                 slot.tuple_struct_indices},
                                                                 stmt.span);
                         if (!slot_shape) return core::make_unexpected(slot_shape.error());
                         slot.shape_index = slot_shape.value();
@@ -28054,7 +28228,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 cond.kind == HirExprKind::Eq && cond.type == HirTypeKind::Bool &&
                 cond.lhs->kind == HirExprKind::ReqPathOnly && cond.lhs->type == HirTypeKind::Str &&
                 cond.rhs->kind == HirExprKind::StrLit && cond.rhs->type == HirTypeKind::Str &&
-                (cond.rhs->str_value.len == 0 || cond.rhs->str_value.ptr != nullptr) &&
+                (cond.rhs->str_value.len.value() == 0 || cond.rhs->str_value.ptr != nullptr) &&
                 canonical_redirect(route.control.then_term) &&
                 canonical_forward(route.control.else_term);
             auto framing_forward = [&](const HirTerminator& term,
@@ -28195,7 +28369,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             auto probe = [&](const HirExpr& e) {
                 if (found != nullptr) return;
                 const Str d = blocked_kind(e);
-                if (d.len != 0) {
+                if (d.len.value() != 0) {
                     found = &e;
                     detail = d;
                 }
@@ -28626,7 +28800,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             }
             if (ast_deco.name.eq({"rateLimit", 9})) {
                 // Every configured rule must fit; dropping one weakens the policy.
-                const i32 kRuleIdx = route.rate_limit.add_rule(ast_deco.rate_limit_max,
+                const i64 kRuleIdx = route.rate_limit.add_rule(ast_deco.rate_limit_max,
                                                                ast_deco.rate_limit_window_sec,
                                                                ast_deco.rate_limit_burst,
                                                                ast_deco.rate_limit_scope);
@@ -28678,7 +28852,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             deco_local.span = ast_deco.span;
             deco_local.name =
                 intern_generated_name(std::string("_deco_") + std::to_string(di) + "_" +
-                                      std::string(ast_deco.name.ptr, ast_deco.name.len));
+                                      std::string(ast_deco.name.ptr, ast_deco.name.len.value()));
             deco_local.ref_index =
                 next_local_ref_index(&route, route.locals.data, route.locals.len);
             deco_local.type = HirTypeKind::I32;
@@ -28753,7 +28927,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             // user guards before the first wait, but must not be introduced by a
             // wait expression or after the first resume boundary.
             for (u32 li = 0; li < user_local_count_before_decorators; li++) {
-                if (route.locals[li].name.len != 0 &&
+                if (route.locals[li].name.len.value() != 0 &&
                     (route.locals[li].is_wait_result ||
                      route.locals[li].span.start > first_wait_start)) {
                     return frontend_error(FrontendError::UnsupportedSyntax, route.locals[li].span);
@@ -28800,13 +28974,13 @@ static FrontendResult<HirModule*> analyze_file_internal(
             };
             const HirExpr* found = nullptr;
             for (u32 i = 0; i < route.exprs.len && found == nullptr; i++)
-                if (blocked_detail(route.exprs[i]).len) found = &route.exprs[i];
+                if (blocked_detail(route.exprs[i]).len.value()) found = &route.exprs[i];
             for (u32 i = 0; i < route.locals.len && found == nullptr; i++)
-                if (blocked_detail(route.locals[i].init).len) found = &route.locals[i].init;
+                if (blocked_detail(route.locals[i].init).len.value()) found = &route.locals[i].init;
             for (u32 g = 0; g < route.guards.len && found == nullptr; g++)
                 for (u32 li = 0; li < route.guards[g].fail_body.locals.len && found == nullptr;
                      li++)
-                    if (blocked_detail(route.guards[g].fail_body.locals[li].init).len)
+                    if (blocked_detail(route.guards[g].fail_body.locals[li].init).len.value())
                         found = &route.guards[g].fail_body.locals[li].init;
             if (found != nullptr)
                 return frontend_error(
@@ -28837,7 +29011,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         mod.routes.len++;
     }
 
-    if (source_path.len != 0 && !import_stack.empty()) import_stack.pop_back();
+    if (source_path.len.value() != 0 && !import_stack.empty()) import_stack.pop_back();
     return mod_ptr.release();
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 namespace rut {
@@ -33,13 +34,24 @@ inline bool is_http_tchar(u8 c) {
 // ranges are equal under ASCII case folding. Header names are
 // case-insensitive per HTTP, so duplicate-key checks and reserved-key
 // checks use this.
-inline bool http_header_name_eq_ci(const char* a, u32 a_len, const char* b, u32 b_len) {
-    if (a_len != b_len) return false;
-    for (u32 i = 0; i < a_len; i++) {
-        u8 ca = static_cast<u8>(a[i]);
-        u8 cb = static_cast<u8>(b[i]);
-        if (ca >= 'A' && ca <= 'Z') ca = static_cast<u8>(static_cast<i64>(ca) + ('a' - 'A'));
-        if (cb >= 'A' && cb <= 'Z') cb = static_cast<u8>(static_cast<i64>(cb) + ('a' - 'A'));
+[[nodiscard]] inline bool http_header_name_eq_ci(const char* a,
+                                                 i64 a_len,
+                                                 const char* b,
+                                                 i64 b_len) {
+    if (a_len < 0 || b_len < 0 || a_len != b_len || (a_len && (!a || !b))) return false;
+    for (i64 i = 0; i < a_len; i++) {
+        u8 ca = byte_value(a[i]);
+        u8 cb = byte_value(b[i]);
+        if (ca >= 'A' && ca <= 'Z') {
+            range_int<'A', 'Z' + 1> upper;
+            if (!upper.try_set(ca)) return false;
+            ca = (upper + range_int<'a' - 'A', 'a' - 'A' + 1>{}).to<u8>();
+        }
+        if (cb >= 'A' && cb <= 'Z') {
+            range_int<'A', 'Z' + 1> upper;
+            if (!upper.try_set(cb)) return false;
+            cb = (upper + range_int<'a' - 'A', 'a' - 'A' + 1>{}).to<u8>();
+        }
         if (ca != cb) return false;
     }
     return true;
@@ -48,7 +60,7 @@ inline bool http_header_name_eq_ci(const char* a, u32 a_len, const char* b, u32 
 // True iff a (parser OWS-trimmed) Connection field value is exactly the single
 // token `keep-alive`, in any case. On an HTTP/1.1 request this only restates
 // the default persistence (RFC 9112 §9.3), so it carries no other meaning.
-inline bool http_connection_value_is_exact_keep_alive(const char* value, u32 len) {
+[[nodiscard]] inline bool http_connection_value_is_exact_keep_alive(const char* value, i64 len) {
     return http_header_name_eq_ci(value, len, "keep-alive", 10);
 }
 
@@ -58,7 +70,7 @@ inline bool http_connection_value_is_exact_keep_alive(const char* value, u32 len
 // fixed-length framing; Connection is appended by the formatter
 // based on the keep-alive decision. Accepting any of these would
 // open the door to request-smuggling-style client/proxy confusion.
-inline bool is_reserved_response_header_name(const char* name, u32 len) {
+[[nodiscard]] inline bool is_reserved_response_header_name(const char* name, i64 len) {
     return http_header_name_eq_ci(name, len, "Content-Length", 14) ||
            http_header_name_eq_ci(name, len, "Transfer-Encoding", 17) ||
            http_header_name_eq_ci(name, len, "Connection", 10);
@@ -67,21 +79,23 @@ inline bool is_reserved_response_header_name(const char* name, u32 len) {
 // Validate a single (key, value) header pair for use as a
 // response-header entry. Returns Ok if acceptable, or a categorical
 // error code the caller maps to its own diagnostic.
-inline HttpHeaderValidation validate_response_header(const char* key,
-                                                     u32 key_len,
-                                                     const char* value,
-                                                     u32 value_len) {
-    if (key_len == 0) return HttpHeaderValidation::EmptyKey;
-    for (u32 i = 0; i < key_len; i++) {
-        if (!is_http_tchar(static_cast<u8>(key[i]))) {
+[[nodiscard]] inline HttpHeaderValidation validate_response_header(const char* key,
+                                                                   StrLength key_len,
+                                                                   const char* value,
+                                                                   StrLength value_len) {
+    if (key_len.value() == 0) return HttpHeaderValidation::EmptyKey;
+    if (!key) return HttpHeaderValidation::InvalidKeyChar;
+    for (i64 i = 0; i < key_len.value(); i++) {
+        if (!is_http_tchar(byte_value(key[i]))) {
             return HttpHeaderValidation::InvalidKeyChar;
         }
     }
-    if (is_reserved_response_header_name(key, key_len)) {
+    if (is_reserved_response_header_name(key, key_len.value())) {
         return HttpHeaderValidation::ReservedKey;
     }
-    for (u32 i = 0; i < value_len; i++) {
-        const u8 c = static_cast<u8>(value[i]);
+    if (value_len.value() != 0 && !value) return HttpHeaderValidation::InvalidValueChar;
+    for (i64 i = 0; i < value_len.value(); i++) {
+        const u8 c = byte_value(value[i]);
         // Horizontal tab is permitted in values (RFC 7230 field-vchar
         // actually allows obs-fold historically, but modern parsers
         // treat bare tabs OK; CR/LF/NUL and other C0 controls are

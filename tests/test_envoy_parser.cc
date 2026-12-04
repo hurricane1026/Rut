@@ -12,7 +12,7 @@ Str str(const std::string& s) {
 }
 
 std::string to_string(Str s) {
-    return std::string(s.ptr, s.len);
+    return std::string(s.ptr, s.len.value());
 }
 
 // The milestone bootstrap from docs/envoy-converter.md, split so each test
@@ -506,8 +506,8 @@ TEST(envoy_parser, accepts_camel_case_spellings_and_optional_fields) {
     static envoy::JsonDocument doc;
     auto result = envoy::parse_bootstrap_json(str(text), doc);
     REQUIRE(result);
-    CHECK_EQ(result.value().listener.name.len, 0u);
-    CHECK_EQ(result.value().listener.filter_chain.hcm.route_config.name.len, 0u);
+    CHECK_EQ(result.value().listener.name.len.value(), 0u);
+    CHECK_EQ(result.value().listener.filter_chain.hcm.route_config.name.len.value(), 0u);
     CHECK_FALSE(result.value().listener.filter_chain.hcm.router.has_typed_config);
     CHECK(result.value().listener.filter_chain.hcm.codec_type_present);
     CHECK(result.value().listener.filter_chain.hcm.codec_type == envoy::CodecType::Http1);
@@ -1012,7 +1012,7 @@ TEST(envoy_parser, name_length_is_bounded) {
     static envoy::JsonDocument doc;
     auto result = envoy::parse_bootstrap_json(str(text), doc);
     REQUIRE(result);
-    CHECK_EQ(result.value().clusters[0].name.len, envoy::kMaxEnvoyNameLen);
+    CHECK_EQ(result.value().clusters[0].name.len.value(), envoy::kMaxEnvoyNameLen);
 }
 
 // ── Increment 2 fields: route timeout, router suppress_envoy_headers ──────

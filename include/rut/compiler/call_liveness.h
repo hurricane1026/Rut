@@ -1,13 +1,22 @@
 #pragma once
+#include "rut/common/range_int.h"
 #include "rut/compiler/http_call_profile.h"
 #include "rut/runtime/arena.h"
 
 namespace rut::rir {
+// Bound compiler scratch: four u64 bitset tables use at most 256 MiB.
+static constexpr i64 kCallLivenessMaxValueCount = 1'048'576;
+static constexpr i64 kCallLivenessMaxBlockCount = 4'096;
+static constexpr i64 kCallLivenessMaxCells = 8'388'608;
+static constexpr i64 kCallLivenessWordBits = 64;
+static constexpr i64 kCallLivenessWordRounding = kCallLivenessWordBits - 1;
+
 // Mark only values used after a suspension. Phi inputs belong to predecessor
 // edges, not to the block containing the phi. Compiler scratch is arena-owned;
 // this does not enlarge the runtime's bounded continuation frame.
 inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
-    if (!saved || !fn.values || !fn.blocks || fn.value_count > 1048576 || fn.block_count > 4096)
+    if (!saved || !fn.values || !fn.blocks || fn.value_count > kCallLivenessMaxValueCount ||
+        fn.block_count > kCallLivenessMaxBlockCount)
         return false;
     // Only cross-block values and values in call-containing blocks can cross
     // a suspension. Compact them before building the liveness bitsets; large
@@ -40,24 +49,37 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
             if (call && inst.result != kNoValue && !admit(inst.result)) return false;
         }
     }
-    const u32 words = (candidate_count + 63) / 64;
-    if (!words) return true;
-    const u32 cells = words * fn.block_count;
-    if (cells > 8388608) return false;  // bounded compiler scratch, at most 256 MiB
+    range_int<0, kCallLivenessMaxValueCount + 1> candidate_count_range;
+    if (!candidate_count_range.try_set(candidate_count)) return false;
+    const auto kWordCount =
+        (candidate_count_range + range_int<kCallLivenessWordRounding, kCallLivenessWordBits>{})
+            .divided_by<kCallLivenessWordBits>();
+    if (kWordCount == 0) return true;
+    range_int<0, kCallLivenessMaxBlockCount + 1> block_count;
+    if (!block_count.try_set(fn.block_count)) return false;
+    const u32 kWords = kWordCount.to<u32>();
+    const auto kCells = kWordCount * block_count;
+    u32 cells = 0;
+    if (!kCells.to(&cells)) return false;
+    if (cells > kCallLivenessMaxCells) return false;  // bounded compiler scratch, at most 256 MiB
     auto* uses = arena.alloc_array<u64>(cells);
     auto* defs = arena.alloc_array<u64>(cells);
     auto* inputs = arena.alloc_array<u64>(cells);
     auto* outputs = arena.alloc_array<u64>(cells);
-    auto* live = arena.alloc_array<u64>(words);
+    auto* live = arena.alloc_array<u64>(kWords);
     if (!uses || !defs || !inputs || !outputs || !live) return false;
     const auto set = [&](u64* bits, u32 value) {
         if (!indices[value]) return;
-        const u32 id = indices[value] - 1;
-        bits[id / 64] |= u64(1) << (id % 64);
+        range_int<1, kCallLivenessMaxValueCount + 1> compact;
+        if (!compact.try_set(indices[value])) return;
+        const auto kOffset = compact - range_int<1, 2>{};
+        const auto kWord = kOffset.divided_by<64>();
+        bits[kWord.index()] |= u64(1) << bounded_remainder<64>(kOffset.to_u64()).value();
     };
     for (u32 b = 0; b < fn.block_count; ++b) {
-        auto* used = uses + static_cast<u64>(b) * words;
-        auto* defined = defs + static_cast<u64>(b) * words;
+        const auto kBlockOffset = range_int{b} * kWordCount;
+        auto* used = uses + kBlockOffset.index();
+        auto* defined = defs + kBlockOffset.index();
         const auto& block = fn.blocks[b];
         for (u32 i = 0; i < block.inst_count; ++i) {
             const auto& inst = block.insts[i];
@@ -66,8 +88,13 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                     const auto id = inst.operand(o);
                     if (id == kNoValue || id.id >= fn.value_count) return false;
                     if (indices[id.id]) {
-                        const u32 compact = indices[id.id] - 1;
-                        if (!(defined[compact / 64] & (u64(1) << (compact % 64)))) set(used, id.id);
+                        range_int<1, kCallLivenessMaxValueCount + 1> compact;
+                        if (!compact.try_set(indices[id.id])) return false;
+                        const auto kOffset = compact - range_int<1, 2>{};
+                        const auto kWord = kOffset.divided_by<64>();
+                        if (!(defined[kWord.index()] &
+                              (u64(1) << bounded_remainder<64>(kOffset.to_u64()).value())))
+                            set(used, id.id);
                     }
                 }
             }
@@ -82,14 +109,18 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
         changed = false;
         for (u32 n = fn.block_count; n > 0; --n) {
             const u32 b = n - 1;
-            for (u32 w = 0; w < words; ++w) live[w] = 0;
+            for (u32 w = 0; w < kWords; ++w) live[w] = 0;
             const auto* term = fn.blocks[b].terminator();
             if (!term) return false;
             const u32 successors = term->op == Opcode::Br ? 2 : term->op == Opcode::Jmp ? 1 : 0;
             for (u32 edge = 0; edge < successors; ++edge) {
                 const u32 target = term->imm.block_targets[edge].id;
                 if (target >= fn.block_count) return false;
-                for (u32 w = 0; w < words; ++w) live[w] |= inputs[target * words + w];
+                const auto kTargetOffset = range_int{target} * kWordCount;
+                for (u32 w = 0; w < kWords; ++w) {
+                    const auto kOffset = kTargetOffset + range_int{w};
+                    live[w] |= inputs[kOffset.index()];
+                }
                 const auto& next = fn.blocks[target];
                 for (u32 i = 0; i < next.inst_count; ++i) {
                     const auto& phi = next.insts[i];
@@ -102,32 +133,48 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                         }
                 }
             }
-            for (u32 w = 0; w < words; ++w) {
-                outputs[b * words + w] = live[w];
-                const u64 value = uses[b * words + w] | (live[w] & ~defs[b * words + w]);
-                if (inputs[b * words + w] != value) {
-                    inputs[b * words + w] = value;
+            for (u32 w = 0; w < kWords; ++w) {
+                const auto kBlockOffset = range_int{b} * kWordCount;
+                const auto kOffset = kBlockOffset + range_int{w};
+                outputs[kOffset.index()] = live[w];
+                const u64 kValue = uses[kOffset.index()] | (live[w] & ~defs[kOffset.index()]);
+                if (inputs[kOffset.index()] != kValue) {
+                    inputs[kOffset.index()] = kValue;
                     changed = true;
                 }
             }
         }
     }
     for (u32 b = 0; b < fn.block_count; ++b) {
-        for (u32 w = 0; w < words; ++w) live[w] = outputs[b * words + w];
+        const auto kBlockOffset = range_int{b} * kWordCount;
+        for (u32 w = 0; w < kWords; ++w) {
+            const auto kOffset = kBlockOffset + range_int{w};
+            live[w] = outputs[kOffset.index()];
+        }
         const auto& block = fn.blocks[b];
         for (u32 n = block.inst_count; n > 0; --n) {
             const auto& inst = block.insts[n - 1];
             if (inst.result != kNoValue && indices[inst.result.id]) {
-                const u32 compact = indices[inst.result.id] - 1;
-                live[compact / 64] &= ~(u64(1) << (compact % 64));
+                range_int<1, kCallLivenessMaxValueCount + 1> compact;
+                if (!compact.try_set(indices[inst.result.id])) return false;
+                const auto kOffset = compact - range_int<1, 2>{};
+                const auto kWord = kOffset.divided_by<64>();
+                live[kWord.index()] &= ~(u64(1) << bounded_remainder<64>(kOffset.to_u64()).value());
             }
             if (inst.op != Opcode::Phi)
                 for (u32 o = 0; o < inst.operand_count; ++o) set(live, inst.operand(o).id);
             // Poll/resume reuses the call arguments too, even when no later
             // source instruction refers to them.
-            if (is_http_call(inst))
-                for (u32 v = 0; v < candidate_count; ++v)
-                    if (live[v / 64] & (u64(1) << (v % 64))) saved[candidates[v]] = 1;
+            if (is_http_call(inst)) {
+                for (u32 v = 0; v < candidate_count; ++v) {
+                    range_int<0, kCallLivenessMaxValueCount + 1> value;
+                    if (!value.try_set(v)) return false;
+                    const auto kWord = value.divided_by<64>();
+                    if (live[kWord.index()] &
+                        (u64(1) << bounded_remainder<64>(value.to_u64()).value()))
+                        saved[candidates[v]] = 1;
+                }
+            }
         }
     }
     return true;

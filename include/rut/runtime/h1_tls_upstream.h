@@ -37,7 +37,7 @@ void h1_tls_connected(void*, Connection&, IoEvent);
 template <typename Loop>
 bool h1_tls_connect(Loop*, Connection&, const void*, u32);
 template <typename Loop>
-bool h1_tls_send(Loop*, Connection&, const u8*, u32);
+[[nodiscard]] bool h1_tls_send(Loop*, Connection&, const u8*, i64);
 template <typename Loop>
 bool h1_tls_recv(Loop*, Connection&);
 template <typename Loop>

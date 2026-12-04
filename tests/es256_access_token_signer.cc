@@ -5,7 +5,8 @@
 int main() {
     rut::test::Es256Fixture fixture;
     if (!fixture.init() ||
-        fwrite(fixture.policy.ptr, 1u, fixture.policy.len, stdout) != fixture.policy.len ||
+        fwrite(fixture.policy.ptr, 1u, fixture.policy.len.value(), stdout) !=
+            fixture.policy.len.value() ||
         fputc('\n', stdout) == EOF || fflush(stdout) != 0)
         return 1;
 
@@ -20,11 +21,13 @@ int main() {
         *separator = '\0';
         const rut::Str header{line, static_cast<rut::u32>(strlen(line))};
         const rut::Str claims{separator + 1u, static_cast<rut::u32>(strlen(separator + 1u))};
-        if (header.len == 0u || header.len > 512u || claims.len == 0u || claims.len > 4096u)
+        if (header.len.value() == 0u || header.len.value() > 512u || claims.len.value() == 0u ||
+            claims.len.value() > 4096u)
             return 2;
         const rut::Str signed_token = fixture.sign(header, claims, token);
-        if (signed_token.len == 0u || signed_token.len >= sizeof(token) ||
-            fwrite(signed_token.ptr, 1u, signed_token.len, stdout) != signed_token.len ||
+        if (signed_token.len.value() == 0u || signed_token.len.value() >= sizeof(token) ||
+            fwrite(signed_token.ptr, 1u, signed_token.len.value(), stdout) !=
+                signed_token.len.value() ||
             fputc('\n', stdout) == EOF || fflush(stdout) != 0)
             return 3;
     }

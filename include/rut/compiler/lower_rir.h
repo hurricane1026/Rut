@@ -12,7 +12,7 @@ struct FrontendRirModule {
     rir::Module module{};
     Str source_name{};
 
-    bool init(u32 func_cap, u32 struct_cap = 1);
+    [[nodiscard]] bool init(i64 func_cap, i64 struct_cap = 1);
     void destroy();
 };
 

@@ -177,3 +177,7 @@ TEST(auth, hmac_sha256_prefix_is_an_exact_trusted_marker) {
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
+
+TEST(auth, malformed_signed_spans_fail_closed) {
+    CHECK(!hmac_sha256_matches(lit_str("x"), {"x", INT64_MAX}, lit_str("sig")));
+}

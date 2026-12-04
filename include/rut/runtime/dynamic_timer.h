@@ -58,7 +58,7 @@ public:
     bool sequence_exhausted() const { return last_sequence_ >= (INT64_MAX / 64) - 1; }
 
     DynamicTimerHandle from_token(i64 token, u32 shard) const {
-        if (token <= 0 || token % 64 != static_cast<i64>(shard)) return {};
+        if (token <= 0 || token % 64 != range_int{shard}.to<i64>()) return {};
         const i64 sequence = token / 64;
         for (i32 slot = 0; slot < kCapacity; ++slot)
             if (entries_[slot].sequence == sequence) return {sequence, slot, shard};

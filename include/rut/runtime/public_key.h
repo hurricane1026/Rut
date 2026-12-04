@@ -77,7 +77,7 @@ class Rs256KeySet {
     static constexpr u32 kCapacity = 16;
     RsaPublicKey keys_[kCapacity];
     char ids_[kCapacity][128]{};
-    u32 lengths_[kCapacity]{};
+    i64 lengths_[kCapacity]{};
     u32 count_ = 0;
 
 public:
@@ -105,7 +105,7 @@ public:
 class Rs256VerifierSet {
     RsaSha256Verifier verifiers_[Rs256KeySet::kMaxKeys];
     char ids_[Rs256KeySet::kMaxKeys][Rs256KeySet::kMaxKidBytes]{};
-    u32 lengths_[Rs256KeySet::kMaxKeys]{};
+    i64 lengths_[Rs256KeySet::kMaxKeys]{};
     u32 count_ = 0;
 
 public:

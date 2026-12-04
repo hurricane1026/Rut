@@ -1,6 +1,9 @@
 #include "rut/runtime/http_call.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/http_header_validation.h"
+#include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/runtime/json.h"
 #include <new>
 
@@ -12,17 +15,18 @@
 namespace rut {
 namespace {
 bool same(Str a, Str b) {
-    return http_header_name_eq_ci(a.ptr, a.len, b.ptr, b.len);
+    return http_header_name_eq_ci(a.ptr, a.len.value(), b.ptr, b.len.value());
 }
-bool decoded(json::Document& doc, u32 node, char* out, u32 cap, u32& length) {
+[[nodiscard]] bool decoded(json::Document& doc, i64 node, char* out, i64 cap, i64* length) {
+    if (!length) return false;
     json::Writer writer{out, cap};
     if (!doc.string(node, writer) || !writer.ok) return false;
-    length = writer.len;
+    *length = writer.len;
     return true;
 }
 bool header_allowed(Str name) {
-    if (!name.len || name.len > 128 ||
-        validate_response_header(name.ptr, name.len, "", 0) != HttpHeaderValidation::Ok)
+    if (!name.ptr || name.len.value() <= 0 || name.len.value() > 128 ||
+        validate_response_header(name.ptr, name.len, "", StrLength{}) != HttpHeaderValidation::Ok)
         return false;
     constexpr Str forbidden[] = {lit_str("Host"),
                                  lit_str("Content-Length"),
@@ -57,13 +61,18 @@ bool response_document(HttpsFetch& fetch, HttpCallReply& reply) {
         if (seen) continue;
         if (!first) out.put(',');
         first = false;
-        char lower[128];
-        if (name.len > sizeof(lower)) return false;
-        for (u32 j = 0; j < name.len; ++j)
-            lower[j] = name.ptr[j] >= 'A' && name.ptr[j] <= 'Z'
-                           ? static_cast<char>(name.ptr[j] + ('a' - 'A'))
-                           : name.ptr[j];
-        if (!json::quote({lower, name.len}, out)) return false;
+        u8 lower[128];
+        if (name.len.value() > sizeof(lower)) return false;
+        for (i64 j = 0; j < name.len.value(); ++j) {
+            const u8 byte = byte_value(name.ptr[j]);
+            using Uppercase = range_int<'A', 'Z' + 1>;
+            Uppercase upper;
+            lower[j] = upper.try_set(byte)
+                           ? (upper + range_int<'a' - 'A', 'a' - 'A' + 1>{}).to<u8>()
+                           : byte;
+        }
+        if (!json::quote({reinterpret_cast<const char*>(lower), name.len.value()}, out))
+            return false;
         out.text(lit_str(":["));
         bool value_first = true;
         for (u32 j = i; j < response.header_count; ++j) {
@@ -78,7 +87,7 @@ bool response_document(HttpsFetch& fetch, HttpCallReply& reply) {
     if (!json::quote(fetch.body(), out)) return false;
     out.put('}');
     if (!out.ok) return false;
-    reply.length = out.len;
+    if (!range_int{out.len}.to(&reply.length)) return false;
     reply.status = 0;
     return true;
 }
@@ -87,11 +96,12 @@ bool response_document(HttpsFetch& fetch, HttpCallReply& reply) {
 bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
     endpoint = {};
     endpoint.tls.enabled = true;
-    if (!configuration.ptr || !configuration.len || configuration.len > 2048) return false;
+    if (!configuration.ptr || configuration.len.value() <= 0 || configuration.len.value() > 2048)
+        return false;
     thread_local json::Document doc;
     if (!doc.parse(configuration) || doc.nodes[0].kind != json::Kind::Object) return false;
     u32 seen = 0;
-    for (u32 n = doc.nodes[0].child; n != json::kNone; n = doc.nodes[n].next) {
+    for (i64 n = doc.nodes[0].child; n != json::kNone; n = doc.nodes[n].next) {
         json::Writer key{doc.scratch};
         if (!doc.string(doc.nodes[n].key, key)) return false;
         const Str name{doc.scratch, key.len};
@@ -116,18 +126,19 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
         } else if (name.eq(lit_str("port"))) {
             i64 port = 0;
             if ((seen & 16) || doc.nodes[n].kind != json::Kind::Number ||
-                !json::integer(doc.raw(n), port) || port < 1 || port > 65535)
+                !json::integer(doc.raw(n), port) || port == 0 ||
+                !range_int{port}.to(&endpoint.port))
                 return false;
-            endpoint.port = static_cast<u16>(port);
             seen |= 16;
             continue;
         } else
             return false;
-        u32 length = 0;
-        if ((seen & bit) ||
-            !decoded(doc, n, value, static_cast<u32>(static_cast<i64>(cap) - 1), length) || !length)
+        i64 length = 0;
+        u32 value_capacity;
+        if ((seen & bit) || !(range_int{cap} - range_int<1, 2>{}).to(&value_capacity) ||
+            !decoded(doc, n, value, value_capacity, &length) || !length)
             return false;
-        for (u32 i = 0; i < length; ++i)
+        for (i64 i = 0; i < length; ++i)
             if (!value[i]) return false;
         value[length] = 0;
         seen |= bit;
@@ -137,27 +148,29 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
 
 bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 cap, u32& length) {
     length = 0;
-    if (!endpoint.valid() || !input.ptr || !out || !cap || input.len > json::kMaxBytes)
+    if (!endpoint.valid() || !input.ptr || input.len.value() <= 0 || !out || !cap ||
+        input.len.value() > json::kMaxBytes)
         return false;
     thread_local json::Document doc;
     if (!doc.parse(input) || doc.nodes[0].kind != json::Kind::Object) return false;
     char method[8]{}, body[4096];
-    u32 method_len = 0, body_len = 0, headers = json::kNone, seen = 0;
-    for (u32 n = doc.nodes[0].child; n != json::kNone; n = doc.nodes[n].next) {
+    i64 method_len = 0, body_len = 0, headers = json::kNone;
+    u32 seen = 0;
+    for (i64 n = doc.nodes[0].child; n != json::kNone; n = doc.nodes[n].next) {
         json::Writer key{doc.scratch};
         if (!doc.string(doc.nodes[n].key, key)) return false;
         const Str name{doc.scratch, key.len};
         u32 bit = 0;
         if (name.eq(lit_str("method"))) {
             bit = 1;
-            if (!decoded(doc, n, method, sizeof(method), method_len)) return false;
+            if (!decoded(doc, n, method, sizeof(method), &method_len)) return false;
         } else if (name.eq(lit_str("headers"))) {
             bit = 2;
             headers = n;
             if (doc.nodes[n].kind != json::Kind::Object) return false;
         } else if (name.eq(lit_str("body"))) {
             bit = 4;
-            if (!decoded(doc, n, body, sizeof(body), body_len)) return false;
+            if (!decoded(doc, n, body, sizeof(body), &body_len)) return false;
         } else
             return false;
         if (seen & bit) return false;
@@ -170,46 +183,50 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
                                lit_str("PATCH"),
                                lit_str("DELETE"),
                                lit_str("OPTIONS")};
-    bool valid = false;
+    const char* verb_text = nullptr;
     for (auto allowed : methods)
-        if (allowed.eq(verb)) valid = true;
-    if (!valid || !(seen & 1)) return false;
+        if (allowed.eq(verb)) verb_text = allowed.ptr;
+    if (!verb_text || !(seen & 1)) return false;
     char port_suffix[7]{};
     if (endpoint.port != 443)
-        snprintf(port_suffix, sizeof(port_suffix), ":%u", static_cast<unsigned>(endpoint.port));
+        snprintf(port_suffix, sizeof(port_suffix), ":%u", range_int{endpoint.port}.to<u32>());
+    u32 physical_body_length;
+    if (!range_int{body_len}.to(&physical_body_length)) return false;
     const int prefix = snprintf(out,
                                 cap,
-                                "%.*s %s HTTP/1.1\r\nHost: %s%s\r\nAccept-Encoding: "
+                                "%s %s HTTP/1.1\r\nHost: %s%s\r\nAccept-Encoding: "
                                 "identity\r\nConnection: close\r\nContent-Length: %u\r\n",
-                                static_cast<int>(method_len),
-                                method,
+                                verb_text,
                                 endpoint.path,
                                 endpoint.tls.server_name,
                                 port_suffix,
-                                body_len);
-    if (prefix <= 0 || static_cast<u32>(prefix) >= cap) return false;
-    json::Writer wire{out, cap, static_cast<u32>(prefix)};
+                                physical_body_length);
+    u32 prefix_size;
+    if (prefix == 0 || !range_int{prefix}.to(&prefix_size) || prefix_size >= cap) return false;
+    json::Writer wire{out, cap, prefix_size};
     if (headers != json::kNone) {
         char names[16][128]{};
-        u32 sizes[16]{}, count = 0;
-        for (u32 n = doc.nodes[headers].child; n != json::kNone; n = doc.nodes[n].next) {
+        i64 sizes[16]{}, count = 0;
+        for (i64 n = doc.nodes[headers].child; n != json::kNone; n = doc.nodes[n].next) {
             if (count == 16) return false;
             json::Writer key{names[count], 128};
             if (!doc.string(doc.nodes[n].key, key)) return false;
             sizes[count] = key.len;
             const Str name{names[count], sizes[count]};
             if (!header_allowed(name)) return false;
-            for (u32 i = 0; i < count; ++i)
+            for (i64 i = 0; i < count; ++i)
                 if (same(name, {names[i], sizes[i]})) return false;
             char value[2048];
-            u32 size = 0;
-            if (!decoded(doc, n, value, sizeof(value), size) ||
-                validate_response_header(name.ptr, name.len, value, size) !=
+            i64 size = 0;
+            StrLength checked_value_length;
+            if (!decoded(doc, n, value, sizeof(value), &size) ||
+                !checked_value_length.try_set(size) ||
+                validate_response_header(name.ptr, name.len, value, checked_value_length) !=
                     HttpHeaderValidation::Ok)
                 return false;
             wire.text(name);
             wire.text(lit_str(": "));
-            wire.text({value, size});
+            wire.text(Str{value, checked_value_length});
             wire.text(lit_str("\r\n"));
             ++count;
         }
@@ -217,14 +234,14 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
     wire.text(lit_str("\r\n"));
     wire.text({body, body_len});
     if (!wire.ok) return false;
-    length = wire.len;
-    return true;
+    return range_int{wire.len}.to(&length);
 }
 
 core::Expected<void, Error> HttpCallWorker::start() {
     if (started) return core::make_unexpected(Error::make(EALREADY, Error::Source::Thread));
-    const i64 storage_size = static_cast<i64>(sizeof(Slot)) * static_cast<i64>(kCapacity) + 64;
-    auto allocated = storage.init(static_cast<u64>(storage_size));
+    constexpr auto kStorageSize =
+        range_int<sizeof(Slot), sizeof(Slot) + 1>{}.scaled_by<kCapacity>() + range_int<64, 65>{};
+    auto allocated = storage.init(kStorageSize.to_u64());
     if (!allocated) return allocated;
     slots = storage.alloc_array<Slot>(kCapacity);
     if (!slots) {
@@ -245,60 +262,61 @@ core::Expected<void, Error> HttpCallWorker::start() {
 void HttpCallWorker::stop() {
     if (!started) return;
     __atomic_store_n(&stopping, 1u, __ATOMIC_RELEASE);
-    if (pthread_join(thread, nullptr) != 0) __builtin_trap();
+    if (const int error = pthread_join(thread, nullptr); error != 0)
+        RUT_TRAP("HttpCallWorker::stop: pthread_join failed (error=%d)", error);
     started = false;
     OPENSSL_cleanse(slots, sizeof(Slot) * kCapacity);
     storage.destroy();
     slots = nullptr;
 }
-void HttpCallWorker::cancel(u32 connection, u64 generation) {
+void HttpCallWorker::cancel(ConnectionId connection_id, u64 generation) {
     if (!started) return;
     for (u32 i = 0; i < kCapacity; ++i) {
         auto& slot = slots[i];
         u32 state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
-        if (state == Empty || slot.connection != connection ||
+        if (state == Empty || slot.connection_id.value() != connection_id.value() ||
             (generation && slot.generation != generation))
             continue;
-        while (state != Empty && state != Cancelled &&
-               !__atomic_compare_exchange_n(&slot.state,
-                                            &state,
-                                            static_cast<u32>(Cancelled),
-                                            false,
-                                            __ATOMIC_ACQ_REL,
-                                            __ATOMIC_ACQUIRE)) {
+        while (
+            state != Empty && state != Cancelled &&
+            !__atomic_compare_exchange_n(
+                &slot.state, &state, u32{Cancelled}, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         }
     }
 }
-HttpCallReply HttpCallWorker::call(u32 connection,
-                                   u64 generation,
-                                   const HttpsEndpoint& endpoint,
-                                   Str request,
-                                   u64 now,
-                                   u32 timeout) {
+[[nodiscard]] HttpCallReply HttpCallWorker::call(ConnectionId connection_id,
+                                                 u64 generation,
+                                                 const HttpsEndpoint& endpoint,
+                                                 Str request,
+                                                 u64 now,
+                                                 TimeoutMs timeout_ms) {
     HttpCallReply reply;
-    if (!started || !generation || !now || !timeout || timeout > 60000) return reply;
+    if (!started || !generation || !now) return reply;
     Slot* found = nullptr;
     for (u32 i = 0; i < kCapacity; ++i) {
         auto& slot = slots[i];
         const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
-        if (state == Empty || state == Cancelled || slot.connection != connection) continue;
+        if (state == Empty || state == Cancelled ||
+            slot.connection_id.value() != connection_id.value())
+            continue;
         if (slot.generation == generation)
             found = &slot;
         else
-            cancel(connection, slot.generation);
+            cancel(connection_id, slot.generation);
     }
-    u64 elapsed = 0;
+    range_int<0, kMaxTimeoutMs> elapsed_ms;
     if (found) {
-        if (now < found->started || __builtin_sub_overflow(now, found->started, &elapsed) ||
-            elapsed >= static_cast<u64>(found->timeout)) {
-            cancel(connection, generation);
+        u64 elapsed;
+        if (sub_overflow(now, found->started, &elapsed) || !elapsed_ms.try_set(elapsed) ||
+            elapsed_ms.value() >= found->timeout_ms.value()) {
+            cancel(connection_id, generation);
             reply.status = -2;
             return reply;
         }
         if (__atomic_load_n(&found->state, __ATOMIC_ACQUIRE) == Done) {
             reply = found->reply;
             OPENSSL_cleanse(&found->reply, sizeof(found->reply));
-            __atomic_store_n(&found->state, static_cast<u32>(Empty), __ATOMIC_RELEASE);
+            __atomic_store_n(&found->state, u32{Empty}, __ATOMIC_RELEASE);
             return reply;
         }
     } else {
@@ -312,13 +330,13 @@ HttpCallReply HttpCallWorker::call(u32 connection,
                 return reply;
             }
             slot.endpoint = endpoint;
-            slot.connection = connection;
+            slot.connection_id = connection_id;
             slot.generation = generation;
             slot.started = now;
-            slot.timeout = timeout;
+            slot.timeout_ms = timeout_ms;
             slot.reply = {};
             found = &slot;
-            __atomic_store_n(&slot.state, static_cast<u32>(Queued), __ATOMIC_RELEASE);
+            __atomic_store_n(&slot.state, u32{Queued}, __ATOMIC_RELEASE);
             break;
         }
     }
@@ -326,10 +344,10 @@ HttpCallReply HttpCallWorker::call(u32 connection,
         reply.status = -3;
         return reply;
     }
-    reply.status = static_cast<i32>(0x80000000u);
-    u64 remaining = 0;
-    (void)__builtin_sub_overflow(static_cast<u64>(found->timeout), elapsed, &remaining);
-    reply.retry_ms = static_cast<u32>(remaining < 10 ? remaining : 10);
+    reply.status = INT32_MIN;
+    // Any existing slot with elapsed >= timeout returned above.
+    const auto kRemaining = found->timeout_ms - elapsed_ms;
+    reply.retry_ms = kRemaining.min(range_int<10, 11>{}).max(range_int<0, 1>{}).to<u32>();
     return reply;
 }
 void* HttpCallWorker::entry(void* self) {
@@ -350,14 +368,14 @@ void HttpCallWorker::run() {
                 ::new (&fetch) HttpsFetch();
                 OPENSSL_cleanse(slot.request, sizeof(slot.request));
                 OPENSSL_cleanse(&slot.reply, sizeof(slot.reply));
-                __atomic_store_n(&slot.state, static_cast<u32>(Empty), __ATOMIC_RELEASE);
+                __atomic_store_n(&slot.state, u32{Empty}, __ATOMIC_RELEASE);
                 continue;
             }
             if (state == Queued) {
                 u32 expected = Queued;
                 if (!__atomic_compare_exchange_n(&slot.state,
                                                  &expected,
-                                                 static_cast<u32>(Running),
+                                                 u32{Running},
                                                  false,
                                                  __ATOMIC_ACQ_REL,
                                                  __ATOMIC_ACQUIRE))
@@ -365,7 +383,7 @@ void HttpCallWorker::run() {
                 fetch.~HttpsFetch();
                 ::new (&fetch) HttpsFetch();
                 if (!fetch.init_callout(slot.endpoint, {slot.request, slot.length}) ||
-                    !fetch.start(slot.started, slot.timeout))
+                    !fetch.start(slot.started, slot.timeout_ms.value()))
                     fetch.cancel();
             }
             fetch.advance(jwt_monotonic_ms());
@@ -377,12 +395,8 @@ void HttpCallWorker::run() {
             fetch.~HttpsFetch();
             ::new (&fetch) HttpsFetch();
             u32 expected = Running;
-            __atomic_compare_exchange_n(&slot.state,
-                                        &expected,
-                                        static_cast<u32>(Done),
-                                        false,
-                                        __ATOMIC_RELEASE,
-                                        __ATOMIC_RELAXED);
+            __atomic_compare_exchange_n(
+                &slot.state, &expected, u32{Done}, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
         }
         nanosleep(&idle, nullptr);
     }

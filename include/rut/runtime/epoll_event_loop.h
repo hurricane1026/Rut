@@ -1,6 +1,8 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/access_log_live_producer.h"
@@ -43,14 +45,13 @@ namespace epoll_yield {
 // their sizes from this single source so they can't drift.
 static constexpr u32 kMaxConns = kDefaultConnectionCapacity;
 
-inline u64 monotonic_ns() {
+[[nodiscard]] inline u64 monotonic_ns() {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     u64 seconds = 0;
-    if (__builtin_mul_overflow(static_cast<u64>(ts.tv_sec), u64{1'000'000'000}, &seconds))
-        return UINT64_MAX;
+    if (mul_overflow(static_cast<u64>(ts.tv_sec), u64{1'000'000'000}, &seconds)) return UINT64_MAX;
     u64 result = 0;
-    if (__builtin_add_overflow(seconds, static_cast<u64>(ts.tv_nsec), &result)) return UINT64_MAX;
+    if (add_overflow(seconds, static_cast<u64>(ts.tv_nsec), &result)) return UINT64_MAX;
     return result;
 }
 
@@ -71,10 +72,11 @@ struct YieldHeap {
     // Derived from the shared epoll_yield::kMaxConns so the heap and
     // EpollEventLoop always agree on capacity.
     static constexpr u32 kCap =
-        static_cast<u32>(static_cast<i64>(kMaxConns) + static_cast<i64>(256));
+        (range_int<kMaxConns, __int128_t{kMaxConns} + 1>{} + range_int<256, 257>{})
+            .template to<u32>();
     MappedArray<Entry> entries;
     u32 capacity = 0;
-    u32 size = 0;
+    i64 size = 0;
 
     core::Expected<void, Error> init(u32 connection_count) {
         if (!validate_connection_capacity(connection_count))
@@ -83,8 +85,9 @@ struct YieldHeap {
             return capacity == connection_count
                        ? core::Expected<void, Error>{}
                        : core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
-        const u32 entry_capacity =
-            static_cast<u32>(static_cast<i64>(connection_count) + static_cast<i64>(256));
+        u32 entry_capacity = 0;
+        if (!(range_int{connection_count} + range_int<256, 257>{}).to(&entry_capacity))
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
         auto result = entries.init(entry_capacity);
         if (!result) return core::make_unexpected(result.error());
         capacity = connection_count;
@@ -104,32 +107,32 @@ struct YieldHeap {
 
     bool push(u64 deadline_ns, u32 handler_gen, u32 conn_id) {
         if (capacity == 0 ||
-            static_cast<i64>(size) >= static_cast<i64>(capacity) + static_cast<i64>(256))
+            size >= range_int{capacity}.template to<i64>() + range_int{256}.template to<i64>())
             return false;
-        u32 i = size++;
-        entries[i] = {deadline_ns, handler_gen, conn_id};
+        i64 i = size++;
+        entries.data()[i] = {deadline_ns, handler_gen, conn_id};
         sift_up(i);
         return true;
     }
 
-    u32 remove_by_conn(u32 conn_id) {
-        return yield_heap::remove_by_conn(entries.data(), size, conn_id);
+    [[nodiscard]] i64 remove_by_conn(i64 conn_id) {
+        return yield_heap::remove_by_conn(entries.data(), &size, conn_id);
     }
 
     void pop() {
         if (size == 0) return;
-        entries[0] = entries[--size];
+        entries[0] = entries.data()[--size];
         yield_heap::sift_down(entries.data(), size, 0);
     }
 
 private:
-    void sift_up(u32 i) {
+    void sift_up(i64 i) {
         while (i > 0) {
-            u32 parent = static_cast<u32>((static_cast<i64>(i) - 1) / 2);
-            if (entries[parent].deadline_ns <= entries[i].deadline_ns) break;
-            Entry tmp = entries[parent];
-            entries[parent] = entries[i];
-            entries[i] = tmp;
+            const i64 parent = (i - 1) / 2;
+            if (entries.data()[parent].deadline_ns <= entries.data()[i].deadline_ns) break;
+            Entry tmp = entries.data()[parent];
+            entries.data()[parent] = entries.data()[i];
+            entries.data()[i] = tmp;
             i = parent;
         }
     }
@@ -170,7 +173,7 @@ private:
     std::atomic<bool> running_;
     std::atomic<bool> draining_;
     std::atomic<u64> drain_start_;
-    std::atomic<u32> drain_period_;
+    std::atomic<i64> drain_period_;
     bool dispatching_event_batch_ = false;
     bool health_sweep_after_batch_ = false;
 
@@ -201,7 +204,7 @@ public:
     static constexpr u32 kH2PoolCap = 2048;
     SlabPool<Http2Conn, kH2PoolCap> h2_pool;
     MappedArray<Connection> conns;
-    MappedArray<u32> free_stack;
+    MappedArray<ConnectionSlotIndex> free_stack;
     u32 free_top = 0;
 
     u32 keepalive_timeout = kDefaultKeepaliveTimeout;
@@ -251,7 +254,7 @@ public:
             conns[i].reset();
             conns[i].id = i;
             conns[i].shard_id = static_cast<u8>(id);
-            free_stack[i] = i;
+            free_stack[i] = checked_connection_slot(i, capacity);
         }
         free_top = capacity;
         connection_capacity = capacity;
@@ -291,7 +294,8 @@ public:
         for (u32 i = 0; i < connection_capacity; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
                 conns[i].capture_buf =
-                    capture_region_ + static_cast<i64>(i) * static_cast<i64>(kCaptureSliceSize);
+                    capture_region_ + range_int{i}.template to<i64>() *
+                                          range_int{kCaptureSliceSize}.template to<i64>();
         }
         return true;
     }
@@ -384,12 +388,11 @@ public:
                 config_ptr && *config_ptr && (*config_ptr)->jwks_fetch_busy(shard_id);
             const bool can_block =
                 !this->has_ready_jit_handlers() && this->prepare_background_wait();
-            u32 n = backend.wait(
-                events,
-                kMaxEventsPerWait,
-                conns,
-                connection_capacity,
-                can_block ? this->background_timer_wait_ms(fetch_busy ? 10u : ~u32{0}) : 0u);
+            const i64 wait_ms = can_block ? this->background_timer_wait_ms(
+                                                fetch_busy ? 10 : this->kBackgroundInfiniteWait)
+                                          : 0;
+            const auto n =
+                backend.wait(events, kMaxEventsPerWait, conns, connection_capacity, wait_ms);
             if (can_block) this->finish_background_wait();
             dispatch_batch(events, n);
             poll_command();
@@ -414,12 +417,12 @@ public:
                 // once the pool is empty, and drain-time completions never re-pool.
                 if (upstream) upstream->drain();
                 u64 start = drain_start_.load(std::memory_order_relaxed);
-                u32 period = drain_period_.load(std::memory_order_relaxed);
+                i64 period = drain_period_.load(std::memory_order_relaxed);
                 if (active_count() == 0) {
                     running_.store(false, std::memory_order_relaxed);
                 } else {
-                    u64 deadline = 0;
-                    if (__builtin_add_overflow(start, static_cast<u64>(period), &deadline))
+                    u64 deadline = start;
+                    if (!try_add_to(&deadline, range_int{period}.max(range_constant<0>()).to_u64()))
                         deadline = UINT64_MAX;
                     if (monotonic_secs() < deadline) continue;
                     force_close_all();
@@ -465,17 +468,13 @@ public:
 
     void epoch_enter() {
         if (epoch) {
-            u64 next = 0;
-            (void)__builtin_add_overflow(
-                epoch->epoch.load(std::memory_order_relaxed), u64{1}, &next);
+            const u64 next = wrapping_add(epoch->epoch.load(std::memory_order_relaxed), u64{1});
             epoch->epoch.store(next, std::memory_order_release);
         }
     }
     void epoch_leave() {
         if (epoch) {
-            u64 next = 0;
-            (void)__builtin_add_overflow(
-                epoch->epoch.load(std::memory_order_relaxed), u64{1}, &next);
+            const u64 next = wrapping_add(epoch->epoch.load(std::memory_order_relaxed), u64{1});
             epoch->epoch.store(next, std::memory_order_release);
         }
     }
@@ -494,8 +493,9 @@ public:
         destroy_slot_storage();
     }
 
-    void drain(u32 period_secs) {
-        drain_period_.store(period_secs, std::memory_order_relaxed);
+    void drain(i64 period_secs) {
+        // Negative durations have the same immediate-close meaning as zero.
+        drain_period_.store(period_secs > 0 ? period_secs : 0, std::memory_order_relaxed);
         drain_start_.store(monotonic_secs(), std::memory_order_relaxed);
         draining_.store(true, std::memory_order_release);
         // NOTE: do NOT touch the idle pool here. drain() runs on the CONTROL thread
@@ -516,7 +516,8 @@ public:
     }
 
     u32 active_count() const {
-        return static_cast<u32>(static_cast<i64>(connection_capacity) - static_cast<i64>(free_top));
+        return wrapping_sub(range_int{connection_capacity}.template to<u32>(),
+                            range_int{free_top}.template to<u32>());
     }
 
     // Allocatable Connection slots remaining. Used by start_health_probe to
@@ -681,7 +682,7 @@ public:
             if (ss) pool.free(ss);
             return nullptr;
         }
-        u32 id = free_stack[--free_top];
+        const auto id = free_stack[--free_top].template to<decltype(Connection::id)>();
         backend.forget_fd_interest(id);
         conns[id].reset();
         conns[id].id = id;
@@ -693,7 +694,8 @@ public:
         conns[id].send_buf.bind(ss, SlicePool::kSliceSize);
         if (capture_region_)
             conns[id].capture_buf =
-                capture_region_ + static_cast<i64>(id) * static_cast<i64>(kCaptureSliceSize);
+                capture_region_ +
+                range_int{id}.template to<i64>() * range_int{kCaptureSliceSize}.template to<i64>();
         return &conns[id];
     }
 
@@ -734,9 +736,10 @@ public:
         }
         backend.quarantine_upstream_episode_on_slot_release(cid);
         c.reset();
-        free_stack[free_top++] = cid;
+        free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
     }
 
+    static constexpr i64 kResponseSpliceMinimum = 65'536L;
     static constexpr u32 kResponseSpliceChunkSize = 64u * 1024u;
 
     // Admit only the current, fully framed plaintext GET response. No history,
@@ -756,7 +759,7 @@ public:
                !c.request_body_fully_buffered && !c.req_body_streamed &&
                c.request_upload_complete && c.throttle_down_bps == 0 && c.http_cache_ttl == 0 &&
                c.http_cache_mutation_host == 0 && !c.is_ws_terminate_route && !c.h1_tls_upstream &&
-               c.resp_body_remaining >= 64 * 1024 && c.upstream_recv_buf.len() == 0 &&
+               c.resp_body_remaining >= kResponseSpliceMinimum && c.upstream_recv_buf.len() == 0 &&
                !c.upstream_recv_armed && !c.upstream_recv_direct_armed && !c.upstream_send_armed &&
                !c.send_armed && c.upstream_relay_send_len == 0 && !c.relay_owner.active() &&
                c.relay_owner.segment_len == 0 && c.relay_owner.segment_sent == 0 &&
@@ -772,8 +775,9 @@ public:
         if (send_len == 0 || c.upstream_recv_buf.len() != send_len) return false;
         // Eligibility is checked again after the ordinary prefix send retires.
         if (c.tls_active || c.response_policy_id != 0 ||
-            c.resp_body_mode != BodyMode::ContentLength || c.resp_body_remaining < 64 * 1024 ||
-            c.throttle_down_bps != 0 || c.http_cache_ttl != 0 || c.http_cache_mutation_host != 0 ||
+            c.resp_body_mode != BodyMode::ContentLength ||
+            c.resp_body_remaining < kResponseSpliceMinimum || c.throttle_down_bps != 0 ||
+            c.http_cache_ttl != 0 || c.http_cache_mutation_host != 0 ||
             !c.response_read_deadline_owner_is_neutral())
             return false;
         return true;
@@ -853,37 +857,68 @@ public:
         // ready connections can run before this owner gets another turn.
         for (u32 calls = 0; calls < 4; ++calls) {
             const bool writing = r.segment_len != 0;
-            const u32 want = writing ? static_cast<u32>(static_cast<i64>(r.segment_len) -
-                                                        static_cast<i64>(r.segment_sent))
+            if (!writing && c.resp_body_remaining < 0) {
+                this->close_conn(c);
+                return;
+            }
+            using SegmentSize =
+                range_int<0, range_constant<kResponseSpliceChunkSize>().value() + 1>;
+            SegmentSize segment_len, segment_sent;
+            if (!segment_len.try_set(r.segment_len) || !segment_sent.try_set(r.segment_sent) ||
+                segment_sent.value() > segment_len.value()) {
+                this->close_conn(c);
+                return;
+            }
+            const i64 want = writing ? (segment_len - segment_sent).value()
                                      : (c.resp_body_remaining < kResponseSpliceChunkSize
                                             ? c.resp_body_remaining
                                             : kResponseSpliceChunkSize);
+            SegmentSize requested;
+            if (!requested.try_set(want)) {
+                this->close_conn(c);
+                return;
+            }
             ssize_t n;
             do {
                 n = writing ? ::splice(r.pipe_read,
                                        nullptr,
                                        c.fd,
                                        nullptr,
-                                       want,
+                                       requested.to_u64(),
                                        SPLICE_F_MOVE | SPLICE_F_NONBLOCK)
                             : ::splice(c.upstream_fd,
                                        nullptr,
                                        r.pipe_write,
                                        nullptr,
-                                       want,
+                                       requested.to_u64(),
                                        SPLICE_F_MOVE | SPLICE_F_NONBLOCK);
             } while (n < 0 && errno == EINTR);
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
                 if (!arm_epoll_splice(c, writing)) this->close_conn(c);
                 return;
             }
-            if (n <= 0 || static_cast<u32>(n) > want) {
+            range_int<1, __int128_t{UINT32_MAX} + 1> completed;
+            if (!completed.try_set(n) || completed.value() > want) {
+                this->close_conn(c);
+                return;
+            }
+            if (!writing &&
+                (r.body_bytes < 0 || range_int{n}.template to<i64>() > INT64_MAX - r.body_bytes)) {
                 this->close_conn(c);
                 return;
             }
             if (writing) {
-                r.segment_sent = static_cast<u32>(static_cast<i64>(r.segment_sent) + n);
-                c.resp_body_sent = static_cast<u32>(static_cast<i64>(c.resp_body_sent) + n);
+                if (range_int{n}.template to<i64>() > INT64_MAX - c.resp_body_sent) {
+                    this->close_conn(c);
+                    return;
+                }
+                i64 sent_after = 0;
+                if (!(segment_sent + completed).to(&sent_after) || sent_after > r.segment_len) {
+                    this->close_conn(c);
+                    return;
+                }
+                r.segment_sent = sent_after;
+                c.resp_body_sent += range_int{n}.template to<i64>();
                 if (r.segment_sent == r.segment_len) r.segment_len = r.segment_sent = 0;
                 if (r.segment_len == 0 && c.resp_body_remaining == 0) {
                     const i32 pipe_read = r.pipe_read, pipe_write = r.pipe_write;
@@ -898,12 +933,14 @@ public:
                     return;
                 }
             } else {
-                r.segment_len = static_cast<u32>(n);
+                r.segment_len = completed.value();
                 r.segment_sent = 0;
-                r.body_bytes = static_cast<u32>(static_cast<i64>(r.body_bytes) +
-                                                static_cast<i64>(r.segment_len));
-                c.resp_body_remaining = static_cast<u32>(static_cast<i64>(c.resp_body_remaining) -
-                                                         static_cast<i64>(r.segment_len));
+                r.body_bytes += range_int{r.segment_len}.template to<i64>();
+                if (range_int{r.segment_len}.template to<i64>() > c.resp_body_remaining) {
+                    this->close_conn(c);
+                    return;
+                }
+                c.resp_body_remaining -= range_int{r.segment_len}.template to<i64>();
             }
             timer.refresh(&c,
                           c.state == ConnState::Proxying ? upstream_timeout : keepalive_timeout);
@@ -955,7 +992,7 @@ public:
         return backend.add_recv(c.fd, c.id);
     }
 
-    bool submit_send_impl(Connection& c, const u8* buf, u32 len) {
+    [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf, i64 len) {
         if (c.tls_active) {
             return backend.add_send_tls(c, buf, len);
         }
@@ -969,7 +1006,7 @@ public:
         return backend.add_connect(c.upstream_fd, c.id, addr, addr_len, c.upstream_episode);
     }
 
-    bool submit_send_upstream_impl(Connection& c, const u8* buf, u32 len) {
+    [[nodiscard]] bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
         return backend.add_send_upstream(c.upstream_fd, c.id, buf, len, c.upstream_episode);
     }
 
@@ -1078,10 +1115,9 @@ public:
         // recv interest until the next submit_recv rearms it.
         backend.pause_recv(conn.id);
         u64 now = epoll_yield::monotonic_ns();
-        u64 delay_ns = 0;
-        if (__builtin_mul_overflow(static_cast<u64>(ms), u64{1'000'000}, &delay_ns)) return false;
+        const u64 delay_ns = range_int(ms).scaled_by<1'000'000>().to_u64();
         u64 deadline = 0;
-        if (__builtin_add_overflow(now, delay_ns, &deadline)) deadline = UINT64_MAX;
+        if (add_overflow(now, delay_ns, &deadline)) deadline = UINT64_MAX;
         if (yield_heap.push(deadline, conn.handler_gen, conn.id)) {
             conn.yield_armed = true;
             rearm_yield_timerfd();
@@ -1132,8 +1168,7 @@ public:
         if (!conn.ws_shutdown_deadline_armed)
             timer.remove(&conn);  // precise timer owns the wakeup; off the keepalive wheel
         u64 kDeadline = 0;
-        if (__builtin_add_overflow(epoll_yield::monotonic_ns(), delay_ns, &kDeadline))
-            kDeadline = UINT64_MAX;
+        if (add_overflow(epoll_yield::monotonic_ns(), delay_ns, &kDeadline)) kDeadline = UINT64_MAX;
         if (yield_heap.push(kDeadline, conn.handler_gen, conn.id)) {
             rearm_yield_timerfd();
             return true;
@@ -1202,10 +1237,10 @@ public:
         }
     }
 
-    void dispatch_batch(const IoEvent* events, u32 count) {
+    void dispatch_batch(const IoEvent* events, i64 count) {
         const bool was_dispatching = dispatching_event_batch_;
         dispatching_event_batch_ = true;
-        for (u32 i = 0; i < count; i++) {
+        for (i64 i = 0; i < count; i++) {
             dispatch(events[i]);
         }
         dispatching_event_batch_ = was_dispatching;
@@ -1257,7 +1292,7 @@ public:
                 if (!catchup_reaches_probe_timeout && !is_draining())
                     request_health_sweep_after_batch();
                 for (i32 t = 0; t < ticks; t++) {
-                    timer.tick([this](Connection* c) {
+                    timer.advance([this](Connection* c) {
                         // A stalled active health probe: it accepted the connect
                         // (or stayed pending) but never produced a parseable
                         // response within upstream_timeout. Record a health FAILURE
@@ -1339,7 +1374,7 @@ public:
                     upstream->sweep(static_cast<u32>(monotonic_secs()), keepalive_timeout);
                 if (draining_.load(std::memory_order_acquire)) {
                     u64 start = drain_start_.load(std::memory_order_relaxed);
-                    u32 period = drain_period_.load(std::memory_order_relaxed);
+                    i64 period = drain_period_.load(std::memory_order_relaxed);
                     u64 now = monotonic_secs();
                     for (u32 i = 0; i < connection_capacity; i++) {
                         if (conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader &&

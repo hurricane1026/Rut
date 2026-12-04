@@ -1,6 +1,8 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/connection_capacity.h"
@@ -43,9 +45,10 @@ struct EpollBackend {
 
     // conn_id → fd mappings. Separate maps for client and upstream so that
     // proxy connections with both fds registered don't overwrite each other.
+    using SocketFd = int;  // RUT_32BIT: ABI POSIX socket descriptors are int.
     static constexpr u32 kMaxFdMap = kDefaultConnectionCapacity;
-    MappedArray<i32> downstream_fd_map;  // downstream (client) fd per conn_id
-    MappedArray<i32> upstream_fd_map;    // upstream (origin) fd per conn_id
+    MappedArray<SocketFd> downstream_fd_map;  // downstream (client) fd per conn_id
+    MappedArray<SocketFd> upstream_fd_map;    // upstream (origin) fd per conn_id
 
     // The registration set_fd_interest() last installed, per conn_id and side
     // (downstream, upstream), so an identical re-install skips epoll_ctl. A
@@ -62,15 +65,18 @@ struct EpollBackend {
         u32 gen = 0;
     };
     MappedArray<FdInterest> fd_interest;  // 2 * capacity entries
-    static u32 fd_interest_slot(u32 conn_id, IoEventType type) {
-        return static_cast<u32>(static_cast<i64>(2) * static_cast<i64>(conn_id) +
-                                ((io_event_is_upstream(type) || type == IoEventType::RelayRead)
-                                     ? static_cast<i64>(1)
-                                     : static_cast<i64>(0)));
+    [[nodiscard]] static bool fd_interest_slot(u32 conn_id, IoEventType type, u32* slot) {
+        range_int<0, kMaxConnectionCapacity> id;
+        if (!id.try_set(conn_id)) return false;
+        using Side = range_int<0, 2>;
+        const auto side = (io_event_is_upstream(type) || type == IoEventType::RelayRead)
+                              ? Side::constant<1>()
+                              : Side::constant<0>();
+        *slot = (id.template scaled_by<2>() + side).template to<u32>();
+        return true;
     }
     static void reset_fd_interest(FdInterest& r) {
-        u32 next = 0;
-        (void)__builtin_add_overflow(r.gen, u32{1}, &next);
+        const u32 next = wrapping_add(r.gen, u32{1});
         r = {-1, 0, 0, next};
     }
 
@@ -79,8 +85,8 @@ struct EpollBackend {
     // so the lifecycle foundation can be introduced before production owners
     // start calling it. kUpstreamEpisodeExhausted is outside the 24-bit token
     // domain and is never passed to an epoll registration.
-    static constexpr u32 kUpstreamEpisodeExhausted = kInvalidUpstreamEventEpisode;
-    MappedArray<u32> active_upstream_episode;
+    static constexpr IoUpstreamEpisode kUpstreamEpisodeExhausted = kInvalidUpstreamEventEpisode;
+    MappedArray<IoUpstreamEpisode> active_upstream_episode;
 
     // Pending synthetic completion events (from immediate sends). FIXED LIFO
     // stack. Scoped producers preflight this capacity before their synchronous
@@ -158,17 +164,19 @@ struct EpollBackend {
     // A connection slot is closed or (re)allocated: forget its registrations.
     void forget_fd_interest(u32 conn_id) {
         if (conn_id >= connection_capacity) return;
-        const u32 slot = static_cast<u32>(static_cast<i64>(2) * static_cast<i64>(conn_id));
+        u32 slot = 0;
+        if (!fd_interest_slot(conn_id, IoEventType::Recv, &slot)) return;
         reset_fd_interest(fd_interest[slot]);
-        reset_fd_interest(fd_interest[static_cast<u32>(static_cast<i64>(slot) + 1)]);
+        reset_fd_interest(fd_interest[wrapping_add(range_int{slot}.template to<u32>(), u32{1})]);
     }
     // An interest change set_fd_interest() did not make: drop records for fd
     // and age both sides' harvested readiness.
     void invalidate_fd_interest(u32 conn_id, i32 fd) {
         if (conn_id >= connection_capacity) return;
+        u32 first_slot = 0;
+        if (!fd_interest_slot(conn_id, IoEventType::Recv, &first_slot)) return;
         for (u32 side = 0; side < 2; side++) {
-            FdInterest& r = fd_interest[static_cast<u32>(
-                static_cast<i64>(2) * static_cast<i64>(conn_id) + static_cast<i64>(side))];
+            FdInterest& r = fd_interest[wrapping_add(first_slot, side)];
             if (r.fd == fd)
                 reset_fd_interest(r);
             else
@@ -237,13 +245,22 @@ struct EpollBackend {
     // Try immediate send. If partial/EAGAIN, register EPOLLOUT. more_follows
     // adds MSG_MORE (also on the continuation): the caller sends more of the
     // same stream from this send's completion.
-    bool add_send(i32 fd, u32 conn_id, const u8* buf, u32 len, bool more_follows = false);
-    bool add_send_upstream(i32 fd, u32 conn_id, const u8* buf, u32 len, u32 upstream_episode);
-    bool add_send_tls(Connection& c, const u8* buf, u32 len);
+    [[nodiscard]] bool add_send(decltype(Connection::fd) fd,
+                                i64 connection,
+                                const u8* buf,
+                                i64 length,
+                                bool more_follows = false);
+    [[nodiscard]] bool add_send_upstream(
+        decltype(Connection::fd) fd, i64 connection, const u8* buf, i64 length, i64 episode);
+    [[nodiscard]] bool add_send_tls(Connection& c, const u8* buf, i64 length);
     bool add_tls_shutdown(Connection& c);
 
     // Register fd for connect completion (EPOLLOUT).
-    bool add_connect(i32 fd, u32 conn_id, const void* addr, u32 addr_len, u32 upstream_episode);
+    [[nodiscard]] bool add_connect(decltype(Connection::fd) fd,
+                                   i64 connection,
+                                   const void* addr,
+                                   i64 address_length,
+                                   i64 episode);
 
     // Remove fd from epoll.
     u32 cancel(i32 fd,
@@ -260,11 +277,13 @@ struct EpollBackend {
 
     // Wait for events, perform I/O, return completion events.
     // conns + max_conns: connection table for recv into Connection::recv_buf.
-    u32 wait(IoEvent* events,
-             u32 max_events,
-             Connection* conns,
-             u32 max_conns,
-             u32 maintenance_timeout_ms = ~u32{0});
+    // Keep the scheduler's infinite-wait sentinel distinct from finite timeouts.
+    static constexpr i64 kInfiniteWait = range_constant<UINT32_MAX>().value();
+    [[nodiscard]] i64 wait(IoEvent* events,
+                           i64 max_events,
+                           Connection* conns,
+                           i64 max_conns,
+                           i64 maintenance_timeout_ms = kInfiniteWait);
 
     // Shutdown and close fds.
     void shutdown();

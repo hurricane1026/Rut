@@ -104,7 +104,7 @@ TEST(remove_header, invalid_or_conflicting_direct_ir_effects_fail_closed) {
 }
 
 TEST(remove_header, override_line_length_rejects_wide_sum_without_allocating) {
-    u32 line_len = 0;
+    i64 line_len = 0;
     CHECK(request_header_override_line_length(100u, 200u, &line_len));
     CHECK_EQ(line_len, 304u);
     CHECK(!request_header_override_line_length(UINT32_MAX, 0u, &line_len));
@@ -116,6 +116,18 @@ TEST(remove_header, request_completion_duration_preserves_missing_and_clock_edge
     CHECK_EQ(request_completion_duration_us(99u, 100u, true), 0u);
     CHECK_EQ(request_completion_duration_us(150u, 100u, true), 50u);
     CHECK_EQ(request_completion_duration_us(UINT64_MAX, 0u, true), UINT32_MAX);
+}
+
+TEST(http2, forward_request_rejects_negative_spans_without_writes) {
+    Connection conn;
+    conn.reset();
+    const u8 source[] = {'x'};
+    u8 output[] = {0x5a};
+    i64 length = 99;
+    CHECK_FALSE(h2_prepare_forward_request(conn, source, -1, output, 1, &length));
+    CHECK_FALSE(h2_prepare_forward_request(conn, source, 1, output, -1, &length));
+    CHECK_EQ(length, 99);
+    CHECK_EQ(output[0], 0x5a);
 }
 
 TEST(http2, forward_request_removes_credentials_and_reset_clears_removal_modes) {
@@ -130,7 +142,7 @@ TEST(http2, forward_request_removes_credentials_and_reset_clears_removal_modes) 
         "authorization: duplicate\r\nX-API-Key: key\r\nX-Keep: yes\r\n\r\n";
     static const char kExpected[] = "GET / HTTP/1.1\r\nHost: upstream\r\nX-Keep: yes\r\n\r\n";
     u8 out[512]{};
-    u32 out_len = 0;
+    i64 out_len = 0;
     REQUIRE(h2_prepare_forward_request(conn,
                                        reinterpret_cast<const u8*>(kRequest),
                                        sizeof(kRequest) - 1,

@@ -1,14 +1,15 @@
 #include "rut/runtime/es256_policy.h"
 
+#include "core/placement_new.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/shard_limits.h"
 #include "rut/common/types.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_es256.h"
-#include <new>
 
 namespace rut {
 bool Es256Policy::load_jwks(
-    Str jwks, Str issuer, Str audience, const Str* approved_ids, u32 count) {
+    Str jwks, Str issuer, Str audience, const Str* approved_ids, i64 count) {
     if (!import_jwks(jwks, issuer, audience, approved_ids, count)) return false;
     revoked_count = 0;
     require_jti = false;
@@ -19,37 +20,38 @@ bool Es256Policy::load_jwks(
 }
 
 bool Es256Policy::import_jwks(
-    Str jwks, Str issuer, Str audience, const Str* approved_ids, u32 count) {
-    if (key_set.valid() || !issuer.ptr || issuer.len == 0 || issuer.len > kMaxName ||
-        !audience.ptr || audience.len == 0 || audience.len > kMaxName)
+    Str jwks, Str issuer, Str audience, const Str* approved_ids, i64 count) {
+    if (key_set.valid() || !issuer.ptr || issuer.len.value() == 0 ||
+        issuer.len.value() > kMaxName || !audience.ptr || audience.len.value() == 0 ||
+        audience.len.value() > kMaxName)
         return false;
-    if (!approved_ids || count == 0 || count > Es256KeySet::kMaxKeys) return false;
+    if (!approved_ids || count <= 0 || count > Es256KeySet::kMaxKeys) return false;
     if (!key_set.load(jwks, approved_ids, count)) return false;
     char issuer_copy[kMaxName];
     char audience_copy[kMaxName];
-    __builtin_memcpy(issuer_copy, issuer.ptr, issuer.len);
-    __builtin_memcpy(audience_copy, audience.ptr, audience.len);
-    __builtin_memcpy(issuer_bytes, issuer_copy, issuer.len);
-    __builtin_memcpy(audience_bytes, audience_copy, audience.len);
-    issuer_len = issuer.len;
-    audience_len = audience.len;
+    __builtin_memcpy(issuer_copy, issuer.ptr, issuer.len.value());
+    __builtin_memcpy(audience_copy, audience.ptr, audience.len.value());
+    __builtin_memcpy(issuer_bytes, issuer_copy, issuer.len.value());
+    __builtin_memcpy(audience_bytes, audience_copy, audience.len.value());
+    issuer_len = issuer.len.value();
+    audience_len = audience.len.value();
     return true;
 }
 
 bool Es256Policy::load(Str configuration) {
-    if (key_set.valid() || !configuration.ptr || configuration.len > kMaxText) return false;
+    if (key_set.valid() || !configuration.ptr || configuration.len.value() > kMaxText) return false;
     json::Document document;
     if (!document.parse(configuration) || document.nodes[0].kind != json::Kind::Object)
         return false;
-    u32 jwks = json::kNone;
-    u32 kids = json::kNone;
+    i64 jwks = json::kNone;
+    i64 kids = json::kNone;
     u32 required = 0;
     revoked_count = 0;
     require_jti = false;
     issued_after = 0;
     type_length = 0;
     remote_configuration = {};
-    for (u32 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
+    for (i64 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
         json::Writer key{document.scratch};
         if (!document.string(document.nodes[n].key, key)) return false;
         const Str kName{document.scratch, key.len};
@@ -70,21 +72,22 @@ bool Es256Policy::load(Str configuration) {
         } else if (kName.eq(lit_str("requiredType"))) {
             json::Writer value{type_bytes, sizeof(type_bytes)};
             if (!document.string(n, value) || !value.ok || !value.len) return false;
-            for (u32 i = 0; i < value.len; ++i)
+            for (i64 i = 0; i < value.len; ++i)
                 if (type_bytes[i] < 0x21 || type_bytes[i] > 0x7e) return false;
             type_length = value.len;
         } else if (kName.eq(lit_str("revokedJtis"))) {
             if (document.nodes[n].kind != json::Kind::Array) return false;
             require_jti = true;
-            for (u32 entry = document.nodes[n].child; entry != json::kNone;
+            for (i64 entry = document.nodes[n].child; entry != json::kNone;
                  entry = document.nodes[entry].next) {
                 if (revoked_count == kMaxRevokedJtis) return false;
                 json::Writer id{revoked_jtis[revoked_count], kMaxJtiBytes};
                 if (!document.string(entry, id) || !id.ok || id.len == 0) return false;
                 const Str kValue{revoked_jtis[revoked_count], id.len};
-                for (u32 i = 0; i < revoked_count; ++i)
+                for (i64 i = 0; i < revoked_count; ++i)
                     if (kValue.eq({revoked_jtis[i], revoked_lengths[i]})) return false;
-                revoked_lengths[revoked_count++] = id.len;
+                revoked_lengths[revoked_count] = id.len;
+                ++revoked_count;
             }
         } else if (kName.eq(lit_str("remoteJwks"))) {
             if (!remote_configuration.load(document, n)) return false;
@@ -103,8 +106,8 @@ bool Es256Policy::load(Str configuration) {
         return false;
     char ids[Es256KeySet::kMaxKeys][Es256KeySet::kMaxKidBytes];
     Str approved[Es256KeySet::kMaxKeys];
-    u32 count = 0;
-    for (u32 n = document.nodes[kids].child; n != json::kNone; n = document.nodes[n].next) {
+    i64 count = 0;
+    for (i64 n = document.nodes[kids].child; n != json::kNone; n = document.nodes[n].next) {
         if (count == Es256KeySet::kMaxKeys) return false;
         json::Writer id{ids[count], Es256KeySet::kMaxKidBytes};
         if (!document.string(n, id) || !id.ok || !id.len) return false;
@@ -124,7 +127,7 @@ bool Es256Policy::permits(json::Document& document) const {
     if (!require_jti && !issued_after) return true;
     bool has_jti = false;
     bool has_iat = false;
-    for (u32 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
+    for (i64 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
         json::Writer name{document.scratch};
         if (!document.string(document.nodes[n].key, name)) return false;
         const Str kKey{document.scratch, name.len};
@@ -132,7 +135,7 @@ bool Es256Policy::permits(json::Document& document) const {
             json::Writer id{document.other, kMaxJtiBytes};
             if (!document.string(n, id) || !id.ok || !id.len) return false;
             const Str kValue{document.other, id.len};
-            for (u32 i = 0; i < revoked_count; ++i)
+            for (i64 i = 0; i < revoked_count; ++i)
                 if (kValue.eq({revoked_jtis[i], revoked_lengths[i]})) return false;
             has_jti = true;
         } else if (issued_after && kKey.eq(lit_str("iat"))) {
@@ -152,8 +155,8 @@ Es256Policy::Refresh Es256Policy::prepare_refresh(Str jwks, Es256KeySet& output)
     json::Document document;
     if (!document.parse(jwks) || document.nodes[0].kind != json::Kind::Object)
         return Refresh::Invalid;
-    u32 entries = json::kNone;
-    for (u32 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
+    i64 entries = json::kNone;
+    for (i64 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
         json::Writer key{document.scratch};
         if (!document.string(document.nodes[n].key, key)) return Refresh::Invalid;
         if (Str{document.scratch, key.len}.eq(lit_str("keys"))) entries = n;
@@ -161,23 +164,23 @@ Es256Policy::Refresh Es256Policy::prepare_refresh(Str jwks, Es256KeySet& output)
     if (entries == json::kNone || document.nodes[entries].kind != json::Kind::Array)
         return Refresh::Invalid;
     char ids[Es256KeySet::kMaxKeys][Es256KeySet::kMaxKidBytes];
-    u32 lengths[Es256KeySet::kMaxKeys];
+    i64 lengths[Es256KeySet::kMaxKeys];
     Str approved[Es256KeySet::kMaxKeys];
-    u32 count = 0, selected = 0;
-    const auto member_equals = [&](u32 member, const char* expected) {
+    i64 count = 0, selected = 0;
+    const auto member_equals = [&](i64 member, const char* expected) {
         if (member == json::kNone) return false;
         json::Writer value{document.other};
         if (!document.string(member, value)) return false;
         return Str{document.other, value.len}.eq(
             {expected, static_cast<u32>(__builtin_strlen(expected))});
     };
-    for (u32 n = document.nodes[entries].child; n != json::kNone; n = document.nodes[n].next) {
+    for (i64 n = document.nodes[entries].child; n != json::kNone; n = document.nodes[n].next) {
         if (count == Es256KeySet::kMaxKeys || document.nodes[n].kind != json::Kind::Object)
             return Refresh::Invalid;
-        u32 kid = json::kNone;
-        u32 kty = json::kNone;
-        u32 alg = json::kNone;
-        for (u32 member = document.nodes[n].child; member != json::kNone;
+        i64 kid = json::kNone;
+        i64 kty = json::kNone;
+        i64 alg = json::kNone;
+        for (i64 member = document.nodes[n].child; member != json::kNone;
              member = document.nodes[member].next) {
             json::Writer name{document.scratch};
             if (!document.string(document.nodes[member].key, name)) return Refresh::Invalid;
@@ -193,7 +196,7 @@ Es256Policy::Refresh Es256Policy::prepare_refresh(Str jwks, Es256KeySet& output)
         json::Writer id{ids[count], sizeof(ids[count])};
         if (!document.string(kid, id) || !id.ok || !id.len) return Refresh::Invalid;
         const Str kValue{ids[count], id.len};
-        for (u32 i = 0; i < count; ++i)
+        for (i64 i = 0; i < count; ++i)
             if (kValue.eq({ids[i], lengths[i]})) return Refresh::Invalid;
         const Str kId{ids[count], id.len};
         lengths[count] = id.len;
@@ -203,7 +206,7 @@ Es256Policy::Refresh Es256Policy::prepare_refresh(Str jwks, Es256KeySet& output)
             // algorithms in the same provider set are ignored, not admitted.
             if (member_equals(kty, "EC") && member_equals(alg, "ES256")) approved[selected++] = kId;
         } else {
-            for (u32 i = 0; i < key_set.size(); ++i) {
+            for (i64 i = 0; i < key_set.size(); ++i) {
                 if (kValue.eq(key_set.kid_at(i))) approved[selected++] = key_set.kid_at(i);
             }
         }
@@ -230,13 +233,14 @@ bool Es256Policies::load(const Str* configuration_values, u32 configuration_coun
             destroy();
             return false;
         }
-        auto* bytes = static_cast<char*>(arena.alloc(configuration_values[i].len));
-        if (!bytes) {
+        void* storage = arena.alloc(configuration_values[i].len.value());
+        if (!storage) {
             destroy();
             return false;
         }
-        __builtin_memcpy(bytes, configuration_values[i].ptr, configuration_values[i].len);
-        configurations[i] = {bytes, configuration_values[i].len};
+        auto* bytes = ::new (storage) char[configuration_values[i].len.index()];
+        __builtin_memcpy(bytes, configuration_values[i].ptr, configuration_values[i].len.value());
+        configurations[i] = {bytes, configuration_values[i].len.value()};
     }
     rows = static_cast<Row*>(arena.alloc(sizeof(Row) * kMaxShards));
     if (!rows) {
@@ -283,16 +287,17 @@ bool Es256Policies::activate(u32 shard) {
     return true;
 }
 
-bool Es256Policies::verify(u32 shard,
-                           Str configuration,
-                           json::Document& document,
-                           Str token,
-                           i64 now,
-                           char* payload,
-                           u32 capacity,
-                           u32& length,
-                           u64 monotonic_ms) {
-    length = 0;
+[[nodiscard]] bool Es256Policies::verify(u32 shard,
+                                         Str configuration,
+                                         json::Document& document,
+                                         Str token,
+                                         i64 now,
+                                         char* payload,
+                                         i64 capacity,
+                                         i64* length,
+                                         u64 monotonic_ms) {
+    if (!length) return false;
+    *length = 0;
     document.valid = false;
     document.count = 0;
     document.source = {};
@@ -306,7 +311,7 @@ bool Es256Policies::verify(u32 shard,
             u64 age = 0;
             if (!monotonic_ms || !remote->last_success || remote->empty ||
                 monotonic_ms < remote->last_success ||
-                __builtin_sub_overflow(monotonic_ms, remote->last_success, &age) ||
+                sub_overflow(monotonic_ms, remote->last_success, &age) ||
                 age >= static_cast<u64>(policies[i].remote().max_age_seconds) * 1000)
                 return false;
             if (remote->use_alternate) verifiers = &remote->alternate;
@@ -325,7 +330,7 @@ bool Es256Policies::verify(u32 shard,
                                    policies[i].required_type()) &&
             policies[i].permits(document))
             return true;
-        length = 0;
+        *length = 0;
         document.valid = false;
         document.count = 0;
         document.source = {};

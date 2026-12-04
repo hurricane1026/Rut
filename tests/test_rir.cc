@@ -1,5 +1,7 @@
+#include "rut/common/rate_limit_key_spec.h"
 #include "rut/common/ws_message.h"
 #include "rut/compiler/ast.h"
+#include "rut/compiler/call_liveness.h"
 #include "rut/compiler/rir.h"
 #include "rut/compiler/rir_builder.h"
 #include "rut/compiler/rir_printer.h"
@@ -10,6 +12,15 @@
 
 using namespace rut;
 using namespace rut::rir;
+
+TEST(RirRateLimit, WideRuleFieldsRemainSigned64ThroughRuleSet) {
+    RateLimitRuleSet rules{};
+    REQUIRE_EQ(rules.add_rule(4294967296, 4294967296, 4294967296), 0);
+    CHECK_EQ(rules.rules[0].max, 4294967296);
+    CHECK_EQ(rules.rules[0].window_sec, 4294967296);
+    CHECK_EQ(rules.rules[0].burst, 4294967296);
+    CHECK_EQ(rules.rules[0].emit_interval_us, 1000000u);
+}
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
@@ -62,6 +73,64 @@ struct TestContext {
 
     void destroy() { arena.destroy(); }
 };
+
+TEST(RirLiveness, CompactWordBoundaries) {
+    for (u32 candidate_count : {63u, 64u, 65u}) {
+        TestContext ctx;
+        REQUIRE(ctx.init());
+
+        Function fn{};
+        fn.blocks = ctx.arena.alloc_array<Block>(2);
+        fn.block_count = 2;
+        fn.block_cap = 2;
+        fn.values = ctx.arena.alloc_array<Value>(candidate_count);
+        fn.value_count = candidate_count;
+        fn.value_cap = candidate_count;
+        REQUIRE(fn.blocks && fn.values);
+        fn.blocks[0] = {
+            BlockId{0}, lit("entry"), nullptr, candidate_count + 1, candidate_count + 1};
+        fn.blocks[1] = {BlockId{1}, lit("call"), nullptr, candidate_count + 2, candidate_count + 2};
+        fn.blocks[0].insts = ctx.arena.alloc_array<Instruction>(candidate_count + 1);
+        fn.blocks[1].insts = ctx.arena.alloc_array<Instruction>(candidate_count + 2);
+        REQUIRE(fn.blocks[0].insts && fn.blocks[1].insts);
+
+        for (u32 i = 0; i < candidate_count; ++i) {
+            auto& definition = fn.blocks[0].insts[i];
+            definition = {};
+            definition.op = Opcode::ConstI32;
+            definition.result = ValueId{i};
+            fn.values[i] = {nullptr, BlockId{0}, i};
+        }
+        auto& jump = fn.blocks[0].insts[candidate_count];
+        jump = {};
+        jump.op = Opcode::Jmp;
+        jump.result = kNoValue;
+        jump.imm.block_targets[0] = BlockId{1};
+
+        auto& call = fn.blocks[1].insts[0];
+        call = {};
+        call.op = Opcode::JsonOp;
+        call.result = kNoValue;
+        call.imm.i32_val = i32(json::Op::HttpCall);
+        for (u32 i = 0; i < candidate_count; ++i) {
+            auto& use = fn.blocks[1].insts[i + 1];
+            use = {};
+            use.op = Opcode::ReqSetHeader;
+            use.result = kNoValue;
+            use.operand_count = 1;
+            use.operands[0] = ValueId{i};
+        }
+        auto& ret = fn.blocks[1].insts[candidate_count + 1];
+        ret = {};
+        ret.op = Opcode::RetStatus;
+        ret.result = kNoValue;
+
+        u32 saved[65]{};
+        REQUIRE(rir::call_live_values(fn, ctx.arena, saved));
+        for (u32 i = 0; i < candidate_count; ++i) CHECK_EQ(saved[i], 1u);
+        ctx.destroy();
+    }
+}
 
 // ── Type System Tests ───────────────────────────────────────────────
 
@@ -292,6 +361,24 @@ TEST(RirBuilder, Terminators) {
     ctx.destroy();
 }
 
+TEST(RirBuilder, RetStatusPacksOnlyTheThreeLowFields) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+
+    Builder b;
+    b.init(&ctx.mod);
+    auto* fn = V(b.create_function(lit("test_fn"), lit("/test"), 1));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    VOK(b.emit_ret_status(0x12345, {}, 0xffff, 0xffff));
+
+    auto* term = fn->entry()->terminator();
+    REQUIRE(term != nullptr);
+    CHECK_EQ(term->imm.i64_val, 0x0000ffffffff2345LL);
+
+    ctx.destroy();
+}
+
 TEST(RirBuilder, YieldCountsStates) {
     TestContext ctx;
     REQUIRE(ctx.init());
@@ -491,8 +578,8 @@ TEST(RirPrinter, TargetTransformInstructionPrintsImmediateInFunction) {
     Str output{pb.data, pb.len};
     const Str expected = lit("req.set_target_transform 1");
     bool found = false;
-    for (u32 i = 0; i + expected.len <= output.len; i++) {
-        if (output.slice(i, i + expected.len).eq(expected)) {
+    for (u32 i = 0; i + expected.len.value() <= output.len.value(); i++) {
+        if (output.slice(i, i + expected.len.value()).eq(expected)) {
             found = true;
             break;
         }
@@ -507,8 +594,8 @@ TEST(RirPrinter, TargetTransformInstructionPrintsImmediateInFunction) {
     output = {pb.data, pb.len};
     const Str forged = lit("req.set_target_transform -1");
     found = false;
-    for (u32 i = 0; i + forged.len <= output.len; i++) {
-        if (output.slice(i, i + forged.len).eq(forged)) {
+    for (u32 i = 0; i + forged.len.value() <= output.len.value(); i++) {
+        if (output.slice(i, i + forged.len.value()).eq(forged)) {
             found = true;
             break;
         }
@@ -539,8 +626,8 @@ TEST(RirRedirect, BuilderVerifierAndPrinterRejectInvalidIds) {
     const Str output{pb.data, pb.len};
     const Str expected = lit("ret.redirect 65535");
     bool found = false;
-    for (u32 i = 0; i + expected.len <= output.len; i++) {
-        if (output.slice(i, i + expected.len).eq(expected)) {
+    for (u32 i = 0; i + expected.len.value() <= output.len.value(); i++) {
+        if (output.slice(i, i + expected.len.value()).eq(expected)) {
             found = true;
             break;
         }
@@ -983,8 +1070,7 @@ TEST(RirVerifier, RejectsInvalidEncodedYieldKind) {
 
     b.set_insert_point(fn, entry);
     VOK(b.emit_yield_event(static_cast<u8>(jit::YieldKind::Timer), 50, 1));
-    fn->blocks[entry.id].insts[0].imm.i64_val =
-        (static_cast<i64>(99) << 48) | (static_cast<i64>(1) << 32) | 50;
+    fn->blocks[entry.id].insts[0].imm.i64_val = (i64{99} << 48) | (i64{1} << 32) | 50;
 
     b.set_insert_point(fn, resume);
     VOK(b.emit_ret_status(204));
@@ -1936,8 +2022,8 @@ TEST(RirBuilder, YieldHttpGetNoHeaders) {
     Str output = {pb.data, pb.len};
     bool found_bogus = false;
     Str bogus = lit("%4294967295");
-    for (u32 i = 0; i + bogus.len <= output.len; i++) {
-        if (output.slice(i, i + bogus.len).eq(bogus)) {
+    for (u32 i = 0; i + bogus.len.value() <= output.len.value(); i++) {
+        if (output.slice(i, i + bogus.len.value()).eq(bogus)) {
             found_bogus = true;
             break;
         }
@@ -2084,16 +2170,16 @@ TEST(RirVerifier, StrictLocalResponseRejectsForgedCountsIdsMappingsAndPolicies) 
     forged.body = {nullptr, 1};
     check_bad_policy(forged);
     forged = policy;
-    forged.reason.len = kMaxStrictLocalResponseReasonLen + 1;
+    REQUIRE(forged.reason.try_set_len(kMaxStrictLocalResponseReasonLen + 1));
     check_bad_policy(forged);
     forged = policy;
-    forged.content_type.len = kMaxStrictLocalResponseContentTypeLen + 1;
+    REQUIRE(forged.content_type.try_set_len(kMaxStrictLocalResponseContentTypeLen + 1));
     check_bad_policy(forged);
     forged = policy;
-    forged.server.len = kMaxStrictLocalResponseServerLen + 1;
+    REQUIRE(forged.server.try_set_len(kMaxStrictLocalResponseServerLen + 1));
     check_bad_policy(forged);
     forged = policy;
-    forged.body.len = kMaxStrictLocalResponseBodyLen + 1;
+    REQUIRE(forged.body.try_set_len(kMaxStrictLocalResponseBodyLen + 1));
     check_bad_policy(forged);
     forged = policy;
     forged.version = static_cast<StrictLocalResponseVersion>(255);
@@ -2150,8 +2236,8 @@ TEST(RirVerifier, ExactStrictLocalResponseRejectsForgedInventory) {
         mod.strict_local_response_policy_count = 1;
         auto& binding = mod.exact_strict_local_response_bindings[0];
         const Str path{"/static", 7};
-        for (u32 i = 0; i < path.len; i++) binding.path[i] = path.ptr[i];
-        binding.path_len = static_cast<u8>(path.len);
+        for (u32 i = 0; i < path.len.value(); i++) binding.path[i] = path.ptr[i];
+        CHECK(path.len.to(&binding.path_len));
         binding.method = kRouteMethodGet;
         binding.policy_id = 1;
         mod.exact_strict_local_response_binding_count = 1;
@@ -2458,7 +2544,8 @@ TEST(RirPrinter, StrictLocalResponseForgedMetadataPrintsOneSafeMarker) {
     mod.strict_local_response_policies[0].head_mode = static_cast<StrictLocalResponseHeadMode>(255);
     check_marker(mod);
     mod = valid_module();
-    mod.strict_local_response_policies[0].reason.len = kMaxStrictLocalResponseReasonLen + 1;
+    REQUIRE(mod.strict_local_response_policies[0].reason.try_set_len(
+        kMaxStrictLocalResponseReasonLen + 1));
     check_marker(mod);
     auto empty_forgery = std::make_unique<Module>();
     empty_forgery->unmatched_policy_ids[kRouteMethodOptions] = 1;
@@ -2520,8 +2607,8 @@ TEST(RirPrinter, StrictLocalResponsePrintsHeaderOrder) {
 
     auto contains = [&](const char* needle) {
         const Str expected = lit(needle);
-        for (u32 i = 0; i + expected.len <= output.len; i++) {
-            if (output.slice(i, i + expected.len).eq(expected)) return true;
+        for (u32 i = 0; i + expected.len.value() <= output.len.value(); i++) {
+            if (output.slice(i, i + expected.len.value()).eq(expected)) return true;
         }
         return false;
     };
@@ -2627,8 +2714,8 @@ TEST(RirPrinter, FailurePolicyPrintsHeaderOrder) {
 
     auto contains = [&](const char* needle) {
         const Str expected = lit(needle);
-        for (u32 i = 0; i + expected.len <= output.len; i++) {
-            if (output.slice(i, i + expected.len).eq(expected)) return true;
+        for (u32 i = 0; i + expected.len.value() <= output.len.value(); i++) {
+            if (output.slice(i, i + expected.len.value()).eq(expected)) return true;
         }
         return false;
     };

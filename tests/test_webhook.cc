@@ -126,13 +126,13 @@ TEST(webhook, rotation_unknown_versions_and_entire_list_validation) {
         u32 length = 0;
         for (u32 i = 0; i < count; ++i) {
             if (i) list[length++] = ' ';
-            for (u32 j = 0; j < kSignature.len; ++j) list[length++] = kSignature.ptr[j];
+            for (u32 j = 0; j < kSignature.len.value(); ++j) list[length++] = kSignature.ptr[j];
         }
         CHECK_EQ(valid({list, length}), count == 16);
     }
     char maximum[4097];
-    for (u32 i = 0; i < kSignature.len; ++i) maximum[i] = kSignature.ptr[i];
-    u32 offset = kSignature.len;
+    for (u32 i = 0; i < kSignature.len.value(); ++i) maximum[i] = kSignature.ptr[i];
+    u32 offset = kSignature.len.value();
     maximum[offset++] = ' ';
     maximum[offset++] = 'v';
     maximum[offset++] = '2';

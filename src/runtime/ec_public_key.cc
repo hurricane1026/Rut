@@ -7,13 +7,16 @@
 
 namespace rut {
 namespace {
+constexpr i64 kMaxVerifyMessageBytes = 1024LL * 1024LL;
+
 struct ErrorScope {
     u32 marked = rut_crypto_error_scope_begin_internal();
     ~ErrorScope() { rut_crypto_error_scope_end_internal(marked); }
 };
 
-bool jwk_string(json::Document& document, u32 node, Str expected) {
-    if (document.nodes[node].kind != json::Kind::String) return false;
+[[nodiscard]] bool jwk_string(json::Document& document, i64 node, Str expected) {
+    if (node < 0 || node >= document.count || document.nodes[node].kind != json::Kind::String)
+        return false;
     json::Writer writer{document.other};
     return document.string(node, writer) && Str{document.other, writer.len}.eq(expected);
 }
@@ -21,9 +24,9 @@ bool jwk_string(json::Document& document, u32 node, Str expected) {
 // A P-256 coordinate is exactly 32 octets, including leading zero bytes;
 // RFC 7518 6.2.1.2/3 uses base64url, not RSA's minimal Base64urlUInt profile.
 bool coordinate(Str input, u8 (&output)[32]) {
-    if (!input.ptr || input.len != 43) return false;
+    if (!input.ptr || input.len.value() != 43) return false;
     u32 accumulator = 0, bits = 0, length = 0;
-    for (u32 i = 0; i < input.len; ++i) {
+    for (i64 i = 0; i < input.len.value(); ++i) {
         const char kC = input.ptr[i];
         u32 value;
         if (kC >= 'A' && kC <= 'Z')
@@ -39,9 +42,9 @@ bool coordinate(Str input, u8 (&output)[32]) {
         else
             return false;
         accumulator = (accumulator << 6) | value;
-        bits = static_cast<u32>(static_cast<i64>(bits) + 6);
+        bits = wrapping_add(range_int{bits}.template to<u32>(), u32{6});
         if (bits >= 8) {
-            bits = static_cast<u32>(static_cast<i64>(bits) - 8);
+            bits = wrapping_sub(range_int{bits}.template to<u32>(), u32{8});
             if (length == sizeof(output)) return false;
             output[length++] = static_cast<u8>((accumulator >> bits) & 255);
         }
@@ -60,20 +63,22 @@ void EcP256PublicKey::reset() {
 }
 
 bool EcP256PublicKey::load(Str der) {
-    if (key || !der.ptr || !der.len || der.len > kMaxDerBytes) return false;
+    if (key || !der.ptr || der.len.value() <= 0 || der.len.value() > kMaxDerBytes) return false;
     const ErrorScope kErrors;
-    key = rut_crypto_ec_load_der_internal(reinterpret_cast<const u8*>(der.ptr), der.len);
+    range_int<1, __int128_t{kMaxDerBytes} + 1> der_size;
+    if (!der_size.try_set(der.len.value())) return false;
+    key = rut_crypto_ec_load_der_internal(reinterpret_cast<const u8*>(der.ptr), der_size.to<u32>());
     return key != nullptr;
 }
 
 bool EcP256PublicKey::load_es256_jwk(Str jwk) {
-    if (key || !jwk.ptr || !jwk.len || jwk.len > kMaxDerBytes) return false;
+    if (key || !jwk.ptr || jwk.len.value() <= 0 || jwk.len.value() > kMaxDerBytes) return false;
     const ErrorScope kErrors;
     json::Document document;
     if (!document.parse(jwk) || document.nodes[0].kind != json::Kind::Object) return false;
     u32 required = 0;
     u8 x[32], y[32];
-    for (u32 node = document.nodes[0].child; node != json::kNone;
+    for (i64 node = document.nodes[0].child; node != json::kNone;
          node = document.nodes[node].next) {
         json::Writer writer{document.scratch};
         if (!document.string(document.nodes[node].key, writer)) return false;
@@ -97,8 +102,9 @@ bool EcP256PublicKey::load_es256_jwk(Str jwk) {
         } else if (kName.eq(lit_str("use"))) {
             if (!jwk_string(document, node, lit_str("sig"))) return false;
         } else if (kName.eq(lit_str("key_ops"))) {
-            const u32 kChild = document.nodes[node].child;
-            if (document.nodes[node].kind != json::Kind::Array || kChild == json::kNone ||
+            const i64 kChild = document.nodes[node].child;
+            if (document.nodes[node].kind != json::Kind::Array ||
+                (kChild < 0 || kChild >= document.count) ||
                 document.nodes[kChild].next != json::kNone ||
                 !jwk_string(document, kChild, lit_str("verify")))
                 return false;
@@ -113,13 +119,14 @@ bool EcP256PublicKey::load_es256_jwk(Str jwk) {
 }
 
 bool EcP256PublicKey::load_es256_jwks(Str jwks, Str configured_kid) {
-    if (key || !jwks.ptr || !jwks.len || jwks.len > kMaxDerBytes || !configured_kid.ptr ||
-        !configured_kid.len || configured_kid.len > Es256KeySet::kMaxKidBytes)
+    if (key || !jwks.ptr || jwks.len.value() <= 0 || jwks.len.value() > kMaxDerBytes ||
+        !configured_kid.ptr || configured_kid.len.value() <= 0 ||
+        configured_kid.len.value() > Es256KeySet::kMaxKidBytes)
         return false;
     json::Document document;
     if (!document.parse(jwks) || document.nodes[0].kind != json::Kind::Object) return false;
-    u32 keys = json::kNone;
-    for (u32 node = document.nodes[0].child; node != json::kNone;
+    i64 keys = json::kNone;
+    for (i64 node = document.nodes[0].child; node != json::kNone;
          node = document.nodes[node].next) {
         json::Writer name{document.scratch};
         if (!document.string(document.nodes[node].key, name)) return false;
@@ -127,14 +134,14 @@ bool EcP256PublicKey::load_es256_jwks(Str jwks, Str configured_kid) {
     }
     if (keys == json::kNone || document.nodes[keys].kind != json::Kind::Array) return false;
     char ids[Es256KeySet::kMaxKeys][Es256KeySet::kMaxKidBytes];
-    u32 lengths[Es256KeySet::kMaxKeys];
-    u32 count = 0, selected = json::kNone;
-    for (u32 node = document.nodes[keys].child; node != json::kNone;
+    i64 lengths[Es256KeySet::kMaxKeys];
+    i64 count = 0, selected = json::kNone;
+    for (i64 node = document.nodes[keys].child; node != json::kNone;
          node = document.nodes[node].next) {
         if (count == Es256KeySet::kMaxKeys || document.nodes[node].kind != json::Kind::Object)
             return false;
-        u32 kid = json::kNone;
-        for (u32 member = document.nodes[node].child; member != json::kNone;
+        i64 kid = json::kNone;
+        for (i64 member = document.nodes[node].child; member != json::kNone;
              member = document.nodes[member].next) {
             json::Writer name{document.scratch};
             if (!document.string(document.nodes[member].key, name)) return false;
@@ -144,7 +151,7 @@ bool EcP256PublicKey::load_es256_jwks(Str jwks, Str configured_kid) {
         json::Writer id{ids[count], sizeof(ids[count])};
         if (!document.string(kid, id) || !id.ok || !id.len) return false;
         const Str kValue{ids[count], id.len};
-        for (u32 i = 0; i < count; ++i)
+        for (i64 i = 0; i < count; ++i)
             if (kValue.eq({ids[i], lengths[i]})) return false;
         lengths[count++] = id.len;
         if (kValue.eq(configured_kid)) selected = node;
@@ -169,45 +176,54 @@ bool EcP256Sha256Verifier::init(const EcP256PublicKey& source) {
 }
 
 bool EcP256Sha256Verifier::verify(Str message, Str signature) {
-    if (!valid() || !signature.ptr || signature.len != 64 || (!message.ptr && message.len) ||
-        message.len > 1024u * 1024u)
+    if (!valid() || !signature.ptr || signature.len != 64 ||
+        (!message.ptr && message.len.value()) || message.len.value() > kMaxVerifyMessageBytes)
         return false;
+    range_int<0, __int128_t{kMaxVerifyMessageBytes} + 1> message_size;
+    if (!message_size.try_set(message.len.value())) return false;
     const ErrorScope kErrors;
     return rut_crypto_ec_verify_internal(key,
                                          points,
                                          values,
                                          scratch,
                                          reinterpret_cast<const u8*>(message.ptr),
-                                         message.len,
+                                         message_size.to<u32>(),
                                          reinterpret_cast<const u8*>(signature.ptr),
-                                         signature.len) != 0;
+                                         u32{64}) != 0;
 }
 
-bool Es256KeySet::load(Str jwks, const Str* approved_ids, u32 approved_count) {
-    if (valid() || !approved_ids || !approved_count || approved_count > kMaxKeys || !jwks.ptr ||
-        !jwks.len || jwks.len > EcP256PublicKey::kMaxDerBytes)
+bool Es256KeySet::load(Str jwks, const Str* approved_ids, i64 approved_count) {
+    range_int<1, kMaxKeys + 1> admitted;
+    if (valid() || !approved_ids || !admitted.try_set(approved_count) || !jwks.ptr ||
+        jwks.len.value() <= 0 || jwks.len.value() > EcP256PublicKey::kMaxDerBytes)
         return false;
-    for (u32 i = 0; i < approved_count; ++i) {
-        if (!approved_ids[i].ptr || !approved_ids[i].len || approved_ids[i].len > kMaxKidBytes)
+    for (i64 i = 0; i < admitted.value(); ++i) {
+        if (!approved_ids[i].ptr || approved_ids[i].len.value() <= 0 ||
+            approved_ids[i].len.value() > kMaxKidBytes)
             return false;
-        for (u32 j = 0; j < i; ++j)
+        for (i64 j = 0; j < i; ++j)
             if (approved_ids[i].eq(approved_ids[j])) return false;
     }
-    for (u32 i = 0; i < approved_count; ++i) {
+    for (i64 i = 0; i < admitted.value(); ++i) {
         if (!keys[i].load_es256_jwks(jwks, approved_ids[i])) {
             reset();
             return false;
         }
-        lengths[i] = approved_ids[i].len;
-        __builtin_memcpy(ids[i], approved_ids[i].ptr, approved_ids[i].len);
+        range_int<1, __int128_t{kMaxKidBytes} + 1> id_length;
+        if (!id_length.try_set(approved_ids[i].len.value())) {
+            reset();
+            return false;
+        }
+        lengths[i] = id_length.value();
+        __builtin_memcpy(ids[i], approved_ids[i].ptr, id_length.to_u64());
     }
-    count = approved_count;
+    count = admitted;
     return true;
 }
 
 void Es256KeySet::reset() {
-    count = 0;
-    for (u32 i = 0; i < kMaxKeys; ++i) {
+    count = {};
+    for (i64 i = 0; i < kMaxKeys; ++i) {
         keys[i].reset();
         lengths[i] = 0;
     }
@@ -215,29 +231,34 @@ void Es256KeySet::reset() {
 
 bool Es256VerifierSet::init(const Es256KeySet& keys) {
     if (valid() || !keys.valid()) return false;
-    for (u32 i = 0; i < keys.count; ++i) {
+    for (i64 i = 0; i < keys.count.value(); ++i) {
         if (!verifiers[i].init(keys.keys[i])) {
             reset();
             return false;
         }
         lengths[i] = keys.lengths[i];
-        __builtin_memcpy(ids[i], keys.ids[i], lengths[i]);
+        range_int<0, __int128_t{Es256KeySet::kMaxKidBytes} + 1> id_length;
+        if (!id_length.try_set(lengths[i])) {
+            reset();
+            return false;
+        }
+        __builtin_memcpy(ids[i], keys.ids[i], id_length.to_u64());
     }
     count = keys.count;
     return true;
 }
 
 void Es256VerifierSet::reset() {
-    count = 0;
-    for (u32 i = 0; i < Es256KeySet::kMaxKeys; ++i) {
+    count = {};
+    for (i64 i = 0; i < Es256KeySet::kMaxKeys; ++i) {
         verifiers[i].reset();
         lengths[i] = 0;
     }
 }
 
 Es256VerifierSet::Selection Es256VerifierSet::select(Str kid) {
-    if (!kid.ptr || !kid.len || kid.len > Es256KeySet::kMaxKidBytes) return {};
-    for (u32 i = 0; i < count; ++i)
+    if (!kid.ptr || kid.len.value() <= 0 || kid.len.value() > Es256KeySet::kMaxKidBytes) return {};
+    for (i64 i = 0; i < count.value(); ++i)
         if (kid.eq({ids[i], lengths[i]})) return {&verifiers[i], {ids[i], lengths[i]}};
     return {};
 }

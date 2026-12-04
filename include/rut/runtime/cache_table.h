@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include <atomic>
 
@@ -43,73 +44,89 @@ struct CacheTable {
         KeyHash key_hash;
         i64 value;
     };
-    static constexpr u32 kWays = 4;  // set = 64 B = one cache line
+    static constexpr i64 kWays = 4;  // set = 64 B = one cache line
+    // Keep the existing mapping limit. A computed capacity of 2^32 is valid
+    // for rounding, but cannot be used to initialize a table.
+    static constexpr i64 kMappedSlotEnd = 1LL << 32;
+    using SlotCount = range_int<0, kMappedSlotEnd>;
+    using SetCount = range_int<0, kMappedSlotEnd / kWays>;
+    using RoundedCapacity = range_int<0, kMappedSlotEnd + 1>;
 
     Slot* slots = nullptr;  // mmap'd; value-zeroed = all-empty
-    u32 slot_count = 0;     // power of two, >= kWays
-    u32 set_count = 0;      // slot_count / kWays, power of two
+    SlotCount slot_count;   // power of two, >= kWays, or zero when empty
+    SetCount set_count;     // slot_count / kWays
     u64 seed = 0;
 
     // capacity == slot count, rounded UP to the next power of two (min 4).
     // Provisioning headroom (e.g. 2× the expected key count) is the
     // declarer's job — the table never grows.
-    // Zero means the rounded power of two is not representable in u32.
-    static constexpr u32 round_capacity(u32 requested) {
-        u32 c = requested < kWays ? kWays : requested;
-        c--;
-        c |= c >> 1;
-        c |= c >> 2;
-        c |= c >> 4;
-        c |= c >> 8;
-        c |= c >> 16;
-        // The low 32 bits of the unrepresentable capacity 2^32 give the zero sentinel.
-        return static_cast<u32>(static_cast<u64>(c) + 1u);
+    // Zero denotes a request outside the supported range. Rounding may yield 2^32.
+    [[nodiscard]] static constexpr RoundedCapacity round_capacity(i64 requested) {
+        SlotCount input;
+        if (!input.try_set(requested)) return {};
+        const auto count = input.max(range_constant<kWays>()) - range_constant<1>();
+        u64 bits = count.to_u64();
+        bits |= bits >> 1;
+        bits |= bits >> 2;
+        bits |= bits >> 4;
+        bits |= bits >> 8;
+        bits |= bits >> 16;
+        return bounded_remainder<kMappedSlotEnd>(bits) + range_constant<1>();
     }
 
-    bool init(u32 requested_capacity, u64 mix_seed) {
+    [[nodiscard]] bool init(i64 requested_capacity, u64 mix_seed) {
         destroy();
-        const u32 count = round_capacity(requested_capacity);
-        if (count == 0) return false;
-        void* mem = ::mmap(nullptr,
-                           static_cast<u64>(count) * sizeof(Slot),
-                           PROT_READ | PROT_WRITE,
-                           MAP_PRIVATE | MAP_ANONYMOUS,
-                           -1,
-                           0);
+        const auto rounded = round_capacity(requested_capacity);
+        SlotCount count;
+        if (rounded == 0 || !count.try_set(rounded.value())) return false;
+        const auto bytes = count.scaled_by<sizeof(Slot)>();
+        size_t native_size = 0;
+        if (!bytes.try_to_unsigned(&native_size)) return false;
+        void* mem = ::mmap(
+            nullptr, native_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mem == MAP_FAILED) return false;
         slots = static_cast<Slot*>(mem);
         slot_count = count;
-        set_count = count / kWays;
+        set_count = count.divided_by<kWays>();
         seed = mix_seed;
         return true;
     }
 
     void destroy() {
-        if (slots != nullptr) ::munmap(slots, static_cast<u64>(slot_count) * sizeof(Slot));
+        if (slots != nullptr) {
+            size_t native_size = 0;
+            const auto bytes = slot_count.scaled_by<sizeof(Slot)>();
+            if (bytes.try_to_unsigned(&native_size)) ::munmap(slots, native_size);
+        }
         slots = nullptr;
-        slot_count = 0;
-        set_count = 0;
+        slot_count = {};
+        set_count = {};
     }
 
     // Seeded multiply-mix (splitmix64 finalizer shape). Forced non-zero so
     // 0 stays the empty-slot sentinel.
-    static u64 mix(u32 key, u64 mix_seed) {
-        u64 h = (static_cast<u64>(key) ^ mix_seed) * 0x9E3779B97F4A7C15ull;
+    [[nodiscard]] static u64 mix(u64 key, u64 mix_seed) {
+        u64 h = (key ^ mix_seed) * 0x9E3779B97F4A7C15ull;
         h ^= h >> 29;
         h *= 0xBF58476D1CE4E5B9ull;
         h ^= h >> 32;
         return h == 0 ? 1 : h;
     }
 
-    KeyHash hash_key(u32 key) const { return KeyHash{mix(key, seed)}; }
+    [[nodiscard]] KeyHash hash_key(u64 key) const { return KeyHash{mix(key, seed)}; }
 
-    u32 set_index(KeyHash hash) const { return static_cast<u32>(hash.value & (set_count - 1)); }
+    [[nodiscard]] auto set_index(KeyHash hash) const {
+        // Adding 2^32 keeps the mask nonnegative without changing its low bits.
+        // Taking the low 32 bits also preserves the empty table's all-ones mask.
+        const auto mask = (set_count - range_constant<1>()) + range_constant<kMappedSlotEnd>();
+        return bounded_remainder<kMappedSlotEnd>(hash.value & mask.to_u64());
+    }
 
-    bool get(u32 key, i64* out) const {
+    [[nodiscard]] bool get(u64 key, i64* out) const {
         if (slots == nullptr) return false;
         const KeyHash hash = hash_key(key);
-        Slot* set = slots + static_cast<i64>(set_index(hash)) * kWays;
-        for (u32 w = 0; w < kWays; w++) {
+        Slot* set = slots + set_index(hash).scaled_by<kWays>().index();
+        for (i64 w = 0; w < kWays; w++) {
             if (set[w].key_hash == hash) {
                 *out = set[w].value;
                 return true;
@@ -118,12 +135,12 @@ struct CacheTable {
         return false;
     }
 
-    void set(u32 key, i64 value) {
+    void set(u64 key, i64 value) {
         if (slots == nullptr) return;
         const KeyHash hash = hash_key(key);
-        Slot* set = slots + static_cast<i64>(set_index(hash)) * kWays;
-        u32 victim = 0;
-        for (u32 w = 0; w < kWays; w++) {
+        Slot* set = slots + set_index(hash).scaled_by<kWays>().index();
+        i64 victim = 0;
+        for (i64 w = 0; w < kWays; w++) {
             if (set[w].key_hash == hash) {  // match → update in place
                 set[w].value = value;
                 return;
@@ -162,8 +179,8 @@ struct CacheRegistry {
     // while it changed across their descriptor reads — a reader can never
     // pair a generation with another publish's half-written descriptors.
     std::atomic<u32> generation{0};  // 0 = never published; odd = publishing
-    std::atomic<u32> count{0};
-    std::atomic<u32> capacities[kMaxInstances]{};
+    std::atomic<i64> count{0};
+    std::atomic<i64> capacities[kMaxInstances]{};
     std::atomic<u64> identities[kMaxInstances]{};  // FNV-1a of the decl name
     // Generation at which this slot's (identity, capacity) pair FIRST
     // appeared in an unbroken run of publishes. A shard that skipped
@@ -189,10 +206,10 @@ inline CacheRegistry& cache_registry() {
 
 // FNV-1a of the declaration name — the instance's identity across reloads.
 // Never returns 0 (0 marks an empty thread-local identity slot).
-inline u64 cache_instance_identity(const char* name, u32 name_len) {
+[[nodiscard]] inline u64 cache_instance_identity(const char* name, i64 name_len) {
     u64 h = 0xCBF29CE484222325ull;
-    for (u32 i = 0; i < name_len; i++) {
-        h ^= static_cast<u8>(name[i]);
+    for (i64 i = 0; i < name_len; i++) {
+        h ^= byte_value(name[i]);
         h *= 0x100000001B3ull;
     }
     return h == 0 ? 1 : h;
@@ -213,10 +230,11 @@ inline void cache_registry_unlock_writer(CacheRegistry& reg) {
 }
 
 inline void cache_registry_publish_locked(CacheRegistry& reg,
-                                          const u32* capacities,
+                                          const i64* capacities,
                                           const u64* identities,
-                                          u32 count,
+                                          i64 count,
                                           const void* owner) {
+    if (count < 0 || (count != 0 && (!capacities || !identities))) return;
     if (count > CacheRegistry::kMaxInstances) count = CacheRegistry::kMaxInstances;
     if (reg.seed.load(std::memory_order_relaxed) == 0) {
         // getrandom can be interrupted (EINTR) — retry; it only blocks
@@ -229,16 +247,20 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
 #ifdef __APPLE__
             arc4random_buf(&s, sizeof(s));
 #else
-            if (::getrandom(&s, sizeof(s), 0) != static_cast<long>(sizeof(s))) s = 0;
+            constexpr auto kSeedSize = range_int<sizeof(s), sizeof(s) + 1>{};
+            if (::getrandom(&s, sizeof(s), 0) != kSeedSize.to<i64>()) s = 0;
 #endif
         }
         if (s == 0) {
             struct timespec ts{};
-            clock_gettime(CLOCK_MONOTONIC, &ts);
+            range_int<0, 1'000'000'000> nanoseconds;
+            u64 clock_seed = 0;
+            if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0 && nanoseconds.try_set(ts.tv_nsec))
+                clock_seed = nanoseconds.to_u64() * 0x9E3779B97F4A7C15ull;
             const u64 a = reinterpret_cast<u64>(&reg);
             const u64 b = reinterpret_cast<u64>(&reg.seed);
-            s = CacheTable::mix(static_cast<u32>(a ^ (a >> 32)),
-                                b ^ (static_cast<u64>(ts.tv_nsec) * 0x9E3779B97F4A7C15ull));
+            const auto folded = bounded_remainder<(u64{1} << 32)>(a ^ (a >> 32));
+            s = CacheTable::mix(folded.to_u64(), b ^ clock_seed);
         }
         reg.seed.store(s, std::memory_order_relaxed);
     }
@@ -250,8 +272,8 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
     // state. A release-only store would order earlier writes, not these
     // later ones, and could expose a mixed snapshot under reordering.
     const u32 prev_gen = reg.generation.fetch_add(1, std::memory_order_acq_rel);  // odd
-    const u32 old_count = reg.count.load(std::memory_order_relaxed);
-    for (u32 i = 0; i < count; i++) {
+    const i64 old_count = reg.count.load(std::memory_order_relaxed);
+    for (i64 i = 0; i < count; i++) {
         // Same (identity, capacity) as the currently-published slot keeps
         // its birth generation (state persistence); anything else is born
         // at this publish.
@@ -268,9 +290,9 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
     reg.generation.store(prev_gen + 2, std::memory_order_release);
 }
 
-inline void cache_registry_publish(const u32* capacities,
+inline void cache_registry_publish(const i64* capacities,
                                    const u64* identities,
-                                   u32 count,
+                                   i64 count,
                                    const void* owner = nullptr) {
     auto& reg = cache_registry();
     cache_registry_lock_writer(reg);

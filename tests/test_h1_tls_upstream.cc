@@ -206,7 +206,7 @@ bool finish_memory_tls_handshake(TlsEngine& engine, SSL* client) {
         tls_engine_set_input(engine, client_to_server, static_cast<u32>(client_len));
         tls_engine_set_output(engine, server_to_client, sizeof(server_to_client));
         if (tls_engine_handshake(engine) == TlsOp::Error) return false;
-        const u32 server_len = tls_engine_output_len(engine);
+        const i64 server_len = tls_engine_output_len(engine);
         if (server_len > 0 &&
             BIO_write(SSL_get_rbio(client), server_to_client, static_cast<int>(server_len)) !=
                 static_cast<int>(server_len))
@@ -612,7 +612,7 @@ TEST(h1_tls_upstream, iouring_ssl_pending_resume_drains_plaintext_without_cipher
     tls_engine_set_output(transport->tls_engine, tls_output, sizeof(tls_output));
     TlsOp status = TlsOp::Error;
     REQUIRE_EQ(
-        tls_engine_read(transport->tls_engine, first_plaintext, sizeof(first_plaintext), status),
+        tls_engine_read(transport->tls_engine, first_plaintext, sizeof(first_plaintext), &status),
         static_cast<i32>(kFirstReadLen));
     transport->tls_in_buf.consume(tls_engine_input_consumed(transport->tls_engine));
     CHECK_EQ(transport->tls_in_buf.len(), 0u);
@@ -637,6 +637,19 @@ TEST(h1_tls_upstream, iouring_ssl_pending_resume_drains_plaintext_without_cipher
     CHECK_EQ(transport->tls_in_buf.len(), 0u);
     CHECK_FALSE(transport->recv_armed);
     if (loop.backend.sq_tail) CHECK_EQ(*loop.backend.sq_tail, sq_tail_before);
+
+    // Delivery stops at owner capacity and leaves the remaining plaintext with
+    // the transport for a later receive; the event reports only copied bytes.
+    static constexpr u8 kBuffered[] = {'a', 'b', 'c', 'd', 'e'};
+    owner->upstream_recv_buf.bind(delivered, 3);
+    REQUIRE_EQ(transport->recv_buf.write(kBuffered, sizeof(kBuffered)), sizeof(kBuffered));
+    owner->on_upstream_recv = &h1_tls_plaintext_probe;
+    g_h1_tls_plaintext_len = 0;
+    REQUIRE(h1_tls_recv(&loop, *owner));
+    CHECK_EQ(g_h1_tls_plaintext_len, 3u);
+    CHECK_EQ(memcmp(delivered, kBuffered, 3), 0);
+    CHECK_EQ(transport->recv_buf.len(), 2u);
+    CHECK_EQ(memcmp(transport->recv_buf.data(), kBuffered + 3, 2), 0);
 
     owner->h1_tls_upstream = nullptr;
     transport->h1_tls_transport = nullptr;

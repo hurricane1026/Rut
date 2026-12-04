@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/request_policy.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/connection_capacity.h"
@@ -13,7 +14,7 @@ namespace rut {
 
 // Callers validate these identifiers before indexing the corresponding table.
 inline u16 response_read_deadline_prevalidated_index(u16 value) {
-    return static_cast<u16>(static_cast<i64>(value) - static_cast<i64>(1));
+    return wrapping_sub(value, u16{1});
 }
 
 // Reuse is admitted only for the bodyless plaintext GET buffering profile.
@@ -37,10 +38,10 @@ inline bool response_read_deadline_upstream_reuse_is_stable(const Connection& c)
 }
 
 inline bool response_read_deadline_http_date_is_normalized(Str value) {
-    if (value.ptr == nullptr || value.len != 29 || value.ptr[3] != ',' || value.ptr[4] != ' ' ||
-        value.ptr[7] != ' ' || value.ptr[11] != ' ' || value.ptr[16] != ' ' ||
-        value.ptr[19] != ':' || value.ptr[22] != ':' || value.ptr[25] != ' ' ||
-        __builtin_memcmp(value.ptr + 26, "GMT", 3) != 0)
+    if (value.ptr == nullptr || value.len.value() != 29 || value.ptr[3] != ',' ||
+        value.ptr[4] != ' ' || value.ptr[7] != ' ' || value.ptr[11] != ' ' ||
+        value.ptr[16] != ' ' || value.ptr[19] != ':' || value.ptr[22] != ':' ||
+        value.ptr[25] != ' ' || __builtin_memcmp(value.ptr + 26, "GMT", 3) != 0)
         return false;
     static constexpr const char* kWeekdays[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
     static constexpr const char* kMonths[] = {
@@ -142,19 +143,20 @@ struct CompleteContentLengthResponseClassification {
     u64 total = 0;
 };
 
-inline bool complete_content_length_parse_u64(Str value, u32* position, u64* out) {
-    if (position == nullptr || out == nullptr || value.ptr == nullptr || *position >= value.len)
+[[nodiscard]] inline bool complete_content_length_parse_u64(Str value, i64* position, u64* out) {
+    if (position == nullptr || out == nullptr || value.ptr == nullptr || *position < 0 ||
+        *position >= value.len.value())
         return false;
     u64 parsed = 0;
-    u32 cursor = *position;
-    const u32 first_digit = cursor;
-    while (cursor < value.len) {
-        const u8 byte = static_cast<u8>(value.ptr[cursor]);
+    i64 cursor = *position;
+    const i64 first_digit = cursor;
+    while (cursor < value.len.value()) {
+        const u8 byte = byte_value(value.ptr[cursor]);
         if (byte < '0' || byte > '9') break;
-        const u64 digit = static_cast<u64>(static_cast<i64>(byte) - static_cast<i64>('0'));
+        const u64 digit =
+            (range_int{byte} - range_int<'0', '0' + 1>{}).max(range_int<0, 1>{}).to_u64();
         u64 scaled = 0;
-        if (__builtin_mul_overflow(parsed, u64{10}, &scaled) ||
-            __builtin_add_overflow(scaled, digit, &parsed))
+        if (mul_overflow(parsed, u64{10}, &scaled) || add_overflow(scaled, digit, &parsed))
             return false;
         ++cursor;
     }
@@ -164,8 +166,8 @@ inline bool complete_content_length_parse_u64(Str value, u32* position, u64* out
     return true;
 }
 
-inline CompleteContentLengthResponseClassification classify_complete_content_length_response(
-    const ParsedResponse& response) {
+[[nodiscard]] inline CompleteContentLengthResponseClassification
+classify_complete_content_length_response(const ParsedResponse& response) {
     CompleteContentLengthResponseClassification classification{};
     if (response.version != HttpVersion::Http11 || response.headers_truncated ||
         !response.has_content_length || response.content_length_count != 1 ||
@@ -181,39 +183,40 @@ inline CompleteContentLengthResponseClassification classify_complete_content_len
     u32 content_range_count = 0;
     for (u32 i = 0; i < response.header_count; ++i) {
         const Header& header = response.headers[i];
-        if (http_header_name_eq_ci(header.name.ptr, header.name.len, "transfer-encoding", 17))
+        if (http_header_name_eq_ci(
+                header.name.ptr, header.name.len.value(), "transfer-encoding", 17))
             return classification;
-        if (http_header_name_eq_ci(header.name.ptr, header.name.len, "content-type", 12) &&
-            header.value.len >= 10 &&
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "content-type", 12) &&
+            header.value.len.value() >= 10 &&
             http_header_name_eq_ci(header.value.ptr, 10, "multipart/", 10))
             return classification;
-        if (!http_header_name_eq_ci(header.name.ptr, header.name.len, "content-range", 13))
+        if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "content-range", 13))
             continue;
         if (++content_range_count > 1) return classification;
         content_range = header.value;
     }
-    if (content_range_count != 1 || content_range.ptr == nullptr || content_range.len < 10 ||
+    if (content_range_count != 1 || content_range.ptr == nullptr ||
+        content_range.len.value() < 10 ||
         !http_header_name_eq_ci(content_range.ptr, 5, "bytes", 5) || content_range.ptr[5] != ' ')
         return classification;
 
-    u32 position = 6;
+    i64 position = 6;
     if (!complete_content_length_parse_u64(content_range, &position, &classification.first) ||
-        position >= content_range.len || content_range.ptr[position] != '-')
+        position >= content_range.len.value() || content_range.ptr[position] != '-')
         return {};
     ++position;
     if (!complete_content_length_parse_u64(content_range, &position, &classification.last) ||
-        position >= content_range.len || content_range.ptr[position] != '/')
+        position >= content_range.len.value() || content_range.ptr[position] != '/')
         return {};
     ++position;
     if (!complete_content_length_parse_u64(content_range, &position, &classification.total) ||
-        position != content_range.len || classification.first > classification.last ||
+        position != content_range.len.value() || classification.first > classification.last ||
         classification.last >= classification.total)
         return {};
     u64 range_length = 0;
     u64 expected_length = static_cast<u64>(response.content_length);
-    if (__builtin_sub_overflow(classification.last, classification.first, &range_length) ||
-        __builtin_sub_overflow(expected_length, u64{1}, &expected_length) ||
-        range_length != expected_length)
+    if (sub_overflow(classification.last, classification.first, &range_length) ||
+        sub_overflow(expected_length, u64{1}, &expected_length) || range_length != expected_length)
         return {};
     classification.response_class = CompleteContentLengthResponseClass::CoherentSingleRange206;
     return classification;
@@ -239,26 +242,27 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
     static constexpr char kName[] = "Content-Type";
     for (u32 i = 0; i < response.header_count; ++i) {
         const Header& header = response.headers[i];
-        if (!http_header_name_eq_ci(header.name.ptr, header.name.len, kName, sizeof(kName) - 1u))
+        if (!http_header_name_eq_ci(
+                header.name.ptr, header.name.len.value(), kName, sizeof(kName) - 1u))
             continue;
         if (++out->count > 1 || !response_policy_safe_content_type(header.value)) return false;
         if (require_canonical &&
-            (header.name.len != sizeof(kName) - 1u ||
+            (header.name.len.value() != sizeof(kName) - 1u ||
              __builtin_memcmp(header.name.ptr, kName, sizeof(kName) - 1u) != 0 ||
-             header.raw_value.len !=
-                 static_cast<u32>(static_cast<i64>(header.value.len) + static_cast<i64>(1)) ||
+             header.raw_value.len.value() != header.value.len.value() + 1L ||
              header.raw_value.ptr[0] != ' ' ||
-             __builtin_memcmp(header.raw_value.ptr + 1, header.value.ptr, header.value.len) != 0))
+             __builtin_memcmp(
+                 header.raw_value.ptr + 1, header.value.ptr, header.value.len.value()) != 0))
             return false;
         out->value = header.value;
     }
     return true;
 }
 
-inline bool complete_content_length_parsed_header_matches(
+[[nodiscard]] inline bool complete_content_length_parsed_header_matches(
     const Connection& c,
     const ParsedResponse& parsed,
-    u32 declared_body,
+    i64 declared_body,
     CompleteContentLengthResponseClassification* out_classification = nullptr) {
     if (c.request_config == nullptr ||
         !c.request_config->response_policy_id_is_valid(c.response_policy_id))
@@ -287,13 +291,15 @@ inline bool complete_content_length_parsed_header_matches(
     u32 connection_count = 0;
     for (u32 i = 0; i < parsed.header_count; ++i) {
         const Header& header = parsed.headers[i];
-        if (http_header_name_eq_ci(header.name.ptr, header.name.len, "server", 6)) {
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "server", 6)) {
             ++server_count;
-            if (header.value.len != policy.server.len ||
-                (policy.server.len != 0 &&
-                 __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len) != 0))
+            if (header.value.len.value() != policy.server.len.value() ||
+                (policy.server.len.value() != 0 &&
+                 __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len.value()) !=
+                     0))
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "connection", 10)) {
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "connection", 10)) {
             ++connection_count;
             static constexpr char kKeepAlive[] = "keep-alive";
             static constexpr char kClose[] = "close";
@@ -302,7 +308,7 @@ inline bool complete_content_length_parsed_header_matches(
             const u32 expected_len = c.response_read_deadline_upload.downstream_close
                                          ? sizeof(kClose) - 1u
                                          : sizeof(kKeepAlive) - 1u;
-            if (header.value.len != expected_len ||
+            if (header.value.len.value() != expected_len ||
                 __builtin_memcmp(header.value.ptr, expected, expected_len) != 0)
                 return false;
         }
@@ -312,9 +318,9 @@ inline bool complete_content_length_parsed_header_matches(
     return true;
 }
 
-inline bool complete_content_length_pinned_header_matches(
+[[nodiscard]] inline bool complete_content_length_pinned_header_matches(
     const Connection& c,
-    u32 declared_body,
+    i64 declared_body,
     CompleteContentLengthResponseClassification* out_classification = nullptr) {
     if (c.response_header_buf.data() == nullptr || c.response_header_buf.len() == 0) return false;
     HttpResponseParser parser;
@@ -329,12 +335,13 @@ inline bool complete_content_length_pinned_header_matches(
         c, parsed, declared_body, out_classification);
 }
 
-inline bool complete_content_length_raw_origin_matches_pinned(
+[[nodiscard]] inline bool complete_content_length_raw_origin_matches_pinned(
     const Connection& c,
-    u32 raw_header_end,
-    u32 declared_body,
+    i64 raw_header_end,
+    i64 declared_body,
     CompleteContentLengthResponseClassification* out_classification = nullptr) {
-    if (raw_header_end == 0 || raw_header_end > c.upstream_recv_buf.len() ||
+    if (raw_header_end <= 0 || raw_header_end > c.upstream_recv_buf.len() ||
+        raw_header_end > UINT32_MAX || declared_body < 0 ||
         c.response_header_buf.data() == nullptr || c.response_header_buf.len() == 0)
         return false;
 
@@ -342,7 +349,10 @@ inline bool complete_content_length_raw_origin_matches_pinned(
     ParsedResponse raw;
     raw_parser.reset();
     raw.reset();
-    if (raw_parser.parse(c.upstream_recv_buf.data(), raw_header_end, &raw) !=
+    range_int<0, __int128_t{UINT32_MAX} + 1> raw_header_end_bounded;
+    if (!raw_header_end_bounded.try_set(raw_header_end)) return false;
+    const u32 raw_header_end_u32 = raw_header_end_bounded.to<u32>();
+    if (raw_parser.parse(c.upstream_recv_buf.data(), raw_header_end_u32, &raw) !=
             ParseStatus::Complete ||
         raw_parser.header_end != raw_header_end || raw.version != HttpVersion::Http11 ||
         raw.status_code != c.resp_status || raw.content_length_count != 1 ||
@@ -359,9 +369,10 @@ inline bool complete_content_length_raw_origin_matches_pinned(
         pinned_parser.header_end != c.response_header_buf.len() ||
         pinned.version != HttpVersion::Http11 ||
         !complete_content_length_parsed_header_matches(c, pinned, declared_body) ||
-        raw.status_code != pinned.status_code || raw.reason.len != pinned.reason.len ||
-        (raw.reason.len != 0 &&
-         __builtin_memcmp(raw.reason.ptr, pinned.reason.ptr, raw.reason.len) != 0))
+        raw.status_code != pinned.status_code ||
+        raw.reason.len.value() != pinned.reason.len.value() ||
+        (raw.reason.len.value() != 0 &&
+         __builtin_memcmp(raw.reason.ptr, pinned.reason.ptr, raw.reason.len.value()) != 0))
         return false;
     const CompleteContentLengthResponseClassification raw_classification =
         classify_complete_content_length_response(raw);
@@ -385,10 +396,10 @@ inline bool complete_content_length_raw_origin_matches_pinned(
             ? pinned_content_type.count == 0
             : raw_content_type.count == pinned_content_type.count &&
                   (raw_content_type.count == 0 ||
-                   (raw_content_type.value.len == pinned_content_type.value.len &&
+                   (raw_content_type.value.len.value() == pinned_content_type.value.len.value() &&
                     __builtin_memcmp(raw_content_type.value.ptr,
                                      pinned_content_type.value.ptr,
-                                     raw_content_type.value.len) == 0));
+                                     raw_content_type.value.len.value()) == 0));
     if (!content_type_matches) return false;
     if (out_classification != nullptr) *out_classification = raw_classification;
     return true;
@@ -432,10 +443,13 @@ inline bool request_connection_restates_default_persistence(const Connection& c)
 // Raw re-parse counterpart: accumulates one Connection field of a request that
 // the caller has already pinned to HTTP/1.1. Returns false once the fields can
 // no longer be the default persistence shape.
-inline bool request_connection_field_restates_default_persistence(const Header& header,
-                                                                  u32* connection_count) {
-    return ++*connection_count == 1 &&
-           http_connection_value_is_exact_keep_alive(header.value.ptr, header.value.len);
+[[nodiscard]] inline bool request_connection_field_restates_default_persistence(
+    const Header& header, decltype(ParsedRequest::header_count)* connection_count) {
+    if (*connection_count != 0 ||
+        !http_connection_value_is_exact_keep_alive(header.value.ptr, header.value.len.value()))
+        return false;
+    *connection_count = 1;
+    return true;
 }
 
 inline bool response_read_deadline_default_persistence_is_stable(const Connection& c) {
@@ -809,7 +823,7 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
         timeout.version != ForwardFailurePolicyVersion::Http11 || timeout.status_code != 504 ||
         timeout.connection != ForwardFailurePolicyConnection::Request ||
         timeout.head_mode != FailurePolicyHeadMode::SuppressBody ||
-        timeout.body.len != c.http1_prebuilt_body_len || !c.response_policy_suppress_body ||
+        timeout.body.len.value() != c.http1_prebuilt_body_len || !c.response_policy_suppress_body ||
         !c.failure_policy_suppress_body)
         return false;
     HttpResponseParser parser;
@@ -819,9 +833,10 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
     if (parser.parse(c.response_header_buf.data(), c.response_header_buf.len(), &parsed) !=
             ParseStatus::Complete ||
         parser.header_end != c.http1_prebuilt_header_end || parsed.version != HttpVersion::Http11 ||
-        parsed.status_code != 504 || parsed.reason.len != timeout.reason.len ||
-        (timeout.reason.len != 0 &&
-         __builtin_memcmp(parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len) != 0) ||
+        parsed.status_code != 504 || parsed.reason.len.value() != timeout.reason.len.value() ||
+        (timeout.reason.len.value() != 0 &&
+         __builtin_memcmp(parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len.value()) !=
+             0) ||
         parsed.content_length_count != 1 || parsed.content_length != c.http1_prebuilt_body_len ||
         parsed.chunked || parsed.headers_truncated ||
         parser.header_end != c.response_header_buf.len())
@@ -832,27 +847,31 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
     u32 connection_count = 0;
     for (u32 i = 0; i < parsed.header_count; ++i) {
         const Header& header = parsed.headers[i];
-        if (http_header_name_eq_ci(header.name.ptr, header.name.len, "server", 6)) {
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "server", 6)) {
             ++server_count;
-            if (header.value.len != timeout.server.len ||
-                (timeout.server.len != 0 &&
-                 __builtin_memcmp(header.value.ptr, timeout.server.ptr, timeout.server.len) != 0))
+            if (header.value.len.value() != timeout.server.len.value() ||
+                (timeout.server.len.value() != 0 &&
+                 __builtin_memcmp(
+                     header.value.ptr, timeout.server.ptr, timeout.server.len.value()) != 0))
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "date", 4)) {
+        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "date", 4)) {
             ++date_count;
             if (!response_read_deadline_http_date_is_normalized(header.value)) return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "content-type", 12)) {
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "content-type", 12)) {
             ++content_type_count;
-            if (header.value.len != timeout.content_type.len ||
-                (timeout.content_type.len != 0 &&
-                 __builtin_memcmp(
-                     header.value.ptr, timeout.content_type.ptr, timeout.content_type.len) != 0))
+            if (header.value.len.value() != timeout.content_type.len.value() ||
+                (timeout.content_type.len.value() != 0 &&
+                 __builtin_memcmp(header.value.ptr,
+                                  timeout.content_type.ptr,
+                                  timeout.content_type.len.value()) != 0))
                 return false;
-        } else if (http_header_name_eq_ci(header.name.ptr, header.name.len, "connection", 10)) {
+        } else if (http_header_name_eq_ci(
+                       header.name.ptr, header.name.len.value(), "connection", 10)) {
             ++connection_count;
             const char* expected = c.keep_alive && c.req_client_keep_alive ? "keep-alive" : "close";
             const u32 expected_len = c.keep_alive && c.req_client_keep_alive ? 10u : 5u;
-            if (header.value.len != expected_len ||
+            if (header.value.len.value() != expected_len ||
                 __builtin_memcmp(header.value.ptr, expected, expected_len) != 0)
                 return false;
         }
@@ -1037,8 +1056,8 @@ inline bool response_read_deadline_fixed_upload_materialization_is_stable(
     bool allow_retired_episode = false) {
     const RouteConfig* cfg = c.request_config;
     if (cfg == nullptr || !cfg->policy_bundle_id_is_valid(bundle_id) ||
-        cfg->policy_bundles[static_cast<u16>(static_cast<i64>(bundle_id) - 1)].response_buffering !=
-            buffering ||
+        cfg->policy_bundles[wrapping_sub(range_int{bundle_id}.template to<u16>(), u16{1})]
+                .response_buffering != buffering ||
         !response_read_deadline_fixed_upload_profile_method_admitted(
             profile, c.req_method, buffering) ||
         proof.handler_generation == 0 || proof.handler_generation != c.handler_gen ||
@@ -1049,13 +1068,15 @@ inline bool response_read_deadline_fixed_upload_materialization_is_stable(
         proof.request_policy_id != c.request_policy_id || proof.route_fn == nullptr ||
         proof.raw_header_end == 0 || proof.raw_content_length == 0 ||
         proof.raw_total_length <= proof.raw_header_end ||
-        proof.raw_content_length != static_cast<u64>(static_cast<i64>(proof.raw_total_length) -
-                                                     static_cast<i64>(proof.raw_header_end)) ||
+        proof.raw_content_length !=
+            (range_int{proof.raw_total_length} - range_int{proof.raw_header_end})
+                .max(range_int<0, 1>{})
+                .to_u64() ||
         proof.rewritten_header_end == 0 ||
         proof.rewritten_total_length <= proof.rewritten_header_end ||
-        static_cast<u64>(static_cast<i64>(proof.rewritten_total_length) -
-                         static_cast<i64>(proof.rewritten_header_end)) !=
-            proof.raw_content_length ||
+        (range_int{proof.rewritten_total_length} - range_int{proof.rewritten_header_end})
+                .max(range_int<0, 1>{})
+                .to_u64() != proof.raw_content_length ||
         proof.expected_upload_length != proof.rewritten_total_length ||
         !valid_upstream_episode(proof.upload_episode) ||
         (proof.upload_episode != c.upstream_episode &&
@@ -1142,7 +1163,8 @@ inline bool fixed_upload_head_success_proof_is_stable(
         !response_read_deadline_fixed_upload_materialization_is_stable(
             c, proof, profile, true, bundle_id, route_method, buffering, allow_retired_episode))
         return false;
-    const auto& bundle = config->policy_bundles[static_cast<u16>(static_cast<i64>(bundle_id) - 1)];
+    const auto& bundle =
+        config->policy_bundles[wrapping_sub(range_int{bundle_id}.template to<u16>(), u16{1})];
     if (bundle.response_buffering != buffering ||
         bundle.response_policy_id != c.response_policy_id ||
         bundle.failure_policy_id != c.failure_policy_id ||
@@ -1152,13 +1174,14 @@ inline bool fixed_upload_head_success_proof_is_stable(
         !config->failure_policy_id_is_valid(bundle.failure_policy_id) ||
         !config->timeout_failure_policy_id_is_valid(bundle.timeout_failure_policy_id))
         return false;
-    const auto& response =
-        config
-            ->response_policies[static_cast<u16>(static_cast<i64>(bundle.response_policy_id) - 1)];
-    const auto& failure =
-        config->failure_policies[static_cast<u16>(static_cast<i64>(bundle.failure_policy_id) - 1)];
-    const auto& timeout = config->failure_policies[static_cast<u16>(
-        static_cast<i64>(bundle.timeout_failure_policy_id) - 1)];
+    const auto& response = config->response_policies[wrapping_sub(
+        range_int{bundle.response_policy_id}.template to<u16>(), u16{1})];
+    const auto& failure = config->failure_policies[wrapping_sub(
+        range_int{bundle.failure_policy_id}.template to<u16>(), u16{1})];
+    u16 timeout_index = 0;
+    if (!(range_int{bundle.timeout_failure_policy_id} - range_int<1, 2>{}).to(&timeout_index))
+        return false;
+    const auto& timeout = config->failure_policies[timeout_index];
     if (!admitted_response_policy_valid(response) ||
         !admitted_forward_failure_policy_valid(failure) ||
         !admitted_forward_timeout_failure_policy_valid(timeout) ||
@@ -1370,8 +1393,8 @@ inline bool response_read_deadline_coalesced_get_phase1_prebuilt_stash_is_stable
                method,
                route_method) &&
            c.pipeline_stash_len != 0 && c.send_buf.len() == c.pipeline_stash_len &&
-           static_cast<i64>(c.recv_buf.len()) <=
-               static_cast<i64>(c.recv_buf.capacity()) - static_cast<i64>(c.pipeline_stash_len);
+           range_int{c.recv_buf.len()}.template to<i64>() <=
+               c.recv_buf.capacity() - range_int{c.pipeline_stash_len}.template to<i64>();
 }
 
 inline bool response_read_deadline_coalesced_get_phase1_stash_is_stable(
@@ -1381,8 +1404,8 @@ inline bool response_read_deadline_coalesced_get_phase1_stash_is_stable(
     if (!response_read_deadline_coalesced_get_phase1_proof_is_stable(
             c, proof, allow_retired_episode) ||
         c.pipeline_stash_len == 0 || c.send_buf.len() != c.pipeline_stash_len ||
-        static_cast<i64>(c.recv_buf.len()) >
-            static_cast<i64>(c.recv_buf.capacity()) - static_cast<i64>(c.pipeline_stash_len))
+        range_int{c.recv_buf.len()}.template to<i64>() >
+            c.recv_buf.capacity() - range_int{c.pipeline_stash_len}.template to<i64>())
         return false;
     return true;
 }
@@ -1811,6 +1834,16 @@ inline bool response_read_deadline_tls_output_is_settled(const Connection& c) {
 inline bool response_read_deadline_owner_is_stable(const Connection& c,
                                                    Connection::Callback expected_upstream_recv,
                                                    ResponseReadDeadlineOwnerPhase phase) {
+    if (c.response_read_deadline_progress_bytes < 0 ||
+        c.response_read_deadline_post_commit_raw_header_end < 0 ||
+        c.response_read_deadline_post_commit_declared_body < 0 ||
+        c.response_read_deadline_post_commit_origin_received < 0 ||
+        c.response_read_deadline_post_commit_downstream_submitted < 0 ||
+        c.response_read_deadline_post_commit_downstream_completed < 0 ||
+        c.response_read_deadline_post_commit_inflight_body < 0 ||
+        c.response_read_deadline_post_commit_release_target < 0 ||
+        c.response_read_deadline_post_commit_send_body < 0)
+        return false;
     const RouteConfig* cfg = c.request_config;
     const u16 bundle_id = c.response_read_deadline_bundle_id;
     if (cfg == nullptr || c.response_read_deadline_profile == ResponseReadDeadlineProfile::None ||
@@ -1991,17 +2024,20 @@ inline bool response_read_deadline_owner_is_stable(const Connection& c,
           c.response_read_deadline_method == static_cast<u8>(LogHttpMethod::Get))) &&
         response_read_deadline_route_method_matches(c.response_read_deadline_method,
                                                     c.response_read_deadline_route_method) &&
-        c.response_read_deadline_post_commit_declared_body != 0 &&
-        c.response_read_deadline_post_commit_raw_header_end != 0 &&
+        c.response_read_deadline_post_commit_declared_body > 0 &&
+        c.response_read_deadline_post_commit_raw_header_end > 0 &&
         c.response_read_deadline_post_commit_origin_received <=
             c.response_read_deadline_post_commit_declared_body &&
         c.response_read_deadline_post_commit_downstream_completed <=
             c.response_read_deadline_post_commit_downstream_submitted &&
         c.response_read_deadline_post_commit_downstream_submitted <=
             c.response_read_deadline_post_commit_origin_received &&
-        static_cast<i64>(c.response_read_deadline_post_commit_inflight_body) <=
-            static_cast<i64>(c.response_read_deadline_post_commit_downstream_submitted) -
-                static_cast<i64>(c.response_read_deadline_post_commit_downstream_completed);
+        c.response_read_deadline_post_commit_inflight_body >= 0 &&
+        c.response_read_deadline_post_commit_downstream_completed >= 0 &&
+        c.response_read_deadline_post_commit_downstream_submitted >= 0 &&
+        c.response_read_deadline_post_commit_inflight_body <=
+            c.response_read_deadline_post_commit_downstream_submitted -
+                c.response_read_deadline_post_commit_downstream_completed;
     if (post_commit && !post_commit_owner) return false;
     if (complete_buffering && !bodyless_post_commit && !fixed_upload_post_commit) return false;
     if (complete_buffering) {
@@ -2287,9 +2323,9 @@ inline bool fixed_upload_head_after_host_precise_progress_is_stable(
 // length. While the combined owner is live, these bytes must still match the
 // retained origin body; the Buffer length intentionally remains header-only.
 inline bool response_read_deadline_combined_send_frame_is_stable(const Connection& c) {
-    const u32 header_len = c.response_header_buf.len();
-    const u32 body_len = c.response_read_deadline_post_commit_declared_body;
-    const u32 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
+    const auto header_len = range_int{c.response_header_buf.len()};
+    const i64 body_len = c.response_read_deadline_post_commit_declared_body;
+    const i64 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
     if (c.response_read_deadline_post_commit_phase !=
             ResponseReadDeadlinePostCommitPhase::CombinedSend ||
         !forward_response_buffering_uses_content_length_machinery(
@@ -2297,19 +2333,23 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
         c.response_read_deadline_state != ResponseReadDeadlineState::BodyComplete ||
         c.response_read_deadline_post_commit_response_class !=
             CompleteContentLengthResponseClass::BoundedPositiveBody ||
-        header_len == 0 || body_len == 0 || c.response_header_buf.data() == nullptr ||
-        c.upstream_recv_buf.data() == nullptr || header_len > c.response_header_buf.capacity() ||
-        static_cast<i64>(body_len) >
-            static_cast<i64>(c.response_header_buf.capacity()) - static_cast<i64>(header_len) ||
-        raw_header_end == 0 || raw_header_end > c.upstream_recv_buf.capacity() ||
-        static_cast<i64>(body_len) >
-            static_cast<i64>(c.upstream_recv_buf.capacity()) - static_cast<i64>(raw_header_end))
+        header_len == 0 || body_len <= 0 || raw_header_end <= 0 ||
+        c.response_header_buf.data() == nullptr || c.upstream_recv_buf.data() == nullptr ||
+        header_len > c.response_header_buf.capacity() ||
+        body_len > c.response_header_buf.capacity() - header_len.value() || raw_header_end == 0 ||
+        raw_header_end > c.upstream_recv_buf.capacity() ||
+        body_len > c.upstream_recv_buf.capacity() - (raw_header_end))
         return false;
 
-    const u32 send_len =
-        static_cast<u32>(static_cast<i64>(header_len) + static_cast<i64>(body_len));
-    const u32 retained_len =
-        static_cast<u32>(static_cast<i64>(raw_header_end) + static_cast<i64>(body_len));
+    const i64 send_len_i64 = header_len.value() + body_len;
+    const i64 retained_len_i64 = raw_header_end + body_len;
+    if (send_len_i64 > UINT32_MAX || retained_len_i64 > UINT32_MAX) return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> send_len_bounded;
+    range_int<0, __int128_t{UINT32_MAX} + 1> retained_len_bounded;
+    if (!send_len_bounded.try_set(send_len_i64) || !retained_len_bounded.try_set(retained_len_i64))
+        return false;
+    const u32 send_len = send_len_bounded.to<u32>();
+    const u32 retained_len = retained_len_bounded.to<u32>();
     return c.response_read_deadline_post_commit_origin_received == body_len &&
            c.response_read_deadline_post_commit_send_body == body_len &&
            c.response_read_deadline_post_commit_downstream_submitted == body_len &&
@@ -2327,12 +2367,22 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
            c.response_read_deadline_send_upstream_episode ==
                c.response_read_deadline_post_commit_episode &&
            c.response_read_deadline_send_owner_generation != 0 &&
-           __builtin_memcmp(c.response_header_buf.data() + static_cast<i64>(header_len),
+           __builtin_memcmp(c.response_header_buf.data() + header_len.index(),
                             c.upstream_recv_buf.data() + static_cast<i64>(raw_header_end),
                             body_len) == 0;
 }
 
 inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
+    if (c.response_read_deadline_progress_bytes < 0 ||
+        c.response_read_deadline_post_commit_raw_header_end < 0 ||
+        c.response_read_deadline_post_commit_declared_body < 0 ||
+        c.response_read_deadline_post_commit_origin_received < 0 ||
+        c.response_read_deadline_post_commit_downstream_submitted < 0 ||
+        c.response_read_deadline_post_commit_downstream_completed < 0 ||
+        c.response_read_deadline_post_commit_inflight_body < 0 ||
+        c.response_read_deadline_post_commit_release_target < 0 ||
+        c.response_read_deadline_post_commit_send_body < 0)
+        return false;
     const RouteConfig* cfg = c.request_config;
     const u16 bundle_id = c.response_read_deadline_bundle_id;
     const bool complete_buffering = forward_response_buffering_uses_content_length_machinery(
@@ -2383,24 +2433,20 @@ inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
         !episode_stable || !profile_stable || c.response_read_deadline_method != c.req_method ||
         !response_read_deadline_route_method_matches(c.req_method,
                                                      c.response_read_deadline_route_method) ||
-        c.response_read_deadline_post_commit_raw_header_end == 0 ||
-        c.response_read_deadline_post_commit_declared_body == 0 ||
+        c.response_read_deadline_post_commit_raw_header_end <= 0 ||
+        c.response_read_deadline_post_commit_declared_body <= 0 ||
         c.response_read_deadline_post_commit_raw_header_end > c.upstream_recv_buf.capacity() ||
-        c.response_read_deadline_post_commit_declared_body >
-            (complete_buffering
-                 ? ResponseBodyChain::kMaxBody
-                 : static_cast<u32>(
-                       static_cast<i64>(c.upstream_recv_buf.capacity()) -
-                       static_cast<i64>(c.response_read_deadline_post_commit_raw_header_end))) ||
+        (complete_buffering &&
+         c.response_read_deadline_post_commit_declared_body > ResponseBodyChain::kMaxBody) ||
         c.response_read_deadline_post_commit_origin_received >
             c.response_read_deadline_post_commit_declared_body ||
         c.response_read_deadline_post_commit_downstream_completed >
             c.response_read_deadline_post_commit_downstream_submitted ||
         c.response_read_deadline_post_commit_downstream_submitted >
             c.response_read_deadline_post_commit_origin_received ||
-        static_cast<i64>(c.response_read_deadline_post_commit_inflight_body) >
-            static_cast<i64>(c.response_read_deadline_post_commit_downstream_submitted) -
-                static_cast<i64>(c.response_read_deadline_post_commit_downstream_completed) ||
+        c.response_read_deadline_post_commit_inflight_body >
+            c.response_read_deadline_post_commit_downstream_submitted -
+                c.response_read_deadline_post_commit_downstream_completed ||
         c.protocol != ConnProtocol::Http11 ||
         (c.tls_active && !response_read_deadline_tls_complete_get_profile_is_stable(c)) ||
         c.h2 != nullptr || c.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
@@ -2524,24 +2570,24 @@ inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
     // mutating only the terminal selector.  Keep these checks active after
     // raw-header consumption as well as at HeaderSend.
     if (!collecting && complete_buffering) {
-        const u32 selected = c.response_read_deadline_post_commit_send_body;
-        const u32 submitted = c.response_read_deadline_post_commit_downstream_submitted;
-        const u32 completed = c.response_read_deadline_post_commit_downstream_completed;
-        const u32 inflight = c.response_read_deadline_post_commit_inflight_body;
-        const u32 header_len = c.response_header_buf.len();
-        if (submitted > selected || completed > submitted ||
-            static_cast<i64>(inflight) >
-                static_cast<i64>(submitted) - static_cast<i64>(completed) ||
+        const i64 selected = c.response_read_deadline_post_commit_send_body;
+        const i64 submitted = c.response_read_deadline_post_commit_downstream_submitted;
+        const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+        const i64 inflight = c.response_read_deadline_post_commit_inflight_body;
+        const i64 declared = c.response_read_deadline_post_commit_declared_body;
+        const i64 header_len = c.response_header_buf.len();
+        if (selected < 0 || submitted < 0 || completed < 0 || inflight < 0 || declared < 0 ||
+            completed > submitted || submitted > selected || submitted > declared ||
+            selected > declared || inflight > submitted - completed ||
             selected > c.response_read_deadline_post_commit_origin_received ||
             c.resp_body_mode != BodyMode::ContentLength || c.resp_body_sent < header_len ||
-            static_cast<i64>(c.resp_body_sent) - static_cast<i64>(header_len) != submitted ||
-            c.resp_body_remaining !=
-                (c.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded
-                     ? static_cast<u32>(
-                           static_cast<i64>(c.response_read_deadline_post_commit_declared_body) -
-                           static_cast<i64>(submitted))
-                     : static_cast<u32>(static_cast<i64>(selected) - static_cast<i64>(submitted))))
+            c.resp_body_sent - header_len != submitted)
             return false;
+        const i64 remaining =
+            c.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded
+                ? declared - submitted
+                : selected - submitted;
+        if (c.resp_body_remaining != remaining) return false;
         if (selected == 0 &&
             c.response_read_deadline_buffering != ForwardResponseBufferingMode::Bounded) {
             if (submitted != 0 || completed != 0 || inflight != 0 ||

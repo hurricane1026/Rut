@@ -279,17 +279,19 @@ TEST(password_gateway, terminal_handler_abandons_pending_task) {
 
 TEST(password_gateway, generation_change_and_deadline_are_not_replaceable) {
     PasswordGateway gateway;
+    using ClockMs = PasswordRequest::ClockMs;
     REQUIRE(gateway.start().has_value());
-    CHECK(gateway.verify(1, 0, lit_str("password"), kRecord, 10, 100).status ==
+    CHECK(gateway.verify(1, 0, lit_str("password"), kRecord, ClockMs::constant<10>(), 100).status ==
           PasswordRequestStatus::Unavailable);
-    CHECK(gateway.verify(1, 1, lit_str("password"), kRecord, 10, 100).status ==
+    CHECK(gateway.verify(1, 1, lit_str("password"), kRecord, ClockMs::constant<10>(), 100).status ==
           PasswordRequestStatus::Pending);
-    CHECK(gateway.verify(1, 1, lit_str("changed"), kRecord, 110, 60000).status ==
-          PasswordRequestStatus::TimedOut);
+    CHECK(
+        gateway.verify(1, 1, lit_str("changed"), kRecord, ClockMs::constant<110>(), 60000).status ==
+        PasswordRequestStatus::TimedOut);
     CHECK(gateway.active_requests() == 0);
-    CHECK(gateway.verify(2, 1, lit_str("password"), kRecord, 10, 100).status ==
+    CHECK(gateway.verify(2, 1, lit_str("password"), kRecord, ClockMs::constant<10>(), 100).status ==
           PasswordRequestStatus::Pending);
-    CHECK(gateway.verify(2, 2, lit_str("wrong"), kRecord, 20, 100).status ==
+    CHECK(gateway.verify(2, 2, lit_str("wrong"), kRecord, ClockMs::constant<20>(), 100).status ==
           PasswordRequestStatus::Pending);
     CHECK(gateway.active_requests() == 1);
     gateway.cancel(2);
@@ -322,8 +324,9 @@ struct PasswordH2Client {
         memcpy(prologue, kClientPreface, kClientPrefaceLen);
         Http2Settings settings{};
         settings.set_defaults();
-        const u32 count =
-            kClientPrefaceLen + write_settings_frame(prologue + kClientPrefaceLen, settings);
+        const auto count = (range_constant<kClientPrefaceLen>() +
+                            write_settings_frame(prologue + kClientPrefaceLen, settings))
+                               .to<Http2WireFrameLength>();
         return send_all(fd, reinterpret_cast<const char*>(prologue), count);
     }
     bool send_request(u32 stream, Str path, Str password) {
@@ -343,10 +346,10 @@ struct PasswordH2Client {
                         return false;
                     hpack::Header headers[32];
                     u8 decoded[4096];
-                    u32 count = 0;
+                    i64 count = 0;
                     if (!hpack::decode_header_block(dynamic,
                                                     input + kFrameHeaderSize,
-                                                    header.length,
+                                                    header.length.value(),
                                                     decoded,
                                                     sizeof(decoded),
                                                     headers,
@@ -356,7 +359,7 @@ struct PasswordH2Client {
                     for (u32 i = 0; i < count; ++i) {
                         if (!headers[i].name.eq(lit_str(":status"))) continue;
                         const auto value = headers[i].value;
-                        if (value.len != 3) return false;
+                        if (value.len.value() != 3) return false;
                         for (u32 j = 0; j < 3; ++j)
                             if (value.ptr[j] < '0' || value.ptr[j] > '9') return false;
                         statuses[header.stream_id] =
@@ -364,7 +367,7 @@ struct PasswordH2Client {
                                              (value.ptr[1] - '0') * 10 + value.ptr[2] - '0');
                     }
                 }
-                const u32 consumed = kFrameHeaderSize + header.length;
+                const i64 consumed = kFrameHeaderSize + header.length.value();
                 memmove(input, input + consumed, used - consumed);
                 used -= consumed;
                 if (statuses[stream] != 0) return statuses[stream] == status;
@@ -399,7 +402,7 @@ void exercise_password_h2(rut::test::TestCase* _tc, PasswordServer<Loop>& server
     u32 count =
         PasswordH2Client::request(batch, sizeof(batch), 9, lit_str("/ok"), lit_str("password"));
     REQUIRE(count != 0);
-    count += write_rst_stream(batch + count, 9, Http2Error::Cancel);
+    count += write_rst_stream(batch + count, 9, Http2Error::Cancel).value();
     const u32 second = PasswordH2Client::request(
         batch + count, sizeof(batch) - count, 11, lit_str("/ok"), lit_str("wrong"));
     REQUIRE(second != 0);

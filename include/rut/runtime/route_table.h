@@ -2,11 +2,13 @@
 
 #include "core/expected.h"
 #include "rut/common/byte_span.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/failure_policy.h"
 #include "rut/common/forward_preflight.h"
 #include "rut/common/forward_target_transform.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/load_balance.h"
+#include "rut/common/range_int.h"
 #include "rut/common/redirect_policy.h"
 #include "rut/common/response_policy.h"
 #include "rut/common/route_host.h"
@@ -67,26 +69,30 @@ enum class RouteAction : u8 {
     JitHandler,  // invoke JIT-compiled handler, may yield for I/O/timer
 };
 
+using IPv4AddressBits = u32;  // RUT_32BIT: PROTOCOL Packed IPv4 address and mask bits.
+
 // Upstream target — one named backend that may resolve to several
 // address:port endpoints. Each forward site selects its load-balancing policy;
 // a single-endpoint upstream is just addr_count == 1.
 struct UpstreamTarget {
+    using NativeUpstreamSize = u32;  // RUT_32BIT: ABI Serialized native upstream sizes.
+
     static constexpr u32 kMaxUpstreamNameLen = 32;
     static constexpr u32 kMaxBackends = 8;  // endpoints per upstream (LB pool)
 
     struct sockaddr_in addrs[kMaxBackends];
-    u32 addr_count;
+    NativeUpstreamSize addr_count;
     // Nonempty only for a native artifact awaiting cold-start DNS resolution.
     char dns_host[254]{};
     u16 dns_port = 0;
     u16 weights[kMaxBackends]{1, 1, 1, 1, 1, 1, 1, 1};
     // Short name for logging/debugging (e.g., "api-v1")
     char name[kMaxUpstreamNameLen];
-    u32 name_len;
+    NativeUpstreamSize name_len;
     // Max concurrent in-flight proxied requests to this backend (0 = unlimited).
     // Enforced cluster-wide via the shared UpstreamConcurrency gauge; over the
     // cap the runtime answers 503 before connecting.
-    u32 max_inflight = 0;
+    NativeUpstreamSize max_inflight = 0;
     u8 failover_mask = 0;
     u8 minimum_healthy_weight_percent = 0;
     u8 connect_attempts = 3;
@@ -104,11 +110,11 @@ struct UpstreamTarget {
     bool hc_enabled = false;
     char hc_host[261]{};
     char hc_https_sni[254]{};
-    u32 hc_https_sni_len = 0;
+    NativeUpstreamSize hc_https_sni_len = 0;
     ActiveHealthHeaders hc_headers{};
-    u32 hc_host_len = 0;
+    NativeUpstreamSize hc_host_len = 0;
     char hc_path[64];
-    u32 hc_path_len = 0;
+    NativeUpstreamSize hc_path_len = 0;
     u32 hc_interval_ms = 0;
     u32 hc_unhealthy_interval_ms = 0;
     u8 hc_concurrency = 0;  // 0 retains the existing scheduling behavior
@@ -126,13 +132,13 @@ struct UpstreamTarget {
         if (addr_count == 0 || addr_count > kMaxBackends ||
             (static_cast<u32>(failover_mask) >> addr_count) != 0)
             return false;
-        for (u32 i = 0; i < addr_count; ++i)
-            for (u32 j = 0; j < i; ++j)
+        for (i64 i = 0; i < addr_count; ++i)
+            for (i64 j = 0; j < i; ++j)
                 if (addrs[i].sin_addr.s_addr == addrs[j].sin_addr.s_addr &&
                     addrs[i].sin_port == addrs[j].sin_port)
                     return false;
         bool regular = false, backup = false;
-        for (u32 i = 0; i < addr_count; ++i) {
+        for (i64 i = 0; i < addr_count; ++i) {
             if (weights[i] == 0) continue;
             if (failover_mask & (1u << i))
                 backup = true;
@@ -153,7 +159,7 @@ struct UpstreamTarget {
 
     // Append a backend endpoint from IP (host order) + port (host order).
     // Returns false if the backend list is full.
-    bool add_addr(u32 ip, u16 port) {
+    [[nodiscard]] bool add_addr(IPv4AddressBits ip, u16 port) {
         if (addr_count >= kMaxBackends) return false;
         weights[addr_count] = 1;
         struct sockaddr_in& a = addrs[addr_count++];
@@ -165,14 +171,17 @@ struct UpstreamTarget {
     }
 
     // Reset to a single backend endpoint (clears any existing list).
-    void set_addr(u32 ip, u16 port) {
+    void set_addr(IPv4AddressBits ip, u16 port) {
         addr_count = 0;
-        add_addr(ip, port);
+        [[maybe_unused]] const bool installed = add_addr(ip, port);
     }
 };
 
 // Single route entry: matches method + path prefix → action.
 struct RouteEntry {
+    using NativeRouteSize = u32;  // RUT_32BIT: ABI Serialized native RouteEntry lengths and limits.
+    using NativeWsPolicyCount = u32;  // RUT_32BIT: ABI Serialized native RouteEntry layout.
+
     static constexpr u32 kMaxPathLen = 128;
 
     char host[254]{};
@@ -180,7 +189,7 @@ struct RouteEntry {
 
     // Match criteria
     char path[kMaxPathLen];  // path prefix (e.g., "/api/v1/")
-    u32 path_len;
+    NativeRouteSize path_len;
     u8 method;  // route method key: 0 = any, 1..9 = full HTTP method
 
     // Action
@@ -204,7 +213,7 @@ struct RouteEntry {
     // Per-route client-send byte rate (bytes/sec, 0 = unlimited). The runtime
     // paces the response so it isn't sent faster than this.
     u32 throttle_down_bps = 0;
-    u32 request_body_limit = 0;
+    NativeRouteSize request_body_limit = 0;
     u32 http_cache_ttl = 0;
     // WebSocket TERMINATE mode (Proxy or guarded JIT routes). When `ws_terminate` is set, a 101
     // upgrade enters frame-inspection mode instead of the raw passthrough tunnel: each
@@ -214,15 +223,15 @@ struct RouteEntry {
     WsMessageHandlerFn ws_frame_handler = nullptr;
     WsMessageHandlerFn ws_open_handler = nullptr;
     WsMessageHandlerFn ws_close_handler = nullptr;
-    u32 ws_max_message_size = 0;
+    NativeRouteSize ws_max_message_size = 0;
     Str ws_subprotocol{};  // empty = optional negotiation; otherwise required exact token
     // RFC 6455 status the handler's `message.close(code)` verdict puts on the wire (1000 default).
     WsClosePolicy ws_close_policies[kWsMaxClosePolicies]{};
-    u32 ws_close_policy_count = 0;
+    NativeWsPolicyCount ws_close_policy_count = 0;
     Str ws_close_reason{};
     u16 ws_close_code = 1000;
     WsTextRewrite ws_forward_texts[kWsMaxForwardTexts]{};
-    u32 ws_forward_text_count = 0;
+    NativeWsPolicyCount ws_forward_text_count = 0;
     WsTextRewrite ws_forward_text{};  // immutable replacement for ForwardText verdicts
     // Nonzero only for the bounded static direct-forward timeout preflight.
     // Resolves through the same pinned RouteConfig as this RouteEntry.
@@ -230,46 +239,67 @@ struct RouteEntry {
     u16 preflight_forward_policy_bundle_id = 0;
 };
 
-inline u64 rate_limit_id_mix(u64 hash, const void* data, u32 len) {
+[[nodiscard]] inline u64 rate_limit_id_mix(u64 hash, const void* data, i64 len) {
     const auto* bytes = static_cast<const u8*>(data);
-    for (u32 i = 0; i < len; i++) {
+    for (i64 i = 0; i < len; i++) {
         hash ^= bytes[i];
         hash *= 1099511628211ull;
     }
     return hash;
 }
 
-inline u64 rate_limit_id_mix_u32(u64 hash, u32 value) {
+using RateLimitHashWord = u32;  // RUT_32BIT: ABI stable legacy rate-limit identity bytes.
+[[nodiscard]] inline u64 rate_limit_id_mix_u32(u64 hash, RateLimitHashWord value) {
     return rate_limit_id_mix(hash, &value, sizeof(value));
 }
 
-inline u8 rate_limit_header_name_lower(u8 c) {
-    return (c >= 'A' && c <= 'Z') ? static_cast<u8>(static_cast<i64>(c) + ('a' - 'A')) : c;
+[[nodiscard]] inline u64 rate_limit_id_mix_u64_le(u64 hash, u64 value) {
+    for (i64 i = 0; i < 8; i++) {
+        const u8 encoded = bounded_remainder<256>(value).to<u8>();
+        hash = rate_limit_id_mix(hash, &encoded, 1);
+        value >>= 8;
+    }
+    return hash;
 }
 
-inline bool rate_limit_rule_identity_equal(const RateLimitRule& lhs, const RateLimitRule& rhs) {
+[[nodiscard]] inline bool rate_limit_nonnegative_u64(i64 value, u64* out) {
+    if (out == nullptr || value < 0) return false;
+    range_int<0> checked;
+    if (!checked.try_set(value)) return false;
+    *out = checked.to_u64();
+    return true;
+}
+
+inline u8 rate_limit_header_name_lower(u8 c) {
+    range_int<'A', 'Z' + 1> uppercase;
+    if (uppercase.try_set(c)) return (uppercase + range_int<'a' - 'A', 'a' - 'A' + 1>{}).to<u8>();
+    return c;
+}
+
+[[nodiscard]] inline bool rate_limit_rule_identity_equal(const RateLimitRule& lhs,
+                                                         const RateLimitRule& rhs) {
     if (lhs.max != rhs.max || lhs.window_sec != rhs.window_sec || lhs.burst != rhs.burst ||
         lhs.scope != rhs.scope || lhs.emit_interval_us != rhs.emit_interval_us ||
         lhs.tau_us != rhs.tau_us || lhs.key.count != rhs.key.count)
         return false;
-    for (u32 i = 0; i < lhs.key.count; i++) {
+    for (i64 i = 0; i < lhs.key.count; i++) {
         const auto& a = lhs.key.comps[i];
         const auto& b = rhs.key.comps[i];
         if (a.kind != b.kind || a.name_len != b.name_len) return false;
-        for (u32 j = 0; j < a.name_len; j++) {
+        for (i64 j = 0; j < a.name_len; j++) {
             const u8 lhs = a.kind == RateLimitKeyKind::Header
-                               ? rate_limit_header_name_lower(static_cast<u8>(a.name[j]))
-                               : static_cast<u8>(a.name[j]);
+                               ? rate_limit_header_name_lower(byte_value(a.name[j]))
+                               : byte_value(a.name[j]);
             const u8 rhs = b.kind == RateLimitKeyKind::Header
-                               ? rate_limit_header_name_lower(static_cast<u8>(b.name[j]))
-                               : static_cast<u8>(b.name[j]);
+                               ? rate_limit_header_name_lower(byte_value(b.name[j]))
+                               : byte_value(b.name[j]);
             if (lhs != rhs) return false;
         }
     }
     return true;
 }
 
-inline u64 rate_limit_route_id(const RouteEntry& route) {
+[[nodiscard]] inline u64 rate_limit_route_id(const RouteEntry& route) {
     u64 hash = 14695981039346656037ull;
     const u8 version = 1;
     hash = rate_limit_id_mix(hash, &version, sizeof(version));
@@ -283,26 +313,51 @@ inline u64 rate_limit_route_id(const RouteEntry& route) {
     return hash == 0 ? 1 : hash;
 }
 
-inline u64 rate_limit_rule_id(u64 route_id, const RateLimitRule& rule, u32 duplicate_rank) {
+[[nodiscard]] inline u64 rate_limit_rule_id(u64 route_id,
+                                            const RateLimitRule& rule,
+                                            RateLimitHashWord duplicate_rank) {
+    if (rule.max < 0 || rule.window_sec < 0 || rule.burst < 0) return 0;
     u64 hash = route_id;
-    const u8 domain = 2;
+    const bool legacy = rule.max >= 0 && rule.max <= UINT32_MAX && rule.window_sec >= 0 &&
+                        rule.window_sec <= UINT32_MAX && rule.burst >= 0 &&
+                        rule.burst <= UINT32_MAX;
+    const u8 domain = legacy ? 2 : 3;
     hash = rate_limit_id_mix(hash, &domain, sizeof(domain));
-    hash = rate_limit_id_mix_u32(hash, rule.max);
-    hash = rate_limit_id_mix_u32(hash, rule.window_sec);
-    hash = rate_limit_id_mix_u32(hash, rule.burst);
+    if (legacy) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> max;
+        range_int<0, __int128_t{UINT32_MAX} + 1> window_sec;
+        range_int<0, __int128_t{UINT32_MAX} + 1> burst;
+        if (!max.try_set(rule.max) || !window_sec.try_set(rule.window_sec) ||
+            !burst.try_set(rule.burst))
+            return 0;
+        hash = rate_limit_id_mix_u32(hash, max.to<u32>());
+        hash = rate_limit_id_mix_u32(hash, window_sec.to<u32>());
+        hash = rate_limit_id_mix_u32(hash, burst.to<u32>());
+    } else {
+        u64 max_u64 = 0;
+        u64 window_u64 = 0;
+        u64 burst_u64 = 0;
+        if (!rate_limit_nonnegative_u64(rule.max, &max_u64) ||
+            !rate_limit_nonnegative_u64(rule.window_sec, &window_u64) ||
+            !rate_limit_nonnegative_u64(rule.burst, &burst_u64))
+            return 0;
+        hash = rate_limit_id_mix_u64_le(hash, max_u64);
+        hash = rate_limit_id_mix_u64_le(hash, window_u64);
+        hash = rate_limit_id_mix_u64_le(hash, burst_u64);
+    }
     const u8 scope = static_cast<u8>(rule.scope);
     hash = rate_limit_id_mix(hash, &scope, sizeof(scope));
     hash = rate_limit_id_mix(hash, &rule.emit_interval_us, sizeof(rule.emit_interval_us));
     hash = rate_limit_id_mix(hash, &rule.tau_us, sizeof(rule.tau_us));
     hash = rate_limit_id_mix(hash, &rule.key.count, sizeof(rule.key.count));
-    for (u32 i = 0; i < rule.key.count; i++) {
+    for (i64 i = 0; i < rule.key.count; i++) {
         const auto& component = rule.key.comps[i];
         const u8 kind = static_cast<u8>(component.kind);
         hash = rate_limit_id_mix(hash, &kind, sizeof(kind));
         hash = rate_limit_id_mix(hash, &component.name_len, sizeof(component.name_len));
         if (component.kind == RateLimitKeyKind::Header) {
-            for (u32 j = 0; j < component.name_len; j++) {
-                const u8 c = rate_limit_header_name_lower(static_cast<u8>(component.name[j]));
+            for (i64 j = 0; j < component.name_len; j++) {
+                const u8 c = rate_limit_header_name_lower(byte_value(component.name[j]));
                 hash = rate_limit_id_mix(hash, &c, sizeof(c));
             }
         } else {
@@ -313,13 +368,14 @@ inline u64 rate_limit_rule_id(u64 route_id, const RateLimitRule& rule, u32 dupli
     return hash == 0 ? 1 : hash;
 }
 
-inline bool rate_limit_route_shape_valid(const RouteEntry& route) {
+[[nodiscard]] inline bool rate_limit_route_shape_valid(const RouteEntry& route) {
     if (route.path_len >= RouteEntry::kMaxPathLen || route.rate_limit.count > kMaxRateLimitRules)
         return false;
-    for (u32 i = 0; i < route.rate_limit.count; i++) {
+    for (i64 i = 0; i < route.rate_limit.count; i++) {
         const auto& rule = route.rate_limit.rules[i];
         if (rule.scope != RateLimitScope::Shard && rule.scope != RateLimitScope::Global)
             return false;
+        if (rule.max < 0 || rule.window_sec < 0 || rule.burst < 0) return false;
         if (rule.max == 0 || rule.window_sec == 0) {
             if (rule.emit_interval_us != 0 || rule.tau_us != 0) return false;
         } else {
@@ -327,13 +383,16 @@ inline bool rate_limit_route_shape_valid(const RouteEntry& route) {
             if (!rate_limit_params_representable(rule.max, rule.window_sec, rule.burst))
                 return false;
             const u64 emit = rate_limit_emit_interval_us(rule.max, rule.window_sec);
-            const u32 burst = rule.burst;
-            if (rule.emit_interval_us != emit ||
-                rule.tau_us != static_cast<u64>(static_cast<i64>(burst) - 1) * emit)
+            const i64 burst = rule.burst;
+            const i64 tolerance_intervals = burst - 1;
+            const __int128_t tolerance_wide = __int128_t{tolerance_intervals} * emit;
+            u64 expected_tolerance = 0;
+            if (!rate_limit_u128_to_u64(tolerance_wide, &expected_tolerance) ||
+                rule.emit_interval_us != emit || rule.tau_us != expected_tolerance)
                 return false;
         }
         if (rule.key.count > kMaxRateLimitKeyComponents) return false;
-        for (u32 j = 0; j < rule.key.count; j++) {
+        for (i64 j = 0; j < rule.key.count; j++) {
             const auto& component = rule.key.comps[j];
             if (component.kind < RateLimitKeyKind::Ip || component.kind > RateLimitKeyKind::Param ||
                 component.name_len > RateLimitKeyComponent::kMaxName ||
@@ -344,19 +403,22 @@ inline bool rate_limit_route_shape_valid(const RouteEntry& route) {
     return true;
 }
 
-inline bool rate_limit_route_ids_match(const RouteEntry& route) {
+[[nodiscard]] inline bool rate_limit_route_ids_match(const RouteEntry& route) {
     if (!rate_limit_route_shape_valid(route)) return false;
     u64 expected[kMaxRateLimitRules]{};
     const u64 route_id = rate_limit_route_id(route);
-    for (u32 i = 0; i < route.rate_limit.count; i++) {
-        u32 duplicate_rank = 0;
-        for (u32 previous = 0; previous < i; previous++)
+    for (i64 i = 0; i < route.rate_limit.count; i++) {
+        i64 duplicate_rank = 0;
+        for (i64 previous = 0; previous < i; previous++)
             if (rate_limit_rule_identity_equal(route.rate_limit.rules[previous],
                                                route.rate_limit.rules[i]))
                 duplicate_rank++;
-        expected[i] = rate_limit_rule_id(route_id, route.rate_limit.rules[i], duplicate_rank);
+        range_int<0, __int128_t{kMaxRateLimitRules} + 1> bounded_rank;
+        if (!bounded_rank.try_set(duplicate_rank)) return false;
+        expected[i] = rate_limit_rule_id(
+            route_id, route.rate_limit.rules[i], bounded_rank.to<RateLimitHashWord>());
     }
-    for (u32 i = 0; i < kMaxRateLimitRules; i++)
+    for (i64 i = 0; i < kMaxRateLimitRules; i++)
         if (route.rate_limit_ids[i] != expected[i]) return false;
     return true;
 }
@@ -502,25 +564,29 @@ struct RouteConfig {
     // speedup on saas-shaped configs (PR #50 round 2 bench).
     ArtTrie art_state{ArtMatchMode::SegmentPrefix};
 
+    using NativeMetadataSize = u32;  // RUT_32BIT: ABI Serialized native route table sizes.
     UpstreamTarget upstreams[kMaxUpstreams];
-    u32 upstream_count = 0;
+    NativeMetadataSize upstream_count = 0;
 
     // Background periodic tasks: `timer name, every: D {...}`. Each holds the
     // compiled handler + interval; the shard event loop fires them on schedule
     // (they are not matched against requests). Automatic and manual instances
     // invoke these callbacks locally on their owning shard.
     static constexpr u32 kMaxTimers = 16;
+    using NativeTimerInterval = u32;  // RUT_32BIT: ABI Serialized timer interval.
+    using NativeTimerShard = i32;     // RUT_32BIT: ABI Serialized timer shard selector.
     struct TimerEntry {
         char name[32];
-        u32 name_len = 0;
+        NativeMetadataSize name_len = 0;
         jit::HandlerFn fn = nullptr;
-        u32 interval_ms = 0;  // Zero registers a manual callback without an automatic deadline.
+        // Zero registers a manual callback without an automatic deadline.
+        NativeTimerInterval interval_ms = 0;
         bool one_shot = false;
         // `shard: N` — fire on that shard only; -1 = every shard (default).
-        i32 shard = -1;
+        NativeTimerShard shard = -1;
     };
     TimerEntry timers[kMaxTimers];
-    u32 timer_count = 0;
+    NativeMetadataSize timer_count = 0;
     i64 timer_generation = 0;  // Identity of this immutable timer table.
 
     // A shard-pinned timer whose selector is >= the configured shard count can
@@ -536,12 +602,12 @@ struct RouteConfig {
         return -1;
     }
 
-    bool add_timer(const char* name,
-                   u32 name_len,
-                   u32 interval_ms,
-                   jit::HandlerFn fn,
-                   i32 shard = -1,
-                   bool one_shot = false);
+    [[nodiscard]] bool add_timer(const char* name,
+                                 i64 name_len,
+                                 NativeTimerInterval interval_ms,
+                                 jit::HandlerFn fn,
+                                 NativeTimerShard shard = -1,
+                                 bool one_shot = false);
     bool refresh_timer_generation();
 
     // Cache<K, i64> instance descriptors from top-level `let x = Cache<IP,
@@ -553,13 +619,13 @@ struct RouteConfig {
     static constexpr u32 kMaxCacheCapacity = 1u << 22;
     struct CacheInstanceEntry {
         char name[32];
-        u32 name_len = 0;
-        u32 capacity = 0;
+        NativeMetadataSize name_len = 0;
+        NativeMetadataSize capacity = 0;
     };
     CacheInstanceEntry cache_instances[kMaxCacheInstances];
-    u32 cache_instance_count = 0;
+    NativeMetadataSize cache_instance_count = 0;
 
-    bool add_cache_instance(const char* name, u32 name_len, u32 capacity);
+    [[nodiscard]] bool add_cache_instance(const char* name, i64 name_len, i64 capacity);
 
     // Firewall rules support source IPv4 exact, CIDR, inclusive range, and
     // source-port checks. IP values are packed host-order u32:
@@ -571,17 +637,17 @@ struct RouteConfig {
     //   2) allow exact IP / CIDR / range / port (if any allow rules exist:
     //      require at least one hit)
     //   3) default allow/deny policy (applies only when allow tables are empty)
-    u32 firewall_allow_ips[kMaxFirewallRules]{};
-    u32 firewall_deny_ips[kMaxFirewallRules]{};
+    IPv4AddressBits firewall_allow_ips[kMaxFirewallRules]{};
+    IPv4AddressBits firewall_deny_ips[kMaxFirewallRules]{};
     u16 firewall_allow_ports[kMaxFirewallRules]{};
     u16 firewall_deny_ports[kMaxFirewallRules]{};
     struct FirewallCidrRule {
-        u32 net_addr;
-        u32 mask;
+        IPv4AddressBits net_addr;
+        IPv4AddressBits mask;
     };
     struct FirewallRangeRule {
-        u32 start_ip;
-        u32 end_ip;
+        IPv4AddressBits start_ip;
+        IPv4AddressBits end_ip;
     };
     enum class FirewallDecision : u8 {
         AllowedDefault = 0,
@@ -644,14 +710,15 @@ struct RouteConfig {
     FirewallCidrRule firewall_deny_cidrs[kMaxFirewallRules]{};
     FirewallRangeRule firewall_allow_ranges[kMaxFirewallRules]{};
     FirewallRangeRule firewall_deny_ranges[kMaxFirewallRules]{};
-    u32 firewall_allow_count = 0;
-    u32 firewall_deny_count = 0;
-    u32 firewall_allow_cidr_count = 0;
-    u32 firewall_deny_cidr_count = 0;
-    u32 firewall_allow_range_count = 0;
-    u32 firewall_deny_range_count = 0;
-    u32 firewall_allow_port_count = 0;
-    u32 firewall_deny_port_count = 0;
+    using NativeFirewallCount = u32;  // RUT_32BIT: ABI serialized native route metadata.
+    NativeFirewallCount firewall_allow_count = 0;
+    NativeFirewallCount firewall_deny_count = 0;
+    NativeFirewallCount firewall_allow_cidr_count = 0;
+    NativeFirewallCount firewall_deny_cidr_count = 0;
+    NativeFirewallCount firewall_allow_range_count = 0;
+    NativeFirewallCount firewall_deny_range_count = 0;
+    NativeFirewallCount firewall_allow_port_count = 0;
+    NativeFirewallCount firewall_deny_port_count = 0;
     bool firewall_default_allow = true;
 
     // Reject route paths that aren't in origin-form. Required by the
@@ -674,7 +741,7 @@ struct RouteConfig {
     // with it during RCU swap.
     struct ResponseBody {
         const char* data;
-        u32 len;
+        NativeMetadataSize len;
         // Sealed memfd holding the same bytes, stored as fd + 1 (0 = none, so
         // zeroed configs never name fd 0). Set by the loader for large bodies
         // so plaintext responses can sendfile() them instead of copying.
@@ -682,9 +749,10 @@ struct RouteConfig {
         [[nodiscard]] i32 file_fd() const { return static_cast<i32>(file_ref) - 1; }
     };
     ResponseBody response_bodies[kMaxResponseBodies];
-    u32 response_body_count = 0;
+    using NativeResponseBodyCount = u32;  // RUT_32BIT: ABI Native route metadata layout.
+    NativeResponseBodyCount response_body_count = 0;
     char body_pool[kResponseBodyPoolBytes];
-    u32 body_pool_used = 0;
+    NativeMetadataSize body_pool_used = 0;
 
     // Header entries point into header_bytes_pool; the pool is a
     // bump-allocated char buffer shared by all keys and values. Each
@@ -693,7 +761,7 @@ struct RouteConfig {
     // those arrays described by HeaderSetRef.
     struct HeaderEntry {
         const char* data;
-        u32 len;
+        NativeMetadataSize len;
     };
     struct HeaderSetRef {
         u16 offset;  // into header_keys / header_values
@@ -701,50 +769,50 @@ struct RouteConfig {
     };
     HeaderEntry header_keys[kMaxHeaderPoolEntries];
     HeaderEntry header_values[kMaxHeaderPoolEntries];
-    u32 header_pool_used = 0;
+    NativeMetadataSize header_pool_used = 0;
     HeaderSetRef response_header_sets[kMaxResponseHeaderSets];
-    u32 response_header_set_count = 0;
+    NativeMetadataSize response_header_set_count = 0;
     char header_bytes_pool[kResponseHeaderBytesPoolBytes];
-    u32 header_bytes_pool_used = 0;
+    NativeMetadataSize header_bytes_pool_used = 0;
     ForwardResponsePolicySpec response_policies[kMaxResponsePolicies]{};
-    u32 response_policy_count = 0;
+    NativeMetadataSize response_policy_count = 0;
     char response_policy_bytes[kResponsePolicyBytesPoolBytes];
-    u32 response_policy_bytes_used = 0;
+    NativeMetadataSize response_policy_bytes_used = 0;
     ForwardFailurePolicySpec failure_policies[kMaxForwardFailurePolicies]{};
-    u32 failure_policy_count = 0;
+    NativeMetadataSize failure_policy_count = 0;
     char failure_policy_bytes[kFailurePolicyBytesPoolBytes];
-    u32 failure_policy_bytes_used = 0;
+    NativeMetadataSize failure_policy_bytes_used = 0;
     ForwardPolicyBundle policy_bundles[kMaxForwardPolicyBundles]{};
-    u32 policy_bundle_count = 0;
+    NativeMetadataSize policy_bundle_count = 0;
     ForwardTargetTransformSpec target_transforms[kMaxForwardTargetTransforms]{};
-    u32 target_transform_count = 0;
+    NativeMetadataSize target_transform_count = 0;
     char target_transform_bytes[kForwardTargetTransformBytes];
-    u32 target_transform_bytes_used = 0;
+    NativeMetadataSize target_transform_bytes_used = 0;
     RedirectPolicySpec redirect_policies[kMaxRedirectPolicies]{};
-    u32 redirect_policy_count = 0;
+    NativeMetadataSize redirect_policy_count = 0;
     char redirect_policy_bytes[kRedirectPolicyBytesPoolBytes];
-    u32 redirect_policy_bytes_used = 0;
+    NativeMetadataSize redirect_policy_bytes_used = 0;
     StrictLocalResponsePolicySpec strict_local_response_policies[kMaxStrictLocalResponsePolicies]{};
-    u32 strict_local_response_policy_count = 0;
+    NativeMetadataSize strict_local_response_policy_count = 0;
     // Concrete-method responses selected before exact/prefix/unmatched routing.
     // Slot zero (ANY) is reserved and must remain neutral.
     u16 pre_route_policy_ids[kStrictLocalResponseMethodSlots]{};
     u16 unmatched_policy_ids[kStrictLocalResponseMethodSlots]{};
     ExactStrictLocalResponseBinding
         exact_strict_local_response_bindings[kMaxExactStrictLocalResponseBindings]{};
-    u32 exact_strict_local_response_binding_count = 0;
+    NativeMetadataSize exact_strict_local_response_binding_count = 0;
     char strict_local_response_bytes[kStrictLocalResponseBytesPoolBytes];
-    u32 strict_local_response_bytes_used = 0;
+    NativeMetadataSize strict_local_response_bytes_used = 0;
     Str rs256_configurations[Rs256Policies::kMaxPolicies]{};
-    u32 rs256_configuration_count = 0;
+    NativeMetadataSize rs256_configuration_count = 0;
     char rs256_configuration_bytes[Rs256Policy::kMaxText * Rs256Policies::kMaxPolicies]{};
-    u32 rs256_configuration_bytes_used = 0;
+    NativeMetadataSize rs256_configuration_bytes_used = 0;
 
     bool add_rs256_configuration(Str value);
     Str es256_configurations[Es256Policies::kMaxPolicies]{};
-    u32 es256_configuration_count = 0;
+    NativeMetadataSize es256_configuration_count = 0;
     char es256_configuration_bytes[Es256Policy::kMaxText * Es256Policies::kMaxPolicies]{};
-    u32 es256_configuration_bytes_used = 0;
+    NativeMetadataSize es256_configuration_bytes_used = 0;
 
     bool add_es256_configuration(Str value);
     bool activate_rs256(u32 shard) const {
@@ -770,7 +838,7 @@ struct RouteConfig {
     }
 
     bool has_pre_route_metadata() const {
-        for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++)
+        for (i64 i = 0; i < kStrictLocalResponseMethodSlots; i++)
             if (pre_route_policy_ids[i] != 0) return true;
         return false;
     }
@@ -779,7 +847,7 @@ struct RouteConfig {
     // pool owned solely by pre-route/exact selectors must not turn a route miss
     // into a configured unmatched response.
     bool has_unmatched_metadata() const {
-        for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++)
+        for (i64 i = 0; i < kStrictLocalResponseMethodSlots; i++)
             if (unmatched_policy_ids[i] != 0) return true;
         return false;
     }
@@ -800,7 +868,7 @@ struct RouteConfig {
 
 private:
     bool has_slash_normalized_exact_strict_local_response_inventory_validated() const {
-        for (u32 i = 0; i < exact_strict_local_response_binding_count; i++)
+        for (i64 i = 0; i < exact_strict_local_response_binding_count; i++)
             if (exact_strict_local_response_bindings[i].path_view == ExactPathView::SlashNormalized)
                 return true;
         return false;
@@ -820,7 +888,7 @@ public:
     // True when `value` lies inside the first `used` bytes of `pool` (an empty
     // value may point one past the end, as the builders' copies do).
     static bool pool_bytes_owned(const char* pool, u32 used, Str value) {
-        return byte_span_within(pool, used, value.ptr, value.len);
+        return byte_span_within(pool, used, value.ptr, value.len.value());
     }
 
     bool strict_local_response_bytes_owned(Str value) const {
@@ -839,14 +907,14 @@ public:
             strict_local_response_bytes_used > kStrictLocalResponseBytesPoolBytes ||
             exact_count > kMaxExactStrictLocalResponseBindings)
             return false;
-        const i64 exact_count_signed = static_cast<i64>(exact_count);
+        const i64 exact_count_signed = range_int{exact_count}.template to<i64>();
         if (!exact_strict_local_response_binding_range_is_neutral(
                 exact_strict_local_response_bindings + exact_count_signed,
-                static_cast<u32>(static_cast<i64>(kMaxExactStrictLocalResponseBindings) -
-                                 exact_count_signed)))
+                range_int{kMaxExactStrictLocalResponseBindings}.template to<i64>() -
+                    exact_count_signed))
             return false;
         bool referenced[kMaxStrictLocalResponsePolicies]{};
-        for (u32 i = 0; i < strict_local_response_policy_count; i++) {
+        for (i64 i = 0; i < strict_local_response_policy_count; i++) {
             const auto& policy = strict_local_response_policies[i];
             if (!strict_local_response_bytes_owned(policy.reason) ||
                 !strict_local_response_bytes_owned(policy.content_type) ||
@@ -855,38 +923,39 @@ public:
                 return false;
             if (!strict_local_response_policy_spec_valid_for_internal_propagation(policy))
                 return false;
-            for (u32 prior = 0; prior < i; prior++)
+            for (i64 prior = 0; prior < i; prior++)
                 if (strict_local_response_policy_spec_equal(strict_local_response_policies[prior],
                                                             policy))
                     return false;
         }
         if (pre_route_policy_ids[kRouteMethodAny] != 0) return false;
-        for (u32 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++) {
+        for (i64 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++) {
             const u16 id = pre_route_policy_ids[slot];
             if (id == 0) continue;
             if (id > strict_local_response_policy_count) return false;
             if (slot == kRouteMethodHead &&
-                strict_local_response_policies[static_cast<i64>(id) - 1].head_mode !=
+                strict_local_response_policies[range_int{id}.template to<i64>() - 1].head_mode !=
                     StrictLocalResponseHeadMode::SuppressBody)
                 return false;
-            referenced[static_cast<i64>(id) - 1] = true;
+            referenced[range_int{id}.template to<i64>() - 1] = true;
         }
-        for (u32 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
+        for (i64 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
             const u16 id = unmatched_policy_ids[slot];
             if (id == 0) continue;
             if (id > strict_local_response_policy_count) return false;
-            referenced[static_cast<i64>(id) - 1] = true;
+            referenced[range_int{id}.template to<i64>() - 1] = true;
         }
         const u16 any_id = unmatched_policy_ids[kRouteMethodAny];
-        if (any_id != 0 && strict_local_response_policies[static_cast<i64>(any_id) - 1].head_mode !=
-                               StrictLocalResponseHeadMode::SuppressBody)
+        if (any_id != 0 &&
+            strict_local_response_policies[range_int{any_id}.template to<i64>() - 1].head_mode !=
+                StrictLocalResponseHeadMode::SuppressBody)
             return false;
         const u16 head_id = unmatched_policy_ids[kRouteMethodHead];
         if (head_id != 0 &&
-            strict_local_response_policies[static_cast<i64>(head_id) - 1].head_mode !=
+            strict_local_response_policies[range_int{head_id}.template to<i64>() - 1].head_mode !=
                 StrictLocalResponseHeadMode::SuppressBody)
             return false;
-        for (u32 i = 0; i < exact_count; i++) {
+        for (i64 i = 0; i < exact_count; i++) {
             const auto& binding = exact_strict_local_response_bindings[i];
             if (!exact_strict_local_response_binding_shape_valid(binding) ||
                 binding.policy_id > strict_local_response_policy_count)
@@ -894,19 +963,19 @@ public:
             const u32 slot = route_method_slot_from_key(binding.method);
             if (slot == kRouteMethodSlotInvalid) return false;
             if ((slot == kRouteMethodAny || slot == kRouteMethodHead) &&
-                strict_local_response_policies[static_cast<i64>(binding.policy_id) - 1].head_mode !=
-                    StrictLocalResponseHeadMode::SuppressBody)
+                strict_local_response_policies[range_int{binding.policy_id}.template to<i64>() - 1]
+                        .head_mode != StrictLocalResponseHeadMode::SuppressBody)
                 return false;
-            for (u32 prior = 0; prior < i; prior++) {
+            for (i64 prior = 0; prior < i; prior++) {
                 const auto& other = exact_strict_local_response_bindings[prior];
                 if (binding.method == other.method && binding.path_view == other.path_view &&
                     binding.path_len == other.path_len &&
                     __builtin_memcmp(binding.path, other.path, binding.path_len) == 0)
                     return false;
             }
-            referenced[static_cast<i64>(binding.policy_id) - 1] = true;
+            referenced[range_int{binding.policy_id}.template to<i64>() - 1] = true;
         }
-        for (u32 i = 0; i < strict_local_response_policy_count; i++)
+        for (i64 i = 0; i < strict_local_response_policy_count; i++)
             if (!referenced[i]) return false;
         return true;
     }
@@ -982,21 +1051,22 @@ public:
 
 private:
     u16 match_exact_strict_local_response_validated(Str raw_target, u8 method_key) const {
-        if (raw_target.ptr == nullptr || raw_target.len == 0 || raw_target.ptr[0] != '/' ||
+        if (raw_target.ptr == nullptr || raw_target.len.value() == 0 || raw_target.ptr[0] != '/' ||
             method_key == kRouteMethodInvalid || method_key == kRouteMethodAny ||
             route_method_slot_from_key(method_key) == kRouteMethodSlotInvalid)
             return 0;
         auto match_method = [&](u8 wanted) -> u16 {
-            for (u32 i = 0; i < exact_strict_local_response_binding_count; i++) {
+            for (i64 i = 0; i < exact_strict_local_response_binding_count; i++) {
                 const auto& binding = exact_strict_local_response_bindings[i];
                 if (binding.path_view != ExactPathView::Raw || binding.method != wanted ||
-                    raw_target.len < binding.path_len)
+                    raw_target.len.value() < range_int{binding.path_len}.to<i64>())
                     continue;
                 bool equal = true;
-                for (u32 byte = 0; byte < binding.path_len; byte++)
+                for (i64 byte = 0; byte < binding.path_len; byte++)
                     equal &= raw_target.ptr[byte] == binding.path[byte];
                 if (!equal) continue;
-                if (raw_target.len == binding.path_len || raw_target.ptr[binding.path_len] == '?')
+                if (raw_target.len.value() == binding.path_len ||
+                    raw_target.ptr[binding.path_len] == '?')
                     return binding.policy_id;
             }
             return 0;
@@ -1026,24 +1096,20 @@ private:
         Str raw_target, Str slash_normalized_path, u8 method_key) const {
         const ExactStrictLocalResponseMatchResult invalid{
             ExactStrictLocalResponseMatchState::InvalidInput, 0};
-        if (raw_target.ptr == nullptr || raw_target.len == 0 ||
-            slash_normalized_path.ptr == nullptr || slash_normalized_path.len == 0 ||
-            slash_normalized_path.len > kMaxExactStrictLocalResponsePathLen ||
+        if (raw_target.ptr == nullptr || raw_target.len.value() == 0 ||
+            slash_normalized_path.ptr == nullptr || slash_normalized_path.len.value() == 0 ||
+            slash_normalized_path.len.value() > kMaxExactStrictLocalResponsePathLen ||
             method_key == kRouteMethodInvalid || method_key == kRouteMethodAny ||
             route_method_slot_from_key(method_key) == kRouteMethodSlotInvalid)
             return invalid;
-        const uintptr_t raw_address = reinterpret_cast<uintptr_t>(raw_target.ptr);
-        const uintptr_t normalized_address = reinterpret_cast<uintptr_t>(slash_normalized_path.ptr);
-        uintptr_t raw_end = 0;
-        uintptr_t normalized_end = 0;
-        if (__builtin_add_overflow(raw_address, static_cast<uintptr_t>(raw_target.len), &raw_end) ||
-            __builtin_add_overflow(normalized_address,
-                                   static_cast<uintptr_t>(slash_normalized_path.len),
-                                   &normalized_end))
+        uintptr_t raw_end, normalized_end;
+        if (!raw_byte_span_address_end(raw_target.ptr, raw_target.len.value(), &raw_end) ||
+            !raw_byte_span_address_end(
+                slash_normalized_path.ptr, slash_normalized_path.len.value(), &normalized_end))
             return invalid;
         if (raw_target.ptr[0] != '/' || slash_normalized_path.ptr[0] != '/') return invalid;
         bool previous_slash = false;
-        for (u32 i = 0; i < slash_normalized_path.len; i++) {
+        for (i64 i = 0; i < slash_normalized_path.len.value(); i++) {
             const char byte = slash_normalized_path.ptr[i];
             const u8 unsigned_byte = static_cast<u8>(byte);
             if (byte == '?' || byte == '#' || unsigned_byte < 0x20 || unsigned_byte == 0x7f ||
@@ -1054,18 +1120,19 @@ private:
 
         auto match = [&](ExactPathView view, u8 wanted) -> u16 {
             const Str target = view == ExactPathView::Raw ? raw_target : slash_normalized_path;
-            for (u32 i = 0; i < exact_strict_local_response_binding_count; i++) {
+            for (i64 i = 0; i < exact_strict_local_response_binding_count; i++) {
                 const auto& binding = exact_strict_local_response_bindings[i];
                 if (binding.path_view != view || binding.method != wanted ||
-                    target.len < binding.path_len)
+                    target.len.value() < range_int{binding.path_len}.to<i64>())
                     continue;
                 bool equal = true;
-                for (u32 byte = 0; byte < binding.path_len; byte++)
+                for (i64 byte = 0; byte < binding.path_len; byte++)
                     equal &= target.ptr[byte] == binding.path[byte];
                 if (!equal) continue;
                 if (view == ExactPathView::SlashNormalized) {
-                    if (target.len == binding.path_len) return binding.policy_id;
-                } else if (target.len == binding.path_len || target.ptr[binding.path_len] == '?') {
+                    if (target.len.value() == binding.path_len) return binding.policy_id;
+                } else if (target.len.value() == binding.path_len ||
+                           target.ptr[binding.path_len] == '?') {
                     return binding.policy_id;
                 }
             }
@@ -1076,7 +1143,7 @@ private:
                                        ExactPathView::Raw,
                                        ExactPathView::SlashNormalized};
         const u8 methods[] = {method_key, method_key, kRouteMethodAny, kRouteMethodAny};
-        for (u32 i = 0; i < 4; i++) {
+        for (i64 i = 0; i < 4; i++) {
             const u16 id = match(views[i], methods[i]);
             if (id != 0) return {ExactStrictLocalResponseMatchState::Match, id};
         }
@@ -1089,7 +1156,7 @@ public:
             strict_local_response_policy_count > kMaxStrictLocalResponsePolicies ||
             strict_local_response_bytes_used > kStrictLocalResponseBytesPoolBytes)
             return false;
-        const auto& policy = strict_local_response_policies[static_cast<i64>(id) - 1];
+        const auto& policy = strict_local_response_policies[range_int{id}.template to<i64>() - 1];
         return strict_local_response_bytes_owned(policy.reason) &&
                strict_local_response_bytes_owned(policy.content_type) &&
                strict_local_response_bytes_owned(policy.server) &&
@@ -1142,28 +1209,32 @@ private:
 
         auto replay = [&](RouteConfig& target) {
             u16 remap[kMaxStrictLocalResponsePolicies]{};
-            for (u32 i = 0; i < policy_count; i++) {
+            for (i64 i = 0; i < policy_count; i++) {
                 remap[i] = target.add_validated_strict_local_response_policy(policies[i]);
                 if (remap[i] == 0) return false;
             }
-            for (u32 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++) {
-                const u16 source_id = pre_route_ids[slot];
+            for (i64 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++) {
+                range_int<0, kStrictLocalResponseMethodSlots> bounded_slot;
+                if (!bounded_slot.try_set(slot)) return false;
+                const u16 source_id = pre_route_ids[bounded_slot.index()];
                 if (source_id != 0 &&
-                    !target.set_pre_route_policy_id(static_cast<u8>(slot),
-                                                    remap[static_cast<i64>(source_id) - 1]))
+                    !target.set_pre_route_policy_id(
+                        bounded_slot.to<u8>(), remap[range_int{source_id}.template to<i64>() - 1]))
                     return false;
             }
-            for (u32 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
-                const u16 source_id = method_policy_ids[slot];
+            for (i64 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
+                range_int<0, kStrictLocalResponseMethodSlots> bounded_slot;
+                if (!bounded_slot.try_set(slot)) return false;
+                const u16 source_id = method_policy_ids[bounded_slot.index()];
                 if (source_id != 0 &&
-                    !target.set_unmatched_policy_id(static_cast<u8>(slot),
-                                                    remap[static_cast<i64>(source_id) - 1]))
+                    !target.set_unmatched_policy_id(
+                        bounded_slot.to<u8>(), remap[range_int{source_id}.template to<i64>() - 1]))
                     return false;
             }
-            for (u32 i = 0; i < exact_binding_count; i++) {
+            for (i64 i = 0; i < exact_binding_count; i++) {
                 const u16 source_id = exact_bindings[i].policy_id;
                 if (!target.append_exact_strict_local_response_binding(
-                        exact_bindings[i], remap[static_cast<i64>(source_id) - 1]))
+                        exact_bindings[i], remap[range_int{source_id}.template to<i64>() - 1]))
                     return false;
             }
             return target.strict_local_response_table_is_valid();
@@ -1239,21 +1310,23 @@ public:
             return false;
         auto replay = [&](RouteConfig& target) {
             u16 remap[kMaxStrictLocalResponsePolicies]{};
-            for (u32 i = 0; i < policy_count; i++) {
+            for (i64 i = 0; i < policy_count; i++) {
                 remap[i] = target.add_validated_strict_local_response_policy(policies[i]);
                 if (remap[i] == 0) return false;
             }
-            for (u32 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
-                const u16 source_id = method_policy_ids[slot];
+            for (i64 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
+                range_int<0, kStrictLocalResponseMethodSlots> bounded_slot;
+                if (!bounded_slot.try_set(slot)) return false;
+                const u16 source_id = method_policy_ids[bounded_slot.index()];
                 if (source_id == 0) continue;
-                if (!target.set_unmatched_policy_id(static_cast<u8>(slot),
-                                                    remap[static_cast<i64>(source_id) - 1]))
+                if (!target.set_unmatched_policy_id(
+                        bounded_slot.to<u8>(), remap[range_int{source_id}.template to<i64>() - 1]))
                     return false;
             }
-            for (u32 i = 0; i < exact_binding_count; i++) {
+            for (i64 i = 0; i < exact_binding_count; i++) {
                 const u16 source_id = exact_bindings[i].policy_id;
                 if (!target.append_exact_strict_local_response_binding(
-                        exact_bindings[i], remap[static_cast<i64>(source_id) - 1]))
+                        exact_bindings[i], remap[range_int{source_id}.template to<i64>() - 1]))
                     return false;
             }
             return target.strict_local_response_table_is_valid();
@@ -1342,62 +1415,66 @@ public:
     // by `max_message_size` (at most one buffer slice). Same failure modes as
     // add_proxy() plus handler, size, UTF-8, and bounded-table validation. Policy
     // arrays are copied, but their text views must outlive the route configuration.
-    bool add_ws_terminate(const char* path,
-                          u8 method,
-                          u16 upstream_id,
-                          WsMessageHandlerFn handler,
-                          u32 max_message_size,
-                          u16 close_code = 1000,
-                          WsTextRewrite forward_text = {},
-                          Str close_reason = {},
-                          const WsClosePolicy* close_policies = nullptr,
-                          u32 close_policy_count = 0,
-                          const WsTextRewrite* forward_texts = nullptr,
-                          u32 forward_text_count = 0,
-                          Str subprotocol = {});
+    [[nodiscard]] bool add_ws_terminate(const char* path,
+                                        u8 method,
+                                        u16 upstream_id,
+                                        WsMessageHandlerFn handler,
+                                        i64 max_message_size,
+                                        u16 close_code = 1000,
+                                        WsTextRewrite forward_text = {},
+                                        Str close_reason = {},
+                                        const WsClosePolicy* close_policies = nullptr,
+                                        i64 close_policy_count = 0,
+                                        const WsTextRewrite* forward_texts = nullptr,
+                                        i64 forward_text_count = 0,
+                                        Str subprotocol = {});
 
     // Attach terminate-mode metadata to an already registered HTTP JIT route.
     // The compiler uses this after `register_jit_routes` so HTTP guards execute
     // before the handler's Forward outcome can open the configured upstream.
-    bool attach_ws_terminate_to_jit(u32 route_index,
-                                    const char* path,
-                                    u8 method,
-                                    u16 upstream_id,
-                                    WsMessageHandlerFn handler,
-                                    u32 max_message_size,
-                                    u16 close_code = 1000,
-                                    WsTextRewrite forward_text = {},
-                                    Str close_reason = {},
-                                    const WsClosePolicy* close_policies = nullptr,
-                                    u32 close_policy_count = 0,
-                                    const WsTextRewrite* forward_texts = nullptr,
-                                    u32 forward_text_count = 0,
-                                    Str subprotocol = {});
+    [[nodiscard]] bool attach_ws_terminate_to_jit(u32 route_index,
+                                                  const char* path,
+                                                  u8 method,
+                                                  u16 upstream_id,
+                                                  WsMessageHandlerFn handler,
+                                                  i64 max_message_size,
+                                                  u16 close_code = 1000,
+                                                  WsTextRewrite forward_text = {},
+                                                  Str close_reason = {},
+                                                  const WsClosePolicy* close_policies = nullptr,
+                                                  i64 close_policy_count = 0,
+                                                  const WsTextRewrite* forward_texts = nullptr,
+                                                  i64 forward_text_count = 0,
+                                                  Str subprotocol = {});
 
     // Set a route's rate limit to a single token-bucket rule (`max` per
     // `window_sec`, burst capacity defaulting to `max`, per-client-IP key),
     // replacing any existing rules. 0/0 leaves the route unlimited. Returns false
     // on a bad index or unrepresentable policy. For stacked rules use
     // add_route_rate_limit_rule; refine the key with add_route_rate_limit_key.
-    bool set_route_rate_limit(u32 idx, u32 max, u32 window_sec, u32 burst = 0);
+    [[nodiscard]] bool set_route_rate_limit(u32 idx, i64 max, i64 window_sec, i64 burst = 0);
 
     // Append an additional rate-limit rule to a route (stacking): a request must
     // pass every rule. `scope` selects per-shard (default) or process-shared global; `burst`
     // is the bucket capacity (0 → defaults to `max`). Returns false on a bad index
     // or when the rule set is full. Failed mutations leave existing metadata intact.
-    bool add_route_rate_limit_rule(u32 idx,
-                                   u32 max,
-                                   u32 window_sec,
-                                   RateLimitScope scope = RateLimitScope::Shard,
-                                   u32 burst = 0);
+    [[nodiscard]] bool add_route_rate_limit_rule(u32 idx,
+                                                 i64 max,
+                                                 i64 window_sec,
+                                                 RateLimitScope scope = RateLimitScope::Shard,
+                                                 i64 burst = 0);
 
     // Append one metering-key component to a route's *most recently added* rule
     // (IP / header / query / cookie / param). With no components a rule meters
     // per client IP; each appended component adds a dimension, so it counts per
-    // unique tuple. `name` is ignored for Ip. Returns false on a bad index, when
-    // the route has no rule yet, the key is full, a name exceeds 32 bytes, or
-    // existing metadata fails validation. Failed mutations leave metadata intact.
-    bool add_route_rate_limit_key(u32 idx, RateLimitKeyKind kind, const char* name, u32 name_len);
+    // unique tuple. `name` is ignored for Ip, but `name_len` must be zero for Ip.
+    // Returns false on a bad index, when the route has no rule yet, the key is
+    // full, a name exceeds 32 bytes, or existing metadata fails validation.
+    // Failed mutations leave metadata intact.
+    [[nodiscard]] bool add_route_rate_limit_key(u32 idx,
+                                                RateLimitKeyKind kind,
+                                                const char* name,
+                                                i64 name_len);
 
     // Recompute all immutable rate-limit namespaces after direct hand-built
     // RouteEntry mutation. Public construction helpers call this automatically;
@@ -1475,16 +1552,19 @@ public:
     bool add_static(const char* path, u8 method, u16 status);
 
 private:
-    static bool ws_terminate_metadata_valid(WsMessageHandlerFn handler,
-                                            u32 max_message_size,
-                                            u16 close_code,
-                                            WsTextRewrite forward_text,
-                                            Str close_reason,
-                                            const WsClosePolicy* close_policies,
-                                            u32 close_policy_count,
-                                            const WsTextRewrite* forward_texts,
-                                            u32 forward_text_count,
-                                            Str subprotocol);
+    using WsClosePolicyCount = range_int<0, __int128_t{kWsMaxClosePolicies} + 1>;
+    using WsForwardTextCount = range_int<0, __int128_t{kWsMaxForwardTexts} + 1>;
+
+    [[nodiscard]] static bool ws_terminate_metadata_valid(WsMessageHandlerFn handler,
+                                                          i64 max_message_size,
+                                                          u16 close_code,
+                                                          WsTextRewrite forward_text,
+                                                          Str close_reason,
+                                                          const WsClosePolicy* close_policies,
+                                                          WsClosePolicyCount close_policy_count,
+                                                          const WsTextRewrite* forward_texts,
+                                                          WsForwardTextCount forward_text_count,
+                                                          Str subprotocol);
 
     static void set_ws_terminate_metadata(RouteEntry& route,
                                           WsMessageHandlerFn handler,
@@ -1493,9 +1573,9 @@ private:
                                           WsTextRewrite forward_text,
                                           Str close_reason,
                                           const WsClosePolicy* close_policies,
-                                          u32 close_policy_count,
+                                          WsClosePolicyCount close_policy_count,
                                           const WsTextRewrite* forward_texts,
-                                          u32 forward_text_count,
+                                          WsForwardTextCount forward_text_count,
                                           Str subprotocol);
 
     friend bool register_jit_routes(RouteConfig& cfg,
@@ -1546,14 +1626,14 @@ public:
     // in the HandlerResult upstream_id slot for ReturnStatus.
     // Returns 0 if the body table or pool is full, or if the arguments
     // are nonsensical (null data with non-zero len).
-    u16 add_response_body(const char* data, u32 len);
+    [[nodiscard]] u16 add_response_body(const char* data, i64 len);
 
     // For loaders that retain the source/RIR for the entire config lifetime.
     // No copy or allocation; ordinary callers continue to use add_response_body.
     // Bodies at least this large get a sealed memfd (attach_response_body_files).
     static constexpr u32 kFileBodyMinLen = 64 * 1024;
 
-    u16 add_response_body_view(const char* data, u32 len);
+    [[nodiscard]] u16 add_response_body_view(const char* data, i64 len);
 
     // Register a response header set. `keys[i]` / `key_lens[i]` and
     // `values[i]` / `value_lens[i]` describe the i-th pair (i in
@@ -1587,7 +1667,8 @@ public:
 
     bool response_policy_id_is_valid(u16 id) const {
         return id != 0 && id <= response_policy_count &&
-               admitted_response_policy_valid(response_policies[static_cast<i64>(id) - 1]);
+               admitted_response_policy_valid(
+                   response_policies[range_int{id}.template to<i64>() - 1]);
     }
 
     u16 add_failure_policy(const ForwardFailurePolicySpec& policy);
@@ -1602,14 +1683,15 @@ public:
     bool failure_policy_id_is_valid(u16 id) const {
         return failure_policy_count <= kMaxForwardFailurePolicies && id != 0 &&
                id <= failure_policy_count &&
-               admitted_forward_failure_policy_valid(failure_policies[static_cast<i64>(id) - 1]);
+               admitted_forward_failure_policy_valid(
+                   failure_policies[range_int{id}.template to<i64>() - 1]);
     }
 
     bool timeout_failure_policy_id_is_valid(u16 id) const {
         return failure_policy_count <= kMaxForwardFailurePolicies && id != 0 &&
                id <= failure_policy_count &&
                admitted_forward_timeout_failure_policy_valid(
-                   failure_policies[static_cast<i64>(id) - 1]);
+                   failure_policies[range_int{id}.template to<i64>() - 1]);
     }
 
     // Full validation of every forward policy table, run once when a config is
@@ -1624,7 +1706,7 @@ public:
     bool policy_bundle_id_is_valid(u16 id) const {
         if (policy_bundle_count > kMaxForwardPolicyBundles || id == 0 || id > policy_bundle_count)
             return false;
-        const auto& b = policy_bundles[static_cast<i64>(id) - 1];
+        const auto& b = policy_bundles[range_int{id}.template to<i64>() - 1];
         if ((b.response_policy_id != 0 && !response_policy_id_is_valid(b.response_policy_id)) ||
             (b.failure_policy_id != 0 && !failure_policy_id_is_valid(b.failure_policy_id)) ||
             (b.response_read_timeout_seconds != 0 &&
@@ -1640,8 +1722,8 @@ public:
         // violated, but a config should never publish one in the first
         // place.
         if (b.response_policy_id != 0 &&
-            response_policies[static_cast<i64>(b.response_policy_id) - 1].header_order ==
-                ResponsePolicyHeaderOrder::Upstream &&
+            response_policies[range_int{b.response_policy_id}.template to<i64>() - 1]
+                    .header_order == ResponsePolicyHeaderOrder::Upstream &&
             (b.response_read_timeout_seconds != 0 ||
              b.response_buffering != ForwardResponseBufferingMode::None ||
              b.timeout_failure_policy_id != 0))
@@ -1653,7 +1735,7 @@ public:
         // policy's status to be 502 and closes the downstream connection on
         // mismatch, so this trust boundary must reject the same combination.
         if (b.failure_policy_id != 0 &&
-            failure_policies[static_cast<i64>(b.failure_policy_id) - 1].header_order ==
+            failure_policies[range_int{b.failure_policy_id}.template to<i64>() - 1].header_order ==
                 FailurePolicyHeaderOrder::LengthTypeDateServer &&
             b.response_read_timeout_seconds != 0)
             return false;
@@ -1664,10 +1746,12 @@ public:
                 b.timeout_failure_policy_id == 0 ||
                 !timeout_failure_policy_id_is_valid(b.timeout_failure_policy_id))
                 return false;
-            const auto& response = response_policies[static_cast<i64>(b.response_policy_id) - 1];
-            const auto& failure = failure_policies[static_cast<i64>(b.failure_policy_id) - 1];
+            const auto& response =
+                response_policies[range_int{b.response_policy_id}.template to<i64>() - 1];
+            const auto& failure =
+                failure_policies[range_int{b.failure_policy_id}.template to<i64>() - 1];
             const auto& timeout =
-                failure_policies[static_cast<i64>(b.timeout_failure_policy_id) - 1];
+                failure_policies[range_int{b.timeout_failure_policy_id}.template to<i64>() - 1];
             // The entry checks above already validated all three complete policy shapes.
             // The buffering role only needs these tuple fields; all Reject modes also satisfy
             // the suppress-body equality check in the legacy None path below.
@@ -1683,14 +1767,14 @@ public:
             !timeout_failure_policy_id_is_valid(b.timeout_failure_policy_id))
             return false;
         const bool response_suppress =
-            response_policies[static_cast<i64>(b.response_policy_id) - 1].head_mode ==
+            response_policies[range_int{b.response_policy_id}.template to<i64>() - 1].head_mode ==
             ResponsePolicyHeadMode::SuppressBody;
         const bool failure_suppress =
-            failure_policies[static_cast<i64>(b.failure_policy_id) - 1].head_mode ==
+            failure_policies[range_int{b.failure_policy_id}.template to<i64>() - 1].head_mode ==
             FailurePolicyHeadMode::SuppressBody;
         const bool timeout_suppress =
-            failure_policies[static_cast<i64>(b.timeout_failure_policy_id) - 1].head_mode ==
-            FailurePolicyHeadMode::SuppressBody;
+            failure_policies[range_int{b.timeout_failure_policy_id}.template to<i64>() - 1]
+                .head_mode == FailurePolicyHeadMode::SuppressBody;
         return response_suppress == failure_suppress && failure_suppress == timeout_suppress;
     }
 
@@ -1700,24 +1784,17 @@ public:
 
     bool target_transform_id_is_valid(u16 id) const {
         return forward_target_transform_id_is_valid(id, target_transform_count) &&
-               forward_target_transform_spec_valid(target_transforms[static_cast<i64>(id) - 1]);
+               forward_target_transform_spec_valid(
+                   target_transforms[range_int{id}.template to<i64>() - 1]);
     }
 
     // Register foundation-only redirect metadata. Strings are copied into
     // RouteConfig-owned storage; no compiler/RIR pointer escapes here.
-    bool redirect_policy_string_is_owned(Str value) const {
-        if (value.len == 0) return true;
-        if (value.ptr == nullptr || redirect_policy_bytes_used > kRedirectPolicyBytesPoolBytes ||
-            value.len > redirect_policy_bytes_used)
-            return false;
-        const uintptr_t begin = reinterpret_cast<uintptr_t>(redirect_policy_bytes);
-        uintptr_t end = 0;
-        if (__builtin_add_overflow(begin, static_cast<uintptr_t>(redirect_policy_bytes_used), &end))
-            return false;
-        const uintptr_t ptr = reinterpret_cast<uintptr_t>(value.ptr);
-        uintptr_t remaining = 0;
-        if (__builtin_sub_overflow(end, ptr, &remaining)) return false;
-        return ptr >= begin && ptr <= end && value.len <= remaining;
+    [[nodiscard]] bool redirect_policy_string_is_owned(Str value) const {
+        if (value.len.value() == 0) return true;
+        return redirect_policy_bytes_used <= kRedirectPolicyBytesPoolBytes &&
+               byte_span_within(
+                   redirect_policy_bytes, redirect_policy_bytes_used, value.ptr, value.len.value());
     }
 
     bool redirect_policy_strings_are_owned(const RedirectPolicySpec& policy) const {
@@ -1743,379 +1820,412 @@ public:
         return redirect_policy_count <= kMaxRedirectPolicies &&
                redirect_policy_bytes_used <= kRedirectPolicyBytesPoolBytes && id != 0 &&
                id <= redirect_policy_count &&
-               redirect_policy_strings_are_owned(redirect_policies[static_cast<i64>(id) - 1]) &&
-               redirect_policy_spec_valid(redirect_policies[static_cast<i64>(id) - 1]);
+               redirect_policy_strings_are_owned(
+                   redirect_policies[range_int{id}.template to<i64>() - 1]) &&
+               redirect_policy_spec_valid(redirect_policies[range_int{id}.template to<i64>() - 1]);
     }
 
     // Add an upstream target. Returns its index, or error if at capacity.
-    core::Expected<u32, Error> add_upstream(const char* name, u32 ip, u16 port);
+    [[nodiscard]] core::Expected<i64, Error> add_upstream(const char* name,
+                                                          IPv4AddressBits ip,
+                                                          u16 port);
 
     // Append an additional backend endpoint to an existing upstream (for
     // load balancing). `idx` must be a previously added upstream. Returns
     // false on a bad index or a full backend list.
-    bool add_upstream_backend(u32 idx, u32 ip, u16 port) {
-        if (idx >= upstream_count) return false;
+    [[nodiscard]] bool add_upstream_backend(i64 idx, IPv4AddressBits ip, u16 port) {
+        if (idx < 0 || idx >= upstream_count) return false;
         return upstreams[idx].add_addr(ip, port);
     }
 
+private:
+    template <typename T>
+    [[nodiscard]] static bool erase_firewall_rule(T (&rules)[kMaxFirewallRules],
+                                                  NativeFirewallCount* count,
+                                                  i64 removed) {
+        static_assert(__is_trivially_copyable(T));
+        range_int<1, range_constant<kMaxFirewallRules>().value() + 1> bounded_count;
+        range_int<0, kMaxFirewallRules> position;
+        if (!bounded_count.try_set(*count) || !position.try_set(removed) ||
+            position.value() >= bounded_count.value())
+            return false;
+        const auto next = position + range_constant<1>();
+        const auto tail = (bounded_count - next).max(range_constant<0>());
+        if (tail.value() != 0) {
+            const auto bytes = tail * range_constant<sizeof(T)>();
+            __builtin_memmove(rules + position.index(), rules + next.index(), bytes.index());
+        }
+        const auto last = bounded_count - range_constant<1>();
+        last.at(rules) = {};
+        *count = last.template to<NativeFirewallCount>();
+        return true;
+    }
+
+public:
     // Firewall helpers.
     // `ip` is host-order IPv4 (for consistency with UpstreamTarget::set_addr).
-    bool add_firewall_allow_ip(u32 ip) {
-        for (u32 i = 0; i < firewall_allow_count; i++) {
+    [[nodiscard]] bool add_firewall_allow_ip(IPv4AddressBits ip) {
+        for (i64 i = 0; i < firewall_allow_count; i++) {
             if (firewall_allow_ips[i] == ip) return true;
         }
         if (firewall_allow_count >= kMaxFirewallRules) return false;
-        firewall_allow_ips[firewall_allow_count++] = ip;
+        firewall_allow_ips[firewall_allow_count] = ip;
+        firewall_allow_count =
+            (range_int{firewall_allow_count}.min(range_constant<kMaxFirewallRules>()) +
+             range_constant<1>())
+                .to<NativeFirewallCount>();
         return true;
     }
-    bool add_firewall_allow_ip(Str ip_lit) {
-        u32 ip = 0;
-        if (!parse_ipv4_dotted(ip_lit, ip)) return false;
+    [[nodiscard]] bool add_firewall_allow_ip(Str ip_lit) {
+        IPv4AddressBits ip = 0;
+        if (!parse_ipv4_dotted(ip_lit, &ip)) return false;
         return add_firewall_allow_ip(ip);
     }
-    bool add_firewall_allow_ip(const char* ip_lit) {
+    [[nodiscard]] bool add_firewall_allow_ip(const char* ip_lit) {
         if (!ip_lit) return false;
         return add_firewall_allow_ip(cstr_as_str(ip_lit));
     }
     // `ip_network_order` uses in_addr.s_addr/getpeername representation.
-    bool add_firewall_allow_ip_network_order(u32 ip_network_order) {
+    [[nodiscard]] bool add_firewall_allow_ip_network_order(IPv4AddressBits ip_network_order) {
         return add_firewall_allow_ip(ntohl(ip_network_order));
     }
-    bool remove_firewall_allow_ip(u32 ip) {
-        for (u32 i = 0; i < firewall_allow_count; i++) {
+    [[nodiscard]] bool remove_firewall_allow_ip(IPv4AddressBits ip) {
+        for (i64 i = 0; i < firewall_allow_count; i++) {
             if (firewall_allow_ips[i] != ip) continue;
-            for (u32 j = static_cast<i64>(i) + 1; j < firewall_allow_count; j++)
-                firewall_allow_ips[static_cast<i64>(j) - 1] = firewall_allow_ips[j];
-            firewall_allow_ips[static_cast<i64>(firewall_allow_count) - 1] = 0;
-            firewall_allow_count--;
-            return true;
+            return erase_firewall_rule(firewall_allow_ips, &firewall_allow_count, i);
         }
         return false;
     }
-    bool remove_firewall_allow_ip(Str ip_lit) {
-        u32 ip = 0;
-        if (!parse_ipv4_dotted(ip_lit, ip)) return false;
+    [[nodiscard]] bool remove_firewall_allow_ip(Str ip_lit) {
+        IPv4AddressBits ip = 0;
+        if (!parse_ipv4_dotted(ip_lit, &ip)) return false;
         return remove_firewall_allow_ip(ip);
     }
-    bool remove_firewall_allow_ip(const char* ip_lit) {
+    [[nodiscard]] bool remove_firewall_allow_ip(const char* ip_lit) {
         if (!ip_lit) return false;
         return remove_firewall_allow_ip(cstr_as_str(ip_lit));
     }
-    bool remove_firewall_allow_ip_network_order(u32 ip_network_order) {
+    [[nodiscard]] bool remove_firewall_allow_ip_network_order(IPv4AddressBits ip_network_order) {
         return remove_firewall_allow_ip(ntohl(ip_network_order));
     }
-    bool add_firewall_deny_ip(u32 ip) {
-        for (u32 i = 0; i < firewall_deny_count; i++) {
+    [[nodiscard]] bool add_firewall_deny_ip(IPv4AddressBits ip) {
+        for (i64 i = 0; i < firewall_deny_count; i++) {
             if (firewall_deny_ips[i] == ip) return true;
         }
         if (firewall_deny_count >= kMaxFirewallRules) return false;
-        firewall_deny_ips[firewall_deny_count++] = ip;
+        firewall_deny_ips[firewall_deny_count] = ip;
+        firewall_deny_count =
+            (range_int{firewall_deny_count}.min(range_constant<kMaxFirewallRules>()) +
+             range_constant<1>())
+                .to<NativeFirewallCount>();
         return true;
     }
-    bool add_firewall_deny_ip(Str ip_lit) {
-        u32 ip = 0;
-        if (!parse_ipv4_dotted(ip_lit, ip)) return false;
+    [[nodiscard]] bool add_firewall_deny_ip(Str ip_lit) {
+        IPv4AddressBits ip = 0;
+        if (!parse_ipv4_dotted(ip_lit, &ip)) return false;
         return add_firewall_deny_ip(ip);
     }
-    bool add_firewall_deny_ip(const char* ip_lit) {
+    [[nodiscard]] bool add_firewall_deny_ip(const char* ip_lit) {
         if (!ip_lit) return false;
         return add_firewall_deny_ip(cstr_as_str(ip_lit));
     }
-    bool add_firewall_deny_ip_network_order(u32 ip_network_order) {
+    [[nodiscard]] bool add_firewall_deny_ip_network_order(IPv4AddressBits ip_network_order) {
         return add_firewall_deny_ip(ntohl(ip_network_order));
     }
-    bool remove_firewall_deny_ip(u32 ip) {
-        for (u32 i = 0; i < firewall_deny_count; i++) {
+    [[nodiscard]] bool remove_firewall_deny_ip(IPv4AddressBits ip) {
+        for (i64 i = 0; i < firewall_deny_count; i++) {
             if (firewall_deny_ips[i] != ip) continue;
-            for (u32 j = static_cast<i64>(i) + 1; j < firewall_deny_count; j++)
-                firewall_deny_ips[static_cast<i64>(j) - 1] = firewall_deny_ips[j];
-            firewall_deny_ips[static_cast<i64>(firewall_deny_count) - 1] = 0;
-            firewall_deny_count--;
-            return true;
+            return erase_firewall_rule(firewall_deny_ips, &firewall_deny_count, i);
         }
         return false;
     }
-    bool remove_firewall_deny_ip(Str ip_lit) {
-        u32 ip = 0;
-        if (!parse_ipv4_dotted(ip_lit, ip)) return false;
+    [[nodiscard]] bool remove_firewall_deny_ip(Str ip_lit) {
+        IPv4AddressBits ip = 0;
+        if (!parse_ipv4_dotted(ip_lit, &ip)) return false;
         return remove_firewall_deny_ip(ip);
     }
-    bool remove_firewall_deny_ip(const char* ip_lit) {
+    [[nodiscard]] bool remove_firewall_deny_ip(const char* ip_lit) {
         if (!ip_lit) return false;
         return remove_firewall_deny_ip(cstr_as_str(ip_lit));
     }
-    bool remove_firewall_deny_ip_network_order(u32 ip_network_order) {
+    [[nodiscard]] bool remove_firewall_deny_ip_network_order(IPv4AddressBits ip_network_order) {
         return remove_firewall_deny_ip(ntohl(ip_network_order));
     }
-    bool add_firewall_allow_port(u16 port) {
+    [[nodiscard]] bool add_firewall_allow_port(u16 port) {
         if (port == 0) return false;
-        for (u32 i = 0; i < firewall_allow_port_count; i++) {
+        for (i64 i = 0; i < firewall_allow_port_count; i++) {
             if (firewall_allow_ports[i] == port) return true;
         }
         if (firewall_allow_port_count >= kMaxFirewallRules) return false;
-        firewall_allow_ports[firewall_allow_port_count++] = port;
+        firewall_allow_ports[firewall_allow_port_count] = port;
+        firewall_allow_port_count =
+            (range_int{firewall_allow_port_count}.min(range_constant<kMaxFirewallRules>()) +
+             range_constant<1>())
+                .to<NativeFirewallCount>();
         return true;
     }
-    bool remove_firewall_allow_port(u16 port) {
-        for (u32 i = 0; i < firewall_allow_port_count; i++) {
+    [[nodiscard]] bool remove_firewall_allow_port(u16 port) {
+        for (i64 i = 0; i < firewall_allow_port_count; i++) {
             if (firewall_allow_ports[i] != port) continue;
-            for (u32 j = static_cast<i64>(i) + 1; j < firewall_allow_port_count; j++)
-                firewall_allow_ports[static_cast<i64>(j) - 1] = firewall_allow_ports[j];
-            firewall_allow_ports[static_cast<i64>(firewall_allow_port_count) - 1] = 0;
-            firewall_allow_port_count--;
-            return true;
+            return erase_firewall_rule(firewall_allow_ports, &firewall_allow_port_count, i);
         }
         return false;
     }
-    bool add_firewall_deny_port(u16 port) {
+    [[nodiscard]] bool add_firewall_deny_port(u16 port) {
         if (port == 0) return false;
-        for (u32 i = 0; i < firewall_deny_port_count; i++) {
+        for (i64 i = 0; i < firewall_deny_port_count; i++) {
             if (firewall_deny_ports[i] == port) return true;
         }
         if (firewall_deny_port_count >= kMaxFirewallRules) return false;
-        firewall_deny_ports[firewall_deny_port_count++] = port;
+        firewall_deny_ports[firewall_deny_port_count] = port;
+        firewall_deny_port_count =
+            (range_int{firewall_deny_port_count}.min(range_constant<kMaxFirewallRules>()) +
+             range_constant<1>())
+                .to<NativeFirewallCount>();
         return true;
     }
-    bool remove_firewall_deny_port(u16 port) {
-        for (u32 i = 0; i < firewall_deny_port_count; i++) {
+    [[nodiscard]] bool remove_firewall_deny_port(u16 port) {
+        for (i64 i = 0; i < firewall_deny_port_count; i++) {
             if (firewall_deny_ports[i] != port) continue;
-            for (u32 j = static_cast<i64>(i) + 1; j < firewall_deny_port_count; j++)
-                firewall_deny_ports[static_cast<i64>(j) - 1] = firewall_deny_ports[j];
-            firewall_deny_ports[static_cast<i64>(firewall_deny_port_count) - 1] = 0;
-            firewall_deny_port_count--;
-            return true;
+            return erase_firewall_rule(firewall_deny_ports, &firewall_deny_port_count, i);
         }
         return false;
     }
-    bool add_firewall_allow_cidr(u32 ip, u8 prefix_len) {
+    [[nodiscard]] bool add_firewall_allow_cidr(IPv4AddressBits ip, u8 prefix_len) {
         if (prefix_len > 32) return false;
-        const u32 mask =
-            prefix_len == 0 ? 0u : (0xffffffffu << (32 - static_cast<i64>(prefix_len)));
-        const u32 net_addr = ip & mask;
-        for (u32 i = 0; i < firewall_allow_cidr_count; i++) {
+        const IPv4AddressBits mask =
+            prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
+        const IPv4AddressBits net_addr = ip & mask;
+        for (i64 i = 0; i < firewall_allow_cidr_count; i++) {
             const auto& r = firewall_allow_cidrs[i];
             if (r.net_addr == net_addr && r.mask == mask) return true;
         }
         if (firewall_allow_cidr_count >= kMaxFirewallRules) return false;
-        firewall_allow_cidrs[firewall_allow_cidr_count++] = {net_addr, mask};
+        firewall_allow_cidrs[firewall_allow_cidr_count] = {net_addr, mask};
+        firewall_allow_cidr_count =
+            (range_int{firewall_allow_cidr_count}.min(range_constant<kMaxFirewallRules>()) +
+             range_constant<1>())
+                .to<NativeFirewallCount>();
         return true;
     }
-    bool add_firewall_allow_cidr(Str cidr_lit) {
-        u32 ip = 0;
+    [[nodiscard]] bool add_firewall_allow_cidr(Str cidr_lit) {
+        IPv4AddressBits ip = 0;
         u8 prefix_len = 0;
-        if (!parse_ipv4_cidr(cidr_lit, ip, prefix_len)) return false;
+        if (!parse_ipv4_cidr(cidr_lit, &ip, &prefix_len)) return false;
         return add_firewall_allow_cidr(ip, prefix_len);
     }
-    bool add_firewall_allow_cidr(const char* cidr_lit) {
+    [[nodiscard]] bool add_firewall_allow_cidr(const char* cidr_lit) {
         if (!cidr_lit) return false;
         return add_firewall_allow_cidr(cstr_as_str(cidr_lit));
     }
-    bool add_firewall_allow_cidr_network_order(u32 ip_network_order, u8 prefix_len) {
+    [[nodiscard]] bool add_firewall_allow_cidr_network_order(IPv4AddressBits ip_network_order,
+                                                             u8 prefix_len) {
         return add_firewall_allow_cidr(ntohl(ip_network_order), prefix_len);
     }
-    bool add_firewall_allow_range(u32 start_ip, u32 end_ip) {
+    [[nodiscard]] bool add_firewall_allow_range(IPv4AddressBits start_ip, IPv4AddressBits end_ip) {
         if (start_ip > end_ip) return false;
-        for (u32 i = 0; i < firewall_allow_range_count; i++) {
+        for (i64 i = 0; i < firewall_allow_range_count; i++) {
             const auto& r = firewall_allow_ranges[i];
             if (r.start_ip == start_ip && r.end_ip == end_ip) return true;
         }
         if (firewall_allow_range_count >= kMaxFirewallRules) return false;
-        firewall_allow_ranges[firewall_allow_range_count++] = {start_ip, end_ip};
+        firewall_allow_ranges[firewall_allow_range_count] = {start_ip, end_ip};
+        firewall_allow_range_count =
+            (range_int{firewall_allow_range_count}.min(range_constant<kMaxFirewallRules>()) +
+             range_constant<1>())
+                .to<NativeFirewallCount>();
         return true;
     }
-    bool add_firewall_allow_range(Str range_lit) {
-        u32 start_ip = 0;
-        u32 end_ip = 0;
-        if (!parse_ipv4_range(range_lit, start_ip, end_ip)) return false;
+    [[nodiscard]] bool add_firewall_allow_range(Str range_lit) {
+        IPv4AddressBits start_ip = 0;
+        IPv4AddressBits end_ip = 0;
+        if (!parse_ipv4_range(range_lit, &start_ip, &end_ip)) return false;
         return add_firewall_allow_range(start_ip, end_ip);
     }
-    bool add_firewall_allow_range(const char* range_lit) {
+    [[nodiscard]] bool add_firewall_allow_range(const char* range_lit) {
         if (!range_lit) return false;
         return add_firewall_allow_range(cstr_as_str(range_lit));
     }
-    bool add_firewall_allow_range_network_order(u32 start_ip_network_order,
-                                                u32 end_ip_network_order) {
+    [[nodiscard]] bool add_firewall_allow_range_network_order(
+        IPv4AddressBits start_ip_network_order, IPv4AddressBits end_ip_network_order) {
         return add_firewall_allow_range(ntohl(start_ip_network_order), ntohl(end_ip_network_order));
     }
-    bool remove_firewall_allow_range(u32 start_ip, u32 end_ip) {
+    [[nodiscard]] bool remove_firewall_allow_range(IPv4AddressBits start_ip,
+                                                   IPv4AddressBits end_ip) {
         if (start_ip > end_ip) return false;
-        for (u32 i = 0; i < firewall_allow_range_count; i++) {
+        for (i64 i = 0; i < firewall_allow_range_count; i++) {
             const auto& r = firewall_allow_ranges[i];
             if (r.start_ip != start_ip || r.end_ip != end_ip) continue;
-            for (u32 j = static_cast<i64>(i) + 1; j < firewall_allow_range_count; j++)
-                firewall_allow_ranges[static_cast<i64>(j) - 1] = firewall_allow_ranges[j];
-            firewall_allow_ranges[static_cast<i64>(firewall_allow_range_count) - 1] = {0, 0};
-            firewall_allow_range_count--;
-            return true;
+            return erase_firewall_rule(firewall_allow_ranges, &firewall_allow_range_count, i);
         }
         return false;
     }
-    bool remove_firewall_allow_range(Str range_lit) {
-        u32 start_ip = 0;
-        u32 end_ip = 0;
-        if (!parse_ipv4_range(range_lit, start_ip, end_ip)) return false;
+    [[nodiscard]] bool remove_firewall_allow_range(Str range_lit) {
+        IPv4AddressBits start_ip = 0;
+        IPv4AddressBits end_ip = 0;
+        if (!parse_ipv4_range(range_lit, &start_ip, &end_ip)) return false;
         return remove_firewall_allow_range(start_ip, end_ip);
     }
-    bool remove_firewall_allow_range(const char* range_lit) {
+    [[nodiscard]] bool remove_firewall_allow_range(const char* range_lit) {
         if (!range_lit) return false;
         return remove_firewall_allow_range(cstr_as_str(range_lit));
     }
-    bool remove_firewall_allow_range_network_order(u32 start_ip_network_order,
-                                                   u32 end_ip_network_order) {
+    [[nodiscard]] bool remove_firewall_allow_range_network_order(
+        IPv4AddressBits start_ip_network_order, IPv4AddressBits end_ip_network_order) {
         return remove_firewall_allow_range(ntohl(start_ip_network_order),
                                            ntohl(end_ip_network_order));
     }
-    bool remove_firewall_allow_cidr(u32 ip, u8 prefix_len) {
+    [[nodiscard]] bool remove_firewall_allow_cidr(IPv4AddressBits ip, u8 prefix_len) {
         if (prefix_len > 32) return false;
-        const u32 mask =
-            prefix_len == 0 ? 0u : (0xffffffffu << (32 - static_cast<i64>(prefix_len)));
-        const u32 net_addr = ip & mask;
-        for (u32 i = 0; i < firewall_allow_cidr_count; i++) {
+        const IPv4AddressBits mask =
+            prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
+        const IPv4AddressBits net_addr = ip & mask;
+        for (i64 i = 0; i < firewall_allow_cidr_count; i++) {
             const auto& r = firewall_allow_cidrs[i];
             if (r.net_addr != net_addr || r.mask != mask) continue;
-            for (u32 j = static_cast<i64>(i) + 1; j < firewall_allow_cidr_count; j++)
-                firewall_allow_cidrs[static_cast<i64>(j) - 1] = firewall_allow_cidrs[j];
-            firewall_allow_cidrs[static_cast<i64>(firewall_allow_cidr_count) - 1] = {0, 0};
-            firewall_allow_cidr_count--;
-            return true;
+            return erase_firewall_rule(firewall_allow_cidrs, &firewall_allow_cidr_count, i);
         }
         return false;
     }
-    bool remove_firewall_allow_cidr(Str cidr_lit) {
-        u32 ip = 0;
+    [[nodiscard]] bool remove_firewall_allow_cidr(Str cidr_lit) {
+        IPv4AddressBits ip = 0;
         u8 prefix_len = 0;
-        if (!parse_ipv4_cidr(cidr_lit, ip, prefix_len)) return false;
+        if (!parse_ipv4_cidr(cidr_lit, &ip, &prefix_len)) return false;
         return remove_firewall_allow_cidr(ip, prefix_len);
     }
-    bool remove_firewall_allow_cidr(const char* cidr_lit) {
+    [[nodiscard]] bool remove_firewall_allow_cidr(const char* cidr_lit) {
         if (!cidr_lit) return false;
         return remove_firewall_allow_cidr(cstr_as_str(cidr_lit));
     }
-    bool remove_firewall_allow_cidr_network_order(u32 ip_network_order, u8 prefix_len) {
+    [[nodiscard]] bool remove_firewall_allow_cidr_network_order(IPv4AddressBits ip_network_order,
+                                                                u8 prefix_len) {
         return remove_firewall_allow_cidr(ntohl(ip_network_order), prefix_len);
     }
-    bool add_firewall_deny_cidr(u32 ip, u8 prefix_len) {
+    [[nodiscard]] bool add_firewall_deny_cidr(IPv4AddressBits ip, u8 prefix_len) {
         if (prefix_len > 32) return false;
-        const u32 mask =
-            prefix_len == 0 ? 0u : (0xffffffffu << (32 - static_cast<i64>(prefix_len)));
-        const u32 net_addr = ip & mask;
-        for (u32 i = 0; i < firewall_deny_cidr_count; i++) {
+        const IPv4AddressBits mask =
+            prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
+        const IPv4AddressBits net_addr = ip & mask;
+        for (i64 i = 0; i < firewall_deny_cidr_count; i++) {
             const auto& r = firewall_deny_cidrs[i];
             if (r.net_addr == net_addr && r.mask == mask) return true;
         }
         if (firewall_deny_cidr_count >= kMaxFirewallRules) return false;
-        firewall_deny_cidrs[firewall_deny_cidr_count++] = {net_addr, mask};
+        firewall_deny_cidrs[firewall_deny_cidr_count] = {net_addr, mask};
+        firewall_deny_cidr_count =
+            (range_int{firewall_deny_cidr_count}.min(range_constant<kMaxFirewallRules>()) +
+             range_constant<1>())
+                .to<NativeFirewallCount>();
         return true;
     }
-    bool add_firewall_deny_cidr(Str cidr_lit) {
-        u32 ip = 0;
+    [[nodiscard]] bool add_firewall_deny_cidr(Str cidr_lit) {
+        IPv4AddressBits ip = 0;
         u8 prefix_len = 0;
-        if (!parse_ipv4_cidr(cidr_lit, ip, prefix_len)) return false;
+        if (!parse_ipv4_cidr(cidr_lit, &ip, &prefix_len)) return false;
         return add_firewall_deny_cidr(ip, prefix_len);
     }
-    bool add_firewall_deny_cidr(const char* cidr_lit) {
+    [[nodiscard]] bool add_firewall_deny_cidr(const char* cidr_lit) {
         if (!cidr_lit) return false;
         return add_firewall_deny_cidr(cstr_as_str(cidr_lit));
     }
-    bool add_firewall_deny_cidr_network_order(u32 ip_network_order, u8 prefix_len) {
+    [[nodiscard]] bool add_firewall_deny_cidr_network_order(IPv4AddressBits ip_network_order,
+                                                            u8 prefix_len) {
         return add_firewall_deny_cidr(ntohl(ip_network_order), prefix_len);
     }
-    bool add_firewall_deny_range(u32 start_ip, u32 end_ip) {
+    [[nodiscard]] bool add_firewall_deny_range(IPv4AddressBits start_ip, IPv4AddressBits end_ip) {
         if (start_ip > end_ip) return false;
-        for (u32 i = 0; i < firewall_deny_range_count; i++) {
+        for (i64 i = 0; i < firewall_deny_range_count; i++) {
             const auto& r = firewall_deny_ranges[i];
             if (r.start_ip == start_ip && r.end_ip == end_ip) return true;
         }
         if (firewall_deny_range_count >= kMaxFirewallRules) return false;
-        firewall_deny_ranges[firewall_deny_range_count++] = {start_ip, end_ip};
+        firewall_deny_ranges[firewall_deny_range_count] = {start_ip, end_ip};
+        firewall_deny_range_count =
+            (range_int{firewall_deny_range_count}.min(range_constant<kMaxFirewallRules>()) +
+             range_constant<1>())
+                .to<NativeFirewallCount>();
         return true;
     }
-    bool add_firewall_deny_range(Str range_lit) {
-        u32 start_ip = 0;
-        u32 end_ip = 0;
-        if (!parse_ipv4_range(range_lit, start_ip, end_ip)) return false;
+    [[nodiscard]] bool add_firewall_deny_range(Str range_lit) {
+        IPv4AddressBits start_ip = 0;
+        IPv4AddressBits end_ip = 0;
+        if (!parse_ipv4_range(range_lit, &start_ip, &end_ip)) return false;
         return add_firewall_deny_range(start_ip, end_ip);
     }
-    bool add_firewall_deny_range(const char* range_lit) {
+    [[nodiscard]] bool add_firewall_deny_range(const char* range_lit) {
         if (!range_lit) return false;
         return add_firewall_deny_range(cstr_as_str(range_lit));
     }
-    bool add_firewall_deny_range_network_order(u32 start_ip_network_order,
-                                               u32 end_ip_network_order) {
+    [[nodiscard]] bool add_firewall_deny_range_network_order(IPv4AddressBits start_ip_network_order,
+                                                             IPv4AddressBits end_ip_network_order) {
         return add_firewall_deny_range(ntohl(start_ip_network_order), ntohl(end_ip_network_order));
     }
-    bool remove_firewall_deny_range(u32 start_ip, u32 end_ip) {
+    [[nodiscard]] bool remove_firewall_deny_range(IPv4AddressBits start_ip,
+                                                  IPv4AddressBits end_ip) {
         if (start_ip > end_ip) return false;
-        for (u32 i = 0; i < firewall_deny_range_count; i++) {
+        for (i64 i = 0; i < firewall_deny_range_count; i++) {
             const auto& r = firewall_deny_ranges[i];
             if (r.start_ip != start_ip || r.end_ip != end_ip) continue;
-            for (u32 j = static_cast<i64>(i) + 1; j < firewall_deny_range_count; j++)
-                firewall_deny_ranges[static_cast<i64>(j) - 1] = firewall_deny_ranges[j];
-            firewall_deny_ranges[static_cast<i64>(firewall_deny_range_count) - 1] = {0, 0};
-            firewall_deny_range_count--;
-            return true;
+            return erase_firewall_rule(firewall_deny_ranges, &firewall_deny_range_count, i);
         }
         return false;
     }
-    bool remove_firewall_deny_range(Str range_lit) {
-        u32 start_ip = 0;
-        u32 end_ip = 0;
-        if (!parse_ipv4_range(range_lit, start_ip, end_ip)) return false;
+    [[nodiscard]] bool remove_firewall_deny_range(Str range_lit) {
+        IPv4AddressBits start_ip = 0;
+        IPv4AddressBits end_ip = 0;
+        if (!parse_ipv4_range(range_lit, &start_ip, &end_ip)) return false;
         return remove_firewall_deny_range(start_ip, end_ip);
     }
-    bool remove_firewall_deny_range(const char* range_lit) {
+    [[nodiscard]] bool remove_firewall_deny_range(const char* range_lit) {
         if (!range_lit) return false;
         return remove_firewall_deny_range(cstr_as_str(range_lit));
     }
-    bool remove_firewall_deny_range_network_order(u32 start_ip_network_order,
-                                                  u32 end_ip_network_order) {
+    [[nodiscard]] bool remove_firewall_deny_range_network_order(
+        IPv4AddressBits start_ip_network_order, IPv4AddressBits end_ip_network_order) {
         return remove_firewall_deny_range(ntohl(start_ip_network_order),
                                           ntohl(end_ip_network_order));
     }
-    bool remove_firewall_deny_cidr(u32 ip, u8 prefix_len) {
+    [[nodiscard]] bool remove_firewall_deny_cidr(IPv4AddressBits ip, u8 prefix_len) {
         if (prefix_len > 32) return false;
-        const u32 mask =
-            prefix_len == 0 ? 0u : (0xffffffffu << (32 - static_cast<i64>(prefix_len)));
-        const u32 net_addr = ip & mask;
-        for (u32 i = 0; i < firewall_deny_cidr_count; i++) {
+        const IPv4AddressBits mask =
+            prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
+        const IPv4AddressBits net_addr = ip & mask;
+        for (i64 i = 0; i < firewall_deny_cidr_count; i++) {
             const auto& r = firewall_deny_cidrs[i];
             if (r.net_addr != net_addr || r.mask != mask) continue;
-            for (u32 j = static_cast<i64>(i) + 1; j < firewall_deny_cidr_count; j++)
-                firewall_deny_cidrs[static_cast<i64>(j) - 1] = firewall_deny_cidrs[j];
-            firewall_deny_cidrs[static_cast<i64>(firewall_deny_cidr_count) - 1] = {0, 0};
-            firewall_deny_cidr_count--;
-            return true;
+            return erase_firewall_rule(firewall_deny_cidrs, &firewall_deny_cidr_count, i);
         }
         return false;
     }
-    bool remove_firewall_deny_cidr(Str cidr_lit) {
-        u32 ip = 0;
+    [[nodiscard]] bool remove_firewall_deny_cidr(Str cidr_lit) {
+        IPv4AddressBits ip = 0;
         u8 prefix_len = 0;
-        if (!parse_ipv4_cidr(cidr_lit, ip, prefix_len)) return false;
+        if (!parse_ipv4_cidr(cidr_lit, &ip, &prefix_len)) return false;
         return remove_firewall_deny_cidr(ip, prefix_len);
     }
-    bool remove_firewall_deny_cidr(const char* cidr_lit) {
+    [[nodiscard]] bool remove_firewall_deny_cidr(const char* cidr_lit) {
         if (!cidr_lit) return false;
         return remove_firewall_deny_cidr(cstr_as_str(cidr_lit));
     }
-    bool remove_firewall_deny_cidr_network_order(u32 ip_network_order, u8 prefix_len) {
+    [[nodiscard]] bool remove_firewall_deny_cidr_network_order(IPv4AddressBits ip_network_order,
+                                                               u8 prefix_len) {
         return remove_firewall_deny_cidr(ntohl(ip_network_order), prefix_len);
     }
     void clear_firewall_allow_rules() {
-        for (u32 i = 0; i < firewall_allow_count; i++) firewall_allow_ips[i] = 0;
-        for (u32 i = 0; i < firewall_allow_cidr_count; i++) firewall_allow_cidrs[i] = {0, 0};
-        for (u32 i = 0; i < firewall_allow_range_count; i++) firewall_allow_ranges[i] = {0, 0};
-        for (u32 i = 0; i < firewall_allow_port_count; i++) firewall_allow_ports[i] = 0;
+        for (i64 i = 0; i < firewall_allow_count; i++) firewall_allow_ips[i] = 0;
+        for (i64 i = 0; i < firewall_allow_cidr_count; i++) firewall_allow_cidrs[i] = {0, 0};
+        for (i64 i = 0; i < firewall_allow_range_count; i++) firewall_allow_ranges[i] = {0, 0};
+        for (i64 i = 0; i < firewall_allow_port_count; i++) firewall_allow_ports[i] = 0;
         firewall_allow_count = 0;
         firewall_allow_cidr_count = 0;
         firewall_allow_range_count = 0;
         firewall_allow_port_count = 0;
     }
     void clear_firewall_deny_rules() {
-        for (u32 i = 0; i < firewall_deny_count; i++) firewall_deny_ips[i] = 0;
-        for (u32 i = 0; i < firewall_deny_cidr_count; i++) firewall_deny_cidrs[i] = {0, 0};
-        for (u32 i = 0; i < firewall_deny_range_count; i++) firewall_deny_ranges[i] = {0, 0};
-        for (u32 i = 0; i < firewall_deny_port_count; i++) firewall_deny_ports[i] = 0;
+        for (i64 i = 0; i < firewall_deny_count; i++) firewall_deny_ips[i] = 0;
+        for (i64 i = 0; i < firewall_deny_cidr_count; i++) firewall_deny_cidrs[i] = {0, 0};
+        for (i64 i = 0; i < firewall_deny_range_count; i++) firewall_deny_ranges[i] = {0, 0};
+        for (i64 i = 0; i < firewall_deny_port_count; i++) firewall_deny_ports[i] = 0;
         firewall_deny_count = 0;
         firewall_deny_cidr_count = 0;
         firewall_deny_range_count = 0;
@@ -2129,16 +2239,18 @@ public:
     void set_firewall_default_deny() { firewall_default_allow = false; }
     bool firewall_default_is_allow() const { return firewall_default_allow; }
 
-    FirewallDecision firewall_decision(u32 peer_addr, u16 peer_port) const {
+    [[nodiscard]] FirewallDecision firewall_decision(IPv4AddressBits peer_addr,
+                                                     u16 peer_port) const {
         return firewall_decision_impl(ntohl(peer_addr), true, peer_port);
     }
-    FirewallDecision firewall_decision(u32 peer_addr) const {
+    [[nodiscard]] FirewallDecision firewall_decision(IPv4AddressBits peer_addr) const {
         return firewall_decision_impl(ntohl(peer_addr), false, 0);
     }
-    FirewallDecision firewall_decision_host(u32 peer_host_addr) const {
+    [[nodiscard]] FirewallDecision firewall_decision_host(IPv4AddressBits peer_host_addr) const {
         return firewall_decision(htonl(peer_host_addr));
     }
-    FirewallDecision firewall_decision_host(u32 peer_host_addr, u16 peer_port) const {
+    [[nodiscard]] FirewallDecision firewall_decision_host(IPv4AddressBits peer_host_addr,
+                                                          u16 peer_port) const {
         return firewall_decision(htonl(peer_host_addr), peer_port);
     }
 
@@ -2146,40 +2258,41 @@ public:
     // It is converted to packed host-order u32 before matching:
     //   (a << 24) | (b << 16) | (c << 8) | d
     // Address-only overloads ignore port rule tables by design (legacy behavior).
-    bool firewall_allows_peer(u32 peer_addr) const {
+    [[nodiscard]] bool firewall_allows_peer(IPv4AddressBits peer_addr) const {
         const FirewallDecision d = firewall_decision(peer_addr);
         return firewall_decision_is_allow(d);
     }
-    bool firewall_allows_peer(u32 peer_addr, u16 peer_port) const {
+    [[nodiscard]] bool firewall_allows_peer(IPv4AddressBits peer_addr, u16 peer_port) const {
         const FirewallDecision d = firewall_decision(peer_addr, peer_port);
         return firewall_decision_is_allow(d);
     }
     // Convenience overload for host-order IPv4 callers.
-    bool firewall_allows_peer_host(u32 peer_host_addr) const {
+    [[nodiscard]] bool firewall_allows_peer_host(IPv4AddressBits peer_host_addr) const {
         return firewall_allows_peer(htonl(peer_host_addr));
     }
-    bool firewall_allows_peer_host(u32 peer_host_addr, u16 peer_port) const {
+    [[nodiscard]] bool firewall_allows_peer_host(IPv4AddressBits peer_host_addr,
+                                                 u16 peer_port) const {
         return firewall_allows_peer(htonl(peer_host_addr), peer_port);
     }
 
 private:
-    FirewallDecision firewall_decision_impl(u32 peer_host,
-                                            bool use_port_rules,
-                                            u16 peer_port) const {
-        for (u32 i = 0; i < firewall_deny_count; i++) {
+    [[nodiscard]] FirewallDecision firewall_decision_impl(IPv4AddressBits peer_host,
+                                                          bool use_port_rules,
+                                                          u16 peer_port) const {
+        for (i64 i = 0; i < firewall_deny_count; i++) {
             if (firewall_deny_ips[i] == peer_host) return FirewallDecision::DeniedByIp;
         }
-        for (u32 i = 0; i < firewall_deny_cidr_count; i++) {
+        for (i64 i = 0; i < firewall_deny_cidr_count; i++) {
             const auto& r = firewall_deny_cidrs[i];
             if ((peer_host & r.mask) == r.net_addr) return FirewallDecision::DeniedByCidr;
         }
-        for (u32 i = 0; i < firewall_deny_range_count; i++) {
+        for (i64 i = 0; i < firewall_deny_range_count; i++) {
             const auto& r = firewall_deny_ranges[i];
             if (peer_host >= r.start_ip && peer_host <= r.end_ip)
                 return FirewallDecision::DeniedByRange;
         }
         if (use_port_rules) {
-            for (u32 i = 0; i < firewall_deny_port_count; i++) {
+            for (i64 i = 0; i < firewall_deny_port_count; i++) {
                 if (firewall_deny_ports[i] == peer_port) return FirewallDecision::DeniedByPort;
             }
         }
@@ -2190,20 +2303,20 @@ private:
             return firewall_default_allow ? FirewallDecision::AllowedDefault
                                           : FirewallDecision::DeniedByMissingAllowMatch;
         }
-        for (u32 i = 0; i < firewall_allow_count; i++) {
+        for (i64 i = 0; i < firewall_allow_count; i++) {
             if (firewall_allow_ips[i] == peer_host) return FirewallDecision::AllowedByIp;
         }
-        for (u32 i = 0; i < firewall_allow_cidr_count; i++) {
+        for (i64 i = 0; i < firewall_allow_cidr_count; i++) {
             const auto& r = firewall_allow_cidrs[i];
             if ((peer_host & r.mask) == r.net_addr) return FirewallDecision::AllowedByCidr;
         }
-        for (u32 i = 0; i < firewall_allow_range_count; i++) {
+        for (i64 i = 0; i < firewall_allow_range_count; i++) {
             const auto& r = firewall_allow_ranges[i];
             if (peer_host >= r.start_ip && peer_host <= r.end_ip)
                 return FirewallDecision::AllowedByRange;
         }
         if (use_port_rules) {
-            for (u32 i = 0; i < firewall_allow_port_count; i++) {
+            for (i64 i = 0; i < firewall_allow_port_count; i++) {
                 if (firewall_allow_ports[i] == peer_port) return FirewallDecision::AllowedByPort;
             }
         }
@@ -2211,75 +2324,85 @@ private:
     }
 
     static Str cstr_as_str(const char* s) {
-        u32 len = 0;
-        while (s[len]) len++;
-        return {s, len};
+        Str result;
+        if (!Str::try_make(s, __builtin_strlen(s), &result)) return {};
+        return result;
     }
 
-    static bool parse_ipv4_dotted(Str s, u32& out_ip) {
-        u32 octets[4] = {0, 0, 0, 0};
-        u32 octet_idx = 0;
-        u32 digit_count = 0;
-        u32 cur = 0;
-        for (u32 i = 0; i < s.len; i++) {
+    [[nodiscard]] static bool parse_ipv4_dotted(Str s, IPv4AddressBits* out_ip) {
+        if (!s.ptr || !out_ip) return false;
+        u8 octets[4]{};
+        range_int<0, 4> octet;
+        range_int<0, 4> digit_count;
+        range_int<0, 256> current;
+        for (i64 i = 0; i < s.len.value(); ++i) {
             const char c = s.ptr[i];
             if (c == '.') {
-                if (digit_count == 0 || octet_idx >= 3) return false;
-                octets[octet_idx++] = cur;
-                cur = 0;
-                digit_count = 0;
+                if (digit_count == 0 || octet == 3) return false;
+                octet.at(octets) = current.to<u8>();
+                if (!octet.try_set((octet + range_constant<1>()).value())) return false;
+                current = {};
+                digit_count = {};
                 continue;
             }
-            if (c < '0' || c > '9') return false;
-            cur = static_cast<u32>(static_cast<i64>(cur) * 10 + (static_cast<i64>(c) - '0'));
-            if (cur > 255 || ++digit_count > 3) return false;
+            range_int<'0', '9' + 1> digit;
+            if (!digit.try_set(byte_value(c))) return false;
+            if (!digit_count.try_set((digit_count + range_constant<1>()).value()) ||
+                !current.try_set((current.scaled_by<10>() + digit - range_constant<'0'>()).value()))
+                return false;
         }
-        if (digit_count == 0 || octet_idx != 3) return false;
-        octets[3] = cur;
-        out_ip = (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3];
+        if (digit_count == 0 || octet != 3) return false;
+        octets[3] = current.to<u8>();
+        *out_ip = (range_int{octets[0]}.to<IPv4AddressBits>() << 24) |
+                  (range_int{octets[1]}.to<IPv4AddressBits>() << 16) |
+                  (range_int{octets[2]}.to<IPv4AddressBits>() << 8) | octets[3];
         return true;
     }
 
-    static bool parse_ipv4_cidr(Str s, u32& out_ip, u8& out_prefix_len) {
-        u32 slash_idx = 0xffffffffu;
-        for (u32 i = 0; i < s.len; i++) {
+    [[nodiscard]] static bool parse_ipv4_cidr(Str s, IPv4AddressBits* out_ip, u8* out_prefix_len) {
+        if (!s.ptr || !out_ip || !out_prefix_len) return false;
+        i64 slash_idx = -1;
+        for (i64 i = 0; i < s.len.value(); ++i) {
             if (s.ptr[i] == '/') {
-                if (slash_idx != 0xffffffffu) return false;
+                if (slash_idx != -1) return false;
                 slash_idx = i;
             }
         }
-        if (slash_idx == 0xffffffffu || slash_idx == 0 ||
-            static_cast<i64>(slash_idx) + 1 >= static_cast<i64>(s.len))
-            return false;
-        if (!parse_ipv4_dotted({s.ptr, slash_idx}, out_ip)) return false;
-        u32 prefix = 0;
-        for (u32 i = static_cast<i64>(slash_idx) + 1; i < s.len; i++) {
-            const char c = s.ptr[i];
-            if (c < '0' || c > '9') return false;
-            prefix = static_cast<u32>(static_cast<i64>(prefix) * 10 + (static_cast<i64>(c) - '0'));
-            if (prefix > 32) return false;
+        if (slash_idx <= 0 || slash_idx + 1 >= s.len.value()) return false;
+        IPv4AddressBits address = 0;
+        if (!parse_ipv4_dotted({s.ptr, slash_idx}, &address)) return false;
+        range_int<0, 33> prefix;
+        for (i64 i = slash_idx + 1; i < s.len.value(); ++i) {
+            range_int<'0', '9' + 1> digit;
+            if (!digit.try_set(byte_value(s.ptr[i])) ||
+                !prefix.try_set((prefix.scaled_by<10>() + digit - range_constant<'0'>()).value()))
+                return false;
         }
-        out_prefix_len = static_cast<u8>(prefix);
+        *out_ip = address;
+        *out_prefix_len = prefix.to<u8>();
         return true;
     }
-    static bool parse_ipv4_range(Str s, u32& out_start_ip, u32& out_end_ip) {
-        u32 dash_idx = 0xffffffffu;
-        for (u32 i = 0; i < s.len; i++) {
+
+    [[nodiscard]] static bool parse_ipv4_range(Str s,
+                                               IPv4AddressBits* out_start_ip,
+                                               IPv4AddressBits* out_end_ip) {
+        if (!s.ptr || !out_start_ip || !out_end_ip) return false;
+        i64 dash_idx = -1;
+        for (i64 i = 0; i < s.len.value(); ++i) {
             if (s.ptr[i] == '-') {
-                if (dash_idx != 0xffffffffu) return false;
+                if (dash_idx != -1) return false;
                 dash_idx = i;
             }
         }
-        if (dash_idx == 0xffffffffu || dash_idx == 0 ||
-            static_cast<i64>(dash_idx) + 1 >= static_cast<i64>(s.len))
+        if (dash_idx <= 0 || dash_idx + 1 >= s.len.value()) return false;
+        IPv4AddressBits first = 0;
+        IPv4AddressBits last = 0;
+        if (!parse_ipv4_dotted({s.ptr, dash_idx}, &first) ||
+            !parse_ipv4_dotted(s.slice(dash_idx + 1, s.len.value()), &last) || first > last)
             return false;
-        if (!parse_ipv4_dotted({s.ptr, dash_idx}, out_start_ip)) return false;
-        if (!parse_ipv4_dotted(
-                {s.ptr + static_cast<i64>(dash_idx) + 1,
-                 static_cast<u32>(static_cast<i64>(s.len) - static_cast<i64>(dash_idx) - 1)},
-                out_end_ip))
-            return false;
-        return out_start_ip <= out_end_ip;
+        *out_start_ip = first;
+        *out_end_ip = last;
+        return true;
     }
 
 public:
@@ -2342,12 +2465,12 @@ public:
                                       Str host = {}) const {
         if (out_param_count) *out_param_count = 0;
         if (canon.ptr == nullptr) return nullptr;
-        if (host_scope_count != 0 && host.len != 0) {
-            u32 winner = kMaxHostScopes;
-            u32 score = 0;
-            for (u32 i = 0; i < host_scope_count; i++) {
+        if (host_scope_count != 0 && host.len.value() != 0) {
+            i64 winner = kMaxHostScopes;
+            i64 score = 0;
+            for (i64 i = 0; i < host_scope_count; i++) {
                 const auto& scope = host_scopes[i];
-                const u32 kScore = route_host_match_score({scope.name, scope.length}, host);
+                const i64 kScore = route_host_match_score({scope.name, scope.length}, host);
                 if (kScore <= score) continue;
                 const u16 kIndex = dispatch_kind_ == DispatchKind::ArtJit
                                        ? scope.art[0].match_canonical_key(canon, method)
@@ -2369,10 +2492,13 @@ public:
         }
         u16 idx;
         switch (dispatch_kind_) {
-            case DispatchKind::ArtJit:
-                idx = art_jit_fn_ ? art_jit_fn_(canon.ptr, canon.len, method)
-                                  : art_state.match_canonical_key(canon, method);
+            case DispatchKind::ArtJit: {
+                u32 physical_length;
+                idx = art_jit_fn_ && canon.len.to(&physical_length)
+                          ? art_jit_fn_(canon.ptr, physical_length, method)
+                          : art_state.match_canonical_key(canon, method);
                 break;
+            }
             case DispatchKind::SegmentTrie:
                 idx = trie.match_key(canon, method, out_params, out_param_count, out_param_cap);
                 break;
@@ -2426,7 +2552,7 @@ inline bool route_requires_response_read_timeout_preflight_close(const RouteEntr
         return true;
     const u16 id = route->preflight_forward_policy_bundle_id;
     if (config == nullptr || !config->policy_bundle_id_is_valid(id)) return true;
-    const auto& bundle = config->policy_bundles[static_cast<i64>(id) - 1];
+    const auto& bundle = config->policy_bundles[range_int{id}.template to<i64>() - 1];
     // A forged route marker that points at a legacy zero-duration bundle is
     // invalid too. Both valid metadata and every invalid shape use the same
     // zero-byte close boundary.

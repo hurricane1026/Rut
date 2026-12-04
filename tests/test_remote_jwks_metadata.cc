@@ -192,6 +192,8 @@ TEST(remote_jwks_metadata, rejects_invalid_configuration_issuer_uris) {
                              "https://issuer.example/{path}",
                              "https://issuer.example:0",
                              "https://issuer.example:65536",
+                             "https://issuer.example:0000065536",
+                             "https://issuer.example:0000000000",
                              "https://-bad.example"};
     const auto valid = [](const char* issuer) {
         char bytes[4096];
@@ -211,6 +213,8 @@ TEST(remote_jwks_metadata, rejects_invalid_configuration_issuer_uris) {
     for (const char* issuer : invalid) CHECK(!valid(issuer));
     CHECK(valid("https://issuer.example/tenant%2Fblue"));
     CHECK(valid("https://issuer.example:443"));
+    CHECK(valid("https://issuer.example:65535"));
+    CHECK(valid("https://issuer.example:0000065535"));
 }
 
 TEST(remote_jwks_metadata, separate_discovery_origin_is_explicit_and_bounded) {
@@ -920,17 +924,17 @@ TEST(remote_jwks_metadata, owned_strong_etag_address_binding_and_hard_expiry) {
     limit[128] = '"';
     CHECK(!strong_etag_valid({limit, 129}));
     JwksValidator validator;
-    CHECK(!validator.matching(lit_str("192.0.2.1")).len);
+    CHECK(!validator.matching(lit_str("192.0.2.1")).len.value());
     char tag[] = "\"owned\"";
     char address[] = "192.0.2.1";
     CHECK(validator.bind({tag, 7}, {address, 9}));
     tag[1] = 'x';
     address[8] = '2';
     CHECK(validator.matching(lit_str("192.0.2.1")).eq(lit_str("\"owned\"")));
-    CHECK(!validator.matching(lit_str("192.0.2.2")).len);
+    CHECK(!validator.matching(lit_str("192.0.2.2")).len.value());
     JwksValidator attempt = validator;
     validator.clear();
-    CHECK(!validator.matching(lit_str("192.0.2.1")).len);
+    CHECK(!validator.matching(lit_str("192.0.2.1")).len.value());
     CHECK(attempt.matching(lit_str("192.0.2.1")).eq(lit_str("\"owned\"")));
     CHECK(!attempt.bind(lit_str("W/\"bad\""), lit_str("192.0.2.1")));
     CHECK(!attempt.tag[0]);
@@ -980,7 +984,7 @@ TEST(remote_jwks_metadata, conditional_response_etag_is_unique_and_strong) {
           BoundedJsonResponse::Result::Complete);
     CHECK(response.headers(headers));
     CHECK(jwks_response_etag(headers, tag));
-    CHECK(!tag.len);
+    CHECK(!tag.len.value());
 }
 
 TEST(remote_jwks_metadata, ipv6_configuration_is_bounded_to_one_family) {
@@ -1002,7 +1006,14 @@ TEST(remote_jwks_metadata, ipv6_configuration_is_bounded_to_one_family) {
     CHECK(load("::1", "", configuration));
     CHECK(!load("[::1]", "", configuration));
     CHECK(!load("fe80::1%eth0", "", configuration));
+    CHECK(!load("fe80::1%2", "", configuration));
+    CHECK(!load("192.0.2.1",
+                R"(,"dnsRecordType":"AAAA","dnsAddress":"fe80::1%2","allowedAddresses":["::1"])",
+                configuration));
     CHECK(!load("::ffff:192.0.2.1", "", configuration));
+    CHECK(!load("192.0.2.1",
+                R"(,"dnsRecordType":"AAAA","dnsAddress":"::1","allowedAddresses":["fe80::1%2"])",
+                configuration));
     CHECK(
         load("192.0.2.1",
              R"(,"dnsRecordType":"AAAA","dnsAddress":"::1","allowedAddresses":["0:0:0:0:0:0:0:1"])",

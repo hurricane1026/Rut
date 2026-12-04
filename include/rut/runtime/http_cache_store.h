@@ -22,7 +22,7 @@ struct HttpCacheStorage {
     };
     struct Fill {
         u64 started_us;
-        u32 ttl;
+        i64 ttl;
     };
     struct Record {
         const u8* response;
@@ -35,7 +35,7 @@ struct HttpCacheStorage {
 
 // Compile-time Store contract (all calls are nonblocking and complete inline):
 //   bool find(KeyView, Record&) const       -- miss/unavailable => false
-//   Token reserve(KeyView, u32 ttl, u64 now)-- copy key; failure => zero token
+//   Token reserve(KeyView, i64 ttl, u64 now)-- copy key; failure => zero token
 //   bool inspect(Token, Fill&) const       -- true only for a live fill
 //   bool publish(Token, const Record&)     -- copy bytes before returning
 //   void cancel(Token)                     -- cancel fill, preserve prior record

@@ -37,7 +37,7 @@ static u32 encode(Str input, char* out) {
     static constexpr char alphabet[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     u32 accumulator = 0, bits = 0, length = 0;
-    for (u32 i = 0; i < input.len; ++i) {
+    for (u32 i = 0; i < input.len.value(); ++i) {
         accumulator = (accumulator << 8) | static_cast<u8>(input.ptr[i]);
         bits += 8;
         while (bits >= 6) {
@@ -77,11 +77,11 @@ TEST(jwt_rs256, rfc_vector_and_failure_publication) {
     length +=
         encode({reinterpret_cast<const char*>(kSignature), sizeof(kSignature)}, token + length);
     char output[8192];
-    u32 out_length = 42;
+    i64 out_length = 42;
     allocations = 0;
     tracking = true;
     bool accepted =
-        jwt_rs256_decode(verifier, doc, {token, length}, output, sizeof(output), out_length);
+        jwt_rs256_decode(verifier, doc, {token, length}, output, sizeof(output), &out_length);
     tracking = false;
     REQUIRE(accepted);
     CHECK_EQ(allocations, 0u);
@@ -93,7 +93,7 @@ TEST(jwt_rs256, rfc_vector_and_failure_publication) {
         char old = token[i];
         token[i] = old == 'A' ? 'B' : 'A';
         CHECK(
-            !jwt_rs256_decode(verifier, doc, {token, length}, output, sizeof(output), out_length));
+            !jwt_rs256_decode(verifier, doc, {token, length}, output, sizeof(output), &out_length));
         CHECK_EQ(out_length, 0u);
         CHECK(!doc.valid);
         CHECK_EQ(doc.count, 0u);
@@ -102,12 +102,22 @@ TEST(jwt_rs256, rfc_vector_and_failure_publication) {
     }
     tracking = false;
     CHECK_EQ(allocations, 0u);
-    CHECK(!jwt_rs256_decode(verifier, doc, {nullptr, 1}, output, sizeof(output), out_length));
-    CHECK(!jwt_rs256_decode(verifier, doc, {token, 24577}, output, sizeof(output), out_length));
-    CHECK(!jwt_rs256_decode(verifier, doc, {token, length}, nullptr, 8192, out_length));
-    CHECK(!jwt_rs256_decode(verifier, doc, {token, length}, output, 1, out_length));
+    CHECK(!jwt_rs256_decode(verifier, doc, {nullptr, 1}, output, sizeof(output), &out_length));
+    out_length = 42;
+    CHECK(!jwt_rs256_decode(verifier, doc, {"x", INT64_MAX}, output, sizeof(output), &out_length));
+    CHECK_EQ(out_length, 0u);
+    CHECK_FALSE(doc.valid);
+
+    output[0] = 'z';
+    out_length = 42;
+    CHECK_FALSE(jwt_rs256_decode(verifier, doc, {token, length}, output, -1, &out_length));
+    CHECK_EQ(out_length, 0);
+    CHECK_EQ(output[0], 'z');
+    CHECK(!jwt_rs256_decode(verifier, doc, {token, 24577}, output, sizeof(output), &out_length));
+    CHECK(!jwt_rs256_decode(verifier, doc, {token, length}, nullptr, 8192, &out_length));
+    CHECK(!jwt_rs256_decode(verifier, doc, {token, length}, output, 1, &out_length));
     verifier.reset();
-    CHECK(!jwt_rs256_decode(verifier, doc, {token, length}, output, sizeof(output), out_length));
+    CHECK(!jwt_rs256_decode(verifier, doc, {token, length}, output, sizeof(output), &out_length));
 }
 TEST(jwt_rs256, authenticated_profile_rejections_and_bounds) {
     BIGNUM* e = BN_new();
@@ -130,7 +140,7 @@ TEST(jwt_rs256, authenticated_profile_rejections_and_bounds) {
     REQUIRE(verifier.init(key));
     json::Document doc;
     char output[8192];
-    u32 length = 0;
+    i64 length = 0;
     static char token[24576];
     const Str bad_headers[] = {lit_str("{}"),
                                lit_str("[]"),
@@ -145,8 +155,8 @@ TEST(jwt_rs256, authenticated_profile_rejections_and_bounds) {
                                lit_str("{\"alg\":\"RS256\",\"b64\":false}")};
     for (Str header : bad_headers) {
         Str signed_token = token_for(rsa, header, lit_str("{}"), token);
-        REQUIRE(signed_token.len > 0);
-        CHECK(!jwt_rs256_decode(verifier, doc, signed_token, output, sizeof(output), length));
+        REQUIRE(signed_token.len.value() > 0);
+        CHECK(!jwt_rs256_decode(verifier, doc, signed_token, output, sizeof(output), &length));
         CHECK_EQ(length, 0u);
     }
     const Str bad_claims[] = {lit_str("null"),
@@ -156,8 +166,8 @@ TEST(jwt_rs256, authenticated_profile_rejections_and_bounds) {
                               lit_str("{")};
     for (Str claims : bad_claims) {
         Str signed_token = token_for(rsa, lit_str("{\"alg\":\"RS256\"}"), claims, token);
-        REQUIRE(signed_token.len > 0);
-        CHECK(!jwt_rs256_decode(verifier, doc, signed_token, output, sizeof(output), length));
+        REQUIRE(signed_token.len.value() > 0);
+        CHECK(!jwt_rs256_decode(verifier, doc, signed_token, output, sizeof(output), &length));
         CHECK(!doc.valid);
         CHECK_EQ(length, 0u);
     }
@@ -167,30 +177,31 @@ TEST(jwt_rs256, authenticated_profile_rejections_and_bounds) {
                   lit_str("{\"a\\u006cg\":\"RS256\",\"kid\":\"ignored\",\"jku\":\"ignored\"}"),
                   lit_str("{}"),
                   token);
-    REQUIRE(jwt_rs256_decode(verifier, doc, valid, output, 2, length));
+    REQUIRE(jwt_rs256_decode(verifier, doc, valid, output, 2, &length));
     CHECK_EQ(length, 2u);
-    token[valid.len++] = '=';
-    CHECK(!jwt_rs256_decode(verifier, doc, valid, output, sizeof(output), length));
-    token[valid.len - 1] = '.';
-    CHECK(!jwt_rs256_decode(verifier, doc, valid, output, sizeof(output), length));
+    token[valid.len.index()] = '=';
+    REQUIRE(valid.try_set_len(valid.len.value() + 1));
+    CHECK(!jwt_rs256_decode(verifier, doc, valid, output, sizeof(output), &length));
+    token[valid.len.value() - 1] = '.';
+    CHECK(!jwt_rs256_decode(verifier, doc, valid, output, sizeof(output), &length));
     static char claims[8193];
     claims[0] = '{';
     claims[1] = '}';
     for (u32 i = 2; i < sizeof(claims); ++i) claims[i] = ' ';
     Str boundary = token_for(rsa, lit_str("{\"alg\":\"RS256\"}"), {claims, 8192}, token);
-    CHECK(jwt_rs256_decode(verifier, doc, boundary, output, sizeof(output), length));
+    CHECK(jwt_rs256_decode(verifier, doc, boundary, output, sizeof(output), &length));
     CHECK_EQ(length, 8192u);
     Str oversized = token_for(rsa, lit_str("{\"alg\":\"RS256\"}"), {claims, 8193}, token);
-    CHECK(!jwt_rs256_decode(verifier, doc, oversized, output, sizeof(output), length));
+    CHECK(!jwt_rs256_decode(verifier, doc, oversized, output, sizeof(output), &length));
     CHECK_EQ(length, 0u);
     char header[1025];
     const Str base_header = lit_str("{\"alg\":\"RS256\"}");
     for (u32 j = 0; j < sizeof(header); ++j)
-        header[j] = j < base_header.len ? base_header.ptr[j] : ' ';
+        header[j] = j < base_header.len.value() ? base_header.ptr[j] : ' ';
     Str header_boundary = token_for(rsa, {header, 1024}, lit_str("{}"), token);
-    CHECK(jwt_rs256_decode(verifier, doc, header_boundary, output, sizeof(output), length));
+    CHECK(jwt_rs256_decode(verifier, doc, header_boundary, output, sizeof(output), &length));
     Str header_oversize = token_for(rsa, {header, 1025}, lit_str("{}"), token);
-    CHECK(!jwt_rs256_decode(verifier, doc, header_oversize, output, sizeof(output), length));
+    CHECK(!jwt_rs256_decode(verifier, doc, header_oversize, output, sizeof(output), &length));
     CHECK_EQ(length, 0u);
     RSA_free(rsa);
 }
@@ -229,15 +240,15 @@ TEST(jwt_rs256, configured_jwks_to_verified_claims_policy) {
         lit_str(
             R"({"sub":"alice","iss":"issuer","aud":"gateway","iat":50,"exp":200,"scope":"read write"})"),
         token);
-    REQUIRE(signed_token.len > 0);
+    REQUIRE(signed_token.len.value() > 0);
     RSA_free(rsa);
     json::Document document;
     char payload[8192];
-    u32 length = 0;
+    i64 length = 0;
     allocations = 0;
     tracking = true;
     const bool verified =
-        jwt_rs256_decode(verifier, document, signed_token, payload, sizeof(payload), length);
+        jwt_rs256_decode(verifier, document, signed_token, payload, sizeof(payload), &length);
     tracking = false;
     REQUIRE(verified);
     tracking = true;
@@ -292,39 +303,42 @@ TEST(jwt_rs256, validates_signed_claims_before_publication) {
     const Str audience = lit_str("gateway");
     const Str valid_claims = lit_str(
         R"({"sub":"alice","iss":"issuer","aud":["other","gateway"],"exp":101,"nbf":100,"iat":100})");
-    const auto validate =
-        [&](Str signed_token, Str expected_issuer, Str expected_audience, i64 now, u32& length) {
-            return jwt_rs256_validate(verifier,
-                                      document,
-                                      signed_token,
-                                      expected_issuer,
-                                      expected_audience,
-                                      now,
-                                      output,
-                                      sizeof(output),
-                                      length);
-        };
+    const auto validate = [&](Str signed_token,
+                              Str expected_issuer,
+                              Str expected_audience,
+                              i64 now,
+                              i64* result_length) {
+        return jwt_rs256_validate(verifier,
+                                  document,
+                                  signed_token,
+                                  expected_issuer,
+                                  expected_audience,
+                                  now,
+                                  output,
+                                  sizeof(output),
+                                  result_length);
+    };
     const Str signed_token = token_for(rsa, lit_str(R"({"alg":"RS256"})"), valid_claims, token);
-    REQUIRE(signed_token.len > 0);
-    u32 length = 99;
+    REQUIRE(signed_token.len.value() > 0);
+    i64 length = 99;
     allocations = 0;
     tracking = true;
-    const bool accepted = validate(signed_token, issuer, audience, 100, length);
+    const bool accepted = validate(signed_token, issuer, audience, 100, &length);
     tracking = false;
     REQUIRE(accepted);
-    CHECK_EQ(length, valid_claims.len);
+    CHECK_EQ(length, valid_claims.len.value());
     CHECK(document.valid);
     CHECK(document.source.ptr == output);
     CHECK((Str{output, length}.eq(valid_claims)));
     const auto rejected =
         [&](Str signed_value, Str expected_issuer, Str expected_audience, i64 now) {
             // Start from a published success every time, so failure cannot retain it.
-            u32 published = 0;
-            REQUIRE(validate(signed_token, issuer, audience, 100, published));
+            i64 published = 0;
+            REQUIRE(validate(signed_token, issuer, audience, 100, &published));
             published = 99;
             tracking = true;
             const bool result =
-                validate(signed_value, expected_issuer, expected_audience, now, published);
+                validate(signed_value, expected_issuer, expected_audience, now, &published);
             tracking = false;
             CHECK(!result);
             CHECK_EQ(published, 0u);
@@ -355,25 +369,27 @@ TEST(jwt_rs256, validates_signed_claims_before_publication) {
     };
     for (Str claims : invalid_claims) {
         const Str invalid = token_for(rsa, lit_str(R"({"alg":"RS256"})"), claims, invalid_token);
-        REQUIRE(invalid.len > 0);
+        REQUIRE(invalid.len.value() > 0);
         rejected(invalid, issuer, audience, 100);
     }
-    for (u32 index = 0; index < signed_token.len; ++index) invalid_token[index] = token[index];
-    invalid_token[signed_token.len - 1] = token[signed_token.len - 1] == 'A' ? 'B' : 'A';
-    rejected({invalid_token, signed_token.len}, issuer, audience, 100);
+    for (u32 index = 0; index < signed_token.len.value(); ++index)
+        invalid_token[index] = token[index];
+    invalid_token[signed_token.len.value() - 1] =
+        token[signed_token.len.value() - 1] == 'A' ? 'B' : 'A';
+    rejected({invalid_token, signed_token.len.value()}, issuer, audience, 100);
     length = 99;
     CHECK(!jwt_rs256_validate(
-        verifier, document, signed_token, issuer, audience, 100, output, 1, length));
+        verifier, document, signed_token, issuer, audience, 100, output, 1, &length));
     CHECK_EQ(length, 0u);
     CHECK(!document.valid);
     length = 99;
     CHECK(!jwt_rs256_validate(
-        verifier, document, signed_token, issuer, audience, 100, nullptr, sizeof(output), length));
+        verifier, document, signed_token, issuer, audience, 100, nullptr, sizeof(output), &length));
     CHECK_EQ(length, 0u);
     CHECK(!document.valid);
     verifier.reset();
     length = 99;
-    CHECK(!validate(signed_token, issuer, audience, 100, length));
+    CHECK(!validate(signed_token, issuer, audience, 100, &length));
     CHECK_EQ(length, 0u);
     CHECK(!document.valid);
     CHECK_EQ(allocations, 0u);
@@ -403,7 +419,7 @@ struct SelectedSigningKey {
         unsigned char bytes[512];
         if (BN_bn2bin(modulus, bytes) != size) return false;
         char encoded[684];
-        const u32 length =
+        const i64 length =
             encode({reinterpret_cast<const char*>(bytes), static_cast<u32>(size)}, encoded);
         out.text(lit_str("{\"kid\":"));
         if (!json::quote(kid, out)) return false;
@@ -449,7 +465,7 @@ struct SelectedKeyFixture {
                            lit_str(R"({"kid":"previous","alg":"RS256"})"),
                            kSelectedClaims,
                            second_token);
-        return first.len != 0 && second.len != 0;
+        return first.len.value() != 0 && second.len.value() != 0;
     }
 };
 
@@ -458,7 +474,7 @@ TEST(jwt_rs256, approved_kid_selection_verifies_both_keys_without_request_alloca
     REQUIRE(fixture.init());
     json::Document document;
     char payload[8192];
-    u32 length = 0;
+    i64 length = 0;
     Str verified_kid;
     allocations = 0;
     tracking = true;
@@ -470,7 +486,7 @@ TEST(jwt_rs256, approved_kid_selection_verifies_both_keys_without_request_alloca
                                         100,
                                         payload,
                                         sizeof(payload),
-                                        length,
+                                        &length,
                                         verified_kid);
     tracking = false;
     REQUIRE(first);
@@ -488,7 +504,7 @@ TEST(jwt_rs256, approved_kid_selection_verifies_both_keys_without_request_alloca
                                          100,
                                          payload,
                                          sizeof(payload),
-                                         length,
+                                         &length,
                                          verified_kid);
     tracking = false;
     REQUIRE(second);
@@ -506,7 +522,7 @@ TEST(jwt_rs256, kid_profiles_never_fallback_or_publish_unverified_identity) {
     json::Document document;
     char payload[8192];
     char token[4096];
-    u32 length = 0;
+    i64 length = 0;
     Str verified_kid;
     const char* rejected[] = {
         R"({"alg":"RS256"})",
@@ -536,7 +552,7 @@ TEST(jwt_rs256, kid_profiles_never_fallback_or_publish_unverified_identity) {
                                            {header, static_cast<u32>(__builtin_strlen(header))},
                                            kSelectedClaims,
                                            token);
-        REQUIRE(signed_token.len > 0);
+        REQUIRE(signed_token.len.value() > 0);
         REQUIRE(jwt_rs256_validate_set(fixture.verifiers,
                                        document,
                                        fixture.first,
@@ -545,7 +561,7 @@ TEST(jwt_rs256, kid_profiles_never_fallback_or_publish_unverified_identity) {
                                        100,
                                        payload,
                                        sizeof(payload),
-                                       length,
+                                       &length,
                                        verified_kid));
         tracking = true;
         const bool accepted = jwt_rs256_validate_set(fixture.verifiers,
@@ -556,7 +572,7 @@ TEST(jwt_rs256, kid_profiles_never_fallback_or_publish_unverified_identity) {
                                                      100,
                                                      payload,
                                                      sizeof(payload),
-                                                     length,
+                                                     &length,
                                                      verified_kid);
         tracking = false;
         CHECK(!accepted);
@@ -565,7 +581,7 @@ TEST(jwt_rs256, kid_profiles_never_fallback_or_publish_unverified_identity) {
         CHECK_EQ(document.count, 0u);
         CHECK(document.source.ptr == nullptr);
         CHECK(verified_kid.ptr == nullptr);
-        CHECK_EQ(verified_kid.len, 0u);
+        CHECK_EQ(verified_kid.len.value(), 0u);
     }
     CHECK_EQ(allocations, 0u);
     const Str escaped = token_for(
@@ -582,7 +598,7 @@ TEST(jwt_rs256, kid_profiles_never_fallback_or_publish_unverified_identity) {
                                    100,
                                    payload,
                                    sizeof(payload),
-                                   length,
+                                   &length,
                                    verified_kid));
     CHECK(verified_kid.eq(lit_str("current")));
 }
@@ -593,7 +609,7 @@ TEST(jwt_rs256, selected_key_claim_failures_invalidate_all_publication_and_revoc
     json::Document document;
     char payload[8192];
     char token[4096];
-    u32 length = 0;
+    i64 length = 0;
     Str verified_kid;
     const char* rejected_claims[] = {
         R"({"sub":"alice","iss":"other","aud":"gateway","exp":200})",
@@ -620,7 +636,7 @@ TEST(jwt_rs256, selected_key_claim_failures_invalidate_all_publication_and_revoc
                                        100,
                                        payload,
                                        sizeof(payload),
-                                       length,
+                                       &length,
                                        verified_kid));
         tracking = true;
         const bool accepted = jwt_rs256_validate_set(fixture.verifiers,
@@ -631,7 +647,7 @@ TEST(jwt_rs256, selected_key_claim_failures_invalidate_all_publication_and_revoc
                                                      100,
                                                      payload,
                                                      sizeof(payload),
-                                                     length,
+                                                     &length,
                                                      verified_kid);
         tracking = false;
         CHECK(!accepted);
@@ -654,7 +670,7 @@ TEST(jwt_rs256, selected_key_claim_failures_invalidate_all_publication_and_revoc
                                    100,
                                    payload,
                                    sizeof(payload),
-                                   length,
+                                   &length,
                                    verified_kid));
     const Str missing_id =
         token_for(fixture.previous.rsa, lit_str(R"({"alg":"RS256"})"), kSelectedClaims, token);
@@ -666,7 +682,7 @@ TEST(jwt_rs256, selected_key_claim_failures_invalidate_all_publication_and_revoc
                                   100,
                                   payload,
                                   sizeof(payload),
-                                  length,
+                                  &length,
                                   verified_kid));
     CHECK(verified_kid.ptr == nullptr);
     CHECK(!jwt_rs256_validate_set(active,
@@ -677,7 +693,7 @@ TEST(jwt_rs256, selected_key_claim_failures_invalidate_all_publication_and_revoc
                                   100,
                                   payload,
                                   sizeof(payload),
-                                  length,
+                                  &length,
                                   verified_kid));
     CHECK(!document.valid);
     CHECK_EQ(length, 0u);
@@ -690,7 +706,7 @@ TEST(jwt_rs256, selected_key_claim_failures_invalidate_all_publication_and_revoc
                                  100,
                                  payload,
                                  sizeof(payload),
-                                 length,
+                                 &length,
                                  verified_kid));
     fixture.verifiers.reset();
     CHECK(!jwt_rs256_validate_set(fixture.verifiers,
@@ -701,7 +717,7 @@ TEST(jwt_rs256, selected_key_claim_failures_invalidate_all_publication_and_revoc
                                   100,
                                   payload,
                                   sizeof(payload),
-                                  length,
+                                  &length,
                                   verified_kid));
     CHECK(!document.valid);
     CHECK_EQ(length, 0u);
@@ -736,7 +752,7 @@ TEST(jwt_rs256, selected_key_id_bounds_decoding_and_output_arguments) {
             token_for(signing.rsa, {header, encoded.len}, kSelectedClaims, token);
         json::Document document;
         char payload[8192];
-        u32 length = 0;
+        i64 length = 0;
         Str verified_kid;
         REQUIRE(jwt_rs256_validate_set(verifiers,
                                        document,
@@ -746,7 +762,7 @@ TEST(jwt_rs256, selected_key_id_bounds_decoding_and_output_arguments) {
                                        100,
                                        payload,
                                        sizeof(payload),
-                                       length,
+                                       &length,
                                        verified_kid));
         CHECK(verified_kid.eq(kid));
         CHECK(verified_kid.ptr == verifiers.select(kid).kid.ptr);
@@ -776,13 +792,13 @@ TEST(jwt_rs256, selected_key_id_bounds_decoding_and_output_arguments) {
                                           arg.time,
                                           arg.output,
                                           arg.capacity,
-                                          length,
+                                          &length,
                                           verified_kid));
             CHECK(!document.valid);
             CHECK_EQ(length, 0u);
             CHECK(verified_kid.ptr == nullptr);
         }
-        if (kid.len == 128) {
+        if (kid.len.value() == 128) {
             json::Writer too_long{header, sizeof(header)};
             too_long.text(lit_str("{\"alg\":\"RS256\",\"kid\":"));
             REQUIRE(json::quote({long_id, 129}, too_long));
@@ -797,7 +813,7 @@ TEST(jwt_rs256, selected_key_id_bounds_decoding_and_output_arguments) {
                                           100,
                                           payload,
                                           sizeof(payload),
-                                          length,
+                                          &length,
                                           verified_kid));
             CHECK(!document.valid);
             CHECK_EQ(length, 0u);
@@ -853,27 +869,27 @@ TEST(jwt_rs256, configured_policies_activate_each_shard_and_keep_generations_ind
     REQUIRE(policies.load(&text, 1));
     json::Document document;
     char payload[8192];
-    u32 length = 17;
+    i64 length = 17;
     CHECK(
-        !policies.verify(0, text, document, fixture.first, 100, payload, sizeof(payload), length));
+        !policies.verify(0, text, document, fixture.first, 100, payload, sizeof(payload), &length));
     CHECK_EQ(length, 0u);
     REQUIRE(policies.activate(0));
     CHECK(
-        !policies.verify(1, text, document, fixture.first, 100, payload, sizeof(payload), length));
+        !policies.verify(1, text, document, fixture.first, 100, payload, sizeof(payload), &length));
     REQUIRE(policies.activate(1));
     allocations = 0;
     tracking = true;
     const bool first =
-        policies.verify(0, text, document, fixture.first, 100, payload, sizeof(payload), length);
+        policies.verify(0, text, document, fixture.first, 100, payload, sizeof(payload), &length);
     const bool second =
-        policies.verify(1, text, document, fixture.second, 100, payload, sizeof(payload), length);
+        policies.verify(1, text, document, fixture.second, 100, payload, sizeof(payload), &length);
     tracking = false;
     CHECK(first);
     CHECK(second);
     CHECK_EQ(allocations, 0u);
     CHECK(!policies.activate(kMaxShards));
     CHECK(!policies.verify(
-        kMaxShards, text, document, fixture.first, 100, payload, sizeof(payload), length));
+        kMaxShards, text, document, fixture.first, 100, payload, sizeof(payload), &length));
     CHECK(!document.valid);
     CHECK_EQ(length, 0u);
     // Drop the old key from a replacement policy, leaving in-flight old readers intact.
@@ -886,17 +902,17 @@ TEST(jwt_rs256, configured_policies_activate_each_shard_and_keep_generations_ind
     Rs256Policies newer;
     REQUIRE(newer.load(&next, 1));
     REQUIRE(newer.activate(0));
-    CHECK(!newer.verify(0, next, document, fixture.second, 100, payload, sizeof(payload), length));
+    CHECK(!newer.verify(0, next, document, fixture.second, 100, payload, sizeof(payload), &length));
     CHECK(
-        policies.verify(0, text, document, fixture.second, 100, payload, sizeof(payload), length));
-    CHECK(newer.verify(0, next, document, fixture.first, 100, payload, sizeof(payload), length));
+        policies.verify(0, text, document, fixture.second, 100, payload, sizeof(payload), &length));
+    CHECK(newer.verify(0, next, document, fixture.first, 100, payload, sizeof(payload), &length));
     // The owner copies its configuration bytes; compiler buffers can be released.
     replacement[0] = '!';
     char lookup[8192];
     __builtin_memcpy(lookup, replacement, updated.len);
     lookup[0] = '{';
     CHECK(newer.verify(
-        0, {lookup, updated.len}, document, fixture.first, 100, payload, sizeof(payload), length));
+        0, {lookup, updated.len}, document, fixture.first, 100, payload, sizeof(payload), &length));
 }
 
 TEST(jwt_rs256, separately_supplied_jwks_respects_trusted_policy_and_owns_inputs) {
@@ -908,6 +924,10 @@ TEST(jwt_rs256, separately_supplied_jwks_respects_trusted_policy_and_owns_inputs
     Rs256Policy policy;
     CHECK(!policy.load_jwks(fixture.configuration_view, {}, lit_str("gateway"), approved, 2));
     CHECK(!policy.load_jwks(fixture.configuration_view, lit_str("issuer"), {}, approved, 2));
+    CHECK(!policy.load_jwks(
+        {"x", i64{UINT32_MAX} + 1}, lit_str("issuer"), lit_str("gateway"), approved, 2));
+    CHECK(!policy.load_jwks({nullptr, 1}, lit_str("issuer"), lit_str("gateway"), approved, 2));
+    CHECK(!policy.keys().valid());
     CHECK(!policy.load_jwks(
         fixture.configuration_view, lit_str("issuer"), lit_str("gateway"), duplicate, 2));
     CHECK(!policy.load_jwks(
@@ -928,7 +948,7 @@ TEST(jwt_rs256, separately_supplied_jwks_respects_trusted_policy_and_owns_inputs
     REQUIRE(verifier.init(policy.keys()));
     json::Document document;
     char payload[8192];
-    u32 length = 0;
+    i64 length = 0;
     Str kid;
     CHECK(jwt_rs256_validate_set(verifier,
                                  document,
@@ -938,7 +958,7 @@ TEST(jwt_rs256, separately_supplied_jwks_respects_trusted_policy_and_owns_inputs
                                  100,
                                  payload,
                                  sizeof(payload),
-                                 length,
+                                 &length,
                                  kid));
     CHECK(kid.eq(lit_str("current")));
     CHECK(jwt_rs256_validate_set(verifier,
@@ -949,7 +969,7 @@ TEST(jwt_rs256, separately_supplied_jwks_respects_trusted_policy_and_owns_inputs
                                  100,
                                  payload,
                                  sizeof(payload),
-                                 length,
+                                 &length,
                                  kid));
     CHECK(kid.eq(lit_str("previous")));
     char unapproved_bytes[2048];
@@ -957,7 +977,7 @@ TEST(jwt_rs256, separately_supplied_jwks_respects_trusted_policy_and_owns_inputs
                                      lit_str(R"({"alg":"RS256","kid":"not-approved"})"),
                                      kSelectedClaims,
                                      unapproved_bytes);
-    REQUIRE(unapproved.len != 0);
+    REQUIRE(unapproved.len.value() != 0);
     CHECK(!jwt_rs256_validate_set(verifier,
                                   document,
                                   unapproved,
@@ -966,7 +986,7 @@ TEST(jwt_rs256, separately_supplied_jwks_respects_trusted_policy_and_owns_inputs
                                   100,
                                   payload,
                                   sizeof(payload),
-                                  length,
+                                  &length,
                                   kid));
     CHECK_EQ(length, 0u);
     CHECK(!document.valid);
@@ -1014,15 +1034,16 @@ TEST(jwt_rs256,
     CHECK(!policies.activate(0));
     json::Document document;
     char payload[8192];
-    u32 length = 1;
+    i64 length = 1;
     CHECK(
-        !policies.verify(0, text, document, fixture.first, 100, payload, sizeof(payload), length));
+        !policies.verify(0, text, document, fixture.first, 100, payload, sizeof(payload), &length));
     CHECK_EQ(length, 0u);
     CHECK(!document.valid);
     REQUIRE(policies.activate(1));
-    CHECK(policies.verify(1, text, document, fixture.first, 100, payload, sizeof(payload), length));
     CHECK(
-        !policies.verify(0, text, document, fixture.first, 100, payload, sizeof(payload), length));
+        policies.verify(1, text, document, fixture.first, 100, payload, sizeof(payload), &length));
+    CHECK(
+        !policies.verify(0, text, document, fixture.first, 100, payload, sizeof(payload), &length));
 }
 
 static Str policy_with_revocation(SelectedKeyFixture& fixture, Str options, char* bytes) {
@@ -1041,7 +1062,7 @@ TEST(jwt_rs256, revocation_requires_verified_ids_and_strict_issued_after_before_
     char bytes[8192];
     const Str text = policy_with_revocation(
         fixture, lit_str(R"(,"revokedJtis":["revoked","a\u0000b"],"issuedAfter":50)"), bytes);
-    REQUIRE(text.len);
+    REQUIRE(text.len.value());
     Rs256Policies policies;
     REQUIRE(policies.load(&text, 1));
     REQUIRE(policies.activate(0));
@@ -1074,19 +1095,19 @@ TEST(jwt_rs256, revocation_requires_verified_ids_and_strict_issued_after_before_
         char claims[1024];
         json::Writer writer{claims};
         writer.text(lit_str(R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200,)"));
-        writer.text({cases[i].ptr + 1, cases[i].len - 1});
+        writer.text({cases[i].ptr + 1, cases[i].len.value() - 1});
         const Str signed_token = token_for(fixture.current.rsa,
                                            lit_str(R"({"alg":"RS256","kid":"current"})"),
                                            {claims, writer.len},
                                            token);
-        REQUIRE(signed_token.len);
+        REQUIRE(signed_token.len.value());
         for (u32 shard = 0; shard < 2; ++shard) {
             REQUIRE(document.parse(lit_str("{}")));
-            u32 length = 99;
+            i64 length = 99;
             allocations = 0;
             tracking = true;
             const bool accepted = policies.verify(
-                shard, text, document, signed_token, 100, payload, sizeof(payload), length);
+                shard, text, document, signed_token, 100, payload, sizeof(payload), &length);
             tracking = false;
             CHECK_EQ(allocations, 0u);
             CHECK_EQ(accepted, i < 4);
@@ -1094,7 +1115,7 @@ TEST(jwt_rs256, revocation_requires_verified_ids_and_strict_issued_after_before_
             if (!accepted) {
                 CHECK_EQ(length, 0u);
                 CHECK_EQ(document.count, 0u);
-                CHECK_EQ(document.source.len, 0u);
+                CHECK_EQ(document.source.len.value(), 0u);
             }
         }
     }
@@ -1121,7 +1142,7 @@ TEST(jwt_rs256, revocation_configuration_rejects_malformed_duplicate_and_oversiz
     char bytes[8192];
     for (const Str options : invalid) {
         const Str text = policy_with_revocation(fixture, options, bytes);
-        REQUIRE(text.len);
+        REQUIRE(text.len.value());
         Rs256Policy policy;
         CHECK(!policy.load(text));
         CHECK(!policy.keys().valid());
@@ -1176,19 +1197,25 @@ TEST(jwt_rs256, revocation_snapshots_preserve_old_readers_and_own_configuration)
         lit_str(R"({"alg":"RS256","kid":"previous"})"),
         lit_str(R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200,"jti":"token-1"})"),
         token);
-    REQUIRE(signed_token.len);
+    REQUIRE(signed_token.len.value());
     json::Document document;
-    u32 length = 0;
-    CHECK(old.verify(0, old_text, document, signed_token, 100, payload, sizeof(payload), length));
+    i64 length = 0;
+    CHECK(old.verify(0, old_text, document, signed_token, 100, payload, sizeof(payload), &length));
     CHECK(
-        !next.verify(0, next_text, document, signed_token, 100, payload, sizeof(payload), length));
-    CHECK(old.verify(0, old_text, document, signed_token, 100, payload, sizeof(payload), length));
+        !next.verify(0, next_text, document, signed_token, 100, payload, sizeof(payload), &length));
+    CHECK(old.verify(0, old_text, document, signed_token, 100, payload, sizeof(payload), &length));
     // Caller-owned bytes may disappear; IDs and lookup text remain owned.
     char saved[8192];
-    __builtin_memcpy(saved, next_text.ptr, next_text.len);
-    __builtin_memset(next_bytes, '!', next_text.len);
-    CHECK(!next.verify(
-        0, {saved, next_text.len}, document, signed_token, 100, payload, sizeof(payload), length));
+    __builtin_memcpy(saved, next_text.ptr, next_text.len.value());
+    __builtin_memset(next_bytes, '!', next_text.len.value());
+    CHECK(!next.verify(0,
+                       {saved, next_text.len.value()},
+                       document,
+                       signed_token,
+                       100,
+                       payload,
+                       sizeof(payload),
+                       &length));
     CHECK_EQ(length, 0u);
     CHECK(!document.valid);
 }
@@ -1206,13 +1233,13 @@ TEST(jwt_rs256, optional_revocation_controls_are_independent_and_bound_decoded_j
         REQUIRE(policies.activate(0));
         char token[4096], payload[8192];
         json::Document document;
-        u32 length = 0;
+        i64 length = 0;
         const Str no_jti = token_for(
             fixture.current.rsa,
             lit_str(R"({"alg":"RS256","kid":"current"})"),
             lit_str(R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200,"iat":51})"),
             token);
-        CHECK_EQ(policies.verify(0, text, document, no_jti, 100, payload, sizeof(payload), length),
+        CHECK_EQ(policies.verify(0, text, document, no_jti, 100, payload, sizeof(payload), &length),
                  control != 1);
         for (u32 size = 128; size <= 129; ++size) {
             char claims[2048];
@@ -1227,9 +1254,9 @@ TEST(jwt_rs256, optional_revocation_controls_are_independent_and_bound_decoded_j
                                         lit_str(R"({"alg":"RS256","kid":"current"})"),
                                         {claims, writer.len},
                                         token);
-            REQUIRE(value.len);
+            REQUIRE(value.len.value());
             CHECK_EQ(
-                policies.verify(0, text, document, value, 100, payload, sizeof(payload), length),
+                policies.verify(0, text, document, value, 100, payload, sizeof(payload), &length),
                 control == 0 || (control == 1 && size == 128));
         }
     }
@@ -1296,12 +1323,12 @@ TEST(jwt_rs256, explicit_type_binds_protected_header_before_identity_publication
             item.header,
             lit_str(R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200,"typ":"at+jwt"})"),
             token);
-        REQUIRE(value.len);
+        REQUIRE(value.len.value());
         for (u32 shard = 0; shard < 2; ++shard) {
             for (u32 policy = 0; policy < 2; ++policy) {
                 json::Document document;
                 REQUIRE(document.parse(lit_str("{}")));
-                u32 length = 99;
+                i64 length = 99;
                 allocations = 0;
                 tracking = true;
                 const bool accepted = policies.verify(shard,
@@ -1311,7 +1338,7 @@ TEST(jwt_rs256, explicit_type_binds_protected_header_before_identity_publication
                                                       100,
                                                       payload,
                                                       sizeof(payload),
-                                                      length);
+                                                      &length);
                 tracking = false;
                 CHECK_EQ(allocations, 0u);
                 CHECK_EQ(accepted, policy ? item.typed : item.plain);
@@ -1319,7 +1346,7 @@ TEST(jwt_rs256, explicit_type_binds_protected_header_before_identity_publication
                 if (!accepted) {
                     CHECK_EQ(length, 0u);
                     CHECK_EQ(document.count, 0u);
-                    CHECK_EQ(document.source.len, 0u);
+                    CHECK_EQ(document.source.len.value(), 0u);
                 }
             }
         }
@@ -1329,10 +1356,10 @@ TEST(jwt_rs256, explicit_type_binds_protected_header_before_identity_publication
                           lit_str(R"({"alg":"RS256","kid":"current","typ":"at+jwt"})"),
                           lit_str(R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200})"),
                           token);
-    REQUIRE(value.len);
+    REQUIRE(value.len.value());
     json::Document document;
-    u32 length = 99;
-    CHECK(!policies.verify(0, typed, document, value, 100, payload, sizeof(payload), length));
+    i64 length = 99;
+    CHECK(!policies.verify(0, typed, document, value, 100, payload, sizeof(payload), &length));
     CHECK_EQ(length, 0u);
     CHECK(!document.valid);
 }
@@ -1372,8 +1399,8 @@ TEST(jwt_rs256, explicit_type_configuration_is_bounded_owned_and_strict) {
         Rs256Policy policy;
         CHECK_EQ(policy.load(text), size == 128);
         if (size != 128) continue;
-        __builtin_memset(bytes, '!', text.len);
-        CHECK_EQ(policy.required_type().len, 128u);
+        __builtin_memset(bytes, '!', text.len.value());
+        CHECK_EQ(policy.required_type().len.value(), 128u);
         for (u32 i = 0; i < 128; ++i) CHECK_EQ(policy.required_type().ptr[i], 'a');
         // The bound applies to decoded bytes; actual token verification must agree.
         char header[512], token[4096], payload[8192];
@@ -1387,11 +1414,11 @@ TEST(jwt_rs256, explicit_type_configuration_is_bounded_owned_and_strict) {
                       {header, head.len},
                       lit_str(R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200})"),
                       token);
-        REQUIRE(value.len);
+        REQUIRE(value.len.value());
         Rs256VerifierSet keys;
         REQUIRE(keys.init(policy.keys()));
         json::Document document;
-        u32 length = 0;
+        i64 length = 0;
         Str selected;
         CHECK(jwt_rs256_validate_set(keys,
                                      document,
@@ -1401,10 +1428,28 @@ TEST(jwt_rs256, explicit_type_configuration_is_bounded_owned_and_strict) {
                                      100,
                                      payload,
                                      sizeof(payload),
-                                     length,
+                                     &length,
                                      selected,
                                      policy.required_type()));
         CHECK(selected.eq(lit_str("current")));
+        for (Str bad : {Str{nullptr, 1}}) {
+            selected = lit_str("stale");
+            length = 42;
+            CHECK(!jwt_rs256_validate_set(keys,
+                                          document,
+                                          value,
+                                          policy.issuer(),
+                                          policy.audience(),
+                                          100,
+                                          payload,
+                                          sizeof(payload),
+                                          &length,
+                                          selected,
+                                          bad));
+            CHECK_EQ(selected.len.value(), 0u);
+            CHECK_EQ(length, 0u);
+            CHECK(!document.valid);
+        }
         // Invalid native policy input also fails without publishing a selected key.
         CHECK(!jwt_rs256_validate_set(keys,
                                       document,
@@ -1414,10 +1459,10 @@ TEST(jwt_rs256, explicit_type_configuration_is_bounded_owned_and_strict) {
                                       100,
                                       payload,
                                       sizeof(payload),
-                                      length,
+                                      &length,
                                       selected,
                                       {nullptr, 1}));
-        CHECK_EQ(selected.len, 0u);
+        CHECK_EQ(selected.len.value(), 0u);
         CHECK_EQ(length, 0u);
         CHECK(!document.valid);
     }

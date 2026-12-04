@@ -49,7 +49,7 @@ TEST(regex_capture, missing_optional_and_empty_participation_are_distinct) {
     CHECK_EQ(capture_regex_match(optional.value, memory.arena, {"a", 1}, 1, &output), 0);
     CHECK(output.ptr == nullptr);
     CHECK_EQ(capture_regex_match(empty.value, memory.arena, {"a", 1}, 1, &output), 1);
-    CHECK_EQ(output.len, 0u);
+    CHECK_EQ(output.len.value(), 0u);
     CHECK(output.ptr != nullptr);
     CHECK_EQ(capture_regex_match(empty.value, memory.arena, {"z", 1}, 1, &output), 0);
 }
@@ -147,7 +147,7 @@ TEST(regex_capture, replacement_limits_are_atomic_and_storage_is_owned) {
         CHECK_EQ(capture_regex_replace(program.value, memory.arena, subject, replacement, &output),
                  0);
         CHECK(output.ptr == nullptr);
-        CHECK_EQ(output.len, 0u);
+        CHECK_EQ(output.len.value(), 0u);
         CHECK_EQ(memory.arena.space_used(), 0u);
     };
     failure({input, 65}, lit_str("x"));
@@ -157,9 +157,9 @@ TEST(regex_capture, replacement_limits_are_atomic_and_storage_is_owned) {
     failure(lit_str("aaa"), {input, 8192});
     REQUIRE_EQ(
         capture_regex_replace(program.value, memory.arena, {input, 64}, lit_str("b"), &output), 1);
-    CHECK_EQ(output.len, 64u);
+    CHECK_EQ(output.len.value(), 64u);
     for (auto& c : input) c = 'z';
-    for (u32 i = 0; i < output.len; ++i) CHECK_EQ(output.ptr[i], 'b');
+    for (u32 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], 'b');
     SliceArena absent;
     CHECK_EQ(capture_regex_replace(program.value, absent, lit_str("a"), {}, &output), 0);
     CHECK(output.ptr == nullptr);

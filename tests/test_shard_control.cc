@@ -6,6 +6,7 @@
 #ifdef __linux__
 #include "rut/runtime/iouring_event_loop.h"
 #endif
+#include "format_precision.h"
 #include "rut/runtime/shard.h"
 #include "rut/runtime/shard_control.h"
 #include "rut/runtime/socket.h"
@@ -258,6 +259,62 @@ TEST_F(RealLoopF, poll_command_rate_limit_adopts_semantic_ids) {
                               reordered.routes[1].rate_limit_ids,
                               input,
                               1000));
+}
+
+TEST_F(RealLoopF, rate_limit_negative_route_mutations_are_atomic) {
+    REQUIRE(self.ok);
+    RouteConfig cfg{};
+    REQUIRE(cfg.add_static("/limited", kRouteMethodGet, 204));
+    REQUIRE(cfg.set_route_rate_limit(0, 3, 60, 4));
+    const RateLimitRule saved = cfg.routes[0].rate_limit.rules[0];
+    const u64 saved_id = cfg.routes[0].rate_limit_ids[0];
+    CHECK_FALSE(cfg.set_route_rate_limit(0, -1, 60, 4));
+    CHECK(rate_limit_rule_identity_equal(saved, cfg.routes[0].rate_limit.rules[0]));
+    CHECK_EQ(saved_id, cfg.routes[0].rate_limit_ids[0]);
+    CHECK_FALSE(cfg.add_route_rate_limit_rule(0, 3, -1));
+    CHECK_EQ(cfg.routes[0].rate_limit.count, 1u);
+}
+
+TEST_F(RealLoopF, rate_limit_key_length_boundaries_are_atomic) {
+    REQUIRE(self.ok);
+    RouteConfig cfg{};
+    REQUIRE(cfg.add_static("/keys", kRouteMethodGet, 204));
+    REQUIRE(cfg.add_route_rate_limit_rule(0, 3, 60, RateLimitScope::Shard, 4));
+    const u8 before_count = cfg.routes[0].rate_limit.rules[0].key.count;
+    const char exact_name[] = "abcdefghijklmnopqrstuvwxyz123456";
+    REQUIRE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Header, exact_name, 32));
+    CHECK_EQ(cfg.routes[0].rate_limit.rules[0].key.count, before_count + 1);
+    CHECK_NE(cfg.routes[0].rate_limit_ids[0], 0u);
+    const auto saved = cfg.routes[0].rate_limit;
+    const auto rules_equal = [&]() {
+        if (cfg.routes[0].rate_limit.count != saved.count) return false;
+        for (u32 i = 0; i < saved.count; ++i)
+            if (!rate_limit_rule_identity_equal(cfg.routes[0].rate_limit.rules[i], saved.rules[i]))
+                return false;
+        return true;
+    };
+    const u64 before_rules[kMaxRateLimitRules] = {
+        cfg.routes[0].rate_limit_ids[0],
+        cfg.routes[0].rate_limit_ids[1],
+        cfg.routes[0].rate_limit_ids[2],
+        cfg.routes[0].rate_limit_ids[3],
+    };
+    const i64 invalid_lengths[] = {INT64_MIN, INT64_MAX, 33};
+    for (const i64 invalid : invalid_lengths) {
+        CHECK_FALSE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Header, exact_name, invalid));
+        CHECK(rules_equal());
+        for (u32 i = 0; i < kMaxRateLimitRules; ++i)
+            CHECK_EQ(cfg.routes[0].rate_limit_ids[i], before_rules[i]);
+    }
+    CHECK_FALSE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Ip, exact_name, 1));
+    CHECK(rules_equal());
+    for (u32 i = 0; i < kMaxRateLimitRules; ++i)
+        CHECK_EQ(cfg.routes[0].rate_limit_ids[i], before_rules[i]);
+    RouteConfig same{};
+    REQUIRE(same.add_static("/keys", kRouteMethodGet, 204));
+    REQUIRE(same.add_route_rate_limit_rule(0, 3, 60, RateLimitScope::Shard, 4));
+    REQUIRE(same.add_route_rate_limit_key(0, RateLimitKeyKind::Header, exact_name, 32));
+    CHECK_EQ(same.routes[0].rate_limit_ids[0], cfg.routes[0].rate_limit_ids[0]);
 }
 
 TEST_F(RealLoopF, poll_command_shard_rate_limit_preserves_history) {
@@ -1759,10 +1816,10 @@ void rs256_reload_activates_only_the_adopting_shard(rut::test::TestCase* _tc) {
     json::Document document;
     char payload[8192];
     char token[4096];
-    u32 length = 0;
+    i64 length = 0;
     auto verify = [&](Rs256Policies& owner, u32 shard, Str policy, Str jwt) {
         return owner.verify(
-            shard, policy, document, jwt, 2000000000, payload, sizeof(payload), length);
+            shard, policy, document, jwt, 2000000000, payload, sizeof(payload), &length);
     };
     const Str old_token =
         old_key.sign(test::Rs256Fixture::header, test::Rs256Fixture::claims, token);
@@ -1806,7 +1863,7 @@ void es256_reload_cancels_retired_refresh(rut::test::TestCase* _tc) {
                               "%.*s,\"remoteJwks\":{\"address\":\"127.0.0.1\",\"port\":%u,"
                               "\"serverName\":\"localhost\",\"ca\":\"%s\",\"path\":\"/keys\","
                               "\"refreshSeconds\":1,\"maxAgeSeconds\":2,\"timeoutSeconds\":60}}",
-                              old_key.policy.len - 1,
+                              test::format_precision(old_key.policy.len.value() - 1),
                               old_key.policy.ptr,
                               get_port(listener.fd),
                               RUT_TESTDATA_DIR "/localhost_cert.pem");
@@ -1850,12 +1907,12 @@ void es256_reload_cancels_retired_refresh(rut::test::TestCase* _tc) {
     char token_bytes[4096], payload[8192];
     const Str token =
         new_key.sign(test::Es256Fixture::header, test::Es256Fixture::claims, token_bytes);
-    REQUIRE(token.len);
-    u32 length = 0;
+    REQUIRE(token.len.value());
+    i64 length = 0;
     CHECK(new_owner.verify(
-        3, new_key.policy, document, token, 2000000000, payload, sizeof(payload), length));
+        3, new_key.policy, document, token, 2000000000, payload, sizeof(payload), &length));
     CHECK(!new_owner.verify(
-        4, new_key.policy, document, token, 2000000000, payload, sizeof(payload), length));
+        4, new_key.policy, document, token, 2000000000, payload, sizeof(payload), &length));
 }
 }  // namespace
 
@@ -1867,3 +1924,72 @@ TEST(shard_control, es256_reload_cancels_only_retired_iouring_shard_refresh) {
     es256_reload_cancels_retired_refresh<IoUringEventLoop>(_tc);
 }
 #endif
+
+TEST(shard_control, owned_jwt_configurations_remain_distinct_and_select_their_keys) {
+    test::Rs256Fixture rs_first, rs_second;
+    test::Es256Fixture es_first, es_second;
+    REQUIRE(rs_first.init());
+    REQUIRE(rs_second.init());
+    REQUIRE(es_first.init());
+    REQUIRE(es_second.init());
+    MappedArray<RouteConfig> configs;
+    REQUIRE(configs.init(1).has_value());
+    RouteConfig& config = configs[0];
+    REQUIRE(config.add_rs256_configuration(rs_first.policy));
+    REQUIRE(config.add_rs256_configuration(rs_second.policy));
+    REQUIRE(config.add_es256_configuration(es_first.policy));
+    REQUIRE(config.add_es256_configuration(es_second.policy));
+    CHECK(config.rs256_configurations[0].eq(rs_first.policy));
+    CHECK(config.rs256_configurations[1].eq(rs_second.policy));
+    CHECK(config.es256_configurations[0].eq(es_first.policy));
+    CHECK(config.es256_configurations[1].eq(es_second.policy));
+    CHECK(config.rs256_configurations[0].ptr + config.rs256_configurations[0].len.value() <=
+          config.rs256_configurations[1].ptr);
+    CHECK(config.es256_configurations[0].ptr + config.es256_configurations[0].len.value() <=
+          config.es256_configurations[1].ptr);
+    Rs256Policies rs;
+    Es256Policies es;
+    REQUIRE(rs.load(config.rs256_configurations, config.rs256_configuration_count));
+    REQUIRE(es.load(config.es256_configurations, config.es256_configuration_count));
+    REQUIRE(rs.activate(0));
+    REQUIRE(es.activate(0));
+    json::Document document;
+    char token_bytes[4096], payload[8192];
+    i64 length = 0;
+    Str token = rs_first.sign(test::Rs256Fixture::header, test::Rs256Fixture::claims, token_bytes);
+    REQUIRE(token.len.value() != 0);
+    CHECK(rs.verify(0,
+                    config.rs256_configurations[0],
+                    document,
+                    token,
+                    2000000000,
+                    payload,
+                    sizeof(payload),
+                    &length));
+    CHECK(!rs.verify(0,
+                     config.rs256_configurations[1],
+                     document,
+                     token,
+                     2000000000,
+                     payload,
+                     sizeof(payload),
+                     &length));
+    token = es_first.sign(test::Es256Fixture::header, test::Es256Fixture::claims, token_bytes);
+    REQUIRE(token.len.value() != 0);
+    CHECK(es.verify(0,
+                    config.es256_configurations[0],
+                    document,
+                    token,
+                    2000000000,
+                    payload,
+                    sizeof(payload),
+                    &length));
+    CHECK(!es.verify(0,
+                     config.es256_configurations[1],
+                     document,
+                     token,
+                     2000000000,
+                     payload,
+                     sizeof(payload),
+                     &length));
+}

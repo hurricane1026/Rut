@@ -69,7 +69,7 @@ void check(const Config& config, TestCase* _tc) {
             const auto result = handler(conn.get(),
                                         WsOpcode::Binary,
                                         reinterpret_cast<const u8*>(input.ptr),
-                                        input.len,
+                                        input.len.value(),
                                         client);
             CHECK(result == (route == 4 ? WsFrameAction::Forward : WsFrameAction::ForwardDynamic));
             if (route != 4) {
@@ -88,7 +88,7 @@ void check(const Config& config, TestCase* _tc) {
         CHECK(config.routes[0].ws_frame_handler(conn.get(),
                                                 WsOpcode::Text,
                                                 reinterpret_cast<const u8*>(input.ptr),
-                                                input.len,
+                                                input.len.value(),
                                                 true) == WsFrameAction::CloseDynamic);
         CHECK_EQ(conn->ws_handler_output.close_code, 1007u);
     }
@@ -100,8 +100,12 @@ void check(const Config& config, TestCase* _tc) {
     }
     for (u32 route = 0; route < 5; ++route) {
         const auto input = inputs[route];
-        const auto result = config.routes[route].ws_frame_handler(
-            conn.get(), WsOpcode::Binary, reinterpret_cast<const u8*>(input.ptr), input.len, true);
+        const auto result =
+            config.routes[route].ws_frame_handler(conn.get(),
+                                                  WsOpcode::Binary,
+                                                  reinterpret_cast<const u8*>(input.ptr),
+                                                  input.len.value(),
+                                                  true);
         CHECK(result == (route == 4 ? WsFrameAction::Forward : WsFrameAction::CloseDynamic));
         CHECK_EQ(pool.in_use(), 8u);
     }

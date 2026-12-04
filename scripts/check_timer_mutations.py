@@ -22,37 +22,39 @@ MUTATIONS = {
                          "&slots[slot_after(1)]"),
     "heap_scan_sifts_before_compacting": (
         "rut/runtime/yield_heap.h",
-        """    u32 kept = 0;
-    for (u32 i = 0; i < size; ++i) {
-        if (entries[i].conn_id != conn_id) entries[kept++] = entries[i];
+        """    i64 kept = 0;
+    i64 removed = 0;
+    for (i64 i = 0; i < *size; ++i) {
+        if (entries[i].conn_id != conn_id)
+            entries[kept++] = entries[i];
+        else
+            ++removed;
     }
-    const u32 kRemoved = static_cast<u32>(static_cast<i64>(size) - static_cast<i64>(kept));
-    size = kept;
-    if (kRemoved > 0) {
-        for (u32 i = size / 2; i > 0; i = static_cast<u32>(static_cast<i64>(i) - 1))
-            sift_down(entries, size, static_cast<u32>(static_cast<i64>(i) - 1));
+    *size = kept;
+    if (removed > 0) {
+        for (i64 i = kept / 2; i > 0; --i) sift_down(entries, kept, i - 1);
     }
-    return kRemoved;""",
-        """    u32 kRemoved = 0;
-    u32 i = 0;
-    while (i < size) {
+    return removed;""",
+        """    i64 kRemoved = 0;
+    i64 i = 0;
+    while (i < *size) {
         if (entries[i].conn_id != conn_id) {
             ++i;
             continue;
         }
-        entries[i] = entries[--size];
+        entries[i] = entries[--*size];
         ++kRemoved;
-        if (i < size) {
-            u32 sift = i;
+        if (i < *size) {
+            i64 sift = i;
             while (sift > 0) {
-                const u32 parent = (sift - 1) / 2;
+                const i64 parent = (sift - 1) / 2;
                 if (entries[parent].deadline_ns <= entries[sift].deadline_ns) break;
                 const Entry saved = entries[parent];
                 entries[parent] = entries[sift];
                 entries[sift] = saved;
                 sift = parent;
             }
-            sift_down(entries, size, i);
+            sift_down(entries, *size, i);
         }
     }
     return kRemoved;"""),

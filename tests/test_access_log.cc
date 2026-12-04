@@ -54,7 +54,7 @@ static AccessLogEntry make_explicit_entry(AccessLogTargetState state,
 
 static std::string formatted(const AccessLogEntry& entry) {
     char buf[kAccessLogTextLineCapacity];
-    const u32 size = format_access_log_text(entry, buf, sizeof(buf));
+    const i64 size = format_access_log_text(entry, buf, sizeof(buf));
     return std::string(buf, buf + size);
 }
 
@@ -174,7 +174,7 @@ TEST(access_log_entry, exact_public_layout_and_constants) {
     CHECK_EQ(kAccessLogCompleteTargetMax, 128u);
     CHECK_EQ(kAccessLogLegacyTargetWidth, 64u);
     CHECK_EQ(kAccessLogObservedStrictH1TargetMax, 16367u);
-    CHECK_EQ(kAccessLogTextLineCapacity, 512u);
+    CHECK_EQ(kAccessLogTextLineCapacity, 512);
     CHECK_EQ(static_cast<u8>(AccessLogTargetState::LegacyNullTerminated), 0u);
     CHECK_EQ(static_cast<u8>(AccessLogTargetState::Complete), 1u);
     CHECK_EQ(static_cast<u8>(AccessLogTargetState::OverLimit), 2u);
@@ -269,7 +269,7 @@ TEST(access_log_downstream_host, pinned_schema_and_owned_capture_states) {
     REQUIRE(parser.parse(reinterpret_cast<const u8*>(kRequest), sizeof(kRequest) - 1u, &parsed) ==
             ParseStatus::Complete);
     parsed.headers[0].value.ptr = kRequest + sizeof(kRequest) - 1u;
-    parsed.headers[0].value.len = 1u;
+    REQUIRE(parsed.headers[0].value.try_set_len(1u));
     capture_access_log_downstream_host_snapshot(poisoned,
                                                 9u,
                                                 parsed,
@@ -518,7 +518,7 @@ TEST(monotonic, non_decreasing) {
 TEST(format, basic_text) {
     auto entry = make_entry(200, 1234, 3, "/api/users");
     char buf[512];
-    u32 n = format_access_log_text(entry, buf, sizeof(buf));
+    i64 n = format_access_log_text(entry, buf, sizeof(buf));
     CHECK(n > 0);
     buf[n] = '\0';
     CHECK(strstr(buf, "GET") != nullptr);
@@ -552,7 +552,7 @@ TEST(format, all_methods) {
         entry.path[0] = '/';
         entry.path[1] = '\0';
         char buf[512];
-        u32 n = format_access_log_text(entry, buf, sizeof(buf));
+        i64 n = format_access_log_text(entry, buf, sizeof(buf));
         buf[n] = '\0';
         CHECK(strstr(buf, expected[m]) != nullptr);
     }
@@ -561,7 +561,7 @@ TEST(format, all_methods) {
 TEST(format, buf_too_small) {
     auto entry = make_entry(200, 0, 0, "/");
     char buf[10];
-    u32 n = format_access_log_text(entry, buf, sizeof(buf));
+    i64 n = format_access_log_text(entry, buf, sizeof(buf));
     CHECK_EQ(n, 0u);
 }
 
@@ -577,7 +577,7 @@ TEST(format, includes_upstream_fields) {
     entry.upstream_us = 987;
 
     char buf[512];
-    u32 n = format_access_log_text(entry, buf, sizeof(buf));
+    i64 n = format_access_log_text(entry, buf, sizeof(buf));
     REQUIRE(n > 0);
     buf[n] = '\0';
 
@@ -647,9 +647,13 @@ TEST(format, transactional_null_small_and_exact_size) {
     AccessLogEntry entry =
         make_explicit_entry(AccessLogTargetState::Complete, kAccessLogCompleteTargetMax, 't');
     char full[kAccessLogTextLineCapacity];
-    const u32 size = format_access_log_text(entry, full, sizeof(full));
+    const i64 size = format_access_log_text(entry, full, sizeof(full));
     REQUIRE(size > 0u);
     CHECK_EQ(format_access_log_text(entry, nullptr, sizeof(full)), 0u);
+    char invalid[kAccessLogTextLineCapacity];
+    memset(invalid, 0x5A, sizeof(invalid));
+    CHECK_EQ(format_access_log_text(entry, invalid, -1), 0);
+    for (char byte : invalid) CHECK_EQ(byte, 'Z');
 
     char too_small[kAccessLogTextLineCapacity];
     memset(too_small, 0x5A, sizeof(too_small));
@@ -660,7 +664,7 @@ TEST(format, transactional_null_small_and_exact_size) {
     memset(exact, 0x6B, sizeof(exact));
     CHECK_EQ(format_access_log_text(entry, exact, size), size);
     CHECK(memcmp(exact, full, size) == 0);
-    for (u32 i = size; i < sizeof(exact); i++)
+    for (i64 i = size; i < sizeof(exact); i++)
         CHECK_EQ(static_cast<unsigned char>(exact[i]), 0x6Bu);
 }
 
@@ -749,7 +753,7 @@ TEST(format, worst_case_valid_line_fits_public_flusher_capacity) {
     entry.shard_id = UINT8_MAX;
     for (char& byte : entry.upstream) byte = 'u';
     char line[kAccessLogTextLineCapacity];
-    const u32 size = format_access_log_text(entry, line, sizeof(line));
+    const i64 size = format_access_log_text(entry, line, sizeof(line));
     CHECK(size > 0u);
     CHECK(size <= kAccessLogTextLineCapacity);
     CHECK(formatted(entry).find(std::string(128u, 't')) != std::string::npos);

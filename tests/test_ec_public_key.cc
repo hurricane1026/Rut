@@ -37,23 +37,26 @@ Str bytes(const unsigned char (&data)[N]) {
 }
 
 Str combine(char* output, u32 capacity, Str first, Str second, Str third = {}) {
-    if (first.len > capacity || second.len > capacity - first.len ||
-        third.len > capacity - first.len - second.len)
+    if (first.len.value() > capacity || second.len.value() > capacity - first.len.value() ||
+        third.len.value() > capacity - first.len.value() - second.len.value())
         return {};
-    __builtin_memcpy(output, first.ptr, first.len);
-    __builtin_memcpy(output + first.len, second.ptr, second.len);
-    if (third.len) __builtin_memcpy(output + first.len + second.len, third.ptr, third.len);
-    return {output, first.len + second.len + third.len};
+    __builtin_memcpy(output, first.ptr, first.len.value());
+    __builtin_memcpy(output + first.len.value(), second.ptr, second.len.value());
+    if (third.len.value())
+        __builtin_memcpy(
+            output + first.len.value() + second.len.value(), third.ptr, third.len.value());
+    return {output, first.len.value() + second.len.value() + third.len.value()};
 }
 
 Str replace(char* output, Str source, Str before, Str after) {
-    for (u32 i = 0; i + before.len <= source.len; ++i) {
-        if (Str{source.ptr + i, before.len}.eq(before))
-            return combine(output,
-                           2048,
-                           {source.ptr, i},
-                           after,
-                           {source.ptr + i + before.len, source.len - i - before.len});
+    for (u32 i = 0; i + before.len.value() <= source.len.value(); ++i) {
+        if (Str{source.ptr + i, before.len.value()}.eq(before))
+            return combine(
+                output,
+                2048,
+                {source.ptr, i},
+                after,
+                {source.ptr + i + before.len.value(), source.len.value() - i - before.len.value()});
     }
     return {};
 }
@@ -63,10 +66,11 @@ TEST(ec_public_key, rfc7515_signature_and_independent_workspace_ownership) {
     EcP256PublicKey key;
     EcP256Sha256Verifier verifier;
     CHECK(!verifier.init(key));
+    CHECK(!key.valid());
     char input[512];
-    REQUIRE(kEs256Jwk.len < sizeof(input));
-    __builtin_memcpy(input, kEs256Jwk.ptr, kEs256Jwk.len);
-    REQUIRE(key.load_es256_jwk({input, kEs256Jwk.len}));
+    REQUIRE(kEs256Jwk.len.value() < sizeof(input));
+    __builtin_memcpy(input, kEs256Jwk.ptr, kEs256Jwk.len.value());
+    REQUIRE(key.load_es256_jwk({input, kEs256Jwk.len.value()}));
     __builtin_memset(input, 0, sizeof(input));
     CHECK(!key.load_es256_jwk(kEs256Jwk));
     REQUIRE(verifier.init(key));
@@ -74,6 +78,8 @@ TEST(ec_public_key, rfc7515_signature_and_independent_workspace_ownership) {
     key.reset();
     key.reset();
     CHECK(verifier.verify(kEs256SigningInput, bytes(kEs256Signature)));
+    CHECK(!verifier.verify({"x", INT64_MAX}, bytes(kEs256Signature)));
+    CHECK(!verifier.verify({nullptr, 1}, bytes(kEs256Signature)));
     CHECK(!verifier.verify(lit_str("different signed bytes"), bytes(kEs256Signature)));
     verifier.reset();
     verifier.reset();
@@ -112,7 +118,7 @@ TEST(ec_public_key, wrong_curve_algorithm_private_or_malformed_coordinates_rejec
     for (Str suffix : additions) {
         EcP256PublicKey key;
         const Str text =
-            combine(changed, sizeof(changed), {kEs256Jwk.ptr, kEs256Jwk.len - 1}, suffix);
+            combine(changed, sizeof(changed), {kEs256Jwk.ptr, kEs256Jwk.len.value() - 1}, suffix);
         CHECK(!key.load_es256_jwk(text));
         CHECK(!key.valid());
     }
@@ -185,20 +191,29 @@ TEST(ec_public_key, first_request_and_adversarial_signatures_allocate_nothing) {
 TEST(ec_public_key, approved_subset_is_copied_exact_and_rolls_back_on_failure) {
     char jwks[2048];
     char entry[1024];
-    const Str keyed = combine(
-        entry, sizeof(entry), {kEs256Jwk.ptr, kEs256Jwk.len - 1}, lit_str(R"(,"kid":"approved"})"));
+    const Str keyed = combine(entry,
+                              sizeof(entry),
+                              {kEs256Jwk.ptr, kEs256Jwk.len.value() - 1},
+                              lit_str(R"(,"kid":"approved"})"));
     const Str document = combine(jwks,
                                  sizeof(jwks),
                                  lit_str(R"({"keys":[)"),
                                  keyed,
                                  lit_str(R"(,{"kid":"untrusted","kty":"RSA"}]})"));
     Es256KeySet keys;
+    const Str invalid[] = {{nullptr, 1}};
+    CHECK(!keys.load(document, invalid, 1));
+    CHECK(!keys.valid());
     const Str approved[] = {lit_str("approved")};
+    CHECK_FALSE(keys.load(document, approved, -1));
     REQUIRE(keys.load(document, approved, 1));
+    CHECK(keys.kid_at(-1).empty());
+    CHECK(keys.kid_at(keys.size()).empty());
     Es256VerifierSet verifiers;
     REQUIRE(verifiers.init(keys));
     keys.reset();
     __builtin_memset(jwks, 0, sizeof(jwks));
+    CHECK(!verifiers.select({nullptr, 1}).verifier);
     auto selected = verifiers.select(lit_str("approved"));
     REQUIRE(selected.verifier);
     CHECK(selected.kid.eq(lit_str("approved")));

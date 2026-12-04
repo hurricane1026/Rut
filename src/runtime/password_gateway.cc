@@ -1,6 +1,7 @@
 #include "rut/runtime/password_gateway.h"
 
 #include "core/expected.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/types.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/connection_base.h"
@@ -83,7 +84,8 @@ void PasswordGateway::stop() {
 }
 void PasswordGateway::cancel(u32 connection) {
     net_clients.cancel(connection);
-    http_calls.cancel(connection);
+    HttpCallWorker::ConnectionId connection_id;
+    if (connection_id.try_set(connection)) http_calls.cancel(connection_id);
     forward_auth.cancel(connection);
     for (auto& entry : entries) {
         if (!entry.active || entry.connection != connection) continue;
@@ -93,7 +95,8 @@ void PasswordGateway::cancel(u32 connection) {
 }
 void PasswordGateway::cancel_request(u32 connection, u64 generation) {
     net_clients.cancel(connection, generation);
-    http_calls.cancel(connection, generation);
+    HttpCallWorker::ConnectionId connection_id;
+    if (connection_id.try_set(connection)) http_calls.cancel(connection_id, generation);
     forward_auth.cancel(connection, generation);
     for (auto& entry : entries) {
         if (!entry.active || entry.connection != connection || entry.generation != generation)
@@ -108,8 +111,12 @@ u32 PasswordGateway::active_requests() const {
         if (entry.active) ++count;
     return count;
 }
-PasswordGatewayReply PasswordGateway::verify(
-    u32 connection, u64 generation, Str password, Str record, u64 now_ms, u32 timeout_ms) {
+[[nodiscard]] PasswordGatewayReply PasswordGateway::verify(u32 connection,
+                                                           u64 generation,
+                                                           Str password,
+                                                           Str record,
+                                                           PasswordRequest::ClockMs now_ms,
+                                                           u32 timeout_ms) {
     if (generation == 0) return {};
     if (worker.completion_fd() >= 0 && !worker.drain_completions()) {
         cancel(connection);
@@ -128,7 +135,10 @@ PasswordGatewayReply PasswordGateway::verify(
     if (!found) {
         for (auto& entry : entries) {
             if (entry.active) continue;
-            if (!entry.request.begin(worker, password, record, now_ms, timeout_ms)) return {};
+            PasswordRequest::TimeoutMs timeout;
+            if (!timeout.try_set(timeout_ms) ||
+                !entry.request.begin(worker, password, record, now_ms, timeout))
+                return {};
             entry.connection = connection;
             entry.generation = generation;
             entry.active = true;
@@ -137,10 +147,10 @@ PasswordGatewayReply PasswordGateway::verify(
         }
     }
     if (!found) return {};
-    const auto kStatus = found->request.poll(now_ms);
+    const auto kStatus = found->request.poll(now_ms.to_u64());
     if (kStatus == PasswordRequestStatus::Pending) {
         u64 kRemaining = 0;
-        if (__builtin_sub_overflow(found->request.deadline_ms(), now_ms, &kRemaining)) return {};
+        if (sub_overflow(found->request.deadline_ms(), now_ms.to_u64(), &kRemaining)) return {};
         return {kStatus, static_cast<u32>(kRemaining < 10 ? kRemaining : 10)};
     }
     const auto kResult = found->request.take();
@@ -196,7 +206,7 @@ PasswordGatewayReply verify_password_for_request(void* connection,
     if (!kGeneration) return {};
     auto& conn = *static_cast<ConnectionBase*>(connection);
     return current_gateway->verify(
-        conn.id, kGeneration, password, record, monotonic_us() / 1000, timeout_ms);
+        conn.id, kGeneration, password, record, bounded_quotient<1000>(monotonic_us()), timeout_ms);
 }
 HttpCallReply http_call_for_request(void* connection,
                                     const HttpsEndpoint& endpoint,
@@ -205,8 +215,11 @@ HttpCallReply http_call_for_request(void* connection,
     const auto generation = auth_request_generation(connection);
     if (!generation) return {};
     const auto& conn = *static_cast<ConnectionBase*>(connection);
+    HttpCallWorker::ConnectionId connection_id;
+    HttpCallWorker::TimeoutMs timeout;
+    if (!connection_id.try_set(conn.id) || !timeout.try_set(timeout_ms)) return {};
     auto reply = current_gateway->http_calls.call(
-        conn.id, generation, endpoint, request, monotonic_us() / 1000, timeout_ms);
+        connection_id, generation, endpoint, request, monotonic_us() / 1000, timeout);
     if (reply.status == NetReply::kPending) current_pending = true;
     return reply;
 }

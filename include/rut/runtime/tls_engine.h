@@ -1,6 +1,8 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/tls.h"
@@ -34,16 +36,20 @@ enum class TlsOp : u8 {
     Error,      // fatal protocol/crypto error — drop the connection
 };
 
+// The legacy OpenSSL BIO and SSL read/write APIs pass and return int counts.
+using OpenSslIoCount = int;
+using TlsCiphertextSize = range_int<0, kI64ExclusiveEnd>;
+
 struct TlsEngine {
     SSL* ssl = nullptr;
     // Network ciphertext fed to SSL via the read BIO (set_input).
     const u8* in = nullptr;
-    u32 in_len = 0;
-    u32 in_off = 0;
+    TlsCiphertextSize in_len;
+    TlsCiphertextSize in_off;
     // Ciphertext produced by SSL via the write BIO (set_output), to be sent.
     u8* out = nullptr;
-    u32 out_cap = 0;
-    u32 out_len = 0;
+    TlsCiphertextSize out_cap;
+    TlsCiphertextSize out_len;
     bool handshake_done = false;
     // Queue TLS 1.3 tickets with the first application write, so a ticket-only
     // flight cannot park request decryption behind an asynchronous raw send.
@@ -59,21 +65,21 @@ core::Expected<void, Error> tls_engine_init_client(TlsEngine& eng,
 void tls_engine_free(TlsEngine& eng);
 
 // Point the engine at the current ciphertext regions for the next crypto op.
-inline void tls_engine_set_input(TlsEngine& eng, const u8* p, u32 n) {
+inline void tls_engine_set_input(TlsEngine& eng, const u8* p, i64 n) {
+    if (!eng.in_len.try_set(n)) RUT_TRAP("TLS input length is negative");
     eng.in = p;
-    eng.in_len = n;
-    eng.in_off = 0;
+    eng.in_off = {};
 }
-inline void tls_engine_set_output(TlsEngine& eng, u8* p, u32 cap) {
+inline void tls_engine_set_output(TlsEngine& eng, u8* p, i64 cap) {
+    if (!eng.out_cap.try_set(cap)) RUT_TRAP("TLS output capacity is negative");
     eng.out = p;
-    eng.out_cap = cap;
-    eng.out_len = 0;
+    eng.out_len = {};
 }
-inline u32 tls_engine_input_consumed(const TlsEngine& eng) {
-    return eng.in_off;
+[[nodiscard]] inline i64 tls_engine_input_consumed(const TlsEngine& eng) {
+    return eng.in_off.value();
 }
-inline u32 tls_engine_output_len(const TlsEngine& eng) {
-    return eng.out_len;
+[[nodiscard]] inline i64 tls_engine_output_len(const TlsEngine& eng) {
+    return eng.out_len.value();
 }
 
 // Advance the handshake. On TlsOp::Ok the handshake is complete and
@@ -82,12 +88,12 @@ TlsOp tls_engine_handshake(TlsEngine& eng);
 
 // Decrypt application data into `dst` (capacity `cap`). Returns bytes written;
 // `st` carries the status (WantRead = drained all available ciphertext).
-i32 tls_engine_read(TlsEngine& eng, u8* dst, u32 cap, TlsOp& st);
+[[nodiscard]] OpenSslIoCount tls_engine_read(TlsEngine& eng, u8* dst, i64 cap, TlsOp* st);
 
 // Encrypt `src` (length `n`) application data; ciphertext lands in the output
 // region. Returns plaintext bytes consumed; `st` carries the status
 // (WantWrite = output region filled before all plaintext was encrypted).
-i32 tls_engine_write(TlsEngine& eng, const u8* src, u32 n, TlsOp& st);
+[[nodiscard]] OpenSslIoCount tls_engine_write(TlsEngine& eng, const u8* src, i64 n, TlsOp* st);
 
 // Generate the local close_notify into the current output region. Ok means
 // SSL_shutdown returned 0 or 1: local alert generation is complete, but the

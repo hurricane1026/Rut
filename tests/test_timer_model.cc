@@ -87,6 +87,23 @@ TEST(timer_model, bounded_wheel_sequences) {
         for (u32 trace = 0; trace < 9u * 9u * 9u * 9u; ++trace) replay(_tc, trace, 4, start);
 }
 
+TEST(timer_model, empty_heap_filter_accepts_null_storage) {
+    i64 size = 0;
+    CHECK_EQ(yield_heap::remove_by_conn(nullptr, &size, 1), 0);
+    CHECK_EQ(size, 0u);
+}
+
+TEST(timer_model, heap_filter_keeps_entries_for_out_of_range_owners) {
+    epoll_yield::YieldHeap heap;
+    REQUIRE(heap.init(1).has_value());
+    REQUIRE(heap.push(10, 1, 0));
+    CHECK_EQ(heap.remove_by_conn(-1), 0);
+    CHECK_EQ(heap.remove_by_conn(0x1'0000'0000LL), 0);
+    REQUIRE_FALSE(heap.empty());
+    CHECK_EQ(heap.top().conn_id, 0u);
+    CHECK_EQ(heap.remove_by_conn(0), 1);
+}
+
 TEST(timer_model, heap_matches_deadline_oracle) {
     epoll_yield::YieldHeap heap;
     REQUIRE(heap.init(64).has_value());
@@ -543,6 +560,37 @@ TEST(timer, language_timer_tokens_keep_shards_and_invalid_changes_separate) {
     cfg.timers[0].shard = 0;
     CHECK_EQ(control.schedule(control.context, "callback", 8, 1000),
              static_cast<i64>(TimerScheduleFailure::ShardMismatch));
+}
+
+TEST(timer, signed_timer_name_lengths_preserve_storage_and_control_bounds) {
+    EpollEventLoop loop;
+    RouteConfig cfg{};
+    const char name[] = "1234567890123456789012345678901";
+    const char oversized[] = "12345678901234567890123456789012";
+    constexpr i64 kLength = sizeof(name) - 1;
+    REQUIRE(cfg.add_timer(name, kLength, 1000, &record_timer_order<1>));
+    CHECK_FALSE(cfg.add_timer(name, -1, 1000, &record_timer_order<1>));
+    CHECK_FALSE(cfg.add_timer(name, 0, 1000, &record_timer_order<1>));
+    CHECK_FALSE(cfg.add_timer(name, sizeof(name), 1000, &record_timer_order<1>));
+    CHECK_EQ(cfg.timers[0].name_len, kLength);
+    const RouteConfig* active = &cfg;
+    loop.config_ptr = &active;
+    const auto control = loop.timer_control();
+    CHECK_EQ(control.schedule(control.context, nullptr, 1, 0),
+             timer_schedule_failure_code(TimerScheduleFailure::InvalidDelay));
+    CHECK_EQ(control.schedule(control.context, nullptr, 1, 1),
+             timer_schedule_failure_code(TimerScheduleFailure::Unavailable));
+    CHECK_EQ(control.schedule(control.context, name, -1, 1),
+             timer_schedule_failure_code(TimerScheduleFailure::Unavailable));
+    CHECK_EQ(control.schedule(control.context, oversized, sizeof(oversized) - 1, 1),
+             timer_schedule_failure_code(TimerScheduleFailure::Unavailable));
+    CHECK_EQ(control.schedule(control.context, oversized, sizeof(oversized) - 1, 0),
+             timer_schedule_failure_code(TimerScheduleFailure::InvalidDelay));
+    CHECK_FALSE(control.cancel(control.context, nullptr, 1));
+    CHECK_FALSE(control.cancel(control.context, name, -1));
+    CHECK_FALSE(control.cancel(control.context, oversized, sizeof(oversized) - 1));
+    REQUIRE(control.schedule(control.context, name, kLength, 1000) > 0);
+    CHECK(control.cancel(control.context, name, kLength));
 }
 
 TEST(timer, manual_callbacks_stay_unarmed_and_reload_never_creates_an_automatic_firing) {

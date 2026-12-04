@@ -2,6 +2,8 @@
 
 // Included after the bounded exchange pumps. An H1 downstream has one virtual
 // stream in its metadata owner; the physical socket remains an H1/TLS socket.
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/runtime/callbacks.h"
 
 namespace rut {
@@ -10,25 +12,25 @@ bool ws_prepare_handshake_before_forward(Loop*, Connection&);
 template <typename Loop>
 void h1ws_h2_drive(Loop*, Connection&);
 
-inline u32 h1ws_h2_response(Connection& c,
-                            const hpack::Header* headers,
-                            u32 count,
-                            bool accepted,
-                            u8* output,
-                            u32 capacity) {
-    u32 used = 0;
-    auto put = [&](Str value) {
-        u32 available = 0;
-        if (__builtin_sub_overflow(capacity, used, &available) || value.len > available)
-            return false;
-        __builtin_memcpy(output + static_cast<i64>(used), value.ptr, value.len);
-        (void)__builtin_add_overflow(used, value.len, &used);
+[[nodiscard]] inline i64 h1ws_h2_response(Connection& c,
+                                          const hpack::Header* headers,
+                                          i64 count,
+                                          bool accepted,
+                                          u8* output,
+                                          i64 capacity) {
+    if (capacity < 0 || count < 0) return 0;
+    i64 used = 0;
+    auto put = [&] [[nodiscard]] (Str value) {
+        const i64 kLength = value.len.value();
+        if (kLength > capacity - used) return false;
+        if (kLength) __builtin_memcpy(output + used, value.ptr, value.len.to_u64());
+        used += kLength;
         return true;
     };
     Str status{};
-    for (u32 i = 0; i < count; ++i)
+    for (i64 i = 0; i < count; ++i)
         if (headers[i].name.eq(lit_str(":status"))) status = headers[i].value;
-    if (status.len == 3)
+    if (status.len.value() == 3)
         c.resp_status = static_cast<u16>((status.ptr[0] - '0') * 100 + (status.ptr[1] - '0') * 10 +
                                          status.ptr[2] - '0');
     if (accepted) {
@@ -38,14 +40,14 @@ inline u32 h1ws_h2_response(Connection& c,
             !put({reinterpret_cast<const char*>(c.ws_handshake_slice), kWsHandshakeAcceptLength}) ||
             !put(lit_str("\r\n")))
             return 0;
-    } else if (!status.len || !put(lit_str("HTTP/1.1 ")) || !put(status) ||
+    } else if (!status.len.value() || !put(lit_str("HTTP/1.1 ")) || !put(status) ||
                !put(lit_str(" Upstream Response\r\nConnection: close\r\n")))
         return 0;
-    for (u32 i = 0; i < count; ++i) {
+    for (i64 i = 0; i < count; ++i) {
         const auto& h = headers[i];
-        if (!h.name.len || h.name.ptr[0] == ':' ||
-            h2_is_prohibited_response_header(h.name.ptr, h.name.len) ||
-            http_header_name_eq_ci(h.name.ptr, h.name.len, "content-length", 14))
+        if (!h.name.len.value() || h.name.ptr[0] == ':' ||
+            h2_is_prohibited_response_header(h.name.ptr, h.name.len.value()) ||
+            http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "content-length", 14))
             continue;
         if (!put(h.name) || !put(lit_str(": ")) || !put(h.value) || !put(lit_str("\r\n"))) return 0;
     }
@@ -58,30 +60,35 @@ void h1ws_h2_complete_http(Loop* loop, Connection& c, GrpcExchange& x) {
         if (!c.req_start_us) return;
         c.downstream_req_size = c.req_size =
             c.ws_client_header_len ? c.ws_client_header_len : c.req_header_end;
-        u64 kBytes = 0;
-        if (__builtin_add_overflow(x.response_headers_len, x.staged_response_bytes, &kBytes))
-            kBytes = UINT64_MAX;
-        on_request_complete(
-            loop, c, c.resp_status, kBytes > 0xffffffffu ? 0xffffffffu : static_cast<u32>(kBytes));
+        constexpr auto kMaxReported = range_constant<UINT32_MAX>();
+        using ReportedBytes = range_int<0, __int128_t{UINT32_MAX} + 1>;
+        ReportedBytes reported = kMaxReported;
+        ReportedBytes body_len;
+        range_int<0, __int128_t{GrpcExchange::kHeaders} + 1> headers_len;
+        if (headers_len.try_set(x.response_headers_len) &&
+            body_len.try_set(x.staged_response_bytes))
+            reported = (headers_len + body_len).min(kMaxReported);
+        on_request_complete(loop, c, c.resp_status, reported.value());
     }
 }
 
 template <typename Loop>
 void h1ws_h2_sent(void* lp, Connection& c, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
-    u32 remaining = 0;
-    const u32 sent = ev.result > 0 ? static_cast<u32>(ev.result) : 0;
-    if (ev.result <= 0 || __builtin_sub_overflow(c.send_buf.len(), c.send_progress, &remaining) ||
-        sent > remaining) {
+    const i64 progress = c.send_progress;
+    const i64 length = c.send_buf.len();
+    const i64 sent = ev.result;
+    if (sent <= 0 || progress > length || sent > length - progress) {
         loop->close_conn(c);
         return;
     }
-    (void)__builtin_add_overflow(c.send_progress, sent, &c.send_progress);
-    if (c.send_progress < c.send_buf.len()) {
-        u32 pending = 0;
-        (void)__builtin_sub_overflow(remaining, sent, &pending);
-        if (!client_send(loop, c, c.send_buf.data() + static_cast<i64>(c.send_progress), pending))
-            loop->close_conn(c);
+    const i64 next = progress + sent;
+    if (!range_int{next}.to(&c.send_progress)) {
+        loop->close_conn(c);
+        return;
+    }
+    if (next < length) {
+        if (!client_send(loop, c, c.send_buf.data() + next, length - next)) loop->close_conn(c);
         return;
     }
     c.on_send = nullptr;
@@ -135,8 +142,14 @@ void h1ws_h2_drive(Loop* loop, Connection& c) {
                                 : x->failure == 14 ? lit_str("503")
                                                    : lit_str("502");
             const hpack::Header kError{lit_str(":status"), kStatus};
-            x->response_headers_len = h1ws_h2_response(
+            const i64 kWritten = h1ws_h2_response(
                 c, &kError, 1, false, x->response_headers, sizeof(x->response_headers));
+            if (kWritten < 0 || kWritten > range_constant<sizeof(x->response_headers)>().value()) {
+                g.busy = false;
+                loop->close_conn(c);
+                return;
+            }
+            x->response_headers_len = kWritten;
         }
         if (x->response_headers_len) {
             if (x->response_headers_len > c.send_buf.capacity()) {
@@ -144,18 +157,27 @@ void h1ws_h2_drive(Loop* loop, Connection& c) {
                 loop->close_conn(c);
                 return;
             }
-            c.send_buf.write(x->response_headers, x->response_headers_len);
+            c.send_buf.append_up_to_capacity(x->response_headers, x->response_headers_len);
             x->response_headers_sent = true;
         }
     } else {
-        u32 length = 0;
+        i64 length = 0;
         const u8* output = grpc_output(*x, false, &length);
         if (length) {
-            const u32 kAmount = length < c.send_buf.capacity() ? length : c.send_buf.capacity();
-            c.send_buf.write(output, kAmount);
+            i64 kAmount = 0;
+            if (!grpc_output_bounded_amount(length, c.send_buf.capacity(), &kAmount)) {
+                g.busy = false;
+                loop->close_conn(c);
+                return;
+            }
+            if (!grpc_count_bytes(&x->staged_response_bytes,
+                                  range_int(kAmount).max(range_constant<0>()).to_u64())) {
+                g.busy = false;
+                loop->close_conn(c);
+                return;
+            }
+            c.send_buf.append_up_to_capacity(output, kAmount);
             grpc_consume_output(*x, false, kAmount);
-            (void)__builtin_add_overflow(
-                x->staged_response_bytes, static_cast<u64>(kAmount), &x->staged_response_bytes);
         } else if (!x->download_len && x->response_end && !x->response_end_sent) {
             if (!x->ws_accepted) {
                 h1ws_h2_complete_http(loop, c, *x);
@@ -215,21 +237,26 @@ void h1ws_h2_received(void* lp, Connection& c, IoEvent ev) {
         loop->close_conn(c);
         return;
     }
+    constexpr i64 kCapacity = sizeof(x->upload);
+    range_int<0, kCapacity + 1> previous;
+    if (!previous.try_set(x->upload_len)) {
+        loop->close_conn(c);
+        return;
+    }
+    const auto kAvailable = range_constant<kCapacity>() - previous;
     g.busy = true;
-    u32 length = 0;
-    (void)__builtin_sub_overflow(static_cast<u32>(sizeof(x->upload)), x->upload_len, &length);
-    if (length > c.recv_buf.len()) length = c.recv_buf.len();
-    if (length) {
+    const auto length = kAvailable.min(range_int{c.recv_buf.len()});
+    if (length.value()) {
         const bool kEnd = g.websocket_http1_eof && length == c.recv_buf.len();
         Http2Conn* const h2 = c.h2;
         const u32 handler_gen = c.handler_gen;
-        grpc_request_data(loop, c, *x, c.recv_buf.data(), length, kEnd);
+        grpc_request_data(loop, c, *x, c.recv_buf.data(), length.to<u32>(), kEnd);
         // A timer-arm failure may synchronously close an H1 WebSocket bridge
         // with a response send pending. Its close callback releases the
         // exchange and clears c.h2, so do not touch either afterward.
         if (c.h2 != h2 || c.handler_gen != handler_gen) return;
         if (grpc_find(*h2, 1) != x) return;
-        c.consume_request_receive_buffer(length);
+        c.consume_request_receive_buffer(length.value());
     } else if (g.websocket_http1_eof && !c.recv_buf.len()) {
         if (x->ws)
             ws_h2_eof(*x, true);
@@ -237,7 +264,7 @@ void h1ws_h2_received(void* lp, Connection& c, IoEvent ev) {
             x->request_end = true;
         if (x->upstream) grpc_drive_upstream(loop, *x->upstream);
     }
-    if (g.websocket_http1_eof || c.recv_buf.len() || x->upload_len == sizeof(x->upload)) {
+    if (g.websocket_http1_eof || c.recv_buf.len() || x->upload_len == kCapacity) {
         if (!h2ws_h1_pause(loop, c)) {
             g.busy = false;
             loop->close_conn(c);
@@ -256,34 +283,36 @@ void h1ws_h2_received(void* lp, Connection& c, IoEvent ev) {
 }
 
 inline bool h1ws_h2_hop_header(const ParsedRequest& req, Str name) {
-    if (h2_is_prohibited_response_header(name.ptr, name.len) ||
-        http_header_name_eq_ci(name.ptr, name.len, "host", 4) ||
-        http_header_name_eq_ci(name.ptr, name.len, "te", 2) ||
-        http_header_name_eq_ci(name.ptr, name.len, "content-length", 14) ||
-        http_header_name_eq_ci(name.ptr, name.len, "sec-websocket-key", 17) ||
-        http_header_name_eq_ci(name.ptr, name.len, "sec-websocket-accept", 20))
+    if (h2_is_prohibited_response_header(name.ptr, name.len.value()) ||
+        http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4) ||
+        http_header_name_eq_ci(name.ptr, name.len.value(), "te", 2) ||
+        http_header_name_eq_ci(name.ptr, name.len.value(), "content-length", 14) ||
+        http_header_name_eq_ci(name.ptr, name.len.value(), "sec-websocket-key", 17) ||
+        http_header_name_eq_ci(name.ptr, name.len.value(), "sec-websocket-accept", 20))
         return true;
     for (u32 i = 0; i < req.header_count; ++i) {
         const auto& header = req.headers[i];
-        if (!http_header_name_eq_ci(header.name.ptr, header.name.len, "connection", 10)) continue;
-        u32 start = 0;
-        while (start < header.value.len) {
-            u32 end = start;
-            while (end < header.value.len && header.value.ptr[end] != ',') ++end;
-            u32 token_len = 0;
-            (void)__builtin_sub_overflow(end, start, &token_len);
-            Str token{header.value.ptr + static_cast<i64>(start), token_len};
-            while (token.len && (token.ptr[0] == ' ' || token.ptr[0] == '\t')) {
+        if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "connection", 10))
+            continue;
+        i64 start = 0;
+        while (start < header.value.len.value()) {
+            i64 end = start;
+            while (end < header.value.len.value() && header.value.ptr[end] != ',') ++end;
+            Str token = header.value.slice(start, end);
+            while (token.len.value() && (token.ptr[0] == ' ' || token.ptr[0] == '\t')) {
                 ++token.ptr;
-                --token.len;
+                if (!token.try_set_len(token.len.value() - 1)) return false;
             }
-            while (token.len) {
-                const char last = token.ptr[static_cast<i64>(token.len) - 1];
+            while (token.len.value()) {
+                const char last =
+                    token.ptr[(token.len.max(range_int<1, 2>{}) - range_int<1, 2>{}).index()];
                 if (last != ' ' && last != '\t') break;
-                --token.len;
+                if (!token.try_set_len(token.len.value() - 1)) return false;
             }
-            if (http_header_name_eq_ci(name.ptr, name.len, token.ptr, token.len)) return true;
-            (void)__builtin_add_overflow(end, 1u, &start);
+            if (http_header_name_eq_ci(name.ptr, name.len.value(), token.ptr, token.len.value()))
+                return true;
+            if (end == header.value.len.value()) break;
+            start = end + 1;
         }
     }
     return false;
@@ -310,12 +339,16 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
                              static_cast<char>('0' + status % 10)};
             header.value = {digits, 3};
             c.send_buf.reset();
-            const u32 kN = h1ws_h2_response(
+            const i64 kWritten = h1ws_h2_response(
                 c, &header, 1, false, c.send_buf.write_ptr(), c.send_buf.write_avail());
-            c.send_buf.commit(kN);
+            if (kWritten <= 0) {
+                loop->close_conn(c);
+                return;
+            }
+            c.send_buf.commit(kWritten);
             c.keep_alive = false;
             c.transition_to_sending(&on_response_sent<Loop>);
-            if (!kN || !client_send(loop, c, c.send_buf.data(), kN)) loop->close_conn(c);
+            if (!client_send(loop, c, c.send_buf.data(), kWritten)) loop->close_conn(c);
         };
         if (!h2_apply_forward_request_overrides(c)) {
             reject(400);
@@ -334,7 +367,7 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
             c.is_ws_terminate_route = kWasTerminate;
             if (!kReady) return true;
         }
-        u32 offers = 0;
+        i64 offers = 0;
         const auto kValidation = ws_prepare_handshake(c.recv_buf.data(),
                                                       parser.header_end,
                                                       c.ws_handshake_slice,
@@ -348,7 +381,7 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         Str host{};
         for (u32 i = 0; i < request.header_count; ++i)
             if (http_header_name_eq_ci(
-                    request.headers[i].name.ptr, request.headers[i].name.len, "host", 4))
+                    request.headers[i].name.ptr, request.headers[i].name.len.value(), "host", 4))
                 host = request.headers[i].value;
         hpack::Header hs[Http2Conn::kMaxHeadersPerReq];
         char names[Http2Conn::kHeaderScratchCap];
@@ -362,24 +395,24 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         for (u32 i = 0; i < request.header_count; ++i) {
             const auto& h = request.headers[i];
             if (h1ws_h2_hop_header(request, h.name)) continue;
-            u32 available = 0;
-            if (n == Http2Conn::kMaxHeadersPerReq ||
-                __builtin_sub_overflow(static_cast<u32>(sizeof(names)), used, &available) ||
-                h.name.len > available) {
+            range_int<0, __int128_t{sizeof(names)} + 1> name_len;
+            u32 name_end;
+            if (n == Http2Conn::kMaxHeadersPerReq || !name_len.try_set(h.name.len.value()) ||
+                !(range_int{used} + name_len).to(&name_end) || name_end > sizeof(names)) {
                 reject(400);
                 return true;
             }
-            for (u32 j = 0; j < h.name.len; ++j) {
+            for (i64 j = 0; j < h.name.len.value(); ++j) {
                 const char kCh = h.name.ptr[j];
-                names[static_cast<i64>(used) + static_cast<i64>(j)] =
+                names[range_int{used}.template to<i64>() + j] =
                     kCh >= 'A' && kCh <= 'Z' ? static_cast<char>(kCh + 'a' - 'A') : kCh;
             }
-            hs[n++] = {{names + static_cast<i64>(used), h.name.len}, h.value};
-            (void)__builtin_add_overflow(used, h.name.len, &used);
+            hs[n++] = {{names + range_int{used}.template to<i64>(), name_len.value()}, h.value};
+            used = name_end;
         }
         ParsedRequest translated{};
         Str protocol{};
-        if (!host.len || !h2_headers_to_request(hs, n, &translated, &protocol) || c.h2) {
+        if (!host.len.value() || !h2_headers_to_request(hs, n, &translated, &protocol) || c.h2) {
             reject(400);
             return true;
         }
@@ -398,7 +431,7 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         const auto& target = cfg->upstreams[uid];
         const u32 kNameLength = target.name_len < sizeof(c.upstream_name) - 1
                                     ? target.name_len
-                                    : static_cast<u32>(sizeof(c.upstream_name) - 1);
+                                    : u32{sizeof(c.upstream_name) - 1};
         __builtin_memcpy(c.upstream_name, target.name, kNameLength);
         c.upstream_name[kNameLength] = '\0';
         c.set_slots(&h1ws_h2_received<Loop>, nullptr, nullptr, nullptr);

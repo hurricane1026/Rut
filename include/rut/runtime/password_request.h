@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/types.h"
 #include "rut/runtime/password_worker.h"
 
@@ -22,7 +23,9 @@ enum class PasswordRequestStatus : u8 {
 // This is not a Rut/JIT/native-program helper or a connection close hook.
 class PasswordRequest {
 public:
-    static constexpr u32 kMaxTimeoutMs = 60000;
+    static constexpr i64 kMaxTimeoutMs = 60000;
+    using ClockMs = decltype(bounded_quotient<1000>(u64{}));
+    using TimeoutMs = range_int<1, kMaxTimeoutMs + 1>;
     PasswordRequest() = default;
     ~PasswordRequest() { cancel(); }
     PasswordRequest(const PasswordRequest&) = delete;
@@ -31,17 +34,20 @@ public:
     // One request at a time. Rejects another begin until take/reset detaches the
     // prior request, even if terminal. False means no new request was started.
     // A valid begin may record Unavailable when queue/input validation fails.
-    bool begin(PasswordWorker& worker, Str password, Str record, u64 now_ms, u32 timeout_ms) {
+    [[nodiscard]] bool begin(
+        PasswordWorker& worker, Str password, Str record, u64 now_ms, u32 timeout_ms) {
+        TimeoutMs timeout;
         u64 deadline = 0;
-        if (status != PasswordRequestStatus::Idle || timeout_ms == 0 ||
-            timeout_ms > kMaxTimeoutMs ||
-            __builtin_add_overflow(now_ms, static_cast<u64>(timeout_ms), &deadline))
+        if (!timeout.try_set(timeout_ms) || add_overflow(now_ms, timeout.to_u64(), &deadline))
             return false;
-        owner = &worker;
-        this->deadline = deadline;
-        task = worker.submit(password, record);
-        status = task.owner ? PasswordRequestStatus::Pending : PasswordRequestStatus::Unavailable;
-        return true;
+        return begin_until(worker, password, record, deadline);
+    }
+
+    // Shard clocks derive milliseconds from a u64 microsecond counter, leaving
+    // enough room in i64 for the full timeout range.
+    [[nodiscard]] bool begin(
+        PasswordWorker& worker, Str password, Str record, ClockMs now_ms, TimeoutMs timeout_ms) {
+        return begin_until(worker, password, record, (now_ms + timeout_ms).to_u64());
     }
 
     PasswordRequestStatus poll(u64 now_ms) {
@@ -99,6 +105,15 @@ public:
     u64 deadline_ms() const { return status == PasswordRequestStatus::Pending ? deadline : 0; }
 
 private:
+    [[nodiscard]] bool begin_until(PasswordWorker& worker, Str password, Str record, u64 end) {
+        if (status != PasswordRequestStatus::Idle) return false;
+        owner = &worker;
+        deadline = end;
+        task = worker.submit(password, record);
+        status = task.owner ? PasswordRequestStatus::Pending : PasswordRequestStatus::Unavailable;
+        return true;
+    }
+
     PasswordWorker* owner = nullptr;
     PasswordTask task{};
     PasswordRequestStatus status = PasswordRequestStatus::Idle;

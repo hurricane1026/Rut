@@ -13,9 +13,9 @@ Str view(const char* value) {
     return {value, static_cast<u32>(strlen(value))};
 }
 bool contains(Str haystack, Str needle) {
-    if (!haystack.ptr || !needle.ptr || needle.len > haystack.len) return false;
-    for (u32 i = 0; i <= haystack.len - needle.len; ++i)
-        if (memcmp(haystack.ptr + i, needle.ptr, needle.len) == 0) return true;
+    if (!haystack.ptr || !needle.ptr || needle.len.value() > haystack.len.value()) return false;
+    for (u32 i = 0; i <= haystack.len.value() - needle.len.value(); ++i)
+        if (memcmp(haystack.ptr + i, needle.ptr, needle.len.value()) == 0) return true;
     return false;
 }
 }  // namespace
@@ -400,7 +400,7 @@ TEST(consumer_registry, sha256_verifiers_match_all_supported_key_sources) {
     CHECK(consumer_registry_authenticate_fields(
         document, registry, lit_str("api_key"), lit_str("api_key=abc"), false, form));
     char digest_token[72] = "Bearer ";
-    __builtin_memcpy(digest_token + 7, kDigest.ptr, kDigest.len);
+    __builtin_memcpy(digest_token + 7, kDigest.ptr, kDigest.len.value());
     json::Writer hash_as_token{bytes};
     CHECK(!consumer_registry_authenticate(document,
                                           registry,

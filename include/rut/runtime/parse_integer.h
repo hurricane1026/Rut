@@ -1,59 +1,62 @@
 #pragma once
 
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 namespace rut {
 namespace integer_detail {
 
-inline u64 wrap_add(u64 a, u64 b) {
-    u64 result = 0;
-    (void)__builtin_add_overflow(a, b, &result);
-    return result;
-}
-
-inline u64 wrap_sub(u64 a, u64 b) {
-    u64 result = 0;
-    (void)__builtin_sub_overflow(a, b, &result);
-    return result;
-}
-
 // Each caller proves that the complete word is inside the supplied view.
-inline bool digits8(const char* data, u32& result) {
+[[nodiscard]] inline bool digits8(const char* data, u32* result) {
     u64 word;
     __builtin_memcpy(&word, data, sizeof(word));
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
     word = __builtin_bswap64(word);
 #endif
-    if (((wrap_add(word, 0x4646464646464646ULL) | wrap_sub(word, 0x3030303030303030ULL)) &
-         0x8080808080808080ULL))
+    constexpr u64 kAsciiZero = 0x3030303030303030ULL;
+    if ((wrapping_add(word, u64{0x4646464646464646ULL}) | wrapping_sub(word, kAsciiZero)) &
+        0x8080808080808080ULL)
         return false;
-    word = wrap_sub(word, 0x3030303030303030ULL);
-    word = wrap_add(static_cast<u64>(word) * 10u, static_cast<u64>(word >> 8));
-    result = static_cast<u32>(
-        (wrap_add((word & 0x000000ff000000ffULL) * 0x000f424000000064ULL,
-                  ((word >> 16) & 0x000000ff000000ffULL) * 0x0000271000000001ULL)) >>
-        32);
+    // The packed arithmetic intentionally keeps the low bits of each word.
+    word = wrapping_sub(word, kAsciiZero);
+    word = wrapping_add(wrapping_mul(word, u64{10}), word >> 8);
+    constexpr u64 kPairMask = 0x000000ff000000ffULL;
+    const u64 packed =
+        wrapping_add(wrapping_mul(word & kPairMask, u64{0x000f424000000064ULL}),
+                     wrapping_mul((word >> 16) & kPairMask, u64{0x0000271000000001ULL}));
+    *result = bounded_quotient<(u64{1} << 32)>(packed).to<u32>();
     return true;
 }
 
-inline bool digits4(const char* data, u32& result) {
+[[nodiscard]] inline bool digits4(const char* data, u32* result) {
     u32 word;
     __builtin_memcpy(&word, data, sizeof(word));
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
     word = __builtin_bswap32(word);
 #endif
-    if (((wrap_add(word, 0x46464646u) | wrap_sub(word, 0x30303030u)) & 0x80808080u)) return false;
-    word = wrap_sub(word, 0x30303030u);
-    word =
-        wrap_add(static_cast<u64>(static_cast<u32>(word * u32{10})), static_cast<u64>(word >> 8));
-    result = (((word & 0x00ff00ffu) * 0x00640001u) >> 16) & 0xffffu;
+    constexpr u32 kAsciiZero = 0x30303030u;
+    if ((wrapping_add(word, u32{0x46464646}) | wrapping_sub(word, kAsciiZero)) & 0x80808080u)
+        return false;
+    word = wrapping_sub(word, kAsciiZero);
+    word = wrapping_add(wrapping_mul(word, u32{10}), word >> 8);
+    *result = wrapping_mul(word & u32{0x00ff00ff}, u32{0x00640001}) >> 16;
     return true;
 }
 
 struct PortableDigits {
     static constexpr bool kBlock16 = false;
-    static bool read8(const char* data, u32& result) { return digits8(data, result); }
+    [[nodiscard]] static bool read8(const char* data, u32* result) { return digits8(data, result); }
 };
+
+template <i64 Step>
+    requires(Step > 0)
+[[nodiscard]] inline bool subtract_length(i64* length) {
+    range_int<Step, kI64ExclusiveEnd> remaining;
+    if (!remaining.try_set(*length)) return false;
+    *length = (remaining - range_int<Step, Step + 1>{}).value();
+    return true;
+}
 
 }  // namespace integer_detail
 
@@ -61,14 +64,15 @@ struct PortableDigits {
 // terminator, padding, alignment, locale or CPU feature requirements. On failure
 // the output is unchanged. Wide selects the signed 64-bit rather than 32-bit range.
 template <bool Wide, class Digits = integer_detail::PortableDigits>
-inline bool parse_integer(Str text, i64& output) {
-    if (!text.ptr || !text.len) return false;
+[[nodiscard]] inline bool parse_integer(Str text, i64* output) {
+    if (!text.ptr || text.len.value() <= 0 || !output) return false;
     const char* data = text.ptr;
-    u32 length = text.len;
+    i64 length = text.len.value();
     const bool negative = *data == '-';
     if (negative || *data == '+') {
         ++data;
-        if (!--length) return false;
+        if (!integer_detail::subtract_length<1>(&length)) return false;
+        if (length == 0) return false;
     }
     u64 number = 0;
     // Protocol fields are commonly short: avoid block setup and range checks
@@ -79,64 +83,58 @@ inline bool parse_integer(Str text, i64& output) {
                 u64 zeros;
                 __builtin_memcpy(&zeros, data, sizeof(zeros));
                 if (zeros != 0x3030303030303030ULL) break;
-                data += static_cast<i64>(8);
-                (void)__builtin_sub_overflow(length, 8u, &length);
+                data += 8;
+                if (!integer_detail::subtract_length<8>(&length)) return false;
             }
-            while (length && *data == '0') {
+            while (length > 0 && *data == '0') {
                 ++data;
-                --length;
+                if (!integer_detail::subtract_length<1>(&length)) return false;
             }
         }
-        if (length > (Wide ? 19u : 10u)) return false;
+        if (length > (Wide ? 19LL : 10LL)) return false;
         if constexpr (Digits::kBlock16) {
             if (length >= 16) {
                 u64 block;
-                if (!Digits::read16(data, block)) return false;
+                if (!Digits::read16(data, &block)) return false;
                 number = block;
-                data += static_cast<i64>(16);
-                (void)__builtin_sub_overflow(length, 16u, &length);
+                data += 16;
+                if (!integer_detail::subtract_length<16>(&length)) return false;
             }
         }
         while (length >= 8) {
             u32 block;
-            if (!Digits::read8(data, block)) return false;
-            number = integer_detail::wrap_add(number * 100000000, block);
-            data += static_cast<i64>(8);
-            (void)__builtin_sub_overflow(length, 8u, &length);
+            if (!Digits::read8(data, &block)) return false;
+            number = wrapping_add(wrapping_mul(number, u64{100000000}), u64{block});
+            data += 8;
+            if (!integer_detail::subtract_length<8>(&length)) return false;
         }
         if (length >= 4) {
             u32 block;
-            if (!integer_detail::digits4(data, block)) return false;
-            number = integer_detail::wrap_add(number * 10000, block);
-            data += static_cast<i64>(4);
-            (void)__builtin_sub_overflow(length, 4u, &length);
+            if (!integer_detail::digits4(data, &block)) return false;
+            number = wrapping_add(wrapping_mul(number, u64{10000}), u64{block});
+            data += 4;
+            if (!integer_detail::subtract_length<4>(&length)) return false;
         }
     }
-    while (length--) {
-        const u8 byte = static_cast<u8>(*data++);
+    while (length > 0) {
+        const u8 byte = byte_value(*data++);
         if (byte < '0' || byte > '9') return false;
-        const u32 digit = static_cast<u32>(static_cast<i32>(byte) - static_cast<i32>('0'));
-        number = integer_detail::wrap_add(number * 10, digit);
+        // In ASCII the low nibble of a validated digit is its decimal value.
+        static_assert('0' == 0x30 && '9' == 0x39);
+        number = wrapping_add(wrapping_mul(number, u64{10}), bounded_remainder<16>(byte).to_u64());
+        if (!integer_detail::subtract_length<1>(&length)) return false;
     }
-    constexpr u64 kPositiveLimit = Wide ? 9223372036854775807ULL : 2147483647ULL;
-    u64 max_magnitude = 0;
-    (void)__builtin_add_overflow(kPositiveLimit, static_cast<u64>(negative), &max_magnitude);
-    if (number > max_magnitude) return false;
-    // Form the two's-complement representation with unsigned arithmetic, including
-    // INT64_MIN, then preserve its bits without a signed overflow.
-    u64 magnitude = 0;
-    if (negative)
-        (void)__builtin_sub_overflow(u64{0}, number, &magnitude);
-    else
-        magnitude = number;
-    output = __builtin_bit_cast(i64, magnitude);
+    constexpr u64 kPositiveLimit = Wide ? INT64_MAX : INT32_MAX;
+    const u64 limit = wrapping_add(kPositiveLimit, u64{negative});
+    if (number > limit) return false;
+    *output = signed_wrapping_value(negative ? wrapping_sub(u64{0}, number) : number);
     return true;
 }
 
 // Compile-time selected runtime entry points. The implementation translation
 // unit alone receives ISA flags; callers retain the normal deployment baseline.
-bool parse_integer32(Str text, i64& output);
-bool parse_integer64(Str text, i64& output);
+[[nodiscard]] bool parse_integer32(Str text, i64* output);
+[[nodiscard]] bool parse_integer64(Str text, i64* output);
 const char* parse_integer_arch();
 
 }  // namespace rut

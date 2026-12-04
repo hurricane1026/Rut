@@ -1,7 +1,11 @@
 #include "rut/runtime/jwt_hs256.h"
 
+#include "rut/common/byte_span.h"
+#include "rut/common/integer_types.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/crypto_c.h"
+#include "rut/runtime/format_integer.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_claims.h"
 
@@ -10,23 +14,30 @@
 namespace rut {
 namespace {
 
-bool ranges_overlap(const void* left, u32 left_length, const void* right, u32 right_length) {
+[[nodiscard]] bool ranges_overlap(const void* left,
+                                  i64 left_length,
+                                  const void* right,
+                                  i64 right_length) {
     if (!left || !right || left_length == 0 || right_length == 0) return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> left_bytes, right_bytes;
+    if (!left_bytes.try_set(left_length) || !right_bytes.try_set(right_length)) return true;
     const auto kLeftStart = reinterpret_cast<uintptr_t>(left);
     const auto kRightStart = reinterpret_cast<uintptr_t>(right);
     uintptr_t left_end = 0, right_end = 0;
-    if (__builtin_add_overflow(kLeftStart, static_cast<uintptr_t>(left_length), &left_end) ||
-        __builtin_add_overflow(kRightStart, static_cast<uintptr_t>(right_length), &right_end))
+    if (!raw_byte_span_address_end(
+            left, left_bytes.to<decltype(rut_crypto_span_v1::len)>(), &left_end) ||
+        !raw_byte_span_address_end(
+            right, right_bytes.to<decltype(rut_crypto_span_v1::len)>(), &right_end))
         return true;
     return kLeftStart < right_end && kRightStart < left_end;
 }
 
 bool valid_claim_string(Str value) {
-    if (!value.ptr || value.len == 0 || value.len > json::kMaxBytes) return false;
-    u32 position = 0;
-    while (position < value.len) {
+    if (!value.ptr || value.len.value() <= 0 || value.len.value() > json::kMaxBytes) return false;
+    i64 position = 0;
+    while (position < value.len.value()) {
         u32 codepoint = 0;
-        if (!json::scalar(value, position, codepoint) || codepoint <= 0x1f || codepoint == 0x7f)
+        if (!json::scalar(value, &position, &codepoint) || codepoint <= 0x1f || codepoint == 0x7f)
             return false;
     }
     return true;
@@ -34,31 +45,36 @@ bool valid_claim_string(Str value) {
 
 bool append_positive_integer(json::Writer& output, i64 value) {
     if (value <= 0) return false;
-    char reversed[20];
-    u32 length = 0;
-    while (value > 0) {
-        reversed[length++] = static_cast<char>('0' + value % 10);
-        value /= 10;
-    }
-    while (length > 0) output.put(reversed[--length]);
+    char digits[kFormatIntegerBufferSize];
+    output.text(format_integer(value, digits));
     return output.ok;
 }
 
-bool base64url_encode(const u8* input, u32 input_length, char* output, u32 capacity, u32& length) {
-    length = 0;
-    u32 encoded_length = 0;
-    if (!rut_crypto_base64_encode_v1(
-            input, input_length, reinterpret_cast<u8*>(output), capacity, &encoded_length))
+[[nodiscard]] bool base64url_encode(
+    const u8* input, i64 input_length, char* output, i64 capacity, i64* length) {
+    *length = 0;
+    decltype(rut_crypto_span_v1::len) physical_input_length, physical_capacity;
+    if (!range_int{input_length}.to(&physical_input_length) ||
+        !range_int{capacity}.to(&physical_capacity))
         return false;
-    for (u32 i = 0; i < encoded_length; ++i) {
+    decltype(rut_crypto_span_v1::len) encoded_length = 0;
+    if (!rut_crypto_base64_encode_v1(input,
+                                     physical_input_length,
+                                     reinterpret_cast<u8*>(output),
+                                     physical_capacity,
+                                     &encoded_length))
+        return false;
+    const i64 kCount = range_int{encoded_length}.value();
+    for (i64 i = 0; i < kCount; ++i) {
         if (output[i] == '+')
             output[i] = '-';
         else if (output[i] == '/')
             output[i] = '_';
     }
-    while (encoded_length > 0 && output[static_cast<i64>(encoded_length) - 1] == '=')
-        --encoded_length;
-    length = encoded_length;
+    const char* end = output + range_int{encoded_length}.index();
+    while (end > output && *(end - range_constant<1>().index()) == '=')
+        end -= range_constant<1>().index();
+    *length = end - output;
     return true;
 }
 
@@ -79,26 +95,35 @@ bool issue(Str key,
            u32 capacity,
            u32& output_len) {
     output_len = 0;
-    if (ranges_overlap(output, capacity, key.ptr, key.len) ||
-        ranges_overlap(output, capacity, subject.ptr, subject.len) ||
-        ranges_overlap(output, capacity, issuer.ptr, issuer.len) ||
-        ranges_overlap(output, capacity, audience.ptr, audience.len) ||
-        (include_id && ranges_overlap(output, capacity, token_id.ptr, token_id.len)) ||
-        (include_scope && ranges_overlap(output, capacity, scope.ptr, scope.len)) ||
-        ranges_overlap(&output_len, sizeof(output_len), output, capacity) ||
-        ranges_overlap(&output_len, sizeof(output_len), key.ptr, key.len) ||
-        ranges_overlap(&output_len, sizeof(output_len), subject.ptr, subject.len) ||
-        ranges_overlap(&output_len, sizeof(output_len), issuer.ptr, issuer.len) ||
-        ranges_overlap(&output_len, sizeof(output_len), audience.ptr, audience.len) ||
-        (include_id &&
-         ranges_overlap(&output_len, sizeof(output_len), token_id.ptr, token_id.len)) ||
-        (include_scope && ranges_overlap(&output_len, sizeof(output_len), scope.ptr, scope.len)))
-        return false;
-    if (!key.ptr || key.len < 32 || key.len > kMaxJwtHs256KeyBytes ||
+    if (!key.ptr || key.len.value() < 32 || key.len.value() > kMaxJwtHs256KeyBytes ||
         !valid_claim_string(subject) || !valid_claim_string(issuer) ||
         !valid_claim_string(audience) || (include_id && !valid_claim_string(token_id)) ||
         (include_scope && !jwt_scope_list_valid(scope)) || unix_seconds <= 0 || ttl_seconds <= 0 ||
         ttl_seconds > 86400 || unix_seconds > 0x7fffffffffffffffLL - ttl_seconds || !output)
+        return false;
+    using InputLength = range_int<0, __int128_t{json::kMaxBytes} + 1>;
+    InputLength key_length, subject_length, issuer_length, audience_length, id_length, scope_length;
+    if (!key_length.try_set(key.len.value()) || !subject_length.try_set(subject.len.value()) ||
+        !issuer_length.try_set(issuer.len.value()) ||
+        !audience_length.try_set(audience.len.value()) ||
+        (include_id && !id_length.try_set(token_id.len.value())) ||
+        (include_scope && !scope_length.try_set(scope.len.value())))
+        return false;
+    if (ranges_overlap(output, capacity, key.ptr, key_length.value()) ||
+        ranges_overlap(output, capacity, subject.ptr, subject_length.value()) ||
+        ranges_overlap(output, capacity, issuer.ptr, issuer_length.value()) ||
+        ranges_overlap(output, capacity, audience.ptr, audience_length.value()) ||
+        (include_id && ranges_overlap(output, capacity, token_id.ptr, id_length.value())) ||
+        (include_scope && ranges_overlap(output, capacity, scope.ptr, scope_length.value())) ||
+        ranges_overlap(&output_len, sizeof(output_len), output, capacity) ||
+        ranges_overlap(&output_len, sizeof(output_len), key.ptr, key_length.value()) ||
+        ranges_overlap(&output_len, sizeof(output_len), subject.ptr, subject_length.value()) ||
+        ranges_overlap(&output_len, sizeof(output_len), issuer.ptr, issuer_length.value()) ||
+        ranges_overlap(&output_len, sizeof(output_len), audience.ptr, audience_length.value()) ||
+        (include_id &&
+         ranges_overlap(&output_len, sizeof(output_len), token_id.ptr, id_length.value())) ||
+        (include_scope &&
+         ranges_overlap(&output_len, sizeof(output_len), scope.ptr, scope_length.value())))
         return false;
 
     char payload[kMaxJwtHs256PayloadBytes];
@@ -125,42 +150,46 @@ bool issue(Str key,
     if (!claims.ok || claims.len == 0) return false;
 
     static constexpr char kHeader[] = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
-    constexpr u32 kMaxEncodedPayloadBytes =
-        static_cast<u32>(((static_cast<i64>(kMaxJwtHs256PayloadBytes) + 2) / 3) * 4 + 1);
+    constexpr i64 kMaxEncodedPayloadBytes =
+        ((range_int<kMaxJwtHs256PayloadBytes, __int128_t{kMaxJwtHs256PayloadBytes} + 1>{} +
+          range_int<2, 3>{})
+             .divided_by<3>()
+             .scaled_by<4>() +
+         range_int<1, 2>{})
+            .value();
     char encoded_payload[kMaxEncodedPayloadBytes];
-    u32 encoded_payload_length = 0;
+    i64 encoded_payload_length = 0;
     if (!base64url_encode(reinterpret_cast<const u8*>(payload),
                           claims.len,
                           encoded_payload,
                           sizeof(encoded_payload),
-                          encoded_payload_length))
+                          &encoded_payload_length))
         return false;
 
-    if (capacity == 0) return false;
-    const u32 kTokenCapacity =
-        capacity < kMaxJwtHs256TokenBytes ? capacity : kMaxJwtHs256TokenBytes;
-    constexpr u32 kHeaderB64Length = sizeof(kHeader) - 1;
-    constexpr u32 kEncodedMacLength = 43;
-    const u32 kSigningInputLength = static_cast<u32>(static_cast<i64>(kHeaderB64Length) + 1 +
-                                                     static_cast<i64>(encoded_payload_length));
-    const u32 kFinalTokenLength = static_cast<u32>(static_cast<i64>(kSigningInputLength) + 1 +
-                                                   static_cast<i64>(kEncodedMacLength));
-    if (kFinalTokenLength > kTokenCapacity) return false;
+    range_int<0, kMaxEncodedPayloadBytes + 1> encoded_payload_size;
+    if (!encoded_payload_size.try_set(encoded_payload_length)) return false;
+    constexpr auto kHeaderB64Length = range_constant<sizeof(kHeader) - 1>();
+    constexpr auto kEncodedMacLength = range_constant<43>();
+    const auto kSigningInputLength = kHeaderB64Length + range_constant<1>() + encoded_payload_size;
+    const auto kFinalTokenLength = kSigningInputLength + range_constant<1>() + kEncodedMacLength;
+    if (kFinalTokenLength > capacity || kFinalTokenLength > kMaxJwtHs256TokenBytes) return false;
 
     static constexpr char kSeparator[] = ".";
     const rut_crypto_span_v1 kSigningInput[] = {
-        {reinterpret_cast<const u8*>(kHeader), kHeaderB64Length},
+        {reinterpret_cast<const u8*>(kHeader),
+         kHeaderB64Length.to<decltype(rut_crypto_span_v1::len)>()},
         {reinterpret_cast<const u8*>(kSeparator), 1},
-        {reinterpret_cast<const u8*>(encoded_payload), encoded_payload_length},
+        {reinterpret_cast<const u8*>(encoded_payload),
+         encoded_payload_size.to<decltype(rut_crypto_span_v1::len)>()},
     };
 
     u8 mac[32];
-    u32 mac_length = 0;
+    decltype(rut_crypto_span_v1::len) mac_length = 0;
     if (!rut_crypto_digest_parts_v1(RUT_CRYPTO_SHA256_V1,
                                     kSigningInput,
                                     sizeof(kSigningInput) / sizeof(kSigningInput[0]),
                                     reinterpret_cast<const u8*>(key.ptr),
-                                    key.len,
+                                    key_length.to<u32>(),
                                     1,
                                     mac,
                                     sizeof(mac),
@@ -169,18 +198,21 @@ bool issue(Str key,
         return false;
 
     char encoded_mac[45];
-    u32 encoded_mac_length = 0;
-    if (!base64url_encode(mac, mac_length, encoded_mac, sizeof(encoded_mac), encoded_mac_length) ||
-        encoded_mac_length != kEncodedMacLength)
+    i64 encoded_mac_length = 0;
+    if (!base64url_encode(mac, mac_length, encoded_mac, sizeof(encoded_mac), &encoded_mac_length) ||
+        encoded_mac_length != kEncodedMacLength.value())
         return false;
 
-    u32 token_length = 0;
-    for (u32 i = 0; i < kHeaderB64Length; ++i) output[token_length++] = kHeader[i];
-    output[token_length++] = '.';
-    for (u32 i = 0; i < encoded_payload_length; ++i) output[token_length++] = encoded_payload[i];
-    output[token_length++] = '.';
-    for (u32 i = 0; i < encoded_mac_length; ++i) output[token_length++] = encoded_mac[i];
-    output_len = token_length;
+    __builtin_memcpy(output, kHeader, kHeaderB64Length.to_u64());
+    output[kHeaderB64Length.index()] = '.';
+    __builtin_memcpy(output + (kHeaderB64Length + range_constant<1>()).index(),
+                     encoded_payload,
+                     encoded_payload_size.to_u64());
+    output[kSigningInputLength.index()] = '.';
+    __builtin_memcpy(output + (kSigningInputLength + range_constant<1>()).index(),
+                     encoded_mac,
+                     kEncodedMacLength.to_u64());
+    output_len = kFinalTokenLength.to<decltype(rut_crypto_span_v1::len)>();
     return true;
 }
 }  // namespace

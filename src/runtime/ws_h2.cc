@@ -1,7 +1,9 @@
 #include "rut/runtime/ws_h2.h"
 
 #include "core/placement_new.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/http_header_validation.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/connection.h"
@@ -17,37 +19,39 @@
 namespace rut {
 namespace {
 bool header_is(Str name, Str expected) {
-    return http_header_name_eq_ci(name.ptr, name.len, expected.ptr, expected.len);
+    return http_header_name_eq_ci(name.ptr, name.len.value(), expected.ptr, expected.len.value());
 }
 bool offered(const ParsedRequest& request, Str required) {
-    if (!required.len) return true;
+    if (!required.len.value()) return true;
     for (u32 i = 0; i < request.header_count; ++i) {
         const auto& h = request.headers[i];
         if (!header_is(h.name, lit_str("sec-websocket-protocol"))) continue;
-        u32 start = 0;
-        while (start < h.value.len) {
-            while (start < h.value.len && (h.value.ptr[start] == ' ' || h.value.ptr[start] == '\t'))
+        i64 start = 0;
+        while (start < h.value.len.value()) {
+            while (start < h.value.len.value() &&
+                   (h.value.ptr[start] == ' ' || h.value.ptr[start] == '\t'))
                 ++start;
-            u32 end = start;
-            while (end < h.value.len && h.value.ptr[end] != ',') ++end;
-            u32 last = end;
-            while (last > start && (h.value.ptr[static_cast<i64>(last) - 1] == ' ' ||
-                                    h.value.ptr[static_cast<i64>(last) - 1] == '\t'))
-                last = static_cast<u32>(static_cast<i64>(last) - 1);
-            if (Str{h.value.ptr + static_cast<i64>(start),
-                    static_cast<u32>(static_cast<i64>(last) - static_cast<i64>(start))}
-                    .eq(required))
-                return true;
-            start = static_cast<u32>(static_cast<i64>(end) + 1);
+            i64 end = start;
+            while (end < h.value.len.value() && h.value.ptr[end] != ',') ++end;
+            i64 last = end;
+            while (last > start) {
+                const char ch = h.value.ptr[last - 1];
+                if (ch != ' ' && ch != '\t') break;
+                --last;
+            }
+            if (h.value.slice(start, last).eq(required)) return true;
+            if (end == h.value.len.value()) break;
+            start = end;
+            ++start;
         }
     }
     return false;
 }
-bool begin_close(WsH2Session& session, u16 code, Str reason) {
+[[nodiscard]] bool begin_close(WsH2Session& session, u16 code, Str reason) {
     auto& c = session.callback;
     if (c.ws_closing) return true;
     u64 deadline = 0;
-    if (__builtin_add_overflow(monotonic_us(), u64{5000000}, &deadline)) return false;
+    if (add_overflow(monotonic_us(), u64{5000000}, &deadline)) return false;
     if (!c.ws_close_payload.assign(code, reason)) return false;
     c.ws_closing = true;
     c.ws_close_client_need = c.ws_close_upstream_need = true;
@@ -61,8 +65,8 @@ bool fill_closes(WsH2Session& session) {
         if (!needed || session.output_length[index]) continue;
         u8* output = index == 0 ? c.ws_c2u_out : c.ws_u2c_out;
         u64& rng = index == 0 ? c.ws_c2u.mask_rng : c.ws_u2c.mask_rng;
-        const u32 kN = ws_emit_close_payload(
-            output, c.ws_buffer_capacity(), index == 0, rng, c.ws_close_payload);
+        const i64 kN = ws_emit_close_payload(
+            output, session.output_capacity(), index == 0, rng, c.ws_close_payload);
         if (!kN) return false;
         session.output_length[index] = kN;
         session.output_offset[index] = 0;
@@ -134,13 +138,13 @@ bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, P
     for (u32 i = 0; i < request.header_count; ++i) {
         const auto& h = request.headers[i];
         if (header_is(h.name, lit_str("sec-websocket-extensions")) ||
-            (c.ws_subprotocol.len && header_is(h.name, lit_str("sec-websocket-protocol"))))
+            (c.ws_subprotocol.len.value() && header_is(h.name, lit_str("sec-websocket-protocol"))))
             continue;
         out->headers[out->header_count++] = h;
     }
     if (out->header_count >= kMaxHeaders) return false;
     out->headers[out->header_count++] = {lit_str("sec-websocket-extensions"), kWsDeflateOffer, {}};
-    if (c.ws_subprotocol.len) {
+    if (c.ws_subprotocol.len.value()) {
         if (out->header_count >= kMaxHeaders) return false;
         out->headers[out->header_count++] = {
             lit_str("sec-websocket-protocol"), c.ws_subprotocol, {}};
@@ -148,30 +152,44 @@ bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, P
     return true;
 }
 
-bool ws_h2_accept(WsH2Session& session, SlicePool& pool, const Header* headers, u32 count) {
+[[nodiscard]] bool ws_h2_accept(WsH2Session& session,
+                                SlicePool& pool,
+                                const Header* headers,
+                                i64 count) {
+    range_int<0, UINT32_MAX + 1LL> header_count;
+    if (!header_count.try_set(count)) return false;
     auto& c = session.callback;
     if (session.ready || !ws_accept_deflate_response(headers, count, &c.ws_upstream_deflate))
         return false;
+    range_int<1, kWsMaxMessageCapacity + 1> message_cap;
+    if (!message_cap.try_set(c.ws_max_message_size)) return false;
     Str selected{};
-    for (u32 i = 0; i < count; ++i)
+    for (i64 i = 0; i < header_count.value(); ++i)
         if (header_is(headers[i].name, lit_str("sec-websocket-protocol")))
             selected = headers[i].value;
-    if (c.ws_subprotocol.len && !selected.eq(c.ws_subprotocol)) return false;
-    if (selected.len) {
-        if (selected.len > SlicePool::kSliceSize) return false;
+    if (c.ws_subprotocol.len.value() && !selected.eq(c.ws_subprotocol)) return false;
+    if (selected.len.value()) {
+        if (selected.len.value() > SlicePool::kSliceSize) return false;
         c.response_header_slice = pool.alloc();
         if (!c.response_header_slice) return false;
-        __builtin_memcpy(c.response_header_slice, selected.ptr, selected.len);
+        __builtin_memcpy(c.response_header_slice, selected.ptr, selected.len.to_u64());
         c.ws_negotiated_subprotocol = {reinterpret_cast<const char*>(c.response_header_slice),
-                                       selected.len};
+                                       selected.len.value()};
     }
     if (!c.alloc_ws_buffers(pool)) return false;
+    const i64 output_capacity = pool.capacity_of(c.ws_c2u_out);
+    if ((output_capacity != SlicePool::kSliceSize &&
+         output_capacity != SlicePool::kBulkSliceSize) ||
+        output_capacity != pool.capacity_of(c.ws_u2c_out))
+        return false;
+    session.output_capacity_ = output_capacity;
+    session.message_capacity_ = message_cap.value();
     auto configure = [&](WsInspector& inspector, bool from_client) {
         inspector.reset();
         inspector.masked = inspector.from_client = from_client;
         inspector.decoder = from_client ? c.ws_downstream_codec : c.ws_upstream_codec;
         inspector.encoder = from_client ? c.ws_upstream_codec : c.ws_downstream_codec;
-        inspector.max_message_size = c.ws_max_message_size;
+        inspector.max_message_size = message_cap.to_u64();
         inspector.dynamic_output = &c.ws_handler_output;
         inspector.forward_text = c.ws_forward_text;
         inspector.forward_texts = c.ws_forward_texts;
@@ -226,25 +244,45 @@ bool ws_h2_open(GrpcExchange& exchange) {
     return true;
 }
 
+[[nodiscard]] static bool ws_h2_valid_output(const WsH2Session& session, i64 index) {
+    range_int<0, 2> slot;
+    if (!slot.try_set(index)) return false;
+    const i64 length = session.output_length[slot.index()];
+    const i64 offset = session.output_offset[slot.index()];
+    if (session.output_capacity() == 0) return !session.ready && length == 0 && offset == 0;
+    if (session.output_capacity() != SlicePool::kSliceSize &&
+        session.output_capacity() != SlicePool::kBulkSliceSize)
+        return false;
+    const u8* buffer = index == 0 ? session.callback.ws_c2u_out : session.callback.ws_u2c_out;
+    return offset >= 0 && length >= offset && length <= session.output_capacity() &&
+           (length == 0 || buffer != nullptr);
+}
+
 bool ws_h2_process(GrpcExchange& exchange, bool from_client) {
     auto& session = *exchange.ws;
     auto& c = session.callback;
+    if (!ws_h2_valid_output(session, 0) || !ws_h2_valid_output(session, 1)) return false;
+    auto& length = from_client ? exchange.upload_len : exchange.download_len;
+    range_int<0, GrpcExchange::kWindow + 1> input_size;
+    if (!input_size.try_set(length)) return false;
     if (!c.ws_session_started) return true;
     const u32 kIndex = from_client ? 0 : 1;
-    auto& length = from_client ? exchange.upload_len : exchange.download_len;
     u8* input = from_client ? exchange.upload : exchange.download;
+    const i64 parser_length = input_size.value();
     auto& inspector = from_client ? c.ws_c2u : c.ws_u2c;
-    u32 consumed = 0;
+    i64 consumed = 0;
     if (!c.ws_closing) {
         if (session.output_length[kIndex]) return true;
-        u32 produced = 0;
+        range_int<1, kWsMaxMessageCapacity + 1> message_cap;
+        if (!message_cap.try_set(session.message_capacity())) return false;
+        i64 produced = 0;
         const auto kStatus = ws_inspect(inspector,
                                         input,
-                                        length,
+                                        parser_length,
                                         from_client ? c.ws_c2u_out : c.ws_u2c_out,
-                                        c.ws_buffer_capacity(),
+                                        session.output_capacity(),
                                         from_client ? c.ws_c2u_msg : c.ws_u2c_msg,
-                                        c.ws_max_message_size,
+                                        message_cap.value(),
                                         c.ws_handler,
                                         &c,
                                         &consumed,
@@ -263,19 +301,19 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client) {
     } else if (length) {
         // Closing controls reply to their sender. Do not consume a Ping until
         // its owned reply slot is free; the fixed close deadline bounds stalls.
-        const u32 kReply = static_cast<u32>(1 - static_cast<i64>(kIndex));
+        const u32 kReply = from_client ? 1 : 0;
         if (session.output_length[kReply]) return true;
         u8 ping[kWsMaxControlPayload];
-        u32 ping_length = 0;
+        i64 ping_length = 0;
         const auto kStatus =
-            ws_read_closing(inspector, input, length, ping, &ping_length, &consumed);
+            ws_read_closing(inspector, input, parser_length, ping, &ping_length, &consumed);
         if (kStatus == WsClosingRead::Error) return false;
         if (inspector.received_close && !c.ws_record_peer_close(from_client, inspector))
             return false;
         if (kStatus == WsClosingRead::Ping) {
             u64& rng = from_client ? c.ws_u2c.mask_rng : c.ws_c2u.mask_rng;
-            const u32 kProduced = ws_emit_pong_frame(from_client ? c.ws_u2c_out : c.ws_c2u_out,
-                                                     c.ws_buffer_capacity(),
+            const i64 kProduced = ws_emit_pong_frame(from_client ? c.ws_u2c_out : c.ws_c2u_out,
+                                                     session.output_capacity(),
                                                      !from_client,
                                                      rng,
                                                      ping,
@@ -286,13 +324,13 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client) {
         }
     }
     if (consumed) {
-        length = static_cast<u32>(static_cast<i64>(length) - static_cast<i64>(consumed));
-        if (length) __builtin_memmove(input, input + static_cast<i64>(consumed), length);
+        if (!grpc_pop(input, &length, consumed)) return false;
         Connection* owner = from_client ? exchange.downstream : exchange.upstream;
         if (owner && owner->h2 && !owner->h2->grpc.websocket_http1 &&
-            !owner->h2->grpc.websocket_http1_downstream)
-            owner->h2->consume_data(
-                from_client ? exchange.downstream_stream : exchange.upstream_stream, consumed);
+            !owner->h2->grpc.websocket_http1_downstream &&
+            !owner->h2->consume_data(
+                from_client ? exchange.downstream_stream : exchange.upstream_stream, consumed))
+            return false;
     }
     if (!c.ws_closing && !session.output_length[kIndex] &&
         (from_client ? c.ws_client_eof : c.ws_upstream_eof)) {
@@ -315,24 +353,37 @@ void ws_h2_eof(GrpcExchange& exchange, bool from_client) {
     if (!ws_h2_process(exchange, from_client)) exchange.failure = 13;
 }
 
-const u8* ws_h2_output(GrpcExchange& exchange, bool from_client, u32* length) {
+const u8* ws_h2_output(GrpcExchange& exchange, bool from_client, i64* length) {
+    if (!length) return nullptr;
+    *length = 0;
     auto& session = *exchange.ws;
     const u32 kIndex = from_client ? 0 : 1;
-    *length = static_cast<u32>(static_cast<i64>(session.output_length[kIndex]) -
-                               static_cast<i64>(session.output_offset[kIndex]));
+    if (!ws_h2_valid_output(session, kIndex)) {
+        exchange.failure = 13;
+        return nullptr;
+    }
+    const i64 offset = session.output_offset[kIndex];
+    *length = session.output_length[kIndex] - offset;
     if (!*length) return nullptr;
+    range_int<0> position;
+    if (!position.try_set(offset)) {
+        exchange.failure = 13;
+        *length = 0;
+        return nullptr;
+    }
     return (from_client ? session.callback.ws_c2u_out : session.callback.ws_u2c_out) +
-           static_cast<i64>(session.output_offset[kIndex]);
+           position.index();
 }
 
-bool ws_h2_consume_output(GrpcExchange& exchange, bool from_client, u32 length) {
+bool ws_h2_consume_output(GrpcExchange& exchange, bool from_client, i64 length) {
     auto& session = *exchange.ws;
     const u32 kIndex = from_client ? 0 : 1;
-    if (static_cast<i64>(length) > static_cast<i64>(session.output_length[kIndex]) -
-                                       static_cast<i64>(session.output_offset[kIndex]))
+    if (!ws_h2_valid_output(session, 0) || !ws_h2_valid_output(session, 1) || length < 0 ||
+        length > session.output_length[kIndex] - session.output_offset[kIndex])
         return false;
-    session.output_offset[kIndex] = static_cast<u32>(
-        static_cast<i64>(session.output_offset[kIndex]) + static_cast<i64>(length));
+    i64 next_offset = 0;
+    if (add_overflow(session.output_offset[kIndex], length, &next_offset)) return false;
+    session.output_offset[kIndex] = next_offset;
     if (session.output_offset[kIndex] == session.output_length[kIndex]) {
         session.output_length[kIndex] = session.output_offset[kIndex] = 0;
         if (session.output_close[kIndex]) {

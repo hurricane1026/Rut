@@ -142,15 +142,15 @@ uint32_t rut_crypto_digest_unbounded_internal(uint32_t algorithm,
     return 1;
 }
 
-uint32_t rut_crypto_digest_v1(uint32_t algorithm,
-                              const uint8_t* data,
-                              uint32_t data_len,
-                              const uint8_t* key,
-                              uint32_t key_len,
-                              uint32_t keyed,
-                              uint8_t* output,
-                              uint32_t capacity,
-                              uint32_t* output_len) {
+rut_crypto_flag_v1 rut_crypto_digest_v1(rut_crypto_digest_id_v1 algorithm,
+                                        const uint8_t* data,
+                                        rut_crypto_size_v1 data_len,
+                                        const uint8_t* key,
+                                        rut_crypto_size_v1 key_len,
+                                        rut_crypto_flag_v1 keyed,
+                                        uint8_t* output,
+                                        rut_crypto_size_v1 capacity,
+                                        rut_crypto_size_v1* output_len) {
     if (!output_len) return 0;
     *output_len = 0;
     if (algorithm > RUT_CRYPTO_SHA512_V1 || keyed > 1 || data_len > 1024u * 1024u ||
@@ -161,39 +161,38 @@ uint32_t rut_crypto_digest_v1(uint32_t algorithm,
         algorithm, &part, 1, key, key_len, keyed, output, capacity, output_len);
 }
 
-uint32_t rut_crypto_digest_parts_v1(uint32_t algorithm,
-                                    const rut_crypto_span_v1* parts,
-                                    uint32_t count,
-                                    const uint8_t* key,
-                                    uint32_t key_len,
-                                    uint32_t keyed,
-                                    uint8_t* output,
-                                    uint32_t capacity,
-                                    uint32_t* output_len) {
+rut_crypto_flag_v1 rut_crypto_digest_parts_v1(rut_crypto_digest_id_v1 algorithm,
+                                              const rut_crypto_span_v1* parts,
+                                              rut_crypto_size_v1 count,
+                                              const uint8_t* key,
+                                              rut_crypto_size_v1 key_len,
+                                              rut_crypto_flag_v1 keyed,
+                                              uint8_t* output,
+                                              rut_crypto_size_v1 capacity,
+                                              rut_crypto_size_v1* output_len) {
     if (!output_len) return 0;
     *output_len = 0;
     if (algorithm > RUT_CRYPTO_SHA512_V1 || keyed > 1 || count > 16 || (!parts && count) ||
         key_len > 4096 || (!key && key_len))
         return 0;
-    uint32_t total = 0;
+    int64_t total = 0;
     for (uint32_t i = 0; i < count; ++i) {
-        if ((!parts[i].data && parts[i].len) ||
-            (int64_t)parts[i].len > (int64_t)(1024u * 1024u + 4096u) - (int64_t)total)
-            return 0;
-        total = (uint32_t)((int64_t)total + (int64_t)parts[i].len);
+        const int64_t part_size = parts[i].len;
+        total += part_size;
+        if ((!parts[i].data && part_size) || total > 1024 * 1024 + 4096) return 0;
     }
     return rut_crypto_digest_unbounded_internal(
         algorithm, parts, count, key, key_len, keyed, output, capacity, output_len);
 }
 
-uint32_t rut_crypto_hmac_long_key_v1(uint32_t algorithm,
-                                     const uint8_t* data,
-                                     uint32_t data_len,
-                                     const uint8_t* key,
-                                     uint32_t key_len,
-                                     uint8_t* output,
-                                     uint32_t capacity,
-                                     uint32_t* output_len) {
+rut_crypto_flag_v1 rut_crypto_hmac_long_key_v1(rut_crypto_digest_id_v1 algorithm,
+                                               const uint8_t* data,
+                                               rut_crypto_size_v1 data_len,
+                                               const uint8_t* key,
+                                               rut_crypto_size_v1 key_len,
+                                               uint8_t* output,
+                                               rut_crypto_size_v1 capacity,
+                                               rut_crypto_size_v1* output_len) {
     if (!output_len) return 0;
     *output_len = 0;
     if (algorithm > RUT_CRYPTO_SHA512_V1 || data_len > 1024u * 1024u || key_len > 0x7fffffffu ||

@@ -36,13 +36,15 @@ TEST(public_key, owner_retains_parsed_key_not_the_configuration_view) {
 
 TEST(public_key, invalid_input_does_not_publish_a_partial_key) {
     RsaPublicKey key;
+    CHECK(!key.load({"x", INT64_MAX}));
+    CHECK(!key.valid());
     CHECK(!key.load({nullptr, 0}));
     CHECK(!key.load({nullptr, 10}));
     CHECK(!key.load({"", 0}));
     char too_big[RsaPublicKey::kMaxDerBytes + 1]{};
     CHECK(!key.load({too_big, sizeof(too_big)}));
     const Str full = der(kRfcRsaSpki);
-    for (u32 len = 1; len < full.len; ++len) {
+    for (u32 len = 1; len < full.len.value(); ++len) {
         CHECK(!key.load({full.ptr, len}));
         CHECK(!key.valid());
     }
@@ -114,7 +116,7 @@ static Str jwk(char (&buffer)[2048],
     u32 length = 0;
     const Str parts[] = {prefix, modulus, suffix};
     for (Str part : parts) {
-        for (u32 i = 0; i < part.len; ++i) buffer[length++] = part.ptr[i];
+        for (u32 i = 0; i < part.len.value(); ++i) buffer[length++] = part.ptr[i];
     }
     return {buffer, length};
 }
@@ -130,7 +132,7 @@ TEST(public_key, c_abi_imports_trusted_jwk_and_jwks) {
         jwk(buffer, lit_str(R"({"kty":"RSA","alg":"RS256","n":")"), lit_str(R"(","e":"AQAB"})"));
     CHECK(!rut_crypto_rsa_key_load_jwk_v1(key, nullptr, 1));
     REQUIRE(rut_crypto_rsa_key_load_jwk_v1(
-        key, reinterpret_cast<const uint8_t*>(input.ptr), input.len));
+        key, reinterpret_cast<const uint8_t*>(input.ptr), input.len.value()));
     rut_crypto_rsa_key_destroy_v1(key);
     key = rut_crypto_rsa_key_init_v1(storage, sizeof(storage));
     REQUIRE(key);
@@ -139,10 +141,10 @@ TEST(public_key, c_abi_imports_trusted_jwk_and_jwks) {
                 lit_str(R"(","e":"AQAB"}]})"));
     auto* bytes = reinterpret_cast<const uint8_t*>(input.ptr);
     CHECK(!rut_crypto_rsa_key_load_jwks_v1(
-        key, bytes, input.len, reinterpret_cast<const uint8_t*>("other"), 5));
-    CHECK(!rut_crypto_rsa_key_load_jwks_v1(key, bytes, input.len, nullptr, 1));
+        key, bytes, input.len.value(), reinterpret_cast<const uint8_t*>("other"), 5));
+    CHECK(!rut_crypto_rsa_key_load_jwks_v1(key, bytes, input.len.value(), nullptr, 1));
     REQUIRE(rut_crypto_rsa_key_load_jwks_v1(
-        key, bytes, input.len, reinterpret_cast<const uint8_t*>("fixed"), 5));
+        key, bytes, input.len.value(), reinterpret_cast<const uint8_t*>("fixed"), 5));
     rut_crypto_rsa_key_destroy_v1(key);
 }
 
@@ -161,9 +163,9 @@ TEST(public_key, c_abi_key_set_keeps_shard_verifier_alive) {
                     lit_str(R"(","e":"AQAB"}]})"));
     const rut_crypto_span_v1 ids[] = {{reinterpret_cast<const uint8_t*>("fixed"), 5}};
     CHECK(!rut_crypto_rsa_key_set_load_v1(
-        keys, reinterpret_cast<const uint8_t*>(input.ptr), input.len, ids, 17));
+        keys, reinterpret_cast<const uint8_t*>(input.ptr), input.len.value(), ids, 17));
     REQUIRE(rut_crypto_rsa_key_set_load_v1(
-        keys, reinterpret_cast<const uint8_t*>(input.ptr), input.len, ids, 1));
+        keys, reinterpret_cast<const uint8_t*>(input.ptr), input.len.value(), ids, 1));
     auto* set =
         rut_crypto_rsa_verifier_set_init_v1(verifier_storage, sizeof(verifier_storage), keys);
     REQUIRE(set);
@@ -348,7 +350,7 @@ TEST(public_key, jwks_rejects_ambiguous_ids_and_invalid_set_shapes) {
     CHECK(!key.load_rs256_jwks(valid, lit_str("")));
     char oversized_id[129]{};
     CHECK(!key.load_rs256_jwks(valid, {oversized_id, sizeof(oversized_id)}));
-    for (u32 length = 0; length < valid.len; ++length) {
+    for (u32 length = 0; length < valid.len.value(); ++length) {
         CHECK(!key.load_rs256_jwks({valid.ptr, length}, lit_str("fixed")));
         CHECK(!key.valid());
     }
@@ -415,7 +417,7 @@ TEST(public_key, trusted_key_subset_and_shard_verifiers_own_independent_lifetime
                              lit_str("not-approved")};
     const Str approved[] = {available[1], available[0]};
     auto input = rfc_jwk_set(configuration, sizeof(configuration), available, 3);
-    REQUIRE(input.len > 0);
+    REQUIRE(input.len.value() > 0);
     Rs256KeySet keys;
     REQUIRE(keys.load(input, approved, 2));
     CHECK_EQ(keys.size(), 2u);
@@ -496,7 +498,7 @@ TEST(public_key, trusted_key_set_bounds_ids_and_preserves_decoded_bytes) {
     }
     Rs256KeySet keys;
     auto input = rfc_jwk_set(configuration, sizeof(configuration), ids, 16);
-    REQUIRE(input.len > 0);
+    REQUIRE(input.len.value() > 0);
     REQUIRE(keys.load(input, ids, 16));
     CHECK_EQ(keys.size(), 16u);
     Rs256VerifierSet verifiers;
@@ -505,7 +507,7 @@ TEST(public_key, trusted_key_set_bounds_ids_and_preserves_decoded_bytes) {
     CHECK(!verifiers.select(ids[16]).verifier);
     keys.reset();
     input = rfc_jwk_set(configuration, sizeof(configuration), ids, 17);
-    REQUIRE(input.len > 0);
+    REQUIRE(input.len.value() > 0);
     CHECK(!keys.load(input, ids, 1));
     char long_id[129];
     for (char& byte : long_id) byte = 'a';

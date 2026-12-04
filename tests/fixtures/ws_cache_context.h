@@ -87,7 +87,7 @@ void check(TestCase* _tc, const Config& config, const Config& reordered, Activat
     call(1, true, lit_str("set"), WsFrameAction::Forward);
     value_at(0, true, 77);
 
-    const u32 caps[] = {64, 64};
+    const i64 caps[] = {64, 64};
     const u64 names[] = {cache_instance_identity("other", 5), cache_instance_identity("counts", 6)};
     // Activate a genuinely recompiled configuration while the old callbacks
     // remain alive. Its handler seeds both declarations through compiled writes.

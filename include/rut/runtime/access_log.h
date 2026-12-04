@@ -33,14 +33,14 @@ enum class LogHttpMethod : u8 {
 inline constexpr u32 kAccessLogCompleteTargetMax = 128;
 inline constexpr u32 kAccessLogLegacyTargetWidth = 64;
 inline constexpr u32 kAccessLogObservedStrictH1TargetMax = 16367;
-inline constexpr u32 kAccessLogTextLineCapacity = 512;
+inline constexpr i64 kAccessLogTextLineCapacity = 512;
 inline constexpr u32 kAccessLogDownstreamRequestBytesLineCapacity = 11;
 static_assert(kAccessLogObservedStrictH1TargetMax <= static_cast<u32>(~u16{0}));
 static_assert(kAccessLogDownstreamRequestBytesLineCapacity == sizeof("4294967295\n") - 1u);
 
 // Use only after validating the complete target. Preserve the encoded path.
 inline Str access_log_target_path_prefix(Str target) {
-    for (u32 i = 0; i < target.len; ++i)
+    for (i64 i = 0; i < target.len.value(); ++i)
         if (target.ptr[i] == '?') return {target.ptr, i};
     return target;
 }
@@ -78,10 +78,12 @@ static_assert(alignof(AccessLogTargetSnapshot) == 4);
 // State zero remains available only for legacy/manual callers. Access-enabled production
 // completions publish an explicit nonzero target state.
 struct AccessLogEntry {
+    using Bytes = u32;  // RUT_32BIT: ABI 192-byte access-log ring record layout.
+
     u64 timestamp_us;  // microseconds since epoch (clock_realtime)
     u32 duration_us;   // request processing time
-    u32 req_size;      // request size (full message until parser available)
-    u32 resp_size;     // response size (full message until parser available)
+    Bytes req_size;    // request size (full message until parser available)
+    Bytes resp_size;   // response size (full message until parser available)
     u32 upstream_us;   // upstream latency (0 if no proxy)
     u32 addr;          // client IPv4 (network byte order)
     u16 status;        // HTTP status code
@@ -139,7 +141,8 @@ u64 monotonic_ns();
 
 struct AccessLogRing {
     static constexpr u32 kCapacity = 512;
-    static constexpr u32 kMask = static_cast<u32>(static_cast<i64>(kCapacity) - 1);
+    static constexpr u32 kMask =
+        (range_int<kCapacity, __int128_t{kCapacity} + 1>{} - range_int<1, 2>{}).to<u32>();
 
     // Cache-line aligned to prevent false sharing between producer and consumer.
     alignas(64) std::atomic<u32> write_pos;  // written by shard thread only
@@ -175,7 +178,7 @@ static_assert(offsetof(AccessLogRing, entries) == 72);
 // Returns bytes written. Format: "ts method path status duration_us req_size resp_size addr
 // shard\n". Formatting is transactional: a null or undersized output returns zero without
 // modifying caller storage. kAccessLogTextLineCapacity bounds every valid entry line.
-u32 format_access_log_text(const AccessLogEntry& entry, char* buf, u32 buf_size);
+[[nodiscard]] i64 format_access_log_text(const AccessLogEntry& entry, char* buf, i64 buf_size);
 
 // Format only the downstream request byte count as unsigned decimal followed by '\n'.
 // Returns bytes written without a trailing NUL. Formatting is transactional: a null or
@@ -250,10 +253,10 @@ struct AccessLogFlusher {
     u32 flush_once();
 
     // Write a batch of formatted text, optionally compressing with zstd.
-    bool flush_batch(const u8* data, u32 len);
+    [[nodiscard]] bool flush_batch(const u8* data, i64 len);
 
 private:
-    void send_syslog(const AccessLogEntry& entry, const char* line, u32 length);
+    void send_syslog(const AccessLogEntry& entry, const char* line, i64 length);
     void record_syslog_failure();
     AccessLogSyslogDestination syslog_{};
     i64 syslog_send_failures_ = 0;

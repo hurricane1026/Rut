@@ -288,7 +288,7 @@ struct AstStatement {
     Str ws_open_parameter{};
     Str ws_close_parameter{};
     Str ws_parameter_name{};  // callback-scoped parameter, WsTerminate only
-    u32 ws_max_message_size = 0;
+    i64 ws_max_message_size = 0;
     Str ws_subprotocol{};  // raw literal; null means omitted
     Span ws_subprotocol_span{};
     bool is_const = false;
@@ -608,9 +608,9 @@ struct AstDecorator {
     // @rateLimit(limit: N, window: <duration>, by: <key>): requests per window.
     // The metering key (default per-client-IP) is built from `rate_limit_key`'s
     // components (IP / header / query / cookie / param).
-    u32 rate_limit_max = 0;
-    u32 rate_limit_window_sec = 0;
-    u32 rate_limit_burst = 0;  // token-bucket capacity; 0 → defaults to limit
+    i64 rate_limit_max = 0;
+    i64 rate_limit_window_sec = 0;
+    i64 rate_limit_burst = 0;  // token-bucket capacity; 0 → defaults to limit
     RateLimitKeySpec rate_limit_key{};
     RateLimitScope rate_limit_scope = RateLimitScope::Shard;
     // @throttle(downstream: <ByteSize> per <duration>): client-send byte rate,
@@ -962,19 +962,19 @@ struct AstFile {
 private:
     u16 add_validated_strict_local_response_policy(const StrictLocalResponsePolicySpec& policy) {
         if (strict_local_response_policies.len >= kMaxStrictLocalResponsePolicies) return 0;
-        u32 total = 0;
+        i64 total = 0;
         for (u32 i = 0; i < strict_local_response_policies.len; i++) {
             const auto& p = strict_local_response_policies[i];
             const Str fields[] = {p.reason, p.content_type, p.server, p.body};
             for (const Str field : fields) {
-                if (field.len > kMaxStrictLocalResponsePolicyBytes - total) return 0;
-                total += field.len;
+                if (field.len.value() > kMaxStrictLocalResponsePolicyBytes - total) return 0;
+                total += field.len.value();
             }
         }
         const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
         for (const Str field : fields) {
-            if (field.len > kMaxStrictLocalResponsePolicyBytes - total) return 0;
-            total += field.len;
+            if (field.len.value() > kMaxStrictLocalResponsePolicyBytes - total) return 0;
+            total += field.len.value();
         }
         if (!strict_local_response_policies.push(policy)) return 0;
         return static_cast<u16>(strict_local_response_policies.len);
@@ -1013,14 +1013,14 @@ public:
             if (redirect_policy_spec_equal(redirect_policies[i], policy))
                 return static_cast<u16>(i + 1);
         }
-        u32 total = 0;
+        i64 total = 0;
         for (u32 i = 0; i < redirect_policies.len; i++) {
             const auto& p = redirect_policies[i];
             const Str fields[] = {
                 p.reason, p.server, p.content_type, p.static_authority, p.target_path, p.body};
             for (const Str field : fields) {
-                if (field.len > kRedirectPolicyBytes - total) return 0;
-                total += field.len;
+                if (field.len.value() > kRedirectPolicyBytes - total) return 0;
+                total += field.len.value();
             }
         }
         const Str fields[] = {policy.reason,
@@ -1030,8 +1030,8 @@ public:
                               policy.target_path,
                               policy.body};
         for (const Str field : fields) {
-            if (field.len > kRedirectPolicyBytes - total) return 0;
-            total += field.len;
+            if (field.len.value() > kRedirectPolicyBytes - total) return 0;
+            total += field.len.value();
         }
         if (!redirect_policies.push(policy)) return 0;
         return static_cast<u16>(redirect_policies.len);

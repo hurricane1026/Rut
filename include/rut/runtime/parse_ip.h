@@ -7,23 +7,26 @@ namespace rut {
 // used by req.remoteAddr. No allocation, terminator or input padding needed.
 // Reject leading-zero octets and leave output unchanged on failure.
 inline bool parse_ipv4_address(Str text, u32& output) {
-    if (!text.ptr || text.len < 7 || text.len > 15) return false;
+    if (!text.ptr || text.len.value() < 7 || text.len.value() > 15) return false;
     u8 octets[4];
-    u32 pos = 0;
+    i64 pos = 0;
     for (u32 part = 0; part < 4; ++part) {
-        const u32 kStart = pos;
-        u32 value = 0;
-        while (pos < text.len && text.ptr[pos] >= '0' && text.ptr[pos] <= '9') {
+        const i64 kStart = pos;
+        range_int<0, 256> value;
+        while (pos < text.len.value() && text.ptr[pos] >= '0' && text.ptr[pos] <= '9') {
             if (pos - kStart == 3) return false;
-            value = value * 10 + static_cast<u32>(text.ptr[pos++] - '0');
-            if (value > 255) return false;
+            range_int<0, 10> digit;
+            if (!digit.try_set(
+                    (range_int{byte_value(text.ptr[pos++])} - range_int<'0', '0' + 1>{}).value()) ||
+                !value.try_set((value.scaled_by<10>() + digit).value()))
+                return false;
         }
         if (pos == kStart || (pos - kStart > 1 && text.ptr[kStart] == '0')) return false;
-        octets[part] = static_cast<u8>(value);
+        octets[part] = value.to<u8>();
         if (part != 3) {
-            if (pos == text.len || text.ptr[pos] != '.') return false;
+            if (pos == text.len.value() || text.ptr[pos] != '.') return false;
             ++pos;
-        } else if (pos != text.len) {
+        } else if (pos != text.len.value()) {
             return false;
         }
     }
@@ -36,27 +39,32 @@ inline bool parse_ipv4_address(Str text, u32& output) {
 // Strict IPv4 CIDR parsing (`a.b.c.d/prefix`), returning network-order IP and
 // prefix length 0..32 without leading zeros on the prefix.
 inline bool parse_ipv4_cidr(Str text, u32& out_ip_net, u8& out_prefix_len) {
-    if (!text.ptr || text.len < 9 || text.len > 18) return false;
-    u32 slash = 0xffffffffu;
-    for (u32 i = 0; i < text.len; ++i) {
+    range_int<9, 19> length;
+    if (!text.ptr || !length.try_set(text.len.value())) return false;
+    i64 slash = -1;
+    for (i64 i = 0; i < length.value(); ++i) {
         if (text.ptr[i] == '/') {
-            if (slash != 0xffffffffu) return false;
+            if (slash >= 0) return false;
             slash = i;
         }
     }
-    if (slash == 0xffffffffu || slash == 0 || slash + 1 >= text.len) return false;
+    const i64 prefix_start = slash + 1;
+    if (slash <= 0 || prefix_start >= length.value()) return false;
     if (!parse_ipv4_address({text.ptr, slash}, out_ip_net)) return false;
-    const u32 prefix_len = text.len - slash - 1;
+    const i64 prefix_len = length.value() - prefix_start;
     if (prefix_len > 2) return false;
-    const char* p = text.ptr + slash + 1;
+    const char* p = text.ptr + prefix_start;
     if (prefix_len == 2 && p[0] == '0') return false;
-    u32 prefix = 0;
-    for (u32 i = 0; i < prefix_len; ++i) {
+    range_int<0, 100> prefix;
+    for (i64 i = 0; i < prefix_len; ++i) {
         if (p[i] < '0' || p[i] > '9') return false;
-        prefix = prefix * 10u + static_cast<u32>(p[i] - '0');
+        range_int<0, 10> digit;
+        if (!digit.try_set((range_int{byte_value(p[i])} - range_int<'0', '0' + 1>{}).value()) ||
+            !prefix.try_set((prefix.scaled_by<10>() + digit).value()))
+            return false;
     }
-    if (prefix > 32) return false;
-    out_prefix_len = static_cast<u8>(prefix);
+    if (prefix.value() > 32) return false;
+    out_prefix_len = prefix.to<u8>();
     return true;
 }
 

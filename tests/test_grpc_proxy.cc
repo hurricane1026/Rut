@@ -36,6 +36,44 @@
 
 using namespace rut;
 
+TEST(grpc_accounting, overflow_leaves_the_last_exact_total) {
+    u64 bytes = 0;
+    CHECK(grpc_count_bytes(&bytes, u64{UINT32_MAX} + 1));
+    CHECK_EQ(bytes, u64{UINT32_MAX} + 1);
+    bytes = UINT64_MAX - 1;
+    CHECK(grpc_count_bytes(&bytes, 1));
+    CHECK_EQ(bytes, UINT64_MAX);
+    CHECK(!grpc_count_bytes(&bytes, 1));
+    CHECK_EQ(bytes, UINT64_MAX);
+}
+
+static_assert(grpc_stream_slot(GrpcProxyState::Slot::constant<63>(),
+                               GrpcProxyState::Slot::constant<1>())
+                  .value() == 0);
+static_assert([] {
+    GrpcProxyState::Slot slot;
+    return !slot.try_set(UINT32_MAX) && slot.value() == 0;
+}());
+
+TEST(grpc_proxy, stream_slot_visits_all_positions) {
+    for (i64 cursor = 0; cursor < GrpcProxyState::kStreamSlots; ++cursor) {
+        GrpcProxyState::Slot start;
+        REQUIRE(start.try_set(cursor));
+        GrpcProxyState::Slot step;
+        i64 visits = 0;
+        do {
+            const auto slot = grpc_stream_slot(start, step);
+            CHECK_EQ(slot.value(), (cursor + visits) % GrpcProxyState::kStreamSlots);
+            step = grpc_stream_slot(step, GrpcProxyState::Slot::constant<1>());
+            ++visits;
+        } while (step.value() != 0);
+        CHECK_EQ(visits, GrpcProxyState::kStreamSlots);
+    }
+}
+
+static_assert(grpc_elapsed_us(UINT64_MAX, 0) == UINT64_MAX);
+static_assert(grpc_elapsed_us(0, UINT64_MAX) == 0);
+
 namespace {
 bool grpc_temp_template(char* path, size_t capacity, const char* name) {
     const char* directory = std::getenv("TMPDIR");
@@ -312,7 +350,7 @@ struct EchoServer {
             }
         }
         u8 accept[16384];
-        u32 offers = 0;
+        i64 offers = 0;
         if (ready && request.path.eq(lit_str("/ordinary"))) {
             static constexpr char reply[] =
                 "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -432,7 +470,7 @@ struct EchoServer {
             const auto parsed = ws_parse_header(s->data, s->len, true, &header);
             if (parsed == ParseStatus::Incomplete ||
                 (parsed == ParseStatus::Complete &&
-                 s->len < header.header_len + header.payload_len))
+                 s->len < header.header_len + static_cast<u64>(header.payload_len)))
                 return NGHTTP2_ERR_DEFERRED;
             if (parsed != ParseStatus::Complete || header.opcode != WsOpcode::Close || len < 127)
                 return NGHTTP2_ERR_CALLBACK_FAILURE;
@@ -1573,7 +1611,7 @@ void h1_websocket_h2_case(rut::test::TestCase* _tc,
             } else {
                 CHECK_EQ(response.status_code, 101u);
                 u8 expected[16384];
-                u32 offers = 0;
+                i64 offers = 0;
                 CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(request),
                                            length,
                                            expected,
@@ -2169,6 +2207,62 @@ struct SyncCloseGrpcDriveFixture : GrpcDriveFixture {
 void pending_send(void*, Connection&, IoEvent) {}
 }  // namespace
 
+TEST(grpc_proxy, pumps_preserve_cursor_without_output_and_advance_after_skips) {
+    GrpcDriveFixture loop;
+    REQUIRE(loop.pool_ready);
+    Connection upstream;
+    upstream.reset();
+    u8 send[SlicePool::kSliceSize];
+    upstream.send_slice = send;
+    upstream.send_buf.bind(send, sizeof(send));
+    Http2Conn up_h2;
+    up_h2.init_client();
+    up_h2.grpc.upstream = true;
+    up_h2.grpc.preface_sent = true;
+    up_h2.peer_settings_seen = true;
+    upstream.h2 = &up_h2;
+    up_h2.grpc.set_cursor(GrpcProxyState::Slot::constant<63>());
+    grpc_drive_upstream(&loop, upstream);
+    GrpcProxyState::Slot cursor;
+    REQUIRE(up_h2.grpc.read_cursor(&cursor));
+    CHECK_EQ(cursor.value(), 63);
+
+    GrpcExchange exchange;
+    exchange.init();
+    exchange.upstream_stream = 1;
+    exchange.request_headers_len = 1;
+    exchange.request_headers[0] = 42;
+    REQUIRE(up_h2.open_stream(1) != nullptr);
+    up_h2.grpc.streams[1] = &exchange;
+    grpc_drive_upstream(&loop, upstream);
+    REQUIRE(up_h2.grpc.read_cursor(&cursor));
+    CHECK_EQ(cursor.value(), 2);
+    CHECK_EQ(loop.last_send_len, 1u);
+
+    Connection downstream;
+    downstream.reset();
+    Http2Conn down_h2;
+    down_h2.init_client();
+    downstream.h2 = &down_h2;
+    down_h2.grpc.set_cursor(GrpcProxyState::Slot::constant<63>());
+    u8 output[64]{};
+    CHECK_EQ(grpc_pump_downstream(&loop, downstream, output, sizeof(output)), 0u);
+    REQUIRE(down_h2.grpc.read_cursor(&cursor));
+    CHECK_EQ(cursor.value(), 63);
+    exchange.downstream_stream = 1;
+    exchange.response_headers_len = 1;
+    exchange.response_headers[0] = 73;
+    REQUIRE(down_h2.open_stream(1) != nullptr);
+    down_h2.grpc.streams[1] = &exchange;
+    CHECK_EQ(grpc_pump_downstream(&loop, downstream, output, -1), 0);
+    CHECK_FALSE(exchange.response_headers_sent);
+    CHECK_EQ(output[0], 0);
+    CHECK_EQ(grpc_pump_downstream(&loop, downstream, output, sizeof(output)), 1u);
+    REQUIRE(down_h2.grpc.read_cursor(&cursor));
+    CHECK_EQ(cursor.value(), 2);
+    CHECK_EQ(output[0], 73);
+}
+
 TEST(http2_websocket, h1_closing_deadline_cancels_blocked_send_and_reclaims_session) {
     SyncCloseGrpcDriveFixture loop;
     REQUIRE(loop.pool_ready);
@@ -2346,7 +2440,7 @@ TEST(grpc_proxy, rst_failure_drains_other_exchange_when_deadline_arm_fails) {
     // busy; the post-parser refresh must drain both exchanges when arming the
     // deadline timer fails, without another caller pump.
     upstream.bind_request_receive_buffer(upstream_recv, sizeof(upstream_recv));
-    const u32 rst_len = write_rst_stream(upstream_recv, 1, Http2Error::Cancel);
+    const i64 rst_len = write_rst_stream(upstream_recv, 1, Http2Error::Cancel).value();
     upstream.recv_buf.commit(rst_len);
     grpc_on_upstream_data<GrpcDriveFixture>(
         &loop, upstream, {upstream.id, 1, 0, 0, IoEventType::Recv, 1});
@@ -2396,7 +2490,7 @@ TEST(grpc_proxy, client_reset_restores_keepalive_after_grpc_release) {
         } else {
             loop.timer.refresh(&downstream, 1);
         }
-        const u32 rst_len = write_rst_stream(recv, 1, Http2Error::Cancel);
+        const i64 rst_len = write_rst_stream(recv, 1, Http2Error::Cancel).value();
         downstream.recv_buf.commit(rst_len);
         on_h2_data<GrpcDriveFixture>(
             &loop, downstream, {downstream.id, 1, 0, 0, IoEventType::Recv, 1});
@@ -2468,7 +2562,7 @@ TEST(grpc_proxy, backend_reset_releases_slot_while_downstream_send_is_pending) {
     upstream_stream->manual_window = true;
     upstream_stream->recv_unconsumed = x->download_len;
 
-    const u32 rst_len = write_rst_stream(upstream_recv, 1, Http2Error::Cancel);
+    const i64 rst_len = write_rst_stream(upstream_recv, 1, Http2Error::Cancel).value();
     upstream.recv_buf.commit(rst_len);
     grpc_on_upstream_data<GrpcDriveFixture>(
         &loop, upstream, {upstream.id, 1, 0, 0, IoEventType::Recv, 1});
@@ -2690,8 +2784,12 @@ TEST(grpc_proxy, timer_resume_forward_uses_http2_exchange_and_replays_buffered_d
                              &open));
     down->pending_handler_fn = &grpc_jit_forward;
     down->handler_state = 1;
-    const u32 frame_len = http2_write_data(
-        down->recv_buf.write_ptr(), 1, reinterpret_cast<const u8*>("abc"), 3, true);
+    const i64 frame_len = http2_write_data(down->recv_buf.write_ptr(),
+                                           down->recv_buf.write_avail(),
+                                           1,
+                                           reinterpret_cast<const u8*>("abc"),
+                                           3,
+                                           true);
     down->recv_buf.commit(frame_len);
     h2_resume_jit_handler(&loop, *down);
     CHECK_EQ(down->h2->async_stream, 0u);
@@ -2821,10 +2919,10 @@ TEST(grpc_proxy, resumed_jit_forward_snapshots_response_mutations) {
           static_cast<u8>(Connection::RespHeaderMutationMode::Set));
     CHECK(x->response_mutations[1].mode ==
           static_cast<u8>(Connection::RespHeaderMutationMode::Remove));
-    const char* first_name = reinterpret_cast<const char*>(x->response_mutation_storage +
-                                                           x->response_mutations[0].name_offset);
-    const char* first_value = reinterpret_cast<const char*>(x->response_mutation_storage +
-                                                            x->response_mutations[0].value_offset);
+    const char* first_name = reinterpret_cast<const char*>(
+        x->response_mutation_storage + x->response_mutations[0].name_offset.index());
+    const char* first_value = reinterpret_cast<const char*>(
+        x->response_mutation_storage + x->response_mutations[0].value_offset.index());
     const Str first_name_str{first_name, x->response_mutations[0].name_len};
     const Str first_value_str{first_value, x->response_mutations[0].value_len};
     CHECK(first_name_str.eq({"x-jit", 5}));
@@ -3010,10 +3108,10 @@ TEST(grpc_proxy, terminal_response_releases_slot_while_downstream_send_is_blocke
     response_dyn.init(4096);
     hpack::Header decoded_headers[16];
     u8 response_scratch[512];
-    u32 decoded_count = 0;
+    i64 decoded_count = 0;
     REQUIRE(hpack::decode_header_block(response_dyn,
                                        headers.response_headers + kFrameHeaderSize,
-                                       response_frame.length,
+                                       response_frame.length.value(),
                                        response_scratch,
                                        sizeof(response_scratch),
                                        decoded_headers,
@@ -3122,7 +3220,7 @@ TEST(grpc_proxy, trailers_only_status_observes_response_mutations) {
         {"grpc-status", 11}, {"0", 1}, Connection::RespHeaderMutationMode::Add};
     REQUIRE(grpc_snapshot_response_mutations(downstream, x));
     hpack::Header filtered[8];
-    u32 filtered_n = 1;
+    i64 filtered_n = 1;
     filtered[0] = response[2];
     REQUIRE(grpc_apply_response_mutations(x, filtered, &filtered_n, 8));
     CHECK_EQ(grpc_observed_status(filtered, filtered_n), 2u);
@@ -3503,7 +3601,7 @@ TEST(grpc_proxy, encoded_reset_skips_stale_downstream_snapshot_after_sync_close)
     REQUIRE(downstream_h2.open_stream(1) != nullptr);
     REQUIRE(grpc_attach(upstream_h2, x));
     REQUIRE(grpc_attach(downstream_h2, x));
-    const u32 frame_len = write_rst_stream(recv_storage, 1, Http2Error::Cancel);
+    const i64 frame_len = write_rst_stream(recv_storage, 1, Http2Error::Cancel).value();
     upstream.recv_buf.commit(frame_len);
     grpc_on_upstream_data<SyncCloseGrpcDriveFixture>(
         &loop, upstream, {upstream.id, static_cast<i32>(frame_len), 0, 0, IoEventType::Recv, 0});
@@ -3856,7 +3954,7 @@ TEST(grpc_proxy, invalid_initial_response_headers_detach_upstream_exchange) {
     CHECK_EQ(loop.released, 1u);
     CHECK_EQ(upstream_h2.grpc.control_len, 13u);
     u8 out[512];
-    const u32 sent = grpc_pump_downstream(&loop, downstream, out, sizeof(out));
+    const i64 sent = grpc_pump_downstream(&loop, downstream, out, sizeof(out));
     CHECK_GT(sent, 0u);
 }
 
@@ -3900,16 +3998,17 @@ TEST(grpc_proxy, response_header_staging_failure_detaches_exchange) {
             state = state * 1664525u + 1013904223u;
             x.response_mutation_storage[offset + 14 + j] = alphabet[state % (sizeof(alphabet) - 1)];
         }
-        x.response_mutations[i] = {static_cast<u16>(offset),
-                                   14,
-                                   static_cast<u16>(offset + 14),
-                                   1010,
-                                   static_cast<u8>(Connection::RespHeaderMutationMode::Add)};
+        auto& mutation = x.response_mutations[i];
+        REQUIRE(mutation.name_offset.try_set(offset));
+        mutation.name_len = range_constant<14>();
+        REQUIRE(mutation.value_offset.try_set(offset + 14));
+        mutation.value_len = range_constant<1010>();
+        mutation.mode = u8(Connection::RespHeaderMutationMode::Add);
     }
     hpack::Header validated[64];
     validated[0] = headers[0];
     validated[1] = headers[1];
-    u32 validated_count = 2;
+    i64 validated_count = 2;
     REQUIRE(grpc_apply_response_mutations(x, validated, &validated_count, 64));
     GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, &upstream};
     grpc_response_headers<GrpcDriveFixture>(&dispatch, upstream_h2, 1, headers, 2, false);
@@ -3978,6 +4077,13 @@ TEST(grpc_proxy, response_content_length_is_validated_across_grpc_end_states) {
     run(exact_headers, 3, false, abc, 3, false, nullptr, 0, 0, false);
     run(exact_headers, 3, false, abc, 3, true, nullptr, 0, 2, false);
 
+    const hpack::Header wide_headers[] = {
+        {{":status", 7}, {"200", 3}},
+        {{"content-type", 12}, {"application/grpc", 16}},
+        {{"content-length", 14}, {"4294967296", 10}},
+    };
+    run(wide_headers, 3, false, nullptr, 0, false, nullptr, 0, 0, false);
+
     const hpack::Header short_headers[] = {
         {{":status", 7}, {"200", 3}},
         {{"content-type", 12}, {"application/grpc", 16}},
@@ -4010,7 +4116,7 @@ TEST(grpc_proxy, response_content_length_is_validated_across_grpc_end_states) {
     const hpack::Header overflow_headers[] = {
         {{":status", 7}, {"200", 3}},
         {{"content-type", 12}, {"application/grpc", 16}},
-        {{"content-length", 14}, {"4294967296", 10}},
+        {{"content-length", 14}, {"9223372036854775808", 19}},
     };
     run(overflow_headers, 3, false, nullptr, 0, false, nullptr, 0, 13, true);
 
@@ -4021,6 +4127,109 @@ TEST(grpc_proxy, response_content_length_is_validated_across_grpc_end_states) {
         {{"grpc-status", 11}, {"0", 1}},
     };
     run(terminal_headers, 4, true, nullptr, 0, false, nullptr, 0, 13, false);
+}
+
+TEST(grpc_proxy, invalid_upload_buffer_does_not_count_or_copy) {
+    for (i64 invalid : {i64{-1}, i64{GrpcExchange::kWindow + 1}}) {
+        GrpcDriveFixture loop;
+        Connection down;
+        Connection up;
+        down.reset();
+        up.reset();
+        Http2Conn downstream;
+        Http2Conn upstream;
+        downstream.init();
+        upstream.init_client();
+        down.h2 = &downstream;
+        up.h2 = &upstream;
+        GrpcExchange exchange;
+        exchange.init();
+        exchange.upstream = &up;
+        exchange.upload_len = invalid;
+        exchange.request_bytes = 7;
+        exchange.upload[0] = 0x5a;
+        const u8 byte = 0x7f;
+        grpc_request_data(&loop, down, exchange, &byte, 1, false);
+        CHECK_EQ(exchange.failure, 13u);
+        CHECK_EQ(exchange.request_bytes, 7u);
+        CHECK_EQ(exchange.upload_len, invalid);
+        CHECK_EQ(exchange.upload[0], 0x5au);
+    }
+}
+
+TEST(grpc_proxy, rejected_response_data_returns_connection_credit) {
+    auto run = [&_tc](u32 buffered, bool corrupt_accounting) {
+        GrpcDriveFixture loop;
+        Connection upstream;
+        upstream.reset();
+        Http2Conn h;
+        h.init_client();
+        h.peer_settings_seen = true;
+        h.grpc.upstream = true;
+        upstream.h2 = &h;
+        GrpcExchange x;
+        x.init();
+        x.upstream = &upstream;
+        x.upstream_stream = 1;
+        x.request_headers_sent = true;
+        x.slot_held = true;
+        auto* stream = h.open_stream(1);
+        REQUIRE(stream != nullptr);
+        stream->manual_window = true;
+        REQUIRE(grpc_attach(h, &x));
+
+        GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, &upstream};
+        h.cb_ctx = &dispatch;
+        h.on_headers = &grpc_response_headers<GrpcDriveFixture>;
+        h.on_data = &grpc_response_data<GrpcDriveFixture>;
+        const hpack::Header headers[] = {
+            {{":status", 7}, {"200", 3}},
+            {{"content-type", 12}, {"application/grpc", 16}},
+            {{"content-length", 14}, buffered ? Str{"1", 1} : Str{"0", 1}},
+        };
+        u8 input[128];
+        u8 output[128];
+        i64 written = 0;
+        const i64 kInitialWindow = h.conn_recv_window;
+        const i64 kHeaderLength = http2_write_headers(input, sizeof(input), 1, headers, 3, false);
+        REQUIRE_GT(kHeaderLength, 0u);
+        REQUIRE_FALSE(h.process(input, kHeaderLength, output, sizeof(output), &written).close);
+        REQUIRE(x.has_response_length);
+
+        const u8 byte = 'x';
+        const i64 kFrameLength = http2_write_data(input, sizeof(input), 1, &byte, 1, false);
+        if (buffered) {
+            REQUIRE_FALSE(h.process(input, kFrameLength, output, sizeof(output), &written).close);
+            REQUIRE_EQ(x.download_len, buffered);
+            REQUIRE_EQ(stream->recv_unconsumed, buffered);
+        }
+
+        if (corrupt_accounting) stream->recv_unconsumed = 0;
+        const auto kResult = h.process(input, kFrameLength, output, sizeof(output), &written);
+        CHECK_EQ(kResult.close, corrupt_accounting);
+        CHECK_EQ(x.failure, 13u);
+        CHECK(x.response_end);
+        CHECK(x.upstream == nullptr);
+        CHECK_EQ(loop.released, 1u);
+        CHECK_EQ(x.download_len, buffered);
+        CHECK_EQ(stream->recv_unconsumed, 0u);
+        Http2FrameHeader update{};
+        if (corrupt_accounting) {
+            REQUIRE_EQ(parse_frame_header(output, written, &update), ParseStatus::Complete);
+            CHECK_EQ(Http2FrameType{update.type}, Http2FrameType::Goaway);
+            CHECK(h.goaway_sent);
+            return;
+        }
+        CHECK_EQ(h.conn_recv_window, kInitialWindow);
+        REQUIRE_EQ(parse_frame_header(output, written, &update), ParseStatus::Complete);
+        CHECK_EQ(Http2FrameType{update.type}, Http2FrameType::WindowUpdate);
+        CHECK_EQ(update.stream_id, 0u);
+        CHECK(h.open_stream(3) == stream);
+    };
+
+    run(0, false);
+    run(1, false);
+    run(1, true);
 }
 
 TEST(grpc_proxy, encoded_terminal_response_releases_stream_slot_for_queued_rpc) {
@@ -4069,9 +4278,10 @@ TEST(grpc_proxy, encoded_terminal_response_releases_stream_slot_for_queued_rpc) 
     terminal->request_end_sent = true;
     terminal->request_headers_sent = true;
     const hpack::Header request[] = {{{":method", 7}, {"POST", 4}}, {{":path", 5}, {"/", 1}}};
-    queued->request_headers_len = http2_write_headers(
+    const i64 queued_header_length = http2_write_headers(
         queued->request_headers, sizeof(queued->request_headers), 3, request, 2, false);
-    REQUIRE(queued->request_headers_len > 0);
+    REQUIRE(queued_header_length > 0);
+    REQUIRE(range_int{queued_header_length}.to(&queued->request_headers_len));
     REQUIRE(grpc_attach(upstream_h2, terminal));
     REQUIRE(grpc_attach(upstream_h2, queued));
     REQUIRE(grpc_attach(downstream_h2, terminal));
@@ -4080,10 +4290,15 @@ TEST(grpc_proxy, encoded_terminal_response_releases_stream_slot_for_queued_rpc) 
     const hpack::Header response[] = {{{":status", 7}, {"200", 3}},
                                       {{"content-type", 12}, {"application/grpc", 16}},
                                       {{"grpc-status", 11}, {"0", 1}}};
-    const u32 response_len = http2_write_headers(recv, sizeof(recv), 1, response, 3, true);
+    const i64 response_len = http2_write_headers(recv, sizeof(recv), 1, response, 3, true);
     upstream.recv_buf.commit(response_len);
+    const u8 partial_frame[] = {0, 0, 8};
+    REQUIRE_EQ(upstream.recv_buf.write(partial_frame, sizeof(partial_frame)),
+               sizeof(partial_frame));
     grpc_on_upstream_data<GrpcDriveFixture>(
         &loop, upstream, {upstream.id, static_cast<i32>(response_len), 0, 0, IoEventType::Recv, 1});
+    CHECK_EQ(upstream.recv_buf.len(), sizeof(partial_frame));
+    CHECK_EQ(memcmp(upstream.recv_buf.data(), partial_frame, sizeof(partial_frame)), 0);
     CHECK(upstream_h2.find_stream(1) == nullptr);
     CHECK_EQ(upstream_h2.grpc.active, 2u);
     CHECK_GT(loop.sends, 0u);
@@ -4130,7 +4345,7 @@ TEST(grpc_proxy, upstream_settings_health_uses_actual_h2_processing_order) {
         CHECK_EQ(h2.peer_settings_seen, expect_settings_seen);
     };
     Http2FrameHeader invalid{};
-    invalid.length = 1;
+    invalid.length = range_constant<1>();
     invalid.type = static_cast<u8>(Http2FrameType::Settings);
     u8 bad[64]{};
     write_frame_header(bad, invalid);
@@ -4139,7 +4354,7 @@ TEST(grpc_proxy, upstream_settings_health_uses_actual_h2_processing_order) {
     CHECK_EQ(health->fails, 1u);
     u8 bad_value[64]{};
     Http2FrameHeader bad_value_header{};
-    bad_value_header.length = 6;
+    bad_value_header.length = range_constant<6>();
     bad_value_header.type = static_cast<u8>(Http2FrameType::Settings);
     write_frame_header(bad_value, bad_value_header);
     bad_value[9] = 0;
@@ -4153,7 +4368,7 @@ TEST(grpc_proxy, upstream_settings_health_uses_actual_h2_processing_order) {
     Http2Settings settings;
     settings.set_defaults();
     u8 mixed[128]{};
-    u32 mixed_len = write_settings_frame(mixed, settings);
+    i64 mixed_len = write_settings_frame(mixed, settings).value();
     write_frame_header(mixed + mixed_len, invalid);
     mixed[mixed_len + 9] = 0;
     mixed_len += 10;
@@ -4161,7 +4376,7 @@ TEST(grpc_proxy, upstream_settings_health_uses_actual_h2_processing_order) {
     CHECK_EQ(health->fails, kBackendFailThreshold);
 
     u8 good[64]{};
-    const u32 good_len = write_settings_frame(good, settings);
+    const i64 good_len = write_settings_frame(good, settings).value();
     run(good, good_len, false, true);
     CHECK_EQ(health->fails, kBackendFailThreshold);
 }
@@ -4182,7 +4397,7 @@ TEST(grpc_proxy, accepted_unfinished_rpc_eof_ejects_fresh_sessions) {
         conn.bind_request_receive_buffer(recv, sizeof(recv));
         conn.send_slice = send;
         conn.send_buf.bind(send, sizeof(send));
-        const u32 settings_len = write_settings_frame(recv, settings);
+        const i64 settings_len = write_settings_frame(recv, settings).value();
         conn.recv_buf.commit(settings_len);
         Http2Conn h2;
         h2.init_client();
@@ -4389,13 +4604,17 @@ TEST(grpc_proxy, grpc_response_mutations_snapshot_per_exchange) {
     second.init();
     REQUIRE(grpc_snapshot_response_mutations(downstream, second));
 
-    hpack::Header headers[4] = {
+    hpack::Header headers[8] = {
         {{"x-first", 7}, {"upstream", 8}},
         {{"x-remove", 8}, {"gone", 4}},
         {{"content-type", 12}, {"application/grpc", 16}},
         {{"grpc-status", 11}, {"0", 1}},
     };
-    u32 count = 4;
+    i64 count = 4;
+    for (i64 invalid_count : {-1, 9}) {
+        CHECK_FALSE(grpc_apply_response_mutations(first, headers, &invalid_count, 8));
+        CHECK(headers[0].name.eq({"x-first", 7}));
+    }
     REQUIRE(grpc_apply_response_mutations(first, headers, &count, 8));
     CHECK_EQ(count, 3u);
     CHECK(headers[0].name.eq({"content-type", 12}));
@@ -4409,10 +4628,18 @@ TEST(grpc_proxy, grpc_response_mutations_snapshot_per_exchange) {
     CHECK_EQ(count, 3u);
     CHECK(headers[2].value.eq({"two", 3}));
 
-    u8 oversized_name[GrpcExchange::kHeaders]{};
-    downstream.resp_header_mutations[0].name = {reinterpret_cast<const char*>(oversized_name),
-                                                GrpcExchange::kHeaders};
+    char snapshot_bytes[GrpcExchange::kHeaders];
+    memset(snapshot_bytes, 'a', sizeof(snapshot_bytes));
     downstream.resp_header_mutation_count = 1;
+    auto& mutation = downstream.resp_header_mutations[0];
+    mutation.name = {"x", 1};
+    mutation.value = {snapshot_bytes, GrpcExchange::kHeaders - 1};
+    first.init();
+    REQUIRE(grpc_snapshot_response_mutations(downstream, first));
+    CHECK_EQ(first.response_mutation_bytes, GrpcExchange::kHeaders);
+    CHECK_EQ(first.response_mutations[0].value_len, GrpcExchange::kHeaders - 1);
+
+    mutation.value = {snapshot_bytes, GrpcExchange::kHeaders};
     first.init();
     CHECK_FALSE(grpc_snapshot_response_mutations(downstream, first));
     CHECK(first.response_mutation_overflow);
@@ -4820,6 +5047,19 @@ TEST(grpc_proxy, upstream_tls_rejections_epoll) {
 }
 TEST(grpc_proxy, upstream_tls_rejections_iouring) {
     for (u32 mode = 0; mode < 7; mode++) tls_rejection_case<IoUringEventLoop>(_tc, mode);
+}
+
+TEST(grpc_proxy, content_length_preserves_output_on_invalid_input) {
+    i64 length = 0;
+    REQUIRE(grpc_parse_content_length(lit_str("0004294967295"), &length));
+    CHECK_EQ(length, i64{UINT32_MAX});
+    REQUIRE(grpc_parse_content_length(lit_str("4294967296"), &length));
+    CHECK_EQ(length, i64{UINT32_MAX} + 1);
+    REQUIRE(grpc_parse_content_length(lit_str("9223372036854775807"), &length));
+    CHECK_EQ(length, INT64_MAX);
+    CHECK_FALSE(grpc_parse_content_length(lit_str("9223372036854775808"), &length));
+    CHECK_FALSE(grpc_parse_content_length(lit_str("12x"), &length));
+    CHECK_EQ(length, INT64_MAX);
 }
 
 TEST(grpc_proxy, observed_status_metadata) {

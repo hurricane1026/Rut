@@ -1,5 +1,6 @@
 #include "rut/runtime/signed_request.h"
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/crypto_c.h"
 
@@ -12,14 +13,16 @@ constexpr u32 kMaxBody = 1024 * 1024;
 constexpr u32 kDigestSize = 32;
 constexpr u32 kBase64Size = 44;
 
-bool equal(Str a, const char* b, u32 length) {
-    return a.ptr && a.len == length && __builtin_memcmp(a.ptr, b, length) == 0;
+[[nodiscard]] bool equal(Str a, const char* b, i64 length) {
+    StrLength size;
+    return a.ptr && b && size.try_set(length) && a.len.value() == length &&
+           __builtin_memcmp(a.ptr, b, size.to_u64()) == 0;
 }
 
 bool valid_key_id(Str id) {
-    if (!id.ptr || id.len == 0 || id.len > 128) return false;
-    for (u32 i = 0; i < id.len; ++i) {
-        const u8 kC = static_cast<u8>(id.ptr[i]);
+    if (!id.ptr || id.len.value() <= 0 || id.len.value() > 128) return false;
+    for (i64 i = 0; i < id.len.value(); ++i) {
+        const u8 kC = byte_value(id.ptr[i]);
         if (kC < 0x21 || kC > 0x7e || kC == '"' || kC == '\\' || kC == ',') return false;
     }
     return true;
@@ -32,10 +35,11 @@ bool supported_method(Str method) {
 }
 
 bool valid_target(Str target) {
-    if (!target.ptr || target.len == 0 || target.len > kMaxTarget || target.ptr[0] != '/')
+    if (!target.ptr || target.len.value() <= 0 || target.len.value() > kMaxTarget ||
+        target.ptr[0] != '/')
         return false;
-    for (u32 i = 0; i < target.len; ++i) {
-        const u8 kC = static_cast<u8>(target.ptr[i]);
+    for (i64 i = 0; i < target.len.value(); ++i) {
+        const u8 kC = byte_value(target.ptr[i]);
         if (kC <= 0x20 || kC == 0x7f || kC == '#') return false;
     }
     return true;
@@ -50,39 +54,37 @@ struct AuthFields {
 };
 
 bool parse_authorization(Str auth, AuthFields& out) {
-    if (!auth.ptr || auth.len == 0 || auth.len > kMaxAuth || auth.len < 10 ||
-        !equal({auth.ptr, 10}, "Signature ", 10))
+    if (!auth.ptr || auth.len.value() <= 0 || auth.len.value() > kMaxAuth ||
+        auth.len.value() < 10 || !equal({auth.ptr, 10}, "Signature ", 10))
         return false;
-    for (u32 i = 0; i < auth.len; ++i) {
-        const u8 kC = static_cast<u8>(auth.ptr[i]);
+    for (i64 i = 0; i < auth.len.value(); ++i) {
+        const u8 kC = byte_value(auth.ptr[i]);
         if (kC == '\r' || kC == '\n' || kC == 0) return false;
     }
 
-    u32 pos = 10;
-    u32 count = 0;
-    while (pos < auth.len) {
+    i64 pos = 10;
+    i64 count = 0;
+    while (pos < auth.len.value()) {
         if (count != 0) {
-            while (pos < auth.len && (auth.ptr[pos] == ' ' || auth.ptr[pos] == '\t')) ++pos;
+            while (pos < auth.len.value() && (auth.ptr[pos] == ' ' || auth.ptr[pos] == '\t')) ++pos;
         }
-        const u32 kNameBegin = pos;
-        while (pos < auth.len && ((auth.ptr[pos] >= 'a' && auth.ptr[pos] <= 'z') ||
-                                  (auth.ptr[pos] >= 'A' && auth.ptr[pos] <= 'Z')))
+        const i64 kNameBegin = pos;
+        while (pos < auth.len.value() && ((auth.ptr[pos] >= 'a' && auth.ptr[pos] <= 'z') ||
+                                          (auth.ptr[pos] >= 'A' && auth.ptr[pos] <= 'Z')))
             ++pos;
-        if (kNameBegin == pos || pos >= auth.len || auth.ptr[pos] != '=') return false;
+        if (kNameBegin == pos || pos >= auth.len.value() || auth.ptr[pos] != '=') return false;
         ++pos;
-        if (pos >= auth.len || auth.ptr[pos] != '"') return false;
+        if (pos >= auth.len.value() || auth.ptr[pos] != '"') return false;
         ++pos;
-        const Str kName{auth.ptr + static_cast<i64>(kNameBegin),
-                        static_cast<u32>(static_cast<i64>(pos) - static_cast<i64>(kNameBegin) - 2)};
-        const u32 kValueBegin = pos;
-        while (pos < auth.len && auth.ptr[pos] != '"') {
-            const u8 kC = static_cast<u8>(auth.ptr[pos]);
+        const Str kName = auth.slice(kNameBegin, pos - 2);
+        const i64 kValueBegin = pos;
+        while (pos < auth.len.value() && auth.ptr[pos] != '"') {
+            const u8 kC = byte_value(auth.ptr[pos]);
             if (kC < 0x20 || kC > 0x7e || kC == '\\' || kC == ',') return false;
             ++pos;
         }
-        if (pos >= auth.len) return false;
-        const Str kValue{auth.ptr + static_cast<i64>(kValueBegin),
-                         static_cast<u32>(static_cast<i64>(pos) - static_cast<i64>(kValueBegin))};
+        if (pos >= auth.len.value()) return false;
+        const Str kValue = auth.slice(kValueBegin, pos);
         ++pos;
 
         u8 bit = 0;
@@ -107,28 +109,33 @@ bool parse_authorization(Str auth, AuthFields& out) {
         *target = kValue;
         ++count;
 
-        if (pos == auth.len) break;
+        if (pos == auth.len.value()) break;
         if (auth.ptr[pos] != ',') return false;
         ++pos;
-        if (pos == auth.len) return false;
+        if (pos == auth.len.value()) return false;
     }
     return count == 4 && out.seen == 15;
 }
 
 bool parse_http_date(Str value, u64& seconds) {
-    if (!value.ptr || value.len != 29 || value.ptr[3] != ',' || value.ptr[4] != ' ' ||
+    if (!value.ptr || value.len.value() != 29 || value.ptr[3] != ',' || value.ptr[4] != ' ' ||
         value.ptr[7] != ' ' || value.ptr[11] != ' ' || value.ptr[16] != ' ' ||
         value.ptr[19] != ':' || value.ptr[22] != ':' || value.ptr[25] != ' ' ||
         !equal({value.ptr + 26, 3}, "GMT", 3))
         return false;
     const char* p = value.ptr;
     auto number = [&](u32 start, u32 count, u32& result) {
-        result = 0;
+        range_int<0, 10000> parsed;
         for (u32 i = 0; i < count; ++i) {
-            const char kC = p[static_cast<i64>(start) + static_cast<i64>(i)];
+            const char kC =
+                p[range_int{start}.template to<i64>() + range_int{i}.template to<i64>()];
             if (kC < '0' || kC > '9') return false;
-            result = static_cast<u32>(static_cast<i64>(result) * 10 + static_cast<i64>(kC - '0'));
+            range_int<0, 256> digit;
+            if (!digit.try_set(kC - '0')) return false;
+            const auto kNext = parsed.scaled_by<10>() + digit;
+            if (!parsed.try_set(kNext.value())) return false;
         }
+        result = parsed.to<u32>();
         return true;
     };
     u32 day, year, hour, minute, second;
@@ -139,46 +146,51 @@ bool parse_http_date(Str value, u64& seconds) {
     constexpr char kMonths[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
     constexpr u32 kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     u32 month = 0;
-    while (month < 12 && !equal({p + 8, 3}, kMonths + static_cast<i64>(month) * 3, 3)) ++month;
+    while (month < 12 && !equal({p + 8, 3}, kMonths + range_int{month}.template to<i64>() * 3, 3))
+        ++month;
     if (month == 12) return false;
     const bool kLeap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    if (day == 0 ||
-        static_cast<i64>(day) > static_cast<i64>(kDays[month]) + (month == 1 && kLeap ? 1 : 0))
+    if (day == 0 || range_int{day}.template to<i64>() >
+                        range_int{kDays[month]}.template to<i64>() + (month == 1 && kLeap ? 1 : 0))
         return false;
     auto leap_years = [](u32 y) -> i64 {
-        return static_cast<i64>(y / 4) - static_cast<i64>(y / 100) + static_cast<i64>(y / 400);
+        return (range_int{y / 4} - range_int{y / 100} + range_int{y / 400}).template to<i64>();
     };
-    i64 days = (static_cast<i64>(year) - 1970) * 365 +
-               leap_years(static_cast<u32>(static_cast<i64>(year) - 1)) - leap_years(1969);
-    for (u32 i = 0; i < month; ++i) days += static_cast<i64>(kDays[i]) + (i == 1 && kLeap ? 1 : 0);
-    days += static_cast<i64>(day) - 1;
+    i64 days = (range_int{year}.template to<i64>() - 1970) * 365 +
+               leap_years(u32(range_int{year}.template to<i64>() - 1)) - leap_years(1969);
+    for (u32 i = 0; i < month; ++i)
+        days += range_int{kDays[i]}.template to<i64>() + (i == 1 && kLeap ? 1 : 0);
+    days += range_int{day}.template to<i64>() - 1;
     constexpr char kWeekdays[] = "SunMonTueWedThuFriSat";
-    if (!equal({p, 3}, kWeekdays + static_cast<i64>((days + 4) % 7) * 3, 3)) return false;
-    const i64 seconds_wide = days * 86400 + static_cast<i64>(hour) * 3600 +
-                             static_cast<i64>(minute) * 60 + static_cast<i64>(second);
+    if (!equal({p, 3}, kWeekdays + range_int{(days + 4) % 7}.template to<i64>() * 3, 3))
+        return false;
+    const i64 seconds_wide = days * 86400 + range_int{hour}.template to<i64>() * 3600 +
+                             range_int{minute}.template to<i64>() * 60 +
+                             range_int{second}.template to<i64>();
     seconds = static_cast<u64>(seconds_wide);
     return true;
 }
 
 bool fresh_enough(u64 timestamp, i64 now) {
     if (now <= 0) return false;
-    const u64 kCurrent = static_cast<u64>(now);
-    u64 delta = 0;
-    if (timestamp > kCurrent) {
-        (void)__builtin_sub_overflow(timestamp, kCurrent, &delta);
-    } else {
-        (void)__builtin_sub_overflow(kCurrent, timestamp, &delta);
-    }
-    return delta <= 300;
+    // RUT_INTEGER_RANGE: the untrusted timestamp can use the full u64 range.
+    const auto kDelta = __int128_t{timestamp} - __int128_t{now};
+    return kDelta >= -300 && kDelta <= 300;
 }
 
-bool matches_canonical_base64(Str value, const u8* bytes, u32 length) {
-    u8 expected[static_cast<size_t>(static_cast<i64>(kBase64Size) + 1)]{};
-    u32 expected_len = 0;
-    const bool kEncoded =
-        rut_crypto_base64_encode_v1(bytes, length, expected, sizeof(expected), &expected_len) != 0;
+[[nodiscard]] bool matches_canonical_base64(Str value, const u8* bytes, i64 length) {
+    using CryptoSpanSize = decltype(rut_crypto_span_v1::len);
+    range_int<0, range_constant<kDigestSize>().value() + 1> bounded_length;
+    if (!bounded_length.try_set(length)) return false;
+    u8 expected[range_constant<kBase64Size>().value() + 1]{};
+    CryptoSpanSize expected_len = 0;
+    const bool kEncoded = rut_crypto_base64_encode_v1(bytes,
+                                                      bounded_length.to<CryptoSpanSize>(),
+                                                      expected,
+                                                      sizeof(expected),
+                                                      &expected_len) != 0;
     const bool kMatches =
-        kEncoded && expected_len == value.len &&
+        kEncoded && expected_len == value.len.value() &&
         rut_crypto_equal_v1(reinterpret_cast<const u8*>(value.ptr), expected, expected_len) != 0;
     rut_crypto_clear_v1(expected, sizeof(expected));
     return kMatches;
@@ -195,9 +207,13 @@ bool signed_request_hmac_sha256_valid(Str method,
                                       Str trusted_key_id,
                                       Str trusted_secret,
                                       i64 unix_seconds) {
+    using CryptoSpanSize = decltype(rut_crypto_span_v1::len);
+    range_int<0, range_constant<kMaxBody>().value() + 1> body_len;
+    range_int<1, 4097> secret_len;
     if (!supported_method(method) || !valid_target(request_target) || !trusted_key_id.ptr ||
-        !valid_key_id(trusted_key_id) || !trusted_secret.ptr || trusted_secret.len == 0 ||
-        trusted_secret.len > 4096 || (!raw_body.ptr && raw_body.len) || raw_body.len > kMaxBody)
+        !valid_key_id(trusted_key_id) || !trusted_secret.ptr ||
+        !secret_len.try_set(trusted_secret.len.value()) ||
+        (!raw_body.ptr && raw_body.len.value()) || !body_len.try_set(raw_body.len.value()))
         return false;
 
     AuthFields fields{};
@@ -205,17 +221,17 @@ bool signed_request_hmac_sha256_valid(Str method,
         !fields.key_id.eq(trusted_key_id) || !equal(fields.algorithm, "hmac-sha256", 11) ||
         !equal(fields.headers, "@request-target date digest", 27))
         return false;
-    if (!fields.signature.ptr || fields.signature.len != kBase64Size) return false;
+    if (!fields.signature.ptr || fields.signature.len.value() != kBase64Size) return false;
 
     u64 date_seconds = 0;
     if (!parse_http_date(date, date_seconds) || !fresh_enough(date_seconds, unix_seconds))
         return false;
 
     u8 body_hash[kDigestSize]{};
-    u32 body_hash_len = 0;
+    CryptoSpanSize body_hash_len = 0;
     if (!rut_crypto_digest_v1(RUT_CRYPTO_SHA256_V1,
                               reinterpret_cast<const u8*>(raw_body.ptr),
-                              raw_body.len,
+                              body_len.to<CryptoSpanSize>(),
                               nullptr,
                               0,
                               0,
@@ -224,8 +240,8 @@ bool signed_request_hmac_sha256_valid(Str method,
                               &body_hash_len) ||
         body_hash_len != sizeof(body_hash))
         return false;
-    u8 expected_digest[static_cast<size_t>(static_cast<i64>(kBase64Size) + 1)]{};
-    u32 expected_digest_len = 0;
+    u8 expected_digest[range_constant<kBase64Size>().value() + 1]{};
+    CryptoSpanSize expected_digest_len = 0;
     const bool kDigestEncoded = rut_crypto_base64_encode_v1(body_hash,
                                                             sizeof(body_hash),
                                                             expected_digest,
@@ -234,13 +250,13 @@ bool signed_request_hmac_sha256_valid(Str method,
     static constexpr char kDigestPrefix[] = "SHA-256=";
     const bool kDigestMatches =
         digest.ptr && kDigestEncoded && expected_digest_len == kBase64Size &&
-        digest.len == static_cast<u32>(static_cast<i64>(sizeof(kDigestPrefix) - 1) +
-                                       static_cast<i64>(kBase64Size)) &&
+        digest.len.value() ==
+            (range_constant<sizeof(kDigestPrefix) - 1>() + range_constant<kBase64Size>()).value() &&
         __builtin_memcmp(digest.ptr, kDigestPrefix, sizeof(kDigestPrefix) - 1) == 0 &&
-        rut_crypto_equal_v1(
-            reinterpret_cast<const u8*>(digest.ptr + static_cast<i64>(sizeof(kDigestPrefix) - 1)),
-            expected_digest,
-            kBase64Size);
+        rut_crypto_equal_v1(reinterpret_cast<const u8*>(
+                                digest.ptr + range_constant<sizeof(kDigestPrefix) - 1>().index()),
+                            expected_digest,
+                            kBase64Size);
     rut_crypto_clear_v1(body_hash, sizeof(body_hash));
     rut_crypto_clear_v1(expected_digest, sizeof(expected_digest));
     if (!kDigestMatches) return false;
@@ -250,29 +266,39 @@ bool signed_request_hmac_sha256_valid(Str method,
     static constexpr u8 kDatePrefix[] = {'d', 'a', 't', 'e', ':', ' '};
     static constexpr u8 kDigestLinePrefix[] = {'d', 'i', 'g', 'e', 's', 't', ':', ' '};
     static constexpr u8 kDigestPrefixBytes[] = "SHA-256=";
+    range_int<1, 129> key_id_len;
+    range_int<1, 8> method_len;
+    range_int<1, range_constant<kMaxTarget>().value() + 1> target_len;
+    range_int<29, 30> date_len;
+    if (!key_id_len.try_set(trusted_key_id.len.value()) ||
+        !method_len.try_set(method.len.value()) ||
+        !target_len.try_set(request_target.len.value()) || !date_len.try_set(date.len.value()))
+        return false;
     const rut_crypto_span_v1 kParts[] = {
-        {reinterpret_cast<const u8*>(trusted_key_id.ptr), trusted_key_id.len},
+        {reinterpret_cast<const u8*>(trusted_key_id.ptr), key_id_len.to<CryptoSpanSize>()},
         {kLf, sizeof(kLf)},
-        {reinterpret_cast<const u8*>(method.ptr), method.len},
+        {reinterpret_cast<const u8*>(method.ptr), method_len.to<CryptoSpanSize>()},
         {kSpace, sizeof(kSpace)},
-        {reinterpret_cast<const u8*>(request_target.ptr), request_target.len},
+        {reinterpret_cast<const u8*>(request_target.ptr), target_len.to<CryptoSpanSize>()},
         {kLf, sizeof(kLf)},
         {kDatePrefix, sizeof(kDatePrefix)},
-        {reinterpret_cast<const u8*>(date.ptr), date.len},
+        {reinterpret_cast<const u8*>(date.ptr), date_len.to<CryptoSpanSize>()},
         {kLf, sizeof(kLf)},
         {kDigestLinePrefix, sizeof(kDigestLinePrefix)},
         {kDigestPrefixBytes, sizeof(kDigestPrefixBytes) - 1},
-        {reinterpret_cast<const u8*>(digest.ptr + sizeof(kDigestPrefix) - 1), kBase64Size},
+        {reinterpret_cast<const u8*>(digest.ptr +
+                                     range_constant<sizeof(kDigestPrefix) - 1>().index()),
+         kBase64Size},
         {kLf, sizeof(kLf)},
     };
     u8 mac[kDigestSize]{};
-    u32 mac_len = 0;
+    CryptoSpanSize mac_len = 0;
     const bool kComputed =
         rut_crypto_digest_parts_v1(RUT_CRYPTO_SHA256_V1,
                                    kParts,
                                    sizeof(kParts) / sizeof(kParts[0]),
                                    reinterpret_cast<const u8*>(trusted_secret.ptr),
-                                   trusted_secret.len,
+                                   secret_len.to<CryptoSpanSize>(),
                                    1,
                                    mac,
                                    sizeof(mac),

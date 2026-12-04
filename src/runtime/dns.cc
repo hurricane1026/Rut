@@ -1,5 +1,7 @@
 #include "rut/runtime/dns.h"
 
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/platform/socket.h"
 
@@ -20,49 +22,59 @@
 namespace rut {
 namespace {
 u16 word(const u8* p) {
-    return static_cast<u16>((p[0] << 8) | p[1]);
+    return (range_int(p[0]).scaled_by<256>() + range_int(p[1])).to<u16>();
 }
 u32 number(const u8* p) {
-    return (static_cast<u32>(word(p)) << 16) | word(p + 2);
+    return (range_int{word(p)}.scaled_by<65536>() + range_int{word(p + 2)}).to<u32>();
 }
 void put(u8* p, u16 v) {
-    p[0] = static_cast<u8>(v >> 8);
-    p[1] = static_cast<u8>(v);
+    p[0] = range_int(v).divided_by<256>().to<u8>();
+    p[1] = bounded_remainder<256>(v).to<u8>();
 }
-char lower(u8 c) {
-    return static_cast<char>(c >= 'A' && c <= 'Z' ? static_cast<i64>(c) + 32 : c);
+[[nodiscard]] u8 lower(u8 c) {
+    range_int<'A', 'Z' + 1> upper;
+    if (!upper.try_set(c)) return c;
+    return (upper + range_int<'a' - 'A', 'a' - 'A' + 1>{}).to<u8>();
 }
 // Compression pointers must move backwards. Both jumps and expanded names are bounded.
-bool name_at(const u8* p, u32 len, u32& offset, char* out) {
-    u32 at = offset, used = 0, jumps = 0;
-    bool jumped = false;
-    for (u32 labels = 0; labels < 128; ++labels) {
+[[nodiscard]] bool name_at(const u8* p, i64 len, i64* offset, char (&out)[254]) {
+    i64 at = *offset, used = 0, jumps = 0;
+    i64 compressed_end = 0;
+    auto* output = reinterpret_cast<u8*>(out);
+    range_int<0, __int128_t{UINT32_MAX} + 1> wire_size;
+    if (!wire_size.try_set(len) || at < 0 || at > len) return false;
+    for (i64 labels = 0; labels < 128; ++labels) {
         if (at >= len) return false;
-        const u32 kStart = at;
+        const i64 kStart = at;
         const u8 kN = p[at++];
         if ((kN & 0xc0) == 0xc0) {
             if (at >= len || ++jumps > 16) return false;
-            const u32 kTarget = ((kN & 63u) << 8) | p[at++];
+            const auto high = bounded_remainder<64>(kN).scaled_by<256>();
+            const i64 kTarget = (high + range_int{p[at++]}).value();
             if (kTarget < 12 || kTarget >= kStart) return false;
-            if (!jumped) offset = at;
-            jumped = true;
+            if (compressed_end == 0) compressed_end = at;
             at = kTarget;
             continue;
         }
         if (kN & 0xc0) return false;
         if (!kN) {
-            if (!jumped) offset = at;
-            out[used] = 0;
+            *offset = compressed_end == 0 ? at : compressed_end;
+            output[used] = 0;
             return true;
         }
-        if (static_cast<i64>(at) + static_cast<i64>(kN) > static_cast<i64>(len) ||
-            static_cast<i64>(used) + static_cast<i64>(kN) + (used ? 1 : 0) > 253)
+        const auto label = range_int{kN};
+        range_int<0, __int128_t{UINT32_MAX} + 1> cursor;
+        range_int<0, sizeof(out)> destination;
+        if (!cursor.try_set(at) || !destination.try_set(used)) return false;
+        const auto separator = range_int{u8{used != 0}};
+        if ((cursor + label).value() > wire_size.value() ||
+            (destination + label + separator).value() >= sizeof(out))
             return false;
-        if (used) out[used++] = '.';
-        for (u32 i = 0; i < kN; ++i) {
-            const char kC = lower(p[static_cast<i64>(at++)]);
+        if (used) output[used++] = '.';
+        for (i64 i = 0; i < kN; ++i) {
+            const u8 kC = lower(p[at++]);
             if ((kC < 'a' || kC > 'z') && (kC < '0' || kC > '9') && kC != '-') return false;
-            out[used++] = kC;
+            output[used++] = kC;
         }
     }
     return false;
@@ -70,21 +82,33 @@ bool name_at(const u8* p, u32 len, u32& offset, char* out) {
 bool pending() {
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
 }
+// DNS names have at most 253 characters plus a terminator.
+bool copy_dns_name(char (&destination)[254], const char* source) {
+    if (!source) return false;
+    range_int<0, sizeof(destination)> len;
+    if (!len.try_set(strnlen(source, sizeof(destination)))) return false;
+    constexpr auto kTerminatorSize = range_int<1, 2>::constant<1>();
+    memcpy(destination, source, (len + kTerminatorSize).to_u64());
+    return true;
+}
 }  // namespace
 bool dns_hostname(char* name) {
-    u32 len = static_cast<u32>(strlen(name));
-    if (len && name[static_cast<i64>(len) - 1] == '.') {
-        len = static_cast<u32>(static_cast<i64>(len) - 1);
-        name[len] = 0;
-    }
+    // Allow one extra character for the final root dot.
+    range_int<1, 255> length;
+    if (!name || !length.try_set(strnlen(name, 255))) return false;
+    const auto kLast = length - range_int<1, 2>{};
+    const bool kRootDot = name[kLast.index()] == '.';
+    const i64 len = kRootDot ? kLast.value() : length.value();
+    if (kRootDot) name[kLast.index()] = 0;
     if (!len || len > 253) return false;
     bool alphabetic = false;
     u32 label = 0;
+    auto* bytes = reinterpret_cast<u8*>(name);
     for (u32 i = 0; i <= len; ++i) {
-        const char kC = lower(static_cast<u8>(name[i]));
-        name[i] = kC;
+        const u8 kC = lower(bytes[i]);
+        bytes[i] = kC;
         if (!kC || kC == '.') {
-            if (!label || label > 63 || name[static_cast<i64>(i) - 1] == '-') return false;
+            if (!label || label > 63 || *(bytes + range_int{i}.index() - 1) == '-') return false;
             label = 0;
         } else {
             if (((kC < 'a' || kC > 'z') && (kC < '0' || kC > '9') && kC != '-') ||
@@ -97,66 +121,99 @@ bool dns_hostname(char* name) {
     // Ambiguous numeric spellings must not become DNS names.
     return alphabetic;
 }
-u32 dns_question(const char* name, u16 id, u8* p, u32 capacity) {
-    const u32 kLen = static_cast<u32>(strlen(name));
-    if (static_cast<i64>(capacity) < static_cast<i64>(kLen) + 18) return 0;
+[[nodiscard]] i64 dns_question(const char* name, u16 id, u8* p, i64 capacity) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_capacity;
+    if (!name || !p || !bounded_capacity.try_set(capacity) || capacity < 18) return 0;
+    range_int<0, UINT32_MAX + 1LL> name_length;
+    if (!name_length.try_set(strnlen(name, bounded_capacity.to_u64())) ||
+        (name_length + range_int<18, 19>{}).value() > capacity)
+        return 0;
+    const i64 kLen = name_length.value();
     memset(p, 0, 12);
     put(p, id);
     put(p + 2, 0x0100);
     put(p + 4, 1);
-    u32 at = 12, start = 0;
-    for (u32 i = 0; i <= kLen; ++i) {
+    const auto limit = bounded_capacity;
+    i64 at = 12, start = 0;
+    for (i64 i = 0; i <= kLen; ++i) {
         if (name[i] && name[i] != '.') continue;
-        const u32 kN = static_cast<u32>(static_cast<i64>(i) - static_cast<i64>(start));
-        if (!kN || kN > 63) return 0;
-        p[at++] = static_cast<u8>(kN);
-        memcpy(p + static_cast<i64>(at), name + static_cast<i64>(start), kN);
-        at = static_cast<u32>(static_cast<i64>(at) + static_cast<i64>(kN));
-        start = static_cast<u32>(static_cast<i64>(i) + 1);
+        range_int<0, __int128_t{UINT32_MAX} + 1> index, source_start;
+        if (!index.try_set(i) || !source_start.try_set(start)) return 0;
+        range_int<1, 64> label;
+        if (!label.try_set((index - source_start).value())) return 0;
+        const u8 kN = label.to<u8>();
+        range_int<0, __int128_t{UINT32_MAX} + 1> cursor;
+        if (!cursor.try_set(at)) return 0;
+        const auto label_start = cursor + range_int<1, 2>{};
+        auto end = cursor;
+        const i64 label_end = (label_start + label).value();
+        if (label_end < 0 || label_end > limit || !end.try_set(label_end)) return 0;
+        p[cursor.index()] = kN;
+        memcpy(p + label_start.index(), name + source_start.index(), kN);
+        at = end.value();
+        start = (index + range_int<1, 2>{}).value();
     }
-    p[at++] = 0;
-    put(p + static_cast<i64>(at), 1);
-    put(p + static_cast<i64>(at) + 2, 1);
-    return static_cast<u32>(static_cast<i64>(at) + 4);
+    range_int<0, __int128_t{UINT32_MAX} + 1> cursor;
+    if (!cursor.try_set(at)) return 0;
+    auto end = cursor;
+    const i64 trailer_end = (cursor + range_int<5, 6>{}).value();
+    if (trailer_end < 0 || trailer_end > limit || !end.try_set(trailer_end)) return 0;
+    u8* const trailer = p + cursor.index();
+    trailer[0] = 0;
+    put(trailer + 1, 1);
+    put(trailer + 3, 1);
+    return end.value();
 }
-DnsAnswer dns_answer(const u8* p, u32 len, const char* name, u16 id, DnsResult& result) {
+[[nodiscard]] DnsAnswer dns_answer(
+    const u8* p, i64 length, const char* name, u16 id, DnsResult& result) {
     result = {};
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_length;
+    if (!p || !bounded_length.try_set(length)) return DnsAnswer::Invalid;
+    const auto len = bounded_length.value();
     if (len < 12 || word(p) != id || (word(p + 2) & 0xf840) != 0x8000 || word(p + 4) != 1)
         return DnsAnswer::Invalid;
-    u32 at = 12;
+    i64 at = 12;
     char question[254]{};
-    if (!name_at(p, len, at, question) || strcmp(question, name) != 0 ||
-        static_cast<i64>(at) + 4 > static_cast<i64>(len) || word(p + static_cast<i64>(at)) != 1 ||
-        word(p + static_cast<i64>(at) + 2) != 1)
+    if (!name_at(p, len, &at, question) || strcmp(question, name) != 0) return DnsAnswer::Invalid;
+    range_int<0, __int128_t{UINT32_MAX} + 1> question_at;
+    if (!question_at.try_set(at) || (question_at + range_int<4, 5>{}).value() > len ||
+        word(p + question_at.index()) != 1 ||
+        word(p + (question_at + range_int<2, 3>{}).index()) != 1)
         return DnsAnswer::Invalid;
-    at = static_cast<u32>(static_cast<i64>(at) + 4);
+    at = (question_at + range_int<4, 5>{}).value();
     if (word(p + 2) & 0x0200) return DnsAnswer::Truncated;
     if (word(p + 2) & 15) return DnsAnswer::Failure;
-    const u32 kAnswers = word(p + 6);
-    const u32 kTotal = static_cast<u32>(static_cast<i64>(kAnswers) + static_cast<i64>(word(p + 8)) +
-                                        static_cast<i64>(word(p + 10)));
+    const u16 kAnswers = word(p + 6);
+    const auto kCount = range_int(kAnswers) + range_int(word(p + 8)) + range_int(word(p + 10));
+    const u32 kTotal = kCount.to<u32>();
     if (kTotal > 64) return DnsAnswer::Invalid;
+    using DnsTtlWire = u32;  // RUT_32BIT: PROTOCOL DNS resource record TTL
     struct Record {
         char owner[254]{};
-        u32 ttl = 0, data = 0;
+        DnsTtlWire ttl = 0;
+        i64 data = 0;
         u16 type = 0, size = 0;
     };
     Record records[64]{};
     for (u32 i = 0; i < kTotal; ++i) {
         auto& r = records[i];
-        if (!name_at(p, len, at, r.owner) || static_cast<i64>(at) + 10 > static_cast<i64>(len))
-            return DnsAnswer::Invalid;
-        r.type = word(p + static_cast<i64>(at) + 2) == 1 ? word(p + static_cast<i64>(at)) : 0;
-        r.ttl = number(p + static_cast<i64>(at) + 4);
+        if (!name_at(p, len, &at, r.owner)) return DnsAnswer::Invalid;
+        range_int<0, __int128_t{UINT32_MAX} + 1> cursor;
+        if (!cursor.try_set(at)) return DnsAnswer::Invalid;
+        const auto data = cursor + range_int<10, 11>{};
+        if (data.value() > len) return DnsAnswer::Invalid;
+        r.data = data.value();
+        const u8* const fields = p + cursor.index();
+        r.type = word(fields + 2) == 1 ? word(fields) : 0;
+        r.ttl = number(fields + 4);
         if (r.ttl & 0x80000000u) r.ttl = 0;
-        r.size = word(p + static_cast<i64>(at) + 8);
-        r.data = static_cast<u32>(static_cast<i64>(at) + 10);
-        const i64 end_wide = static_cast<i64>(r.data) + static_cast<i64>(r.size);
-        if (end_wide > static_cast<i64>(len)) return DnsAnswer::Invalid;
-        at = static_cast<u32>(end_wide);
+        r.size = word(fields + 8);
+        const auto end = data + range_int(r.size);
+        if (end.value() > len) return DnsAnswer::Invalid;
+        at = end.value();
     }
     if (at != len) return DnsAnswer::Invalid;
-    memcpy(result.canonical, name, static_cast<size_t>(static_cast<i64>(strlen(name)) + 1));
+    if (!copy_dns_name(result.canonical, name)) return DnsAnswer::Invalid;
     for (u32 depth = 0; depth <= 8; ++depth) {
         bool alias = false;
         char target[254]{};
@@ -166,23 +223,27 @@ DnsAnswer dns_answer(const u8* p, u32 len, const char* name, u16 id, DnsResult& 
             if (r.type == 1) {
                 if (r.size != 4) return DnsAnswer::Invalid;
                 u32 address = 0;
-                memcpy(&address, p + static_cast<i64>(r.data), 4);
+                memcpy(&address, p + r.data, 4);
                 bool duplicate = false;
                 for (u32 j = 0; j < result.count; ++j) duplicate |= result.addresses[j] == address;
                 if (!duplicate) {
                     if (result.count < 8) {
                         result.addresses[result.count] = address;
-                        result.count = static_cast<u32>(static_cast<i64>(result.count) + 1);
+                        result.count = (range_int(result.count) + range_int<1, 2>{})
+                                           .min(range_int<8, 9>{})
+                                           .to<u32>();
                     } else {
                         result.overflow = true;
                     }
                 }
                 if (r.ttl < result.ttl) result.ttl = r.ttl;
             } else if (r.type == 5) {
-                u32 pos = r.data;
+                i64 pos = r.data;
                 char candidate[254]{};
-                if (!name_at(p, len, pos, candidate) ||
-                    static_cast<i64>(pos) != static_cast<i64>(r.data) + static_cast<i64>(r.size) ||
+                range_int<0, __int128_t{UINT32_MAX} + 1> record_data;
+                if (!record_data.try_set(r.data)) return DnsAnswer::Invalid;
+                const auto end = record_data + range_int{r.size};
+                if (!name_at(p, len, &pos, candidate) || pos != end.value() ||
                     !dns_hostname(candidate) || (alias && strcmp(candidate, target) != 0))
                     return DnsAnswer::Invalid;
                 memcpy(target, candidate, sizeof(target));
@@ -229,24 +290,30 @@ void DnsResolver::init() {
         line = end + 1;
     }
 }
-int DnsResolver::resolve(
-    DnsQuery& q, const char* host, u32 server, u16 port, u64 epoch, u64 now, u64& expires) {
+[[nodiscard]] int DnsResolver::resolve(DnsQuery& q,
+                                       const char* host,
+                                       DnsServerIpv4 server,
+                                       u16 port,
+                                       u64 epoch,
+                                       u64 now,
+                                       u64* expires) {
+    if (!host) return -1;
     if (!q.phase) {
         for (auto& e : cache) {
             if (e.epoch != epoch || e.server != server || e.port != port || e.expires <= now ||
                 strcmp(e.name, host) != 0)
                 continue;
             q.result = e.result;
-            const u32 kIndex = static_cast<u32>(static_cast<i64>(e.next++) % q.result.count);
+            const u32 kIndex = e.next++ % q.result.count;
             const u32 kFirst = q.result.addresses[0];
             q.result.addresses[0] = q.result.addresses[kIndex];
             q.result.addresses[kIndex] = kFirst;
-            expires = e.expires;
+            *expires = e.expires;
             return 1;
         }
+        if (!copy_dns_name(q.name, host)) return -1;
         u64 next_valid = 0;
-        q.valid_until = __builtin_add_overflow(now, u64{60000}, &next_valid) ? ~u64{0} : next_valid;
-        memcpy(q.name, host, static_cast<size_t>(static_cast<i64>(strlen(host)) + 1));
+        q.valid_until = add_overflow(now, u64{60000}, &next_valid) ? ~u64{0} : next_valid;
         q.phase = 1;
     }
     const u32 kAvailable = server ? 1 : count;
@@ -258,7 +325,7 @@ int DnsResolver::resolve(
     };
     if (!kAvailable) return -1;
     u64 attempt_age = 0;
-    if (q.fd >= 0 && (__builtin_sub_overflow(now, q.attempt, &attempt_age) || attempt_age >= 1000))
+    if (q.fd >= 0 && (sub_overflow(now, q.attempt, &attempt_age) || attempt_age >= 1000))
         return retry();
     if (q.phase == 1) {
 #if defined(__linux__)
@@ -266,9 +333,12 @@ int DnsResolver::resolve(
 #else
         if (getentropy(&q.id, sizeof(q.id))) return -1;
 #endif
-        q.question_size = dns_question(q.name, q.id, q.question + 2, sizeof(q.question) - 2);
-        if (!q.question_size) return -1;
-        put(q.question, static_cast<u16>(q.question_size));
+        q.question_size = 0;
+        range_int<1, sizeof(q.question) - 1> length;
+        if (!length.try_set(dns_question(q.name, q.id, q.question + 2, sizeof(q.question) - 2)))
+            return -1;
+        q.question_size = length.to<decltype(q.question_size)>();
+        put(q.question, length.to<u16>());
         q.fd = platform::datagram_socket();
         if (q.fd < 0) return -1;
         sockaddr_in peer{};
@@ -291,8 +361,9 @@ int DnsResolver::resolve(
     if (q.phase == 3) {
         const auto kN = recv(q.fd, q.packet, 4096, MSG_TRUNC);
         if (kN < 0 && pending()) return 0;
-        if (kN < 0 || kN > 4096) return retry();
-        length = static_cast<u32>(kN);
+        range_int<0, 4097> received;
+        if (!received.try_set(kN)) return retry();
+        length = received.to<u32>();
     } else if (q.phase == 4) {
         pollfd ready{q.fd, POLLOUT, 0};
         const int kPolled = poll(&ready, 1, 0);
@@ -304,32 +375,53 @@ int DnsResolver::resolve(
         q.phase = 5;
         return 0;
     } else if (q.phase == 5) {
+        using QuestionLength = range_int<0, sizeof(q.question) + 1>;
+        QuestionLength target;
+        QuestionLength pending_bytes;
+        const auto sent = range_int{q.sent};
+        if (!target.try_set((range_int{q.question_size} + range_int<2, 3>{}).value()))
+            return retry();
+        const i64 pending_send = (target - sent).value();
+        if (pending_send < 0 || pending_send > target || !pending_bytes.try_set(pending_send) ||
+            pending_bytes.value() == 0)
+            return retry();
         const auto kN =
-            send(q.fd,
-                 q.question + static_cast<i64>(q.sent),
-                 static_cast<u32>(static_cast<i64>(q.question_size) + 2 - static_cast<i64>(q.sent)),
-                 platform::kSendFlags);
+            send(q.fd, q.question + sent.index(), pending_bytes.to_u64(), platform::kSendFlags);
         if (kN < 0 && pending()) return 0;
-        if (kN <= 0) return retry();
-        q.sent = static_cast<u32>(static_cast<i64>(q.sent) + kN);
-        if (static_cast<i64>(q.sent) == static_cast<i64>(q.question_size) + 2) q.phase = 6;
+        QuestionLength written, next;
+        if (kN <= 0 || kN > pending_bytes || !written.try_set(kN)) return retry();
+        const i64 next_sent = (sent + written).value();
+        if (next_sent < 0 || next_sent > target || !next.try_set(next_sent)) return retry();
+        q.sent = next.to<u32>();
+        if (q.sent == target.value()) q.phase = 6;
         return 0;
     } else if (q.phase == 6) {
-        const u32 kTarget = q.received < 2 ? 2 : static_cast<u32>(static_cast<i64>(q.size) + 2);
-        const auto kN =
-            recv(q.fd,
-                 q.packet + static_cast<i64>(q.received),
-                 static_cast<u32>(static_cast<i64>(kTarget) - static_cast<i64>(q.received)),
-                 0);
+        using PacketLength = range_int<0, sizeof(q.packet) + 1>;
+        const auto received = range_int{q.received};
+        constexpr auto kPrefixSize = range_int<2, 3>{};
+        const auto packet_size = range_int{q.size} + kPrefixSize;
+        PacketLength target;
+        PacketLength pending_bytes;
+        if (!target.try_set(q.received < 2 ? kPrefixSize.value() : packet_size.value()))
+            return retry();
+        const i64 pending_receive = (target - received).value();
+        if (pending_receive < 0 || pending_receive > target ||
+            !pending_bytes.try_set(pending_receive) || pending_bytes.value() == 0)
+            return retry();
+        const auto kN = recv(q.fd, q.packet + received.index(), pending_bytes.to_u64(), 0);
         if (kN < 0 && pending()) return 0;
-        if (kN <= 0) return retry();
-        q.received = static_cast<u32>(static_cast<i64>(q.received) + kN);
+        PacketLength read, next;
+        if (kN <= 0 || kN > pending_bytes || !read.try_set(kN)) return retry();
+        const i64 next_received = (received + read).value();
+        if (next_received < 0 || next_received > target || !next.try_set(next_received))
+            return retry();
+        q.received = next.to<u32>();
         if (q.received == 2) {
             q.size = word(q.packet);
             if (q.size < 12 || q.size > 4096) return retry();
             return 0;
         }
-        if (static_cast<i64>(q.received) != static_cast<i64>(q.size) + 2) return 0;
+        if (next.value() != packet_size.value()) return 0;
         length = q.size;
         memmove(q.packet, q.packet + 2, length);
     }
@@ -350,10 +442,9 @@ int DnsResolver::resolve(
         return 0;
     }
     if (kAnswer != DnsAnswer::Addresses && kAnswer != DnsAnswer::Alias) return retry();
-    u64 ttl_ms = 0;
-    if (__builtin_mul_overflow(static_cast<u64>(result.ttl), u64{1000}, &ttl_ms)) return retry();
+    const u64 ttl_ms = range_int(result.ttl).scaled_by<1000>().to_u64();
     u64 kValidUntil = 0;
-    if (__builtin_add_overflow(now, ttl_ms, &kValidUntil)) kValidUntil = ~u64{0};
+    if (add_overflow(now, ttl_ms, &kValidUntil)) kValidUntil = ~u64{0};
     if (kValidUntil < q.valid_until) q.valid_until = kValidUntil;
     if (result.ttl < q.result.ttl) q.result.ttl = result.ttl;
     if (kAnswer == DnsAnswer::Alias) {
@@ -370,17 +461,18 @@ int DnsResolver::resolve(
     result.ttl = q.result.ttl;
     q.result = result;
     q.close();
-    expires = q.valid_until;
-    if (result.ttl && expires > now) {
+    *expires = q.valid_until;
+    if (result.ttl && *expires > now) {
         auto& e = cache[replacement++ % 16];
         e = {};
-        memcpy(e.name, host, static_cast<size_t>(static_cast<i64>(strlen(host)) + 1));
-        e.server = server;
-        e.port = port;
-        e.epoch = epoch;
-        e.expires = expires;
-        e.result = result;
-        e.next = 1;
+        if (copy_dns_name(e.name, host)) {
+            e.server = server;
+            e.port = port;
+            e.epoch = epoch;
+            e.expires = *expires;
+            e.result = result;
+            e.next = 1;
+        }
     }
     return 1;
 }

@@ -8,13 +8,15 @@ namespace rut {
 
 inline void http_cache_prepare(Connection& conn,
                                const RouteConfig* config,
-                               u32 route,
-                               u32 ttl,
+                               CacheIdentityWord route,
+                               i64 ttl,
                                const u8* request,
-                               u32 length) {
+                               i64 length) {
     if (conn.http_cache_token.generation) local_http_cache().cancel(conn.http_cache_token);
     conn.http_cache_token = {};
-    conn.http_cache_ttl = ttl;
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_ttl;
+    conn.http_cache_ttl =
+        bounded_ttl.try_set(ttl) ? bounded_ttl.to<decltype(Connection::http_cache_ttl)>() : 0;
     conn.http_cache_route = route;
     conn.http_cache_config = config ? config->http_cache_identity : 0;
     conn.http_cache_mutation_host = 0;
@@ -34,22 +36,23 @@ inline void http_cache_observe_status(Connection& conn, u16 status) {
         conn.http_cache_mutation_host = 0;
     }
 }
-inline void http_cache_complete(Connection& conn, const u8* wire, u32 length) {
+inline void http_cache_complete(Connection& conn, const u8* wire, i64 length) {
     if (conn.http_cache_token.generation) {
-        local_http_cache().commit(
+        [[maybe_unused]] const bool committed = local_http_cache().commit(
             conn.http_cache_token, wire, length, monotonic_us(), http_cache_wall_us());
         conn.http_cache_token = {};
     }
 }
-inline HttpCache::Result http_cache_lookup(Connection& conn,
-                                           const u8* request,
-                                           u32 length,
-                                           bool keep_alive,
-                                           u8* output,
-                                           u32 capacity,
-                                           u32& written,
-                                           bool allow_response_mutations = false) {
-    written = 0;
+[[nodiscard]] inline HttpCache::Result http_cache_lookup(Connection& conn,
+                                                         const u8* request,
+                                                         i64 length,
+                                                         bool keep_alive,
+                                                         u8* output,
+                                                         i64 capacity,
+                                                         i64* written,
+                                                         bool allow_response_mutations = false) {
+    if (!written) return HttpCache::Result::Bypass;
+    *written = 0;
     if (!conn.http_cache_ttl || conn.req_header_override_count || conn.req_path_overridden ||
         conn.target_transform_recorded ||
         (!allow_response_mutations && conn.resp_header_mutation_count) ||

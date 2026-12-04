@@ -3,6 +3,8 @@
 // HTTP/2 WebSocket transport adapters. Included after the shared bounded
 // exchange pump. HTTP/1 upstreams own a dedicated Connection and its ordinary
 // send slice, so cancellation never frees bytes referenced by kernel I/O.
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/runtime/chunked_parser.h"
 
 #include <sys/socket.h>
@@ -89,9 +91,9 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
         if (x->request_headers_sent && !tls_client_peer_valid(ssl, false)) return;
     }
     g.busy = true;
-    u32 n = 0;
+    i64 n = 0;
     c.send_buf.reset();
-    u32 output_len = 0;
+    i64 output_len = 0;
     const u8* output = grpc_output(*x, true, &output_len);
     if (!x->request_headers_sent) {
         n = x->request_headers_len;
@@ -100,12 +102,24 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
             loop->close_conn(c);
             return;
         }
-        c.send_buf.write(x->request_headers, n);
+        c.send_buf.append_up_to_capacity(x->request_headers, n);
         x->request_headers_sent = true;
     } else if (x->ws_accepted && output_len) {
-        n = output_len < c.send_buf.capacity() ? output_len : c.send_buf.capacity();
-        c.send_buf.write(output, n);
-        grpc_consume_output(*x, true, n);
+        i64 amount = 0;
+        if (!grpc_output_bounded_amount(output_len, c.send_buf.capacity(), &amount)) {
+            g.busy = false;
+            loop->close_conn(c);
+            return;
+        }
+        range_int<0, __int128_t{UINT32_MAX} + 1> send_amount;
+        if (!send_amount.try_set(amount)) {
+            g.busy = false;
+            loop->close_conn(c);
+            return;
+        }
+        n = send_amount.value();
+        c.send_buf.append_up_to_capacity(output, amount);
+        grpc_consume_output(*x, true, amount);
     } else if (x->ws_accepted && !x->upload_len && x->request_end && !x->request_end_sent) {
         if (c.tls_active) {
             if constexpr (requires { loop->submit_ws_tls_shutdown(c); }) {
@@ -140,14 +154,14 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
     if (down) grpc_kick_downstream(loop, *down);
 }
 
-inline bool h2ws_h1_response_headers(Connection& c,
-                                     GrpcExchange& x,
-                                     const ParsedResponse& response,
-                                     hpack::Header* headers,
-                                     u32* count,
-                                     char* names,
-                                     u32 capacity) {
-    if (response.headers_truncated || response.content_length_count > 1 ||
+[[nodiscard]] inline bool h2ws_h1_response_headers(Connection& c,
+                                                   GrpcExchange& x,
+                                                   const ParsedResponse& response,
+                                                   hpack::Header* headers,
+                                                   u32* count,
+                                                   char* names,
+                                                   i64 capacity) {
+    if (capacity < 3 || response.headers_truncated || response.content_length_count > 1 ||
         (response.chunked && response.has_content_length))
         return false;
     const bool kUpgraded = response.status_code == 101;
@@ -157,61 +171,59 @@ inline bool h2ws_h1_response_headers(Connection& c,
     if (!kUpgraded && response.status_code >= 200 && response.status_code < 300) return false;
     c.resp_status = kUpgraded ? 200 : response.status_code;
     char* status = names;
-    if (capacity < 3) return false;
     status[0] = static_cast<char>('0' + c.resp_status / 100);
     status[1] = static_cast<char>('0' + (c.resp_status / 10) % 10);
     status[2] = static_cast<char>('0' + c.resp_status % 10);
     headers[0] = {{":status", 7}, {status, 3}};
     *count = 1;
-    u32 used = 3;
-    for (u32 i = 0; i < response.header_count; ++i) {
+    i64 used = 3;
+    for (i64 i = 0; i < response.header_count; ++i) {
         const auto& h = response.headers[i];
-        if (h2_is_prohibited_response_header(h.name.ptr, h.name.len) ||
-            http_header_name_eq_ci(h.name.ptr, h.name.len, "sec-websocket-accept", 20) ||
-            http_header_name_eq_ci(h.name.ptr, h.name.len, "content-length", 14))
+        if (h2_is_prohibited_response_header(h.name.ptr, h.name.len.value()) ||
+            http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "sec-websocket-accept", 20) ||
+            http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "content-length", 14))
             continue;
         bool nominated = false;
-        for (u32 j = 0; j < response.header_count; ++j) {
+        for (i64 j = 0; j < response.header_count; ++j) {
             const auto& connection = response.headers[j];
-            if (!http_header_name_eq_ci(connection.name.ptr, connection.name.len, "connection", 10))
+            if (!http_header_name_eq_ci(
+                    connection.name.ptr, connection.name.len.value(), "connection", 10))
                 continue;
-            u32 start = 0;
-            while (start < connection.value.len) {
-                while (start < connection.value.len &&
+            const i64 connection_len = connection.value.len.value();
+            i64 start = 0;
+            while (start < connection_len) {
+                while (start < connection_len &&
                        (connection.value.ptr[start] == ' ' || connection.value.ptr[start] == '\t' ||
                         connection.value.ptr[start] == ','))
                     ++start;
-                u32 end = start;
-                while (end < connection.value.len && connection.value.ptr[end] != ',') ++end;
-                u32 last = end;
-                while (last > start && (connection.value.ptr[static_cast<i64>(last) - 1] == ' ' ||
-                                        connection.value.ptr[static_cast<i64>(last) - 1] == '\t'))
+                i64 end = start;
+                while (end < connection_len && connection.value.ptr[end] != ',') ++end;
+                i64 last = end;
+                while (last > start && (connection.value.ptr[last - 1] == ' ' ||
+                                        connection.value.ptr[last - 1] == '\t'))
                     --last;
-                u32 token_len = 0;
-                (void)__builtin_sub_overflow(last, start, &token_len);
-                nominated |= http_header_name_eq_ci(h.name.ptr,
-                                                    h.name.len,
-                                                    connection.value.ptr + static_cast<i64>(start),
-                                                    token_len);
-                (void)__builtin_add_overflow(end, 1u, &start);
+                const i64 token_len = last - start;
+                nominated |= http_header_name_eq_ci(
+                    h.name.ptr, h.name.len.value(), connection.value.ptr + start, token_len);
+                if (end == connection_len) break;
+                start = end + 1;
             }
         }
         if (nominated && kUpgraded &&
-            (http_header_name_eq_ci(h.name.ptr, h.name.len, "sec-websocket-protocol", 22) ||
-             http_header_name_eq_ci(h.name.ptr, h.name.len, "sec-websocket-extensions", 24)))
+            (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "sec-websocket-protocol", 22) ||
+             http_header_name_eq_ci(
+                 h.name.ptr, h.name.len.value(), "sec-websocket-extensions", 24)))
             return false;
         if (nominated) continue;
-        u32 available = 0;
-        if (*count >= Http2Conn::kMaxHeadersPerReq ||
-            __builtin_sub_overflow(capacity, used, &available) || h.name.len > available)
-            return false;
-        for (u32 j = 0; j < h.name.len; ++j) {
+        const i64 name_len = h.name.len.value();
+        if (*count >= Http2Conn::kMaxHeadersPerReq || name_len > capacity - used) return false;
+        for (i64 j = 0; j < name_len; ++j) {
             const char kCh = h.name.ptr[j];
-            names[static_cast<i64>(used) + static_cast<i64>(j)] =
-                kCh >= 'A' && kCh <= 'Z' ? static_cast<char>(kCh + 'a' - 'A') : kCh;
+            constexpr char kLowercase[] = "abcdefghijklmnopqrstuvwxyz";
+            names[used + j] = kCh >= 'A' && kCh <= 'Z' ? kLowercase[kCh - 'A'] : kCh;
         }
-        headers[(*count)++] = {{names + static_cast<i64>(used), h.name.len}, h.value};
-        (void)__builtin_add_overflow(used, h.name.len, &used);
+        headers[(*count)++] = {{names + used, name_len}, h.value};
+        used += name_len;
     }
     if (!kUpgraded) {
         c.resp_body_mode = response.status_code == 304   ? BodyMode::None
@@ -300,17 +312,33 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
         c.is_ws_tunnel = x->ws_accepted;
         c.consume_request_receive_buffer(parser.header_end);
     }
-    while (g.websocket_http1_headers && !x->response_end && c.recv_buf.len() &&
-           x->download_len < sizeof(x->download)) {
-        u32 n = 0;
-        (void)__builtin_sub_overflow(static_cast<u32>(sizeof(x->download)), x->download_len, &n);
+    constexpr i64 kDownloadCapacity = sizeof(x->download);
+    if (x->download_len < 0 || x->download_len > kDownloadCapacity) x->failure = 13;
+    while (g.websocket_http1_headers && !x->response_end && !x->failure && c.recv_buf.len() &&
+           x->download_len < kDownloadCapacity) {
+        constexpr i64 kCapacity = sizeof(x->download);
+        range_int<0, kCapacity + 1> previous;
+        if (!previous.try_set(x->download_len)) {
+            x->failure = 13;
+            break;
+        }
+        const auto kAvailable = range_constant<kCapacity>() - previous;
+        u32 n = kAvailable.max(range_int<0, 1>{}).to<u32>();
         if (n > c.recv_buf.len()) n = c.recv_buf.len();
-        u32 consumed = n, start = 0, produced = n;
+        i64 consumed = n, start = 0, produced = n;
         if (!x->ws_accepted) {
             if (c.resp_body_mode == BodyMode::ContentLength) {
-                if (n > c.resp_body_remaining) n = c.resp_body_remaining;
+                if (c.resp_body_remaining < 0) {
+                    x->failure = 13;
+                    break;
+                }
+                if (range_int{n}.template to<i64>() > c.resp_body_remaining)
+                    n = range_int(c.resp_body_remaining)
+                            .max(range_int(u32{0}))
+                            .min(range_int(UINT32_MAX))
+                            .to<u32>();
                 consumed = produced = n;
-                (void)__builtin_sub_overflow(c.resp_body_remaining, n, &c.resp_body_remaining);
+                c.resp_body_remaining -= range_int{n}.template to<i64>();
             } else if (c.resp_body_mode == BodyMode::Chunked) {
                 const auto kResult =
                     c.resp_chunk_parser.feed(c.recv_buf.data(), n, &consumed, &start, &produced);
@@ -325,11 +353,23 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
                 break;
             }
         }
+        range_int<0, kCapacity + 1> produced_bytes;
+        range_int<0, kCapacity + 1> start_bytes;
+        if (!produced_bytes.try_set(produced) || !start_bytes.try_set(start) || consumed < 0 ||
+            consumed > n || (start_bytes + produced_bytes).value() > consumed) {
+            x->failure = 13;
+            break;
+        }
+        const auto buffered = previous + produced_bytes;
+        if (buffered.value() > kCapacity) {
+            x->failure = 13;
+            break;
+        }
         if (produced)
-            __builtin_memcpy(x->download + static_cast<i64>(x->download_len),
-                             c.recv_buf.data() + static_cast<i64>(start),
-                             produced);
-        (void)__builtin_add_overflow(x->download_len, produced, &x->download_len);
+            __builtin_memcpy(x->download + previous.index(),
+                             c.recv_buf.data() + start_bytes.index(),
+                             produced_bytes.to_u64());
+        x->download_len = buffered.value();
         if (x->ws && x->ws_accepted && !ws_h2_process(*x, false)) x->failure = 13;
         c.consume_request_receive_buffer(consumed);
         if (!x->ws_accepted && c.resp_body_mode == BodyMode::ContentLength &&
@@ -351,7 +391,7 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
     }
     Connection* down = x->downstream;
     if (g.websocket_http1_eof || c.recv_buf.len() || x->response_end ||
-        x->download_len == sizeof(x->download)) {
+        x->download_len == kDownloadCapacity) {
         if (!h2ws_h1_pause(loop, c)) {
             g.busy = false;
             loop->close_conn(c);

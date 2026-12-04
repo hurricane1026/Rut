@@ -1,6 +1,9 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/access_log_live_producer.h"
@@ -153,7 +156,7 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
 
     void study_note_first_response(const Connection& c, u64 now_us) {
         u64 request_age = 0;
-        if (c.req_start_us == 0 || __builtin_sub_overflow(now_us, c.req_start_us, &request_age) ||
+        if (c.req_start_us == 0 || sub_overflow(now_us, c.req_start_us, &request_age) ||
             request_age > 60ull * 1000000u)
             return;
         u32 rng = study_phase_rng;
@@ -165,7 +168,7 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
         auto& slot = study_request_slots[c.id & 127u];
         if (slot.req_us != 0 && slot.conn_id != c.id) {
             u64 slot_age = 0;
-            if (!__builtin_sub_overflow(now_us, slot.req_us, &slot_age) && slot_age < 1000000u) {
+            if (!sub_overflow(now_us, slot.req_us, &slot_age) && slot_age < 1000000u) {
                 ++study_small_phase_drops;
                 return;
             }
@@ -195,11 +198,11 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
         u64 first_phase_us = 0;
         u64 final_phase_us = 0;
         u64 queue_phase_us = 0;
-        if (__builtin_sub_overflow(now, snapshot.first_us, &final_phase_us) ||
-            __builtin_sub_overflow(snapshot.first_us, snapshot.req_us, &first_phase_us) ||
+        if (sub_overflow(now, snapshot.first_us, &final_phase_us) ||
+            sub_overflow(snapshot.first_us, snapshot.req_us, &first_phase_us) ||
             first_phase_us < snapshot.upstream_us ||
-            __builtin_sub_overflow(first_phase_us, snapshot.upstream_us, &queue_phase_us) ||
-            __builtin_sub_overflow(now, snapshot.req_us, &total_us))
+            sub_overflow(first_phase_us, snapshot.upstream_us, &queue_phase_us) ||
+            sub_overflow(now, snapshot.req_us, &total_us))
             return;
         const u64 phases[4] = {total_us, queue_phase_us, snapshot.upstream_us, final_phase_us};
         ++study_small_phase_samples;
@@ -211,8 +214,7 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
                 ++bin;
             }
             ++study_small_phase_hist[k][bin];
-            __builtin_add_overflow(
-                study_small_phase_sum_us[k], phases[k], &study_small_phase_sum_us[k]);
+            study_small_phase_sum_us[k] = wrapping_add(study_small_phase_sum_us[k], u64{phases[k]});
             if (phases[k] > study_small_phase_max_us[k]) study_small_phase_max_us[k] = phases[k];
         }
     }
@@ -223,6 +225,7 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
     u64 study_cq_splice_bytes = 0;
     u64 study_cq_phase_ns = 0;
     u64 study_flush_phase_ns = 0;
+    static constexpr i64 kResponseSpliceMinimum = 65'536L;
     static constexpr u32 kResponseSpliceChunkSize = 128 * 1024;
     u64 study_large_pipes = 0;
     u64 study_small_pipes = 0;
@@ -244,7 +247,7 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
             ++bin;
         }
         ++study_wait_hist[kind][bin];
-        __builtin_add_overflow(study_wait_sum_ns[kind], ns, &study_wait_sum_ns[kind]);
+        study_wait_sum_ns[kind] = wrapping_add(study_wait_sum_ns[kind], u64{ns});
         if (ns > study_wait_max_ns[kind]) study_wait_max_ns[kind] = ns;
     }
     void study_record_syscall(u32 kind, u64 ns) {
@@ -313,7 +316,7 @@ private:
     std::atomic<bool> running_;
     std::atomic<bool> draining_;
     std::atomic<u64> drain_start_;
-    std::atomic<u32> drain_period_;
+    std::atomic<i64> drain_period_;
 
 private:
     template <typename Submit>
@@ -393,15 +396,17 @@ public:
     static constexpr bool kSupportsHealthProbe = true;
     static constexpr bool kSupportsExplicitFirstResponseDeadline = true;
     static constexpr u32 kTlsInputSize =
-        static_cast<u32>(static_cast<i64>(SlicePool::kSliceSize) + 1024);
+        wrapping_add(range_int{SlicePool::kSliceSize}.template to<u32>(), u32{1024});
     // Owned ciphertext output buffer + watermark backpressure for proxy-over-TLS
     // streaming on io_uring. See docs/iouring-tls-output-buffer.md.
     static constexpr u32 kTlsRecordMax =
-        static_cast<u32>(static_cast<i64>(SlicePool::kSliceSize) + 256);
+        wrapping_add(range_int{SlicePool::kSliceSize}.template to<u32>(), u32{256});
     static constexpr u32 kTlsOutBufCap =
-        static_cast<u32>(static_cast<i64>(4) * static_cast<i64>(SlicePool::kSliceSize));
-    static constexpr u32 kTlsOutHigh =
-        static_cast<u32>(static_cast<i64>(kTlsOutBufCap) - static_cast<i64>(kTlsRecordMax));
+        range_int<SlicePool::kSliceSize, __int128_t{SlicePool::kSliceSize} + 1>{}
+            .template scaled_by<4>()
+            .template to<u32>();
+    static constexpr u32 kTlsOutHigh = wrapping_sub(range_int{kTlsOutBufCap}.template to<u32>(),
+                                                    range_int{kTlsRecordMax}.template to<u32>());
     static constexpr u32 kTlsOutLow = kTlsOutBufCap / 4;  // resume below this
     static constexpr u32 kTlsDrainChunk = kTlsRecordMax;  // keep one TLS record within a raw send
     static constexpr u32 kDefaultKeepaliveTimeout = 60;
@@ -426,7 +431,7 @@ public:
     static constexpr u32 kH2PoolCap = 2048;
     SlabPool<Http2Conn, kH2PoolCap> h2_pool;
     MappedArray<Connection> conns;
-    MappedArray<u32> free_stack;
+    MappedArray<ConnectionSlotIndex> free_stack;
     u32 free_top = 0;
     // Initialised-prefix watermark for `conns`. Slots [0, slots_initialized)
     // have each been constructed and reset() (id/shard_id set) and are valid to
@@ -445,7 +450,7 @@ public:
     u32 slots_initialized = 0;
 
     // Pending-free list: slots closed during the current dispatch batch.
-    MappedArray<u32> pending_free;
+    MappedArray<ConnectionSlotIndex> pending_free;
     u32 pending_free_count = 0;
     // Normally zero. A strict retirement cancel that could not acquire an SQE
     // is retried before the next blocking wait; the count avoids scanning the
@@ -471,6 +476,16 @@ public:
         InactivityExpiry,
     };
 
+    static_assert(kMaxEventsPerWait <= INT64_MAX / INT32_MAX);
+    [[nodiscard]] static bool try_add_response_read_positive_bytes(i64 current,
+                                                                   i32 positive,
+                                                                   i64* next) {
+        if (next == nullptr || current < 0 || positive <= 0 || positive > INT64_MAX - current)
+            return false;
+        *next = current + positive;
+        return true;
+    }
+
     struct ResponseReadBatchOwner {
         u32 conn_id = 0;
         u32 deadline_generation = 0;
@@ -479,9 +494,9 @@ public:
         u8 method = 0xffu;
         u32 last_relevant = 0;
         u32 last_positive = 0;
-        u32 first_copy_begin = 0;
-        u32 expected_copy_end = 0;
-        u32 positive_bytes = 0;
+        i64 first_copy_begin = 0;
+        i64 expected_copy_end = 0;
+        i64 positive_bytes = 0;
         bool valid = false;
         bool saw_relevant = false;
         bool saw_positive = false;
@@ -500,7 +515,7 @@ public:
         bool bounded_terminal_custody = false;
         bool bounded_terminal_prospective = false;
         bool bounded_terminal_timer_seen = false;
-        u32 bounded_terminal_buffer_begin = 0;
+        i64 bounded_terminal_buffer_begin = 0;
         bool bounded_terminal_recv_seen = false;
         bool bounded_terminal_cancel_seen = false;
         bool bounded_terminal_custody_invalid = false;
@@ -571,8 +586,10 @@ public:
             conns.destroy();
             return core::make_unexpected(b.error());
         }
-        auto ready_words =
-            body_pump_ready_words.init(static_cast<u32>((static_cast<i64>(capacity) + 63) / 64));
+        const u32 word_count = (range_int{capacity} + range_int<63, 64>{})
+                                   .template divided_by<64>()
+                                   .template to<u32>();
+        auto ready_words = body_pump_ready_words.init(word_count);
         if (!ready_words) {
             backend.destroy_send_state_storage();
             pending_free.destroy();
@@ -580,8 +597,7 @@ public:
             conns.destroy();
             return core::make_unexpected(ready_words.error());
         }
-        auto rearm_words =
-            recv_rearm_words.init(static_cast<u32>((static_cast<i64>(capacity) + 63) / 64));
+        auto rearm_words = recv_rearm_words.init(word_count);
         if (!rearm_words) {
             body_pump_ready_words.destroy();
             backend.destroy_send_state_storage();
@@ -596,8 +612,9 @@ public:
         // alloc_conn_impl constructs and resets a slot on first hand-out. Seed
         // the stack so pops ascend.
         for (u32 i = 0; i < capacity; i++) {
-            free_stack[i] = static_cast<u32>(static_cast<i64>(capacity) - 1 - static_cast<i64>(i));
-            pending_free[i] = 0;
+            free_stack[i] = checked_connection_slot(
+                (range_int{capacity} - range_int{i} - range_constant<1>()).value(), capacity);
+            pending_free[i] = range_constant<0>();
         }
         free_top = capacity;
         slots_initialized = 0;
@@ -647,7 +664,8 @@ public:
         for (u32 i = 0; i < slots_initialized; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
                 conns[i].capture_buf =
-                    capture_region_ + static_cast<i64>(i) * static_cast<i64>(kCaptureSliceSize);
+                    capture_region_ + range_int{i}.template to<i64>() *
+                                          range_int{kCaptureSliceSize}.template to<i64>();
         }
         return true;
     }
@@ -780,9 +798,12 @@ public:
                     this->has_ready_jit_handlers() || this->has_background_work())) {
                 // Advance nonblocking TLS state regularly on an idle shard
                 // without spinning while the fetch socket has no gateway slot.
-                const u32 delay_ms = this->background_timer_wait_ms(10);
-                struct timespec pause = {0, static_cast<long>(delay_ms) * 1'000'000};
-                while (clock_nanosleep(CLOCK_MONOTONIC, 0, &pause, &pause) == EINTR) {
+                const i64 delay_ms = this->background_timer_wait_ms(10);
+                range_int<0, __int128_t{UINT32_MAX} + 1> bounded_delay;
+                if (bounded_delay.try_set(delay_ms)) {
+                    struct timespec pause = {0, bounded_delay.template to<long>() * 1'000'000};
+                    while (clock_nanosleep(CLOCK_MONOTONIC, 0, &pause, &pause) == EINTR) {
+                    }
                 }
             }
             dispatch_batch(events, kEventCount);
@@ -807,10 +828,10 @@ public:
                 // so the pool stays empty and the shard exits with no open pooled fds.
                 if (upstream) upstream->drain();
                 u64 start = drain_start_.load(std::memory_order_relaxed);
-                u32 period = drain_period_.load(std::memory_order_relaxed);
-                u64 deadline = 0;
+                i64 period = drain_period_.load(std::memory_order_relaxed);
+                u64 deadline = start;
                 const bool deadline_overflow =
-                    __builtin_add_overflow(start, static_cast<u64>(period), &deadline);
+                    !try_add_to(&deadline, range_int{period}.max(range_constant<0>()).to_u64());
                 if (active_count() == 0) {
                     running_.store(false, std::memory_order_relaxed);
                 } else if (deadline_overflow || monotonic_secs() >= deadline) {
@@ -901,15 +922,13 @@ public:
 
     void epoch_enter() {
         if (epoch) {
-            u64 next = 0;
-            __builtin_add_overflow(epoch->epoch.load(std::memory_order_relaxed), u64{1}, &next);
+            const u64 next = wrapping_add(epoch->epoch.load(std::memory_order_relaxed), u64{1});
             epoch->epoch.store(next, std::memory_order_release);
         }
     }
     void epoch_leave() {
         if (epoch) {
-            u64 next = 0;
-            __builtin_add_overflow(epoch->epoch.load(std::memory_order_relaxed), u64{1}, &next);
+            const u64 next = wrapping_add(epoch->epoch.load(std::memory_order_relaxed), u64{1});
             epoch->epoch.store(next, std::memory_order_release);
         }
     }
@@ -936,7 +955,13 @@ public:
         // No CQE can arrive after the backend is stopped.  Release any
         // deferred config epochs now so shutdown does not leave a shard pinned
         // forever when the kernel never returned a cancelled Send.
-        for (u32 i = 0; i < pending_free_count; i++) release_deferred_epoch(conns[pending_free[i]]);
+        for (i64 i = 0; i < pending_free_count; i++) {
+            ConnectionSlotIndex index;
+            if (!index.try_set(i)) RUT_TRAP("pending connection index outside capacity");
+            release_deferred_epoch(
+                conns[pending_free[index.template to<decltype(pending_free_count)>()]
+                          .template to<decltype(Connection::id)>()]);
+        }
         h2_pool.destroy();
         if (::getenv("RUT_STUDY_BODY_POOL_LOG"))
             ::fprintf(
@@ -963,8 +988,9 @@ public:
         destroy_slot_storage();
     }
 
-    void drain(u32 period_secs) {
-        drain_period_.store(period_secs, std::memory_order_relaxed);
+    void drain(i64 period_secs) {
+        // Negative durations have the same immediate-close meaning as zero.
+        drain_period_.store(period_secs > 0 ? period_secs : 0, std::memory_order_relaxed);
         drain_start_.store(monotonic_secs(), std::memory_order_relaxed);
         draining_.store(true, std::memory_order_release);
         // NOTE: do NOT drain the share-nothing UpstreamPool here — drain() runs on the
@@ -980,7 +1006,8 @@ public:
     }
 
     u32 active_count() const {
-        return static_cast<u32>(static_cast<i64>(connection_capacity) - static_cast<i64>(free_top));
+        return wrapping_sub(range_int{connection_capacity}.template to<u32>(),
+                            range_int{free_top}.template to<u32>());
     }
     u32 free_conn_slots() const { return free_top; }
 
@@ -1034,9 +1061,14 @@ public:
     }
 
     static constexpr u32 upstream_op_count(u8 mask) {
-        return static_cast<u32>(static_cast<i64>((mask & kUpstreamOpConnect) != 0) +
-                                static_cast<i64>((mask & kUpstreamOpRecv) != 0) +
-                                static_cast<i64>((mask & kUpstreamOpSend) != 0));
+        using BitCount = range_int<0, 2>;
+        const auto connect =
+            (mask & kUpstreamOpConnect) != 0 ? BitCount::constant<1>() : BitCount::constant<0>();
+        const auto recv =
+            (mask & kUpstreamOpRecv) != 0 ? BitCount::constant<1>() : BitCount::constant<0>();
+        const auto send =
+            (mask & kUpstreamOpSend) != 0 ? BitCount::constant<1>() : BitCount::constant<0>();
+        return (connect + recv + send).template to<u32>();
     }
 
     // Park only the post-response request-boundary tail. Every request-1 side
@@ -1110,13 +1142,20 @@ private:
         const u8* data = c.response_header_buf.data();
         if (data == nullptr || len < 16u || __builtin_memcmp(data, "HTTP/1.1 ", 9) != 0 ||
             data[9] < '1' || data[9] > '5' || data[10] < '0' || data[10] > '9' || data[11] < '0' ||
-            data[11] > '9' || data[12] != ' ' || data[static_cast<i64>(len) - 4] != '\r' ||
-            data[static_cast<i64>(len) - 3] != '\n' || data[static_cast<i64>(len) - 2] != '\r' ||
-            data[static_cast<i64>(len) - 1] != '\n')
+            data[11] > '9' || data[12] != ' ' ||
+            data[range_int{len}.template to<i64>() - 4] != '\r' ||
+            data[range_int{len}.template to<i64>() - 3] != '\n' ||
+            data[range_int{len}.template to<i64>() - 2] != '\r' ||
+            data[range_int{len}.template to<i64>() - 1] != '\n')
             return false;
-        const u16 status = static_cast<u16>((static_cast<i64>(data[9]) - '0') * 100 +
-                                            (static_cast<i64>(data[10]) - '0') * 10 +
-                                            static_cast<i64>(data[11]) - '0');
+        range_int<0, 10> hundreds, tens, ones;
+        if (!hundreds.try_set(range_int{data[9]}.template to<i64>() - '0') ||
+            !tens.try_set(range_int{data[10]}.template to<i64>() - '0') ||
+            !ones.try_set(range_int{data[11]}.template to<i64>() - '0'))
+            return false;
+        const u16 status =
+            (hundreds.template scaled_by<100>() + tens.template scaled_by<10>() + ones)
+                .template to<u16>();
         return status == c.resp_status;
     }
 
@@ -1153,7 +1192,8 @@ private:
                         c.http1_prebuilt_deadline_bundle_id)) {
                     copied_buffering =
                         c.http1_prebuilt_deadline_config
-                            ->policy_bundles[static_cast<i64>(c.http1_prebuilt_deadline_bundle_id) -
+                            ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}
+                                                 .template to<i64>() -
                                              1]
                             .response_buffering;
                 }
@@ -1200,15 +1240,16 @@ private:
             c.http1_prebuilt_header_end > c.http1_prebuilt_total_len ||
             (!header_only_representation
                  ? c.http1_prebuilt_body_len !=
-                       static_cast<u32>(static_cast<i64>(c.http1_prebuilt_total_len) -
-                                        static_cast<i64>(c.http1_prebuilt_header_end))
+                       wrapping_sub(range_int{c.http1_prebuilt_total_len}.template to<u32>(),
+                                    range_int{c.http1_prebuilt_header_end}.template to<u32>())
                  : c.http1_prebuilt_body_len == 0 ||
                        c.http1_prebuilt_total_len != c.http1_prebuilt_header_end) ||
             c.http1_prebuilt_status != c.resp_status)
             return false;
         const auto& bundle =
             c.request_config
-                ->policy_bundles[static_cast<i64>(c.http1_prebuilt_deadline_bundle_id) - 1];
+                ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}.template to<i64>() -
+                                 1];
         const bool bodyless_get_retained_policy =
             c.http1_prebuilt_deadline_profile ==
                 ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
@@ -1245,11 +1286,14 @@ private:
             !c.request_config->timeout_failure_policy_id_is_valid(c.timeout_failure_policy_id))
             return false;
         const auto& response =
-            c.request_config->response_policies[static_cast<i64>(c.response_policy_id) - 1];
+            c.request_config
+                ->response_policies[range_int{c.response_policy_id}.template to<i64>() - 1];
         const auto& failure =
-            c.request_config->failure_policies[static_cast<i64>(c.failure_policy_id) - 1];
+            c.request_config
+                ->failure_policies[range_int{c.failure_policy_id}.template to<i64>() - 1];
         const auto& timeout =
-            c.request_config->failure_policies[static_cast<i64>(c.timeout_failure_policy_id) - 1];
+            c.request_config
+                ->failure_policies[range_int{c.timeout_failure_policy_id}.template to<i64>() - 1];
         if (c.http1_prebuilt_response_layout == Http1PrebuiltResponseLayout::HeaderOnlyHead) {
             if (!response_read_deadline_profile_suppresses_head(
                     c.http1_prebuilt_deadline_profile) ||
@@ -1295,28 +1339,29 @@ private:
                     parser.header_end != c.http1_prebuilt_header_end ||
                     parsed.version != HttpVersion::Http11 ||
                     parsed.status_code != timeout.status_code ||
-                    parsed.reason.len != timeout.reason.len ||
-                    (timeout.reason.len != 0 &&
-                     __builtin_memcmp(parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len) !=
-                         0) ||
+                    parsed.reason.len.value() != timeout.reason.len.value() ||
+                    (timeout.reason.len.value() != 0 &&
+                     __builtin_memcmp(
+                         parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len.value()) != 0) ||
                     parsed.content_length_count != 1 || parsed.chunked ||
                     parsed.headers_truncated ||
                     parsed.content_length != c.http1_prebuilt_body_len ||
-                    c.http1_prebuilt_body_len != timeout.body.len)
+                    c.http1_prebuilt_body_len != timeout.body.len.value())
                     return false;
                 auto exact_header = [&](const char* name, u32 name_len, Str expected) {
                     u32 count = 0;
                     for (u32 i = 0; i < parsed.header_count; ++i) {
                         if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
-                                                    parsed.headers[i].name.len,
+                                                    parsed.headers[i].name.len.value(),
                                                     name,
                                                     name_len))
                             continue;
                         ++count;
-                        if (parsed.headers[i].value.len != expected.len ||
-                            (expected.len != 0 &&
-                             __builtin_memcmp(
-                                 parsed.headers[i].value.ptr, expected.ptr, expected.len) != 0))
+                        if (parsed.headers[i].value.len.value() != expected.len.value() ||
+                            (expected.len.value() != 0 &&
+                             __builtin_memcmp(parsed.headers[i].value.ptr,
+                                              expected.ptr,
+                                              expected.len.value()) != 0))
                             return false;
                     }
                     return count == 1;
@@ -1324,11 +1369,13 @@ private:
                 auto exact_date = [&] {
                     u32 count = 0;
                     for (u32 i = 0; i < parsed.header_count; ++i) {
-                        if (!http_header_name_eq_ci(
-                                parsed.headers[i].name.ptr, parsed.headers[i].name.len, "date", 4))
+                        if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
+                                                    parsed.headers[i].name.len.value(),
+                                                    "date",
+                                                    4))
                             continue;
                         ++count;
-                        if (parsed.headers[i].value.len != 29) return false;
+                        if (parsed.headers[i].value.len.value() != 29) return false;
                     }
                     return count == 1;
                 };
@@ -1367,35 +1414,39 @@ private:
                     configured.connection != ForwardFailurePolicyConnection::Request ||
                     configured.head_mode != FailurePolicyHeadMode::SuppressBody ||
                     parsed.status_code != configured.status_code ||
-                    parsed.reason.len != configured.reason.len ||
-                    (configured.reason.len != 0 &&
-                     __builtin_memcmp(
-                         parsed.reason.ptr, configured.reason.ptr, configured.reason.len) != 0) ||
+                    parsed.reason.len.value() != configured.reason.len.value() ||
+                    (configured.reason.len.value() != 0 &&
+                     __builtin_memcmp(parsed.reason.ptr,
+                                      configured.reason.ptr,
+                                      configured.reason.len.value()) != 0) ||
                     parsed.content_length_count != 1 ||
-                    parsed.content_length != configured.body.len || parsed.chunked ||
+                    parsed.content_length != configured.body.len.value() || parsed.chunked ||
                     parsed.headers_truncated || c.http1_prebuilt_body_len != 0)
                     return false;
                 auto exact_header = [&](const char* name, u32 name_len, Str expected) {
                     u32 count = 0;
                     for (u32 i = 0; i < parsed.header_count; ++i) {
                         if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
-                                                    parsed.headers[i].name.len,
+                                                    parsed.headers[i].name.len.value(),
                                                     name,
                                                     name_len))
                             continue;
                         ++count;
-                        if (parsed.headers[i].value.len != expected.len ||
-                            (expected.len != 0 &&
-                             __builtin_memcmp(
-                                 parsed.headers[i].value.ptr, expected.ptr, expected.len) != 0))
+                        if (parsed.headers[i].value.len.value() != expected.len.value() ||
+                            (expected.len.value() != 0 &&
+                             __builtin_memcmp(parsed.headers[i].value.ptr,
+                                              expected.ptr,
+                                              expected.len.value()) != 0))
                             return false;
                     }
                     return count == 1;
                 };
                 u32 date_count = 0;
                 for (u32 i = 0; i < parsed.header_count; ++i) {
-                    if (!http_header_name_eq_ci(
-                            parsed.headers[i].name.ptr, parsed.headers[i].name.len, "date", 4))
+                    if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
+                                                parsed.headers[i].name.len.value(),
+                                                "date",
+                                                4))
                         continue;
                     ++date_count;
                     if (!response_read_deadline_http_date_is_normalized(parsed.headers[i].value))
@@ -1508,14 +1559,16 @@ private:
         auto exact_header = [&](const char* name, u32 name_len, Str expected) {
             u32 count = 0;
             for (u32 i = 0; i < parsed.header_count; ++i) {
-                if (!http_header_name_eq_ci(
-                        parsed.headers[i].name.ptr, parsed.headers[i].name.len, name, name_len))
+                if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
+                                            parsed.headers[i].name.len.value(),
+                                            name,
+                                            name_len))
                     continue;
                 ++count;
-                if (parsed.headers[i].value.len != expected.len ||
-                    (expected.len != 0 &&
-                     __builtin_memcmp(parsed.headers[i].value.ptr, expected.ptr, expected.len) !=
-                         0))
+                if (parsed.headers[i].value.len.value() != expected.len.value() ||
+                    (expected.len.value() != 0 &&
+                     __builtin_memcmp(
+                         parsed.headers[i].value.ptr, expected.ptr, expected.len.value()) != 0))
                     return false;
             }
             return count == 1;
@@ -1557,14 +1610,15 @@ private:
         }
         if (c.http1_prebuilt_response_purpose != Http1PrebuiltResponsePurpose::ResponseReadTimeout)
             return false;
-        const u8* body =
-            c.response_header_buf.data() + static_cast<i64>(c.http1_prebuilt_header_end);
+        const u8* body = c.response_header_buf.data() +
+                         range_int{c.http1_prebuilt_header_end}.template to<i64>();
         return parsed.status_code == timeout.status_code &&
-               parsed.reason.len == timeout.reason.len &&
-               __builtin_memcmp(parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len) == 0 &&
-               c.http1_prebuilt_body_len == timeout.body.len &&
-               (timeout.body.len == 0 ||
-                __builtin_memcmp(body, timeout.body.ptr, timeout.body.len) == 0) &&
+               parsed.reason.len.value() == timeout.reason.len.value() &&
+               __builtin_memcmp(
+                   parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len.value()) == 0 &&
+               c.http1_prebuilt_body_len == timeout.body.len.value() &&
+               (timeout.body.len.value() == 0 ||
+                __builtin_memcmp(body, timeout.body.ptr, timeout.body.len.value()) == 0) &&
                exact_header("server", 6, timeout.server) &&
                exact_header("content-type", 12, timeout.content_type) &&
                exact_header("connection", 10, expected_connection);
@@ -1580,8 +1634,8 @@ private:
         auto exact_send_source = [&](const u8* expected, u32 total) {
             return !retiring_send ||
                    (expected != nullptr && send.src == expected && send.offset <= total &&
-                    send.remaining ==
-                        static_cast<u32>(static_cast<i64>(total) - static_cast<i64>(send.offset)) &&
+                    send.remaining == wrapping_sub(range_int{total}.template to<u32>(),
+                                                   range_int{send.offset}.template to<u32>()) &&
                     send.fd == c.upstream_fd && send.type == IoEventType::UpstreamSend &&
                     send.upstream_episode == c.upstream_episode);
         };
@@ -1615,8 +1669,8 @@ private:
                 // boundary, while any retry snapshot/pipeline stash remains in
                 // send_buf until both rendezvous owners drain. A live Send has
                 // not reached that callback and belongs to RetrySendBuf instead.
-                const i64 stored =
-                    static_cast<i64>(c.retry_req_send_len) + static_cast<i64>(c.pipeline_stash_len);
+                const i64 stored = range_int{c.retry_req_send_len}.template to<i64>() +
+                                   range_int{c.pipeline_stash_len}.template to<i64>();
                 const bool materialized_get =
                     c.http1_prebuilt_deadline_profile ==
                         ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
@@ -1635,8 +1689,9 @@ private:
                                 c.http1_prebuilt_deadline_config->policy_bundle_id_is_valid(
                                     c.http1_prebuilt_deadline_bundle_id)
                             ? c.http1_prebuilt_deadline_config
-                                  ->policy_bundles
-                                      [static_cast<i64>(c.http1_prebuilt_deadline_bundle_id) - 1]
+                                  ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}
+                                                       .template to<i64>() -
+                                                   1]
                                   .response_buffering
                             : ForwardResponseBufferingMode::None,
                         c.http1_prebuilt_deadline_bundle_id,
@@ -1645,7 +1700,7 @@ private:
                 return c.request_upload_complete && !c.upstream_request_incomplete &&
                        !retiring_connect && !retiring_send &&
                        request_prefix_len == c.retry_req_send_len &&
-                       stored <= static_cast<i64>(c.send_buf.len()) &&
+                       stored <= range_int{c.send_buf.len()}.template to<i64>() &&
                        (!materialized_get || exact_get_stable ||
                         (coalesced_get &&
                          response_read_deadline_coalesced_get_phase1_prebuilt_stash_is_stable(
@@ -1656,8 +1711,9 @@ private:
                                      c.http1_prebuilt_deadline_config->policy_bundle_id_is_valid(
                                          c.http1_prebuilt_deadline_bundle_id)
                                  ? c.http1_prebuilt_deadline_config
-                                       ->policy_bundles[static_cast<i64>(
-                                                            c.http1_prebuilt_deadline_bundle_id) -
+                                       ->policy_bundles[range_int{
+                                                            c.http1_prebuilt_deadline_bundle_id}
+                                                            .template to<i64>() -
                                                         1]
                                        .response_buffering
                                  : ForwardResponseBufferingMode::None,
@@ -1686,11 +1742,12 @@ private:
                 if (prefix == 0 || prefix != c.req_initial_send_len || prefix > c.recv_buf.len() ||
                     c.retry_req_send_len != 0 || c.pipeline_stash_len != 0)
                     return false;
-                const u32 late =
-                    static_cast<u32>(static_cast<i64>(c.recv_buf.len()) - static_cast<i64>(prefix));
+                const u32 late = wrapping_sub(range_int{c.recv_buf.len()}.template to<u32>(),
+                                              range_int{prefix}.template to<u32>());
                 if (late != 0)
-                    __builtin_memmove(
-                        c.recv_slice, c.recv_buf.data() + static_cast<i64>(prefix), late);
+                    __builtin_memmove(c.recv_slice,
+                                      c.recv_buf.data() + range_int{prefix}.template to<i64>(),
+                                      late);
                 c.clear_raw_request_target_witness();
                 c.recv_buf.set_len(late);
                 return true;
@@ -1704,8 +1761,8 @@ private:
                 return true;
             case Http1RequestBufferDisposition::ExistingPipeline:
                 return prefix == c.retry_req_send_len &&
-                       static_cast<i64>(c.retry_req_send_len) +
-                               static_cast<i64>(c.pipeline_stash_len) <=
+                       range_int{c.retry_req_send_len}.template to<i64>() +
+                               range_int{c.pipeline_stash_len}.template to<i64>() <=
                            c.send_buf.len();
             case Http1RequestBufferDisposition::None:
                 return false;
@@ -1770,8 +1827,11 @@ private:
         }
 
         // Exact equality excludes every unrepresented target or cancel CQE.
-        const u32 expected_pending = static_cast<u32>(
-            static_cast<i64>(c.recv_armed) + static_cast<i64>(upstream_op_count(selected_targets)));
+        range_int<0, 4> selected_count;
+        range_int<0, 2> downstream_count;
+        if (!selected_count.try_set(upstream_op_count(selected_targets))) return false;
+        if (!downstream_count.try_set(c.recv_armed ? 1u : 0u)) return false;
+        const u32 expected_pending = (selected_count + downstream_count).template to<u32>();
         if (c.pending_ops != expected_pending) return false;
 
         // Replace a fully-drained older tombstone directly with the exact
@@ -1918,15 +1978,19 @@ public:
             c.response_read_deadline_post_commit_terminal_pending ||
             c.response_read_deadline_post_commit_close_after_drain)
             return false;
-        const u32 declared = c.response_read_deadline_post_commit_declared_body;
-        const u32 received = c.response_read_deadline_post_commit_origin_received;
+        const i64 declared = c.response_read_deadline_post_commit_declared_body;
+        const i64 received = c.response_read_deadline_post_commit_origin_received;
+        if (declared < 0 || received < 0 || received > declared ||
+            c.response_read_deadline_post_commit_downstream_completed < 0 ||
+            c.response_read_deadline_post_commit_downstream_completed > received)
+            return false;
         const u32 kBodyRoom = ResponseBodyChain::direct_receive_room(received);
-        const u32 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
-        const u32 completed = c.response_read_deadline_post_commit_downstream_completed;
-        const u32 header = buffering || phase == ResponseReadDeadlinePostCommitPhase::HeaderSend
+        const i64 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
+        const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+        const i64 header = buffering || phase == ResponseReadDeadlinePostCommitPhase::HeaderSend
                                ? raw_header_end
                                : 0;
-        if (received >= declared || kBodyRoom == 0 || raw_header_end == 0 ||
+        if (received >= declared || kBodyRoom == 0 || raw_header_end <= 0 ||
             !ResponseBodyChain::matches_buffered_length(
                 c.buffered_response_len(), header, received, completed, 0) ||
             !response_read_deadline_identity_is_stable(c) || c.chain_direct_recv_owner.active ||
@@ -1942,8 +2006,10 @@ public:
                 ? 0
                 : c.buffered_response_bulk_after();
         if (!c.response_body_tail.reserve_tail(pool, bulk_after)) return false;
-        const u32 avail = c.response_body_tail.write_avail(pool);
-        const u32 len = avail < kBodyRoom ? avail : kBodyRoom;
+        range_int<1, __int128_t{SlicePool::kBulkSliceSize} + 1> available;
+        if (!available.try_set(c.response_body_tail.write_avail(pool))) return false;
+        const auto len =
+            available.min(range_int{kBodyRoom}).to<decltype(ChainDirectRecvOwner::len)>();
         if (len == 0) return false;
         u8* dst = c.response_body_tail.write_ptr(pool);
         if (!backend.add_recv_upstream_direct(c.upstream_fd, c.id, c.upstream_episode, dst, len))
@@ -1970,14 +2036,14 @@ public:
             ev.copy_witness != IoEventCopyWitness::Full ||
             ev.copy_deadline_generation != deadline_generation ||
             ev.copy_deadline_profile != static_cast<u8>(profile) ||
-            ev.copy_deadline_method != method || ev.copy_end < ev.copy_begin ||
-            static_cast<i64>(ev.copy_end) - static_cast<i64>(ev.copy_begin) !=
-                static_cast<i64>(ev.result) ||
-            ev.copy_end != c.buffered_response_len() || c.upstream_episode != upstream_episode)
+            ev.copy_deadline_method != method || ev.copy_begin < 0 || ev.copy_end < ev.copy_begin ||
+            ev.copy_end - ev.copy_begin != ev.result || ev.copy_end != c.buffered_response_len() ||
+            c.upstream_episode != upstream_episode)
             return false;
         const u16 owner_index = response_read_batch_event_owner[response_read_batch_event_index];
         if (owner_index == 0 || owner_index > response_read_batch_owner_count) return false;
-        const auto& owner = response_read_batch_owners[static_cast<i64>(owner_index) - 1];
+        const auto& owner =
+            response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1];
         return owner.valid && owner.conn_id == c.id &&
                owner.deadline_generation == deadline_generation && owner.profile == profile &&
                owner.method == method && owner.upstream_episode == upstream_episode &&
@@ -1999,7 +2065,8 @@ public:
             return false;
         const u16 owner_index = response_read_batch_event_owner[response_read_batch_event_index];
         if (owner_index == 0 || owner_index > response_read_batch_owner_count) return false;
-        const auto& owner = response_read_batch_owners[static_cast<i64>(owner_index) - 1];
+        const auto& owner =
+            response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1];
         return owner.valid && owner.conn_id == c.id &&
                owner.deadline_generation == c.response_read_deadline_generation &&
                owner.profile == c.response_read_deadline_profile &&
@@ -2027,7 +2094,8 @@ public:
             return false;
         const auto& bundle =
             c.request_config
-                ->policy_bundles[static_cast<i64>(c.http1_prebuilt_deadline_bundle_id) - 1];
+                ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}.template to<i64>() -
+                                 1];
         const u8 expected_wait =
             kHttp1WaitHeaderSend |
             (c.upstream_retirement_active ? kHttp1WaitUpstreamRetirement : static_cast<u8>(0));
@@ -2137,7 +2205,8 @@ public:
                  c,
                  c.http1_prebuilt_deadline_upload,
                  c.http1_prebuilt_deadline_config
-                     ->policy_bundles[static_cast<i64>(c.http1_prebuilt_deadline_bundle_id) - 1]
+                     ->policy_bundles
+                         [range_int{c.http1_prebuilt_deadline_bundle_id}.template to<i64>() - 1]
                      .response_buffering,
                  c.http1_prebuilt_deadline_profile));
         const bool tls_read_timeout = c.tls_active && prebuilt_http11_tls_read_timeout_is_stable(c);
@@ -2656,13 +2725,15 @@ public:
         const u8 cancel = c.upstream_retirement_cancel_owned;
         const u8 retry = c.upstream_retirement_cancel_retry;
         const bool has_owner = target != 0 || cancel != 0 || retry != 0;
-        const u32 counted_owners =
-            static_cast<u32>(static_cast<i64>(target != 0) + static_cast<i64>(cancel != 0));
+        using BitCount = range_int<0, 2>;
+        const auto target_count = target != 0 ? BitCount::constant<1>() : BitCount::constant<0>();
+        const auto cancel_count = cancel != 0 ? BitCount::constant<1>() : BitCount::constant<0>();
+        const i64 counted_owners = (target_count + cancel_count).value();
         const bool exact_normal_successor =
             !c.upstream_episode_quarantined &&
             c.upstream_retiring_episode < kIoUserDataMaxUpstreamEpisode &&
             c.upstream_episode ==
-                static_cast<u32>(static_cast<i64>(c.upstream_retiring_episode) + 1);
+                wrapping_add(range_int{c.upstream_retiring_episode}.template to<u32>(), u32{1});
         const bool exact_quarantined_successor =
             c.upstream_episode_quarantined &&
             c.upstream_retiring_episode == kIoUserDataMaxUpstreamEpisode &&
@@ -2907,8 +2978,9 @@ public:
                          c,
                          c.http1_prebuilt_deadline_upload,
                          c.http1_prebuilt_deadline_config
-                             ->policy_bundles
-                                 [static_cast<i64>(c.http1_prebuilt_deadline_bundle_id) - 1]
+                             ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}
+                                                  .template to<i64>() -
+                                              1]
                              .response_buffering,
                          c.http1_prebuilt_deadline_profile));
                 if (!valid || (!explicit_close && !normalize_prebuilt_http1_request_buffer(c))) {
@@ -3221,8 +3293,10 @@ public:
             !conns[cid].response_read_timer_owner_is_neutral())
             return;
         bool was_pending = false;
+        ConnectionSlotIndex pending_slot;
         for (u32 i = 0; i < pending_free_count; i++) {
             if (pending_free[i] == cid) {
+                pending_slot = pending_free[i];
                 pending_free[i] = pending_free[--pending_free_count];
                 was_pending = true;
                 break;
@@ -3267,13 +3341,14 @@ public:
         conns[cid].response_body_tail.release();
         free_tls_in_buf(conns[cid]);
         free_tls_out_buf(conns[cid]);
-        if (!conns[cid].upstream_episode_quarantined) free_stack[free_top++] = cid;
+        if (!conns[cid].upstream_episode_quarantined) free_stack[free_top++] = pending_slot;
     }
 
     void reclaim_pending() {
         u32 remaining = 0;
         for (u32 i = 0; i < pending_free_count; i++) {
-            u32 cid = pending_free[i];
+            const auto slot = pending_free[i];
+            const auto cid = slot.template to<decltype(Connection::id)>();
             if (!response_read_batch_reuse_pinned(cid) && conns[cid].pending_ops == 0 &&
                 !strict_upstream_retirement_blocks_reclaim(conns[cid]) &&
                 !conns[cid].chain_direct_recv_owner.active && !conns[cid].relay_owner.active() &&
@@ -3320,9 +3395,9 @@ public:
                 conns[cid].response_body_tail.release();
                 free_tls_in_buf(conns[cid]);
                 free_tls_out_buf(conns[cid]);
-                if (!conns[cid].upstream_episode_quarantined) free_stack[free_top++] = cid;
+                if (!conns[cid].upstream_episode_quarantined) free_stack[free_top++] = slot;
             } else {
-                pending_free[remaining++] = cid;
+                pending_free[remaining++] = slot;
             }
         }
         pending_free_count = remaining;
@@ -3353,12 +3428,12 @@ public:
             if (ss) pool.free(ss);
             return nullptr;
         }
-        u32 id = free_stack[--free_top];
+        const auto id = free_stack[--free_top].template to<decltype(Connection::id)>();
         // Fresh ids pop in ascending order, so a never-used slot is exactly
         // the next one past the watermark; initialize_slots_to also covers any
         // gap so the prefix invariant does not depend on hand-out order.
         if (id >= slots_initialized)
-            initialize_slots_to(static_cast<u32>(static_cast<i64>(id) + 1));
+            initialize_slots_to(wrapping_add(range_int{id}.template to<u32>(), u32{1}));
         // A free slot has drained every target and cancel completion. Failed
         // sends can leave unsent bytes in the backend proactor even after the
         // connection's close ledger drains; those bytes belong to the old fd.
@@ -3375,7 +3450,8 @@ public:
         conns[id].send_buf.bind(ss, SlicePool::kSliceSize);
         if (capture_region_)
             conns[id].capture_buf =
-                capture_region_ + static_cast<i64>(id) * static_cast<i64>(kCaptureSliceSize);
+                capture_region_ +
+                range_int{id}.template to<i64>() * range_int{kCaptureSliceSize}.template to<i64>();
         return &conns[id];
     }
 
@@ -3445,7 +3521,8 @@ public:
             free_tls_out_buf(c);
             release_deferred_epoch(c);
             c.reset();
-            if (!c.upstream_episode_quarantined) free_stack[free_top++] = cid;
+            if (!c.upstream_episode_quarantined)
+                free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
             return;
         }
         // Kernel ownership remains: defer until its CQEs drain.
@@ -3461,7 +3538,7 @@ public:
         u8* relay = c.upstream_relay_slice;
         u8* hs = c.response_header_slice;
         u8* tin = c.tls_in_slice;
-        const u32 tin_capacity = c.tls_in_buf.capacity();
+        const i64 tin_capacity = c.tls_in_buf.capacity();
         u8* tout = c.tls_out_slice;
         u32 ops = c.pending_ops;
         const u8 allocated_shard = c.shard_id;
@@ -3527,7 +3604,7 @@ public:
         conns[cid].response_read_deadline_send_close_cancel_owned =
             deadline_send_close_cancel_owned;
         conns[cid].epoch_leave_deferred = epoch_leave_deferred;
-        pending_free[pending_free_count++] = cid;
+        pending_free[pending_free_count++] = checked_connection_slot(cid, connection_capacity);
     }
 
     void defer_recv_rearm(const Connection& c) {
@@ -3562,17 +3639,22 @@ public:
         if (recv_rearm_count == 0) return;
         const u32 pinned = backend.cq_unharvested();
         if (!force && pinned >= kProvidedBufCount / 2) return;
-        u32 budget =
-            pinned < kProvidedBufCount
-                ? static_cast<u32>(static_cast<i64>(kProvidedBufCount) - static_cast<i64>(pinned))
-                : 0;
+        u32 budget = pinned < kProvidedBufCount
+                         ? wrapping_sub(range_int{kProvidedBufCount}.template to<u32>(),
+                                        range_int{pinned}.template to<u32>())
+                         : 0;
         if (budget == 0 && force) budget = 1;  // the backstop always makes progress
-        const u32 words = static_cast<u32>((static_cast<i64>(slots_initialized) + 63) >> 6);
+        const u32 words = (range_int{slots_initialized} + range_int<63, 64>{})
+                              .template divided_by<64>()
+                              .template to<u32>();
         if (words == 0) return;
         const u32 start = recv_rearm_cursor < words ? recv_rearm_cursor : 0;
         for (u32 n = 0; n < words && recv_rearm_count != 0 && budget != 0; ++n) {
-            const u32 w = static_cast<u32>((static_cast<i64>(start) + static_cast<i64>(n)) %
-                                           static_cast<i64>(words));
+            u32 w = 0;
+            const i64 word_index =
+                (range_int{start}.template to<i64>() + range_int{n}.template to<i64>()) %
+                range_int{words}.template to<i64>();
+            if (!range_int{word_index}.to(&w)) return;
             u64 bits = recv_rearm_words[w];
             u64 retained = 0;
             while (bits != 0) {
@@ -3580,7 +3662,11 @@ public:
                     recv_rearm_cursor = w;  // resume inside this word
                     return;
                 }
-                const u32 cid = static_cast<u32>(static_cast<i64>(w) * 64 + __builtin_ctzll(bits));
+                range_int<0, 64> lane;
+                u32 cid = 0;
+                if (!lane.try_set(__builtin_ctzll(bits)) ||
+                    !(range_int{w}.template scaled_by<64>() + lane).to(&cid))
+                    return;
                 const u64 bit = u64{1} << (cid & 63u);
                 bits &= ~bit;
                 if (cid >= slots_initialized) {
@@ -3607,8 +3693,9 @@ public:
                 clear_deferred_recv(cid);
             }
             recv_rearm_words[w] |= retained;
-            recv_rearm_cursor =
-                static_cast<u32>((static_cast<i64>(w) + 1) % static_cast<i64>(words));
+            const i64 next_word =
+                (range_int{w}.template to<i64>() + 1) % range_int{words}.template to<i64>();
+            if (!range_int{next_word}.to(&recv_rearm_cursor)) return;
         }
     }
 
@@ -3670,18 +3757,18 @@ public:
             c.tls_out_inflight_len > c.tls_out_buf.len() || !c.send_armed || c.pending_ops == 0)
             return false;
         const auto& send = backend.send_state[c.id];
+        const i64 kRemaining = (range_int{c.tls_out_inflight_len} - range_int{send.offset}).value();
         return send.src == c.tls_out_inflight_src && send.fd == c.tls_out_inflight_fd &&
                send.type == IoEventType::Send && send.generation == c.tls_out_inflight_generation &&
-               send.offset <= c.tls_out_inflight_len &&
-               send.remaining <= static_cast<u32>(static_cast<i64>(c.tls_out_inflight_len) -
-                                                  static_cast<i64>(send.offset));
+               range_int{send.remaining}.value() <= kRemaining;
     }
 
     bool tls_ciphertext_send_is_current(const Connection& c) const {
         if (!tls_ciphertext_send_raw_state_matches(c)) return false;
         const auto& send = backend.send_state[c.id];
-        return static_cast<i64>(send.offset) + static_cast<i64>(send.remaining) ==
-               static_cast<i64>(c.tls_out_inflight_len);
+        return range_int{send.offset}.template to<i64>() +
+                   range_int{send.remaining}.template to<i64>() ==
+               range_int{c.tls_out_inflight_len}.template to<i64>();
     }
 
     // Deliver the saved continuation as a logical plaintext completion. Raw
@@ -3880,12 +3967,15 @@ public:
                 return false;
             }
             const auto* next = c.response_body_tail.head->next;
-            const u32 first = c.buffered_response_front_size();
-            c.response_send_vector.bind(
-                buf,
-                first,
-                ResponseBodyChain::payload(next) + static_cast<i64>(next->offset),
-                static_cast<u32>(static_cast<i64>(len) - static_cast<i64>(first)));
+            const i64 first = c.buffered_response_front_size();
+            if (!c.response_send_vector.bind(
+                    buf,
+                    first,
+                    ResponseBodyChain::payload(next) + range_int(next->offset).value(),
+                    range_int{len}.value() - first)) {
+                if (deadline_send) c.clear_response_read_deadline_send_owner();
+                return false;
+            }
             vector = &c.response_send_vector;
         }
         if (study_direct_body && c.response_read_deadline_upload.downstream_close &&
@@ -3977,7 +4067,13 @@ public:
 
     static constexpr bool supports_buffered_send_vector() { return true; }
 
-    bool submit_send_impl(Connection& c, const u8* buf, u32 len) {
+    [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf, i64 length) {
+        range_int<0, __int128_t{INT32_MAX} + 1> admitted;
+        if (!admitted.try_set(length)) {
+            if (c.tls_active) close_conn(c);
+            return false;
+        }
+        const auto len = admitted.to<decltype(c.tls_send_len)>();
         if (c.tls_active) {
             // Proxy-stream tails use the cursor fields but retain their own
             // accounting. A single-shot send owns its continuation until the
@@ -4024,10 +4120,10 @@ public:
                     return false;
                 }
             }
-            u32 consumed = 0;
-            const TlsFill kFs = tls_fill_output<Self>(this, c, buf, len, consumed);
-            c.tls_send_off = consumed;
-            if (!tls_send_retry_has_driver<Self>(this, c, kFs)) {
+            i64 consumed = 0;
+            const TlsFill kFs = tls_fill_output<Self>(this, c, buf, len, &consumed);
+            if (!tls_publish_consumed(c, consumed) ||
+                !tls_send_retry_has_driver<Self>(this, c, kFs)) {
                 close_conn(c);
                 return false;
             }
@@ -4049,7 +4145,7 @@ public:
         return false;
     }
 
-    bool submit_send_upstream_impl(Connection& c, const u8* buf, u32 len) {
+    [[nodiscard]] bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
         if (backend.add_send_upstream(c.upstream_fd, c.id, buf, len, c.upstream_episode)) {
             c.pending_ops++;
             c.upstream_send_armed = true;
@@ -4143,7 +4239,7 @@ public:
                !c.request_body_fully_buffered && !c.req_body_streamed &&
                c.request_upload_complete && c.throttle_down_bps == 0 && c.http_cache_ttl == 0 &&
                c.http_cache_mutation_host == 0 && !c.is_ws_terminate_route && !c.h1_tls_upstream &&
-               c.resp_body_remaining >= 64 * 1024 && c.upstream_recv_buf.len() == 0 &&
+               c.resp_body_remaining >= kResponseSpliceMinimum && c.upstream_recv_buf.len() == 0 &&
                c.upstream_recv_armed == false && c.upstream_recv_direct_armed == false &&
                c.upstream_send_armed == false && c.send_armed == false &&
                c.upstream_relay_send_len == 0 && !c.relay_owner.active() &&
@@ -4170,7 +4266,7 @@ public:
             c.request_body_fully_buffered || c.req_body_streamed || c.throttle_down_bps != 0 ||
             c.http_cache_ttl != 0 || c.http_cache_mutation_host != 0 ||
             !c.request_upload_complete || c.is_ws_terminate_route ||
-            c.resp_body_remaining < 64 * 1024 || c.upstream_recv_armed ||
+            c.resp_body_remaining < kResponseSpliceMinimum || c.upstream_recv_armed ||
             c.upstream_recv_direct_armed || c.upstream_send_armed || c.send_armed ||
             c.upstream_relay_send_len != 0 || c.relay_owner.active() ||
             !c.response_read_deadline_owner_is_neutral())
@@ -4293,8 +4389,8 @@ public:
         for (u32 i = 0; i < kCount && deferred_relay_read_count != 0; i++) {
             // Reserve a read and write. Unprocessed entries retain FIFO order
             // into the next turn; a completed segment rejoins at the tail.
-            if (relay_budget_calls < 2 ||
-                static_cast<i64>(relay_budget_bytes) < static_cast<i64>(2) * 64 * 1024)
+            if (relay_budget_calls < 2 || range_int{relay_budget_bytes}.template to<i64>() <
+                                              range_int{2}.template to<i64>() * 64 * 1024)
                 break;
             // Keep the first half of the turn for bounded relay progress, but
             // do not spend the larger quantum behind newly posted completions.
@@ -4304,7 +4400,7 @@ public:
                     const u64 now = monotonic_ns();
                     if (ordinary_since_ns == 0) ordinary_since_ns = now;
                     u64 ordinary_wait_ns = 0;
-                    if (__builtin_sub_overflow(now, ordinary_since_ns, &ordinary_wait_ns)) break;
+                    if (sub_overflow(now, ordinary_since_ns, &ordinary_wait_ns)) break;
                     if (ordinary_wait_ns >= ordinary_cq_wait_limit_ns) {
                         ++study_relay_yields;
                         break;
@@ -4317,9 +4413,10 @@ public:
             const u32 kEpisode = deferred_relay_read_episodes[0];
             --deferred_relay_read_count;
             for (u32 j = 0; j < deferred_relay_read_count; ++j) {
-                deferred_relay_read_ids[j] = deferred_relay_read_ids[static_cast<i64>(j) + 1];
+                deferred_relay_read_ids[j] =
+                    deferred_relay_read_ids[range_int{j}.template to<i64>() + 1];
                 deferred_relay_read_episodes[j] =
-                    deferred_relay_read_episodes[static_cast<i64>(j) + 1];
+                    deferred_relay_read_episodes[range_int{j}.template to<i64>() + 1];
             }
             if (kId >= slots_initialized) continue;
             Connection& c = conns[kId];
@@ -4348,8 +4445,7 @@ public:
             }
             if (study_queue_started[c.id] != 0) {
                 u64 queue_wait_ns = 0;
-                if (!__builtin_sub_overflow(
-                        monotonic_ns(), study_queue_started[c.id], &queue_wait_ns))
+                if (!sub_overflow(monotonic_ns(), study_queue_started[c.id], &queue_wait_ns))
                     study_record_wait(2, queue_wait_ns);
                 study_queue_started[c.id] = 0;
             }
@@ -4365,13 +4461,12 @@ public:
                 if (!submit_recv_upstream(c)) close_conn(c);
             }
         }
-        const i64 relay_calls =
-            static_cast<i64>(start_calls) - static_cast<i64>(relay_budget_calls);
-        __builtin_add_overflow(
-            study_relay_calls, static_cast<u64>(relay_calls), &study_relay_calls);
+        const u64 relay_calls =
+            wrapping_sub(range_int{start_calls}.to_u64(), range_int{relay_budget_calls}.to_u64());
+        study_relay_calls = wrapping_add(study_relay_calls, relay_calls);
         u64 flush_phase_ns = 0;
-        if (!__builtin_sub_overflow(monotonic_ns(), phase_started, &flush_phase_ns))
-            __builtin_add_overflow(study_flush_phase_ns, flush_phase_ns, &study_flush_phase_ns);
+        if (!sub_overflow(monotonic_ns(), phase_started, &flush_phase_ns))
+            study_flush_phase_ns = wrapping_add(study_flush_phase_ns, u64{flush_phase_ns});
     }
 
     void clear_deferred_relay_read(u32 id) {
@@ -4382,9 +4477,10 @@ public:
             }
             --deferred_relay_read_count;
             for (u32 j = i; j < deferred_relay_read_count; ++j) {
-                deferred_relay_read_ids[j] = deferred_relay_read_ids[static_cast<i64>(j) + 1];
+                deferred_relay_read_ids[j] =
+                    deferred_relay_read_ids[range_int{j}.template to<i64>() + 1];
                 deferred_relay_read_episodes[j] =
-                    deferred_relay_read_episodes[static_cast<i64>(j) + 1];
+                    deferred_relay_read_episodes[range_int{j}.template to<i64>() + 1];
             }
         }
     }
@@ -4503,10 +4599,13 @@ public:
                 return;
             }
             --relay_budget_calls;
-            const u32 chunk = c.resp_body_remaining < kResponseSpliceChunkSize
-                                  ? c.resp_body_remaining
-                                  : kResponseSpliceChunkSize;
-            const u32 want = chunk < relay_budget_bytes / 2 ? chunk : relay_budget_bytes / 2;
+            range_int<0> remaining;
+            if (!remaining.try_set(c.resp_body_remaining)) {
+                close_conn(c);
+                return;
+            }
+            const auto chunk = remaining.min(range_constant<kResponseSpliceChunkSize>());
+            const auto want = chunk.min(range_int{relay_budget_bytes}.divided_by<2>());
             if (study_inside_cq) ++study_cq_splice_calls;
             const bool sampled = (++study_splice_calls[0] & 63u) == 0;
             const u64 syscall_start = sampled ? monotonic_ns() : 0;
@@ -4514,16 +4613,16 @@ public:
                                        nullptr,
                                        r.pipe_write,
                                        nullptr,
-                                       want,
+                                       want.to_u64(),
                                        SPLICE_F_MOVE | SPLICE_F_NONBLOCK);
             const int splice_errno = errno;
             if (sampled) {
                 u64 syscall_ns = 0;
-                if (!__builtin_sub_overflow(monotonic_ns(), syscall_start, &syscall_ns))
+                if (!sub_overflow(monotonic_ns(), syscall_start, &syscall_ns))
                     study_record_syscall(0, syscall_ns);
             }
             errno = splice_errno;
-            if (n > 0 && static_cast<u32>(n) < want) ++study_splice_short[0];
+            if (n > 0 && n < want.value()) ++study_splice_short[0];
             if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
                 close_conn(c);
                 return;
@@ -4539,13 +4638,30 @@ public:
                 }
                 return;
             }
-            r.segment_len = static_cast<u32>(n);
-            relay_budget_bytes = static_cast<u32>(static_cast<i64>(relay_budget_bytes) - n);
-            __builtin_add_overflow(relay_pulled_bytes, static_cast<u64>(n), &relay_pulled_bytes);
+            range_int<1, __int128_t{UINT32_MAX} + 1> completed;
+            u32 budget_after = 0;
+            if (!completed.try_set(n) || completed.value() > want.value() ||
+                !(range_int{relay_budget_bytes} - completed).to(&budget_after)) {
+                close_conn(c);
+                return;
+            }
+            const i64 segment_len = completed.value();
+            if (r.body_bytes < 0 ||
+                range_int{segment_len}.template to<i64>() > INT64_MAX - r.body_bytes) {
+                close_conn(c);
+                return;
+            }
+            r.segment_len = segment_len;
+            relay_budget_bytes = budget_after;
+            relay_pulled_bytes =
+                wrapping_add(relay_pulled_bytes, range_int{n}.max(range_int<0, 1>{}).to_u64());
             r.segment_sent = 0;
-            __builtin_add_overflow(r.body_bytes, static_cast<u64>(r.segment_len), &r.body_bytes);
-            c.resp_body_remaining = static_cast<u32>(static_cast<i64>(c.resp_body_remaining) -
-                                                     static_cast<i64>(r.segment_len));
+            r.body_bytes += range_int{r.segment_len}.template to<i64>();
+            if (range_int{r.segment_len}.template to<i64>() > c.resp_body_remaining) {
+                close_conn(c);
+                return;
+            }
+            c.resp_body_remaining -= range_int{r.segment_len}.template to<i64>();
             refresh_relay_progress_timer(c);
             r.write_armed = true;
             const IoEvent ready{
@@ -4560,39 +4676,62 @@ public:
             return;
         }
         --relay_budget_calls;
-        const u32 remaining =
-            static_cast<u32>(static_cast<i64>(r.segment_len) - static_cast<i64>(r.segment_sent));
-        const u32 write_want = remaining < relay_budget_bytes ? remaining : relay_budget_bytes;
+        using SegmentSize = range_int<0, range_constant<kResponseSpliceChunkSize>().value() + 1>;
+        SegmentSize segment_len, segment_sent;
+        if (!segment_len.try_set(r.segment_len) || !segment_sent.try_set(r.segment_sent) ||
+            segment_sent.value() > segment_len.value()) {
+            close_conn(c);
+            return;
+        }
+        SegmentSize remaining;
+        if (!remaining.try_set((segment_len - segment_sent).value())) {
+            close_conn(c);
+            return;
+        }
+        const auto write_want = remaining.min(range_int{relay_budget_bytes});
         if (study_inside_cq) ++study_cq_splice_calls;
         const bool sampled = (++study_splice_calls[1] & 63u) == 0;
         const u64 syscall_start = sampled ? monotonic_ns() : 0;
-        const ssize_t n = ::splice(
-            r.pipe_read, nullptr, c.fd, nullptr, write_want, SPLICE_F_MOVE | SPLICE_F_NONBLOCK);
+        const ssize_t n = ::splice(r.pipe_read,
+                                   nullptr,
+                                   c.fd,
+                                   nullptr,
+                                   write_want.to_u64(),
+                                   SPLICE_F_MOVE | SPLICE_F_NONBLOCK);
         const int splice_errno = errno;
         if (sampled) {
             u64 syscall_ns = 0;
-            if (!__builtin_sub_overflow(monotonic_ns(), syscall_start, &syscall_ns))
+            if (!sub_overflow(monotonic_ns(), syscall_start, &syscall_ns))
                 study_record_syscall(1, syscall_ns);
         }
         errno = splice_errno;
-        if (n > 0 && static_cast<u32>(n) < write_want) ++study_splice_short[1];
+        if (n > 0 && n < write_want.value()) ++study_splice_short[1];
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             ++study_splice_eagain[1];
             if (!arm_response_splice_write(c)) close_conn(c);
             return;
         }
-        if (n <= 0 || static_cast<u32>(n) > static_cast<u32>(static_cast<i64>(r.segment_len) -
-                                                             static_cast<i64>(r.segment_sent))) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> completed;
+        i64 sent_after = 0;
+        decltype(relay_budget_bytes) budget_after = 0;
+        if (!completed.try_set(n) || completed.value() > write_want.value() ||
+            !(segment_sent + completed).to(&sent_after) ||
+            !(range_int{relay_budget_bytes} - completed).to(&budget_after)) {
             close_conn(c);
             return;
         }
-        r.segment_sent = static_cast<u32>(static_cast<i64>(r.segment_sent) + n);
-        relay_budget_bytes = static_cast<u32>(static_cast<i64>(relay_budget_bytes) - n);
-        __builtin_add_overflow(relay_written_bytes, static_cast<u64>(n), &relay_written_bytes);
+        if (range_int{n}.template to<i64>() > INT64_MAX - c.resp_body_sent) {
+            close_conn(c);
+            return;
+        }
+        r.segment_sent = sent_after;
+        relay_budget_bytes = budget_after;
+        relay_written_bytes =
+            wrapping_add(relay_written_bytes, range_int{n}.max(range_int<0, 1>{}).to_u64());
         if (study_inside_cq)
-            __builtin_add_overflow(
-                study_cq_splice_bytes, static_cast<u64>(n), &study_cq_splice_bytes);
-        __builtin_add_overflow(c.resp_body_sent, static_cast<u64>(n), &c.resp_body_sent);
+            study_cq_splice_bytes =
+                wrapping_add(study_cq_splice_bytes, range_int{n}.max(range_int<0, 1>{}).to_u64());
+        c.resp_body_sent += range_int{n}.template to<i64>();
         refresh_relay_progress_timer(c);
         if (r.segment_sent != r.segment_len) {
             // A partial synchronous splice is still runnable.  Spend the
@@ -4868,7 +5007,7 @@ public:
             c.response_read_deadline_progress_bytes != 0 || cfg == nullptr ||
             !cfg->policy_bundle_id_is_valid(bundle_id))
             return false;
-        const auto& bundle = cfg->policy_bundles[static_cast<i64>(bundle_id) - 1];
+        const auto& bundle = cfg->policy_bundles[range_int{bundle_id}.template to<i64>() - 1];
         if (!response_read_timeout_seconds_valid(bundle.response_read_timeout_seconds) ||
             bundle.response_read_timeout_seconds != c.response_read_deadline_seconds ||
             bundle.response_policy_id != c.response_policy_id ||
@@ -5045,9 +5184,8 @@ public:
         if (streaming_precise && response_read_deadline_uses_precise_timer(c)) {
             return ev.type == IoEventType::UpstreamRecv && ev.result > 0 && ev.aux == 0 &&
                    ev.upstream_episode == c.upstream_episode &&
-                   ev.copy_witness == IoEventCopyWitness::Full && ev.copy_end >= ev.copy_begin &&
-                   static_cast<i64>(ev.copy_end) - static_cast<i64>(ev.copy_begin) ==
-                       static_cast<i64>(ev.result) &&
+                   ev.copy_witness == IoEventCopyWitness::Full && ev.copy_begin >= 0 &&
+                   ev.copy_end >= ev.copy_begin && ev.copy_end - ev.copy_begin == ev.result &&
                    ev.copy_end == c.buffered_response_len() &&
                    ev.copy_deadline_generation == c.response_read_deadline_generation &&
                    ev.copy_deadline_profile == static_cast<u8>(c.response_read_deadline_profile) &&
@@ -5057,9 +5195,8 @@ public:
             return true;
         if (ev.type != IoEventType::UpstreamRecv || ev.result <= 0 || ev.aux != 0 ||
             ev.upstream_episode != c.upstream_episode ||
-            ev.copy_witness != IoEventCopyWitness::Full || ev.copy_end < ev.copy_begin ||
-            static_cast<i64>(ev.copy_end) - static_cast<i64>(ev.copy_begin) !=
-                static_cast<i64>(ev.result) ||
+            ev.copy_witness != IoEventCopyWitness::Full || ev.copy_begin < 0 ||
+            ev.copy_end < ev.copy_begin || ev.copy_end - ev.copy_begin != ev.result ||
             ev.copy_end != c.buffered_response_len() ||
             ev.copy_deadline_generation != c.response_read_deadline_generation ||
             ev.copy_deadline_profile != static_cast<u8>(c.response_read_deadline_profile) ||
@@ -5138,9 +5275,9 @@ public:
             !response_read_deadline_identity_is_stable(c) ||
             !response_read_deadline_post_commit_is_stable(c))
             return false;
-        const u32 submitted = c.response_read_deadline_post_commit_downstream_submitted;
-        const u32 completed = c.response_read_deadline_post_commit_downstream_completed;
-        const u32 inflight = c.response_read_deadline_post_commit_inflight_body;
+        const i64 submitted = c.response_read_deadline_post_commit_downstream_submitted;
+        const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+        const i64 inflight = c.response_read_deadline_post_commit_inflight_body;
         const auto phase = c.response_read_deadline_post_commit_phase;
         if (phase == ResponseReadDeadlinePostCommitPhase::WaitingBody)
             return !c.send_armed && !c.response_read_deadline_send_owner_active &&
@@ -5149,11 +5286,12 @@ public:
                     c.on_send == &on_response_body_sent<Self>);
         const bool header = phase == ResponseReadDeadlinePostCommitPhase::HeaderSend;
         if (!header && phase != ResponseReadDeadlinePostCommitPhase::BodySend) return false;
-        const u32 length = header ? c.response_header_buf.len() : inflight;
+        const i64 length = header ? c.response_header_buf.len() : inflight;
         const auto* source = header ? c.response_header_buf.data() : c.buffered_response_data();
         const auto& send = backend.send_state[c.id];
-        return length != 0 && c.send_armed && c.pending_ops != 0 &&
-               c.response_read_deadline_send_owner_active &&
+        return length > 0 && length <= UINT32_MAX &&
+               (header || c.buffered_response_send_range_is_valid(length)) && c.send_armed &&
+               c.pending_ops != 0 && c.response_read_deadline_send_owner_active &&
                c.response_read_deadline_send_owner_generation != 0 &&
                c.response_read_deadline_send_deadline_generation ==
                    c.response_read_deadline_generation &&
@@ -5166,15 +5304,16 @@ public:
                                                           : ResponseReadDeadlineSendKind::Body) &&
                c.on_send ==
                    (header ? &on_response_header_sent<Self> : &on_response_body_sent<Self>) &&
-               (header ? submitted == 0 && completed == 0 && inflight == 0
-                       : submitted >= completed &&
-                             static_cast<i64>(submitted) - static_cast<i64>(completed) ==
-                                 static_cast<i64>(inflight)) &&
+               (header
+                    ? submitted == 0 && completed == 0 && inflight == 0
+                    : submitted >= completed && range_int{submitted}.template to<i64>() -
+                                                        range_int{completed}.template to<i64>() ==
+                                                    range_int{inflight}.template to<i64>()) &&
                send.src == source && send.fd == c.fd && send.type == IoEventType::Send &&
                send.generation == c.response_read_deadline_send_owner_generation &&
                send.offset <= length &&
-               send.remaining ==
-                   static_cast<u32>(static_cast<i64>(length) - static_cast<i64>(send.offset));
+               send.remaining == u32(range_int{length}.template to<i64>() -
+                                     range_int{send.offset}.template to<i64>());
     }
 
     [[nodiscard]] bool promote_streaming_response_read_timer(Connection& c) {
@@ -5233,7 +5372,7 @@ public:
             !valid_upstream_episode(c.upstream_episode) || c.upstream_episode_quarantined ||
             cfg == nullptr || !cfg->policy_bundle_id_is_valid(bundle_id))
             return false;
-        const auto& bundle = cfg->policy_bundles[static_cast<i64>(bundle_id) - 1];
+        const auto& bundle = cfg->policy_bundles[range_int{bundle_id}.template to<i64>() - 1];
         if (!response_read_timeout_seconds_valid(bundle.response_read_timeout_seconds) ||
             bundle.response_read_timeout_seconds != c.response_read_deadline_seconds ||
             bundle.response_policy_id != c.response_policy_id ||
@@ -5305,19 +5444,21 @@ public:
     u16 find_response_read_batch_owner(u32 cid) const {
         if (!response_read_batch_owner_index_active) {
             for (u32 i = 0; i < response_read_batch_owner_count; ++i)
-                if (response_read_batch_owners[i].conn_id == cid)
-                    return static_cast<u16>(static_cast<i64>(i) + 1);
+                if (response_read_batch_owners[i].conn_id == cid) {
+                    u16 index = 0;
+                    return (range_int{i} + range_int<1, 2>{}).to(&index) ? index : 0;
+                }
             return 0;
         }
-        u32 hash = 0;
-        __builtin_mul_overflow(cid, 2654435761u, &hash);
+        // RUT_INTEGER_RANGE: multiplicative hash takes the low 32 bits.
+        const u32 hash = static_cast<u32>(__int128_t{cid} * 2654435761);
         u32 slot = hash & kResponseReadOwnerIndexMask;
         for (u32 probes = 0; probes < kResponseReadOwnerIndexSize; ++probes) {
             const u16 index = response_read_batch_owner_index[slot];
             if (index == 0) return 0;
-            if (response_read_batch_owners[static_cast<i64>(index) - 1].conn_id == cid)
+            if (response_read_batch_owners[range_int{index}.template to<i64>() - 1].conn_id == cid)
                 return index;
-            slot = static_cast<u32>((static_cast<i64>(slot) + 1) & kResponseReadOwnerIndexMask);
+            slot = wrapping_add(slot, u32{1}) & kResponseReadOwnerIndexMask;
         }
         return 0;
     }
@@ -5325,12 +5466,13 @@ public:
     u16 publish_response_read_batch_owner() {
         const u16 index = static_cast<u16>(++response_read_batch_owner_count);
         if (response_read_batch_owner_index_active) {
-            const u32 cid = response_read_batch_owners[static_cast<i64>(index) - 1].conn_id;
-            u32 hash = 0;
-            __builtin_mul_overflow(cid, 2654435761u, &hash);
+            const u32 cid =
+                response_read_batch_owners[range_int{index}.template to<i64>() - 1].conn_id;
+            // RUT_INTEGER_RANGE: multiplicative hash takes the low 32 bits.
+            const u32 hash = static_cast<u32>(__int128_t{cid} * 2654435761);
             u32 slot = hash & kResponseReadOwnerIndexMask;
             while (response_read_batch_owner_index[slot] != 0)
-                slot = static_cast<u32>((static_cast<i64>(slot) + 1) & kResponseReadOwnerIndexMask);
+                slot = wrapping_add(slot, u32{1}) & kResponseReadOwnerIndexMask;
             response_read_batch_owner_index[slot] = index;
         }
         return index;
@@ -5362,7 +5504,7 @@ public:
 
     u16 find_or_add_precise_timer_batch_owner(u32 cid) {
         if (const u16 index = find_response_read_batch_owner(cid)) {
-            auto& owner = response_read_batch_owners[static_cast<i64>(index) - 1];
+            auto& owner = response_read_batch_owners[range_int{index}.template to<i64>() - 1];
             const Connection& c = conns[cid];
             if (!c.response_read_timer_owner_is_valid()) {
                 owner.valid = false;
@@ -5404,27 +5546,27 @@ public:
     u16 find_or_add_bounded_terminal_custody_owner(u32 cid) {
         if (cid >= slots_initialized) return 0;
         if (const u16 index = find_response_read_batch_owner(cid)) {
-            auto& owner = response_read_batch_owners[static_cast<i64>(index) - 1];
+            auto& owner = response_read_batch_owners[range_int{index}.template to<i64>() - 1];
             if (!owner.bounded_terminal_custody) {
                 const Connection& c = conns[cid];
                 owner.bounded_terminal_custody = true;
-                const u32 received = c.response_read_deadline_post_commit_origin_received;
-                const u32 completed = c.response_read_deadline_post_commit_downstream_completed;
-                const u32 header = c.response_read_deadline_post_commit_phase ==
+                const i64 received = c.response_read_deadline_post_commit_origin_received;
+                const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+                const i64 header = c.response_read_deadline_post_commit_phase ==
                                                ResponseReadDeadlinePostCommitPhase::HeaderSend ||
                                            c.response_read_deadline_post_commit_phase ==
                                                ResponseReadDeadlinePostCommitPhase::Buffering
                                        ? c.response_read_deadline_post_commit_raw_header_end
                                        : 0;
-                const i64 delta = static_cast<i64>(received) - static_cast<i64>(completed);
-                owner.bounded_terminal_buffer_begin =
-                    delta >= 0 && static_cast<i64>(header) <= static_cast<i64>(UINT32_MAX) - delta
-                        ? static_cast<u32>(static_cast<i64>(header) + delta)
-                        : UINT32_MAX;
+                const bool ordered = completed >= 0 && received >= completed && header >= 0;
+                const i64 delta = ordered ? received - completed : 0;
+                const bool valid_begin = ordered && delta <= INT64_MAX - header;
+                owner.bounded_terminal_buffer_begin = valid_begin ? header + delta : 0;
                 owner.expected_copy_end = owner.bounded_terminal_buffer_begin;
                 owner.post_commit_at_start = true;
                 owner.valid =
-                    c.fd >= 0 && c.response_read_deadline_post_commit_terminal_pending &&
+                    valid_begin && c.fd >= 0 &&
+                    c.response_read_deadline_post_commit_terminal_pending &&
                     c.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded &&
                     c.response_read_deadline_generation == owner.deadline_generation &&
                     c.upstream_episode == owner.upstream_episode;
@@ -5442,22 +5584,21 @@ public:
         owner.method = c.response_read_deadline_method;
         owner.post_commit_at_start = true;
         owner.bounded_terminal_custody = true;
-        const u32 received = c.response_read_deadline_post_commit_origin_received;
-        const u32 completed = c.response_read_deadline_post_commit_downstream_completed;
-        const u32 header = c.response_read_deadline_post_commit_phase ==
+        const i64 received = c.response_read_deadline_post_commit_origin_received;
+        const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+        const i64 header = c.response_read_deadline_post_commit_phase ==
                                        ResponseReadDeadlinePostCommitPhase::HeaderSend ||
                                    c.response_read_deadline_post_commit_phase ==
                                        ResponseReadDeadlinePostCommitPhase::Buffering
                                ? c.response_read_deadline_post_commit_raw_header_end
                                : 0;
-        const i64 delta = static_cast<i64>(received) - static_cast<i64>(completed);
-        owner.bounded_terminal_buffer_begin =
-            delta >= 0 && static_cast<i64>(header) <= static_cast<i64>(UINT32_MAX) - delta
-                ? static_cast<u32>(static_cast<i64>(header) + delta)
-                : UINT32_MAX;
+        const bool ordered = completed >= 0 && received >= completed && header >= 0;
+        const i64 delta = ordered ? received - completed : 0;
+        const bool valid_begin = ordered && delta <= INT64_MAX - header;
+        owner.bounded_terminal_buffer_begin = valid_begin ? header + delta : 0;
         owner.expected_copy_end = owner.bounded_terminal_buffer_begin;
         owner.valid =
-            c.fd >= 0 && c.response_read_deadline_post_commit_terminal_pending &&
+            valid_begin && c.fd >= 0 && c.response_read_deadline_post_commit_terminal_pending &&
             c.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded &&
             c.response_read_deadline_post_commit_phase !=
                 ResponseReadDeadlinePostCommitPhase::None &&
@@ -5494,10 +5635,10 @@ public:
                 !response_read_deadline_post_commit_is_stable(c) ||
                 !streaming_response_read_timer_is_stable(c))
                 continue;
-            const u32 received = c.response_read_deadline_post_commit_origin_received;
-            const u32 completed = c.response_read_deadline_post_commit_downstream_completed;
-            const u32 header = c.response_read_deadline_post_commit_raw_header_end;
-            const u32 buffer_begin = c.buffered_response_len();
+            const i64 received = c.response_read_deadline_post_commit_origin_received;
+            const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+            const i64 header = c.response_read_deadline_post_commit_raw_header_end;
+            const i64 buffer_begin = c.buffered_response_len();
             if (!ResponseBodyChain::matches_buffered_length(
                     buffer_begin, header, received, completed, 0))
                 continue;
@@ -5602,7 +5743,7 @@ public:
             if (response_read_batch_event_owner[i] == 0xffffu) continue;
             const u16 owner_index = find_response_read_batch_owner(ev.conn_id);
             if (owner_index == 0) continue;
-            auto& owner = response_read_batch_owners[static_cast<i64>(owner_index) - 1];
+            auto& owner = response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1];
             if (owner.bounded_terminal_prospective) continue;
             if (owner.bounded_terminal_custody && ev.type != IoEventType::ResponseReadTimer) {
                 response_read_batch_event_owner[i] = owner_index;
@@ -5640,18 +5781,19 @@ public:
                         !matches_positive_copy_span(ev, owner.expected_copy_end)) {
                         owner.bounded_terminal_custody_invalid = true;
                     } else {
-                        if (!owner.saw_positive) owner.first_copy_begin = ev.copy_begin;
-                        owner.expected_copy_end = ev.copy_end;
-                        const u64 positive = static_cast<u64>(ev.result);
-                        u64 total_positive = 0;
-                        if (__builtin_add_overflow(static_cast<u64>(owner.positive_bytes),
-                                                   positive,
-                                                   &total_positive) ||
-                            total_positive > UINT32_MAX)
+                        const i64 first_copy_begin =
+                            owner.saw_positive ? owner.first_copy_begin : ev.copy_begin;
+                        const i64 expected_copy_end = ev.copy_end;
+                        i64 next_positive = 0;
+                        if (!try_add_response_read_positive_bytes(
+                                owner.positive_bytes, ev.result, &next_positive))
                             owner.bounded_terminal_custody_invalid = true;
-                        else
-                            owner.positive_bytes = static_cast<u32>(total_positive);
-                        owner.saw_positive = true;
+                        else {
+                            owner.first_copy_begin = first_copy_begin;
+                            owner.expected_copy_end = expected_copy_end;
+                            owner.positive_bytes = next_positive;
+                            owner.saw_positive = true;
+                        }
                     }
                     continue;
                 }
@@ -5689,7 +5831,7 @@ public:
             if (ev.result > 0) {
                 owner.last_positive = i;
                 if (owner.saw_terminal && !owner.terminal_fault) owner.valid = false;
-                const u32 kExpectedBegin =
+                const i64 kExpectedBegin =
                     owner.saw_positive ? owner.expected_copy_end : ev.copy_begin;
                 if (!matches_positive_copy_span(ev, kExpectedBegin) ||
                     ev.copy_deadline_generation != owner.deadline_generation ||
@@ -5697,16 +5839,19 @@ public:
                     ev.copy_deadline_method != owner.method) {
                     owner.valid = false;
                 } else {
-                    if (!owner.saw_positive) owner.first_copy_begin = ev.copy_begin;
-                    owner.expected_copy_end = ev.copy_end;
-                    const u32 positive = static_cast<u32>(ev.result);
-                    if (static_cast<i64>(owner.positive_bytes) + static_cast<i64>(positive) >
-                        static_cast<i64>(UINT32_MAX))
+                    const i64 first_copy_begin =
+                        owner.saw_positive ? owner.first_copy_begin : ev.copy_begin;
+                    const i64 expected_copy_end = ev.copy_end;
+                    i64 next_positive = 0;
+                    if (!try_add_response_read_positive_bytes(
+                            owner.positive_bytes, ev.result, &next_positive))
                         owner.valid = false;
-                    else
-                        owner.positive_bytes = static_cast<u32>(
-                            static_cast<i64>(owner.positive_bytes) + static_cast<i64>(positive));
-                    owner.saw_positive = true;
+                    else {
+                        owner.first_copy_begin = first_copy_begin;
+                        owner.expected_copy_end = expected_copy_end;
+                        owner.positive_bytes = next_positive;
+                        owner.saw_positive = true;
+                    }
                 }
                 if (!ev.more) {
                     if (owner.saw_terminal) owner.valid = false;
@@ -5748,12 +5893,12 @@ public:
                     valid_upstream_episode(owner.upstream_episode) && exact_copy_end &&
                     (owner.bounded_terminal_recv_seen || owner.bounded_terminal_cancel_seen ||
                      owner.saw_positive);
-                if (owner.saw_positive && (static_cast<i64>(owner.bounded_terminal_buffer_begin) +
-                                                   static_cast<i64>(owner.positive_bytes) >
-                                               UINT32_MAX ||
-                                           static_cast<i64>(owner.bounded_terminal_buffer_begin) +
-                                                   static_cast<i64>(owner.positive_bytes) !=
-                                               c.buffered_response_len()))
+                if (owner.saw_positive &&
+                    (owner.positive_bytes < 0 ||
+                     owner.expected_copy_end < (owner.bounded_terminal_buffer_begin) ||
+                     owner.positive_bytes !=
+                         owner.expected_copy_end - (owner.bounded_terminal_buffer_begin) ||
+                     owner.expected_copy_end != c.buffered_response_len()))
                     owner.valid = false;
                 continue;
             }
@@ -5772,7 +5917,7 @@ public:
             const Connection& c = conns[owner.conn_id];
             if (owner.bounded_terminal_custody) continue;
             if (!owner.saw_relevant && !owner.saw_precise_timer) owner.valid = false;
-            const u32 pre_batch_bytes =
+            const i64 pre_batch_bytes =
                 owner.saw_positive ? owner.first_copy_begin : c.buffered_response_len();
             const bool no_prior_progress = c.response_read_deadline_progress_generation == 0 &&
                                            c.response_read_deadline_progress_episode == 0 &&
@@ -5782,18 +5927,18 @@ public:
                 c.response_read_deadline_progress_episode == owner.upstream_episode &&
                 c.response_read_deadline_progress_bytes == pre_batch_bytes && pre_batch_bytes != 0;
             if (owner.post_commit_at_start) {
-                const i64 unsent =
-                    static_cast<i64>(c.response_read_deadline_post_commit_origin_received) -
-                    static_cast<i64>(c.response_read_deadline_post_commit_downstream_completed);
-                const u32 header_prefix =
+                const i64 received = c.response_read_deadline_post_commit_origin_received;
+                const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+                const i64 header_prefix =
                     c.response_read_deadline_post_commit_phase ==
                                 ResponseReadDeadlinePostCommitPhase::HeaderSend ||
                             c.response_read_deadline_post_commit_phase ==
                                 ResponseReadDeadlinePostCommitPhase::Buffering
                         ? c.response_read_deadline_post_commit_raw_header_end
                         : 0;
-                if (unsent < 0 || static_cast<i64>(header_prefix) + unsent > UINT32_MAX ||
-                    static_cast<i64>(pre_batch_bytes) != static_cast<i64>(header_prefix) + unsent ||
+                if (completed < 0 || received < completed || header_prefix < 0 ||
+                    pre_batch_bytes < header_prefix ||
+                    pre_batch_bytes - header_prefix != received - completed ||
                     c.response_read_deadline_progress_generation != owner.deadline_generation ||
                     c.response_read_deadline_progress_episode != owner.upstream_episode ||
                     c.response_read_deadline_progress_bytes !=
@@ -5803,14 +5948,13 @@ public:
                        (pre_batch_bytes != 0 && !exact_prior_progress)) {
                 owner.valid = false;
             }
-            if (owner.saw_positive &&
-                (static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes) >
-                     UINT32_MAX ||
-                 static_cast<i64>(owner.first_copy_begin) +
-                         static_cast<i64>(owner.positive_bytes) !=
-                     owner.expected_copy_end ||
-                 owner.expected_copy_end != c.buffered_response_len()))
-                owner.valid = false;
+            if (owner.saw_positive) {
+                if (owner.first_copy_begin < 0 || owner.positive_bytes < 0 ||
+                    owner.expected_copy_end < owner.first_copy_begin ||
+                    owner.positive_bytes != owner.expected_copy_end - owner.first_copy_begin ||
+                    owner.expected_copy_end != c.buffered_response_len())
+                    owner.valid = false;
+            }
         }
 
         for (u32 oi = 0; oi < response_read_batch_owner_count; ++oi) {
@@ -5882,12 +6026,10 @@ public:
             !c.upstream_recv_armed || !response_read_deadline_identity_is_stable(c))
             return false;
 
-        const u32 total = c.buffered_response_len();
-        if (total == 0 || owner.expected_copy_end != total ||
-            static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes) >
-                UINT32_MAX ||
-            static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes) !=
-                static_cast<i64>(total))
+        const i64 total = c.buffered_response_len();
+        if (total == 0 || owner.expected_copy_end != total || owner.first_copy_begin < 0 ||
+            owner.positive_bytes < 0 || owner.expected_copy_end < owner.first_copy_begin ||
+            owner.positive_bytes != total - owner.first_copy_begin)
             return false;
         const bool no_prior_progress = c.response_read_deadline_progress_generation == 0 &&
                                        c.response_read_deadline_progress_episode == 0 &&
@@ -5932,24 +6074,21 @@ public:
              c.response_read_deadline_state != ResponseReadDeadlineState::RefreshPending) ||
             !streaming_response_read_timer_is_stable(c))
             return false;
-        const u32 received = c.response_read_deadline_post_commit_origin_received;
-        const u32 declared = c.response_read_deadline_post_commit_declared_body;
-        const u32 completed = c.response_read_deadline_post_commit_downstream_completed;
-        const u32 header = c.response_read_deadline_post_commit_phase ==
+        const i64 received = c.response_read_deadline_post_commit_origin_received;
+        const i64 declared = c.response_read_deadline_post_commit_declared_body;
+        const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+        const i64 header = c.response_read_deadline_post_commit_phase ==
                                    ResponseReadDeadlinePostCommitPhase::HeaderSend
                                ? c.response_read_deadline_post_commit_raw_header_end
                                : 0;
-        if (received > declared ||
-            static_cast<i64>(owner.positive_bytes) >
-                static_cast<i64>(declared) - static_cast<i64>(received) ||
+        if (received < 0 || completed < 0 || declared < 0 || received > declared ||
+            completed > received || owner.positive_bytes < 0 ||
+            owner.positive_bytes > declared - received ||
             (owner.terminal_fault && !bounded_clean_eof &&
-             owner.positive_bytes !=
-                 static_cast<u32>(static_cast<i64>(declared) - static_cast<i64>(received))) ||
+             owner.positive_bytes != declared - received) ||
             (owner.saw_positive &&
-             (static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes) >
-                  UINT32_MAX ||
-              static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes) !=
-                  owner.expected_copy_end)) ||
+             (owner.first_copy_begin < 0 || owner.expected_copy_end < owner.first_copy_begin ||
+              owner.positive_bytes != owner.expected_copy_end - owner.first_copy_begin)) ||
             (!owner.saw_positive && (owner.positive_bytes != 0 || owner.first_copy_begin != 0 ||
                                      owner.expected_copy_end != 0)) ||
             !ResponseBodyChain::matches_buffered_length(
@@ -5961,12 +6100,12 @@ public:
         // prepare validated the pre-batch copy range. A valid Send CQE in this
         // batch may already have consumed header/body bytes; the retained range
         // above is checked against the current completed count, not offset zero.
-        c.response_read_deadline_post_commit_origin_received =
-            static_cast<u32>(static_cast<i64>(received) + static_cast<i64>(owner.positive_bytes));
+        if (owner.positive_bytes > INT64_MAX - received) return false;
+        const i64 next_received = received + owner.positive_bytes;
+        c.response_read_deadline_post_commit_origin_received = next_received;
         c.response_read_deadline_progress_generation = owner.deadline_generation;
         c.response_read_deadline_progress_episode = owner.upstream_episode;
-        c.response_read_deadline_progress_bytes =
-            static_cast<u32>(static_cast<i64>(received) + static_cast<i64>(owner.positive_bytes));
+        c.response_read_deadline_progress_bytes = next_received;
         c.response_read_timer_last_progress_ns = monotonic_ns();
         return true;
     }
@@ -5974,21 +6113,34 @@ public:
     [[nodiscard]] bool begin_response_read_deadline_body_stream(Connection& c,
                                                                 const IoEvent& ev,
                                                                 u32 raw_header_end,
-                                                                u32 declared_body) {
+                                                                i64 declared_body) {
         if (c.response_read_deadline_state != ResponseReadDeadlineState::BatchPending ||
             c.response_read_deadline_post_commit_phase !=
                 ResponseReadDeadlinePostCommitPhase::None ||
             !response_read_deadline_identity_is_stable(c) ||
             c.response_read_deadline_profile !=
                 ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero ||
-            c.req_method != static_cast<u8>(LogHttpMethod::Get) || declared_body == 0 ||
+            c.req_method != map_log_method(HttpMethod::GET) || declared_body <= 0 ||
             raw_header_end == 0 || raw_header_end > c.buffered_response_len() ||
-            static_cast<i64>(declared_body) >
-                static_cast<i64>(c.upstream_recv_buf.capacity()) - static_cast<i64>(raw_header_end))
+            raw_header_end > c.upstream_recv_buf.len())
             return false;
-        const u32 initial_body = static_cast<u32>(static_cast<i64>(c.buffered_response_len()) -
-                                                  static_cast<i64>(raw_header_end));
+        const i64 initial_body = range_int{c.buffered_response_len()}.template to<i64>() -
+                                 range_int{raw_header_end}.template to<i64>();
         if (initial_body > declared_body) return false;
+        if (initial_body != declared_body) {
+            if (ev.result <= 0 || ev.aux != 0 || ev.upstream_episode != c.upstream_episode)
+                return false;
+            if (ev.more) {
+                if (!c.upstream_recv_armed) return false;
+            } else {
+                if (c.upstream_recv_armed || c.upstream_recv_pause_cancel_pending ||
+                    c.upstream_recv_pause_rearm_pending || c.upstream_recv_cancel_inflight ||
+                    !add_response_read_recv(c))
+                    return false;
+                c.pending_ops++;
+                c.upstream_recv_armed = true;
+            }
+        }
         const bool fragmented_header_transition =
             c.response_read_deadline_progress_generation == c.response_read_deadline_generation &&
             c.response_read_deadline_progress_episode == c.upstream_episode &&
@@ -6018,30 +6170,16 @@ public:
         c.response_read_deadline_post_commit_inflight_body = 0;
         c.response_read_deadline_post_commit_pump_pending = false;
 
-        if (initial_body == declared_body) {
-            c.response_read_deadline_state = ResponseReadDeadlineState::BodyComplete;
-            return true;
-        }
-        if (ev.result <= 0 || ev.aux != 0 || ev.upstream_episode != c.upstream_episode)
-            return false;
-        if (ev.more) {
-            if (!c.upstream_recv_armed) return false;
-        } else {
-            if (c.upstream_recv_armed || c.upstream_recv_pause_cancel_pending ||
-                c.upstream_recv_pause_rearm_pending || c.upstream_recv_cancel_inflight ||
-                !add_response_read_recv(c))
-                return false;
-            c.pending_ops++;
-            c.upstream_recv_armed = true;
-        }
-        c.response_read_deadline_state = ResponseReadDeadlineState::RefreshPending;
+        c.response_read_deadline_state = initial_body == declared_body
+                                             ? ResponseReadDeadlineState::BodyComplete
+                                             : ResponseReadDeadlineState::RefreshPending;
         return true;
     }
 
     [[nodiscard]] bool begin_complete_content_length_buffering(Connection& c,
                                                                const IoEvent& ev,
                                                                u32 raw_header_end,
-                                                               u32 declared_body) {
+                                                               i64 declared_body) {
         CompleteContentLengthResponseClassification classification{};
         if (c.response_read_deadline_state != ResponseReadDeadlineState::BatchPending ||
             c.response_read_deadline_post_commit_phase !=
@@ -6058,7 +6196,7 @@ public:
                 c.response_read_deadline_route_method) ||
             !response_read_deadline_route_method_matches(c.req_method,
                                                          c.response_read_deadline_route_method) ||
-            declared_body == 0 || raw_header_end == 0 ||
+            declared_body <= 0 || raw_header_end == 0 ||
             raw_header_end > c.buffered_response_len() ||
             declared_body > ResponseBodyChain::kMaxBody ||
             c.response_header_buf.data() == nullptr || c.response_header_buf.len() == 0 ||
@@ -6066,8 +6204,8 @@ public:
             !complete_content_length_raw_origin_matches_pinned(
                 c, raw_header_end, declared_body, &classification))
             return false;
-        const u32 initial_body = static_cast<u32>(static_cast<i64>(c.buffered_response_len()) -
-                                                  static_cast<i64>(raw_header_end));
+        const i64 initial_body = range_int{c.buffered_response_len()}.template to<i64>() -
+                                 range_int{raw_header_end}.template to<i64>();
         if (initial_body > declared_body) return false;
         const bool precise_header_timer = response_read_deadline_uses_precise_timer(c);
         if (precise_header_timer && c.response_read_timer_phase != ResponseReadTimerPhase::Armed)
@@ -6115,7 +6253,8 @@ public:
             const u16 owner_index =
                 response_read_batch_event_owner[response_read_batch_event_index];
             if (owner_index != 0 && owner_index <= response_read_batch_owner_count)
-                batch_owner = &response_read_batch_owners[static_cast<i64>(owner_index) - 1];
+                batch_owner =
+                    &response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1];
         }
         const bool same_batch_clean_eof =
             batch_owner != nullptr && batch_owner->valid && batch_owner->conn_id == c.id &&
@@ -6164,11 +6303,11 @@ public:
             owner.terminal_error)
             return false;
 
-        const u32 header = c.response_read_deadline_post_commit_raw_header_end;
-        const u32 received = c.response_read_deadline_post_commit_origin_received;
-        if (header == 0 || static_cast<i64>(header) + static_cast<i64>(received) > UINT32_MAX ||
-            static_cast<i64>(header) + static_cast<i64>(received) !=
-                static_cast<i64>(c.buffered_response_len()))
+        const i64 header = c.response_read_deadline_post_commit_raw_header_end;
+        const i64 received = c.response_read_deadline_post_commit_origin_received;
+        const i64 buffered_len = c.buffered_response_len();
+        if (header <= 0 || received < 0 || header > buffered_len ||
+            received != buffered_len - header)
             return false;
         CompleteContentLengthResponseClassification raw_classification{};
         if (!complete_content_length_raw_origin_matches_pinned(
@@ -6186,16 +6325,12 @@ public:
         // consumed that progress identity. The genuine active owner therefore
         // needs to prove only one contiguous current suffix ending at the exact
         // parsed header plus selected body extent.
+        const i64 first = owner.first_copy_begin;
+        const i64 positive = owner.positive_bytes;
+        const i64 end = owner.expected_copy_end;
         if (!owner.post_commit_at_start)
-            return owner.saw_positive && owner.first_copy_begin <= header &&
-                   static_cast<i64>(owner.first_copy_begin) +
-                           static_cast<i64>(owner.positive_bytes) <=
-                       UINT32_MAX &&
-                   static_cast<i64>(owner.first_copy_begin) +
-                           static_cast<i64>(owner.positive_bytes) ==
-                       static_cast<i64>(header) + static_cast<i64>(received) &&
-                   static_cast<i64>(owner.expected_copy_end) ==
-                       static_cast<i64>(header) + static_cast<i64>(received);
+            return owner.saw_positive && first >= 0 && positive >= 0 && end >= first &&
+                   first <= header && positive == end - first && end == buffered_len;
 
         if (c.response_read_deadline_progress_generation != owner.deadline_generation ||
             c.response_read_deadline_progress_episode != owner.upstream_episode ||
@@ -6204,12 +6339,9 @@ public:
         if (!owner.saw_positive)
             return owner.positive_bytes == 0 && owner.first_copy_begin == 0 &&
                    owner.expected_copy_end == 0;
-        return owner.positive_bytes <= received &&
-               static_cast<i64>(owner.first_copy_begin) ==
-                   static_cast<i64>(header) + static_cast<i64>(received) -
-                       static_cast<i64>(owner.positive_bytes) &&
-               static_cast<i64>(owner.expected_copy_end) ==
-                   static_cast<i64>(header) + static_cast<i64>(received);
+        return first >= 0 && positive >= 0 && end >= first && positive <= received &&
+               positive <= buffered_len && positive == end - first && end == buffered_len &&
+               first == buffered_len - positive;
     }
 
     [[nodiscard]] bool complete_content_length_expiry_owner_is_valid(
@@ -6236,11 +6368,11 @@ public:
             !response_read_deadline_uses_precise_timer(c))
             return false;
 
-        const u32 header = c.response_read_deadline_post_commit_raw_header_end;
-        const u32 received = c.response_read_deadline_post_commit_origin_received;
-        if (header == 0 || static_cast<i64>(header) + static_cast<i64>(received) > UINT32_MAX ||
-            static_cast<i64>(header) + static_cast<i64>(received) !=
-                static_cast<i64>(c.buffered_response_len()))
+        const i64 header = c.response_read_deadline_post_commit_raw_header_end;
+        const i64 received = c.response_read_deadline_post_commit_origin_received;
+        const i64 buffered_len = c.buffered_response_len();
+        if (header <= 0 || received < 0 || header > buffered_len ||
+            received != buffered_len - header)
             return false;
         CompleteContentLengthResponseClassification raw_classification{};
         if (!complete_content_length_raw_origin_matches_pinned(
@@ -6257,30 +6389,20 @@ public:
             c.response_read_deadline_progress_episode != owner.upstream_episode ||
             c.response_read_deadline_progress_bytes != received)
             return false;
-        if (owner.saw_positive &&
-            (static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes) >
-                 UINT32_MAX ||
-             static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes) !=
-                 owner.expected_copy_end ||
-             static_cast<i64>(owner.expected_copy_end) !=
-                 static_cast<i64>(c.buffered_response_len())))
-            return false;
-        const i64 header_received = static_cast<i64>(header) + static_cast<i64>(received);
-        const i64 first_copy_end =
-            static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes);
+        const i64 first = owner.first_copy_begin;
+        const i64 positive = owner.positive_bytes;
+        const i64 end = owner.expected_copy_end;
         if (owner.post_commit_at_start &&
             (!owner.saw_positive && (owner.positive_bytes != 0 || owner.first_copy_begin != 0 ||
                                      owner.expected_copy_end != 0) ||
-             owner.saw_positive && (owner.positive_bytes > received ||
-                                    static_cast<i64>(owner.first_copy_begin) !=
-                                        header_received - static_cast<i64>(owner.positive_bytes) ||
-                                    static_cast<i64>(owner.expected_copy_end) != header_received)))
+             owner.saw_positive &&
+                 (first < 0 || positive < 0 || end < first || positive > received ||
+                  positive > buffered_len || positive != end - first || end != buffered_len ||
+                  first != buffered_len - positive)))
             return false;
         if (!owner.post_commit_at_start &&
-            (!owner.saw_positive || owner.first_copy_begin > header ||
-             static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes) >
-                 static_cast<i64>(UINT32_MAX) ||
-             first_copy_end != header_received))
+            (!owner.saw_positive || first < 0 || positive < 0 || end < first || first > header ||
+             positive != end - first || end != buffered_len))
             return false;
         if (c.response_read_timer_last_progress_ns == 0 ||
             response_read_timer_remaining_ms(
@@ -6311,16 +6433,22 @@ public:
     // The one-shot upstream recv owner remains independent and may complete
     // while the header/body sends drain; the post-commit batch ledger accounts
     // those bytes against release_target.
-    [[nodiscard]] bool start_bounded_content_length_release(Connection& c, u32 target) {
+    [[nodiscard]] bool start_bounded_content_length_release(Connection& c, i64 target) {
         if (c.response_read_deadline_buffering != ForwardResponseBufferingMode::Bounded ||
             c.response_read_deadline_post_commit_phase !=
                 ResponseReadDeadlinePostCommitPhase::Buffering ||
-            c.response_read_deadline_state != ResponseReadDeadlineState::Armed || target == 0 ||
+            c.response_read_deadline_state != ResponseReadDeadlineState::Armed || target <= 0 ||
+            c.response_read_deadline_post_commit_raw_header_end <= 0 ||
+            c.response_read_deadline_post_commit_raw_header_end > c.upstream_recv_buf.len() ||
+            c.response_read_deadline_post_commit_raw_header_end > UINT32_MAX ||
             target > c.response_read_deadline_post_commit_origin_received ||
             target > c.response_read_deadline_post_commit_declared_body ||
             !response_read_deadline_post_commit_is_stable(c) || c.send_armed ||
             c.response_read_deadline_send_owner_active || c.response_header_buf.len() == 0 ||
             c.upstream_send_len != 0)
+            return false;
+        u32 checked_raw_end = 0;
+        if (!range_int{c.response_read_deadline_post_commit_raw_header_end}.to(&checked_raw_end))
             return false;
         c.response_read_deadline_post_commit_release_target = target;
         c.response_read_deadline_post_commit_send_body = target;
@@ -6335,7 +6463,7 @@ public:
         c.resp_body_mode = BodyMode::ContentLength;
         c.resp_body_remaining = c.response_read_deadline_post_commit_declared_body;
         c.resp_body_sent = c.response_header_buf.len();
-        c.upstream_send_len = c.response_read_deadline_post_commit_raw_header_end;
+        c.upstream_send_len = checked_raw_end;
         c.proxy_resp_started = true;
         c.response_read_deadline_post_commit_phase =
             ResponseReadDeadlinePostCommitPhase::HeaderSend;
@@ -6348,7 +6476,7 @@ public:
             c.response_read_deadline_post_commit_phase !=
                 ResponseReadDeadlinePostCommitPhase::Buffering)
             return true;
-        const u32 target =
+        const i64 target =
             bounded_response_release_target(c.response_read_deadline_post_commit_raw_header_end,
                                             c.response_read_deadline_post_commit_origin_received,
                                             c.response_read_deadline_post_commit_declared_body,
@@ -6360,7 +6488,7 @@ public:
     // multishot recv or cancel still owns the socket, so that path closes rather
     // than publishing a live descriptor to another request/shard-local borrower.
     [[nodiscard]] bool bounded_origin_can_return_idle(const Connection& c,
-                                                      u32 selected,
+                                                      i64 selected,
                                                       bool close_after_drain) const {
         return bounded_get_upstream_reuse_is_admitted(c) && !close_after_drain &&
                selected == c.response_read_deadline_post_commit_declared_body &&
@@ -6393,7 +6521,7 @@ public:
     }
 
     [[nodiscard]] bool finish_bounded_content_length_release(Connection& c,
-                                                             u32 target,
+                                                             i64 target,
                                                              bool close_after_drain,
                                                              bool schedule_body_pump = true) {
         if (c.response_read_deadline_buffering != ForwardResponseBufferingMode::Bounded ||
@@ -6473,9 +6601,9 @@ public:
              c.response_read_deadline_state != ResponseReadDeadlineState::ExpiryPending) ||
             !response_read_deadline_post_commit_is_stable(c))
             return false;
-        const u32 received = c.response_read_deadline_post_commit_origin_received;
-        const u32 declared = c.response_read_deadline_post_commit_declared_body;
-        u32 body_to_send = 0;
+        const i64 received = c.response_read_deadline_post_commit_origin_received;
+        const i64 declared = c.response_read_deadline_post_commit_declared_body;
+        i64 body_to_send = 0;
         bool close_after_drain = true;
         switch (disposition) {
             case CompleteContentLengthTerminalDisposition::CompleteBody:
@@ -6563,21 +6691,31 @@ public:
             if (!bodyless_get_complete_content_length_precise_buffering_is_stable(c))
                 return CombinedSendEligibility::Invalid;
             const u32 header_len = c.response_header_buf.len();
-            const u32 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
+            const i64 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
             if (c.response_header_buf.data() == nullptr || c.upstream_recv_buf.data() == nullptr ||
                 header_len == 0 || header_len > c.response_header_buf.capacity() ||
-                raw_header_end == 0 || raw_header_end > c.buffered_response_len() ||
-                static_cast<i64>(declared) !=
-                    static_cast<i64>(c.buffered_response_len()) - static_cast<i64>(raw_header_end))
+                raw_header_end <= 0 || raw_header_end > c.buffered_response_len() ||
+                range_int{declared}.template to<i64>() !=
+                    range_int{c.buffered_response_len()}.template to<i64>() -
+                        range_int{raw_header_end}.template to<i64>())
                 return CombinedSendEligibility::Invalid;
-            if (static_cast<i64>(declared) >
-                static_cast<i64>(c.response_header_buf.capacity()) - static_cast<i64>(header_len))
+            if (range_int{declared}.template to<i64>() >
+                c.response_header_buf.capacity() - range_int{header_len}.template to<i64>())
                 return CombinedSendEligibility::Fallback;
             return CombinedSendEligibility::Eligible;
         };
         const CombinedSendEligibility combined_send_state = combined_send_eligibility();
         if (combined_send_state == CombinedSendEligibility::Invalid) return false;
         const bool combined_send = combined_send_state == CombinedSendEligibility::Eligible;
+        const i64 raw_end = c.response_read_deadline_post_commit_raw_header_end;
+        const i64 header_len = c.response_header_buf.len();
+        if (raw_end <= 0 || raw_end > c.upstream_recv_buf.len() || raw_end > UINT32_MAX ||
+            body_to_send < 0 ||
+            (combined_send &&
+             (body_to_send > UINT32_MAX - header_len || body_to_send > UINT32_MAX - raw_end)))
+            return false;
+        u32 checked_raw_end = 0;
+        if (!range_int{raw_end}.to(&checked_raw_end)) return false;
         if (c.response_read_timer_phase != ResponseReadTimerPhase::None) {
             if (c.response_read_timer_phase != ResponseReadTimerPhase::Armed ||
                 !bodyless_get_complete_content_length_precise_buffering_is_stable(c) ||
@@ -6616,27 +6754,26 @@ public:
         c.proxy_resp_started = true;
         if (combined_send) {
             const u32 header_len = c.response_header_buf.len();
-            const u32 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
-            const i64 combined_len = static_cast<i64>(header_len) + static_cast<i64>(body_to_send);
-            const i64 upstream_send_len =
-                static_cast<i64>(raw_header_end) + static_cast<i64>(body_to_send);
-            if (combined_len > static_cast<i64>(UINT32_MAX) ||
-                upstream_send_len > static_cast<i64>(UINT32_MAX))
-                return false;
+            const i64 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
+            const i64 combined_len = range_int{header_len}.template to<i64>() +
+                                     range_int{body_to_send}.template to<i64>();
+            const i64 upstream_send_len = range_int{raw_header_end}.template to<i64>() +
+                                          range_int{body_to_send}.template to<i64>();
             // Use the header buffer's writable tail only as I/O staging. Keep
             // its logical length equal to the pure rewritten header so all
             // pinned-header proofs and response accounting retain their
             // existing meaning.
-            __builtin_memcpy(c.response_header_buf.write_ptr(),
-                             c.upstream_recv_buf.data() + static_cast<i64>(raw_header_end),
-                             body_to_send);
+            __builtin_memcpy(
+                c.response_header_buf.write_ptr(),
+                c.upstream_recv_buf.data() + range_int{raw_header_end}.template to<i64>(),
+                body_to_send);
             c.response_read_deadline_post_commit_phase =
                 ResponseReadDeadlinePostCommitPhase::CombinedSend;
             c.response_read_deadline_post_commit_downstream_submitted = body_to_send;
             c.response_read_deadline_post_commit_downstream_completed = 0;
             c.response_read_deadline_post_commit_inflight_body = body_to_send;
             c.resp_body_remaining = 0;
-            c.resp_body_sent = static_cast<u32>(combined_len);
+            c.resp_body_sent = combined_len;
             c.upstream_send_len = static_cast<u32>(upstream_send_len);
             c.transition_to_sending(&on_complete_response_sent<Self>);
             return submit_send(c, c.response_header_buf.data(), static_cast<u32>(combined_len));
@@ -6649,7 +6786,7 @@ public:
                 ? c.response_read_deadline_post_commit_declared_body
                 : body_to_send;
         c.resp_body_sent = c.response_header_buf.len();
-        c.upstream_send_len = c.response_read_deadline_post_commit_raw_header_end;
+        c.upstream_send_len = checked_raw_end;
         c.transition_to_sending(&on_response_header_sent<Self>);
         return submit_send(c, c.response_header_buf.data(), c.response_header_buf.len());
     }
@@ -6732,29 +6869,26 @@ public:
             if (c.response_read_timer_owner_is_neutral()) maybe_publish_http1_boundary_ready(c);
         }
 
-        const u32 header = c.response_read_deadline_post_commit_raw_header_end;
-        const u32 declared = c.response_read_deadline_post_commit_declared_body;
-        u32 received = c.response_read_deadline_post_commit_origin_received;
-        if (header == 0 || header > c.buffered_response_len() || received > declared) return false;
+        const i64 header = c.response_read_deadline_post_commit_raw_header_end;
+        const i64 declared = c.response_read_deadline_post_commit_declared_body;
+        i64 received = c.response_read_deadline_post_commit_origin_received;
+        const i64 buffered_len = c.buffered_response_len();
+        if (header <= 0 || header > buffered_len || declared < 0 || received < 0 ||
+            received > declared)
+            return false;
         if (owner.saw_positive) {
-            const i64 copy_end =
-                static_cast<i64>(owner.first_copy_begin) + static_cast<i64>(owner.positive_bytes);
-            const i64 header_received = static_cast<i64>(header) + static_cast<i64>(received);
-            if (owner.terminal_error || owner.expected_copy_end != c.buffered_response_len() ||
-                copy_end > static_cast<i64>(UINT32_MAX) ||
-                copy_end != static_cast<i64>(owner.expected_copy_end))
+            const i64 first = owner.first_copy_begin;
+            const i64 positive = owner.positive_bytes;
+            const i64 end = owner.expected_copy_end;
+            if (owner.terminal_error || first < 0 || positive < 0 || end < first ||
+                positive != end - first || end != buffered_len)
                 return false;
             if (owner.post_commit_at_start) {
-                if (static_cast<i64>(owner.positive_bytes) >
-                        static_cast<i64>(declared) - static_cast<i64>(received) ||
-                    header_received > static_cast<i64>(UINT32_MAX) ||
-                    static_cast<i64>(owner.first_copy_begin) != header_received)
+                if (first < header || received != first - header || positive > declared - received)
                     return false;
-                received = static_cast<u32>(static_cast<i64>(received) +
-                                            static_cast<i64>(owner.positive_bytes));
+                received += positive;
                 c.response_read_deadline_post_commit_origin_received = received;
-            } else if (static_cast<i64>(received) !=
-                       static_cast<i64>(c.buffered_response_len()) - static_cast<i64>(header)) {
+            } else if (received != buffered_len - header) {
                 return false;
             }
             c.response_read_deadline_progress_generation = owner.deadline_generation;
@@ -6962,7 +7096,7 @@ public:
                     owner.saw_positive &&
                     c.response_read_deadline_post_commit_origin_received <
                         c.response_read_deadline_post_commit_declared_body) {
-                    const u32 target = bounded_response_release_target(
+                    const i64 target = bounded_response_release_target(
                         c.response_read_deadline_post_commit_raw_header_end,
                         c.response_read_deadline_post_commit_origin_received,
                         c.response_read_deadline_post_commit_declared_body,
@@ -6977,7 +7111,7 @@ public:
                     owner.clean_eof &&
                     c.response_read_deadline_post_commit_origin_received <
                         c.response_read_deadline_post_commit_declared_body) {
-                    const u32 admitted = c.response_read_deadline_post_commit_release_target;
+                    const i64 admitted = c.response_read_deadline_post_commit_release_target;
                     if (!finish_bounded_content_length_release(c,
                                                                admitted,
                                                                /*close_after_drain=*/true)) {
@@ -7043,7 +7177,7 @@ public:
                         ResponseReadDeadlinePostCommitPhase::WaitingBody) {
                     if (c.response_read_deadline_buffering ==
                         ForwardResponseBufferingMode::Bounded) {
-                        const u32 target = bounded_response_release_target(
+                        const i64 target = bounded_response_release_target(
                             c.response_read_deadline_post_commit_raw_header_end,
                             c.response_read_deadline_post_commit_origin_received,
                             c.response_read_deadline_post_commit_declared_body,
@@ -7090,8 +7224,8 @@ public:
                     c.response_read_deadline_post_commit_origin_received;
                 if (c.response_read_deadline_post_commit_phase ==
                     ResponseReadDeadlinePostCommitPhase::Buffering) {
-                    const u32 received = c.response_read_deadline_post_commit_origin_received;
-                    const u32 declared = c.response_read_deadline_post_commit_declared_body;
+                    const i64 received = c.response_read_deadline_post_commit_origin_received;
+                    const i64 declared = c.response_read_deadline_post_commit_declared_body;
                     const bool complete = received == declared;
                     if (owner.terminal_error || received > declared ||
                         (!complete && !owner.clean_eof) ||
@@ -7117,15 +7251,15 @@ public:
                        (c.response_read_deadline_state == ResponseReadDeadlineState::BatchPending ||
                         c.response_read_deadline_state ==
                             ResponseReadDeadlineState::RefreshPending)) {
-                const u32 received = c.response_read_deadline_post_commit_origin_received;
-                const u32 declared = c.response_read_deadline_post_commit_declared_body;
-                if (static_cast<i64>(owner.positive_bytes) >
-                    static_cast<i64>(declared) - static_cast<i64>(received)) {
+                const i64 received = c.response_read_deadline_post_commit_origin_received;
+                const i64 declared = c.response_read_deadline_post_commit_declared_body;
+                if (received < 0 || declared < 0 || received > declared ||
+                    owner.positive_bytes < 0 || owner.positive_bytes > declared - received) {
                     close_conn(c);
                     continue;
                 }
-                c.response_read_deadline_post_commit_origin_received = static_cast<u32>(
-                    static_cast<i64>(received) + static_cast<i64>(owner.positive_bytes));
+                const i64 next_received = received + owner.positive_bytes;
+                c.response_read_deadline_post_commit_origin_received = next_received;
                 c.response_read_deadline_progress_generation = owner.deadline_generation;
                 c.response_read_deadline_progress_episode = owner.upstream_episode;
                 c.response_read_deadline_progress_bytes =
@@ -7179,15 +7313,15 @@ public:
                        (c.response_read_deadline_state == ResponseReadDeadlineState::BatchPending ||
                         c.response_read_deadline_state ==
                             ResponseReadDeadlineState::RefreshPending)) {
-                const u32 received = c.response_read_deadline_post_commit_origin_received;
-                const u32 declared = c.response_read_deadline_post_commit_declared_body;
-                if (static_cast<i64>(owner.positive_bytes) >
-                    static_cast<i64>(declared) - static_cast<i64>(received)) {
+                const i64 received = c.response_read_deadline_post_commit_origin_received;
+                const i64 declared = c.response_read_deadline_post_commit_declared_body;
+                if (received < 0 || declared < 0 || received > declared ||
+                    owner.positive_bytes < 0 || owner.positive_bytes > declared - received) {
                     close_conn(c);
                     continue;
                 }
-                c.response_read_deadline_post_commit_origin_received = static_cast<u32>(
-                    static_cast<i64>(received) + static_cast<i64>(owner.positive_bytes));
+                const i64 next_received = received + owner.positive_bytes;
+                c.response_read_deadline_post_commit_origin_received = next_received;
                 c.response_read_deadline_progress_generation = owner.deadline_generation;
                 c.response_read_deadline_progress_episode = owner.upstream_episode;
                 c.response_read_deadline_progress_bytes =
@@ -7210,13 +7344,13 @@ public:
                         continue;
                     }
                     if (owner.clean_eof) {
-                        const u32 admitted = c.response_read_deadline_post_commit_release_target;
+                        const i64 admitted = c.response_read_deadline_post_commit_release_target;
                         if (!finish_bounded_content_length_release(
                                 c, admitted, /*close_after_drain=*/true))
                             close_conn(c);
                         continue;
                     }
-                    const u32 target = bounded_response_release_target(
+                    const i64 target = bounded_response_release_target(
                         c.response_read_deadline_post_commit_raw_header_end,
                         c.response_read_deadline_post_commit_origin_received,
                         declared,
@@ -7369,12 +7503,13 @@ public:
                 c.buffered_response_len() != 0 || c.send_armed ||
                 c.response_read_deadline_send_owner_active || c.send_progress != 0 ||
                 c.resp_body_mode != BodyMode::ContentLength ||
-                static_cast<i64>(c.resp_body_remaining) !=
+                c.resp_body_remaining !=
                     static_cast<i64>(c.response_read_deadline_post_commit_declared_body) -
                         static_cast<i64>(c.response_read_deadline_post_commit_origin_received) ||
-                static_cast<i64>(c.resp_body_sent) !=
-                    static_cast<i64>(c.response_header_buf.len()) +
-                        static_cast<i64>(c.response_read_deadline_post_commit_origin_received) ||
+                c.response_read_deadline_post_commit_origin_received >
+                    INT64_MAX - range_int{c.response_header_buf.len()}.template to<i64>() ||
+                c.resp_body_sent != range_int{c.response_header_buf.len()}.template to<i64>() +
+                                        c.response_read_deadline_post_commit_origin_received ||
                 c.on_send != &on_response_body_sent<Self>)
                 return false;
             // ExpiryPending is the single timer-side entry point. Completion consumes
@@ -7414,7 +7549,7 @@ public:
                 // an ordinary live stream and close it before that custody
                 // drains; the terminal finalizer owns this state instead.
                 if (c.response_read_deadline_post_commit_terminal_pending) continue;
-                const u32 admitted = c.response_read_deadline_post_commit_release_target;
+                const i64 admitted = c.response_read_deadline_post_commit_release_target;
                 if (!finish_bounded_content_length_release(c,
                                                            admitted,
                                                            /*close_after_drain=*/true))
@@ -7448,11 +7583,13 @@ private:
                 const u64 ready = body_pump_ready_words[word_index] & remaining_mask;
                 if (ready == 0) break;
                 const u32 bit = static_cast<u32>(__builtin_ctzll(ready));
-                const i64 id_wide = static_cast<i64>(word_index) * 64 + static_cast<i64>(bit);
+                const i64 id_wide = range_int{word_index}.template to<i64>() * 64 +
+                                    range_int{bit}.template to<i64>();
                 const u32 id = static_cast<u32>(id_wide);
                 const u64 bit_mask = u64{1} << bit;
                 body_pump_ready_words[word_index] &= ~bit_mask;
-                remaining_mask = bit == 63u ? 0 : (~u64{0} << (static_cast<i64>(bit) + 1));
+                remaining_mask =
+                    bit == 63u ? 0 : (~u64{0} << (range_int{bit}.template to<i64>() + 1));
 
                 if (id >= slots_initialized) continue;
                 Connection& c = conns[id];
@@ -7506,9 +7643,10 @@ public:
             response_read_batch_event_index = i;
             const u16 owner_index = response_read_batch_event_owner[i];
             if (owner_index != 0 && owner_index <= response_read_batch_owner_count &&
-                response_read_batch_owners[static_cast<i64>(owner_index) - 1]
+                response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1]
                     .bounded_terminal_prospective) {
-                auto& owner = response_read_batch_owners[static_cast<i64>(owner_index) - 1];
+                auto& owner =
+                    response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1];
                 Connection& c = conns[owner.conn_id];
                 const IoEvent& ev = events[i];
                 if (ev.type == IoEventType::ResponseReadTimer) {
@@ -7539,8 +7677,8 @@ public:
         }
         study_inside_cq = false;
         u64 cq_phase_ns = 0;
-        if (!__builtin_sub_overflow(monotonic_ns(), study_turn_started_ns, &cq_phase_ns))
-            __builtin_add_overflow(study_cq_phase_ns, cq_phase_ns, &study_cq_phase_ns);
+        if (!sub_overflow(monotonic_ns(), study_turn_started_ns, &cq_phase_ns))
+            study_cq_phase_ns = wrapping_add(study_cq_phase_ns, u64{cq_phase_ns});
         resolve_response_body_idle_expiries();
         this->resolve_upstream_write_idle_expiries(slots_initialized);
         settle_response_read_deadline_batch();
@@ -7713,24 +7851,24 @@ public:
             c.on_send != &on_response_sent<IoUringEventLoop>)
             return false;
         const auto& send = backend.send_state[c.id];
-        const u32 remaining = static_cast<u32>(static_cast<i64>(c.local_body_send_len) -
-                                               static_cast<i64>(c.send_progress));
+        const u32 remaining = wrapping_sub(range_int{c.local_body_send_len}.template to<u32>(),
+                                           range_int{c.send_progress}.template to<u32>());
         // A memory send reads the config-owned body bytes; a file send
         // (add_send_file) reads the config-owned sealed memfd, whose POLLOUT
         // continuation calls sendfile again from wait(). Either way the config
         // must outlive the send, or LoadedProgram::destroy could close (and
         // the kernel recycle) the memfd under a pending continuation.
         const bool memory_send =
-            send.src == c.local_body_cursor + static_cast<i64>(c.send_progress);
+            send.src == c.local_body_cursor + range_int{c.send_progress}.template to<i64>();
         const bool file_send =
             send.src == nullptr && send.file_fd >= 0 && send.file_fd == c.local_body_file_fd &&
             c.local_body_base != nullptr && c.local_body_cursor >= c.local_body_base &&
             send.file_base == static_cast<i64>(c.local_body_cursor - c.local_body_base) +
-                                  static_cast<i64>(c.send_progress);
+                                  range_int{c.send_progress}.template to<i64>();
         return send.type == IoEventType::Send && send.fd == c.fd && send.generation == 0 &&
                (memory_send || file_send) && send.offset <= remaining &&
-               send.remaining ==
-                   static_cast<u32>(static_cast<i64>(remaining) - static_cast<i64>(send.offset));
+               send.remaining == wrapping_sub(range_int{remaining}.template to<u32>(),
+                                              range_int{send.offset}.template to<u32>());
     }
 
     // Leave SQ headroom for ordinary traffic and close-path cancellation.
@@ -7740,11 +7878,14 @@ public:
         const IoUringPosition head{__atomic_load_n(backend.sq_head, __ATOMIC_ACQUIRE)};
         const u32 used = head.distance_to(tail);
         constexpr u32 kReserve = 16;
-        return used<backend.sq_ring_entries&& static_cast<i64>(backend.sq_ring_entries) -
-                    static_cast<i64>(used)>
-                       kReserve
-                   ? static_cast<u32>(static_cast<i64>(backend.sq_ring_entries) -
-                                      static_cast<i64>(used) - static_cast<i64>(kReserve))
+        return used < backend.sq_ring_entries &&
+                       range_int{backend.sq_ring_entries}.template to<i64>() -
+                               range_int{used}.template to<i64>() >
+                           kReserve
+                   ? wrapping_sub(
+                         wrapping_sub(range_int{backend.sq_ring_entries}.template to<u32>(),
+                                      range_int{used}.template to<u32>()),
+                         range_int{kReserve}.template to<u32>())
                    : 0;
     }
 
@@ -7925,7 +8066,9 @@ public:
                                                  &close_send_cancel_owned);
             c.upstream_close_cancel_owned |= close_cancel_mask;
             c.response_read_deadline_send_close_cancel_owned |= close_send_cancel_owned;
-            __builtin_add_overflow(c.pending_ops, submitted, &c.pending_ops);
+            if (!try_add_to(&c.pending_ops, submitted))
+                RUT_TRAP("io_uring connection %u pending operation count overflow during close",
+                         c.id);
         }
         if (c.fd >= 0) {
             ::close(c.fd);
@@ -8080,7 +8223,7 @@ public:
         else if (conn.yield_timeout_armed)
             return true;  // Reuse the existing kernel timespec owner.
         u64 rounded_ns = 0;
-        if (__builtin_add_overflow(delay_ns, 999'999ull, &rounded_ns)) rounded_ns = UINT64_MAX;
+        if (add_overflow(delay_ns, 999'999ull, &rounded_ns)) rounded_ns = UINT64_MAX;
         const u64 ms_wide = rounded_ns / 1'000'000ull;
         u32 ms = ms_wide > UINT32_MAX ? UINT32_MAX : static_cast<u32>(ms_wide);
         if (ms == 0) ms = 1;
@@ -8253,13 +8396,15 @@ public:
             ::close(static_cast<i32>(fd));
             return false;
         }
-        *static_cast<volatile u8*>(page) = 1;
+        *reinterpret_cast<volatile u8*>(page) = 1;
         struct iovec iov = {page, SlicePool::kSliceSize};
         const long r = detail::idle_trim_inject(detail::IdleTrimProbeAdvise, 0) >= 0
                            ? -1
                            : syscall(SYS_process_madvise, fd, &iov, 1ul, MADV_DONTNEED, 0u);
         const bool ok =
-            r == static_cast<long>(SlicePool::kSliceSize) && *static_cast<volatile u8*>(page) == 0;
+            r == range_int<SlicePool::kSliceSize, __int128_t{SlicePool::kSliceSize} + 1>{}
+                     .template to<long>() &&
+            *reinterpret_cast<volatile u8*>(page) == 0;
         munmap(page, SlicePool::kSliceSize);
         if (!ok) {
             ::close(static_cast<i32>(fd));
@@ -8428,8 +8573,9 @@ public:
         u32 counted = ~0u;  // last connection added to idle_trim_conns
         bool hard_failure = false;
         for (u32 base = 0; base < total;) {
-            const i64 remaining = static_cast<i64>(total) - static_cast<i64>(base);
-            const u32 chunk = remaining < static_cast<i64>(kIdleTrimIovChunk)
+            const i64 remaining =
+                range_int{total}.template to<i64>() - range_int{base}.template to<i64>();
+            const u32 chunk = remaining < range_int{kIdleTrimIovChunk}.template to<i64>()
                                   ? static_cast<u32>(remaining)
                                   : kIdleTrimIovChunk;
             long r = -1;
@@ -8442,10 +8588,12 @@ public:
             // Whole ranges the kernel reports done; a partly advised range is redone.
             const u32 advised =
                 r > 0 ? static_cast<u32>(static_cast<u64>(r) / SlicePool::kSliceSize) : 0;
-            const u32 end = static_cast<u32>(static_cast<i64>(base) + static_cast<i64>(chunk));
+            const u32 end = wrapping_add(range_int{base}.template to<u32>(),
+                                         range_int{chunk}.template to<u32>());
             for (u32 i = base; i < end; i++) {
-                while (idle_trim_first[static_cast<i64>(conn) + 1] <= i) ++conn;
-                bool ok = static_cast<i64>(i) - static_cast<i64>(base) < static_cast<i64>(advised);
+                while (idle_trim_first[range_int{conn}.template to<i64>() + 1] <= i) ++conn;
+                bool ok = range_int{i}.template to<i64>() - range_int{base}.template to<i64>() <
+                          range_int{advised}.template to<i64>();
                 if (!ok) {
                     ok = idle_trim_advise_slice(idle_trim_iov[i]);
                     if (ok) ++idle_trim_fallback;
@@ -8472,29 +8620,32 @@ public:
 
     // Walk the wheel list that pops at `expiry`, examining nodes not yet examined
     // since they were armed. Returns false once a per-tick budget is exhausted.
-    bool idle_trim_walk_list(u32 expiry, u64 deadline_ns, u32& examined, u32& queued) {
+    [[nodiscard]] bool idle_trim_walk_list(u32 expiry,
+                                           u64 deadline_ns,
+                                           u32* examined,
+                                           u32* queued) {
         ListNode* head =
-            &timer.slots[expiry & static_cast<u32>(static_cast<i64>(TimerWheel::kSlots) - 1)];
+            &timer.slots[expiry &
+                         wrapping_sub(range_int{TimerWheel::kSlots}.template to<u32>(), u32{1})];
         ListNode* const last = head->prev;  // rotated nodes land after this one
         if (last == head) return true;
-        const u64 node_offset = TimerWheel::timer_node_offset();
+        const i64 node_offset = TimerWheel::timer_node_offset();
         ListNode* node = head->next;
         for (;;) {
-            if (examined == kIdleTrimMaxExamined || queued == kIdleTrimMaxTrims) return false;
-            auto* c = reinterpret_cast<Connection*>(reinterpret_cast<char*>(node) -
-                                                    static_cast<i64>(node_offset));
+            if (*examined == kIdleTrimMaxExamined || *queued == kIdleTrimMaxTrims) return false;
+            auto* c = reinterpret_cast<Connection*>(reinterpret_cast<char*>(node) - node_offset);
             if (c->idle_trim_examined) return true;  // reached the examined region
             ListNode* const next = node->next;
             const bool at_end = node == last;
             c->idle_trim_examined = true;
             node->move_to_tail(*head);
-            examined++;
+            ++*examined;
             idle_trim_examined++;
-            if (idle_trim_connection(*c)) queued++;
+            if (idle_trim_connection(*c)) ++*queued;
             // The time budget is checked after the node, so every tick makes progress.
             const u64 flush_cost = static_cast<u64>(idle_trim_nranges) * kIdleTrimFlushNsPerRange;
             u64 projected_deadline = 0;
-            if (__builtin_add_overflow(monotonic_ns(), flush_cost, &projected_deadline) ||
+            if (add_overflow(monotonic_ns(), flush_cost, &projected_deadline) ||
                 projected_deadline >= deadline_ns)
                 return false;
             if (at_end) return true;
@@ -8518,12 +8669,12 @@ public:
         const auto kWindow = idle_trim_window(static_cast<u32>(timer.cursor), keepalive_timeout);
         if (kWindow.begin == kWindow.end) return;
         u64 deadline_ns = 0;
-        if (__builtin_add_overflow(monotonic_ns(), idle_trim_budget_ns, &deadline_ns))
+        if (add_overflow(monotonic_ns(), idle_trim_budget_ns, &deadline_ns))
             deadline_ns = UINT64_MAX;
         u32 examined = 0;
         u32 queued = 0;
         for (u32 expiry = kWindow.begin; expiry != kWindow.end; ++expiry) {
-            if (!idle_trim_walk_list(expiry, deadline_ns, examined, queued)) break;
+            if (!idle_trim_walk_list(expiry, deadline_ns, &examined, &queued)) break;
         }
         idle_trim_flush();
     }
@@ -8582,7 +8733,7 @@ public:
                 const i32 max_ticks = static_cast<i32>(TimerWheel::kSlots);
                 if (ticks > max_ticks) ticks = max_ticks;
                 for (i32 t = 0; t < ticks; t++) {
-                    timer.tick([this](Connection* c) {
+                    timer.advance([this](Connection* c) {
                         if (c->response_body_idle_armed) {
                             c->response_body_idle_armed = false;
                             c->response_body_idle_expiry_pending = true;
@@ -8662,7 +8813,7 @@ public:
                     upstream->sweep(static_cast<u32>(monotonic_secs()), keepalive_timeout);
                 if (draining_.load(std::memory_order_acquire)) {
                     u64 start = drain_start_.load(std::memory_order_relaxed);
-                    u32 period = drain_period_.load(std::memory_order_relaxed);
+                    i64 period = drain_period_.load(std::memory_order_relaxed);
                     u64 now = monotonic_secs();
                     for (u32 i = 0; i < slots_initialized; i++) {
                         if (conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader &&
@@ -8977,10 +9128,12 @@ public:
                         const bool valid_bounded_terminal_custody =
                             custody_owner_index != 0 &&
                             custody_owner_index <= response_read_batch_owner_count &&
-                            response_read_batch_owners[static_cast<i64>(custody_owner_index) - 1]
-                                .bounded_terminal_custody &&
-                            response_read_batch_owners[static_cast<i64>(custody_owner_index) - 1]
-                                .valid &&
+                            response_read_batch_owners
+                                [range_int{custody_owner_index}.template to<i64>() - 1]
+                                    .bounded_terminal_custody &&
+                            response_read_batch_owners
+                                [range_int{custody_owner_index}.template to<i64>() - 1]
+                                    .valid &&
                             ev.result > 0 && ev.copy_witness == IoEventCopyWitness::Full;
                         const bool deadline_surplus =
                             ev.result > 0 &&
@@ -8992,11 +9145,9 @@ public:
                         if (ev.result > 0) {
                             if (conn.idle_return_fd >= 0)
                                 conn.upstream_recv_idle_stale_bytes = true;
-                            const u32 stale = static_cast<u32>(ev.result);
-                            if (conn.upstream_recv_buf.len() >= stale)
-                                conn.upstream_recv_buf.set_len(static_cast<u32>(
-                                    static_cast<i64>(conn.upstream_recv_buf.len()) -
-                                    static_cast<i64>(stale)));
+                            const i64 stale = ev.result;
+                            const i64 buffered = range_int{conn.upstream_recv_buf.len()}.value();
+                            if (buffered >= stale) conn.upstream_recv_buf.set_len(buffered - stale);
                         }
                         if (deadline_surplus) {
                             if (!ev.more) {
@@ -9131,8 +9282,8 @@ public:
                         const u16 owner_index =
                             response_read_batch_event_owner[response_read_batch_event_index];
                         if (owner_index != 0 && owner_index <= response_read_batch_owner_count) {
-                            const auto& owner =
-                                response_read_batch_owners[static_cast<i64>(owner_index) - 1];
+                            const auto& owner = response_read_batch_owners
+                                [range_int{owner_index}.template to<i64>() - 1];
                             if (owner.bounded_terminal_custody) break;
                             if (!owner.valid) break;
                             const bool retained_initial_clean_eof =
@@ -9327,7 +9478,7 @@ public:
                     study_poll_started[wait_kind][conn.id] = 0;
                     if (!cancel && started != 0) {
                         u64 wait_ns = 0;
-                        if (!__builtin_sub_overflow(monotonic_ns(), started, &wait_ns))
+                        if (!sub_overflow(monotonic_ns(), started, &wait_ns))
                             study_record_wait(wait_kind, wait_ns);
                     }
                     --conn.pending_ops;

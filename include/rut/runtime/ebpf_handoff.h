@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/ebpf_handoff_bytecode.h"
+#include "rut/common/range_int.h"
 
 #include <errno.h>
 #include <linux/bpf.h>
@@ -17,6 +18,18 @@
 namespace rut {
 // Shard-owned cold loader/control operations. No LLVM/libbpf or heap allocation.
 struct EbpfHandoffKernel {
+    using MapType = bpf_map_type;        // RUT_32BIT: ABI Linux BPF_MAP_CREATE map_type selector.
+    using ProgramType = bpf_prog_type;   // RUT_32BIT: ABI Linux BPF_PROG_LOAD prog_type selector.
+    using AttachType = bpf_attach_type;  // RUT_32BIT: ABI Linux bpf_attr attach type selector.
+    using MapKeySize =
+        decltype(bpf_attr::key_size);  // RUT_32BIT: ABI Linux bpf_attr key_size field.
+    using MapValueSize =
+        decltype(bpf_attr::value_size);  // RUT_32BIT: ABI Linux bpf_attr value_size field.
+    using MapEntries =
+        decltype(bpf_attr::max_entries);  // RUT_32BIT: ABI Linux bpf_attr max_entries field.
+    using InstructionCount =
+        decltype(bpf_attr::insn_cnt);  // RUT_32BIT: ABI Linux bpf_attr insn_cnt field.
+    using SocketMapValue = __u32;      // RUT_32BIT: ABI Linux sockhash value holding a socket fd.
     enum Fd : u8 { Source, Target, State, Command, Parser, Verdict, Commit, Ring, Count };
     enum class Result : u8 { Committed, Retry, Error };
     int fds[Count] = {-1, -1, -1, -1, -1, -1, -1, -1};
@@ -108,7 +121,10 @@ struct EbpfHandoffKernel {
         out = info.bytes_acked + static_cast<u32>(queued);
         return true;
     }
-    int map(bpf_map_type type, u32 key_size, u32 value_size, u32 entries) {
+    [[nodiscard]] int map(MapType type,
+                          MapKeySize key_size,
+                          MapValueSize value_size,
+                          MapEntries entries) {
         union bpf_attr attr{};
         attr.map_type = type;
         attr.key_size = key_size;
@@ -116,7 +132,10 @@ struct EbpfHandoffKernel {
         attr.max_entries = entries;
         return call(BPF_MAP_CREATE, attr);
     }
-    int load(ebpf::Instruction* code, u32 count, bpf_prog_type type, bpf_attach_type attach) {
+    [[nodiscard]] int load(ebpf::Instruction* code,
+                           InstructionCount count,
+                           ProgramType type,
+                           AttachType attach) {
         constexpr char kLicense[] = "GPL";
         union bpf_attr attr{};
         attr.prog_type = type;
@@ -129,17 +148,17 @@ struct EbpfHandoffKernel {
         attr.log_level = 1;
         return call(BPF_PROG_LOAD, attr);
     }
-    bool attach(int program, bpf_attach_type type) {
+    [[nodiscard]] bool attach(int program, AttachType type) {
         union bpf_attr attr{};
         attr.target_fd = static_cast<u32>(fds[Source]);
         attr.attach_bpf_fd = static_cast<u32>(program);
         attr.attach_type = type;
         return call(BPF_PROG_ATTACH, attr) == 0;
     }
-    const char* init(u32 entries = 1024,
-                     bool packet_verdict = false,
-                     const ebpf::HandoffCode* emitted = nullptr,
-                     bool tunnel = false) {
+    [[nodiscard]] const char* init(i64 entries = 1024,
+                                   bool packet_verdict = false,
+                                   const ebpf::HandoffCode* emitted = nullptr,
+                                   bool tunnel = false) {
         static_assert(BPF_FUNC_get_socket_cookie == 46);
         static_assert(BPF_FUNC_sk_redirect_hash == 72);
         static_assert(BPF_FUNC_ringbuf_output == 130);
@@ -149,23 +168,30 @@ struct EbpfHandoffKernel {
             errno = EINVAL;
             return "tunnel_attach_type";
         }
-        fds[Source] = map(BPF_MAP_TYPE_SOCKHASH, sizeof(u64), sizeof(u32), entries);
+        MapEntries map_entries = 0;
+        if (!range_int{entries}.try_to_unsigned(&map_entries)) {
+            errno = EINVAL;
+            return "source_map";
+        }
+        fds[Source] = map(BPF_MAP_TYPE_SOCKHASH, sizeof(u64), sizeof(SocketMapValue), map_entries);
         if (fds[Source] < 0) return "source_map";
-        fds[Target] = map(BPF_MAP_TYPE_SOCKHASH, sizeof(u64), sizeof(u32), entries);
+        fds[Target] = map(BPF_MAP_TYPE_SOCKHASH, sizeof(u64), sizeof(SocketMapValue), map_entries);
         if (fds[Target] < 0) return "target_map";
-        fds[State] = map(BPF_MAP_TYPE_HASH, sizeof(u64), sizeof(ebpf::HandoffState), entries);
+        fds[State] = map(BPF_MAP_TYPE_HASH, sizeof(u64), sizeof(ebpf::HandoffState), map_entries);
         if (fds[State] < 0) return "state_map";
         fds[Command] = map(BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(ebpf::HandoffCommand), 1);
         if (fds[Command] < 0) return "command_map";
         if (packet_verdict && !tunnel) {
             const long kPage = sysconf(_SC_PAGESIZE);
-            if (kPage <= 0 || entries > (1u << 25u)) {
+            range_int<0, (1LL << 25) + 1> ring_entries;
+            if (kPage <= 0 || !ring_entries.try_set(entries)) {
                 errno = EINVAL;
                 return "ring_size";
             }
             page_size = static_cast<u32>(kPage);
             ring_size = page_size;
-            while (ring_size < entries * 32ull) ring_size *= 2u;
+            const auto kRingBytes = ring_entries.scaled_by<32>();
+            while (ring_size < kRingBytes.value()) ring_size *= 2u;
             fds[Ring] = map(BPF_MAP_TYPE_RINGBUF, 0, 0, ring_size);
             if (fds[Ring] < 0) return "ring_map";
             consumer = mmap(nullptr, page_size, PROT_READ | PROT_WRITE, MAP_SHARED, fds[Ring], 0);
@@ -215,26 +241,30 @@ struct EbpfHandoffKernel {
     }
     // Call before an HTTP request can cause any upstream response. The target
     // map has no receive programs; only the source inherits parser/verdict.
-    bool enroll(int source,
-                int target,
-                u64& source_cookie,
-                u64& target_cookie,
-                u32 connection_id = 0,
-                u32 generation = 0) {
-        if (!cookie(source, source_cookie) || !cookie(target, target_cookie)) return false;
+    [[nodiscard]] bool enroll(int source,
+                              int target,
+                              u64* source_cookie,
+                              u64* target_cookie,
+                              i64 connection_id = 0,
+                              i64 generation = 0) {
         ebpf::HandoffState state{};
-        state.target_cookie = target_cookie;
-        state.connection_id = connection_id;
-        state.generation = generation;
-        const u32 kTarget = static_cast<u32>(target), kSource = static_cast<u32>(source);
-        if (!update(fds[Target], &target_cookie, &kTarget, BPF_NOEXIST)) return false;
-        if (!update(fds[State], &source_cookie, &state, BPF_NOEXIST)) {
-            remove(fds[Target], &target_cookie);
+        if (!source_cookie || !target_cookie ||
+            !range_int{connection_id}.to(&state.connection_id) ||
+            !range_int{generation}.to(&state.generation)) {
+            errno = EINVAL;
             return false;
         }
-        if (!update(fds[Source], &source_cookie, &kSource, BPF_NOEXIST)) {
-            remove(fds[State], &source_cookie);
-            remove(fds[Target], &target_cookie);
+        if (!cookie(source, *source_cookie) || !cookie(target, *target_cookie)) return false;
+        state.target_cookie = *target_cookie;
+        const u32 kTarget = static_cast<u32>(target), kSource = static_cast<u32>(source);
+        if (!update(fds[Target], target_cookie, &kTarget, BPF_NOEXIST)) return false;
+        if (!update(fds[State], source_cookie, &state, BPF_NOEXIST)) {
+            remove(fds[Target], target_cookie);
+            return false;
+        }
+        if (!update(fds[Source], source_cookie, &kSource, BPF_NOEXIST)) {
+            remove(fds[State], source_cookie);
+            remove(fds[Target], target_cookie);
             return false;
         }
         return true;
@@ -246,23 +276,27 @@ struct EbpfHandoffKernel {
         attr.value = reinterpret_cast<uintptr_t>(&out);
         return call(BPF_MAP_LOOKUP_ELEM, attr) == 0;
     }
-    Result commit(u64 source_cookie, u32 copied_and_sent, u32 remaining) {
-        if (!remaining || remaining > ebpf::kHandoffBudgetMask) return Result::Error;
+    [[nodiscard]] Result commit(u64 source_cookie, i64 copied_and_sent, i64 remaining) {
+        range_int<0, 1LL << 32> copied_bytes;
+        range_int<1, ebpf::kHandoffBudgetMask + 1LL> budget;
+        if (!copied_bytes.try_set(copied_and_sent) || !budget.try_set(remaining))
+            return Result::Error;
         ebpf::HandoffState state{};
         if (!inspect(source_cookie, state) || state.failed) return Result::Error;
-        const u32 kPhase = static_cast<u32>(state.control >> 32u);
-        if ((kPhase != 0 && kPhase != ebpf::kHandoffOwned) ||
-            static_cast<u32>(state.control) != copied_and_sent)
+        const u64 kPhase = state.control >> 32u;
+        const u64 kPassedBytes = state.control & ((1ULL << 32u) - 1);
+        if ((kPhase != 0 && kPhase != ebpf::kHandoffOwned) || kPassedBytes != copied_bytes.to_u64())
             return Result::Retry;
         const ebpf::HandoffCommand kCommand{
             source_cookie,
             state.control,
-            (static_cast<u64>(ebpf::kHandoffOwned | remaining) << 32u) | copied_and_sent};
+            ((ebpf::kHandoffOwned | budget.to_u64()) << 32u) | copied_bytes.to_u64()};
         return run_command(kCommand);
     }
-    Result publish_limit(u64 source_cookie, u32 absolute_end) {
-        if (!absolute_end) return Result::Error;
-        const ebpf::HandoffCommand kCommand{source_cookie, ~u64{0}, absolute_end};
+    [[nodiscard]] Result publish_limit(u64 source_cookie, i64 absolute_end) {
+        range_int<1, 1LL << 32> limit;
+        if (!limit.try_set(absolute_end)) return Result::Error;
+        const ebpf::HandoffCommand kCommand{source_cookie, ~u64{0}, limit.to_u64()};
         return run_command(kCommand);
     }
     Result run_command(const ebpf::HandoffCommand& command) {

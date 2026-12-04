@@ -44,7 +44,7 @@ TEST(websocket_upgrade_admission, parser_truncated_header_block_is_not_admitted)
         "GET /ws HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\n"
         "Upgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
         "Sec-WebSocket-Version: 13\r\n\r\n";
-    u32 offers_len = 0;
+    i64 offers_len = 0;
     REQUIRE(ws_prepare_handshake(reinterpret_cast<const u8*>(kRequest),
                                  sizeof(kRequest) - 1,
                                  storage,
@@ -90,7 +90,7 @@ TEST(websocket_upgrade_admission, opening_request_uses_rfc_accept_and_canonical_
         "Sec-WebSocket-Key: \tdGhlIHNhbXBsZSBub25jZQ== \t\r\n"
         "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: chat, superchat\r\n\r\n";
     u8 storage[SlicePool::kSliceSize]{};
-    u32 offers_len = 0;
+    i64 offers_len = 0;
     CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(kRequest),
                                static_cast<u32>(sizeof(kRequest) - 1),
                                storage,
@@ -108,12 +108,59 @@ TEST(websocket_upgrade_admission, opening_request_uses_rfc_accept_and_canonical_
                        "Sec-WebSocket-Protocol: chat\r\n\r\n",
                        &response));
     CHECK(ws_handshake_response_matches(response, storage, offers_len));
+    CHECK_FALSE(ws_handshake_response_matches(response, storage, -1));
+    CHECK_FALSE(ws_handshake_response_matches(response, storage, 1LL << 32));
     REQUIRE(
         parse_response("HTTP/1.1 101 Switching Protocols\r\n"
                        "Upgrade: websocket\r\nConnection: keep-alive, Upgrade\r\n"
                        "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
                        &response));
     CHECK(ws_handshake_response_matches(response, storage, offers_len));
+}
+
+TEST(websocket_upgrade_admission, accept_encoding_respects_exact_storage_capacity) {
+    static constexpr char kRequest[] =
+        "GET /ws HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    u8 storage[30]{};
+    storage[29] = 0x7f;
+    i64 offers_len = 99;
+    CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(kRequest),
+                               sizeof(kRequest) - 1,
+                               storage,
+                               29,
+                               &offers_len) == WsHandshakeRequestResult::Ready);
+    CHECK_EQ(offers_len, 0u);
+    CHECK(memcmp(storage, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", 28) == 0);
+    CHECK_EQ(storage[28], 0u);
+    CHECK_EQ(storage[29], 0x7f);
+    CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(kRequest),
+                               sizeof(kRequest) - 1,
+                               storage,
+                               28,
+                               &offers_len) == WsHandshakeRequestResult::BadRequest);
+    CHECK_EQ(storage[29], 0x7f);
+}
+
+TEST(websocket_upgrade_admission, rejects_negative_handshake_spans_without_writes) {
+    static constexpr char kRequest[] =
+        "GET /ws HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    u8 storage[32]{};
+    storage[0] = 0x7f;
+    i64 offers_len = 99;
+    CHECK(ws_prepare_handshake(
+              reinterpret_cast<const u8*>(kRequest), -1, storage, sizeof(storage), &offers_len) ==
+          WsHandshakeRequestResult::BadRequest);
+    CHECK_EQ(offers_len, 99);
+    CHECK_EQ(storage[0], 0x7f);
+    CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(kRequest),
+                               sizeof(kRequest) - 1,
+                               storage,
+                               -1,
+                               &offers_len) == WsHandshakeRequestResult::BadRequest);
+    CHECK_EQ(offers_len, 99);
+    CHECK_EQ(storage[0], 0x7f);
 }
 
 TEST(websocket_upgrade_admission, required_subprotocol_constrains_both_handshake_peers) {
@@ -123,7 +170,7 @@ TEST(websocket_upgrade_admission, required_subprotocol_constrains_both_handshake
         "Sec-WebSocket-Protocol: old\r\nsEc-WeBsOcKeT-pRoToCoL:\tchat, other \t\r\n\r\n";
     const Str required = lit_str("chat");
     u8 storage[SlicePool::kSliceSize]{};
-    u32 offers_len = 0;
+    i64 offers_len = 0;
     REQUIRE(ws_prepare_handshake(reinterpret_cast<const u8*>(kRequest),
                                  sizeof(kRequest) - 1,
                                  storage,
@@ -179,7 +226,7 @@ TEST(websocket_upgrade_admission, required_subprotocol_constrains_both_handshake
     u8 request[1024];
     memcpy(request, kRequest, sizeof(kRequest) - 1);
     memcpy(request + sizeof(kRequest) - 1, kTail, sizeof(kTail) - 1);
-    const u32 header = ws_restrict_subprotocol(
+    const i64 header = ws_restrict_subprotocol(
         request, sizeof(kRequest) - 1, sizeof(kRequest) + sizeof(kTail) - 2, required);
     REQUIRE(header != 0);
     CHECK(memcmp(request + header, kTail, sizeof(kTail) - 1) == 0);
@@ -190,7 +237,7 @@ TEST(websocket_upgrade_admission, required_subprotocol_constrains_both_handshake
     u32 count = 0;
     for (u32 i = 0; i < parsed.header_count; i++) {
         if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
-                                    parsed.headers[i].name.len,
+                                    parsed.headers[i].name.len.value(),
                                     "sec-websocket-protocol",
                                     22))
             continue;
@@ -257,7 +304,7 @@ TEST(websocket_upgrade_admission, opening_request_shape_and_protocol_tokens_fail
     };
     u8 storage[SlicePool::kSliceSize]{};
     for (const char* request : invalid) {
-        u32 offers_len = 0;
+        i64 offers_len = 0;
         CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(request),
                                    static_cast<u32>(strlen(request)),
                                    storage,
@@ -268,7 +315,7 @@ TEST(websocket_upgrade_admission, opening_request_shape_and_protocol_tokens_fail
         "GET /ws HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
         "Sec-WebSocket-Version: 12\r\n\r\n";
-    u32 offers_len = 0;
+    i64 offers_len = 0;
     CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(kWrongVersion),
                                sizeof(kWrongVersion) - 1,
                                nullptr,
@@ -299,7 +346,7 @@ TEST(websocket_upgrade_admission, response_requires_matching_accept_and_offered_
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
         "Sec-WebSocket-Protocol: chat\r\n\r\n";
     u8 storage[SlicePool::kSliceSize]{};
-    u32 offers_len = 0;
+    i64 offers_len = 0;
     REQUIRE(ws_prepare_handshake(reinterpret_cast<const u8*>(kRequest),
                                  sizeof(kRequest) - 1,
                                  storage,
@@ -346,7 +393,7 @@ TEST(websocket_upgrade_admission, near_slice_capacity_offer_is_stored_without_a_
     memcpy(request + prefix_len + token_len, kSuffix, suffix_len);
     const u32 header_len = prefix_len + token_len + suffix_len;
     u8 storage[SlicePool::kSliceSize]{};
-    u32 offers_len = 0;
+    i64 offers_len = 0;
     CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(request),
                                header_len,
                                storage,
@@ -436,7 +483,7 @@ TEST(websocket_upgrade_admission, required_protocol_rejects_before_allocation_an
     loop.close_conn(*conn);
     conn = loop.alloc_conn();
     REQUIRE(conn != nullptr);
-    CHECK_EQ(conn->ws_subprotocol.len, 0u);
+    CHECK_EQ(conn->ws_subprotocol.len.value(), 0u);
     CHECK_EQ(conn->ws_subprotocol.ptr, nullptr);
     loop.close_conn(*conn);
 }
@@ -565,4 +612,62 @@ TEST(websocket_upgrade_admission, validated_101_pending_send_close_retires_owned
 
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
+}
+
+TEST(websocket_upgrade_admission, strip_extensions_preserves_coalesced_frame_and_lengths) {
+    SmallLoop loop;
+    loop.setup();
+    Connection* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    static constexpr char kHeader[] =
+        "GET / HTTP/1.1\r\nHost: test\r\nSec-WebSocket-Extensions: one\r\n"
+        "sEc-WebSocket-Extensions: two\r\nOther: kept\r\n\r\n";
+    static constexpr char kExpected[] = "GET / HTTP/1.1\r\nHost: test\r\nOther: kept\r\n\r\n";
+    static constexpr char kFrame[] = "\x81\x1aSec-WebSocket-Extensions: payload";
+    REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kHeader), sizeof(kHeader) - 1),
+               sizeof(kHeader) - 1);
+    REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kFrame), sizeof(kFrame) - 1),
+               sizeof(kFrame) - 1);
+    conn->req_header_end = sizeof(kHeader) - 1;
+    conn->req_initial_send_len = sizeof(kHeader) + sizeof(kFrame) - 2;
+    strip_ws_extensions(*conn);
+    CHECK_EQ(conn->req_header_end, sizeof(kExpected) - 1);
+    CHECK_EQ(conn->recv_buf.len(), sizeof(kExpected) + sizeof(kFrame) - 2);
+    CHECK_EQ(conn->req_initial_send_len, sizeof(kExpected) + sizeof(kFrame) - 2);
+    CHECK(memcmp(conn->recv_buf.data(), kExpected, sizeof(kExpected) - 1) == 0);
+    CHECK(memcmp(conn->recv_buf.data() + sizeof(kExpected) - 1, kFrame, sizeof(kFrame) - 1) == 0);
+}
+
+TEST(websocket_upgrade_admission, strip_extensions_never_consumes_beyond_header_limit) {
+    SmallLoop loop;
+    loop.setup();
+    Connection* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    static constexpr char kBytes[] =
+        "Sec-WebSocket-Extensions: partial"
+        "\nopaque frame";
+    constexpr i64 kHeader = sizeof("Sec-WebSocket-Extensions: partial") - 1;
+    REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kBytes), sizeof(kBytes) - 1),
+               sizeof(kBytes) - 1);
+    conn->req_header_end = kHeader;
+    strip_ws_extensions(*conn);
+    CHECK_EQ(conn->req_header_end, kHeader);
+    CHECK_EQ(conn->recv_buf.len(), sizeof(kBytes) - 1);
+    CHECK(memcmp(conn->recv_buf.data(), kBytes, sizeof(kBytes) - 1) == 0);
+}
+
+TEST(websocket_upgrade_admission, request_policy_rejection_closes_after_send_failure) {
+    for (bool backend_closes : {false, true}) {
+        SmallLoop loop;
+        loop.setup();
+        loop.backend.fail_send = true;
+        loop.close_on_failed_send = backend_closes;
+        Connection* conn = loop.alloc_conn();
+        REQUIRE(conn != nullptr);
+        conn->fd = 123;
+        reject_request_policy(&loop, *conn);
+        CHECK_EQ(loop.send_submit_attempts, 1u);
+        CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
+        CHECK_EQ(conn->fd, -1);
+    }
 }

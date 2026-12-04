@@ -47,8 +47,8 @@ struct PrintBuf {
 
     void flush();
     void put(char c);
-    void put_str(const char* s, u32 n);
-    void put_str(Str s) { put_str(s.ptr, s.len); }
+    void put_str(const char* s, i64 n);
+    void put_str(Str s) { put_str(s.ptr, s.len.value()); }
     void put_cstr(const char* s);
     void put_u32(u32 val);
     void put_i32(i32 val);

@@ -1,7 +1,9 @@
 #include "rut/runtime/ws_extensions.h"
 
 #include "rut/common/http_header_validation.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
+#include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_parser.h"
 
 #include <string.h>
@@ -10,51 +12,56 @@ namespace rut {
 namespace {
 struct Value {
     bool present = false;
-    u32 number = 0;
+    range_int<0, 100> number;
     bool decimal = true;
-    u32 digits = 0;
+    i64 digits = 0;
     bool leading_zero = false;
 };
 struct Cursor {
     Str value;
-    u32 offset = 0;
+    i64 offset = 0;
     void whitespace() {
-        while (offset < value.len && (value.ptr[offset] == ' ' || value.ptr[offset] == '\t'))
+        while (offset < value.len.value() &&
+               (value.ptr[offset] == ' ' || value.ptr[offset] == '\t'))
             ++offset;
     }
-    Str token() {
-        const u32 kStart = offset;
-        while (offset < value.len && is_http_tchar(static_cast<u8>(value.ptr[offset]))) ++offset;
-        return {value.ptr + static_cast<i64>(kStart),
-                static_cast<u32>(static_cast<i64>(offset) - static_cast<i64>(kStart))};
+    [[nodiscard]] Str token() {
+        const i64 kStart = offset;
+        while (offset < value.len.value() && is_http_tchar(byte_value(value.ptr[offset]))) ++offset;
+        return value.slice(kStart, offset);
     }
-    bool parameter_value(Value& result) {
+    [[nodiscard]] bool parameter_value(Value& result) {
         result.present = true;
-        if (offset >= value.len) return false;
+        if (offset >= value.len.value()) return false;
         const bool kQuoted = value.ptr[offset] == '"';
         if (kQuoted) ++offset;
         bool closed = !kQuoted;
-        while (offset < value.len) {
-            u8 byte = static_cast<u8>(value.ptr[offset]);
+        while (offset < value.len.value()) {
+            u8 byte = byte_value(value.ptr[offset]);
             if (kQuoted && byte == '"') {
                 ++offset;
                 closed = true;
                 break;
             }
             if (kQuoted && byte == '\\') {
-                if (++offset == value.len) return false;
-                byte = static_cast<u8>(value.ptr[offset]);
+                if (++offset == value.len.value()) return false;
+                byte = byte_value(value.ptr[offset]);
             } else if (!kQuoted && !is_http_tchar(byte)) {
                 break;
             }
             // RFC 6455 requires the unescaped quoted value to be a token too.
             if (!is_http_tchar(byte)) return false;
             if (result.digits == 0) result.leading_zero = byte == '0';
-            if (byte < '0' || byte > '9' || result.digits >= 2)
+            if (byte < '0' || byte > '9' || result.digits >= 2) {
                 result.decimal = false;
-            else
-                result.number = static_cast<u32>(static_cast<i64>(result.number) * 10 +
-                                                 static_cast<i64>(byte) - '0');
+            } else {
+                range_int<0, 10> digit;
+                range_int<0, 10> prefix;
+                if (!digit.try_set((range_int{byte} - range_constant<'0'>()).value()) ||
+                    !prefix.try_set(result.number.value()))
+                    return false;
+                result.number = prefix.scaled_by<10>() + digit;
+            }
             ++result.digits;
             ++offset;
         }
@@ -62,72 +69,74 @@ struct Cursor {
     }
 };
 
-bool window(const Value& value) {
-    return value.present && value.decimal && !value.leading_zero && value.number >= 8 &&
-           value.number <= 15;
+[[nodiscard]] u8 window_bits(const Value& value) {
+    range_int<8, 16> window;
+    if (!value.present || !value.decimal || value.leading_zero ||
+        !window.try_set(value.number.value()))
+        return 0;
+    return window.to<u8>();
 }
 
-bool parse(const Header* headers, u32 count, bool response, WsDeflateAgreement* agreement) {
-    if (!agreement || count > kMaxHeaders || (!headers && count)) return false;
+[[nodiscard]] bool parse(const Header* headers,
+                         i64 count,
+                         bool response,
+                         WsDeflateAgreement* agreement) {
+    if (!agreement || count < 0 || count > kMaxHeaders || (!headers && count)) return false;
     *agreement = {};
     WsDeflateAgreement selected{};
-    u32 selections = 0;
-    for (u32 i = 0; i < count; ++i) {
+    for (i64 i = 0; i < count; ++i) {
         const auto& header = headers[i];
         if (!header.name.ptr ||
             !http_header_name_eq_ci(
-                header.name.ptr, header.name.len, "sec-websocket-extensions", 24))
+                header.name.ptr, header.name.len.value(), "sec-websocket-extensions", 24))
             continue;
-        if (!header.value.ptr && header.value.len) return false;
+        if (!header.value.ptr && header.value.len.value()) return false;
         Cursor cursor{header.value};
         cursor.whitespace();
-        while (cursor.offset < cursor.value.len) {
+        while (cursor.offset < cursor.value.len.value()) {
             const Str kName = cursor.token();
-            if (kName.len == 0) return false;
+            if (kName.len.value() == 0) return false;
             const bool kDeflate = kName.eq(lit_str("permessage-deflate"));
             bool supported = kDeflate;
             WsDeflateAgreement candidate{};
-            u32 seen = 0;
             cursor.whitespace();
-            while (cursor.offset < cursor.value.len && cursor.value.ptr[cursor.offset] == ';') {
+            while (cursor.offset < cursor.value.len.value() &&
+                   cursor.value.ptr[cursor.offset] == ';') {
                 ++cursor.offset;
                 cursor.whitespace();
                 const Str kParameter = cursor.token();
-                if (!kParameter.len) return false;
+                if (!kParameter.len.value()) return false;
                 cursor.whitespace();
                 Value value{};
-                if (cursor.offset < cursor.value.len && cursor.value.ptr[cursor.offset] == '=') {
+                if (cursor.offset < cursor.value.len.value() &&
+                    cursor.value.ptr[cursor.offset] == '=') {
                     ++cursor.offset;
                     cursor.whitespace();
                     if (!cursor.parameter_value(value)) return false;
                     cursor.whitespace();
                 }
-                u32 bit = 0;
                 if (kParameter.eq(lit_str("server_no_context_takeover"))) {
-                    bit = 1;
+                    supported &= !candidate.server_no_context_takeover && !value.present;
                     candidate.server_no_context_takeover = true;
-                    supported &= !value.present;
                 } else if (kParameter.eq(lit_str("client_no_context_takeover"))) {
-                    bit = 2;
+                    supported &= !candidate.client_no_context_takeover && !value.present;
                     candidate.client_no_context_takeover = true;
-                    supported &= !value.present;
                 } else if (kParameter.eq(lit_str("server_max_window_bits"))) {
-                    bit = 4;
+                    const u8 bits = window_bits(value);
+                    supported &= !candidate.server_window_present && bits != 0;
                     candidate.server_window_present = true;
-                    supported &= window(value);
-                    if (window(value)) candidate.server_window = static_cast<u8>(value.number);
+                    if (bits != 0) candidate.server_window = bits;
                 } else if (kParameter.eq(lit_str("client_max_window_bits"))) {
-                    bit = 8;
+                    const u8 bits = window_bits(value);
+                    supported &= !candidate.client_window_present &&
+                                 ((!response && !value.present) || bits != 0);
                     candidate.client_window_present = true;
-                    supported &= (!response && !value.present) || window(value);
-                    if (window(value)) candidate.client_window = static_cast<u8>(value.number);
+                    if (bits != 0) candidate.client_window = bits;
                 } else {
                     supported = false;
                 }
-                if (seen & bit) supported = false;
-                seen |= bit;
             }
-            if (response && (!supported || ++selections != 1)) return false;
+            if (response && (!supported || selected.enabled)) return false;
             if (supported && !selected.enabled) {
                 candidate.enabled = true;
                 if (!response) {
@@ -137,11 +146,11 @@ bool parse(const Header* headers, u32 count, bool response, WsDeflateAgreement* 
                 }
                 selected = candidate;
             }
-            if (cursor.offset == cursor.value.len) break;
+            if (cursor.offset == cursor.value.len.value()) break;
             if (cursor.value.ptr[cursor.offset] != ',') return false;
             ++cursor.offset;
             cursor.whitespace();
-            if (cursor.offset == cursor.value.len) return false;
+            if (cursor.offset == cursor.value.len.value()) return false;
         }
     }
     *agreement = selected;
@@ -149,30 +158,26 @@ bool parse(const Header* headers, u32 count, bool response, WsDeflateAgreement* 
 }
 }  // namespace
 
-bool ws_select_deflate_offer(const Header* headers, u32 count, WsDeflateAgreement* agreement) {
+bool ws_select_deflate_offer(const Header* headers, i64 count, WsDeflateAgreement* agreement) {
     return parse(headers, count, false, agreement);
 }
-bool ws_accept_deflate_response(const Header* headers, u32 count, WsDeflateAgreement* agreement) {
+bool ws_accept_deflate_response(const Header* headers, i64 count, WsDeflateAgreement* agreement) {
     return parse(headers, count, true, agreement);
 }
 
-u32 ws_format_deflate_agreement(const WsDeflateAgreement& agreement, char* output, u32 capacity) {
-    if (!agreement.enabled || !output || agreement.server_window < 8 ||
+i64 ws_format_deflate_agreement(const WsDeflateAgreement& agreement, char* output, i64 capacity) {
+    if (!agreement.enabled || !output || capacity < 0 || agreement.server_window < 8 ||
         agreement.server_window > 15 || agreement.client_window < 8 || agreement.client_window > 15)
         return 0;
-    u32 written = 0;
-    auto append = [&](Str text) {
-        if (static_cast<i64>(text.len) > static_cast<i64>(capacity) - static_cast<i64>(written))
-            return false;
-        for (u32 i = 0; i < text.len; ++i) {
-            output[static_cast<i64>(written)] = text.ptr[i];
-            written = static_cast<u32>(static_cast<i64>(written) + 1);
-        }
+    i64 written = 0;
+    auto append = [&] [[nodiscard]] (Str text) {
+        if (text.len.value() > capacity - written) return false;
+        memcpy(output + written, text.ptr, text.len.to_u64());
+        written += text.len.value();
         return true;
     };
-    auto number = [&](u8 value) {
-        const char kDigits[] = {static_cast<char>('0' + value / 10),
-                                static_cast<char>('0' + value % 10)};
+    auto number = [&] [[nodiscard]] (u8 value) {
+        const char kDigits[] = {last_decimal_digit(value / 10), last_decimal_digit(value)};
         return append(value >= 10 ? Str{kDigits, 2} : Str{kDigits + 1, 1});
     };
     if (!append(lit_str("permessage-deflate"))) return 0;
@@ -190,105 +195,96 @@ u32 ws_format_deflate_agreement(const WsDeflateAgreement& agreement, char* outpu
 }
 
 namespace {
-u32 line_end(const u8* buffer, u32 start, u32 header_len) {
-    for (u32 i = start; static_cast<i64>(i) + 1 < static_cast<i64>(header_len); ++i)
-        if (buffer[i] == '\r' && buffer[static_cast<i64>(i) + 1] == '\n') return i;
+[[nodiscard]] i64 line_end(const u8* buffer, i64 start, i64 header_len) {
+    for (i64 i = start; i < header_len - 1; ++i)
+        if (buffer[i] == '\r' && buffer[i + 1] == '\n') return i;
     return header_len;
 }
-bool field_is(const u8* buffer, u32 start, u32 end, Str name, u32* colon = nullptr) {
-    u32 pos = start;
+[[nodiscard]] bool field_is(const u8* buffer, i64 start, i64 end, Str name, i64* colon = nullptr) {
+    i64 pos = start;
     while (pos < end && buffer[pos] != ':') ++pos;
     if (colon) *colon = pos;
-    return pos < end &&
-           http_header_name_eq_ci(reinterpret_cast<const char*>(buffer + static_cast<i64>(start)),
-                                  static_cast<u32>(static_cast<i64>(pos) - static_cast<i64>(start)),
+    return pos < end && pos - start == name.len.value() &&
+           http_header_name_eq_ci(reinterpret_cast<const char*>(buffer + start),
+                                  name.len.value(),
                                   name.ptr,
-                                  name.len);
+                                  name.len.value());
 }
 }  // namespace
 
-u32 ws_rewrite_extensions(
-    u8* buffer, u32 header_len, u32 total_len, u32 capacity, Str extension_value) {
-    if (!buffer || header_len < 4 || total_len < header_len || total_len > capacity ||
-        (!extension_value.ptr && extension_value.len) ||
-        memcmp(buffer + static_cast<i64>(header_len) - 4, "\r\n\r\n", 4) != 0)
+i64 ws_rewrite_extensions(
+    u8* buffer, i64 header_len, i64 total_len, i64 capacity, Str extension_value) {
+    if (!buffer || header_len < 4 || header_len > total_len || total_len > capacity ||
+        (!extension_value.ptr && extension_value.len.value()))
         return 0;
-    for (u32 i = 0; i < extension_value.len; ++i) {
-        const u8 kByte = static_cast<u8>(extension_value.ptr[i]);
-        if (kByte < 0x20 || kByte >= 0x7f) return 0;
-    }
-    const u32 kFirstEnd = line_end(buffer, 0, header_len);
-    if (kFirstEnd == header_len || kFirstEnd == 0) return 0;
-    u32 removed = 0;
-    for (u32 pos = static_cast<u32>(static_cast<i64>(kFirstEnd) + 2);
-         static_cast<i64>(pos) < static_cast<i64>(header_len) - 2;) {
-        const u32 kEnd = line_end(buffer, pos, header_len);
-        if (kEnd == header_len || kEnd == pos) return 0;
-        if (field_is(buffer, pos, kEnd, lit_str("sec-websocket-extensions")))
-            removed = static_cast<u32>(static_cast<i64>(removed) + static_cast<i64>(kEnd) + 2 -
-                                       static_cast<i64>(pos));
-        pos = static_cast<u32>(static_cast<i64>(kEnd) + 2);
+    if (memcmp(buffer + (header_len - 4), "\r\n\r\n", 4) != 0) return 0;
+    const i64 fields_end = header_len - 2;
+    const i64 first_end = line_end(buffer, 0, header_len);
+    if (first_end == header_len || first_end == 0) return 0;
+    const i64 first_field = first_end + 2;
+    i64 removed = 0;
+    for (i64 pos = first_field; pos < fields_end;) {
+        const i64 end = line_end(buffer, pos, header_len);
+        if (end == header_len || end == pos) return 0;
+        const i64 next = end + 2;
+        if (field_is(buffer, pos, end, lit_str("sec-websocket-extensions"))) removed += next - pos;
+        pos = next;
     }
     constexpr Str kPrefix = lit_str("Sec-WebSocket-Extensions: ");
-    const i64 added = extension_value.len ? static_cast<i64>(kPrefix.len) +
-                                                static_cast<i64>(extension_value.len) + 2
-                                          : 0;
-    const i64 new_header_wide = static_cast<i64>(header_len) - static_cast<i64>(removed) + added;
-    if (new_header_wide < 0 ||
-        new_header_wide + static_cast<i64>(total_len) - static_cast<i64>(header_len) >
-            static_cast<i64>(capacity))
-        return 0;
-    const u64 kNewHeader = static_cast<u64>(new_header_wide);
-    u32 written = static_cast<u32>(static_cast<i64>(kFirstEnd) + 2);
-    for (u32 pos = static_cast<u32>(static_cast<i64>(kFirstEnd) + 2);
-         static_cast<i64>(pos) < static_cast<i64>(header_len) - 2;) {
-        const u32 kEnd = line_end(buffer, pos, header_len);
-        if (!field_is(buffer, pos, kEnd, lit_str("sec-websocket-extensions"))) {
-            const u32 line_size =
-                static_cast<u32>(static_cast<i64>(kEnd) + 2 - static_cast<i64>(pos));
-            memmove(buffer + static_cast<i64>(written), buffer + static_cast<i64>(pos), line_size);
-            written = static_cast<u32>(static_cast<i64>(written) + static_cast<i64>(line_size));
+    // Each removed byte belongs to a distinct scanned field in this header.
+    const i64 retained_header = header_len - removed;
+    const i64 tail_length = total_len - header_len;
+    const i64 available = capacity - tail_length - retained_header;
+    const i64 overhead = extension_value.len.value() ? kPrefix.len.value() + 2 : 0;
+    if (overhead > available || extension_value.len.value() > available - overhead) return 0;
+    for (i64 i = 0; i < extension_value.len.value(); ++i) {
+        const u8 kByte = byte_value(extension_value.ptr[i]);
+        if (kByte < 0x20 || kByte >= 0x7f) return 0;
+    }
+    const i64 new_header_len = retained_header + overhead + extension_value.len.value();
+    i64 written = first_field;
+    for (i64 pos = first_field; pos < fields_end;) {
+        const i64 end = line_end(buffer, pos, header_len);
+        const i64 next = end + 2;
+        if (!field_is(buffer, pos, end, lit_str("sec-websocket-extensions"))) {
+            const i64 line_size = next - pos;
+            memmove(buffer + written, buffer + pos, line_size);
+            written += line_size;
         }
-        pos = static_cast<u32>(static_cast<i64>(kEnd) + 2);
+        pos = next;
     }
     // Shift the tail after scanning the old header; shrinking must not destroy
     // fields still being read, and growing must not overwrite early frame bytes.
-    memmove(buffer + static_cast<i64>(kNewHeader),
-            buffer + static_cast<i64>(header_len),
-            static_cast<u32>(static_cast<i64>(total_len) - static_cast<i64>(header_len)));
-    if (extension_value.len) {
-        memcpy(buffer + static_cast<i64>(written), kPrefix.ptr, kPrefix.len);
-        written = static_cast<u32>(static_cast<i64>(written) + static_cast<i64>(kPrefix.len));
-        memcpy(buffer + static_cast<i64>(written), extension_value.ptr, extension_value.len);
-        written =
-            static_cast<u32>(static_cast<i64>(written) + static_cast<i64>(extension_value.len));
-        memcpy(buffer + static_cast<i64>(written), "\r\n", 2);
-        written = static_cast<u32>(static_cast<i64>(written) + 2);
+    memmove(buffer + new_header_len, buffer + header_len, tail_length);
+    if (extension_value.len.value()) {
+        memcpy(buffer + written, kPrefix.ptr, kPrefix.len.to_u64());
+        written += kPrefix.len.value();
+        memcpy(buffer + written, extension_value.ptr, extension_value.len.to_u64());
+        written += extension_value.len.value();
+        memcpy(buffer + written, "\r\n", 2);
+        written += 2;
     }
-    memcpy(buffer + static_cast<i64>(written), "\r\n", 2);
-    return static_cast<u32>(kNewHeader);
+    memcpy(buffer + written, "\r\n", 2);
+    return new_header_len;
 }
 
-Str ws_selected_subprotocol(const u8* header, u32 header_len) {
+Str ws_selected_subprotocol(const u8* header, i64 header_len) {
     if (!header || header_len < 4) return {};
-    const u32 kFirstEnd = line_end(header, 0, header_len);
-    if (kFirstEnd == header_len) return {};
-    for (u32 pos = static_cast<u32>(static_cast<i64>(kFirstEnd) + 2);
-         static_cast<i64>(pos) < static_cast<i64>(header_len) - 2;) {
-        const u32 kEnd = line_end(header, pos, header_len);
-        if (kEnd == header_len || kEnd == pos) return {};
-        u32 colon = 0;
-        if (field_is(header, pos, kEnd, lit_str("sec-websocket-protocol"), &colon)) {
-            u32 start = static_cast<u32>(static_cast<i64>(colon) + 1);
-            u32 end = kEnd;
+    const i64 fields_end = header_len - 2;
+    const i64 first_end = line_end(header, 0, header_len);
+    if (first_end == header_len) return {};
+    for (i64 pos = first_end + 2; pos < fields_end;) {
+        const i64 line_stop = line_end(header, pos, header_len);
+        if (line_stop == header_len || line_stop == pos) return {};
+        i64 colon = 0;
+        if (field_is(header, pos, line_stop, lit_str("sec-websocket-protocol"), &colon)) {
+            i64 start = colon + 1;
+            i64 end = line_stop;
             while (start < end && (header[start] == ' ' || header[start] == '\t')) ++start;
-            while (end > start && (header[static_cast<i64>(end) - 1] == ' ' ||
-                                   header[static_cast<i64>(end) - 1] == '\t'))
-                end = static_cast<u32>(static_cast<i64>(end) - 1);
-            return {reinterpret_cast<const char*>(header + static_cast<i64>(start)),
-                    static_cast<u32>(static_cast<i64>(end) - static_cast<i64>(start))};
+            while (end > start && (header[end - 1] == ' ' || header[end - 1] == '\t')) --end;
+            return {reinterpret_cast<const char*>(header + start), end - start};
         }
-        pos = static_cast<u32>(static_cast<i64>(kEnd) + 2);
+        pos = line_stop + 2;
     }
     return {};
 }

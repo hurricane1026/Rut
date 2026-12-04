@@ -27,9 +27,9 @@ char g_max_secret[4096];
 char g_max_auth[512];
 
 bool append(char* output, u32 capacity, u32& length, Str value) {
-    if (!value.ptr || value.len > capacity - length) return false;
-    __builtin_memcpy(output + length, value.ptr, value.len);
-    length += value.len;
+    if (!value.ptr || value.len.value() > capacity - length) return false;
+    __builtin_memcpy(output + length, value.ptr, value.len.value());
+    length += value.len.value();
     return true;
 }
 

@@ -1,5 +1,6 @@
 #include "rut/sim/simulate_engine.h"
 
+#include "rut/common/range_int.h"
 #include "rut/common/route_host.h"
 #include "rut/common/types.h"
 #include "rut/compiler/rir.h"
@@ -41,8 +42,9 @@ static u32 cstr_len(const char* s) {
 
 static void copy_cstr(char* dst, u32 dst_size, const char* src) {
     if (dst_size == 0) return;
+    const auto kLimit = range_int(dst_size) - range_int<1, 2>{};
     u32 i = 0;
-    while (i + 1 < dst_size && src[i]) {
+    while (i < kLimit.value() && src[i]) {
         dst[i] = src[i];
         i++;
     }
@@ -60,14 +62,15 @@ static bool streq(const char* a, const char* b) {
 
 static bool parse_u32_token(const char* s, u32 len, u32* out) {
     if (len == 0) return false;
-    u32 v = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> v;
     for (u32 i = 0; i < len; i++) {
         if (s[i] < '0' || s[i] > '9') return false;
-        const u32 digit = static_cast<u32>(s[i] - '0');
-        if (v > (static_cast<u32>(-1) - digit) / 10) return false;
-        v = v * 10 + digit;
+        range_int<0, 10> digit;
+        if (!digit.try_set((range_int{byte_value(s[i])} - range_int<'0', '0' + 1>{}).value()) ||
+            !v.try_set((v.scaled_by<10>() + digit).value()))
+            return false;
     }
-    *out = v;
+    *out = v.to<u32>();
     return true;
 }
 
@@ -186,30 +189,33 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
 }
 
 static bool copy_str_into_arena(MmapArena& arena, const char* src, u32 len, Str* out) {
-    char* mem = arena.alloc_array<char>(len + 1);
+    // The array count includes a terminator and must fit the Arena's u32 API.
+    const auto kCount = range_int(len) + range_int<1, 2>{};
+    u32 count;
+    if (!kCount.to(&count)) return false;
+    char* mem = arena.alloc_array<char>(count);
     if (!mem) return false;
     for (u32 i = 0; i < len; i++) mem[i] = src[i];
     mem[len] = '\0';
     out->ptr = mem;
-    out->len = len;
-    return true;
+    return out->try_set_len(len);
 }
 
-static bool route_matches(const Engine::CompiledRoute& route,
-                          const char* path,
-                          u32 path_len,
-                          RouteParam* out_params = nullptr,
-                          u32* out_param_count = nullptr,
-                          u32 out_param_cap = 0,
-                          u32* out_depth = nullptr,
-                          u32* out_static_segments = nullptr,
-                          u64* out_static_mask = nullptr) {
-    u32 pi = 0;
+[[nodiscard]] static bool route_matches(const Engine::CompiledRoute& route,
+                                        const char* path,
+                                        i64 path_len,
+                                        RouteParam* out_params = nullptr,
+                                        i64* out_param_count = nullptr,
+                                        i64 out_param_cap = 0,
+                                        i64* out_depth = nullptr,
+                                        i64* out_static_segments = nullptr,
+                                        u64* out_static_mask = nullptr) {
+    i64 pi = 0;
     u32 ri = 0;
-    u32 param_count = 0;
-    u32 stored_param_count = 0;
-    u32 depth = 0;
-    u32 static_segments = 0;
+    i64 param_count = 0;
+    i64 stored_param_count = 0;
+    i64 depth = 0;
+    i64 static_segments = 0;
     u64 static_mask = 0;
     while (ri < route.pattern_len) {
         const bool kParamSegment =
@@ -220,12 +226,18 @@ static bool route_matches(const Engine::CompiledRoute& route,
             ri = name_start;
             while (ri < route.pattern_len && route.pattern[ri] != '/') ri++;
             const u32 name_len = ri - name_start;
-            const u32 param_start = pi;
+            const i64 param_start = pi;
             while (pi < path_len && path[pi] != '/' && path[pi] != '?' && path[pi] != '#') pi++;
             if (pi == param_start) return false;
             if (out_params && stored_param_count < out_param_cap) {
-                out_params[stored_param_count++] = {
-                    route.pattern + name_start, name_len, path + param_start, pi - param_start};
+                decltype(RouteParam::value_len) value_len = 0;
+                if (!range_int{pi - param_start}.to(&value_len)) return false;
+                range_int<0, kI64ExclusiveEnd> checked_param_start;
+                if (!checked_param_start.try_set(param_start)) return false;
+                out_params[stored_param_count++] = {route.pattern + range_int{name_start}.index(),
+                                                    name_len,
+                                                    path + checked_param_start.index(),
+                                                    value_len};
             }
             param_count++;
             continue;
@@ -248,22 +260,22 @@ static bool route_matches(const Engine::CompiledRoute& route,
     return true;
 }
 
-static const Engine::CompiledRoute* select_route_in_scope(const Engine& engine,
-                                                          u8 method_key,
-                                                          const char* path,
-                                                          u32 path_len,
-                                                          Str host_scope,
-                                                          bool global_scope,
-                                                          RouteParam* out_params,
-                                                          u32* out_param_count,
-                                                          u32 out_param_cap) {
+[[nodiscard]] static const Engine::CompiledRoute* select_route_in_scope(const Engine& engine,
+                                                                        u8 method_key,
+                                                                        const char* path,
+                                                                        i64 path_len,
+                                                                        Str host_scope,
+                                                                        bool global_scope,
+                                                                        RouteParam* out_params,
+                                                                        i64* out_param_count,
+                                                                        i64 out_param_cap) {
     const Engine::CompiledRoute* best = nullptr;
-    u32 best_depth = 0;
-    u32 best_static_segments = 0;
+    i64 best_depth = 0;
+    i64 best_static_segments = 0;
     u64 best_static_mask = 0;
     bool best_method_specific = false;
     RouteParam best_params[kMaxRouteParams]{};
-    u32 best_param_count = 0;
+    i64 best_param_count = 0;
 
     for (u32 i = 0; i < engine.route_count; i++) {
         const auto& route = engine.routes[i];
@@ -273,9 +285,9 @@ static const Engine::CompiledRoute* select_route_in_scope(const Engine& engine,
         if (route.method != 0 && route.method != method_key) continue;
         const bool method_specific = route.method != 0;
         RouteParam candidate_params[kMaxRouteParams]{};
-        u32 param_count = 0;
-        u32 depth = 0;
-        u32 static_segments = 0;
+        i64 param_count = 0;
+        i64 depth = 0;
+        i64 static_segments = 0;
         u64 static_mask = 0;
         if (route_matches(route,
                           path,
@@ -298,13 +310,13 @@ static const Engine::CompiledRoute* select_route_in_scope(const Engine& engine,
                 best_static_mask = static_mask;
                 best_method_specific = method_specific;
                 best_param_count = param_count < out_param_cap ? param_count : out_param_cap;
-                for (u32 j = 0; j < best_param_count; j++) best_params[j] = candidate_params[j];
+                for (i64 j = 0; j < best_param_count; j++) best_params[j] = candidate_params[j];
             }
         }
     }
     if (best) {
         if (out_params) {
-            for (u32 i = 0; i < best_param_count; i++) out_params[i] = best_params[i];
+            for (i64 i = 0; i < best_param_count; i++) out_params[i] = best_params[i];
         }
         if (out_param_count) *out_param_count = best_param_count;
         return best;
@@ -313,20 +325,20 @@ static const Engine::CompiledRoute* select_route_in_scope(const Engine& engine,
     return nullptr;
 }
 
-static const Engine::CompiledRoute* select_route(const Engine& engine,
-                                                 u8 method_key,
-                                                 const char* path,
-                                                 u32 path_len,
-                                                 Str request_host,
-                                                 RouteParam* out_params = nullptr,
-                                                 u32* out_param_count = nullptr,
-                                                 u32 out_param_cap = 0) {
+[[nodiscard]] static const Engine::CompiledRoute* select_route(const Engine& engine,
+                                                               u8 method_key,
+                                                               const char* path,
+                                                               i64 path_len,
+                                                               Str request_host,
+                                                               RouteParam* out_params = nullptr,
+                                                               i64* out_param_count = nullptr,
+                                                               i64 out_param_cap = 0) {
     if (out_param_count) *out_param_count = 0;
-    if (request_host.len != 0) {
+    if (request_host.len.value() != 0) {
         const Engine::CompiledRoute* best = nullptr;
-        u32 best_host_score = 0;
+        i64 best_host_score = 0;
         RouteParam best_params[kMaxRouteParams]{};
-        u32 best_param_count = 0;
+        i64 best_param_count = 0;
         for (u32 i = 0; i < engine.route_count; i++) {
             const auto& first = engine.routes[i];
             if (first.host_len == 0) continue;
@@ -341,10 +353,10 @@ static const Engine::CompiledRoute* select_route(const Engine& engine,
                 }
             }
             if (previously_seen) continue;
-            const u32 host_score = route_host_match_score(scope, request_host);
+            const i64 host_score = route_host_match_score(scope, request_host);
             if (host_score == 0 || host_score <= best_host_score) continue;
             RouteParam scope_params[kMaxRouteParams]{};
-            u32 scope_param_count = 0;
+            i64 scope_param_count = 0;
             const auto* scope_route = select_route_in_scope(engine,
                                                             method_key,
                                                             path,
@@ -358,11 +370,11 @@ static const Engine::CompiledRoute* select_route(const Engine& engine,
             best = scope_route;
             best_host_score = host_score;
             best_param_count = scope_param_count;
-            for (u32 j = 0; j < best_param_count; j++) best_params[j] = scope_params[j];
+            for (i64 j = 0; j < best_param_count; j++) best_params[j] = scope_params[j];
         }
         if (best) {
             if (out_params) {
-                for (u32 i = 0; i < best_param_count; i++) out_params[i] = best_params[i];
+                for (i64 i = 0; i < best_param_count; i++) out_params[i] = best_params[i];
             }
             if (out_param_count) *out_param_count = best_param_count;
             return best;
@@ -372,9 +384,9 @@ static const Engine::CompiledRoute* select_route(const Engine& engine,
         engine, method_key, path, path_len, {}, true, out_params, out_param_count, out_param_cap);
 }
 
-static u32 visible_path_len(Str path) {
-    u32 n = 0;
-    while (n < path.len && path.ptr[n] != '?' && path.ptr[n] != '#') n++;
+[[nodiscard]] static i64 visible_path_len(Str path) {
+    i64 n = 0;
+    while (n < path.len.value() && path.ptr[n] != '?' && path.ptr[n] != '#') n++;
     return n;
 }
 
@@ -428,7 +440,8 @@ static const char* action_str(jit::HandlerAction action) {
 }
 
 static void put_str(char* buf, u32 buf_size, u32* pos, const char* s) {
-    while (*s && *pos + 1 < buf_size) buf[(*pos)++] = *s++;
+    const auto kLimit = range_int(buf_size) - range_int<1, 2>{};
+    while (*s && *pos < kLimit.value()) buf[(*pos)++] = *s++;
 }
 
 static void put_u32(char* buf, u32 buf_size, u32* pos, u32 value) {
@@ -442,7 +455,8 @@ static void put_u32(char* buf, u32 buf_size, u32* pos, u32 value) {
             value /= 10;
         }
     }
-    while (n > 0 && *pos + 1 < buf_size) buf[(*pos)++] = tmp[--n];
+    const auto kLimit = range_int(buf_size) - range_int<1, 2>{};
+    while (n > 0 && *pos < kLimit.value()) buf[(*pos)++] = tmp[--n];
 }
 
 static void put_u64(char* buf, u32 buf_size, u32* pos, u64 value) {
@@ -763,7 +777,7 @@ static Str copy_req_path_canon(const Connection& src, Connection& dst) {
     if (src.req_path_canon.ptr >= src_begin && src.req_path_canon.ptr < src_end) {
         const auto offset = static_cast<u32>(src.req_path_canon.ptr - src_begin);
         if (offset < Connection::kMaxReqPathLen) {
-            return {dst.req_path + offset, src.req_path_canon.len};
+            return {dst.req_path + offset, src.req_path_canon.len.value()};
         }
     }
     return src.req_path_canon;
@@ -971,17 +985,17 @@ bool Engine::init(const rir::Module& module,
         void* addr = jit.lookup(symbol);
         if (!addr) return fail();
 
-        if (fn.route_pattern.len >= sizeof(next_routes[0].pattern) ||
-            fn.route_host.len >= sizeof(next_routes[0].host) ||
-            (fn.route_host.len != 0 && !route_host_pattern_valid(fn.route_host)))
+        if (fn.route_pattern.len.value() >= sizeof(next_routes[0].pattern) ||
+            fn.route_host.len.value() >= sizeof(next_routes[0].host) ||
+            (fn.route_host.len.value() != 0 && !route_host_pattern_valid(fn.route_host)))
             return fail();
 
         auto& route = next_routes[next_route_count++];
         route.method = route_method_key_from_legacy_char(fn.http_method);
-        route.pattern_len = fn.route_pattern.len;
+        if (!fn.route_pattern.len.to(&route.pattern_len)) return fail();
         for (u32 j = 0; j < route.pattern_len; j++) route.pattern[j] = fn.route_pattern.ptr[j];
         route.pattern[route.pattern_len] = '\0';
-        route.host_len = static_cast<u16>(fn.route_host.len);
+        if (!fn.route_host.len.to(&route.host_len)) return fail();
         for (u32 j = 0; j < route.host_len; j++) route.host[j] = fn.route_host.ptr[j];
         route.host[route.host_len] = '\0';
         route.fn = reinterpret_cast<jit::HandlerFn>(addr);
@@ -1018,10 +1032,11 @@ SimulateResult simulate_one(Engine& engine, const CaptureEntry& entry) {
     }
 
     result.method = log_method(req.method);
-    const u32 kPathLen = visible_path_len(req.path);
-    u32 copy_len = kPathLen;
-    if (copy_len >= sizeof(result.path)) copy_len = sizeof(result.path) - 1;
-    for (u32 i = 0; i < copy_len; i++) result.path[i] = req.path.ptr[i];
+    const i64 visible_length = visible_path_len(req.path);
+    constexpr i64 kDisplayPathCapacity = sizeof(result.path) - 1;
+    const i64 copy_len =
+        visible_length < kDisplayPathCapacity ? visible_length : kDisplayPathCapacity;
+    for (i64 i = 0; i < copy_len; i++) result.path[i] = req.path.ptr[i];
     result.path[copy_len] = '\0';
 
     Connection conn;
@@ -1044,11 +1059,11 @@ SimulateResult simulate_one(Engine& engine, const CaptureEntry& entry) {
     }
 
     RouteParam route_params[kMaxRouteParams]{};
-    u32 route_param_count = 0;
+    i64 route_param_count = 0;
     const auto* route = select_route(engine,
                                      http_route_method_key(req.method),
                                      req.path.ptr,
-                                     kPathLen,
+                                     visible_length,
                                      conn.routing_host(),
                                      route_params,
                                      &route_param_count,
@@ -1078,8 +1093,13 @@ SimulateResult simulate_one(Engine& engine, const CaptureEntry& entry) {
     conn.json_arena.backend.pool = &json_pool;
     harness::HandlerExecution execution{};
     execution.init(route->fn, &conn, entry.raw_headers, entry.raw_header_len);
-    execution.frame.context.route_param_count = route_param_count;
-    for (u32 i = 0; i < route_param_count; i++)
+    decltype(execution.frame.context.route_param_count) route_param_count_u32 = 0;
+    if (!range_int{route_param_count}.to(&route_param_count_u32)) {
+        result.verdict = Verdict::Failed;
+        return result;
+    }
+    execution.frame.context.route_param_count = route_param_count_u32;
+    for (i64 i = 0; i < route_param_count; i++)
         execution.frame.context.route_params[i] = route_params[i];
 
     // Drive the handler's state machine to completion. Yields are the

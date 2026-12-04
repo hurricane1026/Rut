@@ -125,6 +125,7 @@ def test_deployment_policy(tool, root):
 
     owner_groups = 'requireGroupsForEnabledConsumers'
     check({owner_groups: True}, ok=True)
+    check({owner_groups: True}, consumers=[dict(id='alice', enabled=True)], records=[])
     check({owner_groups: True}, consumers=[alice, dict(disabled, enabled=True)], rule=owner_groups)
     check({owner_groups: False}, consumers=[alice, dict(disabled, enabled=True)], ok=True)
     check({owner_groups: 1}, rule=owner_groups)

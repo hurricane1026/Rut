@@ -2,6 +2,7 @@
 
 #include "rut/common/forward_policy_head_mode.h"
 #include "rut/common/http_header_validation.h"
+#include "rut/common/range_int.h"
 #include "rut/common/response_policy.h"
 #include "rut/common/types.h"
 
@@ -39,22 +40,24 @@ static constexpr u32 kBoundedResponseBufferBytes = 4096;
 // Body prefix eligible for downstream publication under the raw-upstream
 // buffer release rule. A terminal response flushes its received prefix; an
 // incomplete response releases only complete 4 KiB raw-header/body units.
-inline u32 bounded_response_release_target(u32 raw_header_bytes,
-                                           u32 body_received,
-                                           u32 declared_body,
-                                           bool terminal) {
-    if (body_received > declared_body) return 0;
+[[nodiscard]] inline i64 bounded_response_release_target(i64 raw_header_bytes,
+                                                         i64 body_received,
+                                                         i64 declared_body,
+                                                         bool terminal) {
+    if (raw_header_bytes < 0 || body_received < 0 || declared_body < 0 ||
+        body_received > declared_body)
+        return 0;
     if (terminal) return body_received;
-    if (static_cast<i64>(raw_header_bytes) + static_cast<i64>(body_received) > UINT32_MAX) return 0;
-    const u32 raw_total =
-        static_cast<u32>(static_cast<i64>(raw_header_bytes) + static_cast<i64>(body_received));
-    const u32 released_raw = static_cast<u32>(static_cast<i64>(raw_total) %
-                                              static_cast<i64>(kBoundedResponseBufferBytes));
-    const u32 aligned =
-        static_cast<u32>(static_cast<i64>(raw_total) - static_cast<i64>(released_raw));
-    return aligned > raw_header_bytes
-               ? static_cast<u32>(static_cast<i64>(aligned) - static_cast<i64>(raw_header_bytes))
-               : 0;
+    const auto kRawHeader = range_int{raw_header_bytes}.max(range_int<0>{});
+    const auto kBodyReceived = range_int{body_received}.max(range_int<0>{});
+    const auto kHeaderRemainder =
+        bounded_remainder<kBoundedResponseBufferBytes>(kRawHeader.to_u64());
+    const auto kBodyRemainder =
+        bounded_remainder<kBoundedResponseBufferBytes>(kBodyReceived.to_u64());
+    const i64 kRemainder =
+        (kHeaderRemainder.value() + kBodyRemainder.value()) % kBoundedResponseBufferBytes;
+    if (body_received < kRemainder) return 0;
+    return body_received - kRemainder;
 }
 
 inline bool forward_response_buffering_mode_valid(ForwardResponseBufferingMode mode) {
@@ -105,12 +108,12 @@ inline bool response_read_timeout_seconds_valid(u8 seconds) {
     return seconds >= 1 && seconds <= 63;
 }
 
-inline bool failure_policy_safe_text(Str value, u32 cap, bool allow_empty = false) {
-    if ((value.ptr == nullptr && !(allow_empty && value.len == 0)) || value.len > cap ||
-        (!allow_empty && value.len == 0))
+[[nodiscard]] inline bool failure_policy_safe_text(Str value, i64 cap, bool allow_empty = false) {
+    if (cap < 0 || (value.ptr == nullptr && !(allow_empty && value.len.value() == 0)) ||
+        value.len.value() > cap || (!allow_empty && value.len.value() == 0))
         return false;
-    for (u32 i = 0; i < value.len; i++) {
-        const u8 c = static_cast<u8>(value.ptr[i]);
+    for (i64 i = 0; i < value.len.value(); i++) {
+        const u8 c = byte_value(value.ptr[i]);
         if (c < 0x20 || c == 0x7f) return false;
     }
     return true;
@@ -119,7 +122,8 @@ inline bool failure_policy_safe_text(Str value, u32 cap, bool allow_empty = fals
 // Failure bodies are byte payloads, not header/text fields.  In particular,
 // NUL and LF are valid here; the serializer will frame them by Content-Length.
 inline bool failure_policy_safe_body(Str value) {
-    return (value.ptr != nullptr || value.len == 0) && value.len <= kMaxFailurePolicyBodyLen;
+    return (value.ptr != nullptr || value.len.value() == 0) &&
+           value.len.value() <= kMaxFailurePolicyBodyLen;
 }
 
 inline bool forward_failure_policy_spec_scalar_valid(const ForwardFailurePolicySpec& policy) {
@@ -150,7 +154,7 @@ inline bool forward_failure_policy_spec_shape_valid(const ForwardFailurePolicySp
 inline bool forward_failure_policy_spec_valid(const ForwardFailurePolicySpec& policy) {
     if (!forward_failure_policy_spec_shape_valid(policy)) return false;
     if (policy.header_order == FailurePolicyHeaderOrder::LengthTypeDateServer)
-        return policy.status_code == 503 && policy.body.len != 0;
+        return policy.status_code == 503 && policy.body.len.value() != 0;
     return policy.status_code == 502 &&
            policy.header_order == FailurePolicyHeaderOrder::Synthesized;
 }

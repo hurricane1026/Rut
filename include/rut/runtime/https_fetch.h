@@ -79,7 +79,7 @@ public:
     bool headers(ParsedResponse& response) const { return response_.headers(response); }
     u16 status() const { return state_ == State::Done ? response_.status() : 0; }
     Str unique_header(Str name) const { return response_.unique_header(name); }
-    bool start(u64 monotonic_ms, u32 timeout_ms);
+    [[nodiscard]] bool start(u64 monotonic_ms, i64 timeout_ms);
     bool set_address(Str address);
     bool set_jwks_condition(Str entity_tag);
     void advance(u64 monotonic_ms);
@@ -104,7 +104,7 @@ private:
     u32 request_len_ = 0;
     u32 sent_ = 0;
     u64 started_ = 0;
-    u32 timeout_ms_ = 0;
+    range_int<0, kI64ExclusiveEnd> timeout_ms_{};
     State state_ = State::Idle;
     BoundedJsonResponse response_{};
     bool (*step_)(HttpsFetch&) = nullptr;
@@ -123,5 +123,5 @@ private:
 bool strong_etag_valid(Str value);
 
 // Zero on invalid/failed clock. Callers fail closed on zero or time reversal.
-u64 jwt_monotonic_ms();
+[[nodiscard]] u64 jwt_monotonic_ms();
 }  // namespace rut

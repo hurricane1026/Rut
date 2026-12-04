@@ -13,12 +13,12 @@ const NativeHelperSymbol kSymbols[] = {
 }  // namespace
 
 const NativeHelperSymbol* native_helper_symbols(u32& count) {
-    count = static_cast<u32>(sizeof(kSymbols) / sizeof(kSymbols[0]));
+    count = u32{sizeof(kSymbols) / sizeof(kSymbols[0])};
     return kSymbols;
 }
 
 void* find_native_helper(Str name) {
-    if (!name.ptr || !name.len || name.len > 128) return nullptr;
+    if (!name.ptr || !name.len.value() || name.len.value() > 128) return nullptr;
     u32 count = 0;
     const auto* symbols = native_helper_symbols(count);
     for (u32 i = 0; i < count; ++i) {

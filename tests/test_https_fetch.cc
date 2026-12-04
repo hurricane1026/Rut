@@ -1,4 +1,5 @@
 #include "es256_fixture.h"
+#include "format_precision.h"
 #include "posix.h"
 #include "rs256_fixture.h"
 #include "rut/runtime/es256_policy.h"
@@ -90,8 +91,8 @@ struct TlsOrigin {
                 }
                 const u32 index = __atomic_fetch_add(&self.served, 1u, __ATOMIC_ACQ_REL);
                 const Str response = self.responses[index < self.count ? index : self.count - 1];
-                for (u32 offset = 0; offset < response.len;) {
-                    const u32 remaining = response.len - offset;
+                for (u32 offset = 0; offset < response.len.value();) {
+                    const u32 remaining = response.len.value() - offset;
                     const u32 size = remaining < self.fragment ? remaining : self.fragment;
                     const int n = SSL_write(ssl, response.ptr + offset, static_cast<int>(size));
                     if (n <= 0) break;
@@ -222,6 +223,8 @@ TEST(https_fetch, cancellation_timeout_clock_failure_and_endpoint_validation) {
     REQUIRE(origin.init());
     HttpsFetch fetch;
     REQUIRE(fetch.init(origin.endpoint()));
+    CHECK(!fetch.start(100, -1));
+    CHECK(!fetch.start(100, 0));
     REQUIRE(fetch.start(100, 1000));
     CHECK(!fetch.start(100, 1000));
     fetch.cancel();
@@ -236,8 +239,19 @@ TEST(https_fetch, cancellation_timeout_clock_failure_and_endpoint_validation) {
     REQUIRE(fetch.start(100, 1000));
     fetch.advance(0);
     CHECK_EQ(fetch.state(), HttpsFetch::State::Failed);
+    constexpr i64 kLongTimeoutMs = 1LL << 32;
+    REQUIRE(fetch.start(100, kLongTimeoutMs));
+    fetch.advance(100 + kLongTimeoutMs);
+    CHECK_EQ(fetch.state(), HttpsFetch::State::Failed);
     auto bad = origin.endpoint();
     strcpy(bad.path, "/keys\r\nX: injected");
+    CHECK(!bad.valid());
+    bad = origin.endpoint();
+    memset(bad.path, 'a', sizeof(bad.path));
+    bad.path[0] = '/';
+    CHECK(!bad.valid());
+    bad = origin.endpoint();
+    memset(bad.address, '1', sizeof(bad.address));
     CHECK(!bad.valid());
     bad = origin.endpoint();
     strcpy(bad.address, "hostname");
@@ -276,18 +290,18 @@ static int print_remote_fixture(bool discovery = false, bool access = false) {
         for (Fixture* fixture : fixtures) {
             json::Document document;
             if (!document.parse(fixture->policy)) return 2;
-            const u32 node = document.pointer(lit_str("/jwks"));
+            const i64 node = document.pointer(lit_str("/jwks"));
             if (node == json::kNone) return 2;
             char keys[4096];
             const Str raw = document.raw(node);
-            if (raw.len >= sizeof(keys)) return 2;
-            memcpy(keys, raw.ptr, raw.len);
+            if (raw.len.value() >= sizeof(keys)) return 2;
+            memcpy(keys, raw.ptr, raw.len.value());
             const int size = snprintf(
                 fixture->policy_bytes,
                 sizeof(fixture->policy_bytes),
                 "{\"issuer\":\"https://"
                 "localhost\",\"audience\":\"gateway\",\"kids\":[\"current\"],\"jwks\":%.*s}",
-                raw.len,
+                test::format_precision(raw.len.value()),
                 keys);
             if (size <= 0 || static_cast<u32>(size) >= sizeof(fixture->policy_bytes)) return 2;
             fixture->policy = {fixture->policy_bytes, static_cast<u32>(size)};
@@ -297,15 +311,15 @@ static int print_remote_fixture(bool discovery = false, bool access = false) {
     const Str header = access ? Fixture::access_header : Fixture::header;
     const Str a = first.sign(header, claims, a_bytes);
     const Str b = second.sign(header, claims, b_bytes);
-    if (!a.len || !b.len) return 2;
+    if (!a.len.value() || !b.len.value()) return 2;
     printf("{\"first\":%.*s,\"second\":%.*s,\"a\":\"%.*s\",\"b\":\"%.*s\"",
-           first.policy.len,
+           test::format_precision(first.policy.len.value()),
            first.policy.ptr,
-           second.policy.len,
+           test::format_precision(second.policy.len.value()),
            second.policy.ptr,
-           a.len,
+           test::format_precision(a.len.value()),
            a.ptr,
-           b.len,
+           test::format_precision(b.len.value()),
            b.ptr);
     if (access) {
         char altered[512];
@@ -347,23 +361,23 @@ static int print_remote_fixture(bool discovery = false, bool access = false) {
         const Str bad_jti = first.sign(header, {altered, static_cast<u32>(length)}, bad_jti_bytes);
         const Str bad_kid = first.sign(Fixture::unapproved_access_header, claims, bad_kid_bytes);
         const Str bad_type = first.sign(Fixture::wrong_type_access_header, claims, bad_type_bytes);
-        if (!bad_client.len || !bad_scope.len || !bad_iat.len || !bad_jti.len || !bad_kid.len ||
-            !bad_type.len)
+        if (!bad_client.len.value() || !bad_scope.len.value() || !bad_iat.len.value() ||
+            !bad_jti.len.value() || !bad_kid.len.value() || !bad_type.len.value())
             return 2;
         printf(
             ",\"badClient\":\"%.*s\",\"badScope\":\"%.*s\",\"badIat\":\"%.*s\",\"badJti\":\"%.*s\","
             "\"badKid\":\"%.*s\",\"badType\":\"%.*s\"",
-            bad_client.len,
+            test::format_precision(bad_client.len.value()),
             bad_client.ptr,
-            bad_scope.len,
+            test::format_precision(bad_scope.len.value()),
             bad_scope.ptr,
-            bad_iat.len,
+            test::format_precision(bad_iat.len.value()),
             bad_iat.ptr,
-            bad_jti.len,
+            test::format_precision(bad_jti.len.value()),
             bad_jti.ptr,
-            bad_kid.len,
+            test::format_precision(bad_kid.len.value()),
             bad_kid.ptr,
-            bad_type.len,
+            test::format_precision(bad_type.len.value()),
             bad_type.ptr);
     }
     puts("}");
@@ -392,22 +406,25 @@ int main(int argc, char** argv) {
 }
 
 static Str json_response(Str body, char* output, u32 capacity) {
+    u32 body_length = 0;
+    if (!body.len.to(&body_length)) return {};
     const int size = snprintf(
         output,
         capacity,
         "HTTP/1.1 200 OK\r\nContent-Type: application/jwk-set+json\r\nContent-Length: %u\r\n\r\n",
-        body.len);
-    if (size <= 0 || static_cast<u32>(size) > capacity ||
-        body.len > capacity - static_cast<u32>(size))
+        body_length);
+    u32 header_length = 0;
+    if (size <= 0 || !range_int{size}.to(&header_length) || header_length > capacity ||
+        body_length > capacity - header_length)
         return {};
-    memcpy(output + size, body.ptr, body.len);
-    return {output, static_cast<u32>(size) + body.len};
+    memcpy(output + header_length, body.ptr, body_length);
+    return {output, (range_int{header_length} + range_int{body_length}).to<i64>()};
 }
 
 template <typename Fixture>
 static Str fixture_jwks(Fixture& fixture, json::Document& document) {
     if (!document.parse(fixture.policy)) return {};
-    for (u32 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
+    for (i64 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
         json::Writer name{document.scratch};
         if (!document.string(document.nodes[n].key, name)) return {};
         if (Str{document.scratch, name.len}.eq(lit_str("jwks"))) return document.raw(n);
@@ -424,7 +441,7 @@ static void remote_rotation(test::TestCase* _tc) {
     char good[8192], rotated[8192], malformed[8192], empty[8192];
     const Str original = json_response(fixture_jwks(first, document), good, sizeof(good));
     const Str replacement = json_response(fixture_jwks(second, document), rotated, sizeof(rotated));
-    REQUIRE(original.len && replacement.len);
+    REQUIRE(original.len.value() && replacement.len.value());
     TlsOrigin origin;
     origin.count = 7;
     origin.responses[0] = original;
@@ -442,7 +459,7 @@ static void remote_rotation(test::TestCase* _tc) {
         "%.*s,\"remoteJwks\":{\"address\":\"127.0.0.1\",\"port\":%u,\"serverName\":\"localhost\","
         "\"ca\":\"%s\",\"path\":\"/"
         "keys\",\"refreshSeconds\":1,\"maxAgeSeconds\":2,\"timeoutSeconds\":5}}",
-        first.policy.len - 1,
+        test::format_precision(first.policy.len.value() - 1),
         first.policy.ptr,
         origin.port,
         RUT_TESTDATA_DIR "/localhost_cert.pem");
@@ -455,11 +472,11 @@ static void remote_rotation(test::TestCase* _tc) {
     char a_bytes[4096], b_bytes[4096], payload[8192];
     const Str a = first.sign(Fixture::header, Fixture::claims, a_bytes);
     const Str b = second.sign(Fixture::header, Fixture::claims, b_bytes);
-    REQUIRE(a.len && b.len);
-    u32 length = 7;
+    REQUIRE(a.len.value() && b.len.value());
+    i64 length = 7;
     const auto verify = [&](u32 shard, Str token, u64 now) {
         const bool valid = policies.verify(
-            shard, policy, document, token, 100, payload, sizeof(payload), length, now);
+            shard, policy, document, token, 100, payload, sizeof(payload), &length, now);
         if (!valid) {
             CHECK_EQ(length, 0u);
             CHECK(!document.valid);
@@ -561,12 +578,12 @@ TEST(https_fetch, es256_remote_key_import_checks_complete_set_and_never_expands_
 }
 
 static Str replace_once(Str input, Str from, Str to, char* output, u32 capacity) {
-    if (!from.len || input.len < from.len) return {};
+    if (!from.len.value() || input.len.value() < from.len.value()) return {};
     u32 position = 0;
     bool found = false;
-    for (u32 i = 0; i + from.len <= input.len; ++i) {
+    for (u32 i = 0; i + from.len.value() <= input.len.value(); ++i) {
         bool match = true;
-        for (u32 j = 0; j < from.len; ++j) {
+        for (u32 j = 0; j < from.len.value(); ++j) {
             if (input.ptr[i + j] != from.ptr[j]) {
                 match = false;
                 break;
@@ -579,13 +596,13 @@ static Str replace_once(Str input, Str from, Str to, char* output, u32 capacity)
         }
     }
     if (!found) return {};
-    const u32 size = input.len - from.len + to.len;
+    const u32 size = input.len.value() - from.len.value() + to.len.value();
     if (size > capacity) return {};
     __builtin_memcpy(output, input.ptr, position);
-    __builtin_memcpy(output + position, to.ptr, to.len);
-    __builtin_memcpy(output + position + to.len,
-                     input.ptr + position + from.len,
-                     input.len - position - from.len);
+    __builtin_memcpy(output + position, to.ptr, to.len.value());
+    __builtin_memcpy(output + position + to.len.value(),
+                     input.ptr + position + from.len.value(),
+                     input.len.value() - position - from.len.value());
     return {output, size};
 }
 
@@ -597,13 +614,13 @@ static void remote_new_kid_admission(test::TestCase* _tc) {
     char renamed[4096], mixed[4096], response[8192], configuration[8192];
     char malformed[8192], empty[8192];
     const Str jwks = fixture_jwks(rotated, document);
-    REQUIRE(jwks.len);
+    REQUIRE(jwks.len.value());
     const Str renamed_jwks = replace_once(jwks,
                                           lit_str(R"("kid":"current")"),
                                           lit_str(R"("kid":"rotated")"),
                                           renamed,
                                           sizeof(renamed));
-    REQUIRE(renamed_jwks.len);
+    REQUIRE(renamed_jwks.len.value());
     // A provider set may carry another algorithm for unrelated consumers. It
     // must neither enter this policy nor fail an otherwise valid refresh.
     const Str mixed_jwks =
@@ -612,15 +629,15 @@ static void remote_new_kid_admission(test::TestCase* _tc) {
                      lit_str(R"(,{"kid":"unrelated","kty":"oct","alg":"HS256","k":"AA"}]})"),
                      mixed,
                      sizeof(mixed));
-    REQUIRE(mixed_jwks.len);
+    REQUIRE(mixed_jwks.len.value());
     const Str body = json_response(mixed_jwks, response, sizeof(response));
-    REQUIRE(body.len);
+    REQUIRE(body.len.value());
     TlsOrigin origin;
     origin.count = 3;
     origin.responses[0] = body;
     origin.responses[1] = json_response(lit_str("{bad"), malformed, sizeof(malformed));
     origin.responses[2] = json_response(lit_str(R"({"keys":[]})"), empty, sizeof(empty));
-    REQUIRE(origin.responses[1].len && origin.responses[2].len);
+    REQUIRE(origin.responses[1].len.value() && origin.responses[2].len.value());
     REQUIRE(origin.init());
     const int size =
         snprintf(configuration,
@@ -645,15 +662,15 @@ static void remote_new_kid_admission(test::TestCase* _tc) {
                                                    lit_str(R"("kid":"rotated")"),
                                                    admitted_header,
                                                    sizeof(admitted_header));
-    REQUIRE(admitted_header_bytes.len);
+    REQUIRE(admitted_header_bytes.len.value());
     const Str admitted = rotated.sign(admitted_header_bytes, Fixture::claims, token_bytes);
-    REQUIRE(admitted.len);
+    REQUIRE(admitted.len.value());
     char stale_bytes[4096];
     const Str stale = rotated.sign(Fixture::header, Fixture::claims, stale_bytes);
-    REQUIRE(stale.len);
-    u32 length = 9;
+    REQUIRE(stale.len.value());
+    i64 length = 9;
     CHECK(!policies.verify(
-        0, policy_bytes, document, admitted, 100, payload, sizeof(payload), length, 100));
+        0, policy_bytes, document, admitted, 100, payload, sizeof(payload), &length, 100));
     CHECK_EQ(length, 0u);
     const auto refresh = [&](u64 now, u32 expected) {
         u32 completed = 0;
@@ -667,19 +684,19 @@ static void remote_new_kid_admission(test::TestCase* _tc) {
     };
     REQUIRE(refresh(100, 1));
     CHECK(policies.verify(
-        0, policy_bytes, document, admitted, 100, payload, sizeof(payload), length, 100));
+        0, policy_bytes, document, admitted, 100, payload, sizeof(payload), &length, 100));
     CHECK(!policies.verify(
-        0, policy_bytes, document, stale, 100, payload, sizeof(payload), length, 100));
+        0, policy_bytes, document, stale, 100, payload, sizeof(payload), &length, 100));
     // A malformed refresh keeps the admitted bank only within its original age.
     REQUIRE(refresh(1100, 2));
     CHECK(policies.verify(
-        0, policy_bytes, document, admitted, 1100, payload, sizeof(payload), length, 1100));
+        0, policy_bytes, document, admitted, 1100, payload, sizeof(payload), &length, 1100));
     CHECK(!policies.verify(
-        0, policy_bytes, document, admitted, 2100, payload, sizeof(payload), length, 2100));
+        0, policy_bytes, document, admitted, 2100, payload, sizeof(payload), &length, 2100));
     // An authoritative empty set removes the admitted keys immediately.
     REQUIRE(refresh(2100, 3));
     CHECK(!policies.verify(
-        0, policy_bytes, document, admitted, 2100, payload, sizeof(payload), length, 2100));
+        0, policy_bytes, document, admitted, 2100, payload, sizeof(payload), &length, 2100));
     policies.cancel(0);
 }
 
@@ -733,7 +750,7 @@ TEST(https_fetch, es256_refresh_rejects_invalid_selected_key_material) {
     REQUIRE(policy.load(fixture.policy));
     json::Document document;
     const Str jwks = fixture_jwks(fixture, document);
-    REQUIRE(jwks.len);
+    REQUIRE(jwks.len.value());
     const char* fields[] = {R"("alg":"ES384")",
                             R"("crv":"P-384")",
                             R"("d":"AA")",
@@ -743,8 +760,12 @@ TEST(https_fetch, es256_refresh_rejects_invalid_selected_key_material) {
     // would otherwise make the selected key appear usable.
     for (const char* field : fields) {
         char bytes[4096];
-        const int size =
-            snprintf(bytes, sizeof(bytes), "%.*s,%s}]}", jwks.len - 3, jwks.ptr, field);
+        const int size = snprintf(bytes,
+                                  sizeof(bytes),
+                                  "%.*s,%s}]}",
+                                  test::format_precision(jwks.len.value() - 3),
+                                  jwks.ptr,
+                                  field);
         REQUIRE(size > 0 && static_cast<u32>(size) < sizeof(bytes));
         Es256KeySet keys;
         CHECK_EQ(policy.prepare_refresh({bytes, static_cast<u32>(size)}, keys),
@@ -790,7 +811,7 @@ static void remote_configuration(test::TestCase* _tc) {
         const int length = snprintf(bytes,
                                     sizeof(bytes),
                                     "%.*s,\"remoteJwks\":%s}",
-                                    fixture.policy.len - 1,
+                                    test::format_precision(fixture.policy.len.value() - 1),
                                     fixture.policy.ptr,
                                     options[i]);
         REQUIRE(length > 0 && static_cast<u32>(length) < sizeof(bytes));
@@ -818,7 +839,7 @@ static void failed_remote_activation(test::TestCase* _tc) {
         "%.*s,\"remoteJwks\":{\"address\":\"127.0.0.1\",\"port\":443,\"serverName\":\"localhost\","
         "\"ca\":\"/missing/rut-test-ca.pem\",\"path\":\"/"
         "keys\",\"refreshSeconds\":1,\"maxAgeSeconds\":2,\"timeoutSeconds\":5}}",
-        fixture.policy.len - 1,
+        test::format_precision(fixture.policy.len.value() - 1),
         fixture.policy.ptr);
     REQUIRE(size > 0 && static_cast<u32>(size) < sizeof(bytes));
     const Str policy{bytes, static_cast<u32>(size)};
@@ -829,13 +850,15 @@ static void failed_remote_activation(test::TestCase* _tc) {
     char token_bytes[4096], payload[8192];
     const Str token = fixture.sign(Fixture::header, Fixture::claims, token_bytes);
     json::Document document;
-    u32 length = 99;
-    CHECK(!policies.verify(0, policy, document, token, 100, payload, sizeof(payload), length, 100));
+    i64 length = 99;
+    CHECK(
+        !policies.verify(0, policy, document, token, 100, payload, sizeof(payload), &length, 100));
     CHECK_EQ(length, 0u);
     CHECK(!document.valid);
     policies.maintain(0, 100);
     policies.cancel(0);
-    CHECK(!policies.verify(0, policy, document, token, 100, payload, sizeof(payload), length, 100));
+    CHECK(
+        !policies.verify(0, policy, document, token, 100, payload, sizeof(payload), &length, 100));
 }
 
 TEST(https_fetch, failed_tls_activation_cannot_serve_bootstrap_or_initialize_on_verification) {
@@ -861,7 +884,7 @@ static void failed_dns_tls_activation(test::TestCase* _tc) {
                  "\"dnsTransport\":\"tls\",\"dnsAddress\":\"127.0.0.1\","
                  "\"allowedAddresses\":[\"127.0.0.1\"],\"dnsTlsPort\":853,"
                  "\"dnsTlsServerName\":\"localhost\",\"dnsTlsCa\":\"/missing/rut-test-ca.pem\"}}",
-                 fixture.policy.len - 1,
+                 test::format_precision(fixture.policy.len.value() - 1),
                  fixture.policy.ptr);
     REQUIRE(size > 0 && static_cast<u32>(size) < sizeof(bytes));
     const Str policy{bytes, static_cast<u32>(size)};
@@ -935,7 +958,7 @@ TEST(https_fetch, authorization_profile_is_bounded_and_does_not_relax_jwks) {
     REQUIRE_EQ(duplicate.append(lit_str("HTTP/1.1 200 OK\r\nX-Consumer-ID: a\r\nx-consumer-id: "
                                         "b\r\nContent-Length: 0\r\n\r\n")),
                BoundedJsonResponse::Result::Complete);
-    CHECK_EQ(duplicate.unique_header(lit_str("X-Consumer-ID")).len, 0u);
+    CHECK_EQ(duplicate.unique_header(lit_str("X-Consumer-ID")).len.value(), 0u);
 }
 
 TEST(https_fetch, forward_auth_policy_rejects_unsafe_identity_and_endpoint) {
@@ -1156,15 +1179,35 @@ TEST(https_fetch, callout_worker_deadline_capacity_cancellation_and_owned_result
     const auto endpoint = origin.endpoint();
     const auto request = lit_str(R"({"method":"GET"})");
     const auto now = jwt_monotonic_ms();
-    for (u32 i = 1; i <= HttpCallWorker::kCapacity; ++i)
-        CHECK_EQ(worker.call(i, 1, endpoint, request, now, 3000).status,
+    using ConnectionId = HttpCallWorker::ConnectionId;
+    using TimeoutMs = HttpCallWorker::TimeoutMs;
+    constexpr auto kFirst = ConnectionId::constant<1>();
+    constexpr auto kTimeout = TimeoutMs::constant<3000>();
+    for (u32 i = 1; i <= HttpCallWorker::kCapacity; ++i) {
+        ConnectionId connection_id;
+        REQUIRE(connection_id.try_set(i));
+        CHECK_EQ(worker.call(connection_id, 1, endpoint, request, now, kTimeout).status,
                  static_cast<i32>(0x80000000u));
-    CHECK_EQ(worker.call(100, 1, endpoint, request, now, 3000).status, -3);
-    CHECK_EQ(worker.call(1, 1, endpoint, {}, now + 3000, 60000).status, -2);
-    for (u32 i = 2; i <= HttpCallWorker::kCapacity; ++i) worker.cancel(i);
+    }
+    CHECK_EQ(worker.call(ConnectionId::constant<100>(), 1, endpoint, request, now, kTimeout).status,
+             -3);
+    CHECK_EQ(worker
+                 .call(kFirst,
+                       1,
+                       endpoint,
+                       {},
+                       now + 3000,
+                       TimeoutMs::constant<HttpCallWorker::kMaxTimeoutMs>())
+                 .status,
+             -2);
+    for (u32 i = 2; i <= HttpCallWorker::kCapacity; ++i) {
+        ConnectionId connection_id;
+        REQUIRE(connection_id.try_set(i));
+        worker.cancel(connection_id);
+    }
     HttpCallReply reply;
     for (u32 i = 0; i < 3000; ++i) {
-        reply = worker.call(1, 2, endpoint, request, jwt_monotonic_ms(), 3000);
+        reply = worker.call(kFirst, 2, endpoint, request, jwt_monotonic_ms(), kTimeout);
         if (reply.status == 0) break;
         CHECK(reply.status == -3 || reply.status == static_cast<i32>(0x80000000u));
         usleep(1000);
@@ -1174,7 +1217,7 @@ TEST(https_fetch, callout_worker_deadline_capacity_cancellation_and_owned_result
     CHECK(strstr(reply.document, "\"status\":403") != nullptr);
     CHECK(strstr(reply.document, "\"x-role\":[\"reader\",\"writer\"]") != nullptr);
     worker.stop();
-    CHECK_EQ(worker.call(1, 3, endpoint, request, jwt_monotonic_ms(), 3000).status, -1);
+    CHECK_EQ(worker.call(kFirst, 3, endpoint, request, jwt_monotonic_ms(), kTimeout).status, -1);
     REQUIRE(worker.start().has_value());
     worker.stop();
 }
@@ -1204,6 +1247,23 @@ TEST(net_client, fixed_endpoint_policy_rejects_unknown_duplicate_and_unsafe_tls_
     for (const char* input : invalid) CHECK(!net_endpoint(text(input), false, endpoint));
     CHECK(
         !net_endpoint(lit_str(R"({"address":"127.0.0.1","port":1,"tls":false})"), true, endpoint));
+}
+
+TEST(net_client, endpoint_decoded_text_capacity_reserves_terminator) {
+    char path[257];
+    memset(path, 'a', sizeof(path));
+    char config[512];
+    NetEndpoint endpoint;
+    const char* format =
+        "{\"address\":\"127.0.0.1\",\"port\":1,\"tls\":true,"
+        "\"serverName\":\"localhost\",\"caFile\":\"\\u0061%.*s\"}";
+    snprintf(config, sizeof(config), format, 254, path);
+    REQUIRE(net_endpoint(text(config), false, endpoint));
+    CHECK_EQ(strlen(endpoint.tls.ca), 255u);
+    CHECK_EQ(endpoint.tls.ca[254], 'a');
+    CHECK_EQ(endpoint.tls.ca[255], 0);
+    snprintf(config, sizeof(config), format, 255, path);
+    CHECK_FALSE(net_endpoint(text(config), false, endpoint));
 }
 
 TEST(net_client, bounded_sessions_validate_owner_generation_close_and_cancel) {
@@ -1468,7 +1528,9 @@ struct DnsOrigin {
         port = ntohs(address.sin_port);
         return true;
     }
-    bool reply(u8 first, u8 second) {
+    bool reply(u8 first, u8 second, int wait_ms = 1000) {
+        pollfd ready{fd, POLLIN, 0};
+        if (poll(&ready, 1, wait_ms) != 1 || !(ready.revents & POLLIN)) return false;
         u8 packet[512]{};
         sockaddr_in peer{};
         socklen_t size = sizeof(peer);
@@ -1492,13 +1554,17 @@ struct DnsOrigin {
                       reinterpret_cast<sockaddr*>(&peer),
                       size) == kResponseSize;
     }
+    bool no_query() const {
+        pollfd ready{fd, POLLIN, 0};
+        return poll(&ready, 1, 25) == 0;
+    }
     ~DnsOrigin() {
         if (fd >= 0) close(fd);
     }
 };
 void complete_jwks(JwksFetch& fetch, DnsOrigin* resolver = nullptr, u8 first = 1, u8 second = 0) {
     for (u32 i = 0; i < 3000 && fetch.state() == JwksFetch::State::Busy; ++i) {
-        if (resolver) (void)resolver->reply(first, second);
+        if (resolver) resolver->reply(first, second, 0);
         fetch.advance(jwt_monotonic_ms());
         usleep(1000);
     }
@@ -1569,6 +1635,16 @@ TEST(https_fetch, jwks_stage_deadlines_preserve_total_timeout_and_cancel) {
 
     JwksFetch fetch;
     REQUIRE(fetch.init(configuration));
+    const auto reach_discovery = [&](u64 now) {
+        // Keep the stage clock fixed until the DNS response actually opens a TLS connection.
+        for (i64 attempt = 0; attempt < 1000; ++attempt) {
+            fetch.advance(now);
+            if (fetch.state() != JwksFetch::State::Busy) return false;
+            if (!stalled_tls.no_connect()) return stalled_tls.accept_one() >= 0;
+            usleep(1000);
+        }
+        return false;
+    };
     REQUIRE(fetch.start(1000, 6000));
     fetch.advance(1999);
     CHECK_EQ(fetch.state(), JwksFetch::State::Busy);
@@ -1579,7 +1655,7 @@ TEST(https_fetch, jwks_stage_deadlines_preserve_total_timeout_and_cancel) {
 
     REQUIRE(fetch.start(3000, 6000));
     REQUIRE(dns.reply(1, 0));
-    fetch.advance(3500);
+    REQUIRE(reach_discovery(3500));
     fetch.advance(4499);
     REQUIRE_EQ(fetch.state(), JwksFetch::State::Busy);
     fetch.advance(4500);
@@ -1587,7 +1663,7 @@ TEST(https_fetch, jwks_stage_deadlines_preserve_total_timeout_and_cancel) {
 
     REQUIRE(fetch.start(5000, 800));
     REQUIRE(dns.reply(1, 0));
-    fetch.advance(5600);
+    REQUIRE(reach_discovery(5600));
     fetch.advance(5799);
     REQUIRE_EQ(fetch.state(), JwksFetch::State::Busy);
     fetch.advance(5800);
@@ -1595,7 +1671,7 @@ TEST(https_fetch, jwks_stage_deadlines_preserve_total_timeout_and_cancel) {
 
     REQUIRE(fetch.start(6000, 6000));
     REQUIRE(dns.reply(1, 0));
-    fetch.advance(6500);
+    REQUIRE(reach_discovery(6500));
     fetch.cancel();
     fetch.advance(7500);
     CHECK_EQ(fetch.state(), JwksFetch::State::Cancelled);
@@ -1665,7 +1741,7 @@ TEST(https_fetch, jwks_dns_discovery_lifecycle_and_recovery) {
     REQUIRE(fetch.start(jwt_monotonic_ms(), 3000));
     CHECK(!fetch.init(RemoteJwks{}));
     CHECK(!fetch.start(jwt_monotonic_ms(), 3000));
-    CHECK(fetch.body().len == 0);
+    CHECK(fetch.body().len.value() == 0);
     complete_jwks(fetch, &dns, kFirst, kSecond);
     REQUIRE_EQ(fetch.state(), JwksFetch::State::Done);
     CHECK(fetch.body().eq(lit_str("{\"keys\":[]}")));
@@ -1675,7 +1751,7 @@ TEST(https_fetch, jwks_dns_discovery_lifecycle_and_recovery) {
     REQUIRE(fetch.start(jwt_monotonic_ms(), 3000));
     complete_jwks(fetch, &dns, 1, 3);
     CHECK_EQ(fetch.state(), JwksFetch::State::Failed);
-    CHECK_EQ(fetch.body().len, 0u);
+    CHECK_EQ(fetch.body().len.value(), 0u);
     CHECK_EQ(__atomic_load_n(&origin.served, __ATOMIC_ACQUIRE), 2u);
     const u64 now = jwt_monotonic_ms();
     REQUIRE(fetch.start(now, 100));
@@ -1720,7 +1796,7 @@ TEST(https_fetch, jwks_dns_http_failure_does_not_try_another_address) {
     REQUIRE(fetch.start(jwt_monotonic_ms(), 3000));
     complete_jwks(fetch, &dns, 2, 1);
     CHECK_EQ(fetch.state(), JwksFetch::State::Failed);
-    CHECK_EQ(fetch.body().len, 0u);
+    CHECK_EQ(fetch.body().len.value(), 0u);
     CHECK_EQ(__atomic_load_n(&primary.served, __ATOMIC_ACQUIRE), 1u);
     CHECK_EQ(__atomic_load_n(&alternative.served, __ATOMIC_ACQUIRE), 0u);
 }
@@ -1741,7 +1817,7 @@ TEST(https_fetch, jwks_discovery_rejects_mismatched_origin_and_uninitialized_fet
     REQUIRE(fetch.start(jwt_monotonic_ms(), 2000));
     complete_jwks(fetch);
     CHECK_EQ(fetch.state(), JwksFetch::State::Failed);
-    CHECK_EQ(fetch.body().len, 0u);
+    CHECK_EQ(fetch.body().len.value(), 0u);
     JwksFetch uninitialized;
     CHECK(!uninitialized.start(jwt_monotonic_ms(), 1000));
     CHECK_EQ(uninitialized.state(), JwksFetch::State::Idle);
@@ -1814,7 +1890,7 @@ TEST(https_fetch, jwks_dns_cache_owns_answers_until_cap_and_cancel) {
     REQUIRE(complete(kNow));
     fetch.finish_attempt();
     REQUIRE(fetch.start(kNow + 1999, 3000));
-    CHECK_FALSE(dns.reply(1, 0));
+    CHECK(dns.no_query());
     REQUIRE(complete(kNow + 1999));
     fetch.finish_attempt();
     REQUIRE(fetch.start(kNow + 2000, 3000));
@@ -1904,7 +1980,7 @@ TEST(https_fetch, conditional_jwks_bodyless_profile_is_opt_in) {
     CHECK(authorization.append(not_modified) == BoundedJsonResponse::Result::Error);
     CHECK(conditional.append(not_modified) == BoundedJsonResponse::Result::Complete);
     CHECK_EQ(conditional.status(), 304u);
-    CHECK(!conditional.body().len);
+    CHECK(!conditional.body().len.value());
     const Str invalid[] = {
         lit_str("HTTP/1.1 304 Not Modified\r\n\r\nbody"),
         lit_str("HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),

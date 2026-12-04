@@ -493,11 +493,22 @@ TEST(harness_replay, file_adapter_preserves_summary_and_common_outcome) {
     spec.layer = harness::ExecutionLayer::Connection;
     spec.required_capabilities = harness::CapabilitySet::one(harness::Capability::SyntheticIo);
     spec.environment_capabilities = spec.required_capabilities;
+    static thread_local i64 next_sequence = 0;
+    next_sequence = 0;
+    spec.observations.observe = [](void*, const harness::Observation& event) {
+        if (next_sequence == 3 || event.sequence != next_sequence) {
+            next_sequence = -1;
+            return false;
+        }
+        ++next_sequence;
+        return true;
+    };
 
     const auto result = harness::drive_replay_file(loop, reader, spec);
     CHECK_EQ(result.harness.outcome, harness::Outcome::Mismatched);
     CHECK_EQ(result.harness.cleanup, harness::CleanupOutcome::Clean);
     CHECK_EQ(result.harness.semantic_events, 3u);
+    CHECK_EQ(next_sequence, 3);
     CHECK_EQ(result.harness.input_bytes,
              static_cast<u64>(entries[0].raw_header_len) + entries[1].raw_header_len +
                  entries[2].raw_header_len);

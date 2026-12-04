@@ -1,7 +1,7 @@
 #pragma once
 
-#include <stddef.h>
-#include <stdint.h>
+#include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 
 // Compile-time feature switches. WebSocket/Upgrade passthrough is ON by default;
 // build with -DRUT_ENABLE_WEBSOCKET=0 (e.g. a minimal k8s mesh sidecar that never
@@ -20,44 +20,93 @@
 
 namespace rut {
 
-using u8 = uint8_t;
-using u16 = uint16_t;
-using u32 = uint32_t;
-using u64 = uint64_t;
-using i8 = int8_t;
-using i16 = int16_t;
-using i32 = int32_t;
-using i64 = int64_t;
 using f32 = float;
 using f64 = double;
 
-// Non-owning string view (no stdlib dependency)
-struct Str {
+// Interpret a char from a byte stream as an unsigned octet on either char ABI.
+[[nodiscard]] constexpr u8 byte_value(char value) {
+    return bounded_remainder<256>(value).to<u8>();
+}
+
+using StrLength = range_int<0, kI64ExclusiveEnd>;
+
+// Representation used only at untrusted native/JIT and serialized boundaries.
+struct RawStr {
     const char* ptr;
-    u32 len;
+    i64 len;
+};
+
+// Non-owning string view (no stdlib dependency). Raw signed lengths must be
+// validated with try_make before they become part of a Str.
+struct Str {
+    const char* ptr = nullptr;
+    StrLength len{};
+
+    constexpr Str() = default;
+    constexpr Str(const char* data, StrLength length) : ptr(data), len(length) {}
+
+    // Trusted callers may construct directly. Invalid internal values fail
+    // immediately; untrusted carriers must use try_make instead.
+    template <typename T>
+        requires(detail::RangeSetSource<T>)
+    constexpr Str(const char* data, T length) : ptr(data) {
+        if (!len.try_set(length)) RUT_TRAP("Str construction with invalid length");
+    }
+
+    template <typename T>
+        requires(detail::RangeSetSource<T>)
+    [[nodiscard]] static constexpr bool try_make(const char* data, T length, Str* output) {
+        if (output == nullptr) return false;
+        StrLength checked;
+        if (!checked.try_set(length)) return false;
+        *output = Str(data, checked);
+        return true;
+    }
+
+    template <typename T>
+        requires(detail::RangeSetSource<T>)
+    [[nodiscard]] constexpr bool try_set_len(T length) {
+        return len.try_set(length);
+    }
 
     [[nodiscard]] bool eq(Str other) const {
-        if (len != other.len) return false;
-        for (u32 i = 0; i < len; i++) {
+        if ((len.value() != 0 && ptr == nullptr) ||
+            (other.len.value() != 0 && other.ptr == nullptr))
+            return false;
+        if (len.value() != other.len.value()) return false;
+        for (i64 i = 0; i < len.value(); i++) {
             if (ptr[i] != other.ptr[i]) return false;
         }
         return true;
     }
 
-    [[nodiscard]] bool empty() const { return len == 0; }
+    [[nodiscard]] bool empty() const { return len.value() == 0; }
 
-    [[nodiscard]] Str slice(u32 start, u32 end) const {
+    [[nodiscard]] Str slice(i64 start, i64 end) const {
         // Invalid ranges are an empty view; validate before forming the pointer
         // so a malformed parser span cannot create an out-of-bounds address.
-        if (ptr == nullptr || start > end || end > len) return {nullptr, 0};
-        return {ptr + static_cast<i64>(start),
-                static_cast<u32>(static_cast<i64>(end) - static_cast<i64>(start))};
+        if (ptr == nullptr || start < 0 || end < start || end > len.value()) return {};
+        Str result;
+        if (!try_make(ptr + start, end - start, &result)) return {};
+        return result;
     }
 };
 
+static_assert(sizeof(Str) == 16 && __builtin_offsetof(Str, ptr) == 0 &&
+                  __builtin_offsetof(Str, len) == 8,
+              "Str layout is a pointer followed by an i64 length");
+static_assert(sizeof(StrLength) == sizeof(i64) && alignof(StrLength) == alignof(i64) &&
+              alignof(Str) == alignof(i64) && __is_trivially_copyable(Str) &&
+              __is_standard_layout(Str));
+static_assert(sizeof(RawStr) == sizeof(Str) && __builtin_offsetof(RawStr, ptr) == 0 &&
+              __builtin_offsetof(RawStr, len) == 8 && alignof(RawStr) == alignof(Str) &&
+              __is_trivially_copyable(RawStr) && __is_standard_layout(RawStr));
+
 template <size_t N>
-constexpr Str lit_str(const char (&s)[N]) {
-    return {s, static_cast<u32>(N - 1)};
+    requires(N > 0 && N - 1 <= size_t{INT64_MAX})
+[[nodiscard]] constexpr Str lit_str(const char (&s)[N]) {
+    constexpr auto length = range_int<0, kI64ExclusiveEnd>::template constant<N - 1>();
+    return {s, length};
 }
 
 // Fixed-capacity vector, no heap allocation
@@ -71,10 +120,10 @@ struct FixedVec {
         data[len++] = val;
         return true;
     }
-    T& operator[](u32 i) { return data[i]; }
-    const T& operator[](u32 i) const { return data[i]; }
+    [[nodiscard]] T& operator[](i64 i) { return data[i]; }
+    [[nodiscard]] const T& operator[](i64 i) const { return data[i]; }
     T* begin() { return data; }
-    T* end() { return data + static_cast<i64>(len); }
+    [[nodiscard]] T* end() { return data + range_int{len}.index(); }
     [[nodiscard]] bool full() const { return len >= Cap; }
     [[nodiscard]] bool empty() const { return len == 0; }
 };

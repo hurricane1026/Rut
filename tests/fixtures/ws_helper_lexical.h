@@ -78,7 +78,7 @@ void check(const Config& config, TestCase* _tc) {
             auto result = handler(conn.get(),
                                   WsOpcode::Binary,
                                   reinterpret_cast<const u8*>(input.ptr),
-                                  input.len,
+                                  input.len.value(),
                                   client);
             CHECK(result == (route == 5 ? WsFrameAction::Forward : WsFrameAction::ForwardDynamic));
             const u32 bytes = route == 1 ? 8 : route == 3 && !client ? 0 : route == 6 ? 128 : 64;

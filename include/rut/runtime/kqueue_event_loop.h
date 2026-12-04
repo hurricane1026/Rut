@@ -63,7 +63,7 @@ struct YieldHeap {
     // KqueueEventLoop always agree on capacity.
     static constexpr u32 kCap = kMaxConns + 256;
     Entry entries[kCap];
-    u32 size = 0;
+    i64 size = 0;
 
     void clear() { size = 0; }
     bool empty() const { return size == 0; }
@@ -71,13 +71,15 @@ struct YieldHeap {
 
     bool push(u64 deadline_ns, u32 handler_gen, u32 conn_id) {
         if (size >= kCap) return false;
-        u32 i = size++;
+        i64 i = size++;
         entries[i] = {deadline_ns, handler_gen, conn_id};
         sift_up(i);
         return true;
     }
 
-    u32 remove_by_conn(u32 conn_id) { return yield_heap::remove_by_conn(entries, size, conn_id); }
+    [[nodiscard]] i64 remove_by_conn(i64 conn_id) {
+        return yield_heap::remove_by_conn(entries, &size, conn_id);
+    }
 
     void pop() {
         if (size == 0) return;
@@ -86,9 +88,9 @@ struct YieldHeap {
     }
 
 private:
-    void sift_up(u32 i) {
+    void sift_up(i64 i) {
         while (i > 0) {
-            u32 parent = (i - 1) / 2;
+            i64 parent = (i - 1) / 2;
             if (entries[parent].deadline_ns <= entries[i].deadline_ns) break;
             Entry tmp = entries[parent];
             entries[parent] = entries[i];
@@ -132,7 +134,7 @@ private:
     std::atomic<bool> running_;
     std::atomic<bool> draining_;
     std::atomic<u64> drain_start_;
-    std::atomic<u32> drain_period_;
+    std::atomic<i64> drain_period_;
     bool dispatching_event_batch_ = false;
     bool health_sweep_after_batch_ = false;
 
@@ -282,12 +284,10 @@ public:
                 config_ptr && *config_ptr && (*config_ptr)->jwks_fetch_busy(shard_id);
             const bool can_block =
                 !this->has_ready_jit_handlers() && this->prepare_background_wait();
-            u32 n = backend.wait(
-                events,
-                kMaxEventsPerWait,
-                conns,
-                kMaxConns,
-                can_block ? this->background_timer_wait_ms(fetch_busy ? 10u : ~u32{0}) : 0u);
+            const i64 wait_ms = can_block ? this->background_timer_wait_ms(
+                                                fetch_busy ? 10 : this->kBackgroundInfiniteWait)
+                                          : 0;
+            const auto n = backend.wait(events, kMaxEventsPerWait, conns, kMaxConns, wait_ms);
             if (can_block) this->finish_background_wait();
             dispatch_batch(events, n);
             poll_command();
@@ -312,10 +312,15 @@ public:
                 // once the pool is empty, and drain-time completions never re-pool.
                 if (upstream) upstream->drain();
                 u64 start = drain_start_.load(std::memory_order_relaxed);
-                u32 period = drain_period_.load(std::memory_order_relaxed);
+                i64 period = drain_period_.load(std::memory_order_relaxed);
+                // monotonic_secs() and the nonnegative period are each at most
+                // INT64_MAX, so production values fit in u64 when added.
+                u64 deadline = start;
+                if (!try_add_to(&deadline, range_int{period}.max(range_constant<0>()).to_u64()))
+                    deadline = UINT64_MAX;
                 if (active_count() == 0) {
                     running_.store(false, std::memory_order_relaxed);
-                } else if (monotonic_secs() >= start + period) {
+                } else if (monotonic_secs() >= deadline) {
                     force_close_all();
                     running_.store(false, std::memory_order_relaxed);
                 }
@@ -386,8 +391,9 @@ public:
         }
     }
 
-    void drain(u32 period_secs) {
-        drain_period_.store(period_secs, std::memory_order_relaxed);
+    void drain(i64 period_secs) {
+        // Negative durations have the same immediate-close meaning as zero.
+        drain_period_.store(period_secs > 0 ? period_secs : 0, std::memory_order_relaxed);
         drain_start_.store(monotonic_secs(), std::memory_order_relaxed);
         draining_.store(true, std::memory_order_release);
         // NOTE: do NOT touch the idle pool here. drain() runs on the CONTROL thread
@@ -610,7 +616,7 @@ public:
         return backend.add_recv(c.fd, c.id);
     }
 
-    bool submit_send_impl(Connection& c, const u8* buf, u32 len) {
+    [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf, i64 len) {
         if (c.tls_active) {
             return backend.add_send_tls(c, buf, len);
         }
@@ -622,7 +628,7 @@ public:
         return backend.add_connect(c.upstream_fd, c.id, addr, addr_len, c.upstream_episode);
     }
 
-    bool submit_send_upstream_impl(Connection& c, const u8* buf, u32 len) {
+    [[nodiscard]] bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
         return backend.add_send_upstream(c.upstream_fd, c.id, buf, len, c.upstream_episode);
     }
 
@@ -831,10 +837,10 @@ public:
         if (!is_draining()) this->sweep_health_probes();
     }
 
-    void dispatch_batch(const IoEvent* events, u32 count) {
+    void dispatch_batch(const IoEvent* events, i64 count) {
         const bool was_dispatching = dispatching_event_batch_;
         dispatching_event_batch_ = true;
-        for (u32 i = 0; i < count; i++) {
+        for (i64 i = 0; i < count; i++) {
             dispatch(events[i]);
         }
         dispatching_event_batch_ = was_dispatching;
@@ -881,7 +887,7 @@ public:
                 if (!catchup_reaches_probe_timeout && !is_draining())
                     request_health_sweep_after_batch();
                 for (i32 t = 0; t < ticks; t++) {
-                    timer.tick([this](Connection* c) {
+                    timer.advance([this](Connection* c) {
                         // A stalled active health probe: it accepted the connect
                         // (or stayed pending) but never produced a parseable
                         // response within upstream_timeout. Record a health FAILURE
@@ -942,7 +948,7 @@ public:
                     upstream->sweep(static_cast<u32>(monotonic_secs()), keepalive_timeout);
                 if (draining_.load(std::memory_order_acquire)) {
                     u64 start = drain_start_.load(std::memory_order_relaxed);
-                    u32 period = drain_period_.load(std::memory_order_relaxed);
+                    i64 period = drain_period_.load(std::memory_order_relaxed);
                     u64 now = monotonic_secs();
                     for (u32 i = 0; i < kMaxConns; i++) {
                         if (conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader &&

@@ -240,11 +240,11 @@ TEST(iouring_splice, positive_progress_refreshes_relay_timer_but_eagain_does_not
         CHECK(timer_slot_contains(3));
         CHECK_FALSE(timer_slot_contains(1));
         u32 expired = 0;
-        loop.timer.tick([&](Connection* expired_conn) {
+        loop.timer.advance([&](Connection* expired_conn) {
             CHECK_EQ(expired_conn, c);
             ++expired;
         });
-        loop.timer.tick([&](Connection* expired_conn) {
+        loop.timer.advance([&](Connection* expired_conn) {
             CHECK_EQ(expired_conn, c);
             ++expired;
         });
@@ -271,11 +271,11 @@ TEST(iouring_splice, positive_progress_refreshes_relay_timer_but_eagain_does_not
         CHECK(c->relay_owner.read_armed);
 
         u32 expired = 0;
-        loop.timer.tick([&](Connection* expired_conn) {
+        loop.timer.advance([&](Connection* expired_conn) {
             CHECK_EQ(expired_conn, c);
             ++expired;
         });
-        loop.timer.tick([&](Connection* expired_conn) {
+        loop.timer.advance([&](Connection* expired_conn) {
             CHECK_EQ(expired_conn, c);
             ++expired;
         });
@@ -359,6 +359,36 @@ TEST(iouring_splice, shutdown_closes_relay_pipe_after_cancel_is_queued) {
     CHECK_EQ(fcntl(pipe_write, F_GETFD), -1);
     CHECK_EQ(errno, EBADF);
     CHECK_EQ(loop.relay_cancel_retry_count, 0u);
+    close(upstream[1]);
+    close(downstream[1]);
+}
+
+TEST(iouring_splice, wide_logical_counters_survive_one_segment) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto& loop = *guard.loop;
+    i32 upstream[2] = {-1, -1};
+    i32 downstream[2] = {-1, -1};
+    REQUIRE_EQ(test::stream_socketpair(upstream), 0);
+    REQUIRE_EQ(test::stream_socketpair(downstream), 0);
+    constexpr u32 kSegment = 4096;
+    u8 payload[kSegment];
+    fill_pattern(payload, kSegment);
+    REQUIRE(send_all(upstream[1], payload, kSegment));
+    Connection* c = make_eligible(loop, upstream[0], downstream[0], UINT32_MAX);
+    REQUIRE(c != nullptr);
+    c->resp_body_remaining = i64{UINT32_MAX} + 2 * kSegment;
+    c->resp_body_sent = i64{UINT32_MAX} + 17;
+    upstream[0] = downstream[0] = -1;
+    REQUIRE(loop.test_start_response_splice(*c));
+    for (u32 i = 0; i < 8 && c->resp_body_sent == i64{UINT32_MAX} + 17; ++i) {
+        pump_once(loop);
+    }
+    u8 received[kSegment];
+    REQUIRE(read_exact(downstream[1], received, kSegment));
+    CHECK_EQ(__builtin_memcmp(received, payload, kSegment), 0);
+    CHECK_EQ(c->resp_body_remaining, i64{UINT32_MAX} + kSegment);
+    CHECK_EQ(c->resp_body_sent, i64{UINT32_MAX} + 17 + kSegment);
     close(upstream[1]);
     close(downstream[1]);
 }
@@ -726,7 +756,8 @@ TEST(iouring_splice, stale_episode_and_cancel_target_orders_preserve_owner) {
         owner.read_cancel_owned = true;
         c->upstream_episode = owner.upstream_episode;
         c->pending_ops = 2;
-        loop.pending_free[loop.pending_free_count++] = c->id;
+        loop.pending_free[loop.pending_free_count++] =
+            checked_connection_slot(c->id, loop.connection_capacity);
 
         const IoEvent foreign{c->id, POLLIN, 0, 0, IoEventType::RelayRead, 0, 0, 42};
         loop.dispatch_batch(&foreign, 1);

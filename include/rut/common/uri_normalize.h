@@ -1,21 +1,30 @@
 #pragma once
 
 #include "rut/common/forward_target.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 namespace rut {
 // RFC 3986 path normalization for an explicitly selected policy. Query bytes
 // remain opaque. Output may equal input; other overlapping views are unsupported.
 // The caller reserves at least input.len bytes and owns the output lifetime.
-inline bool normalize_forward_target(Str input, char* output, u32 capacity, u32* length) {
+[[nodiscard]] inline bool normalize_forward_target(Str input,
+                                                   char* output,
+                                                   i64 capacity,
+                                                   i64* length) {
     if (length == nullptr) return false;
     *length = 0;
-    if (!forward_target_valid(input) || output == nullptr || capacity < input.len) return false;
+    if (capacity < 0 || !forward_target_valid(input) || output == nullptr ||
+        capacity < input.len.value())
+        return false;
     auto hex = [](u8 value) -> u8 {
-        if (value >= '0' && value <= '9') return static_cast<u8>(static_cast<i64>(value) - '0');
-        if (value >= 'a' && value <= 'f')
-            return static_cast<u8>(static_cast<i64>(value) - 'a' + 10);
-        return static_cast<u8>(static_cast<i64>(value) - 'A' + 10);
+        range_int<'0', '9' + 1> digit;
+        if (digit.try_set(value)) return (digit - range_int<'0', '0' + 1>{}).to<u8>();
+        range_int<'a', 'f' + 1> lower;
+        if (lower.try_set(value)) return (lower - range_int<'a' - 10, 'a' - 9>{}).to<u8>();
+        range_int<'A', 'F' + 1> upper;
+        if (upper.try_set(value)) return (upper - range_int<'A' - 10, 'A' - 9>{}).to<u8>();
+        return 0;
     };
     auto unreserved = [](u8 value) {
         return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') ||
@@ -24,7 +33,8 @@ inline bool normalize_forward_target(Str input, char* output, u32 capacity, u32*
     };
     static constexpr char kHex[] = "0123456789ABCDEF";
     i64 path_end = 0;
-    while (path_end < static_cast<i64>(input.len) && input.ptr[path_end] != '?') ++path_end;
+    while (path_end < input.len.value() && input.ptr[path_end] != '?') ++path_end;
+    const i64 query_length = input.len.value() - path_end;
     i64 decoded = 0;
     for (i64 i = 0; i < path_end; ++i) {
         if (input.ptr[i] != '%') {
@@ -61,14 +71,20 @@ inline bool normalize_forward_target(Str input, char* output, u32 capacity, u32*
             continue;
         }
         if (write > 1) output[write++] = '/';
-        __builtin_memmove(output + write, output + kBegin, static_cast<u32>(kSize));
+        range_int<0, kI64ExclusiveEnd> segment_size;
+        if (!segment_size.try_set(kSize)) return false;
+        __builtin_memmove(output + write, output + kBegin, segment_size.to_u64());
         write += kSize;
     }
     if (trailing_slash && write > 1) output[write++] = '/';
-    const i64 kQueryLength = static_cast<i64>(input.len) - path_end;
-    if (kQueryLength != 0)
-        __builtin_memmove(output + write, input.ptr + path_end, static_cast<u32>(kQueryLength));
-    *length = static_cast<u32>(write + kQueryLength);
+    if (query_length != 0) {
+        range_int<0, kI64ExclusiveEnd> query_size;
+        if (!query_size.try_set(query_length)) return false;
+        __builtin_memmove(output + write, input.ptr + path_end, query_size.to_u64());
+    }
+    i64 final_length = 0;
+    if (add_overflow(write, query_length, &final_length)) return false;
+    *length = final_length;
     return true;
 }
 }  // namespace rut

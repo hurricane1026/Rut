@@ -2,6 +2,7 @@
 
 #include "rut/common/http_header_validation.h"
 #include "rut/common/http_query.h"
+#include "rut/common/range_int.h"
 #include "rut/common/wait_limits.h"
 #include "rut/common/ws_message.h"
 #include "rut/compiler/rir.h"
@@ -483,9 +484,9 @@ struct Builder {
     }
 
     Result<ValueId> emit_req_header_all(Str name, SourceLoc loc = {}) {
-        if (!name.ptr || name.len == 0) return err(RirError::InvalidState);
-        for (u32 i = 0; i < name.len; ++i)
-            if (!is_http_tchar(static_cast<u8>(name.ptr[i]))) return err(RirError::InvalidState);
+        if (!name.ptr || name.len.value() == 0) return err(RirError::InvalidState);
+        for (i64 i = 0; i < name.len.value(); ++i)
+            if (!is_http_tchar(byte_value(name.ptr[i]))) return err(RirError::InvalidState);
         auto* element = TRY(make_type(TypeKind::Str));
         auto* array = TRY(make_type(TypeKind::Array, element));
         auto* ty = TRY(make_type(TypeKind::Optional, array));
@@ -518,9 +519,9 @@ struct Builder {
     }
 
     Result<ValueId> emit_req_header_count(Str name, SourceLoc loc = {}) {
-        if (!name.ptr || name.len == 0) return err(RirError::InvalidState);
-        for (u32 i = 0; i < name.len; ++i)
-            if (!is_http_tchar(static_cast<u8>(name.ptr[i]))) return err(RirError::InvalidState);
+        if (!name.ptr || name.len.value() == 0) return err(RirError::InvalidState);
+        for (i64 i = 0; i < name.len.value(); ++i)
+            if (!is_http_tchar(byte_value(name.ptr[i]))) return err(RirError::InvalidState);
         auto* ty = TRY(make_type(TypeKind::I32));
         auto [inst, vid] = TRY(emit(Opcode::ReqHeaderCount, ty, loc));
         inst->imm.str_val = name;
@@ -564,6 +565,7 @@ struct Builder {
         const TypeKind kKind = ws_message_field_is_string(field)                 ? TypeKind::Str
                                : field == WsMessageFieldId::ConnectionRemoteAddr ? TypeKind::IP
                                : kBool                                           ? TypeKind::Bool
+                               : field == WsMessageFieldId::Length               ? TypeKind::I64
                                                                                  : TypeKind::I32;
         auto* ty = TRY(make_type(kKind));
         auto result = TRY(emit(Opcode::WsMessageField, ty, loc));
@@ -583,7 +585,8 @@ struct Builder {
     }
 
     Result<ValueId> emit_ws_close(ValueId code, ValueId reason, SourceLoc loc = {}) {
-        if (!val_has_type(code, TypeKind::I32) || !val_has_type(reason, TypeKind::Str))
+        if ((!val_has_type(code, TypeKind::I32) && !val_has_type(code, TypeKind::I64)) ||
+            !val_has_type(reason, TypeKind::Str))
             return err(RirError::InvalidState);
         auto* ty = TRY(make_type(TypeKind::I32));
         auto [inst, vid] = TRY(emit(Opcode::WsClose, ty, loc));
@@ -1060,7 +1063,7 @@ struct Builder {
                                            Str pattern,
                                            SourceLoc loc = {}) {
         if (!val_has_type(text, TypeKind::Str) || !val_has_type(replacement, TypeKind::Str) ||
-            !pattern.ptr || pattern.len == 0 || pattern.len > 1024)
+            !pattern.ptr || pattern.len.value() == 0 || pattern.len.value() > 1024)
             return err(RirError::InvalidState);
         auto* inner = TRY(make_type(TypeKind::Str));
         auto* ty = TRY(make_type(TypeKind::Optional, inner));
@@ -1107,8 +1110,8 @@ struct Builder {
                                            Str pattern,
                                            u32 group,
                                            SourceLoc loc = {}) {
-        if (!val_has_type(str, TypeKind::Str) || group > 8 || !pattern.ptr || pattern.len == 0 ||
-            pattern.len > 1024)
+        if (!val_has_type(str, TypeKind::Str) || group > 8 || !pattern.ptr ||
+            pattern.len.value() == 0 || pattern.len.value() > 1024)
             return err(RirError::InvalidState);
         auto index = TRY(emit_const_i32(static_cast<i32>(group), loc));
         auto* inner = TRY(make_type(TypeKind::Str));
@@ -1642,7 +1645,8 @@ struct Builder {
         const bool schedule = op == Opcode::TimerSchedule;
         const bool cancel = op == Opcode::TimerHandleCancel;
         if ((!schedule && !cancel && op != Opcode::TimerHandleReschedule) ||
-            (schedule && (!name.ptr || name.len == 0 || name.len > 31 || handle != kNoValue)) ||
+            (schedule &&
+             (!name.ptr || name.len.value() == 0 || name.len.value() > 31 || handle != kNoValue)) ||
             (!schedule && (!valid_val(handle) || !val_has_type(handle, TypeKind::I64))) ||
             (cancel ? delay != kNoValue
                     : (!valid_val(delay) || !val_has_type(delay, TypeKind::I64))))
@@ -1715,9 +1719,14 @@ struct Builder {
                                u16 body_idx = 0,
                                u16 headers_idx = 0) {
         auto r = TRY(emit(Opcode::RetStatus, nullptr, loc));
-        const u64 packed = (static_cast<u64>(code) & 0xffffu) | (static_cast<u64>(body_idx) << 16) |
-                           (static_cast<u64>(headers_idx) << 32);
-        r.inst->imm.i64_val = static_cast<i64>(packed);
+        using StatusImmediate = range_int<0, u64{1} << 48>;
+        constexpr i64 kBodyIndexScale = u64{1} << 16;
+        constexpr i64 kHeaderIndexScale = u64{1} << 32;
+        const auto status = range_int(static_cast<u16>(code));
+        const auto body = range_int(body_idx).scaled_by<kBodyIndexScale>();
+        const auto headers = range_int(headers_idx).scaled_by<kHeaderIndexScale>();
+        const StatusImmediate packed = status + body + headers;
+        r.inst->imm.i64_val = packed.value();
         return {};
     }
 
@@ -1741,13 +1750,15 @@ struct Builder {
         }
         if (mod->response_body_count >= Module::kMaxResponseBodies) return 0;
         char* buf = nullptr;
-        if (body.len > 0) {
-            buf = mod->arena->alloc_array<char>(body.len);
+        if (body.len.value() > 0) {
+            u32 size = 0;
+            if (!body.len.to(&size)) return 0;
+            buf = mod->arena->alloc_array<char>(size);
             if (!buf) return 0;
-            for (u32 i = 0; i < body.len; i++) buf[i] = body.ptr[i];
+            for (i64 i = 0; i < body.len.value(); i++) buf[i] = body.ptr[i];
         }
         const u32 idx = mod->response_body_count++;
-        mod->response_bodies[idx] = {buf, body.len};
+        mod->response_bodies[idx] = {buf, body.len.value()};
         return static_cast<u16>(idx + 1);
     }
 
@@ -1782,17 +1793,23 @@ struct Builder {
         if (count > Module::kMaxHeaderPoolEntries - mod->header_pool_used) return 0;
         const u16 offset = static_cast<u16>(mod->header_pool_used);
         for (u32 j = 0; j < count; j++) {
-            auto copy_into_arena = [&](Str s) -> Str {
-                if (s.len == 0) return {nullptr, 0};
-                char* buf = mod->arena->template alloc_array<char>(s.len);
-                if (!buf) return {nullptr, 0xffffffffu};  // sentinel for failure
-                for (u32 k = 0; k < s.len; k++) buf[k] = s.ptr[k];
-                return {buf, s.len};
+            auto copy_into_arena = [&](Str s, Str* out) -> bool {
+                if (s.len.value() == 0) {
+                    *out = {nullptr, 0};
+                    return true;
+                }
+                u32 size = 0;
+                if (!s.len.to(&size)) return false;
+                char* buf = mod->arena->template alloc_array<char>(size);
+                if (!buf) return false;
+                for (i64 k = 0; k < s.len.value(); k++) buf[k] = s.ptr[k];
+                *out = {buf, s.len.value()};
+                return true;
             };
-            const Str k = copy_into_arena(pairs[j].key);
-            if (k.len == 0xffffffffu) return 0;
-            const Str v = copy_into_arena(pairs[j].value);
-            if (v.len == 0xffffffffu) return 0;
+            Str k{};
+            Str v{};
+            if (!copy_into_arena(pairs[j].key, &k) || !copy_into_arena(pairs[j].value, &v))
+                return 0;
             mod->header_keys[offset + j] = k;
             mod->header_values[offset + j] = v;
         }
@@ -1885,7 +1902,7 @@ struct Builder {
         if (policy_id == 0) return err(RirError::InvalidState);
         auto r = TRY(emit(Opcode::RetRedirect, nullptr, loc));
         r.inst->operand_count = 0;
-        r.inst->imm.i32_val = static_cast<i32>(policy_id);
+        r.inst->imm.i32_val = i32{policy_id};
         return {};
     }
 
@@ -1914,8 +1931,10 @@ struct Builder {
         if (cur_func->yield_count == 0 || next_state == 0 || next_state > cur_func->yield_count)
             return err(RirError::InvalidState);
         auto r = TRY(emit(Opcode::YieldTimer, nullptr, loc));
-        r.inst->imm.i64_val = (static_cast<i64>(kind) << 48) |
-                              (static_cast<i64>(next_state) << 32) | static_cast<i64>(payload);
+        const auto kKind = range_int{kind}.scaled_by<(1LL << 48)>();
+        const auto kState = range_int{next_state}.scaled_by<(1LL << 32)>();
+        // The disjoint fields occupy at most 56 bits; their sum is the packed value.
+        r.inst->imm.i64_val = (kKind + kState + range_int{payload}).to<i64>();
         return {};
     }
 };

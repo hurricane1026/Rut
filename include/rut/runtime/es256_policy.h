@@ -18,7 +18,8 @@ public:
     static constexpr u32 kMaxRevokedJtis = 64;
     static constexpr u32 kMaxJtiBytes = 128;
     bool load(Str configuration);
-    bool load_jwks(Str jwks, Str issuer, Str audience, const Str* approved_ids, u32 count);
+    [[nodiscard]] bool load_jwks(
+        Str jwks, Str issuer, Str audience, const Str* approved_ids, i64 count);
     const Es256KeySet& keys() const { return key_set; }
     Str issuer() const { return {issuer_bytes, issuer_len}; }
     Str audience() const { return {audience_bytes, audience_len}; }
@@ -30,19 +31,20 @@ public:
     Refresh prepare_refresh(Str jwks, Es256KeySet& output) const;
 
 private:
-    bool import_jwks(Str jwks, Str issuer, Str audience, const Str* approved_ids, u32 count);
+    [[nodiscard]] bool import_jwks(
+        Str jwks, Str issuer, Str audience, const Str* approved_ids, i64 count);
     Es256KeySet key_set;
     char issuer_bytes[kMaxName]{};
     char audience_bytes[kMaxName]{};
-    u32 issuer_len = 0;
-    u32 audience_len = 0;
+    i64 issuer_len = 0;
+    i64 audience_len = 0;
     char revoked_jtis[kMaxRevokedJtis][kMaxJtiBytes]{};
-    u32 revoked_lengths[kMaxRevokedJtis]{};
-    u32 revoked_count = 0;
+    i64 revoked_lengths[kMaxRevokedJtis]{};
+    i64 revoked_count = 0;
     bool require_jti = false;
     i64 issued_after = 0;
     char type_bytes[kMaxEs256TypeBytes]{};
-    u32 type_length = 0;
+    i64 type_length = 0;
     Remote remote_configuration{};
 };
 
@@ -55,15 +57,15 @@ public:
     ~Es256Policies() { destroy(); }
     bool load(const Str* configurations, u32 count);
     bool activate(u32 shard);
-    bool verify(u32 shard,
-                Str configuration,
-                json::Document& document,
-                Str token,
-                i64 now,
-                char* payload,
-                u32 capacity,
-                u32& length,
-                u64 monotonic_ms = ~u64{0});
+    [[nodiscard]] bool verify(u32 shard,
+                              Str configuration,
+                              json::Document& document,
+                              Str token,
+                              i64 now,
+                              char* payload,
+                              i64 capacity,
+                              i64* length,
+                              u64 monotonic_ms = ~u64{0});
     void maintain(u32 shard, u64 monotonic_ms = ~u64{0});
     bool fetch_busy(u32 shard) const;
     void cancel(u32 shard);

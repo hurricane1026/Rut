@@ -40,6 +40,11 @@ class CIPolicyTests(unittest.TestCase):
                          {('clang', 'Debug'), ('clang', 'Release'), ('gcc', 'Debug'), ('gcc', 'Release')})
         self.assertEqual(len(plan.matrix(False)['include']), 4)
 
+    def test_llvm_setup_changes_select_both_compiler_jobs(self):
+        flags = plan.classify(['scripts/setup_llvm_apt.sh'])
+        self.assertTrue(flags['native'])
+        self.assertTrue(flags['format'])
+
     def test_pr_selection_retains_units_smoke_and_changed_integration(self):
         def test(name, command, labels=()):
             return dict(name=name, command=command,

@@ -8,26 +8,23 @@ using namespace rut;
 
 namespace {
 // Round-trip a frame header through write + parse.
-Http2FrameHeader roundtrip(u32 length, Http2FrameType type, u8 flags, u32 stream_id) {
+[[nodiscard]] ParseStatus roundtrip(
+    u32 length, Http2FrameType type, u8 flags, u32 stream_id, Http2FrameHeader* out) {
     u8 buf[kFrameHeaderSize];
     Http2FrameHeader in;
-    in.length = length;
+    if (!in.length.try_set(length)) return ParseStatus::Error;
     in.type = static_cast<u8>(type);
     in.flags = flags;
     in.stream_id = stream_id;
-    write_frame_header(buf, in);
-    Http2FrameHeader out;
-    out.length = 0;
-    out.type = 0;
-    out.flags = 0;
-    out.stream_id = 0;
-    parse_frame_header(buf, sizeof(buf), &out);
-    return out;
+    const auto written = write_frame_header(buf, in);
+    return parse_frame_header(buf, written.value(), out);
 }
 }  // namespace
 
 TEST(http2_frame, header_roundtrip) {
-    Http2FrameHeader h = roundtrip(16384, Http2FrameType::Data, http2_flag::kEndStream, 5);
+    Http2FrameHeader h{};
+    REQUIRE_EQ(roundtrip(16384, Http2FrameType::Data, http2_flag::kEndStream, 5, &h),
+               ParseStatus::Complete);
     CHECK_EQ(h.length, 16384u);
     CHECK_EQ(h.type, static_cast<u8>(Http2FrameType::Data));
     CHECK_EQ(h.flags, http2_flag::kEndStream);
@@ -36,7 +33,9 @@ TEST(http2_frame, header_roundtrip) {
 
 TEST(http2_frame, header_max_values) {
     // Max 24-bit length, max 31-bit stream id.
-    Http2FrameHeader h = roundtrip(0xffffff, Http2FrameType::Headers, 0xff, 0x7fffffff);
+    Http2FrameHeader h{};
+    REQUIRE_EQ(roundtrip(0xffffff, Http2FrameType::Headers, 0xff, 0x7fffffff, &h),
+               ParseStatus::Complete);
     CHECK_EQ(h.length, 0xffffffu);
     CHECK_EQ(h.stream_id, 0x7fffffffu);
     CHECK_EQ(h.flags, 0xffu);
@@ -54,19 +53,22 @@ TEST(http2_frame, parse_incomplete_header) {
     u8 buf[4] = {0, 0, 0, 0};
     Http2FrameHeader h;
     CHECK(parse_frame_header(buf, sizeof(buf), &h) == ParseStatus::Incomplete);
+    CHECK(parse_frame_header(buf, -1, &h) == ParseStatus::Incomplete);
 }
 
-TEST(http2_frame, write_truncates_oversized_fields) {
-    // length beyond 24 bits and stream id beyond 31 bits are masked on write.
+TEST(http2_frame, frame_length_rejects_out_of_range) {
+    // Length is constrained before writing; stream id still masks the reserved bit.
     u8 buf[kFrameHeaderSize];
     Http2FrameHeader in;
-    in.length = 0xff000001u;  // -> 0x000001 after 24-bit mask
+    REQUIRE(in.length.try_set(range_constant<1>().value()));
+    CHECK_FALSE(in.length.try_set(range_constant<1LL << 24>().value()));
+    CHECK_FALSE(in.length.try_set(range_constant<-1>().value()));
     in.type = static_cast<u8>(Http2FrameType::Ping);
     in.flags = 0;
     in.stream_id = 0xffffffffu;  // -> 0x7fffffff after 31-bit mask
-    write_frame_header(buf, in);
+    REQUIRE_EQ(write_frame_header(buf, in), kFrameHeaderSize);
     Http2FrameHeader out;
-    parse_frame_header(buf, sizeof(buf), &out);
+    CHECK_EQ(parse_frame_header(buf, sizeof(buf), &out), ParseStatus::Complete);
     CHECK_EQ(out.length, 0x000001u);
     CHECK_EQ(out.stream_id, 0x7fffffffu);
 }
@@ -118,7 +120,7 @@ TEST(http2_settings, extended_connect_is_opt_in_and_sticky) {
     CHECK(parse_settings(disabled, sizeof(disabled), &s) == Http2Error::ProtocolError);
     CHECK_EQ(s.enable_connect_protocol, 1u);
     u8 bytes[128];
-    const u32 n = write_settings_frame(bytes, s);
+    const i64 n = write_settings_frame(bytes, s).value();
     Http2Settings peer;
     peer.set_defaults();
     CHECK(parse_settings(bytes + kFrameHeaderSize, n - kFrameHeaderSize, &peer) ==
@@ -161,6 +163,10 @@ TEST(http2_settings, bad_length_is_frame_size_error) {
     s.set_defaults();
     u8 payload[] = {0x00, 0x04, 0x00};  // 3 bytes, not a multiple of 6
     CHECK(parse_settings(payload, sizeof(payload), &s) == Http2Error::FrameSizeError);
+    CHECK(parse_settings(payload, -6, &s) == Http2Error::FrameSizeError);
+    CHECK(parse_settings(payload,
+                         (range_constant<kMaxAllowedFrameSize>() + range_constant<3>()).value(),
+                         &s) == Http2Error::FrameSizeError);
 }
 
 TEST(http2_settings, invalid_values_rejected) {
@@ -183,7 +189,7 @@ TEST(http2_settings, serialize_then_parse_nondefaults) {
     s.has_max_concurrent_streams = true;
 
     u8 buf[64];
-    u32 n = write_settings_frame(buf, s);
+    i64 n = write_settings_frame(buf, s).value();
     // Header reports the payload length; only 3 non-default entries (18 bytes).
     Http2FrameHeader h;
     CHECK(parse_frame_header(buf, n, &h) == ParseStatus::Complete);
@@ -195,7 +201,7 @@ TEST(http2_settings, serialize_then_parse_nondefaults) {
 
     Http2Settings parsed;
     parsed.set_defaults();
-    CHECK(parse_settings(buf + kFrameHeaderSize, h.length, &parsed) == Http2Error::NoError);
+    CHECK(parse_settings(buf + kFrameHeaderSize, h.length.value(), &parsed) == Http2Error::NoError);
     CHECK_EQ(parsed.initial_window_size, 1048576u);
     CHECK_EQ(parsed.max_frame_size, 32768u);
     CHECK_EQ(parsed.max_concurrent_streams, 128u);
@@ -203,10 +209,10 @@ TEST(http2_settings, serialize_then_parse_nondefaults) {
 
 TEST(http2_frame, settings_ack) {
     u8 buf[kFrameHeaderSize];
-    u32 n = write_settings_ack(buf);
+    i64 n = write_settings_ack(buf).value();
     CHECK_EQ(n, kFrameHeaderSize);
     Http2FrameHeader h;
-    parse_frame_header(buf, n, &h);
+    CHECK_EQ(parse_frame_header(buf, n, &h), ParseStatus::Complete);
     CHECK_EQ(h.type, static_cast<u8>(Http2FrameType::Settings));
     CHECK_EQ(h.flags, http2_flag::kAck);
     CHECK_EQ(h.length, 0u);
@@ -217,7 +223,7 @@ TEST(http2_frame, goaway) {
     u32 n = write_goaway(buf, 7, Http2Error::ProtocolError);
     CHECK_EQ(n, kFrameHeaderSize + 8u);
     Http2FrameHeader h;
-    parse_frame_header(buf, n, &h);
+    CHECK_EQ(parse_frame_header(buf, n, &h), ParseStatus::Complete);
     CHECK_EQ(h.type, static_cast<u8>(Http2FrameType::Goaway));
     CHECK_EQ(h.length, 8u);
     CHECK_EQ(h.stream_id, 0u);
@@ -232,7 +238,7 @@ TEST(http2_frame, window_update) {
     u32 n = write_window_update(buf, 3, 65535);
     CHECK_EQ(n, kFrameHeaderSize + 4u);
     Http2FrameHeader h;
-    parse_frame_header(buf, n, &h);
+    CHECK_EQ(parse_frame_header(buf, n, &h), ParseStatus::Complete);
     CHECK_EQ(h.type, static_cast<u8>(Http2FrameType::WindowUpdate));
     CHECK_EQ(h.stream_id, 3u);
     CHECK_EQ(h.length, 4u);
@@ -240,10 +246,10 @@ TEST(http2_frame, window_update) {
 
 TEST(http2_frame, rst_stream) {
     u8 buf[kFrameHeaderSize + 4];
-    u32 n = write_rst_stream(buf, 9, Http2Error::Cancel);
+    i64 n = write_rst_stream(buf, 9, Http2Error::Cancel).value();
     CHECK_EQ(n, kFrameHeaderSize + 4u);
     Http2FrameHeader h;
-    parse_frame_header(buf, n, &h);
+    CHECK_EQ(parse_frame_header(buf, n, &h), ParseStatus::Complete);
     CHECK_EQ(h.type, static_cast<u8>(Http2FrameType::RstStream));
     CHECK_EQ(h.stream_id, 9u);
     CHECK_EQ(h.length, 4u);

@@ -1,7 +1,9 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/range_int.h"
 #include "rut/runtime/arena.h"
+#include "rut/runtime/connection_capacity.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/https_fetch.h"
 
@@ -22,28 +24,31 @@ struct HttpCallReply {
 class HttpCallWorker {
 public:
     static constexpr u32 kCapacity = 8;
+    static constexpr i64 kMaxTimeoutMs = 60000;
+    using ConnectionId = range_int<0, kMaxConnectionCapacity>;
+    using TimeoutMs = range_int<1, kMaxTimeoutMs + 1>;
     HttpCallWorker() = default;
     HttpCallWorker(const HttpCallWorker&) = delete;
     HttpCallWorker& operator=(const HttpCallWorker&) = delete;
     ~HttpCallWorker() { stop(); }
     core::Expected<void, Error> start();
     void stop();
-    HttpCallReply call(u32 connection,
-                       u64 generation,
-                       const HttpsEndpoint& endpoint,
-                       Str request,
-                       u64 now_ms,
-                       u32 timeout_ms);
-    void cancel(u32 connection, u64 generation = 0);
+    [[nodiscard]] HttpCallReply call(ConnectionId connection_id,
+                                     u64 generation,
+                                     const HttpsEndpoint& endpoint,
+                                     Str request,
+                                     u64 now_ms,
+                                     TimeoutMs timeout_ms);
+    void cancel(ConnectionId connection_id, u64 generation = 0);
 
 private:
     enum State : u8 { Empty, Queued, Running, Done, Cancelled };
     struct Slot {
         u32 state = Empty;
-        u32 connection = 0;
+        ConnectionId connection_id;
         u64 generation = 0;
         u64 started = 0;
-        u32 timeout = 0;
+        TimeoutMs timeout_ms;
         HttpsEndpoint endpoint{};
         char request[6144]{};
         u32 length = 0;

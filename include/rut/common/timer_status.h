@@ -15,6 +15,11 @@ enum class TimerScheduleFailure : i8 {
     SequenceExhausted = -7,
 };
 
+[[nodiscard]] constexpr i64 timer_schedule_failure_code(TimerScheduleFailure failure) {
+    using Underlying = __underlying_type(TimerScheduleFailure);
+    return range_int{Underlying(failure)}.to<i64>();
+}
+
 inline constexpr Str timer_schedule_failure_name(TimerScheduleFailure failure) {
     switch (failure) {
         case TimerScheduleFailure::Unavailable:

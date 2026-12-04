@@ -191,14 +191,15 @@ inline bool valid_string_instruction(const Function& fn, const Instruction& inst
         const Type* t = fn.values[inst.result.id].type;
         return t && t->kind == TypeKind::Optional && !t->struct_def && t->inner &&
                t->inner->kind == TypeKind::Str && !t->inner->inner && !t->inner->struct_def &&
-               (regex ? inst.imm.str_val.ptr && inst.imm.str_val.len > 0 &&
-                            inst.imm.str_val.len <= 1024
+               (regex ? inst.imm.str_val.ptr && inst.imm.str_val.len.value() > 0 &&
+                            inst.imm.str_val.len.value() <= 1024
                       : inst.imm.i32_val >= 0 && inst.imm.i32_val <= 2);
     }
     if (inst.op == Opcode::StrRegexCapture) {
         if (inst.operand_count != 2 || inst.extra_operands || !fn.values || !fn.blocks ||
-            !inst.imm.str_val.ptr || inst.imm.str_val.len == 0 || inst.imm.str_val.len > 1024 ||
-            inst.result == kNoValue || inst.result.id >= fn.value_count)
+            !inst.imm.str_val.ptr || inst.imm.str_val.len.value() == 0 ||
+            inst.imm.str_val.len.value() > 1024 || inst.result == kNoValue ||
+            inst.result.id >= fn.value_count)
             return false;
         const auto exact = [&](ValueId id, TypeKind kind) {
             if (id == kNoValue || id.id >= fn.value_count) return false;
@@ -711,14 +712,14 @@ inline bool verify_valid_block_target(const Function& fn, BlockId target) {
 }
 
 inline u8 verify_yield_timer_kind(const Instruction& inst) {
-    const u64 packed = static_cast<u64>(inst.imm.i64_val);
+    const i64 packed = inst.imm.i64_val;
     u8 kind = static_cast<u8>((packed >> 48) & 0xffu);
     if (kind == 0) kind = static_cast<u8>(jit::YieldKind::Timer);
     return kind;
 }
 
 inline u16 verify_yield_timer_next_state(const Instruction& inst) {
-    const u64 packed = static_cast<u64>(inst.imm.i64_val);
+    const i64 packed = inst.imm.i64_val;
     return static_cast<u16>((packed >> 32) & 0xffffu);
 }
 
@@ -1005,8 +1006,8 @@ inline bool valid_dynamic_timer(const Function& fn, const Instruction& inst) {
     if (!has_type(inst.result, schedule ? TypeKind::I64 : TypeKind::Bool)) return false;
     for (u32 i = 0; i < inst.operand_count; ++i)
         if (!has_type(inst.operands[i], TypeKind::I64)) return false;
-    return !schedule ||
-           (inst.imm.str_val.ptr && inst.imm.str_val.len > 0 && inst.imm.str_val.len <= 31);
+    return !schedule || (inst.imm.str_val.ptr && inst.imm.str_val.len.value() > 0 &&
+                         inst.imm.str_val.len.value() <= 31);
 }
 
 inline bool valid_cache_notification(const Function& fn, const Instruction& inst) {
@@ -1057,11 +1058,11 @@ inline bool valid_collected_instruction(const Function& fn, const Instruction& i
     }
     if (header_all || kQueryAll) {
         if (result->kind != TypeKind::Optional || array->inner->kind != TypeKind::Str ||
-            !inst.imm.str_val.ptr || !inst.imm.str_val.len)
+            !inst.imm.str_val.ptr || !inst.imm.str_val.len.value())
             return false;
         if (kQueryAll) return http_query_name_valid(inst.imm.str_val);
-        for (u32 i = 0; i < inst.imm.str_val.len; ++i)
-            if (!is_http_tchar(static_cast<u8>(inst.imm.str_val.ptr[i]))) return false;
+        for (i64 i = 0; i < inst.imm.str_val.len.value(); ++i)
+            if (!is_http_tchar(byte_value(inst.imm.str_val.ptr[i]))) return false;
         return true;
     }
     if (kAllocation)

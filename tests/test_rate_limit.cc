@@ -2,6 +2,17 @@
 #include "test.h"
 
 using namespace rut;
+static u64 checked_rate_limit_key(u64 id,
+                                  const RateLimitKeyComponent* comps,
+                                  i64 count,
+                                  const RateLimitKeyInput& in) {
+    u64 out = 0;
+    if (!try_rate_limit_key(id, comps, count, in, &out)) {
+        rut::test::report_external_failure(__FILE__, __LINE__, "try_rate_limit_key");
+        return 0;
+    }
+    return out;
+}
 
 static constexpr u64 kTestRateLimitIds[kMaxRateLimitRules] = {1, 2, 3, 4};
 
@@ -18,6 +29,131 @@ TEST(rate_limit_enforce, missing_global_rejects_before_consuming_shard_budget) {
     CHECK(
         !rate_limit_exceeded_with_limiters(shard, nullptr, rules, kTestRateLimitIds, input, 1000));
     CHECK(rate_limit_exceeded_with_limiters(shard, nullptr, rules, kTestRateLimitIds, input, 1000));
+}
+
+TEST(rate_limit_enforce, wide_signed_configuration_is_validated_without_u32_truncation) {
+    static_assert(rate_limit_emit_interval_us(INT64_MAX, 1) == 1);
+    static_assert(rate_limit_emit_interval_us(INT64_MAX, INT64_MAX) == 1'000'000);
+    CHECK(rate_limit_params_representable(INT64_MAX, INT64_MAX, 1));
+    CHECK(!rate_limit_params_representable(1, INT64_MAX, 1));
+    CHECK(!rate_limit_params_representable(5, 1, INT64_MAX));
+    CHECK(!rate_limit_params_representable(-1, 1, 1));
+    CHECK(!rate_limit_params_representable(1, -1, 1));
+    CHECK(!rate_limit_params_representable(1, 1, -1));
+
+    RateLimitRuleSet rules{};
+    REQUIRE_EQ(rules.add_rule(INT64_MAX, INT64_MAX, 1), 0);
+    CHECK_EQ(rules.rules[0].max, INT64_MAX);
+    CHECK_EQ(rules.rules[0].window_sec, INT64_MAX);
+    CHECK_EQ(rules.rules[0].emit_interval_us, 1'000'000ull);
+    CHECK_EQ(rules.add_rule(-1, 1, 1), -1);
+}
+
+TEST(rate_limit_enforce, malformed_key_metadata_fails_closed_without_writing_output) {
+    RateLimitKeyComponent component{};
+    component.kind = RateLimitKeyKind::Header;
+    component.name_len = 1;
+    component.name[0] = 'x';
+    u64 output = 0xfeedfaceull;
+    CHECK_FALSE(try_rate_limit_key(1, &component, 5, RateLimitKeyInput{}, &output));
+    CHECK_EQ(output, 0xfeedfaceull);
+    component.kind = RateLimitKeyKind::Header;
+    component.name_len = 255;
+    CHECK_FALSE(try_rate_limit_key(1, &component, 1, RateLimitKeyInput{}, &output));
+    CHECK_EQ(output, 0xfeedfaceull);
+    CHECK_FALSE(try_rate_limit_key(1, &component, 1, RateLimitKeyInput{}, nullptr));
+    RateLimitKeyComponent param{};
+    param.kind = RateLimitKeyKind::Param;
+    param.name_len = 1;
+    param.name[0] = 'p';
+    output = 0;
+    CHECK(try_rate_limit_key(1, &param, 1, RateLimitKeyInput{}, &output));
+    const u64 missing_param_key = output;
+    RateLimitKeyInput malformed_params{};
+    malformed_params.param_count = 1;
+    CHECK_FALSE(try_rate_limit_key(1, &param, 1, malformed_params, &output));
+    CHECK_EQ(output, missing_param_key);
+    malformed_params.param_count = 17;
+    RouteParam route_params[1]{};
+    malformed_params.params = route_params;
+    CHECK_FALSE(try_rate_limit_key(1, &param, 1, malformed_params, &output));
+    CHECK_EQ(output, missing_param_key);
+    malformed_params.param_count = 1;
+    route_params[0].name_len = -1;
+    CHECK_FALSE(try_rate_limit_key(1, &param, 1, malformed_params, &output));
+    route_params[0].name_len = 0;
+    route_params[0].value_len = -1;
+    CHECK_FALSE(try_rate_limit_key(1, &param, 1, malformed_params, &output));
+    CHECK_EQ(output, missing_param_key);
+}
+
+TEST(rate_limit_enforce, signed_extractor_spans_preserve_values_and_guards) {
+    using namespace rl_detail;
+    static constexpr char request[] =
+        "GET /p?uid=42&empty=#fragment HTTP/1.1\r\n"
+        "X-Key:  abc  \r\nCookie: sid=xyz; uid=42\r\n\r\n";
+    RateLimitKeyInput in{};
+    in.req_buf = reinterpret_cast<const u8*>(request);
+    in.req_header_end = sizeof(request) - 1;
+    CHECK(request_target(in).eq(Str{"/p?uid=42&empty=#fragment", 25}));
+    CHECK(header_value(in, "x-key", 5).eq(Str{"abc", 3}));
+    CHECK(query_value(in, "uid", 3).eq(Str{"42", 2}));
+    CHECK(query_value(in, "empty", 5).empty());
+    CHECK(query_value(in, "empty", 5).ptr != nullptr);
+    CHECK(query_value(in, "absent", 6).ptr == nullptr);
+    CHECK(cookie_value(in, "sid", 3).eq(Str{"xyz", 3}));
+    RateLimitKeyInput fallback{};
+    fallback.path = "/p?uid=42";
+    fallback.path_len = 9;
+    CHECK(query_value(fallback, "uid", 3).empty());
+    fallback.path_is_trusted = true;
+    CHECK(query_value(fallback, "uid", 3).eq(Str{"42", 2}));
+    RateLimitKeyComponent query{};
+    query.kind = RateLimitKeyKind::Query;
+    REQUIRE(query.set_name("uid", 3));
+    u64 raw_key = 0;
+    u64 fallback_key = 0;
+    REQUIRE(try_rate_limit_key(9, &query, 1, in, &raw_key));
+    REQUIRE(try_rate_limit_key(9, &query, 1, fallback, &fallback_key));
+    CHECK_EQ(raw_key, fallback_key);
+    fallback.path_len = i64{UINT32_MAX} + 1;
+    CHECK_FALSE(try_rate_limit_key(9, &query, 1, fallback, &fallback_key));
+    in.req_header_end = i64{UINT32_MAX} + 1;
+    CHECK_FALSE(try_rate_limit_key(9, &query, 1, in, &raw_key));
+}
+
+TEST(rate_limit_enforce, key_hash_boundaries_fail_closed_and_exact_four_succeeds) {
+    u64 out = 0xabcdef;
+    CHECK_FALSE(rl_detail::try_mix(1, nullptr, 1, &out));
+    CHECK_EQ(out, 0xabcdef);
+    CHECK_FALSE(rl_detail::try_mix(1, nullptr, -1, &out));
+    CHECK_EQ(out, 0xabcdef);
+    RateLimitKeyComponent components[4]{};
+    for (u32 i = 0; i < 4; ++i) components[i].kind = RateLimitKeyKind::Ip;
+    CHECK(try_rate_limit_key(1, components, 4, RateLimitKeyInput{}, &out));
+    const u64 exact = out;
+    CHECK_FALSE(try_rate_limit_key(1, components, -1, RateLimitKeyInput{}, &out));
+    CHECK_EQ(out, exact);
+    CHECK_FALSE(try_rate_limit_key(1, nullptr, INT64_MAX, RateLimitKeyInput{}, &out));
+    CHECK_EQ(out, exact);
+}
+
+TEST(rate_limit_enforce, malformed_key_metadata_denies_before_limiter_mutation) {
+    RateLimitRuleSet rules{};
+    REQUIRE_EQ(rules.add_rule(1, 1, 1), 0);
+    rules.rules[0].key.comps[0].kind = RateLimitKeyKind::Header;
+    rules.rules[0].key.comps[0].name_len = 255;
+    rules.rules[0].key.count = 1;
+    RateLimiter limiter{};
+    const u64 ids[] = {1};
+    const auto decision =
+        rate_limit_decision_with_limiters(limiter, nullptr, rules, ids, RateLimitKeyInput{}, 1000);
+    CHECK_FALSE(decision.allowed);
+    CHECK_FALSE(decision.retry_known);
+    CHECK_EQ(decision.reject_reason, RateLimitRejectReason::MissingSemanticId);
+    CHECK_EQ(limiter.slots[0].key, 0u);
+    CHECK_EQ(limiter.slots[0].tat, 0u);
+    CHECK(limiter.allow_key(1, 1, 0, 1000));
 }
 
 TEST(rate_limit_enforce, missing_global_member_fails_closed) {
@@ -260,8 +396,15 @@ TEST(rate_limit_arithmetic, rejects_unrepresentable_tau_atomically) {
 }
 
 TEST(rate_limit_arithmetic, disabled_interval_is_safe) {
+    static_assert(rate_limit_emit_interval_us(1, UINT32_MAX) == 4294967295000000ull);
+    static_assert(rate_limit_emit_interval_us(UINT32_MAX, UINT32_MAX) == 1000000ull);
+    static_assert(rate_limit_emit_interval_us(UINT32_MAX, 1) == 1);
     CHECK_EQ(rate_limit_emit_interval_us(0, 60), 0ull);
     CHECK_EQ(rate_limit_emit_interval_us(10, 0), 0ull);
+    CHECK_EQ(rate_limit_emit_interval_us(-1, 60), 0ull);
+    CHECK_EQ(rate_limit_emit_interval_us(10, INT64_MIN), 0ull);
+    constexpr auto kOne = PositiveRateLimitValue::constant<1>();
+    static_assert(rate_limit_emit_interval_us(kOne, kOne) == 1'000'000);
     RateLimitRuleSet disabled{};
     REQUIRE_EQ(disabled.add_rule(0, 60, 4), 0);
     CHECK_EQ(disabled.rules[0].emit_interval_us, 0ull);
@@ -352,6 +495,30 @@ TEST(rate_limit_decision, finite_collision_wait_and_overflow_unknown) {
     CHECK_EQ(result.reject_reason, RateLimitRejectReason::StateOverflow);
 }
 
+TEST(rate_limit_decision, overflow_does_not_publish_a_new_arrival_time) {
+    RateLimiter shard{};
+    GlobalRateLimiter global{};
+    global.reset();
+    auto check = [&](auto& limiter) {
+        constexpr u64 kNow = UINT64_MAX - 6;
+        REQUIRE(limiter.allow_key(1, 1, 0, kNow - 1));
+        const auto rejected = limiter.allow_key_detailed(1, 7, 0, kNow);
+        CHECK(!rejected.allowed);
+        CHECK(!rejected.retry_known);
+        CHECK_EQ(rejected.reject_reason, RateLimitRejectReason::StateOverflow);
+        CHECK_EQ(rejected.next_wait_us, 0u);
+        const auto before_arrival = limiter.allow_key_detailed(1, 1, 0, kNow - 1);
+        CHECK(!before_arrival.allowed);
+        CHECK_EQ(before_arrival.reject_reason, RateLimitRejectReason::Budget);
+        CHECK_EQ(before_arrival.next_wait_us, 1u);
+        const auto accepted = limiter.allow_key_detailed(1, 6, 0, kNow);
+        CHECK(accepted.allowed);
+        CHECK_EQ(accepted.next_wait_us, 6u);
+    };
+    check(shard);
+    check(global);
+}
+
 TEST(rate_limit_decision, stacked_post_charge_wait_dominates_global_rejection) {
     RateLimiter shard{};
     GlobalRateLimiter global{};
@@ -361,7 +528,7 @@ TEST(rate_limit_decision, stacked_post_charge_wait_dominates_global_rejection) {
     REQUIRE_EQ(rules.add_rule(60, 60, 1, RateLimitScope::Global), 1);
     RateLimitKeyInput input{};
     // Consume only the short global budget first. The shard rule remains fresh.
-    const u64 global_key = rate_limit_key(
+    const u64 global_key = checked_rate_limit_key(
         kTestRateLimitIds[1], rules.rules[1].key.comps, rules.rules[1].key.count, input);
     REQUIRE(global.allow_key(global_key, 1'000'000, 0, 1000));
     const auto decision =

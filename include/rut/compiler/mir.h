@@ -4,6 +4,7 @@
 #include "rut/common/forward_preflight.h"
 #include "rut/common/forward_target_transform.h"
 #include "rut/common/load_balance.h"
+#include "rut/common/range_int.h"
 #include "rut/common/rate_limit_key_spec.h"
 #include "rut/common/redirect_policy.h"
 #include "rut/common/request_policy.h"
@@ -19,6 +20,39 @@
 #include "rut/compiler/node_pool.h"
 
 namespace rut {
+
+// Four bytes preserve the complete former u32 domain, including the absent
+// sentinel. All access uses bounded signed logical values.
+class alignas(4) MirCompactIndex {
+    u8 bytes_[4]{};
+
+public:
+    constexpr void set(range_int<0, UINT32_MAX + 1LL> index) {
+        bytes_[0] = bounded_remainder<256>(index.to_u64()).to<u8>();
+        bytes_[1] = bounded_remainder<256>(index.to_u64() / 256).to<u8>();
+        bytes_[2] = bounded_remainder<256>(index.to_u64() / 65536).to<u8>();
+        bytes_[3] = bounded_remainder<256>(index.to_u64() / 16777216).to<u8>();
+    }
+    [[nodiscard]] constexpr range_int<0, UINT32_MAX + 1LL> range() const {
+        return range_int{bytes_[0]} + range_int{bytes_[1]}.scaled_by<256>() +
+               range_int{bytes_[2]}.scaled_by<65536>() + range_int{bytes_[3]}.scaled_by<16777216>();
+    }
+    [[nodiscard]] constexpr i64 value() const { return range().value(); }
+    [[nodiscard]] constexpr bool operator==(const MirCompactIndex&) const = default;
+};
+static_assert(sizeof(MirCompactIndex) == 4);
+static_assert([] {
+    MirCompactIndex index;
+    if (index.value() != 0) return false;
+    index.set(range_constant<2147483647LL>());
+    if (index.value() != 2147483647LL) return false;
+    index.set(range_constant<2147483648LL>());
+    if (index.value() != 2147483648LL) return false;
+    index.set(range_constant<4294967294LL>());
+    if (index.value() != 4294967294LL) return false;
+    index.set(range_constant<4294967295LL>());
+    return index.value() == 4294967295LL;
+}());
 
 inline constexpr u32 kMaxMirTupleSlots = 10;
 
@@ -185,8 +219,8 @@ struct MirVariant {
         u32 payload_struct_index = 0xffffffffu;
         u32 payload_tuple_len = 0;
         MirTypeKind payload_tuple_types[kMaxMirTupleSlots]{};
-        u32 payload_tuple_variant_indices[kMaxMirTupleSlots]{};
-        u32 payload_tuple_struct_indices[kMaxMirTupleSlots]{};
+        MirCompactIndex payload_tuple_variant_indices[kMaxMirTupleSlots]{};
+        MirCompactIndex payload_tuple_struct_indices[kMaxMirTupleSlots]{};
     };
 
     Span span{};
@@ -196,7 +230,7 @@ struct MirVariant {
     u32 instance_type_arg_count = 0;
     MirTypeKind instance_type_args[kMaxTypeParams]{};
     u32 instance_generic_indices[kMaxTypeParams]{};
-    u32 instance_shape_indices[kMaxTypeParams]{};
+    MirCompactIndex instance_shape_indices[kMaxTypeParams]{};
     static constexpr u32 kMaxCases = 16;
     FixedVec<CaseDecl, kMaxCases> cases;
 };
@@ -213,8 +247,8 @@ struct MirStruct {
         u32 struct_index = 0xffffffffu;
         u32 tuple_len = 0;
         MirTypeKind tuple_types[kMaxMirTupleSlots]{};
-        u32 tuple_variant_indices[kMaxMirTupleSlots]{};
-        u32 tuple_struct_indices[kMaxMirTupleSlots]{};
+        MirCompactIndex tuple_variant_indices[kMaxMirTupleSlots]{};
+        MirCompactIndex tuple_struct_indices[kMaxMirTupleSlots]{};
     };
 
     Span span{};
@@ -225,7 +259,7 @@ struct MirStruct {
     u32 instance_type_arg_count = 0;
     MirTypeKind instance_type_args[kMaxTypeParams]{};
     u32 instance_generic_indices[kMaxTypeParams]{};
-    u32 instance_shape_indices[kMaxTypeParams]{};
+    MirCompactIndex instance_shape_indices[kMaxTypeParams]{};
     static constexpr u32 kMaxFields = 8;
     FixedVec<FieldDecl, kMaxFields> fields;
 };
@@ -251,8 +285,8 @@ struct MirValue {
     u32 case_index = 0;
     u32 tuple_len = 0;
     MirTypeKind tuple_types[kMaxMirTupleSlots]{};
-    u32 tuple_variant_indices[kMaxMirTupleSlots]{};
-    u32 tuple_struct_indices[kMaxMirTupleSlots]{};
+    MirCompactIndex tuple_variant_indices[kMaxMirTupleSlots]{};
+    MirCompactIndex tuple_struct_indices[kMaxMirTupleSlots]{};
     u32 error_struct_index = 0xffffffffu;
     u32 error_variant_index = 0xffffffffu;
     u32 error_case_index = 0xffffffffu;
@@ -288,8 +322,8 @@ struct MirLocal {
     u32 struct_index = 0xffffffffu;
     u32 tuple_len = 0;
     MirTypeKind tuple_types[kMaxMirTupleSlots]{};
-    u32 tuple_variant_indices[kMaxMirTupleSlots]{};
-    u32 tuple_struct_indices[kMaxMirTupleSlots]{};
+    MirCompactIndex tuple_variant_indices[kMaxMirTupleSlots]{};
+    MirCompactIndex tuple_struct_indices[kMaxMirTupleSlots]{};
     u32 error_struct_index = 0xffffffffu;
     u32 error_variant_index = 0xffffffffu;
     bool is_wait_result = false;

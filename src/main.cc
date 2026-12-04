@@ -1,7 +1,11 @@
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/common/shard_limits.h"
 #include "rut/platform/socket.h"
+#include "rut/platform/write.h"
 #include "rut/runtime/access_log_startup.h"
 #include "rut/runtime/connection_capacity.h"
+#include "rut/runtime/format_integer.h"
 #ifdef __linux__
 #include "rut/runtime/epoll_event_loop.h"
 #include "rut/runtime/io_backend.h"
@@ -58,9 +62,9 @@ u16 live_dns_port = 53;
 u32 live_dns_cursor = 0;
 u32 live_dns_active = RouteConfig::kMaxUpstreams;
 
-u64 live_dns_deadline(u64 ttl) {
-    u64 deadline;
-    return __builtin_add_overflow(ttl, live_dns_stale_ms, &deadline) ? ~u64{0} : deadline;
+[[nodiscard]] u64 live_dns_deadline(u64 ttl) {
+    if (ttl > wrapping_sub(UINT64_MAX, live_dns_stale_ms)) return UINT64_MAX;
+    return wrapping_add(ttl, live_dns_stale_ms);
 }
 void live_dns_tick() {
     if (!live_dns_config) return;
@@ -93,7 +97,7 @@ void live_dns_tick() {
                                            live_dns_port,
                                            1,
                                            now,
-                                           expires);
+                                           &expires);
     if (result == 0 && now - live_dns_started < 3000) return;
     LiveDnsSnapshot snapshot{};
     if (result == 1 && !live_dns_query.result.overflow &&
@@ -122,19 +126,18 @@ static constexpr u32 kDefaultDrainSecs = 30;
 
 // Status messages go to stderr to avoid mixing with structured JSON access logs on stdout.
 static void write_str(const char* s) {
-    u32 len = 0;
-    while (s[len]) len++;
-    (void)write(2, s, len);
+    platform::write_diagnostic(s);
 }
 
 static void write_u64(u64 val) {
     char buf[21];
-    i32 n = 0;
+    char* cursor = buf + sizeof(buf);
+    *--cursor = '\0';
     do {
-        buf[n++] = static_cast<char>('0' + val % 10);
+        *--cursor = last_decimal_digit(val);
         val /= 10;
     } while (val);
-    for (i32 i = n - 1; i >= 0; i--) (void)write(2, &buf[i], 1);
+    write_str(cursor);
 }
 
 static void write_u32(u32 val) {
@@ -164,15 +167,20 @@ static bool is_all_digits(const char* s) {
     return true;
 }
 
+template <i64 Begin, __int128_t End>
+[[nodiscard]] static bool append_cli_digit(range_int<Begin, End>& value, char byte) {
+    range_int<0, 10> digit;
+    return digit.try_set((range_int{byte_value(byte)} - range_int<'0', '0' + 1>{}).value()) &&
+           value.try_set((value.template scaled_by<10>() + digit).value());
+}
+
 static bool parse_cli_port(const char* s, u16& out) {
     if (!is_all_digits(s)) return false;
-    u32 value = 0;
+    range_int<0, 65536> value;
     for (const char* p = s; *p; p++) {
-        const u32 digit = static_cast<u32>(*p - '0');
-        if (value > (65535u - digit) / 10u) return false;
-        value = value * 10u + digit;
+        if (!append_cli_digit(value, *p)) return false;
     }
-    out = static_cast<u16>(value);
+    out = value.to<u16>();
     return true;
 }
 
@@ -248,7 +256,7 @@ static void write_memlock_limit(rlim_t v) {
     if (v == RLIM_INFINITY) {
         write_str("unlimited");
     } else {
-        write_u64(static_cast<u64>(v) / 1024);
+        write_u64(u64{v} / 1024);
         write_str(" KiB");
     }
 }
@@ -467,29 +475,29 @@ static void report_source_live_start_error(const SourceLiveAccessLogStartError& 
 }
 
 template <typename EventLoopType>
-static RunShardsOutcome run_shards(ListenerSpec listener,
-                                   u32 shard_count,
-                                   bool pin_cpus,
-                                   u32 drain_secs,
-                                   u32 pool_prealloc,
-                                   u32 connection_capacity,
-                                   bool upstream_idle_timeout_set,
-                                   u32 upstream_idle_timeout,
-                                   u32 upstream_pool_capacity,
-                                   i32 upstream_max_requests,
-                                   TlsServerContext* tls_server,
-                                   bool allow_io_uring_fallback,
-                                   const char* access_log_path,
-                                   bool access_log_compress,
-                                   i32 access_log_level,
-                                   bool access_log_path_only,
-                                   const char* access_log_syslog,
-                                   AccessLogSyslogFormat access_log_syslog_format,
-                                   SourceAccessLogFd* source_live_fd,
-                                   AccessLogFormatProfile source_live_format,
-                                   const RouteConfig* route_config,
-                                   bool serve_metrics,
-                                   bool relay_stats_enabled) {
+[[nodiscard]] static RunShardsOutcome run_shards(ListenerSpec listener,
+                                                 u32 shard_count,
+                                                 bool pin_cpus,
+                                                 u32 drain_secs,
+                                                 u32 pool_prealloc,
+                                                 u32 connection_capacity,
+                                                 bool upstream_idle_timeout_set,
+                                                 u32 upstream_idle_timeout,
+                                                 u32 upstream_pool_capacity,
+                                                 i32 upstream_max_requests,
+                                                 TlsServerContext* tls_server,
+                                                 bool allow_io_uring_fallback,
+                                                 const char* access_log_path,
+                                                 bool access_log_compress,
+                                                 i32 access_log_level,
+                                                 bool access_log_path_only,
+                                                 const char* access_log_syslog,
+                                                 AccessLogSyslogFormat access_log_syslog_format,
+                                                 SourceAccessLogFd* source_live_fd,
+                                                 AccessLogFormatProfile source_live_format,
+                                                 const RouteConfig* route_config,
+                                                 bool serve_metrics,
+                                                 bool relay_stats_enabled) {
     u16 port = listener.port;
     ListenerContext bound_listener_context{};
     Shard<EventLoopType> shards[kMaxShards];
@@ -718,6 +726,12 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
         source_live_ring_count = 0u;
         return success;
     };
+    const auto fail_source_live_startup = [&]() -> RunShardsOutcome {
+        if (!release_source_live_rings())
+            write_str("SourceLive access log startup cleanup was incomplete\n");
+        for (u32 i = 0; i < shard_count; i++) shards[i].shutdown();
+        return {RunShardsOutcomeKind::Failure};
+    };
     if (source_live_fd != nullptr) {
         for (u32 i = 0; i < shard_count; i++) {
             auto ring = shards[i].init_live_access_log_ring();
@@ -727,9 +741,7 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
                 write_str(" (reason=");
                 write_u32(static_cast<u32>(ring.error()));
                 write_str(")\n");
-                (void)release_source_live_rings();
-                for (u32 j = 0; j < shard_count; j++) shards[j].shutdown();
-                return {RunShardsOutcomeKind::Failure};
+                return fail_source_live_startup();
             }
             source_live_ring_count++;
             if (source_live_host_profile) {
@@ -740,9 +752,7 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
                     write_str(" (reason=");
                     write_u32(static_cast<u32>(host_ring.error()));
                     write_str(")\n");
-                    (void)release_source_live_rings();
-                    for (u32 j = 0; j < shard_count; j++) shards[j].shutdown();
-                    return {RunShardsOutcomeKind::Failure};
+                    return fail_source_live_startup();
                 }
                 source_live_host_bindings[i] = shards[i].live_access_log_host_binding();
             } else {
@@ -770,9 +780,7 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
                                             source_live_ring_count);
         if (!started) {
             report_source_live_start_error(started.error());
-            (void)release_source_live_rings();
-            for (u32 i = 0; i < shard_count; i++) shards[i].shutdown();
-            return {RunShardsOutcomeKind::Failure};
+            return fail_source_live_startup();
         }
         source_live_started = true;
         for (u32 i = 0; i < shard_count; i++) {
@@ -789,9 +797,7 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
                 source_live_started = false;
                 if (finished.status == SourceLiveAccessLogFinishStatus::Fatal)
                     report_source_live_fatal(finished.fatal);
-                (void)release_source_live_rings();
-                for (u32 j = 0; j < shard_count; j++) shards[j].shutdown();
-                return {RunShardsOutcomeKind::Failure};
+                return fail_source_live_startup();
             }
         }
     }
@@ -827,7 +833,10 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
                 write_u64(static_cast<u64>(log_flusher.syslog_send_failures()));
                 write_str("\n");
             }
-            close(access_log_fd);
+            if (close(access_log_fd) != 0) {
+                write_str("Failed to close access log output\n");
+                success = false;
+            }
             access_log_fd = -1;
         }
         if (!finish_source_live()) success = false;
@@ -964,7 +973,7 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
             // Stop all already-spawned shards
             for (u32 j = 0; j < i; j++) shards[j].stop();
             for (u32 j = 0; j < i; j++) shards[j].join();
-            (void)finish_access_logs_and_shutdown();
+            if (!finish_access_logs_and_shutdown()) write_str("Startup cleanup was incomplete\n");
             return {RunShardsOutcomeKind::Failure};
         }
     }
@@ -976,7 +985,7 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
             write_error("Failed to start access log flusher", flusher_rc.error());
             for (u32 i = 0; i < shard_count; i++) shards[i].stop();
             for (u32 i = 0; i < shard_count; i++) shards[i].join();
-            (void)finish_access_logs_and_shutdown();
+            if (!finish_access_logs_and_shutdown()) write_str("Startup cleanup was incomplete\n");
             return {RunShardsOutcomeKind::Failure};
         }
     }
@@ -1063,7 +1072,7 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
         if (sig < 0 && errno != EAGAIN && errno != EINTR) {
             write_str("Failed to wait for shutdown signal\n");
             live_dns_query.close();
-            (void)stop_all_shards();
+            if (!stop_all_shards()) write_str("Shutdown cleanup was incomplete\n");
             return {RunShardsOutcomeKind::Failure};
         }
         live_dns_tick();
@@ -1072,7 +1081,7 @@ static RunShardsOutcome run_shards(ListenerSpec listener,
     live_dns_query.close();
     if (source_live_fatal.kind != SourceLiveAccessLogFatalKind::None || backend_error != 0) {
         report_runtime_failures();
-        (void)stop_all_shards();
+        if (!stop_all_shards()) write_str("Shutdown cleanup was incomplete\n");
         return {RunShardsOutcomeKind::Failure};
     }
 
@@ -1158,7 +1167,7 @@ int main(int argc, char** argv) {
     bool upstream_dns_specified = false;
     bool ebpf_plan_requested = false;
     const char* ebpf_output_prefix = nullptr;
-    u32 opt_level = 2;  // JIT IR optimization level (0=low/fast-start .. 3=high)
+    [[maybe_unused]] u32 opt_level = 2;  // JIT IR optimization level (0=low/fast-start .. 3=high)
 
     // Simple arg parsing: [port] [program.rut | --compile PATH]
     //                      [--shards N] [--no-pin] [--drain N]
@@ -1181,16 +1190,14 @@ int main(int argc, char** argv) {
                     "2147483647\n");
                 return 1;
             }
-            i32 value = 0;
+            range_int<0, __int128_t{INT32_MAX} + 1> value;
             for (const char* p = argv[++i]; *p; ++p) {
-                const i32 digit = static_cast<i32>(*p - '0');
-                if (value > (2147483647 - digit) / 10) {
+                if (!append_cli_digit(value, *p)) {
                     write_str("--upstream-keepalive-max-requests must be at most 2147483647\n");
                     return 1;
                 }
-                value = value * 10 + digit;
             }
-            upstream_max_requests = value;
+            upstream_max_requests = value.to<i32>();
             upstream_max_requests_specified = true;
             continue;
         }
@@ -1201,16 +1208,14 @@ int main(int argc, char** argv) {
                     "2147483647\n");
                 return 1;
             }
-            u32 value = 0;
+            range_int<0, __int128_t{INT32_MAX} + 1> value;
             for (const char* p = argv[++i]; *p; ++p) {
-                u32 digit = static_cast<u32>(*p - '0');
-                if (value > (2147483647u - digit) / 10u) {
+                if (!append_cli_digit(value, *p)) {
                     write_str("--upstream-keepalive-idle-timeout must be at most 2147483647\n");
                     return 1;
                 }
-                value = value * 10u + digit;
             }
-            upstream_idle_timeout = value;
+            upstream_idle_timeout = value.to<u32>();
             upstream_idle_timeout_set = true;
             continue;
         }
@@ -1219,16 +1224,14 @@ int main(int argc, char** argv) {
                 write_str("--upstream-dns-stale-ttl requires one integer from 0 to 3600\n");
                 return 1;
             }
-            u32 value = 0;
+            range_int<0, 3601> value;
             for (const char* p = argv[++i]; *p; ++p) {
-                u32 digit = static_cast<u32>(*p - '0');
-                if (value > (3600u - digit) / 10u) {
+                if (!append_cli_digit(value, *p)) {
                     write_str("invalid --upstream-dns-stale-ttl\n");
                     return 1;
                 }
-                value = value * 10u + digit;
             }
-            upstream_dns_stale_ttl = value;
+            upstream_dns_stale_ttl = value.to<u32>();
             live_dns_enabled = true;
             continue;
         }
@@ -1361,17 +1364,15 @@ int main(int argc, char** argv) {
                         "integer\n");
                     return 1;
                 }
-                u32 parsed = 0;
+                range_int<0, __int128_t{kMaxConnectionCapacity} + 1> parsed;
                 bool overflow = false;
                 for (const char* p = value; *p; p++) {
-                    const u32 digit = static_cast<u32>(*p - '0');
-                    if (parsed > (kMaxConnectionCapacity - digit) / 10u) {
+                    if (!append_cli_digit(parsed, *p)) {
                         overflow = true;
                         break;
                     }
-                    parsed = parsed * 10u + digit;
                 }
-                if (overflow || parsed == 0 || parsed > kMaxConnectionCapacity) {
+                if (overflow || parsed.value() == 0) {
                     write_str("--max-connections-per-shard capacity must be between 1 and ");
                     write_u32(kMaxConnectionCapacity);
                     write_str("\n");
@@ -1379,14 +1380,14 @@ int main(int argc, char** argv) {
                 }
 #ifndef __linux__
                 // The macOS kqueue development backend has fixed connection storage.
-                if (parsed != kDefaultConnectionCapacity) {
+                if (parsed.value() != kDefaultConnectionCapacity) {
                     write_str("--max-connections-per-shard capacity other than ");
                     write_u32(kDefaultConnectionCapacity);
                     write_str(" requires a Linux backend\n");
                     return 1;
                 }
 #endif
-                connection_capacity = parsed;
+                connection_capacity = parsed.to<u32>();
                 i++;
             } else if (str_eq(argv[i], "--upstream-keepalive-pool-size")) {
                 if (upstream_pool_capacity_specified) {
@@ -1401,16 +1402,17 @@ int main(int argc, char** argv) {
                         "4096\n");
                     return 1;
                 }
-                u32 parsed = 0;
+                using Capacity = range_int<0, range_int{UpstreamPool::kMaxConns}.to<i64>() + 1>;
+                Capacity parsed;
                 for (const char* p = value; *p; ++p) {
-                    const u32 digit = static_cast<u32>(*p - '0');
-                    if (parsed > (UpstreamPool::kMaxConns - digit) / 10u) {
+                    range_int<0, 10> digit;
+                    if (!digit.try_set(*p - '0') ||
+                        !parsed.try_set((parsed.scaled_by<10>() + digit).value())) {
                         write_str("--upstream-keepalive-pool-size must be between 0 and 4096\n");
                         return 1;
                     }
-                    parsed = parsed * 10u + digit;
                 }
-                upstream_pool_capacity = parsed;
+                upstream_pool_capacity = parsed.to<u32>();
                 ++i;
             } else if (str_eq(argv[i], "--access-log")) {
                 if (i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
@@ -1473,7 +1475,7 @@ int main(int argc, char** argv) {
                 access_log_level = 0;
                 cli_access_log_level_present = true;
                 for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++)
-                    access_log_level = access_log_level * 10 + static_cast<i32>(*p - '0');
+                    access_log_level = access_log_level * 10 + i32{*p - '0'};
             } else if (str_eq(argv[i], "--opt")) {
                 if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
                     write_str("--opt requires a numeric argument (0-3)\n");
@@ -1705,7 +1707,6 @@ int main(int argc, char** argv) {
         write_str("No .rut program given — serving default routes only.\n");
     }
 #else
-    (void)opt_level;
     if (config_path) {
         write_str("This build has no JIT (RUT_ENABLE_JIT=OFF); cannot load ");
         write_str(config_path);

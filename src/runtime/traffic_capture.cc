@@ -1,11 +1,14 @@
 #include "rut/runtime/traffic_capture.h"
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 #include <errno.h>
 #include <unistd.h>
 
 namespace rut {
+
+using CaptureEntryByteCount = range_int<0, sizeof(CaptureEntry) + 1>;
 
 void capture_file_header_init(CaptureFileHeader* hdr) {
     __builtin_memset(hdr, 0, sizeof(*hdr));
@@ -31,34 +34,34 @@ bool capture_file_header_valid(const CaptureFileHeader* hdr) {
 
 i32 capture_write_entry(i32 fd, const CaptureEntry& entry) {
     const u8* p = reinterpret_cast<const u8*>(&entry);
-    u32 remaining = sizeof(CaptureEntry);
+    CaptureEntryByteCount remaining = range_constant<sizeof(CaptureEntry)>();
     while (remaining > 0) {
-        const ssize_t kBytesWritten = write(fd, p, remaining);
+        const ssize_t kBytesWritten = write(fd, p, remaining.to_u64());
         if (kBytesWritten < 0) {
             if (errno == EINTR) continue;
             return -1;
         }
-        if (kBytesWritten == 0) return -1;
-        if (static_cast<u64>(kBytesWritten) > remaining) return -1;
-        p += kBytesWritten;
-        remaining = static_cast<u32>(static_cast<i64>(remaining) - kBytesWritten);
+        if (kBytesWritten == 0 || kBytesWritten > remaining) return -1;
+        const auto kWritten = range_int{kBytesWritten}.max(range_constant<0>());
+        p += kWritten.index();
+        remaining = (remaining - kWritten).max(range_constant<0>());
     }
     return 0;
 }
 
 i32 capture_read_entry(i32 fd, CaptureEntry& entry) {
     u8* p = reinterpret_cast<u8*>(&entry);
-    u32 remaining = sizeof(CaptureEntry);
+    CaptureEntryByteCount remaining = range_constant<sizeof(CaptureEntry)>();
     while (remaining > 0) {
-        const ssize_t kBytesRead = read(fd, p, remaining);
+        const ssize_t kBytesRead = read(fd, p, remaining.to_u64());
         if (kBytesRead < 0) {
             if (errno == EINTR) continue;
             return -1;
         }
-        if (kBytesRead == 0) return -1;
-        if (static_cast<u64>(kBytesRead) > remaining) return -1;
-        p += kBytesRead;
-        remaining = static_cast<u32>(static_cast<i64>(remaining) - kBytesRead);
+        if (kBytesRead == 0 || kBytesRead > remaining) return -1;
+        const auto kRead = range_int{kBytesRead}.max(range_constant<0>());
+        p += kRead.index();
+        remaining = (remaining - kRead).max(range_constant<0>());
     }
     return 0;
 }

@@ -1,7 +1,10 @@
 #include "rut/runtime/forward_auth.h"
 
 #include "core/expected.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/http_header_validation.h"
+#include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/https_fetch.h"
@@ -17,8 +20,8 @@
 namespace rut {
 namespace {
 bool safe_field(Str name) {
-    if (!name.ptr || !name.len || name.len > 128 ||
-        validate_response_header(name.ptr, name.len, "", 0) != HttpHeaderValidation::Ok)
+    if (!name.ptr || name.len.value() <= 0 || name.len.value() > 128 ||
+        validate_response_header(name.ptr, name.len, "", StrLength{}) != HttpHeaderValidation::Ok)
         return false;
     // Neither credentials nor identities may control transport/routing or the
     // trusted context emitted by this callout. Identity fields must be X-*.
@@ -33,26 +36,29 @@ bool safe_field(Str name) {
                                   lit_str("X-Original-Method"),
                                   lit_str("X-Original-URI")};
     for (auto value : kForbidden)
-        if (http_header_name_eq_ci(name.ptr, name.len, value.ptr, value.len)) return false;
+        if (http_header_name_eq_ci(name.ptr, name.len.value(), value.ptr, value.len.value()))
+            return false;
     return true;
 }
-bool wire_value(Str value, u32 max) {
-    if (!value.ptr || !value.len || value.len > max) return false;
-    for (u32 i = 0; i < value.len; ++i)
-        if (static_cast<u8>(value.ptr[i]) < 0x21 || static_cast<u8>(value.ptr[i]) > 0x7e)
-            return false;
+[[nodiscard]] bool wire_value(Str value, i64 max) {
+    if (max < 0 || !value.ptr || value.len.value() <= 0 || value.len.value() > max) return false;
+    for (i64 i = 0; i < value.len.value(); ++i) {
+        const u8 byte = byte_value(value.ptr[i]);
+        if (byte < 0x21 || byte > 0x7e) return false;
+    }
     return true;
 }
 }  // namespace
 bool ForwardAuthPolicy::load(Str configuration) {
     *this = {};
-    if (!configuration.ptr || !configuration.len || configuration.len > 2048) return false;
+    if (!configuration.ptr || configuration.len.value() <= 0 || configuration.len.value() > 2048)
+        return false;
     json::Document document;
     if (!document.parse(configuration) || document.nodes[0].kind != json::Kind::Object)
         return false;
     u32 seen = 0;
     endpoint.tls.enabled = true;
-    for (u32 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
+    for (i64 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
         json::Writer key{document.scratch};
         if (!document.string(document.nodes[n].key, key)) return false;
         const Str kName{document.scratch, key.len};
@@ -89,7 +95,7 @@ bool ForwardAuthPolicy::load(Str configuration) {
         } else
             return false;
         if (seen & bit) return false;
-        json::Writer value{out, static_cast<u32>(static_cast<i64>(cap) - 1)};
+        json::Writer value{out, wrapping_sub(range_int{cap}.template to<u32>(), u32{1})};
         if (!document.string(n, value) || !value.ok || !value.len) return false;
         for (u32 i = 0; i < value.len; ++i)
             if (out[i] == 0) return false;
@@ -103,7 +109,7 @@ bool ForwardAuthPolicy::valid() const {
     while (length < sizeof(identity_header) && identity_header[length]) ++length;
     if (length == sizeof(identity_header)) return false;
     const Str kIdentity{identity_header, length};
-    return endpoint.valid() && safe_field(kIdentity) && kIdentity.len > 2 &&
+    return endpoint.valid() && safe_field(kIdentity) && kIdentity.len.value() > 2 &&
            (kIdentity.ptr[0] == 'X' || kIdentity.ptr[0] == 'x') && kIdentity.ptr[1] == '-';
 }
 
@@ -112,7 +118,7 @@ bool forward_auth_policy_valid(Str header, Str configuration, u32 timeout_ms) {
     return safe_field(header) && timeout_ms >= 1 && timeout_ms <= 60000 &&
            policy.load(configuration) &&
            !http_header_name_eq_ci(header.ptr,
-                                   header.len,
+                                   header.len.value(),
                                    policy.identity_header,
                                    static_cast<u32>(__builtin_strlen(policy.identity_header)));
 }
@@ -127,7 +133,8 @@ core::Expected<void, Error> ForwardAuthWorker::start() {
 void ForwardAuthWorker::stop() {
     if (!started) return;
     __atomic_store_n(&stopping, 1u, __ATOMIC_RELEASE);
-    if (pthread_join(thread, nullptr) != 0) __builtin_trap();
+    if (const int error = pthread_join(thread, nullptr); error != 0)
+        RUT_TRAP("ForwardAuthWorker::stop: pthread_join failed (error=%d)", error);
     started = false;
     for (auto& slot : slots) {
         OPENSSL_cleanse(slot.request, sizeof(slot.request));
@@ -173,7 +180,7 @@ ForwardAuthReply ForwardAuthWorker::authorize(u32 connection,
     u64 elapsed = 0;
     if (found) {
         const bool elapsed_invalid = now < found->started_ms ||
-                                     __builtin_sub_overflow(now, found->started_ms, &elapsed) ||
+                                     sub_overflow(now, found->started_ms, &elapsed) ||
                                      elapsed >= static_cast<u64>(found->timeout_ms);
         if (elapsed_invalid) {
             cancel(connection, generation);
@@ -190,13 +197,20 @@ ForwardAuthReply ForwardAuthWorker::authorize(u32 connection,
     } else {
         if (!policy.valid() || !safe_field(header) ||
             http_header_name_eq_ci(header.ptr,
-                                   header.len,
+                                   header.len.value(),
                                    policy.identity_header,
                                    static_cast<u32>(__builtin_strlen(policy.identity_header))) ||
             !wire_value(method, 16) || !wire_value(target, 2048) || target.ptr[0] != '/' ||
-            !credential.ptr || !credential.len || credential.len > 2048 ||
+            !credential.ptr || credential.len.value() <= 0 || credential.len.value() > 2048 ||
             validate_response_header(header.ptr, header.len, credential.ptr, credential.len) !=
                 HttpHeaderValidation::Ok)
+            return {};
+        i32 header_length = 0;
+        i32 credential_length = 0;
+        i32 method_length = 0;
+        i32 target_length = 0;
+        if (!header.len.to(&header_length) || !credential.len.to(&credential_length) ||
+            !method.len.to(&method_length) || !target.len.to(&target_length))
             return {};
         for (auto& slot : slots) {
             if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != Empty) continue;
@@ -209,13 +223,13 @@ ForwardAuthReply ForwardAuthWorker::authorize(u32 connection,
                          policy.endpoint.path,
                          policy.endpoint.tls.server_name,
                          policy.endpoint.port,
-                         static_cast<int>(header.len),
+                         header_length,
                          header.ptr,
-                         static_cast<int>(credential.len),
+                         credential_length,
                          credential.ptr,
-                         static_cast<int>(method.len),
+                         method_length,
                          method.ptr,
-                         static_cast<int>(target.len),
+                         target_length,
                          target.ptr);
             if (kLength <= 0 || static_cast<u32>(kLength) >= sizeof(slot.request)) {
                 OPENSSL_cleanse(slot.request, sizeof(slot.request));
@@ -236,9 +250,9 @@ ForwardAuthReply ForwardAuthWorker::authorize(u32 connection,
     if (!found) return {};
     ForwardAuthReply reply;
     reply.status = static_cast<i32>(0x80000000u);
-    u64 remaining = 0;
-    (void)__builtin_sub_overflow(static_cast<u64>(found->timeout_ms), elapsed, &remaining);
-    reply.retry_ms = static_cast<u32>(remaining < 10 ? remaining : 10);
+    // Any existing slot with elapsed >= timeout returned above.
+    const auto kRemaining = range_int(found->timeout_ms) - range_int(static_cast<u32>(elapsed));
+    reply.retry_ms = kRemaining.min(range_int<10, 11>{}).max(range_int<0, 1>{}).to<u32>();
     return reply;
 }
 void* ForwardAuthWorker::entry(void* self) {
@@ -303,14 +317,18 @@ void ForwardAuthWorker::run() {
                         slot.policy.identity_header,
                         static_cast<u32>(__builtin_strlen(slot.policy.identity_header))};
                     const auto kIdentity = fetch.unique_header(kName);
-                    if (kIdentity.ptr && kIdentity.len &&
-                        kIdentity.len <= sizeof(slot.reply.identity) &&
+                    if (kIdentity.ptr && kIdentity.len.value() &&
+                        kIdentity.len.value() <= sizeof(slot.reply.identity) &&
                         validate_response_header(
                             kName.ptr, kName.len, kIdentity.ptr, kIdentity.len) ==
                             HttpHeaderValidation::Ok) {
-                        slot.reply.status = 1;
-                        __builtin_memcpy(slot.reply.identity, kIdentity.ptr, kIdentity.len);
-                        slot.reply.identity_length = kIdentity.len;
+                        u32 identity_length = 0;
+                        if (kIdentity.len.to(&identity_length)) {
+                            __builtin_memcpy(
+                                slot.reply.identity, kIdentity.ptr, kIdentity.len.to_u64());
+                            slot.reply.identity_length = identity_length;
+                            slot.reply.status = 1;
+                        }
                     }
                 }
             }

@@ -3,15 +3,18 @@
 namespace rut {
 namespace {
 
-consteval bool timer_result_domain_matches() {
+using ResponseTimerGeneration = decltype(IoEvent::non_upstream_generation);
+using ResponseTimerResult = decltype(IoEvent::result);
+
+[[nodiscard]] consteval bool timer_result_domain_matches() {
     // Include the four documented outcomes, foreign errors, and a positive
     // byte count. The selector is the cancel bit, independent of the owner id.
-    constexpr i32 results[] = {-ETIME, -ECANCELED, 0, -ENOENT, -EALREADY, -EIO, 1};
-    constexpr u32 generations[] = {0, 1, kResponseReadTimerGenerationMask};
-    constexpr u32 markers[] = {0, kResponseReadTimerCancelBit};
-    for (u32 generation : generations) {
-        for (u32 marker : markers) {
-            for (i32 result : results) {
+    constexpr ResponseTimerResult results[] = {-ETIME, -ECANCELED, 0, -ENOENT, -EALREADY, -EIO, 1};
+    constexpr ResponseTimerGeneration generations[] = {0, 1, kResponseReadTimerGenerationMask};
+    constexpr ResponseTimerGeneration markers[] = {0, kResponseReadTimerCancelBit};
+    for (ResponseTimerGeneration generation : generations) {
+        for (ResponseTimerGeneration marker : markers) {
+            for (ResponseTimerResult result : results) {
                 IoEvent event{};
                 event.type = IoEventType::ResponseReadTimer;
                 event.non_upstream_generation = generation | marker;
@@ -27,7 +30,8 @@ consteval bool timer_result_domain_matches() {
     return true;
 }
 
-consteval bool timer_payload_is_isolated(u32 tagged_generation, i32 completion_result) {
+[[nodiscard]] consteval bool timer_payload_is_isolated(ResponseTimerGeneration tagged_generation,
+                                                       ResponseTimerResult completion_result) {
     IoEvent event{};
     // Decomposing the production aggregate makes a new payload member a build
     // error until its meaning for a response timer has been considered.

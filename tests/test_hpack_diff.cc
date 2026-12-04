@@ -152,7 +152,7 @@ TEST(hpack_diff, nghttp2_deflate_our_decode) {
     dyn.init(4096);
     u8 scratch[8192];
     hpack::Header hs[64];
-    u32 nh = 0;
+    i64 nh = 0;
     REQUIRE(hpack::decode_header_block(
         dyn, block, static_cast<u32>(bp), scratch, sizeof(scratch), hs, 64, &nh));
     REQUIRE(nh == kN);
@@ -183,7 +183,7 @@ TEST(hpack_diff, sequence_shared_dynamic_table) {
         REQUIRE(bp > 0);
         u8 scratch[4096];
         hpack::Header hs[32];
-        u32 nh = 0;
+        i64 nh = 0;
         REQUIRE(hpack::decode_header_block(
             dyn, block, static_cast<u32>(bp), scratch, sizeof(scratch), hs, 32, &nh));
         REQUIRE(nh == counts[round]);
@@ -259,7 +259,7 @@ TEST(hpack_diff, fuzz_both_directions) {
         dyn.init(4096);
         u8 scratch[16384];
         hpack::Header hs[16];
-        u32 dh = 0;
+        i64 dh = 0;
         REQUIRE(hpack::decode_header_block(
             dyn, nblock, static_cast<u32>(nbp), scratch, sizeof(scratch), hs, 16, &dh));
         REQUIRE(dh == nh);

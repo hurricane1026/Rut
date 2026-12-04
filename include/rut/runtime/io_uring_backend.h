@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/types.h"
 #include "rut/runtime/buffered_send_vector.h"
 #include "rut/runtime/connection_capacity.h"
@@ -24,11 +25,7 @@ namespace rut {
 struct IoUringPosition {
     u32 value;
 
-    constexpr IoUringPosition advanced_by(u32 count) const {
-        u32 next = 0;
-        (void)__builtin_add_overflow(value, count, &next);
-        return {next};
-    }
+    constexpr IoUringPosition advanced_by(u32 count) const { return {wrapping_add(value, count)}; }
 
     constexpr bool operator==(const IoUringPosition&) const = default;
 
@@ -37,9 +34,7 @@ struct IoUringPosition {
         return *this;
     }
 
-    constexpr u32 distance_to(u32 end) const {
-        return static_cast<u32>(static_cast<i64>(end) - static_cast<i64>(value));
-    }
+    constexpr u32 distance_to(u32 end) const { return wrapping_sub(end, value); }
 
     constexpr u32 slot(u32 mask) const { return value & mask; }
 };
@@ -334,13 +329,13 @@ struct IoUringBackend {
     // any partial-send resubmission): the caller submits more of the same
     // stream from this send's completion.
     // Returns false if SQ is full (no SQE submitted).
-    bool add_send(i32 fd,
-                  u32 conn_id,
-                  const u8* buf,
-                  u32 len,
-                  u32 generation = 0,
-                  bool more_follows = false,
-                  BufferedSendVector* vector = nullptr);
+    [[nodiscard]] bool add_send(decltype(io_uring_sqe::fd) fd,
+                                i64 conn_id,
+                                const u8* buf,
+                                i64 len,
+                                i64 generation = 0,
+                                bool more_follows = false,
+                                BufferedSendVector* vector = nullptr);
 
     // Send `len` bytes of `file_fd` starting at `file_off` with sendfile(2):
     // page-cache pages go to the socket without a user-space copy. Writes
@@ -360,15 +355,15 @@ struct IoUringBackend {
     // is false because the caller is already inside a synchronous
     // completion) this always queues an SQE: an injected NOP when
     // nop_inject_result, otherwise the existing POLL_ADD path.
-    bool add_send_file(i32 fd,
-                       u32 conn_id,
-                       i32 file_fd,
-                       u32 file_off,
-                       u32 len,
-                       u32 generation = 0,
-                       bool shutdown_when_done = false,
-                       bool* wrote_all = nullptr,
-                       bool allow_sync_completion = true);
+    [[nodiscard]] bool add_send_file(decltype(io_uring_sqe::fd) fd,
+                                     i64 conn_id,
+                                     decltype(io_uring_sqe::fd) file_fd,
+                                     i64 file_off,
+                                     i64 len,
+                                     i64 generation = 0,
+                                     bool shutdown_when_done = false,
+                                     bool* wrote_all = nullptr,
+                                     bool allow_sync_completion = true);
 
     // Submit the currently staged SQ entries without waiting for a completion.
     // This is a bounded pressure-relief primitive: callers decide whether to
@@ -406,19 +401,27 @@ struct IoUringBackend {
     // Complete a downstream send the caller already started with a direct
     // write of `written` bytes: a NOP injecting `len` when all bytes were
     // written, else a Send of the remainder whose completion reports `len`.
-    bool add_send_after_direct_write(i32 fd,
-                                     u32 conn_id,
-                                     const u8* buf,
-                                     u32 len,
-                                     u32 written,
-                                     u32 generation,
-                                     BufferedSendVector* vector = nullptr,
-                                     u32 extra_flags = 0);
-    bool add_send_upstream(i32 fd, u32 conn_id, const u8* buf, u32 len, u32 upstream_episode = 1);
+    [[nodiscard]] bool add_send_after_direct_write(decltype(io_uring_sqe::fd) fd,
+                                                   i64 conn_id,
+                                                   const u8* buf,
+                                                   i64 len,
+                                                   i64 written,
+                                                   i64 generation,
+                                                   BufferedSendVector* vector = nullptr,
+                                                   i64 extra_flags = 0);
+    [[nodiscard]] bool add_send_upstream(decltype(io_uring_sqe::fd) fd,
+                                         i64 conn_id,
+                                         const u8* buf,
+                                         i64 len,
+                                         i64 upstream_episode = 1);
 
     // Submit a connect to upstream.
     // Returns false if SQ is full (no SQE submitted).
-    bool add_connect(i32 fd, u32 conn_id, const void* addr, u32 addr_len, u32 upstream_episode = 1);
+    [[nodiscard]] bool add_connect(decltype(io_uring_sqe::fd) fd,
+                                   i64 conn_id,
+                                   const void* addr,
+                                   i64 addr_len,
+                                   i64 upstream_episode = 1);
 
     // Submit IORING_OP_TIMEOUT for a JIT handler yield. ms granularity —
     // the timespec storage lives on the Connection because the kernel
@@ -499,17 +502,18 @@ struct IoUringBackend {
     bool provided_buffer_id_valid(u16 buf_id) const {
         if (buf_id < kProvidedBufCount) return true;
         return large_buf_ring != nullptr && buf_id >= kLargeProvidedBufIdBase &&
-               static_cast<u32>(static_cast<i64>(buf_id) -
-                                static_cast<i64>(kLargeProvidedBufIdBase)) < kLargeProvidedBufCount;
+               wrapping_sub(range_int{buf_id}.template to<u32>(),
+                            range_int{kLargeProvidedBufIdBase}.template to<u32>()) <
+                   kLargeProvidedBufCount;
     }
     u32 provided_buffer_size(u16 buf_id) const {
         return buf_id < kProvidedBufCount ? kProvidedBufSize : kLargeProvidedBufSize;
     }
     const u8* provided_buffer_data(u16 buf_id) const {
         if (buf_id < kProvidedBufCount)
-            return buf_base + static_cast<i64>(buf_id) * kProvidedBufSize;
-        return large_buf_base + static_cast<i64>(static_cast<i64>(buf_id) -
-                                                 static_cast<i64>(kLargeProvidedBufIdBase)) *
+            return buf_base + range_int{buf_id}.template to<i64>() * kProvidedBufSize;
+        return large_buf_base + (range_int{buf_id}.template to<i64>() -
+                                 range_int{kLargeProvidedBufIdBase}.template to<i64>()) *
                                     kLargeProvidedBufSize;
     }
     // Largest length a bounded one-shot *provided-buffer* upstream recv may
@@ -547,11 +551,12 @@ private:
             record_enter_error(flushed);
             return false;
         }
-        if (static_cast<u32>(flushed) > pending) {
+        range_int<0, __int128_t{INT32_MAX} + 1> completed;
+        if (!completed.try_set(flushed) || completed.to<u32>() > pending ||
+            !(range_int{pending} - completed).to(&pending)) {
             fatal_error.store(EPROTO, std::memory_order_release);
             return false;
         }
-        pending = static_cast<u32>(static_cast<i64>(pending) - static_cast<i64>(flushed));
         return true;
     }
 
@@ -601,12 +606,13 @@ private:
         // table right after).  It exists so a future caller that resets without
         // unmapping stays correct.  Walks only the live windows, never the table.
         if (downstream_recv_terminal_windows != nullptr) {
-            const u32 ring_mask =
-                static_cast<u32>(static_cast<i64>(downstream_recv_terminal_window_capacity) - 1);
+            const u32 ring_mask = wrapping_sub(
+                range_int{downstream_recv_terminal_window_capacity}.template to<u32>(), u32{1});
             for (u32 i = 0; i < downstream_recv_terminal_window_count; i++) {
                 auto& window = downstream_recv_terminal_windows
-                    [static_cast<u32>(static_cast<i64>(downstream_recv_terminal_window_start) +
-                                      static_cast<i64>(i)) &
+                    [wrapping_add(
+                         range_int{downstream_recv_terminal_window_start}.template to<u32>(),
+                         range_int{i}.template to<u32>()) &
                      ring_mask];
                 const u32 conn_id = terminal_window_conn_id(window.user_data);
                 if (downstream_recv_terminal_slots != nullptr &&

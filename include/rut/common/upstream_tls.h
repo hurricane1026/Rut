@@ -11,12 +11,12 @@ struct UpstreamTlsSpec {
     char cert[256]{};
     char key[256]{};
 };
-inline bool valid_probe_tls_name(Str name) {
-    if (!name.ptr || name.len == 0 || name.len > 253) return false;
-    u32 label = 0;
+[[nodiscard]] inline bool valid_probe_tls_name(Str name) {
+    if (!name.ptr || name.len.value() == 0 || name.len.value() > 253) return false;
+    i64 label = 0;
     char previous = 0;
     bool has_nonnumeric = false;
-    for (u32 i = 0; i < name.len; ++i) {
+    for (i64 i = 0; i < name.len.value(); ++i) {
         const char c = name.ptr[i];
         if ((c < '0' || c > '9') && c != '.') has_nonnumeric = true;
         if (c == '.') {
@@ -35,9 +35,9 @@ inline bool valid_probe_tls_name(Str name) {
 }
 inline bool valid_upstream_tls(const UpstreamTlsSpec& spec) {
     if (!spec.enabled) return true;
-    const auto kLiteral = [](const char* value, u32 capacity, bool required) {
-        for (u32 i = 0; i < capacity; i++) {
-            const u8 kByte = static_cast<u8>(value[i]);
+    const auto kLiteral = [](const char* value, i64 capacity, bool required) {
+        for (i64 i = 0; i < capacity; i++) {
+            const u8 kByte = byte_value(value[i]);
             if (!kByte) return i != 0 || !required;
             if (kByte < 32 || kByte == 127 || kByte == '\\') return false;
         }
@@ -48,7 +48,7 @@ inline bool valid_upstream_tls(const UpstreamTlsSpec& spec) {
         !kLiteral(spec.cert, sizeof(spec.cert), false) ||
         !kLiteral(spec.key, sizeof(spec.key), false) || ((spec.cert[0] != 0) != (spec.key[0] != 0)))
         return false;
-    for (u32 i = 0; spec.server_name[i]; i++) {
+    for (i64 i = 0; spec.server_name[i]; i++) {
         const char kChar = spec.server_name[i];
         if (!((kChar >= 'a' && kChar <= 'z') || (kChar >= 'A' && kChar <= 'Z') ||
               (kChar >= '0' && kChar <= '9') || kChar == '.' || kChar == '-'))

@@ -1,3 +1,4 @@
+#include "rut/common/trap.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
 #include "rut/compiler/lower_rir.h"
@@ -30,7 +31,7 @@ namespace {
 static u64 json_allocating_handler(void* conn, jit::HandlerCtx*, const u8*, u32, void*) {
     u8 has_value = 0;
     const char* out = nullptr;
-    u32 out_len = 0;
+    i64 out_len = 0;
     i64 out_number = 0;
     rut_helper_json(conn,
                     nullptr,
@@ -84,7 +85,7 @@ static bool init_engine(const Manifest& manifest, ModuleContext& ctx, Engine& en
 
 static Str arena_copy(MmapArena& arena, const char* src, u32 len) {
     char* mem = arena.alloc_array<char>(len + 1);
-    if (!mem) __builtin_trap();
+    if (!mem) RUT_TRAP("Simulator test arena allocation failed");
     for (u32 i = 0; i < len; i++) mem[i] = src[i];
     mem[len] = '\0';
     return {mem, len};
@@ -1708,7 +1709,7 @@ TEST(simulate_engine, module_context_init_clears_stale_state_before_reuse) {
     ctx.module.struct_cap = 88;
 
     REQUIRE(ctx.init(2, 3));
-    CHECK_EQ(ctx.module.name.len, 17u);
+    CHECK_EQ(ctx.module.name.len.value(), 17u);
     CHECK(ctx.module.arena == &ctx.arena);
     CHECK(ctx.module.functions != nullptr);
     CHECK_EQ(ctx.module.func_count, 0u);

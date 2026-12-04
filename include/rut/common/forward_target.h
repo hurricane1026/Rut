@@ -1,26 +1,46 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 namespace rut {
+
+namespace detail {
+
+struct ForwardTargetHexTable {
+    u8 values[256]{};
+
+    constexpr ForwardTargetHexTable() {
+        for (u32 value = '0'; value <= '9'; value++) values[value] = 1;
+        for (u32 value = 'a'; value <= 'f'; value++) values[value] = 1;
+        for (u32 value = 'A'; value <= 'F'; value++) values[value] = 1;
+    }
+
+    [[nodiscard]] constexpr bool contains(u8 value) const { return values[value] != 0; }
+};
+
+inline constexpr ForwardTargetHexTable kForwardTargetHexTable{};
+
+}  // namespace detail
+
+inline constexpr i64 kMaxForwardTargetBytes = 8192;
+
 // Origin-form only. This preserves URI spelling; normalization is separate.
 // Validation is shared by recording and dispatch, including direct-RIR callers.
 inline bool forward_target_valid(Str target) {
-    if (target.ptr == nullptr || target.len == 0 || target.len > 8192 || target.ptr[0] != '/')
+    if (target.ptr == nullptr || target.len.value() <= 0 ||
+        target.len.value() > kMaxForwardTargetBytes || target.ptr[0] != '/')
         return false;
-    auto hex = [](u8 value) {
-        return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f') ||
-               (value >= 'A' && value <= 'F');
-    };
-    for (u32 i = 0; i < target.len; i++) {
+    const i64 kLength = range_int{target.len.value()}.to<i64>();
+    for (i64 i = 0; i < kLength; i++) {
         const u8 kValue = static_cast<u8>(target.ptr[i]);
         if (kValue <= 0x20 || kValue == 0x7f || kValue == '#') return false;
         if (kValue == '%') {
-            if (static_cast<i64>(target.len) - static_cast<i64>(i) < 3 ||
-                !hex(target.ptr[static_cast<i64>(i) + 1]) ||
-                !hex(target.ptr[static_cast<i64>(i) + 2]))
+            const i64 kRemaining = kLength - i;
+            if (kRemaining < 3 || !detail::kForwardTargetHexTable.contains(target.ptr[i + 1]) ||
+                !detail::kForwardTargetHexTable.contains(target.ptr[i + 2]))
                 return false;
-            i = static_cast<u32>(static_cast<i64>(i) + 2);
+            i += 2;
         }
     }
     return true;

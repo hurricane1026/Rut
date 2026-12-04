@@ -634,9 +634,8 @@ inline bool hir_has_string_construction(const HirExpr& value, u32 depth = 0) {
         value.kind == HirExprKind::CollectBytes || value.kind == HirExprKind::CollectedCount ||
         value.kind == HirExprKind::CollectedGet)
         return true;
-    if (value.kind == HirExprKind::JsonOp &&
-        (value.int_value == static_cast<i64>(json::Op::BytesConcat) ||
-         value.int_value == static_cast<i64>(json::Op::FormatInt)))
+    if (value.kind == HirExprKind::JsonOp && (value.int_value == u8(json::Op::BytesConcat) ||
+                                              value.int_value == u8(json::Op::FormatInt)))
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
     if (value.lhs && hir_has_string_construction(*value.lhs, depth + 1)) return true;
@@ -1090,7 +1089,7 @@ struct HirMatchArm {
     // guards and immediately before its terminal body. Entries index the
     // owning HirRoute::exprs pool. CacheSet and request-header mutations are supported.
     static constexpr u32 kMaxEffects = 2;
-    FixedVec<u32, kMaxEffects> effect_expr_indices;
+    FixedVec<i64, kMaxEffects> effect_expr_indices;
     static constexpr u32 kMaxPreludeGuards = 4;
     FixedVec<HirGuard, kMaxPreludeGuards> guards;
     HirExpr cond{};
@@ -1416,7 +1415,7 @@ struct HirWsHandler {
     u32 close_reason_expr = 0xffffffffu;  // decoded literal in HirRoute.exprs, or absent
     // `maxMessageSize:` kwarg in bytes (0 = omitted → the loader uses the engine default). The
     // explicit values are validated against the bounded bulk payload capacity.
-    u32 max_message_size = 0;
+    i64 max_message_size = 0;
     Str subprotocol{};  // decoded, validated required offer; empty means no policy
     u32 upstream_index = 0;
     Span span{};
@@ -1772,7 +1771,7 @@ struct HirCacheDecl {
 struct HirGeneratedName {
     HirGeneratedName* next = nullptr;
     char* text = nullptr;
-    u32 len = 0;
+    StrLength len{};
 };
 
 // Owns generated function names shared by an analysis tree and its HIR copies.

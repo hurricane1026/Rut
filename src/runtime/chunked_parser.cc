@@ -1,30 +1,48 @@
 #include "rut/runtime/chunked_parser.h"
 
+#include "rut/common/range_int.h"
+
 namespace rut {
+namespace {
 
-static i32 hex_val(u8 c) {
-    if (c >= '0' && c <= '9') return static_cast<i32>(c) - '0';
-    if (c >= 'a' && c <= 'f') return 10 + (static_cast<i32>(c) - 'a');
-    if (c >= 'A' && c <= 'F') return 10 + (static_cast<i32>(c) - 'A');
-    return -1;
+using HexDigit = range_int<0, 16>;
+
+[[nodiscard]] bool hex_digit(u8 c, HexDigit* out) {
+    range_int<0, 10> digit;
+    if (digit.try_set((range_int{c} - range_int<'0', '0' + 1>{}).value())) {
+        *out = digit;
+        return true;
+    }
+    range_int<0, 6> letter;
+    if (!letter.try_set((range_int{c | 0x20} - range_int<'a', 'a' + 1>{}).value())) return false;
+    *out = letter + range_int<10, 11>{};
+    return true;
 }
+}  // namespace
 
-ChunkStatus ChunkedParser::feed(
-    const u8* input, u32 in_len, u32* consumed, u32* out_start, u32* out_len) {
-    u32 pos = 0;
+[[nodiscard]] ChunkStatus ChunkedParser::feed(
+    const u8* input, i64 in_len, i64* consumed, i64* out_start, i64* out_len) {
+    range_int<0, kI64ExclusiveEnd> length;
+    if (!length.try_set(in_len)) {
+        *consumed = 0;
+        return ChunkStatus::Error;
+    }
+    i64 pos = 0;
 
-    while (pos < in_len) {
+    while (pos < length.value()) {
         u8 c = input[pos];
 
         switch (state) {
             case State::Size: {
-                i32 v = hex_val(c);
-                if (v >= 0) {
-                    if (chunk_remaining > 0x0FFFFFFFu) {
+                HexDigit digit;
+                if (hex_digit(c, &digit)) {
+                    using Prefix = range_int<0, range_int{INT64_MAX / 16}.template to<i64>() + 1>;
+                    Prefix prefix;
+                    if (!prefix.try_set(chunk_remaining)) {
                         *consumed = pos;
                         return ChunkStatus::Error;
                     }
-                    chunk_remaining = (chunk_remaining << 4) | static_cast<u32>(v);
+                    chunk_remaining = (prefix.scaled_by<16>() + digit).template to<i64>();
                     has_digits = true;
                     pos++;
                 } else if (c == '\r') {
@@ -72,13 +90,29 @@ ChunkStatus ChunkedParser::feed(
 
             case State::Data: {
                 // Bulk copy: consume min(remaining input, chunk_remaining).
-                u32 avail = static_cast<u32>(static_cast<i64>(in_len) - static_cast<i64>(pos));
-                u32 n = avail < chunk_remaining ? avail : chunk_remaining;
+                range_int<0, kI64ExclusiveEnd> cursor;
+                if (!cursor.try_set(pos)) {
+                    *consumed = pos;
+                    return ChunkStatus::Error;
+                }
+                range_int<0, kI64ExclusiveEnd> remaining;
+                if (!remaining.try_set(chunk_remaining)) {
+                    *consumed = pos;
+                    return ChunkStatus::Error;
+                }
+                range_int<0, kI64ExclusiveEnd> available;
+                if (!available.try_set((length - cursor).value())) {
+                    *consumed = pos;
+                    return ChunkStatus::Error;
+                }
+                const auto taken = available.min(remaining);
+                const auto unconsumed = (available - taken).max(range_constant<0>());
+                const auto next = (length - unconsumed).max(range_constant<0>());
+                const auto left = (remaining - taken).max(range_constant<0>());
                 *out_start = pos;
-                *out_len = n;
-                *consumed = static_cast<u32>(static_cast<i64>(pos) + static_cast<i64>(n));
-                chunk_remaining =
-                    static_cast<u32>(static_cast<i64>(chunk_remaining) - static_cast<i64>(n));
+                *out_len = taken.value();
+                *consumed = next.value();
+                chunk_remaining = left.value();
                 if (chunk_remaining == 0) {
                     state = State::DataCR;
                 }

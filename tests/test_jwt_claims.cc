@@ -473,6 +473,8 @@ TEST(oauth_client, resource_request_preserves_identifier_and_rejects_unsafe_uris
                           lit_str("https://127.0.0.1:443/"),
                           lit_str("https://[::1]/a"),
                           lit_str("https://[2001:db8::1]:65535/?a=b?c=d"),
+                          lit_str("https://[::1]:0000065535/"),
+                          lit_str("https://host:0000065535/"),
                           lit_str("https://api.example.test/!$&'()*+,;=:@~_-.09")};
     for (const Str kUri : kValid) {
         json::Writer writer{bytes};
@@ -512,6 +514,9 @@ TEST(oauth_client, resource_request_preserves_identifier_and_rejects_unsafe_uris
                             lit_str("https://[::1]:0/"),
                             lit_str("https://host:/"),
                             lit_str("https://host:65536/"),
+                            lit_str("https://host:0000065536/"),
+                            lit_str("https://host:0000000000/"),
+                            lit_str("https://[::1]:0000065536/"),
                             lit_str("https://host:999999999999/"),
                             lit_str("https://host:-1/"),
                             lit_str("https://host:x/"),
@@ -935,9 +940,9 @@ TEST(jwt_claims, any_scope_bounds_and_scratch_aliases) {
     required[4] = ' ';
     CHECK(!jwt_has_any_scope(scratch, lit_str(R"({"scope":"read"})"), {required, 1025}));
     const Str policy = lit_str("missing read");
-    for (u32 i = 0; i < policy.len; ++i) scratch.scratch[i] = policy.ptr[i];
+    for (u32 i = 0; i < policy.len.value(); ++i) scratch.scratch[i] = policy.ptr[i];
     CHECK(jwt_has_any_scope(
-        scratch, lit_str(R"({"scope":"read write"})"), {scratch.scratch, policy.len}));
+        scratch, lit_str(R"({"scope":"read write"})"), {scratch.scratch, policy.len.value()}));
     CHECK(!jwt_has_any_scope(scratch, lit_str(R"({"scope":"read write"})"), lit_str("reader")));
 }
 
@@ -1014,4 +1019,10 @@ TEST(oauth_client, basic_authorization_bounds_and_failure_leave_output_unchanged
     CHECK(!oauth_client_basic_authorization(lit_str("a"), lit_str("b"), too_small));
     CHECK_EQ(too_small.len, 3u);
     CHECK(memcmp(bytes + 1, "oldzzzzz", 8) == 0 && bytes[0] == 'z' && bytes[9] == 'z');
+    json::Writer invalid_length{bytes, 8, -1};
+    CHECK(!oauth_client_basic_authorization(lit_str("a"), lit_str("b"), invalid_length));
+    CHECK_EQ(invalid_length.len, -1);
+    json::Writer invalid_capacity{bytes, -1};
+    CHECK(!oauth_client_basic_authorization(lit_str("a"), lit_str("b"), invalid_capacity));
+    CHECK_EQ(invalid_capacity.len, 0);
 }

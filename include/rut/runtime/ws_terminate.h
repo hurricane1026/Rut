@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/ws_frame.h"
 
@@ -20,17 +21,22 @@ namespace rut {
 struct WsDeflateCodec;
 
 inline constexpr u32 kWsMaxCloseReasonBytes =
-    static_cast<u32>(static_cast<i64>(kWsMaxControlPayload) - 2);
+    (range_int<kWsMaxControlPayload, __int128_t{kWsMaxControlPayload} + 1>{} - range_int<2, 3>{})
+        .to<u32>();
 
 // Default remains the ordinary-slice payload budget. Explicit larger limits
 // use existing bulk storage; reserve the worst-case masked frame header.
-inline constexpr u32 kWsTerminateMessageCapacity =
-    static_cast<u32>(static_cast<i64>(SlicePool::kSliceSize) - static_cast<i64>(kWsMaxHeaderSize));
-inline constexpr u32 kWsMaxMessageCapacity = static_cast<u32>(
-    static_cast<i64>(SlicePool::kBulkSliceSize) - static_cast<i64>(kWsMaxHeaderSize));
+inline constexpr i64 kWsTerminateMessageCapacity =
+    (range_int<SlicePool::kSliceSize, __int128_t{SlicePool::kSliceSize} + 1>{} -
+     range_int<kWsMaxHeaderSize, __int128_t{kWsMaxHeaderSize} + 1>{})
+        .value();
+inline constexpr i64 kWsMaxMessageCapacity =
+    (range_int<SlicePool::kBulkSliceSize, __int128_t{SlicePool::kBulkSliceSize} + 1>{} -
+     range_int<kWsMaxHeaderSize, __int128_t{kWsMaxHeaderSize} + 1>{})
+        .value();
 
-constexpr bool ws_valid_message_capacity(u32 size) {
-    return size != 0 && size <= kWsMaxMessageCapacity;
+[[nodiscard]] constexpr bool ws_valid_message_capacity(i64 size) {
+    return size > 0 && size <= kWsMaxMessageCapacity;
 }
 
 enum class WsJsonStringMatch : u8 { Equal, Prefix, Suffix, Contains };
@@ -181,6 +187,9 @@ struct WsHandlerOutput {
     bool ready = false;
 };
 
+// The message and frame-prefix buffers use u32 lengths at their I/O boundaries.
+using WsBufferedBytes = range_int<0, __int128_t{UINT32_MAX} + 1>;
+
 // Per-direction inspection state. One instance per tunnel direction; persists across
 // recv chunks because frames and messages span reads.
 //
@@ -219,9 +228,12 @@ struct WsInspector {
     u32 echo_close_reason_len = 0;
     Str echo_close_reason() const { return {echo_close_storage, echo_close_reason_len}; }
     bool set_echo_close_reason(Str reason) {
-        if (reason.len > kWsMaxCloseReasonBytes || (!reason.ptr && reason.len)) return false;
-        for (u32 i = 0; i < reason.len; ++i) echo_close_storage[i] = reason.ptr[i];
-        echo_close_reason_len = reason.len;
+        if (reason.len.value() > kWsMaxCloseReasonBytes || (!reason.ptr && reason.len.value()))
+            return false;
+        u32 physical_length = 0;
+        if (!reason.len.to(&physical_length)) return false;
+        for (i64 i = 0; i < reason.len.value(); ++i) echo_close_storage[i] = reason.ptr[i];
+        echo_close_reason_len = physical_length;
         return true;
     }
     u16 close_code = 1000;
@@ -231,20 +243,20 @@ struct WsInspector {
     // The tunnel supplies one and leaves this disabled.
     bool reject_fragmented = false;
     WsMessageAssembler assembler;  // fragmentation state across frames
-    u64 message_len = 0;           // bytes accumulated into the message buffer so far
+    WsBufferedBytes message_len;   // bytes accumulated into the message buffer so far
     bool partial_data_frame = false;
     WsFrameHeader partial_header{};
-    u64 partial_payload_len = 0;
+    WsBufferedBytes partial_payload_len;
 
     void reset() {
         echo_close_reason_len = 0;
         echo_close_code = 1000;
         received_close = false;
         assembler.reset();
-        message_len = 0;
+        message_len = {};
         compressed_message = false;
         partial_data_frame = false;
-        partial_payload_len = 0;
+        partial_payload_len = {};
     }
 };
 
@@ -266,23 +278,23 @@ struct WsInspector {
 // PRECONDITION: `msg_buf` (capacity `msg_cap` >= max_message_size) must be the SAME
 // stable buffer on every call for this `st` — a fragmented message accumulates into it
 // across calls, so a per-read scratch buffer would lose earlier fragments.
-WsInspectStatus ws_inspect(WsInspector& st,
-                           const u8* in,
-                           u32 in_len,
-                           u8* out,
-                           u32 out_cap,
-                           u8* msg_buf,
-                           u32 msg_cap,
-                           WsMessageHandlerFn handler,
-                           void* ctx,
-                           u32* consumed,
-                           u32* produced);
+[[nodiscard]] WsInspectStatus ws_inspect(WsInspector& st,
+                                         const u8* in,
+                                         i64 in_len,
+                                         u8* out,
+                                         i64 out_cap,
+                                         u8* msg_buf,
+                                         i64 msg_cap,
+                                         WsMessageHandlerFn handler,
+                                         void* ctx,
+                                         i64* consumed,
+                                         i64* produced);
 
 // Serialize a Close frame carrying RFC 6455 status `code` into out for the terminate close
 // handshake. `masked` true for the gateway→backend (client-role) leg, false for
 // gateway→client. Returns bytes written, 0 on overflow or random generator failure.
-u32 ws_emit_close_frame(
-    u8* out, u32 out_cap, bool masked, u64& mask_rng, u16 code = 1000, Str reason = {});
+[[nodiscard]] i64 ws_emit_close_frame(
+    u8* out, i64 out_cap, bool masked, const u64& mask_rng, u16 code = 1000, Str reason = {});
 
 // Closing receive mode: ignore data without invoking application code or
 // publishing output, but retain framing/fragment bounds across reads. Controls
@@ -290,15 +302,15 @@ u32 ws_emit_close_frame(
 // Close stores owned echo metadata and received_close in the inspector. Bytes
 // following the first Close are left unconsumed for the caller to discard.
 enum class WsClosingRead : u8 { NeedMore, Ping, Close, Error };
-WsClosingRead ws_read_closing(
-    WsInspector& st, const u8* in, u32 in_len, u8* ping_payload, u32* ping_len, u32* consumed);
-u32 ws_emit_pong_frame(
-    u8* out, u32 out_cap, bool masked, u64& mask_rng, const u8* payload, u32 len);
+[[nodiscard]] WsClosingRead ws_read_closing(
+    WsInspector& st, const u8* in, i64 in_len, u8* ping_payload, i64* ping_len, i64* consumed);
+[[nodiscard]] i64 ws_emit_pong_frame(
+    u8* out, i64 out_cap, bool masked, const u64& mask_rng, const u8* payload, i64 len);
 
 // Emit owned metadata, preserving an absent status as an empty Close body.
 // Unlike ws_emit_close_frame, this accepts the local-only 1005 representation
 // only with an empty reason; it never writes that number onto the wire.
-u32 ws_emit_close_payload(
-    u8* out, u32 out_cap, bool masked, u64& mask_rng, const WsClosePayload& payload);
+[[nodiscard]] i64 ws_emit_close_payload(
+    u8* out, i64 out_cap, bool masked, const u64& mask_rng, const WsClosePayload& payload);
 
 }  // namespace rut

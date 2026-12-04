@@ -202,7 +202,7 @@ TEST(kqueue, accept_fd_exhaustion_stops_backend) {
     exhausted.rlim_cur = 0;
     REQUIRE_EQ(setrlimit(RLIMIT_NOFILE, &exhausted), 0);
     IoEvent event;
-    const u32 count = b.wait(&event, 1, nullptr, 0);
+    const auto count = b.wait(&event, 1, nullptr, 0);
     const int restored = setrlimit(RLIMIT_NOFILE, &original);
     REQUIRE_EQ(restored, 0);
     CHECK_EQ(count, 0u);
@@ -276,6 +276,12 @@ TEST(kqueue, send_backpressure_preserves_independent_read_filter) {
     int size = 4096;
     REQUIRE_EQ(setsockopt(pair.fd[0], SOL_SOCKET, SO_SNDBUF, &size, sizeof(size)), 0);
     static u8 bytes[256 * 1024];
+    CHECK_FALSE(b.add_send(pair.fd[0], -1, bytes, sizeof(bytes)));
+    CHECK_FALSE(b.add_send(pair.fd[0], 0, bytes, -1));
+    CHECK_FALSE(b.add_send(pair.fd[0], 0, bytes, 1LL << 31));
+    CHECK_FALSE(b.add_send_upstream(pair.fd[0], 0, bytes, sizeof(bytes), -1));
+    CHECK_FALSE(b.add_send_tls(conn, bytes, -1));
+    CHECK_EQ(b.send_state[0].remaining, 0);
     REQUIRE(b.add_send(pair.fd[0], 0, bytes, sizeof(bytes)));
     REQUIRE(b.send_state[0].remaining > 0);
     // Re-registering READ must not remove the outstanding WRITE filter.
@@ -444,6 +450,18 @@ TEST(kqueue, eof_preserves_unread_bytes) {
     CHECK_EQ(event.result, 2);
 }
 
+TEST(kqueue, wait_rejects_invalid_signed_limits_before_native_wait) {
+    Backend backend;
+    REQUIRE(backend.init());
+    auto& b = *backend.value;
+    IoEvent event{};
+    CHECK_EQ(b.wait(&event, -1, nullptr, 0, 0), 0);
+    CHECK_EQ(b.wait(&event, 1, nullptr, -1, 0), 0);
+    CHECK_EQ(b.wait(&event, 1, nullptr, 0, -1), 0);
+    CHECK_EQ(b.wait(&event, 1, nullptr, 0, 1LL << 32), 0);
+    CHECK_EQ(b.failure_code(), 0);
+}
+
 TEST(kqueue, refused_connect_reports_error_and_retires_episode) {
     Backend backend;
     REQUIRE(backend.init());
@@ -465,6 +483,15 @@ TEST(kqueue, refused_connect_reports_error_and_retires_episode) {
     conn.upstream_fd = platform::stream_socket();
     REQUIRE(conn.upstream_fd >= 0);
     REQUIRE(b.begin_upstream_episode(0, conn.upstream_episode));
+    const auto pending_before = b.pending_count;
+    CHECK_FALSE(
+        b.add_connect(conn.upstream_fd, -1, &address, sizeof(address), conn.upstream_episode));
+    CHECK_FALSE(b.add_connect(conn.upstream_fd, 0, &address, -1, conn.upstream_episode));
+    CHECK_FALSE(b.add_connect(conn.upstream_fd, 0, &address, 1LL << 32, conn.upstream_episode));
+    CHECK_FALSE(b.add_connect(conn.upstream_fd, 0, &address, sizeof(address), -1));
+    CHECK_FALSE(b.add_connect(conn.upstream_fd, 0, &address, sizeof(address), 1LL << 32));
+    CHECK_EQ(b.pending_count, pending_before);
+    CHECK_EQ(b.upstream_fd_map[0], -1);
     REQUIRE(b.add_connect(conn.upstream_fd, 0, &address, sizeof(address), conn.upstream_episode));
     REQUIRE(b.pending_count || ready(b));
     IoEvent event;

@@ -5740,12 +5740,12 @@ static bool build_generated_proxy_source(const privileged_listener::ListenerPlan
     if (server.listen.address != rut::ListenerAddress::IPv4Exact ||
         server.listen.ipv4_host != plan.positive_ipv4 || server.listen.port != plan.port ||
         !server.location.path.eq(rut::lit_str("/")) || proxy.has_uri || proxy.uri.ptr != nullptr ||
-        proxy.uri.len != 0u || proxy.address[0] != 127u || proxy.address[1] != 0u ||
+        proxy.uri.len.value() != 0u || proxy.address[0] != 127u || proxy.address[1] != 0u ||
         proxy.address[2] != 0u || proxy.address[3] != 1u || proxy.port != 9000u ||
         server.exact_local_return.present || server.exact_no_content_return.present ||
         server.exact_absolute_redirect.present || server.span.start != 0u ||
         server.span.end != fragment.size() || server.listen.value.ptr == nullptr ||
-        server.listen.value.len == 0u || server.location.path.ptr == nullptr ||
+        server.listen.value.len.value() == 0u || server.location.path.ptr == nullptr ||
         server.location.proxy_pass.span.start <= server.location.path_span.end) {
         diagnostic = "parsed generated proxy model lost assigned-listener/root/proxy provenance";
         return false;
@@ -5756,15 +5756,15 @@ static bool build_generated_proxy_source(const privileged_listener::ListenerPlan
         return false;
     }
     const rut::Str generated = lowered.value().view();
-    if (generated.ptr == nullptr || generated.len == 0u ||
-        generated.len >= rut::nginx::RutSource::kCapacity ||
-        std::string(generated.ptr, generated.len)
+    if (generated.ptr == nullptr || generated.len.value() == 0u ||
+        generated.len.value() >= rut::nginx::RutSource::kCapacity ||
+        std::string(generated.ptr, generated.len.value())
                 .find("failure_policy: {\n            version: .http11,\n            status: "
                       "502,") == std::string::npos) {
         diagnostic = "converter output was not the ordinary generated 502 proxy program";
         return false;
     }
-    source.assign(generated.ptr, generated.len);
+    source.assign(generated.ptr, generated.len.value());
     return !source.empty();
 }
 

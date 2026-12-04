@@ -1,9 +1,11 @@
 #include "rut/runtime/tls_engine.h"
 
+#include "rut/common/range_int.h"
 #include "rut/runtime/tls.h"
 #include "tls_internal.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <openssl/bio.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -12,6 +14,8 @@ namespace rut {
 
 namespace {
 
+using OpenSslIoLength = range_int<0, __int128_t{INT_MAX} + 1>;
+
 // --- Custom zero-copy BIO bridging SSL to TlsEngine's caller buffers ---
 //
 // SSL pulls network ciphertext through bridge_bio_read (from eng->in) and pushes
@@ -19,7 +23,7 @@ namespace {
 // exhausted/full the callback returns -1 with the retry flag set, which SSL maps
 // to WANT_READ / WANT_WRITE — telling the backend to recv more or flush+retry.
 
-int bridge_bio_write(BIO* bio, const char* data, int len) {
+[[nodiscard]] OpenSslIoCount bridge_bio_write(BIO* bio, const char* data, OpenSslIoCount len) {
     BIO_clear_retry_flags(bio);
     if (len <= 0) return 0;
     auto* eng = static_cast<TlsEngine*>(BIO_get_data(bio));
@@ -27,19 +31,20 @@ int bridge_bio_write(BIO* bio, const char* data, int len) {
         BIO_set_retry_write(bio);
         return -1;
     }
-    const u32 kSpace =
-        static_cast<u32>(static_cast<i64>(eng->out_cap) - static_cast<i64>(eng->out_len));
+    const auto kSpace = (eng->out_cap - eng->out_len).max(range_constant<0>());
     if (kSpace == 0) {
         BIO_set_retry_write(bio);
         return -1;
     }
-    const u32 kN = static_cast<u32>(len) < kSpace ? static_cast<u32>(len) : kSpace;
-    __builtin_memcpy(eng->out + static_cast<i64>(eng->out_len), data, kN);
-    eng->out_len = static_cast<u32>(static_cast<i64>(eng->out_len) + static_cast<i64>(kN));
-    return static_cast<int>(kN);
+    const auto kCopied = range_int{len}.max(range_constant<0>()).min(kSpace);
+    __builtin_memcpy(eng->out + eng->out_len.index(), data, kCopied.to_u64());
+    // Recover the new cursor from the unfilled tail without adding to an i64 cursor.
+    const auto kRemaining = (kSpace - kCopied).max(range_constant<0>());
+    eng->out_len = (eng->out_cap - kRemaining).max(range_constant<0>());
+    return kCopied.to<OpenSslIoCount>();
 }
 
-int bridge_bio_read(BIO* bio, char* data, int len) {
+[[nodiscard]] OpenSslIoCount bridge_bio_read(BIO* bio, char* data, OpenSslIoCount len) {
     BIO_clear_retry_flags(bio);
     if (len <= 0) return 0;
     auto* eng = static_cast<TlsEngine*>(BIO_get_data(bio));
@@ -47,16 +52,16 @@ int bridge_bio_read(BIO* bio, char* data, int len) {
         BIO_set_retry_read(bio);
         return -1;
     }
-    const u32 kAvail =
-        static_cast<u32>(static_cast<i64>(eng->in_len) - static_cast<i64>(eng->in_off));
-    if (kAvail == 0) {
+    const auto kAvailable = (eng->in_len - eng->in_off).max(range_constant<0>());
+    if (kAvailable == 0) {
         BIO_set_retry_read(bio);
         return -1;
     }
-    const u32 kN = static_cast<u32>(len) < kAvail ? static_cast<u32>(len) : kAvail;
-    __builtin_memcpy(data, eng->in + static_cast<i64>(eng->in_off), kN);
-    eng->in_off = static_cast<u32>(static_cast<i64>(eng->in_off) + static_cast<i64>(kN));
-    return static_cast<int>(kN);
+    const auto kCopied = range_int{len}.max(range_constant<0>()).min(kAvailable);
+    __builtin_memcpy(data, eng->in + eng->in_off.index(), kCopied.to_u64());
+    const auto kRemaining = (kAvailable - kCopied).max(range_constant<0>());
+    eng->in_off = (eng->in_len - kRemaining).max(range_constant<0>());
+    return kCopied.to<OpenSslIoCount>();
 }
 
 long bridge_bio_ctrl(BIO*, int cmd, long, void*) {
@@ -187,24 +192,28 @@ TlsOp tls_engine_handshake(TlsEngine& eng) {
     return classify(eng.ssl, kRc);
 }
 
-i32 tls_engine_read(TlsEngine& eng, u8* dst, u32 cap, TlsOp& st) {
-    if (!eng.ssl) {
-        st = TlsOp::Error;
+[[nodiscard]] OpenSslIoCount tls_engine_read(TlsEngine& eng, u8* dst, i64 cap, TlsOp* st) {
+    if (!st) return 0;
+    OpenSslIoLength size;
+    if (!eng.ssl || !size.try_set(cap) || (!dst && cap)) {
+        *st = TlsOp::Error;
         return 0;
     }
     ERR_clear_error();
-    const int kN = SSL_read(eng.ssl, dst, static_cast<int>(cap));
+    const OpenSslIoCount kN = SSL_read(eng.ssl, dst, size.to<OpenSslIoCount>());
     if (kN > 0) {
-        st = TlsOp::Ok;
+        *st = TlsOp::Ok;
         return kN;
     }
-    st = classify(eng.ssl, kN);
+    *st = classify(eng.ssl, kN);
     return 0;
 }
 
-i32 tls_engine_write(TlsEngine& eng, const u8* src, u32 n, TlsOp& st) {
-    if (!eng.ssl) {
-        st = TlsOp::Error;
+OpenSslIoCount tls_engine_write(TlsEngine& eng, const u8* src, i64 n, TlsOp* st) {
+    if (!st) return 0;
+    OpenSslIoLength size;
+    if (!eng.ssl || !size.try_set(n) || (!src && n)) {
+        *st = TlsOp::Error;
         return 0;
     }
     ERR_clear_error();
@@ -218,18 +227,18 @@ i32 tls_engine_write(TlsEngine& eng, const u8* src, u32 n, TlsOp& st) {
             const u64 count = SSL_session_reused(eng.ssl) ? 1 : requested;
             for (u64 i = 0; i < count; ++i) {
                 if (SSL_new_session_ticket(eng.ssl) != 1) {
-                    st = TlsOp::Error;
+                    *st = TlsOp::Error;
                     return 0;
                 }
             }
         }
     }
-    const int kW = SSL_write(eng.ssl, src, static_cast<int>(n));
+    const OpenSslIoCount kW = SSL_write(eng.ssl, src, size.to<OpenSslIoCount>());
     if (kW > 0) {
-        st = TlsOp::Ok;
+        *st = TlsOp::Ok;
         return kW;
     }
-    st = classify(eng.ssl, kW);
+    *st = classify(eng.ssl, kW);
     return 0;
 }
 

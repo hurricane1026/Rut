@@ -383,6 +383,64 @@ TEST(slice_pool_discard, refuses_free_misaligned_foreign_and_bulk_pointers) {
 // Real loop: trim, reuse, activity, non-whitelisted states
 // ---------------------------------------------------------------------------
 
+TEST(iouring_connect, invalid_signed_inputs_fail_before_reserving_sqe) {
+    IoUringBackend backend{};
+    backend.connection_capacity = 1;
+    CHECK_FALSE(backend.add_connect(-1, -1, nullptr, 0, 1));
+    CHECK_FALSE(backend.add_connect(-1, 1LL << 32, nullptr, 0, 1));
+    CHECK_FALSE(backend.add_connect(-1, 0, nullptr, -1, 1));
+    CHECK_FALSE(backend.add_connect(-1, 0, nullptr, 1LL << 32, 1));
+    CHECK_FALSE(backend.add_connect(-1, 0, nullptr, 0, -1));
+    CHECK_FALSE(backend.add_connect(-1, 0, nullptr, 0, 1LL << 32));
+    CHECK_EQ(backend.pending, 0);
+}
+
+TEST(iouring_send, invalid_signed_inputs_fail_before_reserving_sqe) {
+    IoUringBackend backend{};
+    backend.connection_capacity = 1;
+    const u8 byte = 'x';
+    CHECK_FALSE(backend.add_send(-1, -1, &byte, 1));
+    CHECK_FALSE(backend.add_send(-1, 0, &byte, -1));
+    CHECK_FALSE(backend.add_send(-1, 0, &byte, 1LL << 31));
+    CHECK_FALSE(backend.add_send(-1, 0, &byte, 1, -1));
+    CHECK_FALSE(backend.add_send(-1, 0, &byte, 1, 1LL << 32));
+    CHECK_FALSE(backend.add_send_upstream(-1, -1, &byte, 1, 1));
+    CHECK_FALSE(backend.add_send_upstream(-1, 0, &byte, -1, 1));
+    CHECK_FALSE(backend.add_send_upstream(-1, 0, &byte, 1LL << 31, 1));
+    CHECK_FALSE(backend.add_send_upstream(-1, 0, &byte, 1, -1));
+    CHECK_FALSE(backend.add_send_upstream(-1, 0, &byte, 1, 1LL << 32));
+    CHECK_EQ(backend.pending, 0);
+}
+
+TEST(iouring_send, invalid_direct_write_inputs_fail_before_reserving_sqe) {
+    IoUringBackend backend{};
+    backend.connection_capacity = 1;
+    const u8 byte = 'x';
+    CHECK_FALSE(backend.add_send_after_direct_write(-1, -1, &byte, 1, 0, 0));
+    CHECK_FALSE(backend.add_send_after_direct_write(-1, 0, &byte, -1, 0, 0));
+    CHECK_FALSE(backend.add_send_after_direct_write(-1, 0, &byte, 1LL << 31, 0, 0));
+    CHECK_FALSE(backend.add_send_after_direct_write(-1, 0, &byte, 1, -1, 0));
+    CHECK_FALSE(backend.add_send_after_direct_write(-1, 0, &byte, 1, 2, 0));
+    CHECK_FALSE(backend.add_send_after_direct_write(-1, 0, &byte, 1, 0, -1));
+    CHECK_FALSE(backend.add_send_after_direct_write(-1, 0, &byte, 1, 0, 0, nullptr, -1));
+    CHECK_EQ(backend.pending, 0);
+}
+
+TEST(iouring_send, invalid_file_send_inputs_fail_before_reserving_sqe) {
+    IoUringBackend backend{};
+    backend.connection_capacity = 1;
+    bool wrote_all = true;
+    CHECK_FALSE(backend.add_send_file(0, -1, 0, 0, 1, 0, false, &wrote_all));
+    CHECK_FALSE(wrote_all);
+    CHECK_FALSE(backend.add_send_file(0, 0, 0, -1, 1));
+    CHECK_FALSE(backend.add_send_file(0, 0, 0, 1LL << 32, 1));
+    CHECK_FALSE(backend.add_send_file(0, 0, 0, 0, -1));
+    CHECK_FALSE(backend.add_send_file(0, 0, 0, 0, 0));
+    CHECK_FALSE(backend.add_send_file(0, 0, 0, 0, 1LL << 31));
+    CHECK_FALSE(backend.add_send_file(0, 0, 0, 0, 1, -1));
+    CHECK_EQ(backend.pending, 0);
+}
+
 TEST(iouring_idle_trim, connection_json_arena_uses_pool_and_quotes_escapes) {
     TrimRig r;
     if (!r.init(2, false)) SKIP("io_uring or process_madvise unavailable");
@@ -1200,13 +1258,21 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // another 8 bytes. The 64-bit completed-request count and its alignment add
     // 8 bytes. The bounded request-body override carries two flags plus one Str
     // view and alignment padding (+24 bytes). The parked connect-retry identity
-    // state adds one bounded 64-byte owner block, bringing the 64-bit layout to
+    // state adds one bounded 64-byte owner block, bringing the pre-widening 64-bit layout to
     // 6384 bytes with or without WebSocket. The live DNS endpoint is connection-owned
     // so asynchronous connect submission retains a stable sockaddr. The upstream write-idle owner
     // fits existing padding after reordering the receive-slice capacity field.
     // Persistent timer/wait scalar locals reserve 16 additional eight-byte slots.
-    // They add 128 bytes; the idle-trim marker still uses existing padding.
-    CHECK_EQ(sizeof(Connection), 6512u);
+    // Six i64-backed checked slice buffers add 48 bytes, two chunk parsers add 24,
+    // the relay owner adds 8, nine deadline ledgers add 36, six logical counters
+    // add 24, and alignment/padding adds 12: 152 bytes in either build.
+    // BufferedSendVector's two i64 lengths add 8 bytes to the connection slot.
+    // The four WebSocket send/consume lengths add 16 bytes, and the response
+    // chain's aggregate length adds 8 bytes including alignment.
+    // TlsEngine's four ciphertext lengths/cursors widened from u32 to i64,
+    // increasing its size from 56 to 72 bytes and the connection slot by 16.
+    // The relay segment length and progress add another 8 bytes.
+    CHECK_EQ(sizeof(Connection), 6720u);
 }
 
 TEST(iouring_idle_trim,

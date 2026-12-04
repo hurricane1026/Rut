@@ -43,7 +43,7 @@ static bool find_header(const ParsedRequest& req, const char* name, Str* out_val
     u32 name_len = 0;
     while (name[name_len]) name_len++;
     for (u32 i = 0; i < req.header_count; i++) {
-        if (req.headers[i].name.len == name_len) {
+        if (req.headers[i].name.len.value() == name_len) {
             bool match = true;
             for (u32 j = 0; j < name_len; j++) {
                 if (req.headers[i].name.ptr[j] != name[j]) {
@@ -60,23 +60,65 @@ static bool find_header(const ParsedRequest& req, const char* name, Str* out_val
     return false;
 }
 
+TEST(Util, FindHeaderEndHandlesShortAndResumedSpans) {
+    CHECK_EQ(simd::find_header_end(nullptr, range_constant<0>(), range_constant<0>()), 0);
+    constexpr u8 wire[] = "abcdefghijklmnop\r\n\r\nbody";
+    for (u8 length = 0; length < 20; ++length)
+        CHECK_EQ(simd::find_header_end(wire, range_int{length}, range_constant<0>()), 0);
+    CHECK_EQ(simd::find_header_end(wire, range_constant<20>(), range_constant<0>()), 20);
+    CHECK_EQ(simd::find_header_end(wire, range_constant<24>(), range_constant<19>()), 20);
+    CHECK_EQ(simd::find_header_end(wire, range_constant<24>(), range_constant<24>()), 0);
+}
+
+TEST(Util, ScanHeaderNameUsesSignedInvalidSentinel) {
+    constexpr u8 good[] = "abcdefghijklmnop: value";
+    constexpr u8 bad[] = "abcdefghijklmn p: value";
+    CHECK_EQ(simd::scan_header_name(nullptr, range_constant<0>(), range_constant<0>()), -1);
+    CHECK_EQ(simd::scan_header_name(good, range_constant<0>(), range_constant<16>()), -1);
+    CHECK_EQ(simd::scan_header_name(good, range_constant<0>(), range_constant<17>()), 16);
+    CHECK_EQ(simd::scan_header_name(good, range_constant<16>(), range_constant<17>()), 16);
+    CHECK_EQ(simd::scan_header_name(bad, range_constant<0>(), range_constant<17>()), -1);
+}
+
+TEST(Util, ScanHeaderValueUsesSignedInvalidSentinel) {
+    constexpr u8 good[] = "abcdefghijklmnop\r";
+    constexpr u8 bad[] = "abcdefghijklmn\001p\r";
+    CHECK_EQ(simd::scan_header_value(nullptr, range_constant<0>(), range_constant<0>()), 0);
+    CHECK_EQ(simd::scan_header_value(good, range_constant<0>(), range_constant<16>()), 16);
+    CHECK_EQ(simd::scan_header_value(good, range_constant<0>(), range_constant<17>()), 16);
+    CHECK_EQ(simd::scan_header_value(good, range_constant<16>(), range_constant<17>()), 16);
+    CHECK_EQ(simd::scan_header_value(bad, range_constant<0>(), range_constant<17>()), -1);
+}
+
+TEST(Util, ScanUriPreservesCanonicalOutputOnInvalidByte) {
+    constexpr u8 invalid[] = "/hello\001bad rest";
+    i64 canonical = 91;
+    CHECK_EQ(simd::scan_uri(
+                 invalid, range_constant<0>(), range_constant<sizeof(invalid) - 1>(), &canonical),
+             -1);
+    CHECK_EQ(canonical, 91);
+    constexpr u8 valid[] = "/abcdefghijklmnop?q=x rest";
+    CHECK_EQ(
+        simd::scan_uri(valid, range_constant<0>(), range_constant<sizeof(valid) - 1>(), &canonical),
+        21);
+    CHECK_EQ(canonical, 17);
+}
+
 TEST(Util, ScanUriNoSpaceReturnsEnd) {
     const u8 uri[] = "/hello/world?mode=fast";
-    u32 canon_end = 0xffffffffu;
-    CHECK_EQ(simd::scan_uri(uri,
-                            0,
-                            static_cast<u32>(__builtin_strlen(reinterpret_cast<const char*>(uri))),
-                            &canon_end),
-             static_cast<u32>(__builtin_strlen(reinterpret_cast<const char*>(uri))));
+    i64 canon_end = -1;
+    CHECK_EQ(
+        simd::scan_uri(uri, range_constant<0>(), range_constant<sizeof(uri) - 1>(), &canon_end),
+        range_constant<sizeof(uri) - 1>().value());
     CHECK_EQ(canon_end, 12u);
 }
 
 TEST(Util, ScanUriNoSpaceWithoutQueryReturnsEnd) {
     const u8 uri[] = "/hello/world";
-    u32 canon_end = 0xffffffffu;
-    const u32 len = static_cast<u32>(__builtin_strlen(reinterpret_cast<const char*>(uri)));
-    CHECK_EQ(simd::scan_uri(uri, 0, len, &canon_end), len);
-    CHECK_EQ(canon_end, len);
+    i64 canon_end = -1;
+    constexpr auto len = range_constant<sizeof(uri) - 1>();
+    CHECK_EQ(simd::scan_uri(uri, range_constant<0>(), len, &canon_end), len.value());
+    CHECK_EQ(canon_end, len.value());
 }
 
 // ============================================================================
@@ -644,8 +686,8 @@ static const char* const kInvalidRequestStrs[] = {
     "POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n",
     // Content-Length not a number
     "POST / HTTP/1.1\r\nContent-Length: abc\r\n\r\n",
-    // Content-Length overflow u32
-    "POST / HTTP/1.1\r\nContent-Length: 99999999999\r\n\r\n",
+    // Content-Length overflow i64
+    "POST / HTTP/1.1\r\nContent-Length: 99999999999999999999\r\n\r\n",
     // Missing URI (double space)
     "GET  HTTP/1.1\r\n\r\n",
     // Truncated version string
@@ -1158,6 +1200,7 @@ TEST(ContentLength, AbsentHasNeutralFieldIdentity) {
     CHECK_FALSE(request_content_length_identity_is_valid(false, 0, 1));
     CHECK_FALSE(request_content_length_identity_is_valid(true, 0, 0));
     CHECK_FALSE(request_content_length_identity_is_valid(true, kMaxHeaders + 1, 0));
+    CHECK_FALSE(request_content_length_identity_is_valid(true, 1, -1));
     CHECK(request_content_length_identity_is_valid(true, 1, 0));
     CHECK(request_content_length_identity_is_valid(true, 2, 5));
 }
@@ -1183,24 +1226,38 @@ TEST(ContentLength, Overflow) {
 TEST(ContentLength, MaxU32PlusOne) {
     HttpParser parser;
     ParsedRequest req;
-    // 4294967296 = UINT32_MAX + 1 — must overflow
+    // 4294967296 = UINT32_MAX + 1 — valid in the logical length domain.
     auto s = parse_one("POST / HTTP/1.1\r\nContent-Length: 4294967296\r\n\r\n", &req, &parser);
-    CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Error));
+    CHECK_EQ(s, ParseStatus::Complete);
+    CHECK_EQ(req.content_length, i64{UINT32_MAX} + 1);
 }
 
 TEST(ContentLength, MaxU32PlusFive) {
     HttpParser parser;
     ParsedRequest req;
-    // 4294967300 — overflows u32
+    // 4294967300 — valid in the logical length domain.
     auto s = parse_one("POST / HTTP/1.1\r\nContent-Length: 4294967300\r\n\r\n", &req, &parser);
-    CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Error));
+    CHECK_EQ(s, ParseStatus::Complete);
+    CHECK_EQ(req.content_length, i64{UINT32_MAX} + 5);
 }
 
 TEST(ContentLength, ElevenDigits) {
     HttpParser parser;
     ParsedRequest req;
-    // 42949672950 — 11 digits, overflows
+    // 42949672950 — valid in the logical length domain.
     auto s = parse_one("POST / HTTP/1.1\r\nContent-Length: 42949672950\r\n\r\n", &req, &parser);
+    CHECK_EQ(s, ParseStatus::Complete);
+    CHECK_EQ(req.content_length, i64{42949672950});
+}
+
+TEST(ContentLength, Int64MaxAndOverflow) {
+    HttpParser parser;
+    ParsedRequest req;
+    auto s =
+        parse_one("POST / HTTP/1.1\r\nContent-Length: 9223372036854775807\r\n\r\n", &req, &parser);
+    CHECK_EQ(s, ParseStatus::Complete);
+    CHECK_EQ(req.content_length, i64{INT64_MAX});
+    s = parse_one("POST / HTTP/1.1\r\nContent-Length: 9223372036854775808\r\n\r\n", &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Error));
 }
 
@@ -1519,7 +1576,7 @@ TEST(Edge, LongUri) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.path.len, 1001u);
+    CHECK_EQ(req.path.len.value(), 1001u);
 }
 
 TEST(Edge, MaxHeaders) {
@@ -1608,7 +1665,7 @@ TEST(Edge, LongHeaderValue) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.headers[0].value.len, 500u);
+    CHECK_EQ(req.headers[0].value.len.value(), 500u);
 }
 
 TEST(Edge, LongHeaderName) {
@@ -1633,7 +1690,7 @@ TEST(Edge, LongHeaderName) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.headers[0].name.len, 200u);
+    CHECK_EQ(req.headers[0].name.len.value(), 200u);
 }
 
 // ============================================================================
@@ -1830,7 +1887,7 @@ TEST(HeaderParsing, LongUserAgent) {
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
     Str ua_val;
     CHECK(find_header(req, "User-Agent", &ua_val));
-    CHECK_EQ(ua_val.len, 85u);
+    CHECK_EQ(ua_val.len.value(), 85u);
 }
 
 TEST(HeaderParsing, QuotesInValue) {
@@ -2594,7 +2651,7 @@ TEST(NginxLong, RequestLine200Chars) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.path.len, 207u);  // /foo + 200x + bar
+    CHECK_EQ(req.path.len.value(), 207u);  // /foo + 200x + bar
 }
 
 TEST(NginxLong, HeaderValue200Chars) {
@@ -2613,7 +2670,7 @@ TEST(NginxLong, HeaderValue200Chars) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.headers[0].value.len, 206u);  // foo + 200x + bar
+    CHECK_EQ(req.headers[0].value.len.value(), 206u);  // foo + 200x + bar
 }
 
 TEST(NginxLong, RequestLine2000Chars) {
@@ -2631,7 +2688,7 @@ TEST(NginxLong, RequestLine2000Chars) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.path.len, 2001u);
+    CHECK_EQ(req.path.len.value(), 2001u);
 }
 
 // ============================================================================
@@ -3395,7 +3452,7 @@ TEST(HeaderValueEdge, VeryLongValue) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.headers[0].value.len, 1000u);
+    CHECK_EQ(req.headers[0].value.len.value(), 1000u);
 }
 
 // ============================================================================
@@ -3554,7 +3611,7 @@ TEST(URIChars, LongQueryString) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.path.len, 217u);  // /search?q= (10) + 200 + &page=1 (7)
+    CHECK_EQ(req.path.len.value(), 217u);  // /search?q= (10) + 200 + &page=1 (7)
 }
 
 // ============================================================================
@@ -3659,7 +3716,7 @@ static bool find_resp_header(const ParsedResponse& resp, const char* name, Str* 
     u32 name_len = 0;
     while (name[name_len]) name_len++;
     for (u32 i = 0; i < resp.header_count; i++) {
-        if (resp.headers[i].name.len == name_len) {
+        if (resp.headers[i].name.len.value() == name_len) {
             bool match = true;
             for (u32 j = 0; j < name_len; j++) {
                 if (resp.headers[i].name.ptr[j] != name[j]) {
@@ -3702,7 +3759,7 @@ TEST(response_parser, basic_200) {
     // header_end should point to first body byte
     Str val;
     CHECK(find_resp_header(resp, "Content-Length", &val));
-    CHECK_EQ(val.len, 1u);  // "5"
+    CHECK_EQ(val.len.value(), 1u);  // "5"
 
     // Verify body starts at header_end
     const char* raw =
@@ -3711,6 +3768,19 @@ TEST(response_parser, basic_200) {
         "\r\n"
         "hello";
     CHECK_EQ(raw[parser.header_end], 'h');
+}
+
+TEST(response_parser, wide_content_length) {
+    HttpResponseParser parser;
+    ParsedResponse resp;
+    auto s = parse_response(
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Length: 4294967296\r\n"
+        "\r\n",
+        &resp,
+        &parser);
+    CHECK_EQ(s, ParseStatus::Complete);
+    CHECK_EQ(resp.content_length, i64{UINT32_MAX} + 1);
 }
 
 TEST(response_parser, preserves_version_reason_raw_ows_and_cl_count) {
@@ -3726,10 +3796,10 @@ TEST(response_parser, preserves_version_reason_raw_ows_and_cl_count) {
         &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
     CHECK_EQ(static_cast<u8>(resp.version), static_cast<u8>(HttpVersion::Http11));
-    CHECK_EQ(resp.reason.len, 13u);
+    CHECK_EQ(resp.reason.len.value(), 13u);
     CHECK(memcmp(resp.reason.ptr, "Custom Reason", 13) == 0);
     CHECK_EQ(resp.content_length_count, 2u);
-    CHECK_EQ(resp.headers[0].raw_value.len, 7u);
+    CHECK_EQ(resp.headers[0].raw_value.len.value(), 7u);
     CHECK(memcmp(resp.headers[0].raw_value.ptr, "  one \t", 7) == 0);
 }
 
@@ -3780,6 +3850,24 @@ TEST(response_parser, connection_close) {
     CHECK(resp.connection_close);
     CHECK(!resp.keep_alive);
     CHECK_EQ(resp.content_length, 2u);
+}
+
+TEST(http_parser, rejects_lengths_outside_the_scanner_range) {
+    HttpParser request_parser{};
+    HttpResponseParser response_parser{};
+    ParsedRequest request;
+    ParsedResponse response;
+    const u8 byte = 'H';
+    const i64 too_large = i64{1} << 32;
+
+    CHECK_EQ(request_parser.parse(&byte, -1, &request), ParseStatus::Error);
+    CHECK_EQ(response_parser.parse(&byte, -1, &response), ParseStatus::Error);
+    CHECK_EQ(request_parser.parse(&byte, too_large, &request), ParseStatus::Error);
+    CHECK_EQ(response_parser.parse(&byte, too_large, &response), ParseStatus::Error);
+    CHECK_EQ(request_parser.parse(nullptr, 0, &request), ParseStatus::Incomplete);
+    CHECK_EQ(response_parser.parse(nullptr, 0, &response), ParseStatus::Incomplete);
+    CHECK_EQ(request_parser.header_end, 0);
+    CHECK_EQ(response_parser.header_end, 0);
 }
 
 TEST(response_parser, incomplete) {
@@ -3983,7 +4071,7 @@ TEST(response_parser, trims_trailing_ows_in_header_value) {
 
     Str val;
     CHECK(find_resp_header(resp, "Content-Length", &val));
-    CHECK_EQ(val.len, 1u);
+    CHECK_EQ(val.len.value(), 1u);
     CHECK_EQ(val.ptr[0], '5');
 }
 
@@ -4102,9 +4190,9 @@ TEST(PathCanon, canon_view_lives_inside_recv_buffer) {
     // offset 1 (skip leading '/') with len 7 (stop before '?'), and
     // the bytes must match the corresponding slice of path.
     CHECK_EQ(req.path_canon.ptr, req.path.ptr + 1);
-    CHECK_EQ(req.path_canon.len, 7u);
+    CHECK_EQ(req.path_canon.len.value(), 7u);
     CHECK(req.path_canon.eq(Str{"admin/x", 7}));
-    for (u32 i = 0; i < req.path_canon.len; i++) {
+    for (u32 i = 0; i < req.path_canon.len.value(); i++) {
         CHECK_EQ(req.path_canon.ptr[i], req.path.ptr[i + 1]);
     }
 }
@@ -4145,19 +4233,19 @@ TEST(PathCanon, non_origin_form_leaves_canon_null) {
     CHECK_EQ(static_cast<u8>(s1), static_cast<u8>(ParseStatus::Complete));
     CHECK(req.path.eq(Str{"*", 1}));
     CHECK(req.path_canon.ptr == nullptr);
-    CHECK_EQ(req.path_canon.len, 0u);
+    CHECK_EQ(req.path_canon.len.value(), 0u);
 
     // authority-form (CONNECT)
     auto s2 = parse_one("CONNECT example.com:443 HTTP/1.1\r\n\r\n", &req, &parser);
     CHECK_EQ(static_cast<u8>(s2), static_cast<u8>(ParseStatus::Complete));
     CHECK(req.path_canon.ptr == nullptr);
-    CHECK_EQ(req.path_canon.len, 0u);
+    CHECK_EQ(req.path_canon.len.value(), 0u);
 
     // origin-form root "/" — canon is non-null but len 0 (legitimate)
     auto s3 = parse_one("GET / HTTP/1.1\r\n\r\n", &req, &parser);
     CHECK_EQ(static_cast<u8>(s3), static_cast<u8>(ParseStatus::Complete));
     CHECK(req.path_canon.ptr != nullptr);
-    CHECK_EQ(req.path_canon.len, 0u);
+    CHECK_EQ(req.path_canon.len.value(), 0u);
 }
 
 TEST(request_parser, full_target_fragment_witness_survives_long_query_and_resets) {
@@ -4245,8 +4333,10 @@ TEST(http_parser, request_body_override_rewrites_length_and_preserves_tail) {
     char buffer[256];
     const char* same = "POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabc";
     memcpy(buffer, same, strlen(same));
-    u32 total = static_cast<u32>(strlen(same));
-    u32 header_end = request_header_end(buffer);
+    range_int<0, 1000> input_length;
+    REQUIRE(input_length.try_set(strlen(same)));
+    i64 total = input_length.value();
+    i64 header_end = request_header_end(buffer);
     REQUIRE(header_end != 0);
     REQUIRE(replace_h1_body_in_place(
         reinterpret_cast<u8*>(buffer), &total, sizeof(buffer), &header_end, 3, lit_str("xyz")));
@@ -4292,10 +4382,10 @@ TEST(http_parser, request_body_override_bounds_intermediate_header_expansion) {
     const char* raw = "POST /x HTTP/1.1\r\nHost: a\r\nContent-Length:3\r\n\r\nabc";
     const u32 raw_len = static_cast<u32>(strlen(raw));
     char buffer[128];
-    for (u32 i = 0; i < static_cast<u32>(sizeof(buffer)); i++) buffer[i] = static_cast<char>(0x5a);
+    for (u32 i = 0; i < u32{sizeof(buffer)}; i++) buffer[i] = char{0x5a};
     memcpy(buffer, raw, raw_len);
-    u32 total = raw_len;
-    u32 header_end = request_header_end(buffer);
+    i64 total = raw_len;
+    i64 header_end = request_header_end(buffer);
     REQUIRE(header_end != 0);
     CHECK(!replace_h1_body_in_place(
         reinterpret_cast<u8*>(buffer), &total, raw_len, &header_end, 3, lit_str("")));
@@ -4311,6 +4401,45 @@ TEST(http_parser, request_body_override_bounds_intermediate_header_expansion) {
     CHECK_EQ(buffer[raw_len + 1], static_cast<char>(0x5a));
 }
 
+TEST(http_parser, request_body_override_preserves_64k_body_limit) {
+    const char* raw = "POST /x HTTP/1.1\r\nContent-Length: 1\r\n\r\na";
+    char buffer[66000];
+    char body[65536];
+    memset(body, 'z', sizeof(body));
+    const auto length = strlen(raw);
+    memcpy(buffer, raw, length);
+    i64 header_end = request_header_end(buffer);
+    i64 total = header_end + 1;
+    CHECK(!replace_h1_body_in_place(
+        reinterpret_cast<u8*>(buffer), &total, sizeof(buffer), &header_end, -1, {body, 65537}));
+    CHECK(memcmp(buffer, raw, length) == 0);
+    REQUIRE(replace_h1_body_in_place(
+        reinterpret_cast<u8*>(buffer), &total, sizeof(buffer), &header_end, -1, {body, 65536}));
+    CHECK_EQ(total - header_end, 65536);
+    CHECK(memcmp(buffer + header_end, body, sizeof(body)) == 0);
+}
+
+TEST(http_parser, request_body_override_rejects_invalid_signed_extents_without_mutation) {
+    const char* raw = "POST /x HTTP/1.1\r\nContent-Length: 1\r\n\r\na";
+    char buffer[128];
+    const auto length = strlen(raw);
+    memcpy(buffer, raw, length);
+    const i64 original_header_end = request_header_end(buffer);
+    i64 total = -1;
+    i64 header_end = original_header_end;
+    CHECK(!replace_h1_body_in_place(
+        reinterpret_cast<u8*>(buffer), &total, sizeof(buffer), &header_end, -1, lit_str("z")));
+    CHECK_EQ(total, -1);
+    CHECK_EQ(header_end, original_header_end);
+    CHECK(memcmp(buffer, raw, length) == 0);
+    total = original_header_end + 1;
+    CHECK(!replace_h1_body_in_place(
+        reinterpret_cast<u8*>(buffer), &total, total - 1, &header_end, -1, lit_str("z")));
+    CHECK(memcmp(buffer, raw, length) == 0);
+    CHECK_EQ(total, original_header_end + 1);
+    CHECK_EQ(header_end, original_header_end);
+}
+
 TEST(http_parser, request_body_override_rejects_ambiguous_or_oversized_frames) {
     char buffer[128];
     const char* duplicate =
@@ -4322,24 +4451,43 @@ TEST(http_parser, request_body_override_rejects_ambiguous_or_oversized_frames) {
     const char* invalid[] = {duplicate, chunked, missing};
     for (const char* raw : invalid) {
         memcpy(buffer, raw, strlen(raw));
-        u32 total = static_cast<u32>(strlen(raw));
-        u32 header_end = request_header_end(buffer);
+        range_int<0, 1000> input_length;
+        REQUIRE(input_length.try_set(strlen(raw)));
+        i64 total = input_length.value();
+        i64 header_end = request_header_end(buffer);
         CHECK(!replace_h1_body_in_place(reinterpret_cast<u8*>(buffer),
                                         &total,
                                         sizeof(buffer),
                                         &header_end,
-                                        0xffffffffu,
+                                        -1,
                                         lit_str("sanitized")));
     }
     memcpy(buffer, valid, strlen(valid));
-    u32 total = static_cast<u32>(strlen(valid));
-    u32 header_end = request_header_end(buffer);
+    range_int<0, 1000> input_length;
+    REQUIRE(input_length.try_set(strlen(valid)));
+    i64 total = input_length.value();
+    i64 header_end = request_header_end(buffer);
     CHECK(!replace_h1_body_in_place(reinterpret_cast<u8*>(buffer),
                                     &total,
                                     sizeof(buffer),
                                     &header_end,
                                     2,
                                     lit_str("sanitized")));
+}
+
+TEST(http_parser, request_header_raw_and_trimmed_spans_preserve_whitespace) {
+    HttpParser parser;
+    ParsedRequest req;
+    const char request[] = "GET / HTTP/1.1\r\nX-Test:  one \t\r\nEmpty:\r\n\r\n";
+    REQUIRE_EQ(parser.parse(reinterpret_cast<const u8*>(request), sizeof(request) - 1, &req),
+               ParseStatus::Complete);
+    REQUIRE_EQ(req.header_count, 2u);
+    CHECK(req.headers[0].name.eq(lit_str("X-Test")));
+    CHECK(req.headers[0].value.eq(lit_str("one")));
+    CHECK(req.headers[0].raw_value.eq(lit_str("  one \t")));
+    CHECK(req.headers[1].name.eq(lit_str("Empty")));
+    CHECK_EQ(req.headers[1].value.len.value(), 0);
+    CHECK_EQ(req.headers[1].raw_value.len.value(), 0);
 }
 
 int main(int argc, char** argv) {

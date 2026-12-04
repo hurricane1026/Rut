@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include <cerrno>
 
@@ -47,8 +48,8 @@ inline constexpr u32 kIoUserDataMaxUpstreamEpisode = 0x00FFFFFFu;
 // nonzero value for a malformed upstream token so dispatch treats it as stale
 // rather than falling back to a neutral legacy event.
 inline constexpr u32 kInvalidUpstreamEventEpisode =
-    static_cast<u32>(static_cast<i64>(kIoUserDataMaxUpstreamEpisode) + 1);
-inline constexpr u64 kInvalidIoUserData = ~static_cast<u64>(0);
+    u32{range_int{kIoUserDataMaxUpstreamEpisode}.template to<i64>() + 1};
+inline constexpr u64 kInvalidIoUserData = ~u64{0};
 
 inline constexpr bool io_event_is_upstream(IoEventType type) {
     return type == IoEventType::UpstreamConnect || type == IoEventType::UpstreamRecv ||
@@ -80,10 +81,12 @@ inline constexpr bool io_event_uses_upstream_episode(IoEventType type) {
 }
 #pragma GCC diagnostic pop
 
+using IoUpstreamEpisode = u32;  // RUT_32BIT: PROTOCOL 24-bit I/O token plus invalid sentinel.
+
 struct UpstreamEventToken {
     u32 conn_id = 0;
     IoEventType type = IoEventType::Count;
-    u32 episode = 0;
+    IoUpstreamEpisode episode = 0;
     u8 aux = 0;
 };
 
@@ -102,9 +105,7 @@ inline constexpr u32 kResponseReadTimerGenerationMask = 0x7FFFFFFFu;
 // On exhaustion, leave both the counter and the caller's owner untouched.
 constexpr bool allocate_io_generation(u32& counter, u32& owner, u32 maximum) {
     if (counter >= maximum) return false;
-    u32 next;
-    (void)__builtin_add_overflow(counter, u32{1}, &next);
-    counter = next;
+    counter = (range_int(counter) + range_int<1, 2>{}).min(range_int(maximum)).to<u32>();
     owner = counter;
     return true;
 }
@@ -114,7 +115,7 @@ inline constexpr bool valid_upstream_event_token(const UpstreamEventToken& token
            token.episode != 0 && token.episode <= kIoUserDataMaxUpstreamEpisode;
 }
 
-inline constexpr bool valid_upstream_episode(u32 episode) {
+[[nodiscard]] inline constexpr bool valid_upstream_episode(IoUpstreamEpisode episode) {
     return episode != 0 && episode <= kIoUserDataMaxUpstreamEpisode;
 }
 
@@ -157,7 +158,7 @@ inline constexpr bool valid_non_upstream_user_data(const NonUpstreamUserData& va
 inline constexpr u64 encode_non_upstream_user_data(const NonUpstreamUserData& value) {
     if (!valid_non_upstream_user_data(value)) return kInvalidIoUserData;
     return static_cast<u64>(static_cast<u8>(value.type)) | (static_cast<u64>(value.conn_id) << 8) |
-           (static_cast<u64>(value.generation) << 32);
+           (u64{value.generation} << 32);
 }
 
 inline constexpr bool decode_non_upstream_user_data(u64 data, NonUpstreamUserData* out) {
@@ -225,8 +226,8 @@ struct IoEvent {
     u32 copy_deadline_generation = 0;
     u8 copy_deadline_profile = 0;
     u8 copy_deadline_method = 0xffu;
-    u32 copy_begin = 0;
-    u32 copy_end = 0;
+    i64 copy_begin = 0;
+    i64 copy_end = 0;
     // io_uring only: an UpstreamRecv or downstream Recv failed with -ENOBUFS
     // because its provided buffer ring was empty, so no socket bytes were
     // consumed. A -ENOBUFS produced after a selected buffer's bytes were
@@ -235,11 +236,10 @@ struct IoEvent {
 };
 
 // A full positive copy must cover exactly the next interval in the buffer.
-constexpr bool matches_positive_copy_span(const IoEvent& event, u32 expected_begin) {
+[[nodiscard]] constexpr bool matches_positive_copy_span(const IoEvent& event, i64 expected_begin) {
     return event.copy_witness == IoEventCopyWitness::Full && event.result > 0 &&
-           event.copy_begin == expected_begin && event.copy_end >= event.copy_begin &&
-           static_cast<i64>(event.copy_end) - static_cast<i64>(event.copy_begin) ==
-               static_cast<i64>(event.result);
+           event.copy_begin >= 0 && event.copy_end >= event.copy_begin &&
+           event.copy_begin == expected_begin && event.copy_end - event.copy_begin == event.result;
 }
 
 // ResponseReadTimer is a transport-only event. Accept only the exact result

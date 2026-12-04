@@ -13,40 +13,43 @@ namespace rut::simd {
 // revisions. The compiler picks the right unsigned-byte overload
 // from the svuint8_t + scalar argument types.
 
-u32 find_header_end(const u8* buf, u32 len, u32 from) {
-    i64 start = from > 3 ? static_cast<i64>(from) - 3 : 0;
+[[nodiscard]] i64 find_header_end(const u8* buf, ScanExtent length, ScanExtent from_offset) {
+    const i64 len = length.value();
+    const i64 from = from_offset.value();
+    i64 start = from > 3 ? from - 3 : 0;
     i64 pos = start;
     u32 vl = static_cast<u32>(svcntb());  // vector length in bytes
 
-    while (pos < static_cast<i64>(len)) {
-        svbool_t pred = svwhilelt_b8(static_cast<u32>(pos), len);
+    while (pos < len) {
+        svbool_t pred = svwhilelt_b8(pos, len);
         svuint8_t chunk = svld1_u8(pred, buf + pos);
         svbool_t cr_match = svcmpeq(pred, chunk, static_cast<u8>('\r'));
 
         if (svptest_any(pred, cr_match)) {
             // Found \r — check each match position
-            u32 remaining = static_cast<u32>(static_cast<i64>(len) - pos);
-            u32 check_len = remaining < vl ? remaining : vl;
-            for (i64 i = 0; i < static_cast<i64>(check_len); i++) {
+            const i64 remaining = len - pos;
+            const i64 check_len = remaining < vl ? remaining : vl;
+            for (i64 i = 0; i < check_len; i++) {
                 i64 idx = pos + i;
-                if (idx + 3 < static_cast<i64>(len) && buf[idx] == '\r' && buf[idx + 1] == '\n' &&
+                if (idx + 3 < len && buf[idx] == '\r' && buf[idx + 1] == '\n' &&
                     buf[idx + 2] == '\r' && buf[idx + 3] == '\n') {
-                    return static_cast<u32>(idx + 4);
+                    return idx + 4;
                 }
             }
         }
-        pos += static_cast<i64>(vl);
+        pos += range_int{vl}.to<i64>();
     }
     return 0;
 }
 
-u32 scan_header_value(const u8* buf, u32 pos_in, u32 end) {
-    i64 pos = pos_in;
+[[nodiscard]] i64 scan_header_value(const u8* buf, ScanExtent position, ScanExtent limit) {
+    const i64 end = limit.value();
+    i64 pos = position.value();
     u32 vl = static_cast<u32>(svcntb());
 
-    while (pos < static_cast<i64>(end)) {
-        u32 remaining = static_cast<u32>(static_cast<i64>(end) - pos);
-        svbool_t pred = svwhilelt_b8(static_cast<u32>(0), remaining);
+    while (pos < end) {
+        const i64 remaining = end - pos;
+        svbool_t pred = svwhilelt_b8(range_constant<0>().value(), remaining);
         svuint8_t chunk = svld1_u8(pred, buf + pos);
 
         svbool_t cr_match = svcmpeq(pred, chunk, static_cast<u8>('\r'));
@@ -58,25 +61,29 @@ u32 scan_header_value(const u8* buf, u32 pos_in, u32 end) {
 
         if (svptest_any(pred, svorr_z(pred, cr_match, bad))) {
             // Scalar fallback for this vector window
-            i64 scan_end = pos + static_cast<i64>(remaining < vl ? remaining : vl);
+            i64 scan_end = pos + (remaining < vl ? remaining : vl);
             for (i64 i = pos; i < scan_end; i++) {
                 if (buf[i] == '\r') return i;
-                if (!kHeaderValueTable[buf[i]]) return static_cast<u32>(-1);
+                if (!kHeaderValueTable[buf[i]]) return -1;
             }
         }
-        pos += static_cast<i64>(vl);
+        pos += range_int{vl}.to<i64>();
     }
     return end;
 }
 
-u32 scan_uri(const u8* buf, u32 pos_in, u32 end, u32* canon_end_out) {
-    i64 pos = pos_in;
+[[nodiscard]] i64 scan_uri(const u8* buf,
+                           ScanExtent position,
+                           ScanExtent limit,
+                           i64* canon_end_out) {
+    const i64 end = limit.value();
+    i64 pos = position.value();
     u32 vl = static_cast<u32>(svcntb());
-    u32 canon_end = end;  // sentinel: '?'/'#' not yet found
+    i64 canon_end = end;  // sentinel: '?'/'#' not yet found
 
-    while (pos < static_cast<i64>(end)) {
-        u32 remaining = static_cast<u32>(static_cast<i64>(end) - pos);
-        svbool_t pred = svwhilelt_b8(static_cast<u32>(0), remaining);
+    while (pos < end) {
+        const i64 remaining = end - pos;
+        svbool_t pred = svwhilelt_b8(range_constant<0>().value(), remaining);
         svuint8_t chunk = svld1_u8(pred, buf + pos);
 
         svbool_t sp_match = svcmpeq(pred, chunk, static_cast<u8>(' '));
@@ -89,49 +96,50 @@ u32 scan_uri(const u8* buf, u32 pos_in, u32 end, u32* canon_end_out) {
                                     svcmpeq(pred, chunk, static_cast<u8>('#')));
 
         if (svptest_any(pred, svorr_z(pred, svorr_z(pred, sp_match, bad), qf_match))) {
-            i64 scan_end = pos + static_cast<i64>(remaining < vl ? remaining : vl);
+            i64 scan_end = pos + (remaining < vl ? remaining : vl);
             for (i64 i = pos; i < scan_end; i++) {
                 u8 b = buf[i];
                 if (b == ' ') {
                     *canon_end_out = (canon_end != end) ? canon_end : i;
-                    return static_cast<u32>(i);
+                    return i;
                 }
-                if (!kUriTable[b]) return static_cast<u32>(-1);
-                if ((b == '?' || b == '#') && canon_end == end) canon_end = static_cast<u32>(i);
+                if (!kUriTable[b]) return -1;
+                if ((b == '?' || b == '#') && canon_end == end) canon_end = i;
             }
         }
-        pos += static_cast<i64>(vl);
+        pos += range_int{vl}.to<i64>();
     }
     *canon_end_out = canon_end;
     return end;
 }
 
-u32 scan_header_name(const u8* buf, u32 pos_in, u32 end) {
-    i64 pos = pos_in;
+[[nodiscard]] i64 scan_header_name(const u8* buf, ScanExtent position, ScanExtent limit) {
+    const i64 end = limit.value();
+    i64 pos = position.value();
     u32 vl = static_cast<u32>(svcntb());
 
-    while (pos < static_cast<i64>(end)) {
-        u32 remaining = static_cast<u32>(static_cast<i64>(end) - pos);
-        svbool_t pred = svwhilelt_b8(static_cast<u32>(0), remaining);
+    while (pos < end) {
+        const i64 remaining = end - pos;
+        svbool_t pred = svwhilelt_b8(range_constant<0>().value(), remaining);
         svuint8_t chunk = svld1_u8(pred, buf + pos);
 
         svbool_t colon_match = svcmpeq(pred, chunk, static_cast<u8>(':'));
 
         if (svptest_any(pred, colon_match)) {
-            i64 scan_end = pos + static_cast<i64>(remaining < vl ? remaining : vl);
+            i64 scan_end = pos + (remaining < vl ? remaining : vl);
             for (i64 i = pos; i < scan_end; i++) {
-                if (buf[i] == ':') return static_cast<u32>(i);
-                if (!kTokenTable[buf[i]]) return static_cast<u32>(-1);
+                if (buf[i] == ':') return i;
+                if (!kTokenTable[buf[i]]) return -1;
             }
         }
         // No colon — validate all bytes
-        i64 scan_end = pos + static_cast<i64>(remaining < vl ? remaining : vl);
+        i64 scan_end = pos + (remaining < vl ? remaining : vl);
         for (i64 j = pos; j < scan_end; j++) {
-            if (!kTokenTable[buf[j]]) return static_cast<u32>(-1);
+            if (!kTokenTable[buf[j]]) return -1;
         }
-        pos += static_cast<i64>(vl);
+        pos += range_int{vl}.to<i64>();
     }
-    return static_cast<u32>(-1);
+    return -1;
 }
 
 }  // namespace rut::simd

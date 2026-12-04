@@ -44,7 +44,7 @@ route GET "/many" { return websocket(ws) { msg in
     guard msg.len >= 0 else { msg.drop() }
     guard msg.len < 999 else { msg.drop() }
     guard msg.isText || msg.isBinary else { msg.drop() }
-    guard msg.payload.count == msg.len else { msg.drop() }
+    guard i64(msg.payload.count) == msg.len else { msg.drop() }
     guard !msg.fromClient || accepted(msg.text) else { msg.drop() }
     msg.forward()
 } }
@@ -101,7 +101,7 @@ void check(const Config& config, TestCase* _tc) {
         auto result = handler(conn.get(),
                               WsOpcode::Binary,
                               reinterpret_cast<const u8*>(item.input.ptr),
-                              item.input.len,
+                              item.input.len.value(),
                               item.client);
         CHECK(result == item.action);
         if (item.action == WsFrameAction::ForwardDynamic) {

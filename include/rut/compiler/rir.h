@@ -383,13 +383,13 @@ enum class Opcode : u8 {
     //                               digest, body, key_id, key) → bool
     SignedRequestValid,
     JwtClaimsValidWithLifetime,
-    // Length of the existing pointer/u32-length carrier, with no payload read.
+    // Length of the pointer/i64-length carrier as a guarded i32 result; no payload read.
     StrLength,
     // Two-edge SSA merge. operands are values; block_targets are their
     // predecessor blocks. Phi instructions precede ordinary merge-block work.
     Phi,
     WsForward,  // Str carrier operand; Text/Binary opcode immediate; I32 action
-    WsClose,    // I32 code and Str reason operands; I32 action
+    WsClose,    // I32/I64 code and Str reason operands; I32 action
     ArrayNew,   // optional collection storage, bounded capacity
     ArrayPush,  // private collector initialization; returns success
 };

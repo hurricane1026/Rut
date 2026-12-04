@@ -45,7 +45,7 @@ struct RemoteJwks {
     u32 max_age_seconds = 0;
     u32 timeout_seconds = 0;
     bool enabled() const { return refresh_seconds != 0; }
-    bool load(json::Document& document, u32 node);
+    [[nodiscard]] bool load(json::Document& document, i64 node);
 };
 
 // Shard-local delay between failed attempts. A server hint does not affect
@@ -120,13 +120,13 @@ private:
     u8 query_[272]{};
     u32 query_length_ = 0;
     char dns_out_[274]{};
-    u32 dns_out_len_ = 0;
-    u32 dns_out_sent_ = 0;
+    i64 dns_out_len_ = 0;
+    i64 dns_out_sent_ = 0;
     u8 dns_length_[2]{};
-    u32 dns_length_have_ = 0;
+    i64 dns_length_have_ = 0;
     char dns_in_[4096]{};
-    u32 dns_in_len_ = 0;
-    u32 dns_in_expected_ = 0;
+    i64 dns_in_len_ = 0;
+    i64 dns_in_expected_ = 0;
     u64 started_ = 0;
     u32 timeout_ = 0;
     JwksDnsAddresses addresses_{};
@@ -138,18 +138,20 @@ private:
     bool initialized_ = false;
     bool send_dns_query(bool aaaa, u64 now);
     bool begin_dns_tls();
-    bool advance_dns_stream(u64 now);
-    bool advance_dns_https(u64 now);
-    bool accept_dns_result(const JwksDnsAddresses& result, u64 now);
+    [[nodiscard]] bool advance_dns_datagram(u64 now);
+    [[nodiscard]] bool advance_dns_stream(u64 now);
+    [[nodiscard]] bool advance_dns_https(u64 now);
+    [[nodiscard]] bool accept_dns_result(const JwksDnsAddresses& result, u64 now);
     void close_dns();
-    bool begin_http(u64 now);
-    bool start_http(HttpsFetch& fetch, u64 now);
+    [[nodiscard]] bool begin_http(u64 now);
+    [[nodiscard]] bool start_http(HttpsFetch& fetch, u64 now);
     bool can_try_next_address(const HttpsFetch& fetch) const;
     Str selected_address() const;
     Str discovery_selected_address() const;
     bool accept_discovery(u64 now);
     void clear_dns_cache();
-    bool fail();
+    void mark_failed();
+    [[nodiscard]] bool fail();
 };
 // Observe before checking deadlines so idle rows still detect clock resets.
 bool jwks_observe_time(u64& previous_ms, u64 now_ms);

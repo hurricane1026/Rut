@@ -1,3 +1,5 @@
+#include "rut/common/byte_span.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/common/upstream_health.h"
 #include "rut/jit/runtime_helpers.h"
@@ -518,9 +520,10 @@ bool load_native_program(const char* source,
         return fail("missing native configuration");
     const auto& h = *reinterpret_cast<const native::Header*>(bytes);
     auto& c = out.config;
+    range_int<0, RouteConfig::kMaxRoutes + 1> route_count;
     if (h.magic != native::kMagic || h.version != native::kVersion || h.config_size != sizeof(c) ||
         h.size != *size || h.metadata_size != native::metadata_size(c) ||
-        h.route_count > c.kMaxRoutes ||
+        !route_count.try_set(h.route_count) ||
         (h.dispatch != RouteConfig::DispatchKind::ArtJit &&
          h.dispatch != RouteConfig::DispatchKind::SegmentTrie))
         return fail("native configuration ABI mismatch");
@@ -533,7 +536,8 @@ bool load_native_program(const char* source,
         pos += n;
         return result;
     };
-    const u8* routes = take(sizeof(RouteEntry) * h.route_count);
+    const u64 routes_size = (range_constant<sizeof(RouteEntry)>() * route_count).to_u64();
+    const u8* routes = take(routes_size);
     const u8* metadata = take((h.metadata_size + 7u) & ~7u);
     const u8* reloc_data = take(sizeof(native::Relocation) * h.relocation_count);
     const u8* symbol_data = take(sizeof(native::Symbol) * h.symbol_count);
@@ -541,10 +545,24 @@ bool load_native_program(const char* source,
     const u8* ebpf_data = take(h.ebpf_plan_size);
     if (!routes || !metadata || !reloc_data || !symbol_data || !regex_data || !ebpf_data)
         return fail("truncated native configuration");
-    memcpy(static_cast<void*>(c.routes),
-           static_cast<const void*>(routes),
-           sizeof(RouteEntry) * h.route_count);
-    for (u32 i = 0; i < h.route_count; i++) {
+    // Validate raw signed lengths before copying bytes into live Str objects.
+    // Every serialized slot is checked, including unused fixed-capacity slots;
+    // pointer relocation and ownership remain validated by the normal loader.
+    const auto visit_route_slots = [&](auto visit) {
+        for (i64 i = 0; i < route_count.value(); ++i)
+            if (!native::visit_all_route_string_slots(c.routes[i], visit)) return false;
+        return true;
+    };
+    if (!native::validate_raw_string_slots(c.routes, routes_size, routes, visit_route_slots) ||
+        !native::validate_raw_string_slots(
+            reinterpret_cast<u8*>(&c) + native::metadata_offset(c),
+            h.metadata_size,
+            metadata,
+            [&](auto visit) { return native::visit_all_metadata_string_slots(c, visit); }))
+        return fail("invalid native string length");
+    void* const route_destination = c.routes;
+    memcpy(route_destination, routes, routes_size);
+    for (i64 i = 0; i < route_count.value(); i++) {
         const auto& route = c.routes[i];
         if (route.ws_terminate && !ws_valid_message_capacity(route.ws_max_message_size))
             return fail("invalid native WebSocket message limit");
@@ -647,7 +665,7 @@ bool load_native_program(const char* source,
     const auto* symbols = reinterpret_cast<const native::Symbol*>(symbol_data);
     auto field_valid = [&](u32 field) {
         return field <= sizeof(c) - sizeof(void*) &&
-               (field + sizeof(void*) <= sizeof(RouteEntry) * h.route_count ||
+               (field + sizeof(void*) <= routes_size ||
                 (field >= native::metadata_offset(c) &&
                  field + sizeof(void*) <= native::metadata_offset(c) + h.metadata_size));
     };
@@ -669,15 +687,15 @@ bool load_native_program(const char* source,
         if (!fn) return fail("missing native handler symbol");
         memcpy(reinterpret_cast<u8*>(&c) + s.field, reinterpret_cast<const void*>(&fn), sizeof(fn));
     }
-    for (u32 i = 0; i < h.route_count; i++) {
+    for (i64 i = 0; i < route_count.value(); i++) {
         const auto& route = c.routes[i];
         if (!route.ws_terminate) {
             if (route.ws_open_handler || route.ws_close_handler)
                 return fail("invalid native WebSocket lifecycle route");
             continue;
         }
-        if (route.ws_subprotocol.len > SlicePool::kSliceSize ||
-            (route.ws_subprotocol.len != 0 && !ws_valid_subprotocol(route.ws_subprotocol)))
+        if (route.ws_subprotocol.len.value() > SlicePool::kSliceSize ||
+            (route.ws_subprotocol.len.value() != 0 && !ws_valid_subprotocol(route.ws_subprotocol)))
             return fail("invalid native WebSocket subprotocol");
         if (route.ws_frame_handler == nullptr ||
             (route.action != RouteAction::Proxy && route.action != RouteAction::JitHandler) ||
@@ -703,7 +721,7 @@ bool load_native_program(const char* source,
         *slot = handle;
     }
     if (h.dispatch == RouteConfig::DispatchKind::SegmentTrie) c.use_segment_trie();
-    for (u32 i = 0; i < h.route_count; i++) {
+    for (i64 i = 0; i < route_count.value(); i++) {
         const auto& r = c.routes[i];
         if (r.http_cache_ttl) ++c.http_cache_route_count;
         if (r.http_cache_ttl > HttpCache::kMaxTtl ||
@@ -729,10 +747,10 @@ bool load_native_program(const char* source,
     // Only owned configuration byte views may reach the public-key parser.
     for (u32 i = 0; i < c.rs256_configuration_count; ++i) {
         const auto text = c.rs256_configurations[i];
-        const uintptr_t base = reinterpret_cast<uintptr_t>(c.rs256_configuration_bytes);
-        const uintptr_t address = reinterpret_cast<uintptr_t>(text.ptr);
-        if (address < base || address - base > c.rs256_configuration_bytes_used ||
-            text.len > c.rs256_configuration_bytes_used - (address - base))
+        if (!byte_span_within(c.rs256_configuration_bytes,
+                              c.rs256_configuration_bytes_used,
+                              text.ptr,
+                              text.len.value()))
             return fail("invalid native RS256 configuration view");
     }
     if (!out.rs256.load(c.rs256_configurations, c.rs256_configuration_count))
@@ -744,10 +762,10 @@ bool load_native_program(const char* source,
     // Only owned configuration byte views may reach the public-key parser.
     for (u32 i = 0; i < c.es256_configuration_count; ++i) {
         const auto text = c.es256_configurations[i];
-        const uintptr_t base = reinterpret_cast<uintptr_t>(c.es256_configuration_bytes);
-        const uintptr_t address = reinterpret_cast<uintptr_t>(text.ptr);
-        if (address < base || address - base > c.es256_configuration_bytes_used ||
-            text.len > c.es256_configuration_bytes_used - (address - base))
+        if (!byte_span_within(c.es256_configuration_bytes,
+                              c.es256_configuration_bytes_used,
+                              text.ptr,
+                              text.len.value()))
             return fail("invalid native ES256 configuration view");
     }
     if (!out.es256.load(c.es256_configurations, c.es256_configuration_count))
@@ -762,10 +780,8 @@ bool load_native_program(const char* source,
     if (needs_dns) {
         DnsResolver resolver;
         resolver.init();
-        const u64 started = monotonic_us() / 1000;
-        u64 deadline = 0;
-        if (__builtin_add_overflow(started, u64{3000}, &deadline))
-            return fail("cannot establish upstream DNS deadline");
+        const u64 deadline =
+            (bounded_quotient<1000>(monotonic_us()) + range_int<3000, 3001>{}).to_u64();
         for (u32 i = 0; i < c.upstream_count; ++i) {
             auto& target = c.upstreams[i];
             if (!target.dns_host[0]) continue;
@@ -781,12 +797,12 @@ bool load_native_program(const char* source,
                                           upstream_dns_port,
                                           1,
                                           now,
-                                          expires);
+                                          &expires);
                 if (status != 0) break;
                 if (query.fd >= 0) {
                     const short events = (query.phase == 3 || query.phase == 6) ? POLLIN : POLLOUT;
                     pollfd ready{query.fd, events, 0};
-                    (void)poll(&ready, 1, 10);
+                    if (poll(&ready, 1, 10) < 0 && errno != EINTR) break;
                 }
             }
             query.close();
@@ -812,9 +828,9 @@ bool load_native_program(const char* source,
 }
 
 void activate_native_program(const NativeProgram& p) {
-    u32 caps[RouteConfig::kMaxCacheInstances]{};
+    i64 caps[RouteConfig::kMaxCacheInstances]{};
     u64 ids[RouteConfig::kMaxCacheInstances]{};
-    for (u32 i = 0; i < p.config.cache_instance_count; i++) {
+    for (i64 i = 0; i < p.config.cache_instance_count; i++) {
         const auto& e = p.config.cache_instances[i];
         caps[i] = e.capacity;
         ids[i] = cache_instance_identity(e.name, e.name_len);

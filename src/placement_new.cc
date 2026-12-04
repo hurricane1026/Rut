@@ -4,4 +4,7 @@
 void* operator new(decltype(sizeof(0)), void* p) noexcept {
     return p;
 }
+[[nodiscard]] void* operator new[](decltype(sizeof(0)), void* p) noexcept {
+    return p;
+}
 #endif

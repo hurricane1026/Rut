@@ -1,6 +1,8 @@
 #include "rut/runtime/regex_capture.h"
 
 #include "core/placement_new.h"
+#include "rut/common/integer_types.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/string_ops.h"
@@ -15,19 +17,23 @@ namespace {
 struct CaptureProgram {
     re2::RE2 regex;
     explicit CaptureProgram(Str pattern) : regex(view(pattern), options()) {}
-    static re2::StringView view(Str value) { return {value.ptr, value.len}; }
+    [[nodiscard]] static re2::StringView view(Str value) {
+        u32 length = 0;
+        if (!range_int(value.len.value()).to(&length)) return {};
+        return {value.ptr, length};
+    }
     static re2::RE2::Options options() {
         re2::RE2::Options result;
         result.set_encoding(re2::RE2::Options::EncodingLatin1);
         result.set_log_errors(false);
-        result.set_max_mem(i64{1024} * 1024);
+        result.set_max_mem(1024LL * 1024);
         return result;
     }
 };
 }  // namespace
 
 void* capture_regex_compile(Str pattern) {
-    if (!pattern.ptr || pattern.len == 0 || pattern.len > 1024) return nullptr;
+    if (!pattern.ptr || pattern.len.value() <= 0 || pattern.len.value() > 1024) return nullptr;
     void* region = mmap(nullptr,
                         sizeof(CaptureProgram),
                         PROT_READ | PROT_WRITE,
@@ -52,7 +58,9 @@ void capture_regex_destroy(void* raw) {
 Str capture_regex_pattern(const void* raw) {
     if (!raw) return {};
     const auto& pattern = static_cast<const CaptureProgram*>(raw)->regex.pattern();
-    return {pattern.data(), static_cast<u32>(pattern.size())};
+    range_int<0, __int128_t{UINT32_MAX} + 1> pattern_size;
+    if (!pattern_size.try_set(pattern.size())) return {};
+    return {pattern.data(), pattern_size.to<i64>()};
 }
 u32 capture_regex_group_count(const void* raw) {
     return raw ? static_cast<u32>(
@@ -61,30 +69,38 @@ u32 capture_regex_group_count(const void* raw) {
 }
 u8 capture_regex_match(void* raw, SliceArena& arena, Str subject, u32 group, Str* output) {
     *output = {};
-    if (!raw || !subject.ptr || subject.len > 8192 || !arena.backend.pool) return 2;
+    u32 subject_len = 0;
+    if (!raw || !subject.ptr || !range_int(subject.len.value()).to(&subject_len) ||
+        subject_len > 8192 || !arena.backend.pool)
+        return 2;
     const auto& regex = static_cast<const CaptureProgram*>(raw)->regex;
     if (group > static_cast<u32>(regex.NumberOfCapturingGroups())) return 2;
     re2::StringView captures[9];
     if (!regex.Match(CaptureProgram::view(subject),
                      0,
-                     subject.len,
+                     subject_len,
                      re2::RE2::UNANCHORED,
                      captures,
-                     static_cast<int>(static_cast<i64>(group) + 1)))
+                     int(range_int{group}.template to<i64>() + 1)))
         return 0;
     const auto kCapture = captures[group];
     if (!kCapture.data()) return 0;
-    *output = {kCapture.data(), static_cast<u32>(kCapture.size())};
+    range_int<0, __int128_t{UINT32_MAX} + 1> capture_size;
+    if (!capture_size.try_set(kCapture.size())) return 2;
+    *output = {kCapture.data(), capture_size.to<i64>()};
     return 1;
 }
 u8 capture_regex_replace(void* raw, SliceArena& arena, Str subject, Str replacement, Str* output) {
     *output = {};
-    if (!raw || !arena.backend.pool || subject.len > kStringInputLimit ||
-        replacement.len > kStringInputLimit || (subject.len && !subject.ptr) ||
-        (replacement.len && !replacement.ptr))
+    u32 subject_len = 0;
+    u32 replacement_len = 0;
+    if (!raw || !arena.backend.pool || !range_int(subject.len.value()).to(&subject_len) ||
+        !range_int(replacement.len.value()).to(&replacement_len) ||
+        subject_len > kStringInputLimit || replacement_len > kStringInputLimit ||
+        (subject_len && !subject.ptr) || (replacement_len && !replacement.ptr))
         return 0;
     const auto& regex = static_cast<CaptureProgram*>(raw)->regex;
-    const Str text{subject.ptr ? subject.ptr : "", subject.len};
+    const Str text{subject.ptr ? subject.ptr : "", subject_len};
     struct Match {
         u32 start;
         u32 end;
@@ -92,45 +108,56 @@ u8 capture_regex_replace(void* raw, SliceArena& arena, Str subject, Str replacem
     Match matches[64]{};
     u32 count = 0;
     u32 search = 0;
-    i64 size = static_cast<i64>(subject.len);
-    while (search <= subject.len) {
+    range_int<0, 1LL << 31> size;
+    if (!size.try_set(subject_len)) return 0;
+    while (search <= subject_len) {
         re2::StringView found;
         if (!regex.Match(
-                CaptureProgram::view(text), search, text.len, re2::RE2::UNANCHORED, &found, 1))
+                CaptureProgram::view(text), search, subject_len, re2::RE2::UNANCHORED, &found, 1))
             break;
         if (count == 64 || !found.data()) return 0;
-        const i64 start = static_cast<i64>(found.data() - text.ptr);
-        const i64 end = start + static_cast<i64>(found.size());
-        if (start < static_cast<i64>(search) || end > static_cast<i64>(text.len)) return 0;
-        matches[count++] = {static_cast<u32>(start), static_cast<u32>(end)};
-        size = size - (end - start) + static_cast<i64>(replacement.len);
+        const i64 start_offset = found.data() - text.ptr;
+        if (start_offset < search || start_offset > subject_len) return 0;
+        u32 start;
+        if (!range_int(start_offset).to(&start)) return 0;
+        const auto available = (range_int(subject_len) - range_int(start)).max(range_int<0, 1>{});
+        if (found.size() > available.to_u64()) return 0;
+        range_int<0, __int128_t{UINT32_MAX} + 1> length;
+        if (!length.try_set(found.size())) return 0;
+        const u32 end = (range_int(start) + length).min(range_int(subject_len)).to<u32>();
+        matches[count++] = {start, end};
+        const auto kNextSize = size + range_int(replacement_len) - length;
+        if (!size.try_set(kNextSize.value())) return 0;
         if (end == start) {
-            if (end == text.len) break;
-            search = static_cast<u32>(end + 1);
+            if (end == subject_len) break;
+            search = u32(range_int{end}.template to<i64>() + 1);
         } else
             search = end;
     }
-    const i64 budget_remaining = static_cast<i64>(kStringArenaBudget) - (size ? size : i64{1});
-    if (size > static_cast<i64>(kStringOutputLimit) ||
-        arena.space_used() > static_cast<u64>(budget_remaining) ||
+    const auto kBudget = range_int<kStringArenaBudget, __int128_t{kStringArenaBudget} + 1>{} -
+                         size.max(range_int<1, 2>{});
+    if (size > kStringOutputLimit || arena.space_used() > kBudget ||
         (!arena.current && !arena.init(arena.backend.pool)))
         return 0;
-    auto* data = static_cast<char*>(arena.alloc(static_cast<u64>(size ? size : 1)));
+    const u64 kAllocationSize = size.max(range_int<1, 2>{}).to_u64();
+    auto* data = reinterpret_cast<char*>(arena.alloc(kAllocationSize));
     if (!data) return 0;
     i64 copied = 0;
     i64 written = 0;
     for (u32 i = 0; i < count; ++i) {
         const auto match = matches[i];
-        const i64 length = static_cast<i64>(match.start) - static_cast<i64>(copied);
+        const i64 length =
+            range_int{match.start}.template to<i64>() - range_int{copied}.template to<i64>();
         if (length) __builtin_memcpy(data + written, text.ptr + copied, length);
         written += length;
-        if (replacement.len) __builtin_memcpy(data + written, replacement.ptr, replacement.len);
-        written += static_cast<i64>(replacement.len);
-        copied = static_cast<i64>(match.end);
+        if (replacement_len) __builtin_memcpy(data + written, replacement.ptr, replacement_len);
+        written += range_int{replacement_len}.template to<i64>();
+        copied = range_int{match.end}.template to<i64>();
     }
-    if (static_cast<i64>(text.len) > copied)
-        __builtin_memcpy(data + written, text.ptr + copied, static_cast<i64>(text.len) - copied);
-    *output = {data, static_cast<u32>(size)};
+    if (range_int{subject_len}.template to<i64>() > copied)
+        __builtin_memcpy(
+            data + written, text.ptr + copied, range_int{subject_len}.template to<i64>() - copied);
+    *output = {data, size.to<i64>()};
     return 1;
 }
 }  // namespace rut

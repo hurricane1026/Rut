@@ -1,5 +1,10 @@
+#include "core/placement_new.h"
 #include "rut/runtime/json.h"
 #include "test.h"
+
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 using namespace rut;
 
@@ -14,6 +19,21 @@ TEST(json, string_lookup_rejects_invalid_node_indices) {
     CHECK_EQ(writer.len, 0u);
     CHECK(document.string(0, writer));
     CHECK((Str{output, writer.len}.eq(lit_str("ok"))));
+}
+
+TEST(json, signed_node_ids_reject_missing_values) {
+    json::Document document;
+    CHECK_EQ(document.pointer(lit_str("")), json::kNone);
+    REQUIRE(document.parse(lit_str("[1]")));
+    char output[16]{};
+    json::Writer writer{output, sizeof(output)};
+    CHECK_EQ(document.raw(-1).len.value(), 0);
+    CHECK_FALSE(document.string(-1, writer));
+    CHECK_EQ(document.size(-1), 0);
+    CHECK_EQ(document.at(-1, 0), json::kNone);
+    CHECK_EQ(document.at(0, -1), json::kNone);
+    CHECK_FALSE(document.write(-1, writer));
+    CHECK_EQ(writer.len, 0);
 }
 
 TEST(json, valid_values_and_lossless_numbers) {
@@ -76,6 +96,38 @@ TEST(json, malformed_grammar_and_ambiguous_members) {
     CHECK(!d.parse({invalid_utf8[2], 6}));
 }
 
+TEST(json, hex4_preserves_partial_cursor_and_codepoint) {
+    struct Case {
+        Str input;
+        i64 initial;
+        bool ok;
+        i64 cursor;
+        u32 codepoint;
+    };
+    const Case cases[] = {
+        {lit_str(""), 0, false, 0, 0},
+        {lit_str("x123"), 0, false, 1, 0},
+        {lit_str("1x34"), 0, false, 2, 1},
+        {lit_str("12x4"), 0, false, 3, 0x12},
+        {lit_str("123x"), 0, false, 4, 0x123},
+        {lit_str("1"), 0, false, 1, 1},
+        {lit_str("12"), 0, false, 2, 0x12},
+        {lit_str("123"), 0, false, 3, 0x123},
+        {lit_str("FFFF"), 0, true, 4, 0xffff},
+        {lit_str("0000"), 0, true, 4, 0},
+        {lit_str("fF00"), 0, true, 4, 0xff00},
+        {lit_str("!12x4"), 1, false, 4, 0x12},
+        {lit_str("!fF00"), 1, true, 5, 0xff00},
+    };
+    for (const auto& test : cases) {
+        i64 cursor = test.initial;
+        u32 codepoint = 0xdead;
+        CHECK_EQ(json::hex4(test.input, &cursor, &codepoint), test.ok);
+        CHECK_EQ(cursor, test.cursor);
+        CHECK_EQ(codepoint, test.codepoint);
+    }
+}
+
 TEST(json, unicode_escapes_and_roundtrip) {
     json::Document d;
     REQUIRE(d.parse(lit_str(" {\"x\":\"\\uD83D\\uDE00\\u0000\\n\\t\\\\\\\"\\/\", \"n\":1e999} ")));
@@ -85,7 +137,7 @@ TEST(json, unicode_escapes_and_roundtrip) {
     const Str expected = lit_str("{\"x\":\"😀\\u0000\\u000a\\u0009\\\\\\\"/\",\"n\":1e999}");
     CHECK((Str{output, w.len}.eq(expected)));
     REQUIRE(d.parse({output, w.len}));
-    const u32 x = d.pointer(lit_str("/x"));
+    const i64 x = d.pointer(lit_str("/x"));
     REQUIRE(x != json::kNone);
     char decoded[json::kMaxBytes];
     json::Writer text{decoded};
@@ -99,7 +151,7 @@ TEST(json, pointer_null_missing_and_array_indices) {
     REQUIRE(d.parse(lit_str("{\"\":0,\"a/b\":{\"~key\":[null,false]},\"01\":7}")));
     CHECK_EQ(d.pointer(lit_str("")), 0u);
     CHECK(d.pointer(lit_str("/")) != json::kNone);
-    const u32 n = d.pointer(lit_str("/a~1b/~0key/0"));
+    const i64 n = d.pointer(lit_str("/a~1b/~0key/0"));
     REQUIRE(n != json::kNone);
     CHECK_EQ(d.nodes[n].kind, json::Kind::Null);
     CHECK_EQ(d.pointer(lit_str("/missing")), json::kNone);
@@ -174,6 +226,33 @@ TEST(json, resource_limits_fail_closed) {
     CHECK(!w.ok);
 }
 
+TEST(json, integer_encoding_covers_signed_limits) {
+    json::Document document;
+    const struct {
+        i64 value;
+        Str text;
+    } cases[] = {{INT64_MIN, lit_str("-9223372036854775808")},
+                 {INT64_MAX, lit_str("9223372036854775807")},
+                 {0, lit_str("0")},
+                 {-9, lit_str("-9")}};
+    for (const auto& c : cases) {
+        char buffer[kFormatIntegerBufferSize];
+        u32 text_len = 0;
+        REQUIRE(range_int(c.text.len.value()).to(&text_len));
+        json::Writer writer{buffer, text_len};
+        Str view;
+        i64 scalar = 0;
+        REQUIRE(
+            json::apply(document, json::Op::Integer, {}, {}, {}, c.value, writer, view, scalar));
+        CHECK((Str{buffer, writer.len}.eq(c.text)));
+
+        json::Writer short_writer{buffer, text_len - 1};
+        CHECK_FALSE(json::apply(
+            document, json::Op::Integer, {}, {}, {}, c.value, short_writer, view, scalar));
+        CHECK_EQ(short_writer.len, 0u);
+    }
+}
+
 TEST(json, scalar_conversions_reject_coercion_and_integer_overflow) {
     json::Document document;
     char output[json::kMaxBytes];
@@ -224,7 +303,7 @@ TEST(json, failed_parse_does_not_poison_next_document) {
         CHECK(!document.parse(input));
         REQUIRE(document.parse(lit_str("{\"new\":[false,null]}")));
         CHECK_EQ(document.pointer(lit_str("/old")), json::kNone);
-        const u32 value = document.pointer(lit_str("/new/0"));
+        const i64 value = document.pointer(lit_str("/new/0"));
         REQUIRE(value != json::kNone);
         CHECK_EQ(document.nodes[value].kind, json::Kind::Boolean);
         CHECK(document.raw(value).eq(lit_str("false")));
@@ -278,15 +357,22 @@ TEST(json, edits_preserve_siblings_and_escape_member_names) {
     json::Document document;
     for (const auto& c : cases) {
         char input[json::kMaxBytes];
-        __builtin_memcpy(input, c.input.ptr, c.input.len);
+        __builtin_memcpy(input, c.input.ptr, c.input.len.value());
         char output[json::kMaxBytes];
         json::Writer writer{output};
         Str view{};
         i64 scalar = 0;
-        REQUIRE(json::apply(
-            document, c.op, {input, c.input.len}, c.path, c.value, 0, writer, view, scalar));
+        REQUIRE(json::apply(document,
+                            c.op,
+                            {input, c.input.len.value()},
+                            c.path,
+                            c.value,
+                            0,
+                            writer,
+                            view,
+                            scalar));
         CHECK((Str{output, writer.len}.eq(c.expected)));
-        CHECK((Str{input, c.input.len}.eq(c.input)));
+        CHECK((Str{input, c.input.len.value()}.eq(c.input)));
         REQUIRE(document.parse({output, writer.len}));
     }
 }
@@ -372,3 +458,85 @@ TEST(json, exact_byte_node_and_depth_budgets) {
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
+
+TEST(json, null_nonempty_carrier_fails_before_writing) {
+    char buffer[16]{};
+    json::Writer quoted{buffer, sizeof(buffer)};
+    CHECK(!json::quote({nullptr, 1}, quoted));
+    CHECK_EQ(quoted.len, 0u);
+    json::Document doc;
+    REQUIRE(doc.parse(lit_str("{}")));
+}
+
+TEST(json, signed_cursor_and_writer_reject_negative_state) {
+    i64 cursor = -1;
+    u32 scalar = 77;
+    CHECK_FALSE(json::hex4(lit_str("1234"), &cursor, &scalar));
+    CHECK_EQ(cursor, -1);
+    CHECK_EQ(scalar, 77u);
+    CHECK_FALSE(json::scalar(lit_str("x"), &cursor, &scalar));
+    CHECK_EQ(cursor, -1);
+    CHECK_EQ(scalar, 77u);
+    char bytes[] = {'z', 'z', 'z', 'z'};
+    json::Writer writer{bytes, -1};
+    CHECK_FALSE(json::decode(lit_str("\"a\""), &cursor, writer));
+    writer.put('a');
+    CHECK_FALSE(writer.ok);
+    CHECK_EQ(writer.len, 0);
+    for (char byte : bytes) CHECK_EQ(byte, 'z');
+    json::Writer negative{bytes, 4};
+    negative.len = -1;
+    negative.text(lit_str("x"));
+    CHECK_FALSE(negative.ok);
+    for (char byte : bytes) CHECK_EQ(byte, 'z');
+}
+
+#if defined(__linux__)
+TEST(json, signed_offsets_access_mapped_bytes_above_u32) {
+    constexpr i64 offset = 4294967296L;
+    constexpr i64 extent = offset + 4096;
+    void* mapping = mmap(nullptr,
+                         extent,
+                         PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
+                         -1,
+                         0);
+    if (mapping == MAP_FAILED) SKIP("large sparse mapping unavailable");
+    struct Mapping {
+        void* ptr;
+        ~Mapping() { munmap(ptr, extent); }
+    } cleanup{mapping};
+    auto* bytes = ::new (mapping) char[extent];
+    bytes[offset] = '0';
+    bytes[offset + 1] = '0';
+    bytes[offset + 2] = '4';
+    bytes[offset + 3] = '1';
+    bytes[offset + 4] = 'z';
+    bytes[offset + 5] = '"';
+    bytes[offset + 6] = 'x';
+    bytes[offset + 7] = '"';
+    Str input{bytes, extent};
+    i64 position = offset;
+    u32 scalar = 0;
+    CHECK(json::hex4(input, &position, &scalar));
+    CHECK_EQ(scalar, 65u);
+    CHECK_EQ(position, offset + 4);
+    CHECK(json::scalar(input, &position, &scalar));
+    CHECK_EQ(scalar, 122u);
+    char output[8]{};
+    json::Writer writer{output, sizeof(output)};
+    CHECK(json::decode(input, &position, writer));
+    CHECK_EQ(position, offset + 8);
+    CHECK((Str{output, writer.len}.eq(lit_str("x"))));
+    json::Document document;
+    document.source = input;
+    document.count = 1;
+    document.nodes[0].kind = json::Kind::String;
+    document.nodes[0].start = offset + 5;
+    document.nodes[0].end = offset + 8;
+    CHECK((document.raw(0).eq(lit_str("\"x\""))));
+    json::Writer decoded{output, sizeof(output)};
+    CHECK(document.string(0, decoded));
+    CHECK((Str{output, decoded.len}.eq(lit_str("x"))));
+}
+#endif

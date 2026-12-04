@@ -1,6 +1,9 @@
 #include "rut/runtime/http_cache.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/http_header_validation.h"
+#include "rut/common/range_int.h"
+#include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_parser.h"
 
 #include <time.h>
@@ -8,42 +11,61 @@
 namespace rut {
 namespace {
 
-bool valid_name(Str name) {
-    if (!name.len) return false;
-    for (u32 i = 0; i < name.len; ++i)
-        if (!is_http_tchar(static_cast<u8>(name.ptr[i]))) return false;
+constexpr i64 kMaxBufferedResponse =
+    (range_int<HttpCachePolicy::kMaxResponse, __int128_t{HttpCachePolicy::kMaxResponse} + 1>{} -
+     range_int<256, 257>{})
+        .to<i64>();
+
+[[nodiscard]] u8 ascii_lower(char byte) {
+    const u8 c = byte_value(byte);
+    using Uppercase = range_int<'A', 'Z' + 1>;
+    Uppercase upper;
+    if (!upper.try_set(c)) return c;
+    return (upper + range_int<'a' - 'A', 'a' - 'A' + 1>{}).to<u8>();
+}
+
+[[nodiscard]] bool valid_name(Str name) {
+    if (!name.ptr || !name.len.value()) return false;
+    for (i64 i = 0; i < name.len.value(); ++i)
+        if (!is_http_tchar(byte_value(name.ptr[i]))) return false;
     return true;
 }
-bool eq(Str value, const char* text, u32 length) {
-    return http_header_name_eq_ci(value.ptr, value.len, text, length);
+[[nodiscard]] bool eq(Str value, const char* text, i64 length) {
+    return http_header_name_eq_ci(value.ptr, value.len.value(), text, length);
 }
-Str trim(Str text) {
-    while (text.len && (*text.ptr == ' ' || *text.ptr == '\t')) {
-        text.ptr += static_cast<i64>(1);
-        text.len = static_cast<u32>(static_cast<i64>(text.len) - 1);
+[[nodiscard]] Str trim(Str text) {
+    while (text.len.value() && (*text.ptr == ' ' || *text.ptr == '\t')) {
+        ++text.ptr;
+        if (!text.try_set_len(text.len.value() - 1)) return text;
     }
-    while (text.len && (text.ptr[static_cast<u32>(static_cast<i64>(text.len) - 1)] == ' ' ||
-                        text.ptr[static_cast<u32>(static_cast<i64>(text.len) - 1)] == '\t'))
-        text.len = static_cast<u32>(static_cast<i64>(text.len) - 1);
+    while (text.len.value()) {
+        range_int<1, __int128_t{INT64_MAX} + 1> text_len;
+        if (!text_len.try_set(text.len.value())) return text;
+        const char last = *(text.ptr + text_len.index() - 1);
+        if (last != ' ' && last != '\t') break;
+        if (!text.try_set_len(text.len.value() - 1)) return text;
+    }
     return text;
 }
-bool decimal(Str text, u32& value) {
+[[nodiscard]] bool decimal(Str text, CacheDeltaSeconds* value) {
     text = trim(text);
-    if (text.len >= 2 && text.ptr[0] == '"' &&
-        text.ptr[static_cast<u32>(static_cast<i64>(text.len) - 1)] == '"')
-        text = {text.ptr + static_cast<i64>(1),
-                static_cast<u32>(static_cast<i64>(text.len) - static_cast<i64>(2))};
-    if (!text.len) return false;
-    i64 result = 0;
-    for (u32 i = 0; i < text.len; ++i) {
-        if (text.ptr[i] < '0' || text.ptr[i] > '9') return false;
-        const i64 digit = static_cast<i64>(text.ptr[i]) - static_cast<i64>('0');
-        if (result > (static_cast<i64>(UINT32_MAX) - digit) / 10)
-            result = 0xffffffffu;
-        else
-            result = result * 10 + digit;
+    range_int<2, __int128_t{INT64_MAX} + 1> text_len;
+    if (text.len.value() >= 2 && text.ptr[0] == '"' && text_len.try_set(text.len.value()) &&
+        *(text.ptr + text_len.index() - 1) == '"') {
+        ++text.ptr;
+        if (!text.try_set_len(text.len.value() - 2)) return false;
     }
-    value = static_cast<u32>(result);
+    if (!text.len.value()) return false;
+    CacheDeltaSeconds result;
+    constexpr auto kMax = range_constant<UINT32_MAX>();
+    for (i64 i = 0; i < text.len.value(); ++i) {
+        const char byte = text.ptr[i];
+        if (byte < '0' || byte > '9') return false;
+        static_assert('0' == 0x30 && '9' == 0x39);
+        const auto digit = bounded_remainder<16>(byte_value(byte));
+        result = (result.scaled_by<10>() + digit).min(kMax);
+    }
+    *value = result;
     return true;
 }
 struct Controls {
@@ -52,33 +74,30 @@ struct Controls {
     bool max_seen = false;
     bool shared_seen = false;
     bool min_seen = false;
-    u32 max_age = 0xffffffffu;
-    u32 shared_age = 0xffffffffu;
-    u32 min_fresh = 0;
+    CacheDeltaSeconds max_age = CacheDeltaSeconds::constant<UINT32_MAX>();
+    CacheDeltaSeconds shared_age = CacheDeltaSeconds::constant<UINT32_MAX>();
+    CacheDeltaSeconds min_fresh;
 };
-bool controls(Str text, Controls& out, bool response) {
-    u32 begin = 0;
-    while (begin < text.len) {
-        u32 end = begin;
+[[nodiscard]] bool controls(Str text, Controls& out, bool response) {
+    i64 begin = 0;
+    while (begin < text.len.value()) {
+        i64 end = begin;
         bool quoted = false;
-        for (; end < text.len; ++end) {
+        for (; end < text.len.value(); ++end) {
             if (text.ptr[end] == '"') quoted = !quoted;
             if (!quoted && text.ptr[end] == ',') break;
             if (text.ptr[end] == '\\') return false;  // conservative on escaped extension values
         }
         if (quoted) return false;
-        Str item = trim({text.ptr + static_cast<i64>(begin),
-                         static_cast<u32>(static_cast<i64>(end) - static_cast<i64>(begin))});
-        if (!item.len) return false;
-        u32 separator = 0;
-        while (separator < item.len && item.ptr[separator] != '=') ++separator;
+        const Str item = trim(text.slice(begin, end));
+        if (!item.len.value()) return false;
+        i64 separator = 0;
+        while (separator < item.len.value() && item.ptr[separator] != '=') ++separator;
         const Str name = trim({item.ptr, separator});
         if (!valid_name(name)) return false;
-        const bool valued = separator < item.len;
-        const Str value = valued ? trim({item.ptr + static_cast<i64>(separator) + 1,
-                                         static_cast<u32>(static_cast<i64>(item.len) -
-                                                          static_cast<i64>(separator) - 1)})
-                                 : Str{};
+        const bool valued = separator < item.len.value();
+        if (valued) ++separator;
+        const Str value = valued ? trim(item.slice(separator, item.len.value())) : Str{};
         if (eq(name, "no-store", 8) || eq(name, "no-cache", 8) ||
             (response && eq(name, "private", 7)))
             out.blocked = true;
@@ -86,7 +105,7 @@ bool controls(Str text, Controls& out, bool response) {
             if (valued) return false;
             out.only_cached = true;
         }
-        u32* target = nullptr;
+        CacheDeltaSeconds* target = nullptr;
         bool* seen = nullptr;
         if (eq(name, "max-age", 7)) {
             target = &out.max_age;
@@ -99,12 +118,13 @@ bool controls(Str text, Controls& out, bool response) {
             seen = &out.min_seen;
         }
         if (target) {
-            if (!valued || *seen || !decimal(value, *target)) return false;
+            if (!valued || *seen || !decimal(value, target)) return false;
             *seen = true;
         }
-        if (end == text.len) break;
-        begin = static_cast<u32>(static_cast<i64>(end) + 1);
-        if (begin == text.len) return false;
+        if (end == text.len.value()) break;
+        begin = end;
+        ++begin;
+        if (begin == text.len.value()) return false;
     }
     return true;
 }
@@ -117,116 +137,133 @@ bool hop_header(Str name) {
            eq(name, "keep-alive", 10) || eq(name, "transfer-encoding", 17) || eq(name, "te", 2) ||
            eq(name, "trailer", 7) || eq(name, "upgrade", 7);
 }
-bool token_list(Str text, bool vary) {
-    u32 begin = 0;
-    while (begin < text.len) {
-        u32 end = begin;
-        while (end < text.len && text.ptr[end] != ',') ++end;
-        const Str name = trim({text.ptr + static_cast<i64>(begin),
-                               static_cast<u32>(static_cast<i64>(end) - static_cast<i64>(begin))});
+[[nodiscard]] bool token_list(Str text, bool vary) {
+    i64 begin = 0;
+    while (begin < text.len.value()) {
+        i64 end = begin;
+        while (end < text.len.value() && text.ptr[end] != ',') ++end;
+        const Str name = trim(text.slice(begin, end));
         if (!valid_name(name)) return false;
         if (vary) {
             if (eq(name, "*", 1) || ignored_key_header(name) || hop_header(name)) return false;
         } else if (!eq(name, "close", 5) && !eq(name, "keep-alive", 10))
             return false;
-        if (end == text.len) return true;
-        begin = static_cast<u32>(static_cast<i64>(end) + 1);
+        if (end == text.len.value()) return true;
+        begin = end;
+        ++begin;
     }
     return false;
 }
-u64 hash_bytes(u64 hash, const void* bytes, u32 size) {
+[[nodiscard]] u64 hash_bytes(u64 hash, const void* bytes, i64 size) {
     const auto* data = static_cast<const u8*>(bytes);
-    for (u32 i = 0; i < size; ++i) hash = (hash ^ data[i]) * 1099511628211ull;
+    for (i64 i = 0; i < size; ++i) hash = (hash ^ data[i]) * 1099511628211ull;
     return hash;
 }
-bool append(HttpCachePolicy::Key& key, const void* bytes, u32 size) {
-    if (static_cast<i64>(size) >
-        static_cast<i64>(HttpCachePolicy::kMaxKey) - static_cast<i64>(key.len))
+[[nodiscard]] bool append(HttpCachePolicy::Key& key, const void* bytes, i64 size) {
+    using KeyLength = range_int<0, __int128_t{HttpCachePolicy::kMaxKey} + 1>;
+    KeyLength start, length, end;
+    if ((size != 0 && !bytes) || !start.try_set(key.len) || !length.try_set(size) ||
+        !end.try_set((start + length).value()))
         return false;
-    __builtin_memcpy(key.bytes + static_cast<i64>(key.len), bytes, size);
-    key.len = static_cast<u32>(static_cast<i64>(key.len) + static_cast<i64>(size));
+    if (size != 0) __builtin_memcpy(key.bytes + start.index(), bytes, length.to_u64());
+    key.len = end.to<u32>();
     return true;
 }
+
+using HttpDateSeconds = range_int<0, 1LL << 40>;
+
+[[nodiscard]] bool date_pair(const char* text, range_int<0, 100>* out) {
+    using Digit = range_int<0, 10>;
+    constexpr auto kZeroByte = range_int<'0', '0' + 1>{};
+    Digit first, second;
+    if (!first.try_set((range_int{byte_value(text[0])} - kZeroByte).value()) ||
+        !second.try_set((range_int{byte_value(text[1])} - kZeroByte).value()))
+        return false;
+    *out = first.scaled_by<10>() + second;
+    return true;
+}
+
 // IMF-fixdate only. Unsupported/invalid date syntax is a cache bypass, never a
 // guess at freshness. No locale, timezone configuration or wall-clock mutation.
-bool http_date(Str value, u64& seconds) {
-    if (value.len != 29 || value.ptr[3] != ',' || value.ptr[4] != ' ' || value.ptr[7] != ' ' ||
-        value.ptr[11] != ' ' || value.ptr[16] != ' ' || value.ptr[19] != ':' ||
-        value.ptr[22] != ':' || value.ptr[25] != ' ' || !Str{value.ptr + 26, 3}.eq(lit_str("GMT")))
+[[nodiscard]] bool http_date(Str value, HttpDateSeconds* seconds) {
+    if (value.len.value() != 29 || value.ptr[3] != ',' || value.ptr[4] != ' ' ||
+        value.ptr[7] != ' ' || value.ptr[11] != ' ' || value.ptr[16] != ' ' ||
+        value.ptr[19] != ':' || value.ptr[22] != ':' || value.ptr[25] != ' ' ||
+        !Str{value.ptr + 26, 3}.eq(lit_str("GMT")))
         return false;
     const char* p = value.ptr;
-    auto number = [&](u32 start, u32 count, u32& result) {
-        result = 0;
-        for (u32 i = 0; i < count; ++i) {
-            const char c = p[static_cast<u32>(static_cast<i64>(start) + static_cast<i64>(i))];
-            if (c < '0' || c > '9') return false;
-            result = static_cast<u32>(static_cast<i64>(result) * 10 + static_cast<i64>(c) -
-                                      static_cast<i64>('0'));
-        }
-        return true;
-    };
-    u32 day, year, hour, minute, second;
-    if (!number(5, 2, day) || !number(12, 4, year) || !number(17, 2, hour) ||
-        !number(20, 2, minute) || !number(23, 2, second) || year < 1970 || hour > 23 ||
-        minute > 59 || second > 59)
+    range_int<0, 100> day, century, year_suffix, hour, minute, second;
+    if (!date_pair(p + 5, &day) || !date_pair(p + 12, &century) ||
+        !date_pair(p + 14, &year_suffix) || !date_pair(p + 17, &hour) ||
+        !date_pair(p + 20, &minute) || !date_pair(p + 23, &second) || hour.value() > 23 ||
+        minute.value() > 59 || second.value() > 59)
         return false;
+    const auto year = century.scaled_by<100>() + year_suffix;
+    if (year.value() < 1970) return false;
+
     constexpr char kMonths[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-    constexpr u32 kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    constexpr i32 kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    constexpr u16 kDaysBeforeMonth[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
     u32 month = 0;
-    while (month < 12 &&
-           !Str{p + static_cast<i64>(8), 3}.eq({kMonths + static_cast<i64>(month) * 3, 3}))
+    while (month < 12 && !Str{p + 8, 3}.eq({kMonths + range_int{month}.scaled_by<3>().index(), 3}))
         ++month;
     if (month == 12) return false;
-    const bool kLeap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    if (day == 0 || static_cast<i64>(day) > static_cast<i64>(kDays[month]) +
-                                                static_cast<i64>(month == 1 && kLeap ? 1u : 0u))
+    const bool kLeap =
+        year.value() % 4 == 0 && (year.value() % 100 != 0 || year.value() % 400 == 0);
+    if (day.value() == 0 || day.value() > range_int{kDays[month]}.to<i64>() + (month == 1 && kLeap))
         return false;
-    auto leap_years = [](u32 y) -> u64 {
-        return static_cast<u64>(static_cast<i64>(y / 4) - static_cast<i64>(y / 100) +
-                                static_cast<i64>(y / 400));
+
+    constexpr range_int<0, 1> kZero{};
+    constexpr range_int<1, 2> kOne{};
+    constexpr range_int<1970, 1971> kEpochYear{};
+    auto leap_years = [](auto y) {
+        return y.template divided_by<4>() - y.template divided_by<100>() +
+               y.template divided_by<400>();
     };
-    i64 days = (static_cast<i64>(year) - 1970) * 365 +
-               static_cast<i64>(leap_years(static_cast<u32>(static_cast<i64>(year) - 1))) -
-               static_cast<i64>(leap_years(1969));
-    for (u32 i = 0; i < month; ++i)
-        days += static_cast<i64>(kDays[i]) + static_cast<i64>(i == 1 && kLeap ? 1u : 0u);
-    days += static_cast<i64>(day) - 1;
+    const auto year_days = (year - kEpochYear).max(kZero).scaled_by<365>();
+    const auto leap_days =
+        leap_years((year - kOne).max(kZero)) - leap_years(range_int<1969, 1970>{});
+    const auto month_days =
+        range_int(kDaysBeforeMonth[month]) + range_int(u8{month > 1 && kLeap}) + day - kOne;
+    const auto days = (year_days + leap_days + month_days).max(kZero);
     constexpr char kWeekdays[] = "SunMonTueWedThuFriSat";
-    if (!Str{p, 3}.eq({kWeekdays + static_cast<i64>((days + 4) % 7) * 3, 3})) return false;
-    seconds = static_cast<u64>(days * 86400 + static_cast<i64>(hour) * 3600 +
-                               static_cast<i64>(minute) * 60 + static_cast<i64>(second));
+    if (!Str{p, 3}.eq({kWeekdays + ((days.value() + 4) % 7) * 3, 3})) return false;
+    *seconds = days.scaled_by<86400>() + hour.scaled_by<3600>() + minute.scaled_by<60>() + second;
     return true;
 }
 struct ResponseInfo {
     ParsedResponse parsed;
     u32 header_end = 0;
-    u32 ttl = 0;
+    u64 remaining_us = 0;
     u64 age_us = 0;
 };
-bool response_info(const u8* wire, u32 length, u32 cap, u64 wall, u64 delay, ResponseInfo& info) {
+[[nodiscard]] bool response_info(
+    const u8* wire, i64 length, i64 cap, u64 wall, u64 delay, ResponseInfo& info) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> parser_length;
+    if (!parser_length.try_set(length)) return false;
     HttpResponseParser parser;
     parser.reset();
     info.parsed.reset();
     auto& response = info.parsed;
-    if (parser.parse(wire, length, &response) != ParseStatus::Complete ||
+    if (parser.parse(wire, parser_length.to<decltype(parser.header_end)>(), &response) !=
+            ParseStatus::Complete ||
         response.status_code != 200 || response.headers_truncated || response.chunked ||
         !response.has_content_length || response.content_length_count != 1 ||
-        static_cast<i64>(response.content_length) >
-            static_cast<i64>(HttpCachePolicy::kMaxResponse) - 256 ||
-        static_cast<i64>(parser.header_end) > static_cast<i64>(HttpCachePolicy::kMaxResponse) -
-                                                  256 - static_cast<i64>(response.content_length))
+        response.content_length < 0 || parser.header_end > kMaxBufferedResponse ||
+        response.content_length >
+            kMaxBufferedResponse - range_int{parser.header_end}.template to<i64>())
         return false;
     info.header_end = parser.header_end;
     Controls policy;
-    u32 age = 0;
+    CacheDeltaSeconds age;
     bool age_seen = false, date_seen = false, expires_seen = false;
-    u64 date = 0, expires = 0;
+    HttpDateSeconds date, expires;
     for (u32 i = 0; i < response.header_count; ++i) {
         const auto& header = response.headers[i];
         const Str name = header.name;
         if (!valid_name(name)) return false;
-        for (u32 j = 0; j < header.value.len; ++j) {
-            const u8 c = static_cast<u8>(header.value.ptr[j]);
+        for (i64 j = 0; j < header.value.len.value(); ++j) {
+            const u8 c = byte_value(header.value.ptr[j]);
             if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
         }
         if (eq(name, "cache-control", 13)) {
@@ -236,13 +273,13 @@ bool response_info(const u8* wire, u32 length, u32 cap, u64 wall, u64 delay, Res
         } else if (eq(name, "connection", 10)) {
             if (!token_list(header.value, false)) return false;
         } else if (eq(name, "age", 3)) {
-            if (age_seen || !decimal(header.value, age)) return false;
+            if (age_seen || !decimal(header.value, &age)) return false;
             age_seen = true;
         } else if (eq(name, "date", 4)) {
-            if (date_seen || !http_date(header.value, date)) return false;
+            if (date_seen || !http_date(header.value, &date)) return false;
             date_seen = true;
         } else if (eq(name, "expires", 7)) {
-            if (expires_seen || !http_date(header.value, expires)) return false;
+            if (expires_seen || !http_date(header.value, &expires)) return false;
             expires_seen = true;
         } else if (eq(name, "set-cookie", 10) || eq(name, "set-cookie2", 11) ||
                    eq(name, "content-range", 13) || eq(name, "trailer", 7) ||
@@ -251,40 +288,38 @@ bool response_info(const u8* wire, u32 length, u32 cap, u64 wall, u64 delay, Res
     }
     // A Date is necessary to account for upstream age without synthesizing
     // origin metadata. Date-less responses continue through the ordinary proxy.
-    if (policy.blocked || !date_seen || wall == 0 || cap == 0 || cap > HttpCachePolicy::kMaxTtl)
-        return false;
-    u64 lifetime = cap;
+    range_int<1, __int128_t{HttpCachePolicy::kMaxTtl} + 1> bounded_cap;
+    if (policy.blocked || !date_seen || wall == 0 || !bounded_cap.try_set(cap)) return false;
+    i64 lifetime = cap;
     if (policy.shared_seen)
-        lifetime = policy.shared_age;
+        lifetime = policy.shared_age.value();
     else if (policy.max_seen)
-        lifetime = policy.max_age;
+        lifetime = policy.max_age.value();
     else if (expires_seen)
-        lifetime = expires > date
-                       ? static_cast<u64>(static_cast<i64>(expires) - static_cast<i64>(date))
-                       : 0;
-    if (lifetime > cap) lifetime = cap;
-    const u64 kDateUs = static_cast<u64>(static_cast<i64>(date) * 1000000);
+        lifetime = (expires - date).value();
+    const auto ttl = range_int(lifetime).max(range_int<0, 1>{}).min(bounded_cap);
+    const u64 kLifetimeUs = ttl.scaled_by<1'000'000>().to_u64();
+    const u64 kDateUs = date.scaled_by<1'000'000>().to_u64();
     u64 kApparent = 0;
-    if (wall > kDateUs && __builtin_sub_overflow(wall, kDateUs, &kApparent)) return false;
-    const u64 age_us = static_cast<u64>(age) * 1000000;
+    if (wall > kDateUs && sub_overflow(wall, kDateUs, &kApparent)) return false;
+    const u64 age_us = age.scaled_by<1'000'000>().to_u64();
     u64 max_delay = 0;
-    if (__builtin_sub_overflow(~u64{0}, age_us, &max_delay) || delay > max_delay) return false;
+    if (sub_overflow(~u64{0}, age_us, &max_delay) || delay > max_delay) return false;
     u64 kAge = 0;
-    if (__builtin_add_overflow(age_us, delay, &kAge)) return false;
+    if (add_overflow(age_us, delay, &kAge)) return false;
     const u64 kInitial = kApparent > kAge ? kApparent : kAge;
-    if (kInitial >= static_cast<u64>(static_cast<i64>(lifetime) * 1000000)) return false;
-    info.ttl = static_cast<u32>(lifetime);
+    if (sub_overflow(kLifetimeUs, kInitial, &info.remaining_us) || info.remaining_us == 0)
+        return false;
     info.age_us = kInitial;
     return true;
 }
-bool copy_response(const HttpCacheStorage::Record& entry,
-                   u64 now,
-                   bool keep_alive,
-                   bool http10,
-                   u8* out,
-                   u32 capacity,
-                   u32& written) {
-    written = 0;
+[[nodiscard]] bool copy_response(const HttpCacheStorage::Record& entry,
+                                 u64 now,
+                                 bool keep_alive,
+                                 bool http10,
+                                 u8* out,
+                                 i64 capacity,
+                                 i64* written) {
     if (!entry.response || entry.response_len > HttpCacheStorage::kMaxResponse) return false;
     HttpResponseParser parser;
     ParsedResponse response;
@@ -294,56 +329,68 @@ bool copy_response(const HttpCacheStorage::Record& entry,
         response.status_code != 200 || response.headers_truncated || response.chunked ||
         !response.has_content_length || response.content_length_count != 1 ||
         parser.header_end > entry.response_len ||
-        response.content_length != static_cast<u32>(static_cast<i64>(entry.response_len) -
-                                                    static_cast<i64>(parser.header_end)))
+        response.content_length !=
+            (range_int(entry.response_len) - range_int(parser.header_end)).value())
         return false;
-    auto add = [&](const void* p, u32 n) {
-        if (static_cast<i64>(n) > static_cast<i64>(capacity) - static_cast<i64>(written))
-            return false;
-        __builtin_memcpy(out + static_cast<i64>(written), p, n);
-        written = static_cast<u32>(static_cast<i64>(written) + static_cast<i64>(n));
+    i64 used = 0;
+    auto add = [&] [[nodiscard]] (const void* p, i64 n) {
+        if (n < 0 || n > capacity - used || (n != 0 && !p)) return false;
+        if (n != 0) __builtin_memcpy(out + used, p, n);
+        used += n;
         return true;
     };
     if (!add(http10 ? "HTTP/1.0 200 OK\r\n" : "HTTP/1.1 200 OK\r\n", 17)) return false;
     for (u32 i = 0; i < response.header_count; ++i) {
         const auto& header = response.headers[i];
         if (hop_header(header.name) || eq(header.name, "age", 3)) continue;
-        if (!add(header.name.ptr, header.name.len) || !add(": ", 2) ||
-            !add(header.value.ptr, header.value.len) || !add("\r\n", 2))
+        if (!add(header.name.ptr, header.name.len.value()) || !add(": ", 2) ||
+            !add(header.value.ptr, header.value.len.value()) || !add("\r\n", 2))
             return false;
     }
     u64 elapsed = 0;
-    if (now >= entry.stored_us && __builtin_sub_overflow(now, entry.stored_us, &elapsed))
-        return false;
+    if (now >= entry.stored_us && sub_overflow(now, entry.stored_us, &elapsed)) return false;
     u64 age_total = 0;
-    if (__builtin_add_overflow(entry.initial_age_us, elapsed, &age_total)) return false;
+    if (add_overflow(entry.initial_age_us, elapsed, &age_total)) return false;
     const u64 kAge = age_total / 1000000;
     char digits[20];
     u32 count = 0;
     u64 value = kAge;
     do {
-        digits[count++] = static_cast<char>(static_cast<i64>('0') + static_cast<i64>(value % 10));
+        digits[count++] = last_decimal_digit(value);
         value /= 10;
     } while (value);
     if (!add("Age: ", 5)) return false;
-    for (u32 i = count; i > 0; --i)
-        if (!add(digits + static_cast<i64>(i) - 1, 1)) return false;
+    while (count > 0) {
+        --count;
+        if (!add(digits + range_int{count}.index(), 1)) return false;
+    }
     const Str connection = keep_alive ? lit_str("\r\nConnection: keep-alive\r\n\r\n")
                                       : lit_str("\r\nConnection: close\r\n\r\n");
-    return add(connection.ptr, connection.len) &&
-           add(entry.response + static_cast<i64>(parser.header_end), response.content_length);
+    if (!add(connection.ptr, connection.len.value()) ||
+        !add(entry.response + range_int(parser.header_end).index(), response.content_length))
+        return false;
+    *written = used;
+    return true;
 }
 }  // namespace
 
-bool HttpCachePolicy::make_key(
-    const u8* request, u32 length, u64 config, u32 route, bool tls, u32 peer, Key& key) {
+[[nodiscard]] bool HttpCachePolicy::make_key(const u8* request,
+                                             i64 length,
+                                             u64 config,
+                                             CacheIdentityWord route,
+                                             bool tls,
+                                             CacheIdentityWord peer,
+                                             Key& key) {
     key = {};
     key.config = config;
     HttpParser parser;
     ParsedRequest req;
     parser.reset();
     req.reset();
-    if (!request || config == 0 || parser.parse(request, length, &req) != ParseStatus::Complete ||
+    range_int<0, __int128_t{UINT32_MAX} + 1> parser_length;
+    if (!request || config == 0 || !parser_length.try_set(length) ||
+        parser.parse(request, parser_length.to<decltype(parser.header_end)>(), &req) !=
+            ParseStatus::Complete ||
         req.header_count >= kMaxHeaders)
         return false;
     key.http10 = req.version == HttpVersion::Http10;
@@ -364,7 +411,7 @@ bool HttpCachePolicy::make_key(
         if (eq(name, "authorization", 13) || eq(name, "proxy-authorization", 19) ||
             eq(name, "x-api-key", 9) || eq(name, "cookie", 6) || eq(name, "cookie2", 7) ||
             eq(name, "range", 5) || eq(name, "upgrade", 7) || eq(name, "transfer-encoding", 17) ||
-            (name.len >= 3 && eq({name.ptr, 3}, "if-", 3)))
+            (name.len.value() >= 3 && eq({name.ptr, 3}, "if-", 3)))
             blocked = true;
         if (eq(name, "pragma", 6)) blocked = true;
         if (eq(name, "cache-control", 13) && !controls(header.value, policy, false)) blocked = true;
@@ -372,30 +419,27 @@ bool HttpCachePolicy::make_key(
     key.only_cached = policy.only_cached;
     key.max_age = policy.max_age;
     key.min_fresh = policy.min_fresh;
-    if (hosts != 1 || host.len == 0 || req.path.len == 0 || req.path.ptr[0] != '/') return false;
+    if (hosts != 1 || host.len.value() == 0 || req.path.len.value() == 0 || req.path.ptr[0] != '/')
+        return false;
     u64 host_hash = hash_bytes(1469598103934665603ull, &tls, sizeof(tls));
-    for (u32 i = 0; i < host.len; ++i) {
-        u8 c = static_cast<u8>(host.ptr[i]);
-        if (c >= 'A' && c <= 'Z')
-            c = static_cast<u8>(static_cast<i64>(c) + static_cast<i64>('a' - 'A'));
+    for (i64 i = 0; i < host.len.value(); ++i) {
+        const u8 c = ascii_lower(host.ptr[i]);
         host_hash = hash_bytes(host_hash, &c, 1);
     }
     key.host = host_hash;
     if (blocked || policy.blocked) return true;
     if (!append(key, &route, sizeof(route)) || !append(key, &req.version, sizeof(req.version)) ||
         !append(key, &tls, sizeof(tls)) || !append(key, &peer, sizeof(peer)) ||
-        !append(key, req.path.ptr, req.path.len) || !append(key, "\n", 1))
+        !append(key, req.path.ptr, req.path.len.value()) || !append(key, "\n", 1))
         return true;
     for (u32 i = 0; i < req.header_count; ++i) {
         const auto& header = req.headers[i];
         if (ignored_key_header(header.name)) continue;
-        for (u32 j = 0; j < header.name.len; ++j) {
-            u8 c = static_cast<u8>(header.name.ptr[j]);
-            if (c >= 'A' && c <= 'Z')
-                c = static_cast<u8>(static_cast<i64>(c) + static_cast<i64>('a' - 'A'));
+        for (i64 j = 0; j < header.name.len.value(); ++j) {
+            const u8 c = ascii_lower(header.name.ptr[j]);
             if (!append(key, &c, 1)) return true;
         }
-        if (!append(key, ":", 1) || !append(key, header.value.ptr, header.value.len) ||
+        if (!append(key, ":", 1) || !append(key, header.value.ptr, header.value.len.value()) ||
             !append(key, "\n", 1))
             return true;
     }
@@ -404,67 +448,82 @@ bool HttpCachePolicy::make_key(
     return true;
 }
 
-bool HttpCachePolicy::read_response(const Key& key,
-                                    const Record& record,
-                                    u64 now_us,
-                                    bool keep_alive,
-                                    u8* output,
-                                    u32 capacity,
-                                    u32& written) {
+[[nodiscard]] bool HttpCachePolicy::read_response(const Key& key,
+                                                  const Record& record,
+                                                  u64 now_us,
+                                                  bool keep_alive,
+                                                  u8* output,
+                                                  i64 capacity,
+                                                  i64* written) {
+    if (!written) return false;
+    *written = 0;
+    if (!output || capacity <= 0) return false;
     u64 kElapsed = ~u64{0};
-    if (now_us >= record.stored_us && __builtin_sub_overflow(now_us, record.stored_us, &kElapsed))
+    if (now_us >= record.stored_us && sub_overflow(now_us, record.stored_us, &kElapsed))
         return false;
     u64 kAgeUs = ~u64{0};
     u64 max_age = 0;
-    if (__builtin_sub_overflow(~u64{0}, record.initial_age_us, &max_age)) return false;
-    if (kElapsed <= max_age && __builtin_add_overflow(kElapsed, record.initial_age_us, &kAgeUs))
-        return false;
+    if (sub_overflow(~u64{0}, record.initial_age_us, &max_age)) return false;
+    if (kElapsed <= max_age && add_overflow(kElapsed, record.initial_age_us, &kAgeUs)) return false;
     const bool kFresh =
         now_us < record.expires_us && now_us >= record.stored_us &&
-        kAgeUs <= static_cast<u64>(static_cast<i64>(key.max_age) * 1000000) &&
-        key.min_fresh <= kMaxTtl &&
-        static_cast<u64>(static_cast<i64>(key.min_fresh) * 1000000) < ([&] {
+        kAgeUs <= key.max_age.scaled_by<1'000'000>().to_u64() && key.min_fresh <= kMaxTtl &&
+        key.min_fresh.scaled_by<1'000'000>().to_u64() < ([&] {
             u64 remaining = 0;
-            return __builtin_sub_overflow(record.expires_us, now_us, &remaining) ? 0 : remaining;
+            return sub_overflow(record.expires_us, now_us, &remaining) ? 0 : remaining;
         }());
     return kFresh &&
            copy_response(record, now_us, keep_alive, key.http10, output, capacity, written);
 }
-bool HttpCachePolicy::response_can_buffer(const u8* response, u32 length, u32& total) {
+[[nodiscard]] bool HttpCachePolicy::response_can_buffer(const u8* response,
+                                                        i64 length,
+                                                        i64* total) {
+    if (!total) return false;
     ResponseInfo info;
     // Eligibility that does not depend on the live clock; policy is checked at commit.
+    range_int<0, __int128_t{UINT32_MAX} + 1> parser_length;
+    if (!parser_length.try_set(length)) return false;
     HttpResponseParser parser;
     parser.reset();
     info.parsed.reset();
-    if (parser.parse(response, length, &info.parsed) != ParseStatus::Complete ||
+    if (parser.parse(response, parser_length.to<decltype(parser.header_end)>(), &info.parsed) !=
+            ParseStatus::Complete ||
         info.parsed.status_code != 200 || info.parsed.headers_truncated || info.parsed.chunked ||
-        !info.parsed.has_content_length || info.parsed.content_length_count != 1 ||
-        static_cast<i64>(info.parsed.content_length) > static_cast<i64>(kMaxResponse) - 256 ||
-        static_cast<i64>(parser.header_end) >
-            static_cast<i64>(kMaxResponse) - 256 - static_cast<i64>(info.parsed.content_length))
+        !info.parsed.has_content_length || info.parsed.content_length_count != 1)
         return false;
-    total = static_cast<u32>(static_cast<i64>(parser.header_end) +
-                             static_cast<i64>(info.parsed.content_length));
+    if (info.parsed.content_length < 0 || parser.header_end > kMaxBufferedResponse ||
+        info.parsed.content_length >
+            kMaxBufferedResponse - range_int{parser.header_end}.template to<i64>())
+        return false;
+    const i64 response_size =
+        range_int{parser.header_end}.template to<i64>() + info.parsed.content_length;
+    using BufferedLength = range_int<0, kMaxBufferedResponse + 1>;
+    BufferedLength checked;
+    if (!checked.try_set(response_size)) return false;
+    *total = checked.value();
     return true;
 }
 bool HttpCachePolicy::prepare_record(
-    const Fill& fill, const u8* response, u32 length, u64 now_us, u64 wall_us, Record& record) {
-    if (!response || length > kMaxResponse || now_us < fill.started_us) return false;
+    const Fill& fill, const u8* response, i64 length, u64 now_us, u64 wall_us, Record& record) {
+    range_int<0, __int128_t{kMaxResponse} + 1> response_length;
+    if (!response || !response_length.try_set(length) || now_us < fill.started_us) return false;
     u64 kElapsed = 0;
-    if (__builtin_sub_overflow(now_us, fill.started_us, &kElapsed)) return false;
+    if (sub_overflow(now_us, fill.started_us, &kElapsed)) return false;
     ResponseInfo info;
     if (!response_info(response, length, fill.ttl, wall_us, kElapsed, info) ||
-        length != static_cast<u32>(static_cast<i64>(info.header_end) +
-                                   static_cast<i64>(info.parsed.content_length)))
+        info.header_end > length || info.parsed.content_length < 0 ||
+        info.parsed.content_length != length - range_int{info.header_end}.template to<i64>())
         return false;
-    const u64 kRemainingUs =
-        static_cast<u64>(static_cast<i64>(info.ttl) * 1000000 - static_cast<i64>(info.age_us));
+    const u64 kRemainingUs = info.remaining_us;
     u64 max_remaining = 0;
-    if (__builtin_sub_overflow(~u64{0}, kRemainingUs, &max_remaining) || now_us > max_remaining)
-        return false;
+    if (sub_overflow(~u64{0}, kRemainingUs, &max_remaining) || now_us > max_remaining) return false;
     u64 expires_us = 0;
-    if (__builtin_add_overflow(now_us, kRemainingUs, &expires_us)) return false;
-    record = {response, length, now_us, expires_us, info.age_us};
+    if (add_overflow(now_us, kRemainingUs, &expires_us)) return false;
+    record = {response,
+              response_length.to<decltype(record.response_len)>(),
+              now_us,
+              expires_us,
+              info.age_us};
     return true;
 }
 HttpCache& local_http_cache() {
@@ -475,19 +534,18 @@ u64 http_cache_config_identity() {
     static u64 next = 0;
     return __atomic_add_fetch(&next, 1, __ATOMIC_RELAXED);
 }
-u64 http_cache_wall_us() {
-    struct timespec now{};
-    return clock_gettime(CLOCK_REALTIME, &now) == 0 && now.tv_sec > 0 && now.tv_nsec >= 0 &&
-                   now.tv_nsec < 1000000000 && static_cast<u64>(now.tv_sec) <= ~u64{0} / 1000000
-               ? ([&] {
-                     u64 whole = 0;
-                     u64 fractional = static_cast<u64>(now.tv_nsec) / 1000;
-                     if (__builtin_mul_overflow(
-                             static_cast<u64>(now.tv_sec), u64{1000000}, &whole) ||
-                         __builtin_add_overflow(whole, fractional, &whole))
-                         return u64{0};
-                     return whole;
-                 }())
-               : 0;
+[[nodiscard]] u64 http_cache_wall_us() {
+    timespec now{};
+    if (clock_gettime(CLOCK_REALTIME, &now) != 0) return 0;
+    constexpr u64 kMicrosPerSecond = 1'000'000;
+    constexpr i64 kMaxWholeSeconds = UINT64_MAX / kMicrosPerSecond;
+    range_int<1, kMaxWholeSeconds + 1> seconds;
+    range_int<0, 1'000'000'000> nanos;
+    if (!seconds.try_set(now.tv_sec) || !nanos.try_set(now.tv_nsec)) return 0;
+    const u64 whole = seconds.to_u64() * kMicrosPerSecond;
+    const u64 fractional = nanos.divided_by<1000>().to_u64();
+    u64 result;
+    if (add_overflow(whole, fractional, &result)) return 0;
+    return result;
 }
 }  // namespace rut

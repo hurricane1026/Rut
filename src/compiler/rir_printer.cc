@@ -1,5 +1,6 @@
 #include "rut/compiler/rir_printer.h"
 
+#include "rut/common/range_int.h"
 #include "rut/runtime/route_method.h"
 
 #include <errno.h>
@@ -45,8 +46,8 @@ void PrintBuf::put(char c) {
     data[len++] = c;
 }
 
-void PrintBuf::put_str(const char* s, u32 n) {
-    for (u32 i = 0; i < n; i++) put(s[i]);
+void PrintBuf::put_str(const char* s, i64 n) {
+    for (i64 i = 0; i < n; i++) put(s[i]);
 }
 
 void PrintBuf::put_cstr(const char* s) {
@@ -635,8 +636,8 @@ static void print_value_ref(PrintBuf& buf, ValueId vid) {
 
 static void print_quoted_str(PrintBuf& buf, Str s) {
     buf.put('"');
-    for (u32 i = 0; i < s.len; i++) {
-        auto c = static_cast<unsigned char>(s.ptr[i]);
+    for (i64 i = 0; i < s.len.value(); i++) {
+        auto c = byte_value(s.ptr[i]);
         switch (c) {
             case '\\':
                 buf.put_cstr("\\\\");
@@ -668,8 +669,8 @@ static void print_quoted_str(PrintBuf& buf, Str s) {
 
 static void print_redirect_body(PrintBuf& buf, Str body) {
     buf.put_cstr("b\"");
-    for (u32 i = 0; i < body.len; i++) {
-        const u8 c = static_cast<u8>(body.ptr[i]);
+    for (i64 i = 0; i < body.len.value(); i++) {
+        const u8 c = byte_value(body.ptr[i]);
         switch (c) {
             case '\\':
                 buf.put_cstr("\\\\");
@@ -700,7 +701,7 @@ static void print_redirect_body(PrintBuf& buf, Str body) {
         }
     }
     buf.put_cstr("\" (len=");
-    buf.put_u32(body.len);
+    buf.put_i64(body.len.value());
     buf.put(')');
 }
 
@@ -873,7 +874,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
         case Opcode::CtxLoadSlotScalar:
         case Opcode::CtxLoadSlotI32:
             buf.put(' ');
-            buf.put_i64(static_cast<i64>(inst.imm.i32_val));
+            buf.put_i64(range_int{inst.imm.i32_val}.to<i64>());
             break;
         case Opcode::ReqRemoteAddr:
         case Opcode::ReqContentLength:
@@ -912,12 +913,12 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             break;
         case Opcode::ReqSetTargetTransform:
             buf.put(' ');
-            buf.put_i64(static_cast<i64>(inst.imm.i32_val));
+            buf.put_i64(range_int{inst.imm.i32_val}.to<i64>());
             break;
         case Opcode::CtxStoreSlotScalar:
         case Opcode::CtxStoreSlotI32:
             buf.put(' ');
-            buf.put_i64(static_cast<i64>(inst.imm.i32_val));
+            buf.put_i64(range_int{inst.imm.i32_val}.to<i64>());
             buf.put_cstr(", ");
             print_value_ref(buf, inst.operands[0]);
             break;
@@ -1091,7 +1092,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
                 print_value_ref(buf, inst.operand(i));
             }
             buf.put_cstr(", inst=");
-            buf.put_i64(static_cast<i64>(inst.imm.i32_val));
+            buf.put_i64(range_int{inst.imm.i32_val}.to<i64>());
             break;
         case Opcode::HashHmacSha256:
             buf.put(' ');
@@ -1121,7 +1122,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
                 // Literal form packs (status | body_idx<<16 |
                 // headers_idx<<32) into i64_val; decode all three so
                 // human-facing output stays truthful.
-                u64 packed = static_cast<u64>(inst.imm.i64_val);
+                i64 packed = inst.imm.i64_val;
                 buf.put_i32(static_cast<i32>(packed & 0xffffu));
                 u32 body_idx = static_cast<u32>((packed >> 16) & 0xffffu);
                 if (body_idx != 0) {
@@ -1173,7 +1174,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             if (inst.operand_count > 0) print_value_ref(buf, inst.operands[0]);
             break;
         case Opcode::YieldTimer: {
-            const u64 packed = static_cast<u64>(inst.imm.i64_val);
+            const i64 packed = inst.imm.i64_val;
             buf.put(' ');
             buf.put_u32(static_cast<u32>(packed & 0xffffffffu));
             buf.put_cstr(", state ");

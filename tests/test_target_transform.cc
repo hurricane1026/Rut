@@ -13,6 +13,25 @@ ForwardTargetTransformSpec transform(Str strip, Str replace) {
     return {strip, replace};
 }
 
+TEST(target_transform, cache_descriptor_bounds_are_transactional) {
+    RouteConfig config{};
+    const char name[] = "1234567890123456789012345678901";
+    CHECK_FALSE(config.add_cache_instance(name, -1, 1));
+    CHECK_FALSE(config.add_cache_instance(name, 32, 1));
+    CHECK_FALSE(config.add_cache_instance(name, 1, -1));
+    CHECK_FALSE(config.add_cache_instance(name, 1, 0));
+    CHECK_FALSE(config.add_cache_instance(name, 1, (1LL << 22) + 1));
+    CHECK_FALSE(config.add_cache_instance(nullptr, 1, 1));
+    CHECK_EQ(config.cache_instance_count, 0u);
+    REQUIRE(config.add_cache_instance(name, 31, 1LL << 22));
+    CHECK_EQ(config.cache_instances[0].name_len, 31u);
+    CHECK_EQ(config.cache_instances[0].capacity, 1u << 22);
+    CHECK_FALSE(config.add_cache_instance(name, 31, 1));
+    CHECK_EQ(config.cache_instance_count, 1u);
+    REQUIRE(config.add_cache_instance(nullptr, 0, 1));
+    CHECK_FALSE(config.add_cache_instance(nullptr, 0, 1));
+}
+
 TEST(target_transform, retained_body_bridge_supports_workload_fixture_sizes) {
     static char body_64k[64 * 1024];
     static char body_1m[1024 * 1024];
@@ -76,6 +95,27 @@ void make_full_query_transform(char (&strip)[129], char (&replace)[129], u32 n) 
 }
 
 }  // namespace
+
+TEST(target_transform, forward_target_hex_validation_exhaustive) {
+    char target[] = {'/', '%', 0, 0};
+    const auto kIsHex = [](u8 value) {
+        return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f') ||
+               (value >= 'A' && value <= 'F');
+    };
+    for (u32 high = 0; high < 256; high++) {
+        range_int<0, 256> high_value;
+        REQUIRE(high_value.try_set(high));
+        const u8 kHigh = high_value.to<u8>();
+        for (u32 low = 0; low < 256; low++) {
+            range_int<0, 256> low_value;
+            REQUIRE(low_value.try_set(low));
+            const u8 kLow = low_value.to<u8>();
+            __builtin_memcpy(target + 2, &kHigh, 1);
+            __builtin_memcpy(target + 3, &kLow, 1);
+            CHECK_EQ(forward_target_valid({target, 4}), kIsHex(kHigh) && kIsHex(kLow));
+        }
+    }
+}
 
 TEST(target_transform, populate_copies_owned_metadata_and_ids) {
     char strip[] = "/api/";
@@ -357,7 +397,7 @@ TEST(target_transform, adjacent_aggregate_overflow_is_rejected_atomically) {
     // prefixes. The complete table is exactly 2049 bytes, adjacent to the
     // accepted 2048-byte boundary.
     strips[0][126] = '/';
-    specs[0].strip_prefix.len = 127;
+    REQUIRE(specs[0].strip_prefix.try_set_len(127));
     strips[8][0] = '/';
     replaces[8][0] = '/';
     specs[8] = transform({strips[8], 1}, {replaces[8], 1});
@@ -488,23 +528,24 @@ TEST(forward_target, normalized_path_and_query_vectors_are_idempotent_and_inplac
     };
     for (const auto& vector : kVectors) {
         char output[256];
-        u32 length = 0;
+        i64 length = 0;
         const Str kInput{vector.input, static_cast<u32>(strlen(vector.input))};
         const Str kExpected{vector.output, static_cast<u32>(strlen(vector.output))};
         REQUIRE(normalize_forward_target(kInput, output, sizeof(output), &length));
         CHECK((Str{output, length}.eq(kExpected)));
-        u32 again = 0;
+        i64 again = 0;
         REQUIRE(normalize_forward_target({output, length}, output, sizeof(output), &again));
         CHECK((Str{output, again}.eq(kExpected)));
-        memcpy(output, kInput.ptr, kInput.len);
-        REQUIRE(normalize_forward_target({output, kInput.len}, output, sizeof(output), &length));
+        memcpy(output, kInput.ptr, kInput.len.value());
+        REQUIRE(normalize_forward_target(
+            {output, kInput.len.value()}, output, sizeof(output), &length));
         CHECK((Str{output, length}.eq(kExpected)));
     }
 }
 
 TEST(forward_target, normalization_rejects_invalid_input_and_insufficient_capacity_atomically) {
     char output[16] = "unchanged";
-    u32 length = 99;
+    i64 length = 99;
     CHECK_FALSE(normalize_forward_target({"/bad%", 5}, output, sizeof(output), &length));
     CHECK_EQ(length, 0u);
     CHECK_STREQ(output, "unchanged");
@@ -530,4 +571,19 @@ TEST(target_transform,
     CHECK_FALSE(forward_target_transform_spec_valid(normalized));
     normalized.mode = static_cast<ForwardTargetTransformMode>(255);
     CHECK_FALSE(forward_target_transform_spec_valid(normalized));
+}
+
+TEST(target_transform, wide_capacity_preserves_i64_and_negative_rejects) {
+    const i64 capacities[] = {4294967296L, INT64_MAX};
+    for (i64 capacity : capacities) {
+        char output[16]{};
+        i64 length = 99;
+        REQUIRE(normalize_forward_target(lit_str("/a/../b"), output, capacity, &length));
+        CHECK((Str{output, length}.eq(lit_str("/b"))));
+    }
+    char output[] = {'z', 'z', 'z', 'z'};
+    i64 length = 99;
+    CHECK_FALSE(normalize_forward_target(lit_str("/"), output, -1, &length));
+    CHECK_EQ(length, 0);
+    for (char byte : output) CHECK_EQ(byte, 'z');
 }

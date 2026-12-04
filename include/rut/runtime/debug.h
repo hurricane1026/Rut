@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/runtime/connection.h"
+#include "rut/runtime/format_integer.h"
 
 namespace rut {
 
@@ -20,19 +21,19 @@ enum ConnArmedMask : u8 {
 };
 
 struct ConnDebugSnapshot {
-    u32 id = 0;
-    i32 fd = -1;
-    i32 upstream_fd = -1;
+    i64 id = 0;
+    decltype(Connection::fd) fd = -1;
+    decltype(Connection::upstream_fd) upstream_fd = -1;
     ConnState state = ConnState::Idle;
     u8 slot_mask = 0;
     u8 armed_mask = 0;
-    u32 pending_ops = 0;
+    i64 pending_ops = 0;
     u16 resp_status = 0;
     u16 handler_state = 0;
     bool pending_handler = false;
-    u32 recv_len = 0;
-    u32 send_len = 0;
-    u32 upstream_recv_len = 0;
+    i64 recv_len = 0;
+    i64 send_len = 0;
+    i64 upstream_recv_len = 0;
 };
 
 inline const char* conn_state_name(ConnState state) {
@@ -94,40 +95,27 @@ inline ConnDebugSnapshot make_conn_debug_snapshot(const Connection& c) {
 
 struct DebugBufferWriter {
     char* out;
-    u32 cap;
-    u32 len;
+    i64 cap;
+    i64 len;
 
     void put_char(char c) {
-        if (cap > 0 && len + 1 < cap) out[len] = c;
+        if (cap > 0 && len < cap - 1) out[len] = c;
         len++;
     }
 
     void put_cstr(const char* s) {
-        for (u32 i = 0; s[i] != '\0'; i++) put_char(s[i]);
+        for (i64 i = 0; s[i] != '\0'; i++) put_char(s[i]);
     }
 
-    void put_u64(u64 v) {
-        char tmp[20];
-        u32 n = 0;
-        do {
-            tmp[n++] = static_cast<char>('0' + (v % 10));
-            v /= 10;
-        } while (v != 0);
-        while (n > 0) put_char(tmp[--n]);
+    void put_integer(i64 value) {
+        char buffer[kFormatIntegerBufferSize];
+        const auto digits = format_integer(value, buffer);
+        for (i64 i = 0; i < digits.len.value(); ++i) put_char(digits.ptr[i]);
     }
 
-    void put_i32(i32 v) {
-        if (v < 0) {
-            put_char('-');
-            put_u64(static_cast<u64>(-(v + 1)) + 1u);
-        } else {
-            put_u64(static_cast<u64>(v));
-        }
-    }
-
-    u32 finish() {
+    [[nodiscard]] i64 finish() {
         if (cap > 0) {
-            const u32 pos = len < cap ? len : cap - 1;
+            const i64 pos = len < cap ? len : cap - 1;
             out[pos] = '\0';
         }
         return len;
@@ -169,42 +157,44 @@ inline void format_conn_armed_mask(DebugBufferWriter& w, u8 mask) {
     if (mask & kConnArmedYield) put("yield");
 }
 
-inline u32 format_conn_debug_snapshot(const ConnDebugSnapshot& s, char* out, u32 out_size) {
+[[nodiscard]] inline i64 format_conn_debug_snapshot(const ConnDebugSnapshot& s,
+                                                    char* out,
+                                                    i64 out_size) {
     DebugBufferWriter w{out, out_size, 0};
     w.put_cstr("conn{id=");
-    w.put_u64(s.id);
+    w.put_integer(s.id);
     w.put_cstr(" state=");
     w.put_cstr(conn_state_name(s.state));
     w.put_cstr(" fd=");
-    w.put_i32(s.fd);
+    w.put_integer(s.fd);
     w.put_cstr(" upstream_fd=");
-    w.put_i32(s.upstream_fd);
+    w.put_integer(s.upstream_fd);
     w.put_cstr(" slots=");
     format_conn_slot_mask(w, s.slot_mask);
     w.put_cstr(" armed=");
     format_conn_armed_mask(w, s.armed_mask);
     w.put_cstr(" pending_ops=");
-    w.put_u64(s.pending_ops);
+    w.put_integer(s.pending_ops);
     w.put_cstr(" resp=");
-    w.put_u64(s.resp_status);
+    w.put_integer(s.resp_status);
     w.put_cstr(" handler=");
     if (s.pending_handler) {
         w.put_cstr("pending:");
-        w.put_u64(s.handler_state);
+        w.put_integer(s.handler_state);
     } else {
         w.put_cstr("none");
     }
     w.put_cstr(" recv_buf=");
-    w.put_u64(s.recv_len);
+    w.put_integer(s.recv_len);
     w.put_cstr(" send_buf=");
-    w.put_u64(s.send_len);
+    w.put_integer(s.send_len);
     w.put_cstr(" upstream_recv_buf=");
-    w.put_u64(s.upstream_recv_len);
+    w.put_integer(s.upstream_recv_len);
     w.put_char('}');
     return w.finish();
 }
 
-inline u32 format_conn_debug(const Connection& c, char* out, u32 out_size) {
+[[nodiscard]] inline i64 format_conn_debug(const Connection& c, char* out, i64 out_size) {
     return format_conn_debug_snapshot(make_conn_debug_snapshot(c), out, out_size);
 }
 

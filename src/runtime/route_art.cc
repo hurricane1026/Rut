@@ -1,5 +1,6 @@
 #include "rut/runtime/route_art.h"
 
+#include "rut/common/range_int.h"
 #include "rut/runtime/route_canon.h"
 
 namespace rut {
@@ -36,7 +37,7 @@ ArtChildRef find_in_n16(const ArtNode16& n, u8 b) {
 ArtChildRef find_in_n48(const ArtNode48& n, u8 b) {
     const u8 idx_1based = n.child_index[b];
     if (idx_1based == 0) return kArtInvalidChildRef;
-    return n.children[static_cast<u8>(static_cast<i64>(idx_1based) - 1)];
+    return n.children[u8((range_int{idx_1based} - range_int<1, 2>{}).template to<i64>())];
 }
 
 ArtChildRef find_in_n256(const ArtNode256& n, u8 b) {
@@ -179,7 +180,8 @@ ArtChildRef ArtTrie::add_child(ArtChildRef parent, u8 b, ArtChildRef child) {
             n48.hdr = n.hdr;
             for (u32 k = 0; k < 16; k++) {
                 n48.children[k] = n.children[k];
-                n48.child_index[n.keys[k]] = static_cast<u8>(static_cast<i64>(k) + 1);
+                n48.child_index[n.keys[k]] =
+                    u8((range_int{k} + range_int<1, 2>{}).template to<i64>());
             }
             n48.children[16] = child;
             n48.child_index[b] = 17;
@@ -191,7 +193,7 @@ ArtChildRef ArtTrie::add_child(ArtChildRef parent, u8 b, ArtChildRef child) {
             if (n.child_count < 48) {
                 const u8 slot = n.child_count;
                 n.children[slot] = child;
-                n.child_index[b] = static_cast<u8>(static_cast<i64>(slot) + 1);
+                n.child_index[b] = u8((range_int{slot} + range_int<1, 2>{}).template to<i64>());
                 n.child_count++;
                 return parent;
             }
@@ -202,7 +204,8 @@ ArtChildRef ArtTrie::add_child(ArtChildRef parent, u8 b, ArtChildRef child) {
             for (u32 byte = 0; byte < 256; byte++) {
                 const u8 slot1 = n.child_index[byte];
                 if (slot1 != 0) {
-                    n256.children[byte] = n.children[static_cast<u8>(static_cast<i64>(slot1) - 1)];
+                    n256.children[byte] =
+                        n.children[u8((range_int{slot1} - range_int<1, 2>{}).template to<i64>())];
                 }
             }
             n256.children[b] = child;
@@ -225,7 +228,7 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
     const u32 slot = method_slot(method_char);
     if (slot == kMethodSlotInvalid) return false;
 
-    const Str p = finalize_path_canonical(path.ptr, path.len);
+    const Str p = finalize_path_canonical(path.ptr, path.len.value());
 
     // Atomic insert — snapshot all four pools + the root_ref_ so any
     // allocation failure during descent rolls the trie back to pre-
@@ -277,9 +280,9 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
 
     ArtChildRef cur = root_ref_;
     ArtChildRef* cur_patch_site = &root_ref_;
-    u32 i = 0;
-    while (i < p.len) {
-        const u8 b = static_cast<u8>(p.ptr[i]);
+    i64 i = 0;
+    while (i < p.len.value()) {
+        const u8 b = byte_value(p.ptr[i]);
         const ArtChildRef child = find_child(cur, b);
         if (child == kArtInvalidChildRef) {
             // No matching child — append a leaf with the rest of the
@@ -289,9 +292,7 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
                 rollback();
                 return false;
             }
-            n4_pool_[art_idx(leaf)].hdr.edge =
-                Str{p.ptr + static_cast<i64>(i),
-                    static_cast<u32>(static_cast<i64>(p.len) - static_cast<i64>(i))};
+            n4_pool_[art_idx(leaf)].hdr.edge = p.slice(i, p.len.value());
 
             const ArtChildRef new_parent = add_child(cur, b, leaf);
             if (new_parent == kArtInvalidChildRef) {
@@ -305,16 +306,14 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
                 *cur_patch_site = new_parent;
             }
             cur = leaf;
-            i = p.len;
+            i = p.len.value();
             break;
         }
         // Match as many bytes of the existing edge as possible.
         const Str e = header(child).edge;
-        u32 k = 0;
-        while (k < e.len && static_cast<i64>(i) + static_cast<i64>(k) < static_cast<i64>(p.len) &&
-               e.ptr[k] == p.ptr[static_cast<i64>(i) + static_cast<i64>(k)])
-            k++;
-        if (k == e.len) {
+        i64 k = 0;
+        while (k < e.len.value() && k < p.len.value() - i && e.ptr[k] == p.ptr[i + k]) k++;
+        if (k == e.len.value()) {
             // Full edge match — descend. Capture the slot in cur that
             // holds `child` so a future upgrade of child's children can
             // patch back through it. Pool arrays don't move, so the
@@ -346,7 +345,8 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
                 }
                 case kArtN48: {
                     ArtNode48& n = n48_pool_[ci];
-                    site = &n.children[static_cast<u8>(static_cast<i64>(n.child_index[b]) - 1)];
+                    site = &n.children[u8(
+                        (range_int{n.child_index[b]} - range_int<1, 2>{}).template to<i64>())];
                     break;
                 }
                 case kArtN256: {
@@ -357,7 +357,7 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
             }
             cur_patch_site = site;
             cur = child;
-            i = static_cast<u32>(static_cast<i64>(i) + static_cast<i64>(k));
+            i += k;
             continue;
         }
         // Partial match — split the existing child's edge at byte k.
@@ -378,8 +378,7 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
         // tail a Node4 at first and `add_child` the original's
         // children onto it; this auto-upgrades as needed.
         ArtNode4& tail_node = n4_pool_[art_idx(tail)];
-        tail_node.hdr.edge = Str{e.ptr + static_cast<i64>(k),
-                                 static_cast<u32>(static_cast<i64>(e.len) - static_cast<i64>(k))};
+        tail_node.hdr.edge = e.slice(k, e.len.value());
         // Copy header fields (terminals) from original's header.
         for (u32 m = 0; m < kMethodSlots; m++) {
             tail_node.hdr.route_idx_by_method[m] = header(child).route_idx_by_method[m];
@@ -417,9 +416,10 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
                 for (u32 byte = 0; byte < 256; byte++) {
                     const u8 slot1 = n.child_index[byte];
                     if (slot1 == 0) continue;
-                    tail_ref = add_child(tail_ref,
-                                         static_cast<u8>(byte),
-                                         n.children[static_cast<u8>(static_cast<i64>(slot1) - 1)]);
+                    tail_ref = add_child(
+                        tail_ref,
+                        u8(byte),
+                        n.children[u8((range_int{slot1} - range_int<1, 2>{}).template to<i64>())]);
                     if (tail_ref == kArtInvalidChildRef) {
                         rollback();
                         return false;
@@ -474,7 +474,7 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
         // Re-add the tail (and possibly the new leaf below) to the
         // truncated original. add_child may upgrade the original's
         // type — propagate that to the patch site.
-        ArtChildRef new_child_ref = add_child(child, static_cast<u8>(e.ptr[k]), tail_ref);
+        ArtChildRef new_child_ref = add_child(child, byte_value(e.ptr[k]), tail_ref);
         if (new_child_ref == kArtInvalidChildRef) {
             rollback();
             return false;
@@ -486,27 +486,8 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
         // bytes after the split point) or ends right here (new path
         // ends at the split). Loop body re-reads `cur` to decide.
         cur = new_child_ref;
-        i = static_cast<u32>(static_cast<i64>(i) + static_cast<i64>(k));
-        // Re-establish patch site for the new cur (we just rewrote
-        // it). Resolve it the same way as the full-match branch.
-        {
-            ArtChildRef* site = nullptr;
-            const u16 ni = art_idx(cur);
-            // For the patch site of the next iteration's child of
-            // cur, we'll resolve lazily on the next descent step;
-            // setting it to nullptr here is safe because the next
-            // iteration will recompute it. But cur itself was just
-            // written through cur_patch_site, so future writes to
-            // *cur_patch_site would clobber it. Reset cur_patch_site
-            // to point at where cur lives in its parent so future
-            // upgrades of cur propagate correctly. Since we just
-            // wrote cur via *cur_patch_site, that pointer is still
-            // valid and points at cur's slot in the parent.
-            (void)site;
-            (void)ni;
-            // cur_patch_site stays as-is (still pointing at the slot
-            // that holds cur in its parent).
-        }
+        i += k;
+        // cur_patch_site still points at the parent's slot holding the replacement.
     }
 
     // Set the per-method terminal slot at `cur`. First-insert-wins.
@@ -522,7 +503,7 @@ u16 ArtTrie::match(Str path, u8 method_char) const {
     // Canonicalizes input then delegates to match_canonical. The
     // production hot path (RouteConfig::match) calls match_canonical
     // directly to skip the redundant canon scan.
-    if (path.len == 0 || path.ptr[0] != '/') return TrieNode::kInvalidRoute;
+    if (path.len.value() == 0 || path.ptr[0] != '/') return TrieNode::kInvalidRoute;
     return match_canonical(canonicalize_request(path), method_char);
 }
 
@@ -552,9 +533,9 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
                 ? root.hdr.route_idx_by_method[want_slot]
                 : root.hdr.route_idx_by_method[0];
         u16 cur_idx = art_idx(root_ref_);
-        u32 i = 0;
-        while (i < p.len) {
-            const u8 b = static_cast<u8>(p.ptr[i]);
+        i64 i = 0;
+        while (i < p.len.value()) {
+            const u8 b = byte_value(p.ptr[i]);
             const ArtNode4& parent = n4_pool_[cur_idx];
             ArtChildRef child = kArtInvalidChildRef;
             for (u32 j = 0; j < parent.child_count; j++) {
@@ -566,19 +547,18 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
             if (child == kArtInvalidChildRef) return best;
             const ArtNode4& cn = n4_pool_[art_idx(child)];
             const Str e = cn.hdr.edge;
-            if (static_cast<i64>(i) + static_cast<i64>(e.len) > static_cast<i64>(p.len))
-                return best;
-            for (u32 k = 0; k < e.len; k++) {
-                if (e.ptr[k] != p.ptr[static_cast<i64>(i) + static_cast<i64>(k)]) return best;
+            if (e.len.value() > p.len.value() - i) return best;
+            for (i64 k = 0; k < e.len.value(); k++) {
+                if (e.ptr[k] != p.ptr[i + k]) return best;
             }
             cur_idx = art_idx(child);
-            i = static_cast<u32>(static_cast<i64>(i) + static_cast<i64>(e.len));
+            i += e.len.value();
             const u16 cand =
                 (want_slot != 0 && cn.hdr.route_idx_by_method[want_slot] != TrieNode::kInvalidRoute)
                     ? cn.hdr.route_idx_by_method[want_slot]
                     : cn.hdr.route_idx_by_method[0];
             if (cand != TrieNode::kInvalidRoute &&
-                (match_mode_ == ArtMatchMode::BytePrefix || i == p.len || p.ptr[i] == '/'))
+                (match_mode_ == ArtMatchMode::BytePrefix || i == p.len.value() || p.ptr[i] == '/'))
                 best = cand;
         }
         return best;
@@ -594,15 +574,15 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
     // parent and reads the child's header inline.
     ArtChildRef cur = root_ref_;
     u16 best = pick_terminal(header(cur), want_slot);
-    u32 i = 0;
+    i64 i = 0;
     // The general path uses inline `if (type == kArtN4) { fast } else
     // { switch }` checks. Realistic SaaS configs are ~95% Node4 with
     // an upgraded root — the if-N4 branch becomes predicted-taken
     // after the first iteration and runs at homogeneous-loop speed.
     // Bench data: this two-step optimization closes the saas gap
     // from -27% to within ~5% of ByteRadix.
-    while (i < p.len) {
-        const u8 b = static_cast<u8>(p.ptr[i]);
+    while (i < p.len.value()) {
+        const u8 b = byte_value(p.ptr[i]);
 
         ArtChildRef child = kArtInvalidChildRef;
         const u16 ci = art_idx(cur);
@@ -631,7 +611,9 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
                 case kArtN48: {
                     const ArtNode48& n = n48_pool_[ci];
                     const u8 idx1 = n.child_index[b];
-                    if (idx1 != 0) child = n.children[static_cast<u8>(static_cast<i64>(idx1) - 1)];
+                    if (idx1 != 0)
+                        child = n.children[u8(
+                            (range_int{idx1} - range_int<1, 2>{}).template to<i64>())];
                     break;
                 }
                 case kArtN256: {
@@ -675,18 +657,18 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
             }
         }
 
-        if (static_cast<i64>(i) + static_cast<i64>(child_edge.len) > static_cast<i64>(p.len)) break;
-        for (u32 k = 0; k < child_edge.len; k++) {
-            if (child_edge.ptr[k] != p.ptr[static_cast<i64>(i) + static_cast<i64>(k)]) return best;
+        if (child_edge.len.value() > p.len.value() - i) break;
+        for (i64 k = 0; k < child_edge.len.value(); k++) {
+            if (child_edge.ptr[k] != p.ptr[i + k]) return best;
         }
         cur = child;
-        i = static_cast<u32>(static_cast<i64>(i) + static_cast<i64>(child_edge.len));
+        i += child_edge.len.value();
         const u16 candidate =
             (want_slot != 0 && child_terminals[want_slot] != TrieNode::kInvalidRoute)
                 ? child_terminals[want_slot]
                 : child_terminals[0];
         if (candidate != TrieNode::kInvalidRoute &&
-            (match_mode_ == ArtMatchMode::BytePrefix || i == p.len || p.ptr[i] == '/'))
+            (match_mode_ == ArtMatchMode::BytePrefix || i == p.len.value() || p.ptr[i] == '/'))
             best = candidate;
     }
     return best;

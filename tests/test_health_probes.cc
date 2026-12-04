@@ -362,9 +362,9 @@ void connect_timeout_wheel_ownership(rut::test::TestCase* _tc) {
     arm_connect_timeout(rig.loop, *c, target);
     CHECK_EQ(c->connect_timeout_episode, episode);
     u32 expired = 0;
-    for (u32 i = 0; i < 2; ++i) rig.loop->timer.tick([&](Connection*) { ++expired; });
+    for (u32 i = 0; i < 2; ++i) rig.loop->timer.advance([&](Connection*) { ++expired; });
     CHECK_EQ(expired, 0u);
-    rig.loop->timer.tick([&](Connection* value) {
+    rig.loop->timer.advance([&](Connection* value) {
         CHECK(value == c);
         ++expired;
     });
@@ -1450,6 +1450,44 @@ TEST(health_probe, iouring_tls_probe_slot_reserve) {
     tls_probe_slot_reserve<IoUringEventLoop>(_tc);
 }
 
+TEST(health_probes, status_indices_preserve_endpoints) {
+    constexpr auto values = [] {
+        ActiveHealthStatuses statuses{};
+        statuses.words[0] = 1;
+        statuses.words[6] = u64{1} << 15;
+        return statuses;
+    }();
+    static_assert(values.contains(200) && values.contains(599));
+    static_assert(!values.contains(199) && !values.contains(600));
+    CHECK(values.contains(200));
+    CHECK(values.contains(599));
+    CHECK_FALSE(values.contains(199));
+    CHECK_FALSE(values.contains(600));
+    CHECK(PassiveHealthPolicy::contains(values.words, 200));
+    CHECK(PassiveHealthPolicy::contains(values.words, 599));
+    CHECK_FALSE(PassiveHealthPolicy::contains(values.words, 199));
+    CHECK_FALSE(PassiveHealthPolicy::contains(values.words, 600));
+}
+
+TEST(health_probes, tls_dns_name_boundaries) {
+    char name[254]{};
+    for (i64 i = 0; i < 63; ++i) name[i] = 'a';
+    CHECK(valid_probe_tls_name({name, 63}));
+    name[63] = 'a';
+    CHECK_FALSE(valid_probe_tls_name({name, 64}));
+    name[63] = '.';
+    for (i64 i = 64; i < 127; ++i) name[i] = 'b';
+    name[127] = '.';
+    for (i64 i = 128; i < 191; ++i) name[i] = 'c';
+    name[191] = '.';
+    for (i64 i = 192; i < 253; ++i) name[i] = 'd';
+    CHECK(valid_probe_tls_name({name, 253}));
+    name[253] = 'd';
+    CHECK_FALSE(valid_probe_tls_name({name, 254}));
+    CHECK_FALSE(valid_probe_tls_name(lit_str("-bad.example")));
+    CHECK_FALSE(valid_probe_tls_name(lit_str("123.456")));
+}
+
 TEST(health_probes, active_status_sets_validate_canonical_bits) {
     ActiveHealthStatuses statuses{};
     statuses.words[(200 - 200) / 64] |= u64{1} << ((200 - 200) % 64);
@@ -1661,8 +1699,10 @@ void write_idle_stalled_body(rut::test::TestCase* _tc,
         rig.loop->backend.active_upstream_episode[c->id] = c->upstream_episode;
     REQUIRE(rig.loop->submit_send_upstream(*c, c->recv_buf.data(), c->recv_buf.len()));
     REQUIRE(c->upstream_write_idle_armed);
-    u64 old = 0;
-    REQUIRE_FALSE(__builtin_sub_overflow(monotonic_us(), u64{2'000'000}, &old));
+    i64 old = 0;
+    u64 old_unsigned = 0;
+    REQUIRE_FALSE(__builtin_sub_overflow(monotonic_us(), u64{2'000'000}, &old_unsigned));
+    REQUIRE(try_u64_to_i64(old_unsigned, &old));
     c->upstream_write_idle_progress_us = old;
     // Free a bounded part of the origin receive queue and let the backend
     // report a real partial write while the logical send remains outstanding.
@@ -1797,8 +1837,10 @@ void write_idle_terminal_same_batch(rut::test::TestCase* _tc, bool timeout_first
         if (!found) usleep(1000);
     }
     REQUIRE(found);
-    u64 old = 0;
-    REQUIRE_FALSE(__builtin_sub_overflow(monotonic_us(), u64{2'000'000}, &old));
+    i64 old = 0;
+    u64 old_unsigned = 0;
+    REQUIRE_FALSE(__builtin_sub_overflow(monotonic_us(), u64{2'000'000}, &old_unsigned));
+    REQUIRE(try_u64_to_i64(old_unsigned, &old));
     c->upstream_write_idle_progress_us = old;
     rig.loop->timer.remove(c);
     rig.loop->timer.add(c, 0);

@@ -27,7 +27,7 @@ struct ChunkedParser {
     };
 
     State state;
-    u32 chunk_remaining;  // bytes left in current chunk data
+    i64 chunk_remaining;  // bytes left in current chunk data
     bool has_digits;      // at least one hex digit seen in current size field
 
     void reset() {
@@ -41,7 +41,8 @@ struct ChunkedParser {
     //   within input[] (zero-copy). Caller forwards input[out_start..+out_len).
     // *consumed: how many input bytes were consumed (advance past this).
     // Call repeatedly until NeedMore or Done.
-    ChunkStatus feed(const u8* input, u32 in_len, u32* consumed, u32* out_start, u32* out_len);
+    [[nodiscard]] ChunkStatus feed(
+        const u8* input, i64 in_len, i64* consumed, i64* out_start, i64* out_len);
 };
 
 }  // namespace rut

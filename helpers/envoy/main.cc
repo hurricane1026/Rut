@@ -70,8 +70,8 @@ void report(const char* filename, rut::Span span, rut::Str detail, const char* f
                                    : sizeof(coordinates) - 1u;
         write_all(STDERR_FILENO, coordinates, bounded);
     }
-    if (detail.ptr != nullptr && detail.len != 0u)
-        write_all(STDERR_FILENO, detail.ptr, detail.len);
+    if (detail.ptr != nullptr && detail.len.value() != 0u)
+        write_all(STDERR_FILENO, detail.ptr, detail.len.value());
     else
         write_cstr(STDERR_FILENO, fallback);
     write_cstr(STDERR_FILENO, "\n");
@@ -270,8 +270,8 @@ bool read_input(const char* filename, char** output, size_t* length, const char*
 // unreachable while fixing nothing. Accept, but say so on stderr.
 void warn_connect_timeout(rut::Str timeout_text) {
     write_cstr(STDERR_FILENO, "warning: connect_timeout \"");
-    if (timeout_text.ptr != nullptr && timeout_text.len != 0u)
-        write_all(STDERR_FILENO, timeout_text.ptr, timeout_text.len);
+    if (timeout_text.ptr != nullptr && timeout_text.len.value() != 0u)
+        write_all(STDERR_FILENO, timeout_text.ptr, timeout_text.len.value());
     write_cstr(STDERR_FILENO,
                "\" has no Rut runtime equivalent (no per-upstream connect-establishment "
                "timeout surface); the value is accepted but not enforced\n");
@@ -344,7 +344,7 @@ int main(int argc, char** argv) {
     if (rut::envoy::needs_h2c_preface_warning(parsed.value())) warn_h2c_preface();
 
     const rut::Str view = lowered.value().view();
-    const bool wrote = write_all(STDOUT_FILENO, view.ptr, view.len);
+    const bool wrote = write_all(STDOUT_FILENO, view.ptr, view.len.value());
     const int output_errno = wrote ? 0 : errno;
     if (!wrote) {
         char output_error[128];

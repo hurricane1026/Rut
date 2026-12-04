@@ -96,15 +96,15 @@ void h1_tls_closed(void* lp, Connection& transport) {
     const bool local_setup_failure = state->local_setup_failure;
     const bool socket_timeout = state->socket_timeout;
     const bool send_inflight = transport.on_send == &h1_tls_sent<Loop>;
+    const i64 kBufferedLen = transport.recv_buf.len();
     bool buffered_response_preserved = true;
-    if (owner && ready && send_inflight && transport.recv_buf.len()) {
+    if (owner && ready && send_inflight && kBufferedLen != 0) {
         if ((!owner->upstream_recv_buf.write_avail() && !loop->alloc_upstream_buf(*owner)) ||
-            transport.recv_buf.len() > owner->upstream_recv_buf.write_avail()) {
+            kBufferedLen > owner->upstream_recv_buf.write_avail()) {
             buffered_response_preserved = false;
         } else {
-            const u32 buffered_len = transport.recv_buf.len();
-            owner->upstream_recv_buf.write(transport.recv_buf.data(), buffered_len);
-            transport.recv_buf.consume(buffered_len);
+            owner->upstream_recv_buf.append_up_to_capacity(transport.recv_buf.data(), kBufferedLen);
+            transport.recv_buf.consume(kBufferedLen);
         }
     }
     transport.h1_tls_transport = nullptr;
@@ -157,15 +157,19 @@ bool h1_tls_recv(Loop* loop, Connection& owner) {
     };
     while (state->receiving && wants_recv() && transport.recv_buf.len() &&
            owner.upstream_recv_buf.write_avail()) {
-        const u32 available = owner.upstream_recv_buf.write_avail();
-        const u32 n = transport.recv_buf.len() < available ? transport.recv_buf.len() : available;
-        owner.upstream_recv_buf.write(transport.recv_buf.data(), n);
-        transport.recv_buf.consume(n);
-        state->receiving = false;
+        const i64 available = range_int{owner.upstream_recv_buf.write_avail()}.value();
+        const i64 buffered = range_int{transport.recv_buf.len()}.value();
+        const i64 n = buffered < available ? buffered : available;
         IoEvent received{};
         received.conn_id = owner.id;
         received.type = IoEventType::UpstreamRecv;
-        received.result = static_cast<i32>(n);
+        if (!range_int{n}.to(&received.result)) {
+            state->driving = false;
+            return false;
+        }
+        owner.upstream_recv_buf.append_up_to_capacity(transport.recv_buf.data(), n);
+        transport.recv_buf.consume(n);
+        state->receiving = false;
         h1_tls_refresh_timer(loop, owner);
         if (!h1_tls_dispatch_owner_event(loop, owner, received)) return false;
         if (transport.h1_tls_transport != state || transport.handler_gen != generation) return true;
@@ -249,15 +253,15 @@ void h1_tls_sent(void* lp, Connection& transport, IoEvent ev) {
 }
 
 template <typename Loop>
-bool h1_tls_send(Loop* loop, Connection& owner, const u8* bytes, u32 length) {
+[[nodiscard]] bool h1_tls_send(Loop* loop, Connection& owner, const u8* bytes, i64 length) {
     auto* state = owner.h1_tls_upstream;
-    if (!state || !state->ready || !length) return false;
+    if (!state || !state->ready || length <= 0) return false;
     auto& transport = *state->transport;
     // Never give a child SQE an owner-buffer pointer: owner teardown may
     // release its request/config while child cancellation is still draining.
-    const u32 n = length < transport.send_buf.capacity() ? length : transport.send_buf.capacity();
+    const i64 n = length < transport.send_buf.capacity() ? length : transport.send_buf.capacity();
     transport.send_buf.reset();
-    transport.send_buf.write(bytes, n);
+    transport.send_buf.append_up_to_capacity(bytes, n);
     transport.on_send = &h1_tls_sent<Loop>;
     return client_send(loop, transport, transport.send_buf.data(), n);
 }
@@ -346,7 +350,7 @@ bool h1_tls_connect(Loop* loop, Connection& owner, const void* addr, u32 addr_le
     const auto& upstream = owner.request_config->upstreams[owner.upstream_idx];
     state->tls_spec = upstream.tls;
     if (owner.is_health_probe && upstream.hc_https_sni_len) {
-        for (u32 i = 0; i <= upstream.hc_https_sni_len; ++i)
+        for (i64 i = 0; i <= upstream.hc_https_sni_len; ++i)
             state->tls_spec.server_name[i] = upstream.hc_https_sni[i];
     }
     if (!init_tls_client_context(state->context, state->tls_spec, false)) {
@@ -356,7 +360,7 @@ bool h1_tls_connect(Loop* loop, Connection& owner, const void* addr, u32 addr_le
     }
     // The child connect can outlive its owner, including a probe on reload.
     transport->send_buf.reset();
-    transport->send_buf.write(static_cast<const u8*>(addr), addr_len);
+    transport->send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(addr), addr_len);
     owner.h1_tls_upstream = state;
     transport->h1_tls_transport = state;
     transport->on_close = &h1_tls_closed<Loop>;

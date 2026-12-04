@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include <type_traits>
 
@@ -33,37 +34,41 @@ struct AccessLogSinkSpec {
     AccessLogFormatProfile format = AccessLogFormatProfile::None;
     AccessLogPublicationProfile publication = AccessLogPublicationProfile::None;
     u16 path_len = 0;
-    char path[static_cast<u32>(static_cast<i64>(kAccessLogSinkPathMax) + 1)]{};
+    static constexpr i64 kMaxPathLength = kAccessLogSinkPathMax;
+    char path[kMaxPathLength + 1]{};
 };
 static_assert(sizeof(AccessLogSinkSpec::path) == 256u);
 
 inline bool access_log_sink_path_valid(Str path) {
-    u32 last = 0;
-    if (path.ptr == nullptr || path.len < 2u || path.len > kAccessLogSinkPathMax ||
-        path.ptr[0] != '/' || __builtin_sub_overflow(path.len, 1u, &last) || path.ptr[last] == '/')
+    range_int<2, __int128_t{kAccessLogSinkPathMax} + 1> length;
+    if (path.ptr == nullptr || !length.try_set(path.len.value()) || path.ptr[0] != '/')
         return false;
+    const range_int<1, kAccessLogSinkPathMax> kLast = length - range_int<1, 2>{};
+    if (path.ptr[kLast.index()] == '/') return false;
     if (path.eq({"/dev/stderr", 11u})) return false;
 
-    u32 segment_start = 1u;
-    for (u32 i = 1u; i <= path.len; i++) {
-        if (i != path.len) {
-            const char c = path.ptr[i];
-            const bool allowed = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                                 (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' ||
-                                 c == '/';
-            if (!allowed) return false;
-            if (c != '/') continue;
-        }
-
-        u32 segment_len = 0;
-        (void)__builtin_sub_overflow(i, segment_start, &segment_len);
-        if (segment_len == 0u || (segment_len == 1u && path.ptr[segment_start] == '.') ||
-            (segment_len == 2u && path.ptr[segment_start] == '.' &&
-             path.ptr[static_cast<i64>(segment_start) + 1] == '.'))
+    constexpr auto kOne = range_int<1, 2>{};
+    range_int<1, __int128_t{kAccessLogSinkPathMax} + 2> segment_start;
+    const auto finish_segment = [&](i64 end) {
+        range_int<1, __int128_t{kAccessLogSinkPathMax} + 1> position;
+        if (!position.try_set(end)) return false;
+        const auto kSegmentLength = (position - segment_start).value();
+        if (kSegmentLength <= 0 ||
+            (kSegmentLength == 1 && path.ptr[segment_start.index()] == '.') ||
+            (kSegmentLength == 2 && path.ptr[segment_start.index()] == '.' &&
+             path.ptr[(segment_start + kOne).index()] == '.'))
             return false;
-        (void)__builtin_add_overflow(i, 1u, &segment_start);
+        segment_start = position + kOne;
+        return true;
+    };
+    for (i64 i = 1; i < path.len.value(); i++) {
+        const char c = path.ptr[i];
+        const bool allowed = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                             (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '/';
+        if (!allowed) return false;
+        if (c == '/' && !finish_segment(i)) return false;
     }
-    return true;
+    return finish_segment(path.len.value());
 }
 
 inline bool access_log_sink_spec_valid(const AccessLogSinkSpec& spec) {
@@ -81,9 +86,8 @@ inline bool access_log_sink_spec_valid(const AccessLogSinkSpec& spec) {
         spec.path_len > kAccessLogSinkPathMax || spec.path[spec.path_len] != '\0')
         return false;
     if (!access_log_sink_path_valid({spec.path, spec.path_len})) return false;
-    u32 tail = 0;
-    (void)__builtin_add_overflow(spec.path_len, 1u, &tail);
-    for (u32 i = tail; i < sizeof(spec.path); i++)
+    const auto kTail = range_int(spec.path_len) + range_int<1, 2>{};
+    for (u32 i = kTail.to<u32>(); i < sizeof(spec.path); i++)
         if (spec.path[i] != '\0') return false;
     return true;
 }

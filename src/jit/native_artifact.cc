@@ -38,10 +38,13 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         auto addr = reinterpret_cast<uintptr_t>(ptr);
         return addr >= begin && addr - begin <= sizeof(c) && len <= sizeof(c) - (addr - begin);
     };
-    if (!native::visit_views(c, [&](const char*& ptr, u32 len) {
+    if (!native::visit_views(c, [&](const char* ptr, i64 length) {
+            range_int<0, __int128_t{UINT32_MAX} + 1> checked;
+            if (!checked.try_set(length)) return false;
+            const u32 len = checked.to<u32>();
             if (ptr) {
                 view_count++;
-                if (!internal(ptr, len)) string_bytes += len + 1;
+                if (!internal(ptr, len)) string_bytes += checked.to_u64() + 1;
             }
             return ptr || len == 0;
         }))
@@ -130,7 +133,10 @@ bool write_native_program(LoadedProgram& p, const char* output) {
             memset(metadata + offset - native::metadata_offset(c), 0, sizeof(void*));
     };
     u32 r = 0;
-    if (!native::visit_views(c, [&](const char*& ptr, u32 len) {
+    if (!native::visit_views(c, [&](const char* const& ptr, i64 length) {
+            range_int<0, __int128_t{UINT32_MAX} + 1> checked;
+            if (!checked.try_set(length)) return false;
+            const u32 len = checked.to<u32>();
             if (!ptr) return true;
             auto& fix = relocs[r++];
             fix.field = field(reinterpret_cast<const void*>(&ptr));
@@ -139,7 +145,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
             else {
                 fix.blob_offset = pos;
                 memcpy(bytes + pos, ptr, len);
-                pos += len + 1;
+                pos += checked.to_u64() + 1;
             }
             clear_field(fix.field);
             return true;
@@ -230,8 +236,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     LLVMSetInitializer(size_global, LLVMConstInt(LLVMInt64TypeInContext(ctx), size, 0));
     LLVMSetGlobalConstant(size_global, 1);
     char object[4096];
-    if (snprintf(object, sizeof(object), "%s.o", output) >= static_cast<int>(sizeof(object)))
-        return false;
+    if (snprintf(object, sizeof(object), "%s.o", output) >= int{sizeof(object)}) return false;
     struct ObjectCleanup {
         const char* path;
         ~ObjectCleanup() { unlink(path); }

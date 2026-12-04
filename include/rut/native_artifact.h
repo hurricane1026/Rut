@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/byte_span.h"
 #include "rut/native_build_id.h"
 #include "rut/native_program.h"
 #include "rut/runtime/json.h"
@@ -29,20 +30,23 @@ constexpr u64 kMagic = 0x5255544e41544956ull;
 // Version 44 records the active probe TLS identity.
 // Version 45 records one-shot timers and supports persistent scalar locals across waits.
 // Version 46 permits timer callbacks without an automatic schedule.
-constexpr u32 kVersion = 46;
+// Version 47 combines timer support with signed 64-bit rate-limit policy fields and IDs.
+constexpr u32 kVersion = 47;
 struct StreamHeader {
     u64 magic;
     u32 version;
     char build_id[sizeof(kBuildId)];
     u64 artifact_size;
 };
+using ArtifactMetadataSize = u32;  // RUT_32BIT: ABI version 47 stores this field in four bytes.
+using ArtifactRouteCount = u32;    // RUT_32BIT: ABI version 47 stores this field in four bytes.
 struct Header {
     u64 magic;
     u32 version;
     u32 config_size;
     u64 size;
-    u32 metadata_size;
-    u32 route_count;
+    ArtifactMetadataSize metadata_size;
+    ArtifactRouteCount route_count;
     u32 relocation_count;
     u32 symbol_count;
     u32 regex_count;
@@ -52,6 +56,9 @@ struct Header {
     ListenerSpec listener;
     AccessLogSinkSpec access_log;
 };
+static_assert(sizeof(ArtifactMetadataSize) == 4 && __builtin_offsetof(Header, metadata_size) == 24);
+static_assert(__builtin_offsetof(Header, route_count) == 28);
+static_assert(sizeof(RouteConfig) <= UINT32_MAX - 7);  // Leave room for eight-byte padding.
 struct Relocation {
     u32 field;  // byte offset in RouteConfig
     u32 config_offset;
@@ -74,6 +81,62 @@ inline u32 metadata_size(const RouteConfig& c) {
     return static_cast<u32>(reinterpret_cast<const u8*>(&c.es256_configuration_bytes_used + 1) -
                             reinterpret_cast<const u8*>(&c.upstreams));
 }
+
+// Enumerate every Str object in the serialized regions, including inactive
+// fixed-capacity slots. The visitor may inspect addresses but must not read a
+// slot: native loading uses this on an already-valid destination before copy.
+template <typename F>
+[[nodiscard]] bool visit_all_route_string_slots(RouteEntry& route, F f) {
+    auto rewrite = [&](WsTextRewrite& r) { return f(r.prefix) && f(r.suffix) && f(r.source_path); };
+    if (!f(route.ws_subprotocol) || !f(route.ws_close_reason)) return false;
+    for (auto& policy : route.ws_close_policies)
+        if (!f(policy.reason)) return false;
+    for (auto& recipe : route.ws_forward_texts)
+        if (!rewrite(recipe)) return false;
+    return rewrite(route.ws_forward_text);
+}
+
+template <typename F>
+[[nodiscard]] bool visit_all_metadata_string_slots(RouteConfig& c, F f) {
+    for (auto& policy : c.response_policies) {
+        if (!f(policy.server)) return false;
+        for (auto& name : policy.hide_headers)
+            if (!f(name)) return false;
+    }
+    for (auto& p : c.failure_policies)
+        if (!f(p.reason) || !f(p.content_type) || !f(p.server) || !f(p.body)) return false;
+    for (auto& p : c.target_transforms)
+        if (!f(p.strip_prefix) || !f(p.replace_prefix)) return false;
+    for (auto& p : c.redirect_policies)
+        if (!f(p.reason) || !f(p.server) || !f(p.content_type) || !f(p.static_authority) ||
+            !f(p.target_path) || !f(p.body))
+            return false;
+    for (auto& p : c.strict_local_response_policies)
+        if (!f(p.reason) || !f(p.content_type) || !f(p.server) || !f(p.body)) return false;
+    for (auto& configuration : c.rs256_configurations)
+        if (!f(configuration)) return false;
+    for (auto& configuration : c.es256_configurations)
+        if (!f(configuration)) return false;
+    return true;
+}
+// Inspect serialized lengths before copying bytes into live Str objects.
+// The visitor supplies addresses of valid destination slots without reading them.
+template <typename F>
+[[nodiscard]] bool validate_raw_string_slots(const void* destination,
+                                             u64 size,
+                                             const u8* source,
+                                             F visit) {
+    if (!source) return false;
+    return visit([&](Str& slot) {
+        u64 offset = 0;
+        if (!byte_span_offset_within(destination, size, &slot, u64{sizeof(RawStr)}, &offset))
+            return false;
+        RawStr raw{};
+        __builtin_memcpy(&raw, source + offset, sizeof(raw));
+        return raw.len >= 0;
+    });
+}
+
 // Explicitly enumerate every configuration byte view. Dispatch views are rebuilt
 // from owned routes; function pointers use a separate symbol table.
 template <typename F>
@@ -85,20 +148,21 @@ bool visit_views(RouteConfig& c, F f) {
             !f(c.header_values[i].data, c.header_values[i].len))
             return false;
     }
-    auto str = [&](Str& s) { return f(s.ptr, s.len); };
+    auto str = [&](Str& s) { return f(s.ptr, s.len.value()); };
     for (u32 i = 0; i < c.route_count; i++) {
         auto rewrite = [&](WsTextRewrite& r) {
             if (r.source == WsTextSource::Dynamic)
-                return !r.prefix.ptr && !r.prefix.len && !r.suffix.ptr && !r.suffix.len &&
-                       !r.source_path.ptr && !r.source_path.len;
+                return !r.prefix.ptr && !r.prefix.len.value() && !r.suffix.ptr &&
+                       !r.suffix.len.value() && !r.source_path.ptr && !r.source_path.len.value();
             if (r.source > WsTextSource::MessageBytes ||
-                (r.source == WsTextSource::MessageBytes && (r.prefix.len || r.suffix.len)) ||
+                (r.source == WsTextSource::MessageBytes &&
+                 (r.prefix.len.value() || r.suffix.len.value())) ||
                 !str(r.prefix) || !str(r.suffix))
                 return false;
             if (r.source == WsTextSource::JsonString || r.source == WsTextSource::JsonNumberText ||
                 r.source == WsTextSource::JsonStringify)
-                return r.source_path.len <= json::kMaxBytes && str(r.source_path);
-            return r.source_path.ptr == nullptr && r.source_path.len == 0;
+                return r.source_path.len.value() <= json::kMaxBytes && str(r.source_path);
+            return r.source_path.ptr == nullptr && r.source_path.len.value() == 0;
         };
         if (!rewrite(c.routes[i].ws_forward_text) || !str(c.routes[i].ws_close_reason) ||
             !str(c.routes[i].ws_subprotocol))

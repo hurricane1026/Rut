@@ -1,7 +1,9 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/integer_conversion.h"
+#include "rut/common/range_int.h"
 #include "rut/common/timer_status.h"
 #include "rut/common/types.h"
 #include "rut/runtime/access_log.h"
@@ -50,9 +52,9 @@ namespace rut {
 //
 // Derived must implement:
 //   bool submit_recv_impl(Connection& c)
-//   bool submit_send_impl(Connection& c, const u8* buf, u32 len)
+//   [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf, i64 len)
 //   bool submit_connect_impl(Connection& c, const void* addr, u32 addr_len)
-//   bool submit_send_upstream_impl(Connection& c, const u8* buf, u32 len)
+//   [[nodiscard]] bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len)
 //   bool submit_recv_upstream_impl(Connection& c)
 //   void close_conn_impl(Connection& c)
 //   Connection* alloc_conn_impl()
@@ -169,7 +171,9 @@ public:
 
     bool upstream_write_idle_scan_pending = false;
 
-    bool upstream_write_idle_candidate(const Connection& c, const u8* src, u32 len) const {
+    [[nodiscard]] bool upstream_write_idle_candidate(const Connection& c,
+                                                     const u8* src,
+                                                     i64 len) const {
         // Only an active business upload pins request_config through the shard epoch.
         // Health probes can outlive their launching config.
         if (c.is_health_probe || !src || len == 0 ||
@@ -195,7 +199,7 @@ public:
         return up.write_timeout_seconds != 0 && !up.tls.enabled && !up.http2;
     }
 
-    void arm_upstream_write_idle(Connection& c, const u8* src, u32 len) {
+    void arm_upstream_write_idle(Connection& c, const u8* src, i64 len) {
         if (!upstream_write_idle_candidate(c, src, len)) return;
         if constexpr (requires {
                           self().backend.upstream_send_state[c.id];
@@ -208,7 +212,7 @@ public:
             c.upstream_write_idle_armed = true;
             c.upstream_write_idle_expiry_pending = false;
             c.upstream_write_idle_episode = c.upstream_episode;
-            c.upstream_write_idle_progress_us = monotonic_us();
+            c.upstream_write_idle_progress_us = monotonic_us_i64();
             self().timer.refresh(&c,
                                  c.request_config->upstreams[c.upstream_idx].write_timeout_seconds);
         }
@@ -249,19 +253,17 @@ public:
                     continue;
                 }
                 const i64 limit =
-                    static_cast<i64>(
-                        c.request_config->upstreams[c.upstream_idx].write_timeout_seconds) *
+                    range_int{c.request_config->upstreams[c.upstream_idx].write_timeout_seconds}
+                        .template to<i64>() *
                     1'000'000;
-                const u64 now = monotonic_us();
-                u64 elapsed = 0;
-                (void)__builtin_sub_overflow(now, c.upstream_write_idle_progress_us, &elapsed);
-                if (now < c.upstream_write_idle_progress_us) elapsed = 0;
-                i64 elapsed_signed = 0;
-                if (!try_u64_to_i64(elapsed, elapsed_signed)) {
+                const i64 now = monotonic_us_i64();
+                const i64 progress = c.upstream_write_idle_progress_us;
+                if (now <= 0 || progress <= 0) {
                     disarm_upstream_write_idle(c);
                     expire_upstream_write_idle(&self(), c);
                     continue;
                 }
+                const i64 elapsed_signed = now < progress ? 0 : now - progress;
                 if (elapsed_signed < limit) {
                     const i64 remaining = limit - elapsed_signed;
                     const u32 seconds = static_cast<u32>((remaining + 999'999) / 1'000'000);
@@ -364,7 +366,8 @@ public:
     }
 
     bool submit_recv(Connection& c) { return self().submit_recv_impl(c); }
-    bool submit_send(Connection& c, const u8* buf, u32 len) {
+    [[nodiscard]] bool submit_send(Connection& c, const u8* buf, i64 len) {
+        if (len < 0) return false;
         return self().submit_send_impl(c, buf, len);
     }
     bool submit_connect(Connection& c, const void* addr, u32 addr_len) {
@@ -445,7 +448,8 @@ public:
     }
 
     // Upstream I/O: send/recv on upstream_fd instead of fd.
-    bool submit_send_upstream(Connection& c, const u8* buf, u32 len) {
+    [[nodiscard]] bool submit_send_upstream(Connection& c, const u8* buf, i64 len) {
+        if (len < 0) return false;
         if (c.h1_tls_upstream) return h1_tls_send(&self(), c, buf, len);
         const bool submitted = self().submit_send_upstream_impl(c, buf, len);
         if (submitted) arm_upstream_write_idle(c, buf, len);
@@ -682,19 +686,28 @@ public:
                    : deadline;
     }
 
-    u32 background_timer_wait_ms(u32 limit) const {
+    using BackgroundWaitMilliseconds = u32;  // RUT_32BIT: ABI backend timeout milliseconds.
+    static constexpr i64 kBackgroundInfiniteWait = range_constant<UINT32_MAX>().value();
+
+    [[nodiscard]] i64 background_timer_wait_ms(i64 limit) const {
+        range_int<0, __int128_t{UINT32_MAX} + 1> bounded_limit;
+        if (!bounded_limit.try_set(limit)) return 0;
+        const i64 kLimit = bounded_limit.value();
         const u64 deadline = next_background_deadline();
-        if (deadline == 0) return limit;
+        if (deadline == 0) return kLimit;
         const u64 now = monotonic_ns();
         if (deadline <= now) return 0;
         u64 remaining = 0;
-        (void)__builtin_sub_overflow(deadline, now, &remaining);
+        if (sub_overflow(deadline, now, &remaining)) return 0;
         const u64 whole_ms = remaining / 1'000'000;
         // epoll takes a signed millisecond timeout. Saturate before rounding.
-        if (whole_ms >= static_cast<u64>(INT32_MAX))
-            return limit < static_cast<u32>(INT32_MAX) ? limit : static_cast<u32>(INT32_MAX);
-        const i64 ms = static_cast<i64>(whole_ms) + (remaining % 1'000'000 != 0 ? 1 : 0);
-        return ms < static_cast<i64>(limit) ? static_cast<u32>(ms) : limit;
+        range_int<0, INT32_MAX> bounded_ms;
+        constexpr i64 kMaxSignedWait = range_constant<INT32_MAX>().value();
+        if (!bounded_ms.try_set(whole_ms)) return limit < kMaxSignedWait ? kLimit : kMaxSignedWait;
+        range_int<0, 2> round_up;
+        if (!round_up.try_set(remaining % 1'000'000 != 0 ? 1u : 0u)) return kLimit;
+        const i64 ms = (bounded_ms + round_up).value();
+        return ms < limit ? ms : kLimit;
     }
 
     bool attach_shard_work(BackgroundTimerDispatch& dispatch,
@@ -810,39 +823,48 @@ public:
 
     TimerControl timer_control() {
         TimerControl result{
-            &self(), [](void* context, const char* name, u32 len) {
+            &self(), [](void* context, const char* name, i64 len) {
+                if (len < 0 || (len != 0 && !name)) return false;
                 auto& loop = *static_cast<Derived*>(context);
                 loop.sync_timer_control();
                 const auto* cfg = loop.config_ptr ? *loop.config_ptr : nullptr;
                 if (!cfg) return false;
+                range_int<1, sizeof(RouteConfig::TimerEntry::name)> bounded_name;
+                if (!bounded_name.try_set(len)) return false;
+                const Str requested{name, bounded_name};
                 for (u32 i = 0; i < cfg->timer_count; ++i) {
-                    if (!Str{cfg->timers[i].name, cfg->timers[i].name_len}.eq(Str{name, len}))
-                        continue;
+                    if (!Str{cfg->timers[i].name, cfg->timers[i].name_len}.eq(requested)) continue;
                     loop.cancelled_timers[i] = true;
                     loop.dynamic_timers.cancel_callback(i);
                     return true;
                 }
                 return false;
             }};
-        result.schedule = [](void* context, const char* name, u32 length, i64 delay) -> i64 {
+        result.schedule = [](void* context, const char* name, i64 length, i64 delay) -> i64 {
             auto& loop = *static_cast<Derived*>(context);
-            const auto fail = [](TimerScheduleFailure reason) { return static_cast<i64>(reason); };
+            const auto fail = [](TimerScheduleFailure reason) {
+                return timer_schedule_failure_code(reason);
+            };
             if (delay <= 0 || delay > UINT32_MAX) return fail(TimerScheduleFailure::InvalidDelay);
+            if (length < 0 || (length != 0 && !name))
+                return fail(TimerScheduleFailure::Unavailable);
             loop.sync_timer_control();
             const auto* cfg = loop.config_ptr ? *loop.config_ptr : nullptr;
             if (!cfg) return fail(TimerScheduleFailure::Unavailable);
             if constexpr (requires { loop.is_draining(); })
                 if (loop.is_draining()) return fail(TimerScheduleFailure::Shutdown);
+            range_int<1, sizeof(RouteConfig::TimerEntry::name)> bounded_name;
+            if (!bounded_name.try_set(length)) return fail(TimerScheduleFailure::Unavailable);
+            const Str requested{name, bounded_name};
             for (u32 i = 0; i < cfg->timer_count; ++i) {
-                if (!Str{cfg->timers[i].name, cfg->timers[i].name_len}.eq(Str{name, length}))
-                    continue;
+                if (!Str{cfg->timers[i].name, cfg->timers[i].name_len}.eq(requested)) continue;
                 if (loop.cancelled_timers[i]) return fail(TimerScheduleFailure::Cancelled);
                 if (cfg->timers[i].shard >= 0 &&
                     static_cast<u32>(cfg->timers[i].shard) != loop.shard_id)
                     return fail(TimerScheduleFailure::ShardMismatch);
                 const auto handle = loop.schedule_dynamic_timer(i, static_cast<u32>(delay));
                 if (handle.sequence != 0)
-                    return handle.sequence * 64 + static_cast<i64>(handle.shard);
+                    return handle.sequence * 64 + range_int{handle.shard}.template to<i64>();
                 return fail(loop.dynamic_timers.sequence_exhausted()
                                 ? TimerScheduleFailure::SequenceExhausted
                                 : TimerScheduleFailure::Capacity);
@@ -1006,12 +1028,10 @@ public:
     u64 health_probe_last_issue_ns[RouteConfig::kMaxUpstreams][UpstreamTarget::kMaxBackends]{};
     bool health_probe_issued[RouteConfig::kMaxUpstreams][UpstreamTarget::kMaxBackends]{};
     u8 health_probe_backend_cursor[RouteConfig::kMaxUpstreams]{};
-    static u64 deadline_after(u64 now, u32 interval_ms) {
-        u64 delay = 0;
-        if (__builtin_mul_overflow(static_cast<u64>(interval_ms), u64{1'000'000}, &delay))
-            return UINT64_MAX;
+    [[nodiscard]] static u64 deadline_after(u64 now, u32 interval_ms) {
+        const u64 delay = range_int(interval_ms).scaled_by<1'000'000>().to_u64();
         u64 deadline = 0;
-        if (__builtin_add_overflow(now, delay, &deadline)) return UINT64_MAX;
+        if (add_overflow(now, delay, &deadline)) return UINT64_MAX;
         return deadline;
     }
     const RouteConfig* health_armed_config = nullptr;
@@ -1110,18 +1130,25 @@ public:
             } else {
                 const u32 ring = self().backend.kPendingCap;
                 const u32 pend = self().backend.pending_count;
-                const i64 available = static_cast<i64>(ring) -
-                                      static_cast<i64>(kProbePendingReserve) -
-                                      static_cast<i64>(pend);
+                const i64 available = range_int{ring}.template to<i64>() -
+                                      range_int{kProbePendingReserve}.template to<i64>() -
+                                      range_int{pend}.template to<i64>();
                 const u32 avail = available > 0 ? static_cast<u32>(available) : 0;
                 if (avail < budget) budget = avail;
             }
             const u32 start = (n == 0) ? 0 : (health_probe_sweep_cursor % n);
+            const auto wrapped_sum = [](u32 left, u32 right, u32 modulus, u32* result) {
+                if (modulus == 0) return false;
+                const i64 value =
+                    (range_int{left}.template to<i64>() + range_int{right}.template to<i64>()) %
+                    range_int{modulus}.template to<i64>();
+                return range_int{value}.to(result);
+            };
             u32 next_cursor = start;
             bool cursor_advanced = false;
             for (u32 scanned = 0; scanned < n; scanned++) {
-                const u32 u = static_cast<u32>(
-                    (static_cast<i64>(start) + static_cast<i64>(scanned)) % static_cast<i64>(n));
+                u32 u = 0;
+                if (!wrapped_sum(start, scanned, n, &u)) return;
                 const UpstreamTarget& up = cfg->upstreams[u];
                 if (!up.hc_enabled) continue;
                 if (up.hc_unhealthy_interval_ms != 0 || up.hc_concurrency != 0) {
@@ -1135,9 +1162,8 @@ public:
                     const u32 first = health_probe_backend_cursor[u] % count;
                     bool issued_here = false;
                     for (u32 scanned_backend = 0; scanned_backend < count; ++scanned_backend) {
-                        const u32 b = static_cast<u32>(
-                            (static_cast<i64>(first) + static_cast<i64>(scanned_backend)) %
-                            static_cast<i64>(count));
+                        u32 b = 0;
+                        if (!wrapped_sum(first, scanned_backend, count, &b)) return;
                         if (up.weights[b] == 0 || probe_in_flight(static_cast<u16>(u), b)) continue;
                         const bool kDown = probe_backend_latched_down(static_cast<u16>(u), b);
                         if (up.hc_interval_ms == 0 && !kDown) {
@@ -1153,10 +1179,9 @@ public:
                         if (up.hc_concurrency != 0 && in_flight >= up.hc_concurrency) break;
                         if (budget == 0) {
                             health_probe_backend_cursor[u] = static_cast<u8>(b);
-                            health_probe_sweep_cursor =
-                                issued_here ? static_cast<u32>((static_cast<i64>(u) + 1) %
-                                                               static_cast<i64>(n))
-                                            : u;
+                            health_probe_sweep_cursor = u;
+                            if (issued_here && !wrapped_sum(u, 1, n, &health_probe_sweep_cursor))
+                                return;
                             return;
                         }
                         if (start_health_probe(&self(), static_cast<u16>(u), b)) {
@@ -1165,11 +1190,13 @@ public:
                             issued_here = true;
                             health_probe_last_issue_ns[u][b] = monotonic_ns();
                             health_probe_issued[u][b] = true;
-                            health_probe_backend_cursor[u] = static_cast<u8>(
-                                (static_cast<i64>(b) + 1) % static_cast<i64>(count));
+                            u32 next_backend = 0;
+                            if (!wrapped_sum(b, 1, count, &next_backend) ||
+                                !range_int{next_backend}.to(&health_probe_backend_cursor[u]))
+                                return;
                         }
                     }
-                    next_cursor = static_cast<u32>((static_cast<i64>(u) + 1) % static_cast<i64>(n));
+                    if (!wrapped_sum(u, 1, n, &next_cursor)) return;
                     cursor_advanced = true;
                     continue;
                 }
@@ -1199,7 +1226,7 @@ public:
                 if (all_issued)
                     health_probe_deadline_ns[u] = deadline_after(now, up.hc_interval_ms);
                 if (all_issued) {
-                    next_cursor = static_cast<u32>((static_cast<i64>(u) + 1) % static_cast<i64>(n));
+                    if (!wrapped_sum(u, 1, n, &next_cursor)) return;
                     cursor_advanced = true;
                 } else if (budget == 0) {
                     health_probe_sweep_cursor = u;
@@ -1239,7 +1266,7 @@ private:
     std::atomic<bool> running_;
     std::atomic<bool> draining_;
     std::atomic<u64> drain_start_;   // monotonic seconds when drain began
-    std::atomic<u32> drain_period_;  // seconds until force-close
+    std::atomic<i64> drain_period_;  // seconds until force-close
 
 public:
     static constexpr u32 kMaxConns = kDefaultConnectionCapacity;
@@ -1261,14 +1288,14 @@ public:
     SlicePool
         pool;  // per-shard buffer pool (3 slices max per connection: recv + send + upstream_recv)
     MappedArray<Connection> conns;
-    MappedArray<u32> free_stack;
+    MappedArray<ConnectionSlotIndex> free_stack;
     u32 free_top = 0;
 
     // Pending-free list: slots closed during the current dispatch batch.
     // Moved to free_stack (and deferred slices returned to pool) after the
     // next wait() cycle, which submits cancel SQEs and harvests CQEs so
     // the kernel no longer references the buffers.
-    MappedArray<u32> pending_free;
+    MappedArray<ConnectionSlotIndex> pending_free;
     u32 pending_free_count = 0;
 
     // Deferred accepts: accepted fds that couldn't be allocated during
@@ -1318,8 +1345,8 @@ public:
             conns[i].reset();
             conns[i].id = i;
             conns[i].shard_id = static_cast<u8>(id);
-            free_stack[i] = i;
-            pending_free[i] = 0;
+            free_stack[i] = checked_connection_slot(i, capacity);
+            pending_free[i] = range_constant<0>();
         }
         free_top = capacity;
         pending_free_count = 0;
@@ -1360,7 +1387,8 @@ public:
         for (u32 i = 0; i < connection_capacity; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
                 conns[i].capture_buf =
-                    capture_region_ + static_cast<i64>(i) * static_cast<i64>(kCaptureSliceSize);
+                    capture_region_ + range_int{i}.template to<i64>() *
+                                          range_int{kCaptureSliceSize}.template to<i64>();
         }
         return true;
     }
@@ -1454,12 +1482,12 @@ public:
             if (draining_.load(std::memory_order_acquire)) {
                 close_listen();
                 u64 start = drain_start_.load(std::memory_order_relaxed);
-                u32 period = drain_period_.load(std::memory_order_relaxed);
+                i64 period = drain_period_.load(std::memory_order_relaxed);
                 if (active_count() == 0) {
                     running_.store(false, std::memory_order_relaxed);
                 } else {
-                    u64 deadline = 0;
-                    if (__builtin_add_overflow(start, static_cast<u64>(period), &deadline))
+                    u64 deadline = start;
+                    if (!try_add_to(&deadline, range_int{period}.max(range_constant<0>()).to_u64()))
                         deadline = UINT64_MAX;
                     if (monotonic_secs() < deadline) continue;
                     force_close_all();
@@ -1511,17 +1539,13 @@ public:
     // Zero-cost when epoch pointer is null (no control plane wired).
     void epoch_enter() {
         if (epoch) {
-            u64 next = 0;
-            (void)__builtin_add_overflow(
-                epoch->epoch.load(std::memory_order_relaxed), u64{1}, &next);
+            const u64 next = wrapping_add(epoch->epoch.load(std::memory_order_relaxed), u64{1});
             epoch->epoch.store(next, std::memory_order_release);
         }
     }
     void epoch_leave() {
         if (epoch) {
-            u64 next = 0;
-            (void)__builtin_add_overflow(
-                epoch->epoch.load(std::memory_order_relaxed), u64{1}, &next);
+            const u64 next = wrapping_add(epoch->epoch.load(std::memory_order_relaxed), u64{1});
             epoch->epoch.store(next, std::memory_order_release);
         }
     }
@@ -1545,8 +1569,10 @@ public:
         if (cid >= connection_capacity || !conns[cid].response_read_timer_owner_is_neutral())
             return;
         bool was_pending = false;
+        ConnectionSlotIndex pending_slot;
         for (u32 i = 0; i < pending_free_count; i++) {
             if (pending_free[i] == cid) {
+                pending_slot = pending_free[i];
                 pending_free[i] = pending_free[--pending_free_count];
                 was_pending = true;
                 break;
@@ -1578,7 +1604,7 @@ public:
             pool.free(conns[cid].ws_u2c_out);
             conns[cid].ws_u2c_out = nullptr;
         }
-        free_stack[free_top++] = cid;
+        free_stack[free_top++] = pending_slot;
     }
 
     // CQE-driven reclamation: only reclaim slots whose in-flight I/O has
@@ -1587,7 +1613,8 @@ public:
     void reclaim_pending() {
         u32 remaining = 0;
         for (u32 i = 0; i < pending_free_count; i++) {
-            u32 cid = pending_free[i];
+            const auto slot = pending_free[i];
+            const auto cid = slot.template to<decltype(Connection::id)>();
             if (conns[cid].pending_ops == 0 && conns[cid].response_read_timer_owner_is_neutral()) {
                 if (conns[cid].recv_slice) {
                     pool.free(conns[cid].recv_slice);
@@ -1614,9 +1641,9 @@ public:
                     pool.free(conns[cid].ws_u2c_out);
                     conns[cid].ws_u2c_out = nullptr;
                 }
-                free_stack[free_top++] = cid;
+                free_stack[free_top++] = slot;
             } else {
-                pending_free[remaining++] = cid;
+                pending_free[remaining++] = slot;
             }
         }
         pending_free_count = remaining;
@@ -1629,8 +1656,9 @@ public:
     // Called from main thread. Relaxed stores for period/start, then
     // release store on draining_ — shard thread's acquire load on
     // draining_ guarantees it sees consistent period/start values.
-    void drain(u32 period_secs) {
-        drain_period_.store(period_secs, std::memory_order_relaxed);
+    void drain(i64 period_secs) {
+        // Negative durations have the same immediate-close meaning as zero.
+        drain_period_.store(period_secs > 0 ? period_secs : 0, std::memory_order_relaxed);
         drain_start_.store(monotonic_secs(), std::memory_order_relaxed);
         draining_.store(true, std::memory_order_release);
 
@@ -1689,7 +1717,8 @@ public:
     // Includes pending_free slots: they're closed but still waiting for
     // CQEs, so drain must keep running until they're reclaimed too.
     u32 active_count() const {
-        return static_cast<u32>(static_cast<i64>(connection_capacity) - static_cast<i64>(free_top));
+        return wrapping_sub(range_int{connection_capacity}.template to<u32>(),
+                            range_int{free_top}.template to<u32>());
     }
 
     // Allocatable Connection slots remaining (free_stack depth). Used by
@@ -1708,7 +1737,7 @@ public:
             if (ss) pool.free(ss);
             return nullptr;  // pool exhausted — back-pressure
         }
-        u32 id = free_stack[--free_top];
+        const auto id = free_stack[--free_top].template to<decltype(Connection::id)>();
         if constexpr (requires { backend.forget_fd_interest(id); }) backend.forget_fd_interest(id);
         conns[id].reset();
         conns[id].id = id;
@@ -1720,7 +1749,8 @@ public:
         conns[id].send_buf.bind(ss, SlicePool::kSliceSize);
         if (capture_region_)
             conns[id].capture_buf =
-                capture_region_ + static_cast<i64>(id) * static_cast<i64>(kCaptureSliceSize);
+                capture_region_ +
+                range_int{id}.template to<i64>() * range_int{kCaptureSliceSize}.template to<i64>();
         return &conns[id];
     }
 
@@ -1755,7 +1785,7 @@ public:
                 if (c.upstream_recv_slice) pool.free(c.upstream_recv_slice);
                 if (c.response_header_slice) pool.free(c.response_header_slice);
                 c.reset();
-                free_stack[free_top++] = cid;
+                free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
                 return;
             }
             // Kernel ownership remains: defer until its CQEs drain.
@@ -1775,7 +1805,7 @@ public:
             conns[cid].upstream_recv_slice = us;
             conns[cid].response_header_slice = hs;
             conns[cid].pending_ops = ops;
-            pending_free[pending_free_count++] = cid;
+            pending_free[pending_free_count++] = checked_connection_slot(cid, connection_capacity);
         } else {
             // Sync backend (epoll): kernel is done with buffers when
             // read/write returns. Return slices to pool immediately.
@@ -1786,7 +1816,7 @@ public:
             if (c.upstream_recv_slice) pool.free(c.upstream_recv_slice);
             if (c.response_header_slice) pool.free(c.response_header_slice);
             c.reset();
-            free_stack[free_top++] = cid;
+            free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
         }
     }
 
@@ -1805,7 +1835,7 @@ public:
         }
         return false;
     }
-    bool submit_send_impl(Connection& c, const u8* buf, u32 len) {
+    [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf, i64 len) {
         if constexpr (requires(Backend& be, Connection& conn, const u8* ptr, u32 n) {
                           be.add_send_tls(conn, ptr, n);
                       }) {
@@ -1839,7 +1869,7 @@ public:
         }
         return false;
     }
-    bool submit_send_upstream_impl(Connection& c, const u8* buf, u32 len) {
+    [[nodiscard]] bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
         const bool submitted = [&] {
             if constexpr (requires {
                               backend.add_send_upstream(
@@ -1941,8 +1971,8 @@ public:
                                               c.upstream_fd >= 0);
                     }
                 }();
-                c.pending_ops =
-                    static_cast<u32>(static_cast<i64>(c.pending_ops) + static_cast<i64>(cancelled));
+                c.pending_ops = wrapping_add(range_int{c.pending_ops}.template to<u32>(),
+                                             range_int{cancelled}.template to<u32>());
             }
         }
         if (c.fd >= 0) {
@@ -1987,7 +2017,7 @@ public:
                 const i32 max_ticks = static_cast<i32>(TimerWheel::kSlots);
                 if (ticks > max_ticks) ticks = max_ticks;  // clamp to wheel size
                 for (i32 t = 0; t < ticks; t++) {
-                    timer.tick([this](Connection* c) {
+                    timer.advance([this](Connection* c) {
 #if RUT_ENABLE_WEBSOCKET
                         if (ws_handle_timer_tick(this, *c)) return;
 #endif
@@ -2005,7 +2035,7 @@ public:
                 // ReadingHeader = waiting for next request on keep-alive (effectively idle).
                 if (draining_.load(std::memory_order_acquire)) {
                     u64 start = drain_start_.load(std::memory_order_relaxed);
-                    u32 period = drain_period_.load(std::memory_order_relaxed);
+                    i64 period = drain_period_.load(std::memory_order_relaxed);
                     u64 now = monotonic_secs();
                     for (u32 i = 0; i < connection_capacity; i++) {
                         if (conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader &&

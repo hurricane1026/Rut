@@ -187,27 +187,27 @@ TEST(json_network, http2_response_owns_body_before_next_handler) {
     h2->streams[0].state = Http2StreamState::HalfClosedRemote;
     h2->streams[0].send_window = 0;
     H2PumpStatus status{};
-    CHECK_EQ(h2_pump_outbound(*h2, bytes, sizeof(bytes), status), 0u);
+    CHECK_EQ(h2_pump_outbound(*h2, bytes, sizeof(bytes), &status), 0u);
     CHECK(status == H2PumpStatus::Blocked);
     // A small stream window must preserve the owned body across multiple DATA frames.
     h2->streams[0].send_window = 4;
-    const u32 first = h2_pump_outbound(*h2, bytes, sizeof(bytes), status);
+    const u32 first = h2_pump_outbound(*h2, bytes, sizeof(bytes), &status);
     CHECK_EQ(first, kFrameHeaderSize + 4u);
     CHECK(status == H2PumpStatus::Produced);
     CHECK_EQ(bytes[3], 0u);       // DATA
     CHECK_EQ(bytes[4] & 1u, 0u);  // No END_STREAM before the final byte.
     CHECK((Str{reinterpret_cast<const char*>(bytes + kFrameHeaderSize), 4}.eq(lit_str("{\"ok"))));
-    CHECK_EQ(h2_pump_outbound(*h2, bytes, sizeof(bytes), status), 0u);
+    CHECK_EQ(h2_pump_outbound(*h2, bytes, sizeof(bytes), &status), 0u);
     CHECK(status == H2PumpStatus::Blocked);
     h2->streams[0].send_window = 7;
-    const u32 sent = h2_pump_outbound(*h2, bytes, sizeof(bytes), status);
+    const u32 sent = h2_pump_outbound(*h2, bytes, sizeof(bytes), &status);
     CHECK_EQ(sent, kFrameHeaderSize + 7u);
     CHECK(status == H2PumpStatus::Produced);
     CHECK_EQ(bytes[3], 0u);
     CHECK_EQ(bytes[4] & 1u, 1u);  // END_STREAM exactly once, on the last fragment.
     CHECK(
         (Str{reinterpret_cast<const char*>(bytes + kFrameHeaderSize), 7}.eq(lit_str("\":true}"))));
-    CHECK_EQ(h2_pump_outbound(*h2, bytes, sizeof(bytes), status), 0u);
+    CHECK_EQ(h2_pump_outbound(*h2, bytes, sizeof(bytes), &status), 0u);
     conn->h2 = nullptr;
     loop->free_conn(*conn);
     pool.destroy();
@@ -251,12 +251,12 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
     std::unique_ptr<u8[]> received = std::make_unique<u8[]>(kBodySize);
     u32 received_len = 0;
     H2PumpStatus status{};
-    CHECK_EQ(h2_pump_outbound(*h2, response, sizeof(response), status), 0u);
+    CHECK_EQ(h2_pump_outbound(*h2, response, sizeof(response), &status), 0u);
     CHECK(status == H2PumpStatus::Blocked);
     while (h2->outbound_stream != 0) {
         h2->conn_send_window = static_cast<i32>(kBodySize);
         h2->streams[0].send_window = static_cast<i32>(kBodySize);
-        const u32 written = h2_pump_outbound(*h2, response, sizeof(response), status);
+        const u32 written = h2_pump_outbound(*h2, response, sizeof(response), &status);
         REQUIRE(written >= kFrameHeaderSize);
         REQUIRE_EQ(response[3], static_cast<u8>(Http2FrameType::Data));
         const u32 frame_len = (static_cast<u32>(response[0]) << 16) |
@@ -399,10 +399,10 @@ TEST(json_network, large_dynamic_body_allocation_failure_is_transactional) {
     decoded.init(kDefaultHeaderTableSize);
     hpack::Header headers[8];
     u8 scratch[256]{};
-    u32 decoded_count = 0;
+    i64 decoded_count = 0;
     REQUIRE(hpack::decode_header_block(decoded,
                                        response + kFrameHeaderSize,
-                                       frame.length,
+                                       frame.length.value(),
                                        scratch,
                                        sizeof(scratch),
                                        headers,
@@ -427,13 +427,58 @@ TEST(json_network, dynamic_response_helper_rejects_body_over_one_slice) {
     u8 oversized[SlicePool::kSliceSize + 1];
     __builtin_memset(oversized, 'x', sizeof(oversized));
     const u8 request[] = "GET / HTTP/1.1\r\nHost: test\r\n\r\n";
+    conn->jit_response_body = {"old", 3};
+    conn->jit_response_body_valid = true;
+    conn->jit_response_head = true;
     rut_helper_resp_body(conn,
                          reinterpret_cast<const char*>(oversized),
                          sizeof(oversized),
                          request,
                          sizeof(request) - 1);
     CHECK_FALSE(conn->jit_response_body_valid);
-    CHECK_EQ(conn->jit_response_body.len, sizeof(oversized));
+    CHECK_FALSE(conn->jit_response_head);
+    CHECK_EQ(conn->jit_response_body.ptr, nullptr);
+    CHECK_EQ(conn->jit_response_body.len.value(), 0);
+    loop.free_conn(*conn);
+}
+
+TEST(json_network, dynamic_response_helper_clears_invalid_metadata) {
+    SmallLoop loop;
+    loop.setup();
+    auto* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    const char body[] = "body";
+    const u8 request[] = "GET / HTTP/1.1\r\nHost: test\r\n\r\n";
+
+    rut_helper_resp_body(conn, body, -1, request, sizeof(request) - 1);
+    CHECK_FALSE(conn->jit_response_body_valid);
+    CHECK_FALSE(conn->jit_response_head);
+    CHECK_EQ(conn->jit_response_body.ptr, nullptr);
+    CHECK_EQ(conn->jit_response_body.len.value(), 0);
+
+    rut_helper_resp_body(conn, nullptr, 1, request, sizeof(request) - 1);
+    CHECK_FALSE(conn->jit_response_body_valid);
+    CHECK_FALSE(conn->jit_response_head);
+    CHECK_EQ(conn->jit_response_body.ptr, nullptr);
+    CHECK_EQ(conn->jit_response_body.len.value(), 0);
+
+    rut_helper_resp_body(conn, body, sizeof(body) - 1, nullptr, 1);
+    CHECK_FALSE(conn->jit_response_body_valid);
+    CHECK_FALSE(conn->jit_response_head);
+    CHECK_EQ(conn->jit_response_body.ptr, nullptr);
+    CHECK_EQ(conn->jit_response_body.len.value(), 0);
+
+    rut_helper_resp_body(conn, body, sizeof(body) - 1, reinterpret_cast<const u8*>("bad"), 3);
+    CHECK_FALSE(conn->jit_response_body_valid);
+    CHECK_EQ(conn->jit_response_body.ptr, nullptr);
+    CHECK_EQ(conn->jit_response_body.len.value(), 0);
+    rut_helper_resp_body(conn, body, 0, request, sizeof(request) - 1);
+    CHECK(conn->jit_response_body_valid);
+    CHECK_EQ(conn->jit_response_body.ptr, body);
+    CHECK_EQ(conn->jit_response_body.len.value(), 0);
+    rut_helper_resp_body(conn, nullptr, 0, request, sizeof(request) - 1);
+    CHECK_FALSE(conn->jit_response_body_valid);
+    CHECK_EQ(conn->jit_response_body.ptr, nullptr);
     loop.free_conn(*conn);
 }
 
@@ -572,15 +617,15 @@ route GET "/custom" {
         REQUIRE_EQ(parse_frame_header(wire, dispatch.resp_len, &frame), ParseStatus::Complete);
         REQUIRE_EQ(frame.type, static_cast<u8>(Http2FrameType::Headers));
         REQUIRE((frame.flags & http2_flag::kEndHeaders) != 0);
-        REQUIRE_EQ(kFrameHeaderSize + frame.length, dispatch.resp_len);
+        REQUIRE_EQ(kFrameHeaderSize + frame.length.value(), dispatch.resp_len);
         hpack::DynamicTable decoder{};
         decoder.init(kDefaultHeaderTableSize);
         hpack::Header headers[16]{};
         u8 header_storage[1024]{};
-        u32 header_count = 0;
+        i64 header_count = 0;
         REQUIRE(hpack::decode_header_block(decoder,
                                            wire + kFrameHeaderSize,
-                                           frame.length,
+                                           frame.length.value(),
                                            header_storage,
                                            sizeof(header_storage),
                                            headers,
@@ -633,8 +678,8 @@ TEST(json_network, uuid_response_serialization_and_h2_request_arena_retirement) 
         auto outcome = invoke_jit_handler(
             program.handler(), conn, *ctx, conn->recv_buf.data(), conn->recv_buf.len(), nullptr);
         REQUIRE_EQ(outcome.status_code, 200u);
-        REQUIRE_EQ(conn->jit_response_body.len, 36u);
-        const std::string body(conn->jit_response_body.ptr, conn->jit_response_body.len);
+        REQUIRE_EQ(conn->jit_response_body.len.value(), 36u);
+        const std::string body(conn->jit_response_body.ptr, conn->jit_response_body.len.value());
         handle_jit_outcome(loop.get(), *conn, outcome, program.handler(), true);
         const std::string wire(reinterpret_cast<const char*>(conn->send_buf.data()),
                                conn->send_buf.len());
@@ -701,7 +746,7 @@ TEST(json_network, jwt_decode_verifies_hs256_and_returns_claims) {
             if (jwt == nullptr) jwt = token;
             u8 has = 0;
             const char* out = nullptr;
-            u32 len = 0;
+            i64 len = 0;
             i64 number = 0;
             rut_helper_json(
                 nullptr,
@@ -897,6 +942,72 @@ TEST(json_network, jwt_decode_verifies_hs256_and_returns_claims) {
     pool.destroy();
 }
 
+TEST(json_network, hs256_issue_helpers_reject_invalid_signed_lengths) {
+    SlicePool pool;
+    REQUIRE(pool.init(24));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
+    constexpr char key[] = "01234567890123456789012345678901";
+    for (i64 invalid : {-1LL, 1LL << 32}) {
+        u8 has = 9;
+        const char* result = reinterpret_cast<const char*>(1);
+        i64 length = 99;
+        rut_helper_jwt_issue_hs256(
+            nullptr, &arena, "a", invalid, "b", 1, "c", 1, key, 32, 60, &has, &result, &length);
+        CHECK_EQ(has, 0u);
+        CHECK(result == nullptr);
+        CHECK_EQ(length, 0);
+        has = 9;
+        result = reinterpret_cast<const char*>(1);
+        length = 99;
+        rut_helper_jwt_issue_hs256_with_id(nullptr,
+                                           &arena,
+                                           "a",
+                                           1,
+                                           "b",
+                                           1,
+                                           "c",
+                                           1,
+                                           "d",
+                                           invalid,
+                                           key,
+                                           32,
+                                           60,
+                                           &has,
+                                           &result,
+                                           &length);
+        CHECK_EQ(has, 0u);
+        CHECK(result == nullptr);
+        CHECK_EQ(length, 0);
+        has = 9;
+        result = reinterpret_cast<const char*>(1);
+        length = 99;
+        rut_helper_jwt_issue_hs256_with_id_and_scope(nullptr,
+                                                     &arena,
+                                                     "a",
+                                                     1,
+                                                     "b",
+                                                     1,
+                                                     "c",
+                                                     1,
+                                                     "d",
+                                                     1,
+                                                     "e",
+                                                     invalid,
+                                                     key,
+                                                     32,
+                                                     60,
+                                                     &has,
+                                                     &result,
+                                                     &length);
+        CHECK_EQ(has, 0u);
+        CHECK(result == nullptr);
+        CHECK_EQ(length, 0);
+    }
+    arena.destroy();
+    pool.destroy();
+}
+
 TEST(json_network, hs256_issue_helper_uses_request_arena_and_fails_closed_on_budget) {
     SlicePool pool;
     REQUIRE(pool.init(24));
@@ -906,7 +1017,7 @@ TEST(json_network, hs256_issue_helper_uses_request_arena_and_fails_closed_on_bud
     for (char& byte : key) byte = 'k';
     u8 has_value = 9;
     const char* output = reinterpret_cast<const char*>(1);
-    u32 output_len = 99;
+    i64 output_len = 99;
     rut_helper_jwt_issue_hs256(nullptr,
                                &arena,
                                "alice",
@@ -1063,8 +1174,8 @@ route POST "/validate" {
     const auto verify_token = [&](Str token, SliceArena& arena, u16 expected_status) {
         arena.reset();
         const std::string request = std::string("POST /validate HTTP/1.1\r\nHost: test\r\n") +
-                                    "Authorization: Bearer " + std::string(token.ptr, token.len) +
-                                    "\r\n\r\n";
+                                    "Authorization: Bearer " +
+                                    std::string(token.ptr, token.len.value()) + "\r\n\r\n";
         const auto result = jit::HandlerResult::unpack(
             validation_program.handler()(nullptr,
                                          nullptr,
@@ -1095,24 +1206,24 @@ route POST "/validate" {
     conn->json_arena.destroy();
     Str h1_wire{reinterpret_cast<const char*>(conn->send_buf.data()), conn->send_buf.len()};
     const char* h1_body_start = nullptr;
-    for (u32 i = 3; i < h1_wire.len; ++i) {
+    for (u32 i = 3; i < h1_wire.len.value(); ++i) {
         if (__builtin_memcmp(h1_wire.ptr + i - 3, "\r\n\r\n", 4) == 0) {
             h1_body_start = h1_wire.ptr + i + 1;
             break;
         }
     }
     REQUIRE(h1_body_start != nullptr);
-    const Str h1_token{h1_body_start, static_cast<u32>(h1_wire.ptr + h1_wire.len - h1_body_start)};
+    const Str h1_token{h1_body_start, h1_wire.ptr + h1_wire.len.index() - h1_body_start};
     CHECK_EQ(h1_token.ptr[0], 'e');
-    CHECK(h1_token.len > 100u);
+    CHECK(h1_token.len.value() > 100u);
     SliceArena verify_arena;
     REQUIRE(verify_arena.init(&pool));
     verify_token(h1_token, verify_arena, 204);
 
     char tampered[kMaxJwtHs256TokenBytes];
-    __builtin_memcpy(tampered, h1_token.ptr, h1_token.len);
-    tampered[h1_token.len - 1] = tampered[h1_token.len - 1] == 'A' ? 'B' : 'A';
-    verify_token({tampered, h1_token.len}, verify_arena, 401);
+    __builtin_memcpy(tampered, h1_token.ptr, h1_token.len.value());
+    tampered[h1_token.len.value() - 1] = tampered[h1_token.len.value() - 1] == 'A' ? 'B' : 'A';
+    verify_token({tampered, h1_token.len.value()}, verify_arena, 401);
 
     char signing_key[32];
     const char kSigningKey[] = "01234567890123456789012345678901";
@@ -1210,7 +1321,7 @@ route POST "/validate" {
     h2->conn_send_window = 65535;
     h2->streams[0].send_window = 65535;
     while (h2->outbound_stream != 0) {
-        const u32 sent = h2_pump_outbound(*h2, wire, sizeof(wire), status);
+        const u32 sent = h2_pump_outbound(*h2, wire, sizeof(wire), &status);
         REQUIRE_GT(sent, 0u);
         if (wire[3] == static_cast<u8>(Http2FrameType::Data)) {
             const u32 frame_len =
@@ -1239,7 +1350,7 @@ TEST(json_network, hs256_issue_with_id_helper_uses_request_arena_and_fails_close
     for (char& byte : key) byte = 'k';
     u8 has_value = 9;
     const char* output = reinterpret_cast<const char*>(1);
-    u32 output_len = 99;
+    i64 output_len = 99;
     rut_helper_jwt_issue_hs256_with_id(nullptr,
                                        &arena,
                                        "alice",
@@ -1322,7 +1433,7 @@ TEST(json_network, hs256_issue_with_id_and_scope_helper_uses_request_arena_and_f
     for (char& byte : key) byte = 's';
     u8 has = 0;
     const char* output = nullptr;
-    u32 output_len = 0;
+    i64 output_len = 0;
     rut_helper_jwt_issue_hs256_with_id_and_scope(nullptr,
                                                  &arena,
                                                  "alice",
@@ -1421,7 +1532,7 @@ TEST(json_network, native_hs256_issue_round_trips_existing_decoder_and_claim_pol
     REQUIRE(arena.init(&pool));
     u8 has_value = 0;
     const char* decoded = nullptr;
-    u32 decoded_len = 0;
+    i64 decoded_len = 0;
     i64 number = 0;
     rut_helper_json(nullptr,
                     &arena,
@@ -1507,7 +1618,7 @@ TEST(json_network, jwt_claims_policy_uses_epoch_clock_and_fails_closed_without_a
         test_fault::ScopedSyscallFault fault(clock);
         u8 has = 0;
         const char* bytes = nullptr;
-        u32 length = 0;
+        i64 length = 0;
         i64 result = 7;
         rut_helper_json(nullptr,
                         nullptr,
@@ -1915,7 +2026,7 @@ TEST(json_network, rs256_http_identity_requires_static_trust_signature_claims_an
     REQUIRE(fixture.init());
     Rs256Policy checked;
     REQUIRE(checked.load(fixture.policy));
-    const std::string policy(fixture.policy.ptr, fixture.policy.len);
+    const std::string policy(fixture.policy.ptr, fixture.policy.len.value());
     REQUIRE_EQ(setenv("RUT_TEST_RS256_POLICY", policy.c_str(), 1), 0);
     struct Environment {
         ~Environment() { unsetenv("RUT_TEST_RS256_POLICY"); }
@@ -1944,7 +2055,7 @@ route GET "/rs256" {
     REQUIRE(pool.init(64));
     conn->json_arena.backend.pool = &pool;
     auto run = [&](Str token, u32 status, bool duplicate = false) {
-        const std::string auth(token.ptr ? token.ptr : "", token.len);
+        const std::string auth(token.ptr ? token.ptr : "", token.len.value());
         const std::string request = "GET /rs256 HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer " +
                                     auth + (duplicate ? "\r\nAuthorization: Bearer " + auth : "") +
                                     "\r\n\r\n";
@@ -1971,7 +2082,7 @@ route GET "/rs256" {
     };
     char token[4096];
     Str good = fixture.sign(test::Rs256Fixture::header, test::Rs256Fixture::claims, token);
-    REQUIRE(good.len);
+    REQUIRE(good.len.value());
     // No lazy initialization on the first request, and each shard needs its own activation.
     run(good, 401);
     REQUIRE(program.config->activate_rs256(0));
@@ -2016,7 +2127,7 @@ route GET "/rs256" {
         run(fixture.sign(header, claims, token), item.status);
     }
     good = fixture.sign(test::Rs256Fixture::header, test::Rs256Fixture::claims, token);
-    token[good.len - 4] = token[good.len - 4] == 'a' ? 'b' : 'a';
+    token[good.len.value() - 4] = token[good.len.value() - 4] == 'a' ? 'b' : 'a';
     run(good, 401);
     run(lit_str("not-a-jwt"), 401);
     good = fixture.sign(test::Rs256Fixture::header, test::Rs256Fixture::claims, token);
@@ -2047,10 +2158,10 @@ route GET "/rs256-lifetime" {
     REQUIRE(lifetime_program.config->activate_rs256(0));
     const auto run_lifetime = [&](const char* claims, u32 status) {
         const Str signed_token = fixture.sign(test::Rs256Fixture::header, cstr(claims), token);
-        REQUIRE(signed_token.len > 0);
+        REQUIRE(signed_token.len.value() > 0);
         const std::string request =
             "GET /rs256-lifetime HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer " +
-            std::string(signed_token.ptr, signed_token.len) + "\r\n\r\n";
+            std::string(signed_token.ptr, signed_token.len.value()) + "\r\n\r\n";
         release_completed_jit_json(*conn);
         conn->recv_buf.reset();
         conn->send_buf.reset();
@@ -2093,16 +2204,16 @@ static u16 signed_request_h2_status(const u8* data, u32 len, u32 stream_id) {
     while (pos + kFrameHeaderSize <= len) {
         Http2FrameHeader frame{};
         if (parse_frame_header(data + pos, len - pos, &frame) != ParseStatus::Complete) return 0;
-        const u32 total = kFrameHeaderSize + frame.length;
+        const i64 total = kFrameHeaderSize + frame.length.value();
         if (total > len - pos) return 0;
         if (frame.type == static_cast<u8>(Http2FrameType::Headers) &&
             frame.stream_id == stream_id) {
             hpack::Header headers[16];
             u8 scratch[1024];
-            u32 count = 0;
+            i64 count = 0;
             if (!hpack::decode_header_block(dyn,
                                             data + pos + kFrameHeaderSize,
-                                            frame.length,
+                                            frame.length.value(),
                                             scratch,
                                             sizeof(scratch),
                                             headers,
@@ -2110,7 +2221,8 @@ static u16 signed_request_h2_status(const u8* data, u32 len, u32 stream_id) {
                                             &count))
                 return 0;
             for (u32 i = 0; i < count; i++) {
-                if (!headers[i].name.eq(lit_str(":status")) || headers[i].value.len != 3) continue;
+                if (!headers[i].name.eq(lit_str(":status")) || headers[i].value.len.value() != 3)
+                    continue;
                 return static_cast<u16>((headers[i].value.ptr[0] - '0') * 100 +
                                         (headers[i].value.ptr[1] - '0') * 10 +
                                         headers[i].value.ptr[2] - '0');
@@ -2331,7 +2443,7 @@ route "/empty-config" {
         initial_len += kClientPrefaceLen;
         Http2Settings settings{};
         settings.set_defaults();
-        initial_len += write_settings_frame(initial + initial_len, settings);
+        initial_len += write_settings_frame(initial + initial_len, settings).value();
         const std::string content_length = std::to_string(body.size());
         const hpack::Header headers[] = {
             {{":method", 7}, {"POST", 4}},
@@ -2345,7 +2457,7 @@ route "/empty-config" {
             {{"date", 4}, {auth.date.data(), static_cast<u32>(auth.date.size())}},
             {{"digest", 6}, {auth.digest.data(), static_cast<u32>(auth.digest.size())}},
         };
-        const u32 headers_len = http2_write_headers(initial + initial_len,
+        const i64 headers_len = http2_write_headers(initial + initial_len,
                                                     sizeof(initial) - initial_len,
                                                     1,
                                                     headers,
@@ -2370,7 +2482,7 @@ route "/empty-config" {
 
         const std::string prefix = "first=one";
         Http2FrameHeader data_header{};
-        data_header.length = prefix.size();
+        REQUIRE(data_header.length.try_set(prefix.size()));
         data_header.type = static_cast<u8>(Http2FrameType::Data);
         data_header.stream_id = 1;
         u8 data_frame[256]{};
@@ -2386,7 +2498,7 @@ route "/empty-config" {
                  0u);
 
         const std::string suffix = body.substr(prefix.size());
-        data_header.length = suffix.size();
+        REQUIRE(data_header.length.try_set(suffix.size()));
         data_header.flags = http2_flag::kEndStream;
         write_frame_header(data_frame, data_header);
         __builtin_memcpy(data_frame + kFrameHeaderSize, suffix.data(), suffix.size());
@@ -2566,7 +2678,7 @@ route "/partial" {
     initial_len += kClientPrefaceLen;
     Http2Settings settings{};
     settings.set_defaults();
-    initial_len += write_settings_frame(initial + initial_len, settings);
+    initial_len += write_settings_frame(initial + initial_len, settings).value();
     const std::string h2_target = "/rotate" + target_query;
     const std::string content_length = std::to_string(body.size());
     const hpack::Header headers[] = {
@@ -2580,7 +2692,7 @@ route "/partial" {
         {{"date", 4}, {previous.date.data(), static_cast<u32>(previous.date.size())}},
         {{"digest", 6}, {previous.digest.data(), static_cast<u32>(previous.digest.size())}},
     };
-    const u32 headers_len = http2_write_headers(initial + initial_len,
+    const i64 headers_len = http2_write_headers(initial + initial_len,
                                                 sizeof(initial) - initial_len,
                                                 1,
                                                 headers,
@@ -2597,7 +2709,7 @@ route "/partial" {
             &h2_loop, *h2_conn, make_ev(h2_conn_id, IoEventType::Send, h2_conn->send_buf.len()));
     const std::string prefix = "first=one";
     Http2FrameHeader data_header{};
-    data_header.length = prefix.size();
+    REQUIRE(data_header.length.try_set(prefix.size()));
     data_header.type = static_cast<u8>(Http2FrameType::Data);
     data_header.stream_id = 1;
     u8 data_frame[256]{};
@@ -2609,7 +2721,7 @@ route "/partial" {
     CHECK_EQ(h2.pending_stream, 1u);
     CHECK_EQ(signed_request_h2_status(h2_conn->send_buf.data(), h2_conn->send_buf.len(), 1), 0u);
     const std::string suffix = body.substr(prefix.size());
-    data_header.length = suffix.size();
+    REQUIRE(data_header.length.try_set(suffix.size()));
     data_header.flags = http2_flag::kEndStream;
     write_frame_header(data_frame, data_header);
     __builtin_memcpy(data_frame + kFrameHeaderSize, suffix.data(), suffix.size());
@@ -2637,7 +2749,7 @@ route "/partial" {
 TEST(json_network, rs256_revocation_rejects_before_identity_publication) {
     test::Rs256Fixture fixture;
     REQUIRE(fixture.init());
-    std::string policy(fixture.policy.ptr, fixture.policy.len - 1);
+    std::string policy(fixture.policy.ptr, fixture.policy.len.value() - 1);
     policy += R"(,"revokedJtis":["revoked"],"issuedAfter":50})";
     char source[8192];
     json::Writer writer{source, sizeof(source) - 1};
@@ -2680,17 +2792,18 @@ route GET "/" {
         {R"(,"jti":"Revoked","iat":51)", 200},
     };
     for (const auto& item : cases) {
-        std::string claims(test::Rs256Fixture::claims.ptr, test::Rs256Fixture::claims.len - 1);
+        std::string claims(test::Rs256Fixture::claims.ptr,
+                           test::Rs256Fixture::claims.len.value() - 1);
         claims += item.extra;
         claims += '}';
         char token[4096];
         const Str signed_token = fixture.sign(
             test::Rs256Fixture::header, {claims.data(), static_cast<u32>(claims.size())}, token);
-        REQUIRE(signed_token.len);
+        REQUIRE(signed_token.len.value());
         const std::string request =
             "GET / HTTP/1.1\r\nHost: test\r\nX-Consumer-ID: attacker\r\n"
             "Authorization: Bearer " +
-            std::string(signed_token.ptr, signed_token.len) + "\r\n\r\n";
+            std::string(signed_token.ptr, signed_token.len.value()) + "\r\n\r\n";
         release_completed_jit_json(*conn);
         conn->recv_buf.reset();
         conn->send_buf.reset();
@@ -2723,7 +2836,7 @@ route GET "/" {
 TEST(json_network, es256_explicit_type_rejects_cross_purpose_tokens) {
     test::Es256Fixture fixture;
     REQUIRE(fixture.init());
-    std::string policy(fixture.policy.ptr, fixture.policy.len - 1);
+    std::string policy(fixture.policy.ptr, fixture.policy.len.value() - 1);
     policy += R"(,"requiredType":"at+jwt"})";
     char source[8192];
     json::Writer writer{source, sizeof(source) - 1};
@@ -2771,11 +2884,11 @@ route GET "/" {
         const Str claims = lit_str(
             R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200,"scope":"read","typ":"at+jwt"})");
         const Str signed_token = fixture.sign(cstr(item.header), claims, token);
-        REQUIRE(signed_token.len);
+        REQUIRE(signed_token.len.value());
         const std::string request =
             "GET / HTTP/1.1\r\nHost: test\r\nX-Consumer-ID: attacker\r\ntyp: at+jwt\r\n"
             "Authorization: Bearer " +
-            std::string(signed_token.ptr, signed_token.len) + "\r\n\r\n";
+            std::string(signed_token.ptr, signed_token.len.value()) + "\r\n\r\n";
         release_completed_jit_json(*conn);
         conn->recv_buf.reset();
         conn->send_buf.reset();
@@ -2808,7 +2921,7 @@ route GET "/" {
 TEST(json_network, rs256_explicit_type_rejects_cross_purpose_tokens) {
     test::Rs256Fixture fixture;
     REQUIRE(fixture.init());
-    std::string policy(fixture.policy.ptr, fixture.policy.len - 1);
+    std::string policy(fixture.policy.ptr, fixture.policy.len.value() - 1);
     policy += R"(,"requiredType":"at+jwt"})";
     char source[8192];
     json::Writer writer{source, sizeof(source) - 1};
@@ -2856,11 +2969,11 @@ route GET "/" {
         const Str claims = lit_str(
             R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200,"scope":"read","typ":"at+jwt"})");
         const Str signed_token = fixture.sign(cstr(item.header), claims, token);
-        REQUIRE(signed_token.len);
+        REQUIRE(signed_token.len.value());
         const std::string request =
             "GET / HTTP/1.1\r\nHost: test\r\nX-Consumer-ID: attacker\r\ntyp: at+jwt\r\n"
             "Authorization: Bearer " +
-            std::string(signed_token.ptr, signed_token.len) + "\r\n\r\n";
+            std::string(signed_token.ptr, signed_token.len.value()) + "\r\n\r\n";
         release_completed_jit_json(*conn);
         conn->recv_buf.reset();
         conn->send_buf.reset();

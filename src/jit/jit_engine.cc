@@ -1,7 +1,10 @@
 #include "rut/jit/jit_engine.h"
 
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/jit/native_helper_symbols.h"
 #include "rut/jit/runtime_helpers.h"
+#include "rut/platform/write.h"
 #include "rut/runtime/crypto_c.h"
 
 #include <llvm-c/Analysis.h>
@@ -14,29 +17,24 @@
 #include <llvm-c/Target.h>
 #include <llvm-c/TargetMachine.h>
 #include <llvm-c/Transforms/PassBuilder.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>  // write (for error logging)
 
 namespace rut::jit {
 
 // ── Error logging (no stdlib) ──────────────────────────────────────
 
 static void log_error(const char* prefix, LLVMErrorRef err) {
-    auto write_str = [](const char* s) {
-        int len = 0;
-        while (s[len]) len++;
-        (void)::write(2, s, len);
-    };
-    write_str(prefix);
+    platform::write_diagnostic(prefix);
     if (err) {
         char* msg = LLVMGetErrorMessage(err);
-        write_str(": ");
-        write_str(msg);
+        platform::write_diagnostic(": ");
+        platform::write_diagnostic(msg);
         LLVMDisposeErrorMessage(msg);
     }
-    write_str("\n");
+    platform::write_diagnostic("\n");
 }
 
 // ── Runtime Helper Symbol Table ────────────────────────────────────
@@ -125,21 +123,42 @@ static bool extract_regex_pattern(LLVMValueRef global, const char** out_ptr, u32
     return true;
 }
 
-JitEngine::RegexSlot* JitEngine::alloc_regex_slot() {
-    if (regex_slot_count == regex_slot_cap) {
-        u32 next_cap = regex_slot_cap ? regex_slot_cap * 2 : 16;
-        size_t bytes = static_cast<size_t>(next_cap) * sizeof(RegexSlot*);
+[[nodiscard]] JitEngine::RegexSlot* JitEngine::alloc_regex_slot() {
+    if (regex_slot_count > regex_slot_cap) return nullptr;
+    range_int<0, UINT32_MAX> count;
+    if (!count.try_set(regex_slot_count)) return nullptr;
+    const bool kGrow = regex_slot_count == regex_slot_cap;
+    decltype(regex_slot_cap) next_cap = regex_slot_cap;
+    size_t bytes = 0;
+    if (kGrow) {
+        if (regex_slot_cap) {
+            if (!range_int{regex_slot_cap}.scaled_by<2>().to(&next_cap)) return nullptr;
+        } else {
+            next_cap = 16;
+        }
+        if (mul_overflow(next_cap, sizeof(RegexSlot*), &bytes)) return nullptr;
+    }
+
+    auto* slot = reinterpret_cast<RegexSlot*>(calloc(1, sizeof(RegexSlot)));
+    if (!slot) return nullptr;
+    if (kGrow) {
         auto** next =
             static_cast<RegexSlot**>(realloc(reinterpret_cast<void*>(regex_slots), bytes));
-        if (!next) return nullptr;
-        for (u32 i = regex_slot_cap; i < next_cap; i++) next[i] = nullptr;
+        if (!next) {
+            free(slot);
+            return nullptr;
+        }
+        auto** cursor = next + range_int{regex_slot_cap}.index();
+        RegexSlot* const* const kEnd = next + range_int{next_cap}.index();
+        while (cursor < kEnd) {
+            *cursor = nullptr;
+            cursor += range_constant<1>().index();
+        }
         regex_slots = next;
         regex_slot_cap = next_cap;
     }
-
-    auto* slot = static_cast<RegexSlot*>(calloc(1, sizeof(RegexSlot)));
-    if (!slot) return nullptr;
-    regex_slots[regex_slot_count++] = slot;
+    regex_slots[count.index()] = slot;
+    regex_slot_count = (count + range_constant<1>()).to<decltype(regex_slot_count)>();
     return slot;
 }
 
@@ -360,7 +379,7 @@ bool emit_native_object(LLVMModuleRef mod, const char* output, OptLevel level) {
     bool ok =
         !LLVMTargetMachineEmitToFile(tm, mod, const_cast<char*>(output), LLVMObjectFile, &error);
     if (error) {
-        (void)::write(2, error, strlen(error));
+        platform::write_diagnostic(error);
         LLVMDisposeMessage(error);
     }
     LLVMDisposeTargetMachine(tm);
@@ -387,14 +406,9 @@ bool JitEngine::compile(LLVMModuleRef mod, LLVMContextRef ctx) {
     // LLVM may populate OutMessage even when verification succeeds (observed as a
     // 1-byte empty strdup on LLVM 22), so it must always be disposed when set.
     if (verify_failed && verify_msg) {
-        auto write_str = [](const char* s) {
-            int len = 0;
-            while (s[len]) len++;
-            (void)::write(2, s, len);
-        };
-        write_str("jit: module verification failed: ");
-        write_str(verify_msg);
-        write_str("\n");
+        platform::write_diagnostic("jit: module verification failed: ");
+        platform::write_diagnostic(verify_msg);
+        platform::write_diagnostic("\n");
     }
     if (verify_msg) LLVMDisposeMessage(verify_msg);
     if (verify_failed) {
@@ -468,7 +482,7 @@ void* JitEngine::lookup(const char* name) {
     // Cast via uintptr_t. The NOLINT suppresses performance-no-int-to-ptr
     // which is unavoidable here — the LLVM C API returns addresses as u64.
     return reinterpret_cast<void*>(  // NOLINT(performance-no-int-to-ptr)
-        static_cast<uintptr_t>(addr));
+        uintptr_t{addr});
 }
 
 void JitEngine::shutdown() {

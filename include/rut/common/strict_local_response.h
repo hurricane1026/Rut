@@ -2,6 +2,7 @@
 
 #include "rut/common/exact_path_view.h"
 #include "rut/common/http_header_validation.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 #include <stddef.h>
@@ -24,7 +25,8 @@ static constexpr u32 kMaxExactStrictLocalResponsePathLen = kMaxExactPathViewLen;
 // byte is named and validated so forged padding can never hide activation.
 // Runtime ownership and selection are deliberately later increments.
 struct ExactStrictLocalResponseBinding {
-    char path[static_cast<i64>(kMaxExactStrictLocalResponsePathLen) + 1]{};
+    static constexpr i64 kMaxPathLength = kMaxExactStrictLocalResponsePathLen;
+    char path[kMaxPathLength + 1]{};
     u8 path_len = 0;
     u8 method = 0;
     ExactPathView path_view = ExactPathView::Raw;
@@ -81,23 +83,26 @@ inline bool exact_strict_local_response_binding_shape_valid(
     return true;
 }
 
-inline bool exact_strict_local_response_binding_range_is_neutral(
-    const ExactStrictLocalResponseBinding* bindings, u32 binding_count) {
+[[nodiscard]] inline bool exact_strict_local_response_binding_range_is_neutral(
+    const ExactStrictLocalResponseBinding* bindings, i64 binding_count) {
     if (binding_count == 0) return true;
-    if (binding_count <= kMaxExactStrictLocalResponseBindings) {
+    if (binding_count < 0 || !bindings) return false;
+    range_int<1, __int128_t{kMaxExactStrictLocalResponseBindings} + 1> count;
+    if (count.try_set(binding_count)) {
         static constexpr ExactStrictLocalResponseBinding
             kNeutral[kMaxExactStrictLocalResponseBindings]{};
-        return __builtin_memcmp(bindings, kNeutral, sizeof(*bindings) * binding_count) == 0;
+        return __builtin_memcmp(bindings, kNeutral, count.scaled_by<sizeof(*bindings)>().index()) ==
+               0;
     }
-    for (u32 i = 0; i < binding_count; i++)
+    for (i64 i = 0; i < binding_count; i++)
         if (!exact_strict_local_response_binding_is_neutral(bindings[i])) return false;
     return true;
 }
 
-inline bool exact_strict_local_response_inventory_present(
+[[nodiscard]] inline bool exact_strict_local_response_inventory_present(
     const ExactStrictLocalResponseBinding* bindings,
-    u32 binding_count,
-    u32 binding_capacity = kMaxExactStrictLocalResponseBindings) {
+    i64 binding_count,
+    i64 binding_capacity = kMaxExactStrictLocalResponseBindings) {
     return binding_count != 0 ||
            (bindings != nullptr &&
             !exact_strict_local_response_binding_range_is_neutral(bindings, binding_capacity));
@@ -156,23 +161,26 @@ static_assert(offsetof(StrictLocalResponsePolicySpec, content_type) == 24);
 static_assert(offsetof(StrictLocalResponsePolicySpec, server) == 40);
 static_assert(offsetof(StrictLocalResponsePolicySpec, body) == 56);
 
-inline bool strict_local_response_safe_text(Str value, u32 cap) {
-    if (value.ptr == nullptr || value.len == 0 || value.len > cap) return false;
-    for (u32 i = 0; i < value.len; i++) {
-        const u8 c = static_cast<u8>(value.ptr[i]);
+[[nodiscard]] inline bool strict_local_response_safe_text(Str value, i64 cap) {
+    if (cap < 0 || value.ptr == nullptr || value.len.value() <= 0 || value.len.value() > cap)
+        return false;
+    for (i64 i = 0; i < value.len.value(); i++) {
+        const u8 c = byte_value(value.ptr[i]);
         if (c < 0x20 || c == 0x7f) return false;
     }
     return true;
 }
 
 inline bool strict_local_response_body_valid(Str value) {
-    return (value.ptr != nullptr || value.len == 0) && value.len <= kMaxStrictLocalResponseBodyLen;
+    return (value.ptr != nullptr || value.len.value() == 0) &&
+           value.len.value() <= kMaxStrictLocalResponseBodyLen;
 }
 
 inline bool strict_local_response_content_type_valid(Str value) {
-    return value.ptr != nullptr && value.len >= 1 &&
-           value.len <= kMaxStrictLocalResponseContentTypeLen &&
-           validate_response_header("Content-Type", 12, value.ptr, value.len) ==
+    return value.ptr != nullptr && value.len.value() >= 1 &&
+           value.len.value() <= kMaxStrictLocalResponseContentTypeLen &&
+           validate_response_header(
+               "Content-Type", StrLength::constant<12>(), value.ptr, value.len) ==
                HttpHeaderValidation::Ok;
 }
 
@@ -205,7 +213,7 @@ inline StrictLocalResponseProfile strict_local_response_policy_profile(
         if (policy.header_order != StrictLocalResponseHeaderOrder::Synthesized ||
             !policy.reason.eq(lit_str("No Content")) ||
             policy.head_mode != StrictLocalResponseHeadMode::SuppressBody ||
-            policy.content_type.len != 0 || policy.body.len != 0)
+            policy.content_type.len.value() != 0 || policy.body.len.value() != 0)
             return StrictLocalResponseProfile::Invalid;
         return StrictLocalResponseProfile::NoContent204;
     }
@@ -213,8 +221,8 @@ inline StrictLocalResponseProfile strict_local_response_policy_profile(
     // Envoy H1 no-route 404: closed to the LegacyError (4xx/5xx) base profile,
     // empty body, no content-type at all.
     if (policy.header_order == StrictLocalResponseHeaderOrder::DateServerLength) {
-        if (profile != StrictLocalResponseProfile::LegacyError || policy.content_type.len != 0 ||
-            policy.body.len != 0)
+        if (profile != StrictLocalResponseProfile::LegacyError ||
+            policy.content_type.len.value() != 0 || policy.body.len.value() != 0)
             return StrictLocalResponseProfile::Invalid;
         return StrictLocalResponseProfile::EmptyError;
     }
@@ -224,7 +232,8 @@ inline StrictLocalResponseProfile strict_local_response_policy_profile(
     if (profile == StrictLocalResponseProfile::Representation200) {
         if (policy.header_order != StrictLocalResponseHeaderOrder::Synthesized ||
             !policy.reason.eq(lit_str("OK")) || !policy.content_type.eq(lit_str("text/plain")) ||
-            policy.head_mode != StrictLocalResponseHeadMode::SuppressBody || policy.body.len == 0)
+            policy.head_mode != StrictLocalResponseHeadMode::SuppressBody ||
+            policy.body.len.value() == 0)
             return StrictLocalResponseProfile::Invalid;
         return StrictLocalResponseProfile::Representation200;
     }
@@ -265,19 +274,19 @@ inline bool strict_local_response_policy_spec_equal(const StrictLocalResponsePol
 
 namespace detail {
 
-inline bool strict_local_response_policy_table_valid_impl(
+[[nodiscard]] inline bool strict_local_response_policy_table_valid_impl(
     const StrictLocalResponsePolicySpec* policies,
-    u32 policy_count,
+    i64 policy_count,
     const u16* method_policy_ids,
-    u32 method_slot_count,
+    i64 method_slot_count,
     bool internal_propagation) {
-    if (policy_count > kMaxStrictLocalResponsePolicies ||
+    if (policy_count < 0 || policy_count > kMaxStrictLocalResponsePolicies ||
         method_slot_count != kStrictLocalResponseMethodSlots || policies == nullptr ||
         method_policy_ids == nullptr)
         return false;
 
-    u32 total_bytes = 0;
-    for (u32 i = 0; i < policy_count; i++) {
+    range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> total_bytes;
+    for (i64 i = 0; i < policy_count; i++) {
         const auto& policy = policies[i];
         if (internal_propagation
                 ? !strict_local_response_policy_spec_valid_for_internal_propagation(policy)
@@ -285,45 +294,48 @@ inline bool strict_local_response_policy_table_valid_impl(
             return false;
         const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
         for (const Str field : fields) {
-            if (static_cast<i64>(field.len) > static_cast<i64>(kMaxStrictLocalResponsePolicyBytes) -
-                                                  static_cast<i64>(total_bytes))
-                return false;
-            total_bytes =
-                static_cast<u32>(static_cast<i64>(total_bytes) + static_cast<i64>(field.len));
+            range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> field_len;
+            if (!field_len.try_set(field.len.value())) return false;
+            const auto kFieldEnd = total_bytes + field_len;
+            if (kFieldEnd > kMaxStrictLocalResponsePolicyBytes) return false;
+            if (!total_bytes.try_set(kFieldEnd.value())) return false;
         }
     }
 
     bool referenced[kMaxStrictLocalResponsePolicies]{};
-    u32 reference_count = 0;
-    for (u32 slot = 0; slot < method_slot_count; slot++) {
+    i64 reference_count = 0;
+    for (i64 slot = 0; slot < method_slot_count; slot++) {
         const u16 id = method_policy_ids[slot];
         if (id == 0) continue;
-        if (id > policy_count || referenced[static_cast<i64>(id) - 1]) return false;
-        referenced[static_cast<i64>(id) - 1] = true;
+        range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> policy_id;
+        if (!policy_id.try_set(id) || id > policy_count) return false;
+        const auto kIndex = policy_id - range_int<1, 2>{};
+        if (kIndex.at(referenced)) return false;
+        kIndex.at(referenced) = true;
         reference_count++;
     }
     if (reference_count != policy_count) return false;
-    for (u32 i = 0; i < policy_count; i++)
+    for (i64 i = 0; i < policy_count; i++)
         if (!referenced[i]) return false;
     return true;
 }
 
 }  // namespace detail
 
-inline bool strict_local_response_policy_table_valid(
+[[nodiscard]] inline bool strict_local_response_policy_table_valid(
     const StrictLocalResponsePolicySpec* policies,
-    u32 policy_count,
+    i64 policy_count,
     const u16* method_policy_ids,
-    u32 method_slot_count = kStrictLocalResponseMethodSlots) {
+    i64 method_slot_count = kStrictLocalResponseMethodSlots) {
     return detail::strict_local_response_policy_table_valid_impl(
         policies, policy_count, method_policy_ids, method_slot_count, false);
 }
 
-inline bool strict_local_response_policy_table_valid_for_internal_propagation(
+[[nodiscard]] inline bool strict_local_response_policy_table_valid_for_internal_propagation(
     const StrictLocalResponsePolicySpec* policies,
-    u32 policy_count,
+    i64 policy_count,
     const u16* method_policy_ids,
-    u32 method_slot_count = kStrictLocalResponseMethodSlots) {
+    i64 method_slot_count = kStrictLocalResponseMethodSlots) {
     return detail::strict_local_response_policy_table_valid_impl(
         policies, policy_count, method_policy_ids, method_slot_count, true);
 }
@@ -334,24 +346,24 @@ inline bool strict_local_response_policy_table_valid_for_internal_propagation(
 // remapping those independent source IDs.
 namespace detail {
 
-inline bool strict_local_response_source_table_valid_impl(
+[[nodiscard]] inline bool strict_local_response_source_table_valid_impl(
     const StrictLocalResponsePolicySpec* policies,
-    u32 policy_count,
+    i64 policy_count,
     const u16* pre_route_policy_ids,
     const u16* unmatched_policy_ids,
     const ExactStrictLocalResponseBinding* exact_bindings,
-    u32 exact_binding_count,
-    u32 exact_binding_capacity,
+    i64 exact_binding_count,
+    i64 exact_binding_capacity,
     bool internal_propagation) {
-    if (policy_count > kMaxStrictLocalResponsePolicies || policies == nullptr ||
+    if (policy_count < 0 || policy_count > kMaxStrictLocalResponsePolicies || policies == nullptr ||
         pre_route_policy_ids == nullptr || unmatched_policy_ids == nullptr ||
         exact_bindings == nullptr ||
-        exact_binding_capacity != kMaxExactStrictLocalResponseBindings ||
+        exact_binding_capacity != kMaxExactStrictLocalResponseBindings || exact_binding_count < 0 ||
         exact_binding_count > exact_binding_capacity)
         return false;
 
-    u32 total_bytes = 0;
-    for (u32 i = 0; i < policy_count; i++) {
+    range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> total_bytes;
+    for (i64 i = 0; i < policy_count; i++) {
         const auto& policy = policies[i];
         if (internal_propagation
                 ? !strict_local_response_policy_spec_valid_for_internal_propagation(policy)
@@ -359,63 +371,67 @@ inline bool strict_local_response_source_table_valid_impl(
             return false;
         const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
         for (const Str field : fields) {
-            if (static_cast<i64>(field.len) > static_cast<i64>(kMaxStrictLocalResponsePolicyBytes) -
-                                                  static_cast<i64>(total_bytes))
-                return false;
-            total_bytes =
-                static_cast<u32>(static_cast<i64>(total_bytes) + static_cast<i64>(field.len));
+            range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> field_len;
+            if (!field_len.try_set(field.len.value())) return false;
+            const auto kFieldEnd = total_bytes + field_len;
+            if (kFieldEnd > kMaxStrictLocalResponsePolicyBytes) return false;
+            if (!total_bytes.try_set(kFieldEnd.value())) return false;
         }
     }
 
     bool referenced[kMaxStrictLocalResponsePolicies]{};
-    u32 reference_count = 0;
-    auto add_reference = [&](u16 id) {
-        if (id == 0 || id > policy_count || referenced[static_cast<i64>(id) - 1]) return false;
-        referenced[static_cast<i64>(id) - 1] = true;
+    i64 reference_count = 0;
+    auto add_reference = [&](u16 id, range_int<0, kMaxStrictLocalResponsePolicies>* out) {
+        range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> policy_id;
+        if (!policy_id.try_set(id) || id > policy_count) return false;
+        const auto kIndex = policy_id - range_int<1, 2>{};
+        if (kIndex.at(referenced)) return false;
+        kIndex.at(referenced) = true;
         reference_count++;
+        *out = kIndex;
         return true;
     };
     if (pre_route_policy_ids[kStrictLocalResponseAnyMethodSlot] != 0) return false;
-    for (u32 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++) {
+    for (i64 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++) {
         const u16 id = pre_route_policy_ids[slot];
         if (id == 0) continue;
-        if (!add_reference(id)) return false;
+        range_int<0, kMaxStrictLocalResponsePolicies> index;
+        if (!add_reference(id, &index)) return false;
         if (slot == kStrictLocalResponseHeadMethodSlot &&
-            policies[static_cast<i64>(id) - 1].head_mode !=
-                StrictLocalResponseHeadMode::SuppressBody)
+            policies[index.index()].head_mode != StrictLocalResponseHeadMode::SuppressBody)
             return false;
     }
-    for (u32 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
+    for (i64 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
         const u16 id = unmatched_policy_ids[slot];
         if (id == 0) continue;
-        if (!add_reference(id)) return false;
+        range_int<0, kMaxStrictLocalResponsePolicies> index;
+        if (!add_reference(id, &index)) return false;
         if ((slot == kStrictLocalResponseAnyMethodSlot ||
              slot == kStrictLocalResponseHeadMethodSlot) &&
-            policies[static_cast<i64>(id) - 1].head_mode !=
-                StrictLocalResponseHeadMode::SuppressBody)
+            policies[index.index()].head_mode != StrictLocalResponseHeadMode::SuppressBody)
             return false;
     }
-    for (u32 i = 0; i < exact_binding_capacity; i++) {
+    for (i64 i = 0; i < exact_binding_capacity; i++) {
         const auto& binding = exact_bindings[i];
         if (i >= exact_binding_count) {
             if (!exact_strict_local_response_binding_is_neutral(binding)) return false;
             continue;
         }
+        range_int<0, kMaxStrictLocalResponsePolicies> index;
         if (!exact_strict_local_response_binding_shape_valid(binding) ||
-            !add_reference(binding.policy_id))
+            !add_reference(binding.policy_id, &index))
             return false;
         if ((binding.method == kStrictLocalResponseAnyMethodSlot ||
              binding.method == kStrictLocalResponseHeadMethodSlot) &&
-            policies[static_cast<i64>(binding.policy_id) - 1].head_mode !=
-                StrictLocalResponseHeadMode::SuppressBody)
+            policies[index.index()].head_mode != StrictLocalResponseHeadMode::SuppressBody)
             return false;
-        for (u32 prior = 0; prior < i; prior++) {
+        for (i64 prior = 0; prior < i; prior++) {
             const auto& earlier = exact_bindings[prior];
             if (earlier.method != binding.method || earlier.path_view != binding.path_view ||
                 earlier.path_len != binding.path_len)
                 continue;
             bool equal = true;
-            for (u32 byte = 0; byte < binding.path_len; byte++)
+            for (i64 byte = 0; byte < binding.path_len; byte++)
                 equal &= earlier.path[byte] == binding.path[byte];
             if (equal) return false;
         }
@@ -425,14 +441,14 @@ inline bool strict_local_response_source_table_valid_impl(
 
 }  // namespace detail
 
-inline bool strict_local_response_source_table_valid(
+[[nodiscard]] inline bool strict_local_response_source_table_valid(
     const StrictLocalResponsePolicySpec* policies,
-    u32 policy_count,
+    i64 policy_count,
     const u16* pre_route_policy_ids,
     const u16* unmatched_policy_ids,
     const ExactStrictLocalResponseBinding* exact_bindings,
-    u32 exact_binding_count,
-    u32 exact_binding_capacity = kMaxExactStrictLocalResponseBindings) {
+    i64 exact_binding_count,
+    i64 exact_binding_capacity = kMaxExactStrictLocalResponseBindings) {
     return detail::strict_local_response_source_table_valid_impl(policies,
                                                                  policy_count,
                                                                  pre_route_policy_ids,
@@ -443,14 +459,14 @@ inline bool strict_local_response_source_table_valid(
                                                                  false);
 }
 
-inline bool strict_local_response_source_table_valid_for_internal_propagation(
+[[nodiscard]] inline bool strict_local_response_source_table_valid_for_internal_propagation(
     const StrictLocalResponsePolicySpec* policies,
-    u32 policy_count,
+    i64 policy_count,
     const u16* pre_route_policy_ids,
     const u16* unmatched_policy_ids,
     const ExactStrictLocalResponseBinding* exact_bindings,
-    u32 exact_binding_count,
-    u32 exact_binding_capacity = kMaxExactStrictLocalResponseBindings) {
+    i64 exact_binding_count,
+    i64 exact_binding_capacity = kMaxExactStrictLocalResponseBindings) {
     return detail::strict_local_response_source_table_valid_impl(policies,
                                                                  policy_count,
                                                                  pre_route_policy_ids,
@@ -461,13 +477,13 @@ inline bool strict_local_response_source_table_valid_for_internal_propagation(
                                                                  true);
 }
 
-inline bool strict_local_response_source_table_valid_for_internal_propagation(
+[[nodiscard]] inline bool strict_local_response_source_table_valid_for_internal_propagation(
     const StrictLocalResponsePolicySpec* policies,
-    u32 policy_count,
+    i64 policy_count,
     const u16* unmatched_policy_ids,
     const ExactStrictLocalResponseBinding* exact_bindings,
-    u32 exact_binding_count,
-    u32 exact_binding_capacity = kMaxExactStrictLocalResponseBindings) {
+    i64 exact_binding_count,
+    i64 exact_binding_capacity = kMaxExactStrictLocalResponseBindings) {
     const u16 empty_pre_route[kStrictLocalResponseMethodSlots]{};
     return strict_local_response_source_table_valid_for_internal_propagation(
         policies,
@@ -482,13 +498,13 @@ inline bool strict_local_response_source_table_valid_for_internal_propagation(
 // Compatibility overload for compiler/runtime callers that intentionally have
 // no pre-route source metadata. New source pipelines use the complete overload
 // above so policy references are validated across all three selector classes.
-inline bool strict_local_response_source_table_valid(
+[[nodiscard]] inline bool strict_local_response_source_table_valid(
     const StrictLocalResponsePolicySpec* policies,
-    u32 policy_count,
+    i64 policy_count,
     const u16* unmatched_policy_ids,
     const ExactStrictLocalResponseBinding* exact_bindings,
-    u32 exact_binding_count,
-    u32 exact_binding_capacity = kMaxExactStrictLocalResponseBindings) {
+    i64 exact_binding_count,
+    i64 exact_binding_capacity = kMaxExactStrictLocalResponseBindings) {
     const u16 empty_pre_route[kStrictLocalResponseMethodSlots]{};
     return strict_local_response_source_table_valid(policies,
                                                     policy_count,

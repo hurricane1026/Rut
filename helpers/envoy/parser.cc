@@ -109,11 +109,11 @@ bool route_match_byte_ok(char c) {
 
 bool prefix_shape_ok(Str text) {
     if (text.eq(lit_str("/"))) return true;
-    return text.len >= 2u && text.ptr[0] == '/' && text.ptr[text.len - 1u] == '/';
+    return text.len.value() >= 2u && text.ptr[0] == '/' && text.ptr[text.len.value() - 1u] == '/';
 }
 
 bool path_shape_ok(Str text) {
-    return text.len >= 1u && text.ptr[0] == '/';
+    return text.len.value() >= 1u && text.ptr[0] == '/';
 }
 
 bool field_matches(const Field& f, Str key) {
@@ -317,7 +317,7 @@ private:
         for (u32 octet = 0; octet < 4u; octet++) {
             const u32 start = pos;
             u32 value = 0;
-            while (pos < text.len && text.ptr[pos] >= '0' && text.ptr[pos] <= '9') {
+            while (pos < text.len.value() && text.ptr[pos] >= '0' && text.ptr[pos] <= '9') {
                 if (pos - start == 3u) return false;
                 value = value * 10u + static_cast<u32>(text.ptr[pos] - '0');
                 if (value > 255u) return false;
@@ -326,12 +326,12 @@ private:
             const u32 digits = pos - start;
             if (digits == 0u || (digits > 1u && text.ptr[start] == '0')) return false;
             if (octet < 3u) {
-                if (pos >= text.len || text.ptr[pos] != '.') return false;
+                if (pos >= text.len.value() || text.ptr[pos] != '.') return false;
                 pos++;
             }
             address = (address << 8u) | value;
         }
-        if (pos != text.len) return false;
+        if (pos != text.len.value()) return false;
         *out = address;
         return true;
     }
@@ -341,12 +341,12 @@ private:
         if (!text) return core::make_unexpected(text.error());
         const Str s = text.value();
         const Span span = doc_.at(node).span;
-        if (s.len < 2u || s.ptr[s.len - 1u] != 's')
+        if (s.len.value() < 2u || s.ptr[s.len.value() - 1u] != 's')
             return invalid(span, lit_str("duration must be decimal seconds with an s suffix"));
         u32 pos = 0;
         u64 seconds = 0;
         const u32 int_start = pos;
-        while (pos < s.len - 1u && s.ptr[pos] >= '0' && s.ptr[pos] <= '9') {
+        while (pos < s.len.value() - 1u && s.ptr[pos] >= '0' && s.ptr[pos] <= '9') {
             seconds = seconds * 10u + static_cast<u64>(s.ptr[pos] - '0');
             if (seconds > 0xffffffffu / 1000u)
                 return unsupported(span, lit_str("duration is too large"));
@@ -356,11 +356,11 @@ private:
         if (int_digits == 0u || (int_digits > 1u && s.ptr[int_start] == '0'))
             return invalid(span, lit_str("duration must be decimal seconds with an s suffix"));
         u32 millis = 0;
-        if (pos < s.len - 1u && s.ptr[pos] == '.') {
+        if (pos < s.len.value() - 1u && s.ptr[pos] == '.') {
             pos++;
             u32 frac_digits = 0;
             u32 scale = 100;
-            while (pos < s.len - 1u && s.ptr[pos] >= '0' && s.ptr[pos] <= '9') {
+            while (pos < s.len.value() - 1u && s.ptr[pos] >= '0' && s.ptr[pos] <= '9') {
                 if (frac_digits == 3u)
                     return unsupported(
                         span, lit_str("durations finer than milliseconds are unsupported"));
@@ -372,7 +372,7 @@ private:
             if (frac_digits == 0u)
                 return invalid(span, lit_str("duration must be decimal seconds with an s suffix"));
         }
-        if (pos != s.len - 1u)
+        if (pos != s.len.value() - 1u)
             return invalid(span, lit_str("duration must be decimal seconds with an s suffix"));
         const u64 total = seconds * 1000u + millis;
         if (!allow_zero && total == 0u) return invalid(span, lit_str("duration must be positive"));
@@ -811,9 +811,9 @@ private:
     }
 
     FrontendResult<bool> validate_route_match_bytes(Str text, Span span) {
-        if (text.len > kMaxRouteMatchLen)
+        if (text.len.value() > kMaxRouteMatchLen)
             return unsupported(span, lit_str("route match value exceeds 64 bytes"));
-        for (u32 i = 0; i < text.len; i++) {
+        for (u32 i = 0; i < text.len.value(); i++) {
             if (!route_match_byte_ok(text.ptr[i]))
                 return unsupported(
                     span,

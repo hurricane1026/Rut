@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/http_header_validation.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 namespace rut {
@@ -13,23 +14,23 @@ inline constexpr u32 kPasswordRecordBytes = 123;
 // Fixed public record/profile validation; never performs password derivation.
 inline bool password_record_valid(Str record) {
     constexpr auto kPrefix = lit_str("$rut-pbkdf2-sha256$600000$");
-    if (!record.ptr || record.len != kPasswordRecordBytes ||
-        !Str{record.ptr, kPrefix.len}.eq(kPrefix) ||
-        record.ptr[static_cast<i64>(kPrefix.len) + 32] != '$')
+    if (!record.ptr || record.len.value() != kPasswordRecordBytes ||
+        !Str{record.ptr, kPrefix.len.value()}.eq(kPrefix) ||
+        record.ptr[range_int{kPrefix.len.value()}.template to<i64>() + 32] != '$')
         return false;
-    for (u32 i = kPrefix.len; i < record.len; ++i) {
-        if (i == static_cast<u32>(static_cast<i64>(kPrefix.len) + 32)) continue;
+    for (i64 i = kPrefix.len.value(); i < record.len.value(); ++i) {
+        if (i == kPrefix.len.value() + 32) continue;
         const char c = record.ptr[i];
         if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) return false;
     }
     return true;
 }
 inline bool password_header_policy_valid(Str header, Str record, u32 timeout_ms) {
-    if (!header.ptr || header.len == 0 || header.len > 128 || timeout_ms == 0 ||
+    if (!header.ptr || header.len.value() == 0 || header.len.value() > 128 || timeout_ms == 0 ||
         timeout_ms > 60000 || !password_record_valid(record))
         return false;
-    for (u32 i = 0; i < header.len; ++i)
-        if (!is_http_tchar(static_cast<u8>(header.ptr[i]))) return false;
+    for (i64 i = 0; i < header.len.value(); ++i)
+        if (!is_http_tchar(byte_value(header.ptr[i]))) return false;
     return true;
 }
 

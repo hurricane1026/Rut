@@ -4,28 +4,41 @@
 #include "fault_injection.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/response_body_chain.h"
+#include "rut/runtime/slab_pool.h"
 #include "rut/runtime/slice_pool.h"
 #include "test.h"
 
 using namespace rut;
 using rut::test_fault::ScopedMemoryFault;
 
+static_assert(__is_standard_layout(MmapArena));
+static_assert(__is_standard_layout(SliceArena));
+
+static_assert(align_up<4096>(ArenaBytes::constant<kArenaMaxBytes>()).value() == kArenaMaxBytes);
+static_assert((ArenaBytes::constant<kArenaMaxBytes>() + ArenaBytes::constant<kArenaMaxBytes>())
+                  .value() == 2 * kArenaMaxBytes);
+
 struct ShortArenaBackend {
     alignas(16) u8 storage[64];
     u32 acquire_count = 0;
     u32 release_count = 0;
+    i64 reported_size = 1;
+    i64 released_size = 0;
 
     ShortArenaBackend() {
         for (u8& byte : storage) byte = 0xa5;
     }
 
     core::Expected<void, Error> init() { return {}; }
-    u8* acquire(u64, u64* out_size) {
-        *out_size = 1;  // Deliberately shorter than Arena::Block::kHeaderSize.
+    u8* acquire(i64, i64* out_size) {
+        *out_size = reported_size;
         ++acquire_count;
         return storage;
     }
-    void release(u8*, u64) { ++release_count; }
+    void release(u8*, i64 size) {
+        released_size = size;
+        ++release_count;
+    }
 };
 
 struct UndersizedArenaBackend {
@@ -39,12 +52,211 @@ struct UndersizedArenaBackend {
     }
 
     core::Expected<void, Error> init() { return {}; }
-    u8* acquire(u64, u64* out_size) {
+    u8* acquire(i64, i64* out_size) {
         *out_size = 40;  // Fits the header, but not a larger requested block.
         return storage[acquire_count++];
     }
-    void release(u8*, u64) { ++release_count; }
+    void release(u8*, i64) { ++release_count; }
 };
+
+struct RecordingArenaBackend {
+    alignas(16) u8 storage[128]{};
+    i64 requested = 0;
+    i64 released = 0;
+    u32 calls = 0;
+    core::Expected<void, Error> init() { return {}; }
+    u8* acquire(i64 needed, i64* out_size) {
+        requested = needed;
+        if (++calls != 1) return nullptr;
+        *out_size = sizeof(storage);
+        return storage;
+    }
+    void release(u8*, i64 size) { released = size; }
+};
+
+TEST(arena, bounded_and_wide_range_requests) {
+    Arena<RecordingArenaBackend> arena;
+    CHECK_EQ(arena.alloc(range_int<8, 9>{}), nullptr);
+    REQUIRE(arena.init().has_value());
+    REQUIRE(arena.alloc(range_int<8, 9>{}) != nullptr);
+    range_int<0> wide;
+    REQUIRE(wide.try_set(9));
+    REQUIRE(arena.alloc(wide) != nullptr);
+    CHECK_EQ(arena.space_used(), 24u);
+    REQUIRE(wide.try_set(kArenaMaxBytes + 1));
+    CHECK_EQ(arena.alloc(wide), nullptr);
+    CHECK_EQ(arena.space_used(), 24u);
+    arena.destroy();
+}
+
+TEST(arena, array_count_is_checked_and_wide_before_backend) {
+    Arena<RecordingArenaBackend> arena;
+    REQUIRE(arena.init().has_value());
+    const auto* original = arena.current;
+    const u64 total = arena.space_allocated();
+    CHECK_EQ(arena.alloc_array<u8>(i64{-1}), nullptr);
+    CHECK_EQ(arena.alloc_array<u8>(UINT64_MAX), nullptr);
+    CHECK_EQ(arena.alloc_array<u64>(INT64_MAX), nullptr);
+    CHECK_EQ(arena.alloc_array<u64>(UINT64_MAX), nullptr);
+    CHECK_EQ(arena.alloc_array<u64>(u64{kArenaMaxBytes} / sizeof(u64)), nullptr);
+    CHECK_EQ(arena.alloc_array<u8>(u64{kArenaMaxBytes} + 1), nullptr);
+    CHECK_EQ(arena.backend.calls, 1u);
+    CHECK_EQ(arena.alloc_array<u8>((u64{1} << 32) + 1), nullptr);
+    CHECK_GT(arena.backend.requested, i64{1} << 32);
+    CHECK_EQ(arena.current, original);
+    CHECK_EQ(arena.space_allocated(), total);
+    arena.destroy();
+    CHECK_EQ(arena.backend.released, 128);
+}
+
+TEST(arena, array_bounded_count_and_raw_count_allocate_bytes) {
+    Arena<RecordingArenaBackend> arena;
+    REQUIRE(arena.init().has_value());
+    auto* bounded = arena.alloc_array<u64>(range_constant<3>());
+    REQUIRE(bounded != nullptr);
+    CHECK_EQ(bounded[0], 0u);
+    CHECK_EQ(bounded[2], 0u);
+    auto* raw = arena.alloc_array<u64>(u64{3});
+    REQUIRE(raw != nullptr);
+    CHECK_EQ(raw[0], 0u);
+    CHECK_EQ(raw[2], 0u);
+    range_int<0, kArenaMaxBytes> wider_count;
+    REQUIRE(wider_count.try_set(2));
+    REQUIRE(arena.alloc_array<u64>(wider_count) != nullptr);
+    REQUIRE(arena.alloc_array<u64>({}) != nullptr);
+    CHECK_EQ(arena.space_used(), 64u);
+    arena.destroy();
+}
+
+struct ThreeBytes {
+    u8 value[3] = {1, 2, 3};
+};
+
+TEST(arena, array_odd_element_size_uses_unaligned_byte_count) {
+    Arena<RecordingArenaBackend> arena;
+    REQUIRE(arena.init().has_value());
+    auto* values = arena.alloc_array<ThreeBytes>(u64{3});
+    REQUIRE(values != nullptr);
+    CHECK_EQ(values[0].value[0], 1u);
+    CHECK_EQ(values[2].value[2], 3u);
+    CHECK_EQ(arena.current->data()[9], 0u);
+    CHECK_EQ(arena.space_used(), 16u);
+    arena.destroy();
+}
+
+struct TotalOverflowBackend {
+    alignas(16) u8 storage[128][128]{};
+    u32 calls = 0;
+    u32 releases = 0;
+    core::Expected<void, Error> init() { return {}; }
+    u8* acquire(i64, i64* out_size) {
+        *out_size = kArenaMaxBytes;
+        return storage[calls++];
+    }
+    void release(u8*, i64) { ++releases; }
+};
+
+TEST(arena, total_overflow_releases_block_without_publication) {
+    Arena<TotalOverflowBackend> arena;
+    REQUIRE(arena.init().has_value());
+    for (u32 i = 1; i < 127; ++i) {
+        REQUIRE(arena.current->used.try_set(arena.current->capacity()));
+        REQUIRE(arena.alloc(8) != nullptr);
+    }
+    auto* original = arena.current;
+    const u64 total = arena.space_allocated();
+    REQUIRE(arena.current->used.try_set(arena.current->capacity()));
+    CHECK_EQ(arena.alloc(8), nullptr);
+    CHECK_EQ(arena.current, original);
+    CHECK_EQ(arena.space_allocated(), total);
+    CHECK_EQ(arena.backend.releases, 1u);
+    for (u8 byte : arena.backend.storage[127]) CHECK_EQ(byte, 0);
+    arena.destroy();
+    CHECK_EQ(arena.backend.releases, 128u);
+    CHECK_EQ(arena.space_allocated(), 0u);
+}
+
+// This fake stores only block headers and the second small payload. The large
+// reported first block is never accessed beyond its header.
+struct WideTotalBackend {
+    alignas(16) u8 storage[2][128]{};
+    u32 calls = 0;
+    u32 releases = 0;
+    core::Expected<void, Error> init() { return {}; }
+    u8* acquire(i64, i64* out_size) {
+        constexpr i64 kSmallBlockSize = sizeof(storage[1]);
+        *out_size = calls == 0 ? kArenaMaxBytes : kSmallBlockSize;
+        return storage[calls++];
+    }
+    void release(u8*, i64) { ++releases; }
+};
+
+TEST(arena, total_and_used_can_exceed_single_block_limit) {
+    Arena<WideTotalBackend> arena;
+    REQUIRE(arena.init().has_value());
+    REQUIRE(arena.current->used.try_set(arena.current->capacity()));
+    REQUIRE(arena.alloc(64) != nullptr);
+    CHECK_EQ(arena.space_allocated(), u64{kArenaMaxBytes} + 128);
+    CHECK_EQ(arena.space_used(),
+             u64{kArenaMaxBytes} - Arena<WideTotalBackend>::Block::kHeaderSize + 64);
+    arena.destroy();
+    CHECK_EQ(arena.backend.releases, 2u);
+}
+
+TEST(arena, mmap_rejects_sizes_outside_cap) {
+    MmapBackend backend;
+    CHECK(!backend.init(UINT64_MAX).has_value());
+    CHECK_EQ(backend.default_block_size.value(), 4096);
+    REQUIRE(backend.init(0).has_value());
+    CHECK_EQ(backend.default_block_size.value(), 256);
+    REQUIRE(backend.init(255).has_value());
+    CHECK_EQ(backend.default_block_size.value(), 256);
+    REQUIRE(backend.init(256).has_value());
+    CHECK_EQ(backend.default_block_size.value(), 256);
+    CHECK(backend.init(kArenaMaxBytes).has_value());
+    CHECK(!backend.init(u64{kArenaMaxBytes} + 1).has_value());
+    CHECK_EQ(backend.default_block_size.value(), kArenaMaxBytes);
+    REQUIRE(backend.init(4096).has_value());
+    i64 reported = 42;
+    errno = 0;
+    CHECK_EQ(backend.acquire(kArenaMaxBytes + 1, &reported), nullptr);
+    CHECK_EQ(errno, EOVERFLOW);
+    CHECK_EQ(reported, 42);
+    errno = 0;
+    CHECK_EQ(backend.acquire(INT64_MAX, &reported), nullptr);
+    CHECK_EQ(errno, EOVERFLOW);
+    CHECK_EQ(reported, 42);
+    const i64 invalid_sizes[] = {-1, -INT64_MAX - 1};
+    for (const i64 invalid : invalid_sizes) {
+        errno = 0;
+        CHECK_EQ(backend.acquire(invalid, &reported), nullptr);
+        CHECK_EQ(errno, EOVERFLOW);
+        CHECK_EQ(reported, 42);
+    }
+    errno = 0;
+    CHECK_EQ(backend.acquire(UINT64_MAX, &reported), nullptr);
+    CHECK_EQ(errno, EOVERFLOW);
+    CHECK_EQ(reported, 42);
+    auto* memory = backend.acquire(i64{1}, &reported);
+    REQUIRE(memory != nullptr);
+    CHECK_GE(reported, 4096);
+    errno = 0;
+    backend.release(memory, -1);
+    CHECK_EQ(errno, EOVERFLOW);
+    memory[0] = 0x5a;
+    CHECK_EQ(memory[0], 0x5a);
+    errno = 0;
+    backend.release(memory, kArenaMaxBytes + 1);
+    CHECK_EQ(errno, EOVERFLOW);
+    CHECK_EQ(memory[0], 0x5a);
+    backend.release(memory, reported);
+#ifdef __linux__
+    unsigned char resident = 0;
+    errno = 0;
+    CHECK_EQ(mincore(memory, 4096, &resident), -1);
+    CHECK_EQ(errno, ENOMEM);
+#endif
+}
 
 TEST(block, short_backend_block_is_rejected_before_header_write) {
     Arena<ShortArenaBackend> arena;
@@ -52,7 +264,28 @@ TEST(block, short_backend_block_is_rejected_before_header_write) {
     CHECK_EQ(arena.backend.acquire_count, 1u);
     CHECK_EQ(arena.backend.release_count, 1u);
     CHECK_EQ(arena.current, nullptr);
-    CHECK_EQ(arena.total_allocated, 0u);
+    CHECK_EQ(arena.space_allocated(), 0);
+    for (u8 byte : arena.backend.storage) CHECK_EQ(byte, 0xa5);
+}
+
+TEST(block, backend_over_cap_block_size_is_rejected) {
+    Arena<ShortArenaBackend> arena;
+    arena.backend.reported_size = kArenaMaxBytes + 1;
+    CHECK(!arena.init().has_value());
+    CHECK_EQ(arena.backend.release_count, 1u);
+    CHECK_EQ(arena.backend.released_size, kArenaMaxBytes + 1);
+    CHECK_EQ(arena.current, nullptr);
+    CHECK_EQ(arena.space_allocated(), 0);
+    for (u8 byte : arena.backend.storage) CHECK_EQ(byte, 0xa5);
+}
+
+TEST(block, backend_negative_block_size_is_rejected) {
+    Arena<ShortArenaBackend> arena;
+    arena.backend.reported_size = -1;
+    CHECK(!arena.init().has_value());
+    CHECK_EQ(arena.backend.release_count, 1u);
+    CHECK_EQ(arena.current, nullptr);
+    CHECK_EQ(arena.space_allocated(), 0);
     for (u8 byte : arena.backend.storage) CHECK_EQ(byte, 0xa5);
 }
 
@@ -90,7 +323,7 @@ TEST(block, capacity_equals_size_minus_header) {
     REQUIRE(a.init(4096).has_value());
     auto* b = a.current;
     u64 hdr = (sizeof(MmapArena::Block) + 15) & ~u64(15);
-    CHECK_EQ(b->capacity(), b->size - hdr);
+    CHECK_EQ(b->capacity(), b->size.to_u64() - hdr);
     a.destroy();
 }
 
@@ -168,7 +401,7 @@ TEST(arena, init_reports_mmap_failure) {
 TEST(arena, init_min_256) {
     MmapArena a;
     REQUIRE(a.init(1).has_value());
-    CHECK_GE(a.current->size, 256u);
+    CHECK_GE(a.current->size.to_u64(), 256u);
     a.destroy();
 }
 
@@ -243,6 +476,25 @@ TEST(arena, zero_size_alloc) {
 // Block overflow (from clapdb ArenaTest.NewBlockTest)
 // ============================================================
 
+TEST(arena, requests_outside_signed_block_range_do_not_acquire_or_advance) {
+    Arena<UndersizedArenaBackend> arena;
+    REQUIRE(arena.init().has_value());
+    auto* first = arena.current;
+    constexpr i64 kSignedMax = INT64_MAX;
+    CHECK_EQ(arena.alloc(-1), nullptr);
+    CHECK_EQ(arena.alloc(kArenaMaxBytes + 1), nullptr);
+    CHECK_EQ(arena.alloc(kArenaMaxBytes), nullptr);  // Block header exceeds the cap.
+    CHECK_EQ(arena.alloc(kSignedMax), nullptr);      // Alignment exceeds i64.
+    CHECK_EQ(arena.alloc(kSignedMax - 7), nullptr);  // Block header exceeds i64.
+    CHECK_EQ(arena.alloc(u64{kSignedMax}), nullptr);
+    CHECK_EQ(arena.alloc(UINT64_MAX), nullptr);
+    CHECK_EQ(arena.backend.acquire_count, 1u);
+    CHECK_EQ(arena.current, first);
+    CHECK_EQ(first->used, 0);
+    CHECK(arena.alloc(8) != nullptr);
+    arena.destroy();
+}
+
 TEST(arena, overflow_to_new_block) {
     MmapArena a;
     REQUIRE(a.init(256).has_value());
@@ -279,7 +531,7 @@ TEST(arena, large_alloc_gets_own_block) {
     REQUIRE(a.init(256).has_value());
     void* p = a.alloc(1024);
     CHECK(p != nullptr);
-    CHECK_GE(a.current->size, 1024u + sizeof(MmapArena::Block));
+    CHECK_GE(a.current->size.to_u64(), 1024u + sizeof(MmapArena::Block));
     a.destroy();
 }
 
@@ -297,7 +549,7 @@ TEST(arena, alloc_exact_block_capacity) {
     MmapArena a;
     REQUIRE(a.init(4096).has_value());
     u64 cap = a.current->capacity();
-    u64 aligned_cap = cap & ~static_cast<u64>(7);
+    u64 aligned_cap = cap & ~u64{7};
     void* p = a.alloc(aligned_cap);
     CHECK(p != nullptr);
     CHECK_EQ(a.current->remaining(), cap - aligned_cap);
@@ -317,7 +569,7 @@ TEST(arena, reset_single_block_only) {
     CHECK_GT(a.space_used(), 0u);
     a.reset();
     CHECK_EQ(a.current, first);
-    CHECK_EQ(a.current->used, 0u);
+    CHECK_EQ(a.current->used.value(), 0);
     CHECK_EQ(a.space_used(), 0u);
     a.destroy();
 }
@@ -474,7 +726,7 @@ TEST(arena, destroy_frees_all) {
     for (int i = 0; i < 20; i++) a.alloc(200);
     a.destroy();
     CHECK(a.current == nullptr);
-    CHECK_EQ(a.total_allocated, 0u);
+    CHECK_EQ(a.space_allocated(), 0);
 }
 
 TEST(arena, double_destroy_safe) {
@@ -492,7 +744,7 @@ TEST(arena, destroy_single_block) {
     a.alloc(64);
     a.destroy();
     CHECK(a.current == nullptr);
-    CHECK_EQ(a.total_allocated, 0u);
+    CHECK_EQ(a.space_allocated(), 0);
 }
 
 // ============================================================
@@ -530,6 +782,37 @@ TEST(arena, space_allocated_grows_with_blocks) {
     a.destroy();
 }
 
+TEST(arena, space_used_reports_invalid_accounting) {
+    MmapArena arena;
+    MmapArena::Block block{};
+    REQUIRE(block.size.try_set(MmapArena::Block::kHeaderSize));
+    REQUIRE(block.used.try_set(1));
+    arena.current = &block;
+    CHECK_EQ(arena.space_used(), MmapArena::kInvalidSpaceUsed);
+    CHECK(!block.used.try_set(-1));
+    CHECK_EQ(block.used.value(), 1);
+    const i64 corrupted = -1;
+    __builtin_memcpy(&block.used, &corrupted, sizeof(corrupted));
+    CHECK_EQ(arena.space_used(), MmapArena::kInvalidSpaceUsed);
+    REQUIRE(block.used.try_set(0));
+    const i64 too_large = kArenaMaxBytes + 1;
+    __builtin_memcpy(&block.size, &too_large, sizeof(too_large));
+    CHECK_EQ(arena.space_used(), MmapArena::kInvalidSpaceUsed);
+    REQUIRE(block.size.try_set(MmapArena::Block::kHeaderSize));
+    __builtin_memcpy(&block.used, &too_large, sizeof(too_large));
+    CHECK_EQ(arena.space_used(), MmapArena::kInvalidSpaceUsed);
+}
+TEST(arena, space_used_sum_overflow_is_rejected) {
+    MmapArena arena;
+    MmapArena::Block blocks[129]{};
+    for (u32 i = 0; i < 129; ++i) {
+        REQUIRE(blocks[i].size.try_set(kArenaMaxBytes));
+        REQUIRE(blocks[i].used.try_set(kArenaMaxBytes - MmapArena::Block::kHeaderSize));
+        blocks[i].prev = i == 0 ? nullptr : &blocks[i - 1];
+    }
+    arena.current = &blocks[128];
+    CHECK_EQ(arena.space_used(), MmapArena::kInvalidSpaceUsed);
+}
 TEST(arena, space_used_zero_after_reset) {
     MmapArena a;
     REQUIRE(a.init(4096).has_value());
@@ -679,6 +962,28 @@ struct PoolCtx {
     }
     void destroy() { pool.destroy(); }
 };
+
+TEST(arena, slice_backend_rejects_negative_sizes_without_freeing) {
+    PoolCtx pc;
+    REQUIRE(pc.init());
+    SlicePoolBackend backend;
+    REQUIRE(backend.init(&pc.pool).has_value());
+    const u32 before = pc.pool.available();
+    i64 reported = 42;
+    CHECK_EQ(backend.acquire(i64{-1}, &reported), nullptr);
+    CHECK_EQ(backend.acquire(-INT64_MAX - 1, &reported), nullptr);
+    CHECK_EQ(backend.acquire(UINT64_MAX, &reported), nullptr);
+    CHECK_EQ(reported, 42);
+    CHECK_EQ(pc.pool.available(), before);
+    auto* memory = backend.acquire(i64{1}, &reported);
+    REQUIRE(memory != nullptr);
+    CHECK_EQ(pc.pool.available(), before - 1);
+    backend.release(memory, -1);
+    CHECK_EQ(pc.pool.available(), before - 1);
+    backend.release(memory, reported);
+    CHECK_EQ(pc.pool.available(), before);
+    pc.destroy();
+}
 
 // Fixture: manages PoolCtx + SliceArena lifecycle.
 // Tests that need custom pool sizes or pre-init pool counts stay as TEST().
@@ -857,7 +1162,7 @@ TEST(slice_arena, reset_returns_slices_to_pool) {
     CHECK_EQ(pc.pool.available(), free_before - 1);
     CHECK(a.current != nullptr);
     CHECK(a.current->prev == nullptr);
-    CHECK_EQ(a.current->used, 0ull);
+    CHECK_EQ(a.current->used.value(), 0ll);
 
     void* p = a.alloc(32);
     CHECK(p != nullptr);
@@ -985,8 +1290,12 @@ TEST(response_body_chain, bulk_overwrite_keeps_committed_payload_exact) {
     u8* bytes = chain.write_ptr(pool);
     __builtin_memset(bytes, 0x5A, 200u * 1024u);
     REQUIRE(chain.record_direct_write(chain.tail, bytes, 200u * 1024u, pool));
-    chain.commit(4096);
+    REQUIRE(chain.commit(4096));
+    CHECK_FALSE(chain.commit(-1));
+    CHECK_FALSE(chain.commit(pool.bulk_buffer_size()));
+    CHECK_FALSE(chain.commit(ResponseBodyChain::kMaxBody));
     CHECK_EQ(chain.front_size(), 4096u);
+    CHECK_EQ(chain.size, 4096);
     chain.release();
     u8* clean = pool.alloc_bulk();
     REQUIRE(clean != nullptr);
@@ -1042,12 +1351,12 @@ TEST(response_body_chain, private_dirty_prefix_preserves_public_zero) {
     const u32 capacity = ResponseBodyChain::payload_capacity(pool, chain.tail);
     CHECK_EQ(capacity + ResponseBodyChain::header_size(), SlicePool::kBulkSliceSize);
     __builtin_memset(chain.write_ptr(pool), 0x6D, capacity);
-    chain.commit(capacity);
+    REQUIRE(chain.commit(capacity));
     CHECK_EQ(chain.front_size(), capacity);
     chain.release();
     REQUIRE(chain.reserve_tail(pool, 0));
     __builtin_memset(chain.write_ptr(pool), 0x31, 1024);
-    chain.commit(1024);
+    REQUIRE(chain.commit(1024));
     CHECK_EQ(chain.front_size(), 1024u);
     CHECK(chain.tail->dirty_end >= capacity);
     chain.release();
@@ -1067,7 +1376,7 @@ TEST(response_body_chain, response_owned_bulk_reuse_preserves_dirty_high_water) 
     u8* const bytes = chain.write_ptr(pool);
     constexpr u32 kOld = 200 * 1024;
     __builtin_memset(bytes, 0x5a, kOld);
-    chain.commit(kOld);
+    REQUIRE(chain.commit(kOld));
     chain.consume(kOld, false, true);
     CHECK_EQ(chain.size, 0u);
     CHECK_EQ(chain.head, nullptr);
@@ -1079,7 +1388,7 @@ TEST(response_body_chain, response_owned_bulk_reuse_preserves_dirty_high_water) 
     CHECK_EQ(chain.recycled, nullptr);
     __builtin_memset(chain.write_ptr(pool), 0x3c, 4096);
     REQUIRE(chain.record_direct_write(chain.tail, chain.write_ptr(pool), 4096, pool));
-    chain.commit(128);
+    REQUIRE(chain.commit(128));
     chain.release();
     CHECK_EQ(pool.bulk_available(), 1u);
     u8* reused = pool.alloc_bulk();
@@ -1091,13 +1400,40 @@ TEST(response_body_chain, response_owned_bulk_reuse_preserves_dirty_high_water) 
     pool.destroy();
 }
 
+TEST(response_body_chain, invalid_dirty_extents_scrub_full_bulk_buffer) {
+    SlicePool pool;
+    REQUIRE(pool.init(4, 0, SlicePool::kMaxCachedSlices, 1).has_value());
+    for (const i64 invalid : {-1LL, (1LL << 32) + 1}) {
+        u8* raw = pool.alloc_bulk();
+        REQUIRE(raw != nullptr);
+        raw[SlicePool::kBulkSliceSize - 1] = 0x5a;
+        pool.free_written(raw, invalid);
+        u8* reused = pool.alloc_bulk();
+        REQUIRE_EQ(reused, raw);
+        CHECK_EQ(reused[SlicePool::kBulkSliceSize - 1], 0);
+        pool.free(reused);
+    }
+    pool.study_body_pool_reuse = true;
+    ResponseBodyChain chain;
+    REQUIRE(chain.reserve_tail(pool, 0));
+    u8* raw = reinterpret_cast<u8*>(chain.tail);
+    raw[SlicePool::kBulkSliceSize - 1] = 0x5a;
+    chain.tail->dirty_end = UINT32_MAX;
+    chain.release();
+    u8* reused = pool.alloc_bulk();
+    REQUIRE_EQ(reused, raw);
+    CHECK_EQ(reused[SlicePool::kBulkSliceSize - 1], 0);
+    pool.free(reused);
+    pool.destroy();
+}
+
 TEST(response_body_chain, pinned_tail_is_not_recycled_before_recv_settles) {
     SlicePool pool;
     REQUIRE(pool.init(4, 0, SlicePool::kMaxCachedSlices, 1).has_value());
     ResponseBodyChain chain;
     REQUIRE(chain.reserve_tail(pool, 0));
     __builtin_memset(chain.write_ptr(pool), 0x5a, 128);
-    chain.commit(128);
+    REQUIRE(chain.commit(128));
     auto* const node = chain.tail;
     chain.consume(128, true, true);
     CHECK_EQ(chain.head, node);
@@ -1105,7 +1441,7 @@ TEST(response_body_chain, pinned_tail_is_not_recycled_before_recv_settles) {
     CHECK_EQ(chain.front_size(), 0u);
     __builtin_memset(chain.write_ptr(pool), 0x3c, 16);
     REQUIRE(chain.record_direct_write(node, chain.write_ptr(pool), 16, pool));
-    chain.commit(16);
+    REQUIRE(chain.commit(16));
     chain.consume(16, false, true);
     CHECK_EQ(chain.recycled, node);
     CHECK_EQ(chain.head, nullptr);
@@ -1126,7 +1462,7 @@ TEST(response_body_chain, body_cache_reuse_exposes_only_the_new_prefix) {
     u8* const raw = reinterpret_cast<u8*>(first.tail);
     constexpr u32 old_bytes = 128 * 1024;
     __builtin_memset(first.write_ptr(pool), 0xa5, old_bytes);
-    first.commit(old_bytes);
+    REQUIRE(first.commit(old_bytes));
     first.release();
     CHECK_EQ(pool.bulk_cached_count, 1u);
 
@@ -1139,7 +1475,7 @@ TEST(response_body_chain, body_cache_reuse_exposes_only_the_new_prefix) {
     // Writable, uncommitted bytes may still contain the previous response.
     CHECK_EQ(next.write_ptr(pool)[old_bytes - 1], 0xa5);
     __builtin_memset(next.write_ptr(pool), 0x3c, 7);
-    next.commit(7);
+    REQUIRE(next.commit(7));
     CHECK_EQ(next.front_size(), 7u);
     for (u32 i = 0; i < next.front_size(); ++i) CHECK_EQ(next.data()[i], 0x3c);
     __builtin_memset(next.write_ptr(pool), 0x19, 11);
@@ -1162,7 +1498,7 @@ TEST(response_body_chain, dirty_body_append_rollback_preserves_the_full_old_high
     ResponseBodyChain previous;
     REQUIRE(previous.reserve_tail(pool, 0));
     __builtin_memset(previous.write_ptr(pool), 0x5a, 200 * 1024);
-    previous.commit(200 * 1024);
+    REQUIRE(previous.commit(200 * 1024));
     previous.release();
     static u8 oversized[512 * 1024]{};
     ResponseBodyChain failed;
@@ -1188,7 +1524,7 @@ TEST(response_body_chain, body_cache_keeps_the_existing_idle_budget_and_index_bi
     for (u32 i = 0; i < count; ++i) {
         REQUIRE(chains[i].reserve_tail(pool, 0));
         __builtin_memset(chains[i].write_ptr(pool), 0xa5, 37);
-        chains[i].commit(37);
+        REQUIRE(chains[i].commit(37));
     }
     for (auto& chain : chains) chain.release();
     CHECK_EQ(pool.bulk_available(), count);
@@ -1216,7 +1552,7 @@ TEST(response_body_chain, malformed_body_cache_marker_scrubs_the_entire_ordinary
         REQUIRE(chain.reserve_tail(pool, 0));
         u8* const raw = reinterpret_cast<u8*>(chain.tail);
         __builtin_memset(chain.write_ptr(pool), 0x5a, chain.write_avail(pool));
-        chain.commit(chain.write_avail(pool));
+        REQUIRE(chain.commit(chain.write_avail(pool)));
         chain.release();
         __builtin_memcpy(raw, &marker, sizeof(marker));
         u8* const ordinary = pool.alloc_bulk();
@@ -1344,6 +1680,71 @@ TEST(response_body_chain, direct_dirty_extent_is_zeroed_without_logical_commit) 
     pool.destroy();
 }
 
+TEST(response_body_chain, signed_direct_write_extent_rejects_invalid_lengths_atomically) {
+    detail::PhysicalExtent tail = 3;
+    detail::PhysicalExtent node = 4;
+    CHECK_FALSE(detail::record_direct_write_extent(100, 100, -1, 0, &tail, &node));
+    CHECK_FALSE(detail::record_direct_write_extent(100, 100, 16, -1, &tail, &node));
+    CHECK_FALSE(detail::record_direct_write_extent(100, 100, 16, INT64_MAX, &tail, &node));
+    CHECK_EQ(tail, 3u);
+    CHECK_EQ(node, 4u);
+    CHECK(detail::record_direct_write_extent(100, 105, 16, 11, &tail, &node));
+    CHECK_EQ(tail, 16u);
+    CHECK_EQ(node, 16u);
+}
+
+TEST(response_body_chain, reserve_tail_rejects_foreign_pool_with_spare_capacity) {
+    SlicePool owner;
+    SlicePool other;
+    REQUIRE(owner.init(4).has_value());
+    REQUIRE(other.init(4).has_value());
+    ResponseBodyChain chain;
+    const u8 byte = 0x5a;
+    REQUIRE(chain.append(owner, &byte, 1));
+    REQUIRE(chain.write_avail(owner) > 0);
+    auto* const tail = chain.tail;
+    const auto owner_available = owner.available();
+    const auto other_available = other.available();
+
+    CHECK_FALSE(chain.reserve_tail(other));
+    CHECK_EQ(chain.owner, &owner);
+    CHECK_EQ(chain.head, tail);
+    CHECK_EQ(chain.tail, tail);
+    CHECK_EQ(chain.size, 1);
+    CHECK_EQ(chain.data()[0], byte);
+    CHECK_EQ(owner.available(), owner_available);
+    CHECK_EQ(other.available(), other_available);
+    CHECK(chain.reserve_tail(owner));
+    CHECK_EQ(chain.tail, tail);
+
+    chain.release();
+    owner.destroy();
+    other.destroy();
+}
+
+TEST(response_body_chain, invalid_tail_length_has_no_write_capacity) {
+    SlicePool pool;
+    REQUIRE(pool.init(4).has_value());
+    ResponseBodyChain chain;
+    REQUIRE(chain.reserve_tail(pool));
+    const auto capacity = chain.write_avail(pool);
+    REQUIRE(capacity > 0);
+    auto* const original_tail = chain.tail;
+    const auto original_available = pool.available();
+    chain.tail->len = UINT32_MAX;
+    CHECK_LT(chain.write_avail(pool), 0);
+    const u8 byte = 0x5a;
+    CHECK_FALSE(chain.append(pool, &byte, 1));
+    CHECK_FALSE(chain.reserve_tail(pool));
+    CHECK_EQ(chain.tail, original_tail);
+    CHECK_EQ(chain.size, 0);
+    CHECK_EQ(pool.available(), original_available);
+    chain.tail->len = 0;
+    CHECK_EQ(chain.write_avail(pool), capacity);
+    chain.release();
+    pool.destroy();
+}
+
 TEST(response_body_chain, rejected_direct_write_preserves_logical_and_physical_extents) {
     SlicePool pool;
     REQUIRE(pool.init(4).has_value());
@@ -1352,7 +1753,7 @@ TEST(response_body_chain, rejected_direct_write_preserves_logical_and_physical_e
     const u32 kRoom = chain.write_avail(pool);
     auto* first = chain.tail;
     u8* first_bytes = chain.write_ptr(pool);
-    chain.commit(kRoom);
+    REQUIRE(chain.commit(kRoom));
     REQUIRE(chain.reserve_tail(pool));
     u8* dst = chain.write_ptr(pool);
     const u32 kCapacity = chain.write_avail(pool);
@@ -1377,7 +1778,7 @@ TEST(response_body_chain, direct_dirty_extent_resets_when_tail_changes) {
     u8* dst = chain.write_ptr(pool);
     __builtin_memset(dst, 0xE7, 1);
     REQUIRE(chain.record_direct_write(chain.tail, dst, 1, pool));
-    chain.commit(1);
+    REQUIRE(chain.commit(1));
     REQUIRE(chain.append(pool, prefix, sizeof(prefix) - 1u));
     REQUIRE(chain.append(pool, prefix, 1));
     REQUIRE(chain.tail != nullptr);
@@ -1457,5 +1858,26 @@ TEST(response_body_chain, tls_threshold_keeps_short_bodies_in_slices) {
     CHECK_EQ(offset, sizeof(body));
     CHECK_EQ(pool.bulk_available(), kTestBulk);
     chain.release();
+    pool.destroy();
+}
+
+TEST(slab_pool, rejects_misaligned_and_foreign_pointers_before_freeing) {
+    using Pool = SlabPool<u64, 4>;
+    Pool pool;
+    REQUIRE(pool.init().has_value());
+    u64* slot = pool.alloc();
+    REQUIRE(slot != nullptr);
+    CHECK_EQ(pool.index_of(slot), 3u);
+
+    auto* misaligned = reinterpret_cast<u64*>(reinterpret_cast<u8*>(slot) + 1);
+    u64 foreign = 0;
+    CHECK_EQ(pool.index_of(misaligned), Pool::kInvalidIndex);
+    CHECK_EQ(pool.index_of(&foreign), Pool::kInvalidIndex);
+    pool.free(misaligned);
+    pool.free(&foreign);
+    CHECK_EQ(pool.in_use(), 1u);
+
+    pool.free(slot);
+    CHECK_EQ(pool.in_use(), 0u);
     pool.destroy();
 }

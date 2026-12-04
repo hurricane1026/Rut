@@ -124,7 +124,11 @@ TEST(ws_bulk, default_storage_remains_ordinary_and_invalid_limits_do_not_allocat
 }
 
 TEST(ws_bulk, complete_payloads_span_io_slices_in_both_directions_without_truncation) {
-    for (u32 size : {65536u, kWsMaxMessageCapacity}) {
+    const i64 kSizes[] = {65536, kWsMaxMessageCapacity};
+    for (i64 logical_size : kSizes) {
+        range_int<1, kWsMaxMessageCapacity + 1> bounded_size;
+        REQUIRE(bounded_size.try_set(logical_size));
+        const u32 size = bounded_size.to<u32>();
         for (bool client : {false, true}) {
             for (bool binary : {false, true}) {
                 for (bool dynamic : {false, true}) {
@@ -155,11 +159,11 @@ TEST(ws_bulk, complete_payloads_span_io_slices_in_both_directions_without_trunca
                     inspector.forward_text.source =
                         dynamic ? WsTextSource::Dynamic : WsTextSource::Literal;
                     Probe probe{&owner.conn, &payload, kOpcode, client, dynamic};
-                    u32 offset = 0, produced = 0;
+                    i64 offset = 0, produced = 0;
                     while (offset < wire.size()) {
                         const u32 kRemaining = static_cast<u32>(wire.size()) - offset;
                         const u32 kTake = kRemaining > 8191u ? 8191u : kRemaining;
-                        u32 consumed = 0;
+                        i64 consumed = 0;
                         const auto kStatus = ws_inspect(inspector,
                                                         wire.data() + offset,
                                                         kTake,

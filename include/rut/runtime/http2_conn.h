@@ -53,7 +53,7 @@ void h2_clear_outbound(Http2Conn& h2);
 
 // Result of feeding a chunk of inbound bytes.
 struct Http2Result {
-    u32 consumed;  // inbound bytes consumed (whole frames + preface only)
+    i64 consumed;  // inbound bytes consumed (whole frames + preface only)
     bool close;    // connection error or GOAWAY emitted — flush out, then close
 };
 
@@ -62,9 +62,9 @@ struct Http2Result {
 // trivial constructibility — can snapshot matched route params inline.
 struct H2RouteParam {
     const char* name;
-    u32 name_len;
+    i64 name_len;
     const char* value;
-    u32 value_len;
+    i64 value_len;
 };
 
 struct Http2Conn {
@@ -77,15 +77,22 @@ struct Http2Conn {
     // points into engine scratch valid only for the call.
     using OnHeaders = void (*)(void* ctx,
                                Http2Conn& c,
-                               u32 stream_id,
+                               Http2WireStreamId stream_id,
                                const hpack::Header* headers,
-                               u32 nheaders,
+                               i64 nheaders,
                                bool end_stream);
     // Delivered per DATA frame (may be called multiple times per stream).
-    using OnData =
-        void (*)(void* ctx, Http2Conn& c, u32 stream_id, const u8* data, u32 len, bool end_stream);
+    using OnData = void (*)(void* ctx,
+                            Http2Conn& c,
+                            Http2WireStreamId stream_id,
+                            const u8* data,
+                            i64 len,
+                            bool end_stream);
     // Delivered when a stream is reset by the peer (RST_STREAM).
-    using OnReset = void (*)(void* ctx, Http2Conn& c, u32 stream_id, Http2Error error);
+    using OnReset = void (*)(void* ctx,
+                             Http2Conn& c,
+                             Http2WireStreamId stream_id,
+                             Http2Error error);
 
     GrpcProxyState grpc;
 
@@ -100,6 +107,7 @@ struct Http2Conn {
     bool peer_goaway;
     u32 peer_last_stream;
     u32 conn_recv_credit;
+    bool recv_credit_failed;  // A callback could not return credit for discarded DATA.
 
     hpack::DynamicTable hpack_dec;
     hpack::Encoder hpack_enc;  // response-side encoder (dynamic indexing)
@@ -131,10 +139,10 @@ struct Http2Conn {
     static constexpr u32 kBodySynthCap = 16384;
     u32 pending_stream;
     bool pending_is_head;
-    u32 pending_body_start;
-    u32 pending_synth_len;
-    u32 pending_body_len;
-    u32 pending_content_length;
+    i64 pending_body_start;
+    i64 pending_synth_len;
+    i64 pending_body_len;
+    i64 pending_content_length;
     bool pending_has_content_length;
     bool pending_buffer_body;
     bool pending_request_forwardable;
@@ -215,7 +223,7 @@ struct Http2Conn {
     bool async_request_stream_open;
     bool async_request_forwardable;
     bool async_request_has_content_length;
-    u32 async_request_content_length;
+    i64 async_request_content_length;
     u32 async_timer_ms;
     jit::HandlerFn async_fn;
     u16 async_state;
@@ -260,18 +268,19 @@ struct Http2Conn {
     void init();
     // HTTP/2 prior-knowledge client. Caller writes the preface + our SETTINGS.
     void init_client();
-    Http2Stream* open_stream(u32 id);
+    [[nodiscard]] Http2Stream* open_stream(Http2WireStreamId id);
     // Return previously delivered DATA credit. False on double-consume/overflow.
-    bool consume_data(u32 stream_id, u32 len);
+    [[nodiscard]] bool consume_data(Http2WireStreamId stream_id, i64 len);
 
     // Consume as many complete frames (and the preface) as `in` holds, writing
     // any required control frames into out[0..out_cap). Partial trailing frames
     // are left unconsumed for the next call. On a connection error a GOAWAY is
     // written and close=true is returned.
-    Http2Result process(const u8* in, u32 len, u8* out, u32 out_cap, u32* out_written);
+    [[nodiscard]] Http2Result process(
+        const u8* in, i64 len, u8* out, i64 out_cap, i64* out_written);
 
     // Look up a stream by id, or null.
-    Http2Stream* find_stream(u32 id);
+    [[nodiscard]] Http2Stream* find_stream(Http2WireStreamId id);
 };
 
 // --- Response serialization (stateless; encoder never indexes) ---
@@ -280,46 +289,51 @@ struct Http2Conn {
 // (we never split header blocks) and END_STREAM when end_stream. out must hold
 // kFrameHeaderSize + encoded header bytes. Returns octets written, or 0 if the
 // encoded block would exceed out_cap.
-u32 http2_write_headers(
-    u8* out, u32 out_cap, u32 stream_id, const hpack::Header* hs, u32 n, bool end_stream);
+[[nodiscard]] i64 http2_write_headers(u8* out,
+                                      i64 out_cap,
+                                      Http2WireStreamId stream_id,
+                                      const hpack::Header* hs,
+                                      i64 n,
+                                      bool end_stream);
 
-// Write a DATA frame for data[0..len) on stream_id into out (must hold
-// kFrameHeaderSize + len). Returns octets written.
-u32 http2_write_data(u8* out, u32 stream_id, const u8* data, u32 len, bool end_stream);
+// Write a DATA frame into the bounded output span. Returns octets written,
+// or 0 if the input length or output capacity is invalid.
+[[nodiscard]] i64 http2_write_data(
+    u8* out, i64 out_cap, Http2WireStreamId stream_id, const u8* data, i64 len, bool end_stream);
 
 // Serialize a complete response for stream_id into out using the connection's
 // dynamic-indexing encoder: a HEADERS frame (:status, the `nhdrs` caller-
 // supplied headers, plus content-length when there is a body), then a DATA frame
 // if body_len > 0. END_STREAM is set on the last frame. Returns total octets
 // written, or 0 if it would exceed out_cap.
-u32 http2_write_response(u8* out,
-                         u32 out_cap,
-                         hpack::Encoder& enc,
-                         u32 stream_id,
-                         u16 status,
-                         const hpack::Header* hdrs,
-                         u32 nhdrs,
-                         const u8* body,
-                         u32 body_len);
+[[nodiscard]] i64 http2_write_response(u8* out,
+                                       i64 out_cap,
+                                       hpack::Encoder& enc,
+                                       Http2WireStreamId stream_id,
+                                       u16 status,
+                                       const hpack::Header* hdrs,
+                                       i64 nhdrs,
+                                       const u8* body,
+                                       i64 body_len);
 
-u32 http2_write_response_headers(u8* out,
-                                 u32 out_cap,
-                                 hpack::Encoder& enc,
-                                 u32 stream_id,
-                                 u16 status,
-                                 const hpack::Header* hdrs,
-                                 u32 nhdrs,
-                                 u32 body_len,
-                                 bool end_stream);
+[[nodiscard]] i64 http2_write_response_headers(u8* out,
+                                               i64 out_cap,
+                                               hpack::Encoder& enc,
+                                               Http2WireStreamId stream_id,
+                                               u16 status,
+                                               const hpack::Header* hdrs,
+                                               i64 nhdrs,
+                                               i64 body_len,
+                                               bool end_stream);
 
-u32 http2_write_head_response_headers(u8* out,
-                                      u32 out_cap,
-                                      hpack::Encoder& enc,
-                                      u32 stream_id,
-                                      u16 status,
-                                      const hpack::Header* hdrs,
-                                      u32 nhdrs,
-                                      u32 representation_length);
+[[nodiscard]] i64 http2_write_head_response_headers(u8* out,
+                                                    i64 out_cap,
+                                                    hpack::Encoder& enc,
+                                                    Http2WireStreamId stream_id,
+                                                    u16 status,
+                                                    const hpack::Header* hdrs,
+                                                    i64 nhdrs,
+                                                    i64 representation_length);
 
 // --- Request bridge ---
 
@@ -335,9 +349,9 @@ u32 http2_write_head_response_headers(u8* out,
 // or more headers than ParsedRequest holds).
 // Extended CONNECT is accepted only when an explicit protocol output is supplied.
 // Callers must additionally check local SETTINGS negotiation and END_STREAM.
-bool h2_headers_to_request(const hpack::Header* hs,
-                           u32 n,
-                           ParsedRequest* req,
-                           Str* protocol = nullptr);
+[[nodiscard]] bool h2_headers_to_request(const hpack::Header* hs,
+                                         i64 n,
+                                         ParsedRequest* req,
+                                         Str* protocol = nullptr);
 
 }  // namespace rut

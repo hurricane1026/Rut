@@ -1,5 +1,7 @@
 #pragma once
 
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 #include <time.h>
@@ -11,32 +13,42 @@ namespace rut {
 // request has P(close) = elapsed / drain_period. This spreads connection
 // teardown over time instead of thundering-herd close.
 struct DrainConfig {
-    u32 period_secs = 30;  // total drain window before force-close
+    i64 period_secs = 30;  // total drain window before force-close
 };
 
 // Monotonic clock — no syscall on modern Linux (vDSO).
-inline u64 monotonic_secs() {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return static_cast<u64>(ts.tv_sec);
+[[nodiscard]] inline u64 monotonic_secs() {
+    timespec ts{};
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return range_int(i64{ts.tv_sec}).max(range_int<0, 1>{}).to_u64();
 }
 
 // Drain probability: returns true if this connection should be closed.
 // Linear ramp: P = elapsed / period. At deadline, always true.
 // Uses a simple deterministic hash of conn_id + elapsed to avoid
 // needing a PRNG — cheap and good enough for drain distribution.
-inline bool should_drain_close(u32 conn_id, u64 drain_start, u64 now, u32 period_secs) {
-    if (period_secs == 0) return true;
+[[nodiscard]] inline bool should_drain_close(i64 conn_id,
+                                             u64 drain_start,
+                                             u64 now,
+                                             i64 period_secs) {
+    if (period_secs <= 0 || conn_id < 0) return true;
     u64 elapsed = 0;
-    (void)__builtin_sub_overflow(now, drain_start, &elapsed);
-    if (elapsed >= period_secs) return true;
+    if (sub_overflow(now, drain_start, &elapsed)) return true;
+    const u64 period = range_int{period_secs}.max(range_constant<0>()).to_u64();
+    if (elapsed >= period) return true;
 
-    // Hash conn_id to get a pseudo-random threshold in [0, period_secs).
-    // If threshold < elapsed, close this connection.
-    // This gives ~(elapsed/period) fraction of connections closing each tick.
-    u32 hash = conn_id * 2654435761u;  // Knuth multiplicative hash
-    u32 threshold = hash % period_secs;
-    return threshold < static_cast<u32>(elapsed);
+    // Preserve the established u32 distribution for all CLI periods. For wider
+    // internal durations, use the cache table's full-width multiply-mix shape.
+    const u64 owner = range_int{conn_id}.max(range_constant<0>()).to_u64();
+    u64 hash = wrapping_mul(owner, u64{2654435761u}) & UINT32_MAX;
+    if (period > UINT32_MAX) {
+        hash = wrapping_mul(owner ^ u64{0x9E3779B97F4A7C15ull}, u64{0x9E3779B97F4A7C15ull});
+        hash ^= hash >> 29;
+        hash = wrapping_mul(hash, u64{0xBF58476D1CE4E5B9ull});
+        hash ^= hash >> 32;
+    }
+    const u64 threshold = hash % period;
+    return threshold < elapsed;
 }
 
 }  // namespace rut

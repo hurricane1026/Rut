@@ -49,6 +49,31 @@ jobs:
         run: |
           python3 -m unittest discover -s tests -p 'test_ci_*.py'
           bash -n scripts/check_parse_integer_arch.sh
+      - name: Check explicit 32-bit integer types
+        env:
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          WIDTH_MIGRATION_BASE: 2fed172d19379923198cc3d431b86eba8e91a820
+        run: |
+          width_base=HEAD
+          if [[ -n "$EVENT_BASE" && ! "$EVENT_BASE" =~ ^0+$ ]]; then
+            if ! git cat-file -e "$EVENT_BASE^{commit}"; then
+              git fetch --no-tags origin "$EVENT_BASE"
+            fi
+            width_base=$(git merge-base HEAD "$EVENT_BASE")
+          fi
+          width_args=(--base "$width_base")
+          # During rollout, also exclude pre-gate PR lines when main has moved separately.
+          if git merge-base --is-ancestor "$WIDTH_MIGRATION_BASE" HEAD 2>/dev/null &&
+             ! git merge-base --is-ancestor "$WIDTH_MIGRATION_BASE" "$width_base"; then
+            width_args+=(--base "$WIDTH_MIGRATION_BASE")
+          fi
+          python3 scripts/check_32bit_types.py "${width_args[@]}" --inventory fixed-width-32-types.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fixed-width-32-types
+          path: fixed-width-32-types.jsonl
+          if-no-files-found: ignore
       - name: Select validation scope
         id: scope
         env:
@@ -96,10 +121,7 @@ jobs:
           submodules: recursive
       - name: Install tools
         run: |
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
-          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | \
-            sudo tee /etc/apt/sources.list.d/llvm.list
-          sudo apt-get update
+          bash scripts/setup_llvm_apt.sh
           sudo apt-get install -y clang-22 clang-tidy-22 llvm-22-dev cmake ninja-build libboost-dev ragel
           clang-22 --version
           clang-tidy-22 --version
@@ -270,17 +292,193 @@ jobs:
             -lclang-cpp $(llvm-config-22 --ldflags --libs --system-libs) -o build/check_ring_iterator
           python3 scripts/check_ring_iterators.py build/check_ring_iterator build
           python3 scripts/check_runtime_arithmetic.py build --clang-query clang-query-22 --clang-check clang-check-22 --inventory runtime-arithmetic.txt
-      - name: Check unsigned to signed 64-bit conversions
+      - name: Check integer ranges, explicit i64 conversions, and API style
         if: matrix.compiler == 'clang' && matrix.shard == 1
+        env:
+          OVERFLOW_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PARAMETER_PREVIOUS_HEAD: ${{ github.event_name == 'pull_request' && github.event.before || '' }}
+          # Inventory legacy casts and declarations from before their enforcement began.
+          CAST_MIGRATION_BASE: 06e2acde2868e36ddb0e1c859b9aca7bd94a715b
+          FUNCTIONAL_CAST_MIGRATION_BASE: f3f727b3f88336fb0cf15a6d61e4b35dea5e6b8a
+          NODISCARD_MIGRATION_BASE: e8792155336985c02140a586c6c39ea14a0acb77
+          # Inventory existing u32 buffer arithmetic while enforcing subsequent changes.
+          SIGNED_BUFFER_MIGRATION_BASE: 54c64e69b2f22c45484b2bcaa71b6120577741a3
+          # Inventory existing arithmetic result conversions.
+          ARITHMETIC_NARROWING_MIGRATION_BASE: 89bffd947396acb31cec9f3b406426619ee8f91d
+          # Scan all compiled signatures and enforce declarations changed since this snapshot.
+          U32_PARAMETER_MIGRATION_BASE: 89bffd947396acb31cec9f3b406426619ee8f91d
+          # Inventory existing fields and enforce the AST policy on subsequent changes.
+          INTEGER_FIELD_MIGRATION_BASE: 3eb65b180fe5131ec1ad9f952f77993aeb098e77
         run: |
           clang++-22 $(llvm-config-22 --cxxflags) -std=c++17 -fPIC -shared scripts/clang/check_u64_to_i64.cc \
             -lclang-cpp $(llvm-config-22 --ldflags --libs --system-libs) -o build/check_u64_to_i64.so
-          python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so --clang clang-22
+          python3 scripts/test_str_bound_gate.py build/check_u64_to_i64.so --clang clang-22
+          python3 scripts/test_numeric_storage_gate.py build/check_u64_to_i64.so --clang clang-22
+          python3 scripts/test_functional_cast_gate.py build/check_u64_to_i64.so --clang clang-22
+          audit_args=()
+          if [[ -n "$OVERFLOW_BASE" && ! "$OVERFLOW_BASE" =~ ^0+$ ]]; then
+            if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
+              git fetch --unshallow --no-tags origin
+            fi
+            if ! git cat-file -e "$OVERFLOW_BASE^{commit}"; then
+              git fetch --no-tags origin "$OVERFLOW_BASE"
+            fi
+            audit_args+=(--overflow-base "$OVERFLOW_BASE")
+            audit_args+=(--u32-parameter-baseline-base "$OVERFLOW_BASE")
+            cast_base=$(git merge-base HEAD "$OVERFLOW_BASE")
+            nodiscard_base=$cast_base
+            signed_buffer_base=$cast_base
+            field_base=$cast_base
+            if git merge-base --is-ancestor "$field_base" "$INTEGER_FIELD_MIGRATION_BASE" 2>/dev/null &&
+               git merge-base --is-ancestor "$INTEGER_FIELD_MIGRATION_BASE" HEAD; then
+              field_base=$INTEGER_FIELD_MIGRATION_BASE
+            fi
+            audit_args+=(--32bit-field-base "$field_base")
+            if git merge-base --is-ancestor "$cast_base" "$CAST_MIGRATION_BASE" 2>/dev/null &&
+               git merge-base --is-ancestor "$CAST_MIGRATION_BASE" HEAD; then
+              cast_base=$CAST_MIGRATION_BASE
+            fi
+            audit_args+=(--cast-base "$cast_base")
+            functional_cast_base=$cast_base
+            if git merge-base --is-ancestor "$functional_cast_base" "$FUNCTIONAL_CAST_MIGRATION_BASE" 2>/dev/null &&
+               git merge-base --is-ancestor "$FUNCTIONAL_CAST_MIGRATION_BASE" HEAD; then
+              functional_cast_base=$FUNCTIONAL_CAST_MIGRATION_BASE
+            fi
+            audit_args+=(--functional-cast-base "$functional_cast_base")
+            if git merge-base --is-ancestor "$nodiscard_base" "$NODISCARD_MIGRATION_BASE" 2>/dev/null &&
+               git merge-base --is-ancestor "$NODISCARD_MIGRATION_BASE" HEAD; then
+              nodiscard_base=$NODISCARD_MIGRATION_BASE
+            fi
+            audit_args+=(--nodiscard-base "$nodiscard_base")
+            if git merge-base --is-ancestor "$signed_buffer_base" "$SIGNED_BUFFER_MIGRATION_BASE" 2>/dev/null &&
+               git merge-base --is-ancestor "$SIGNED_BUFFER_MIGRATION_BASE" HEAD; then
+              signed_buffer_base=$SIGNED_BUFFER_MIGRATION_BASE
+            fi
+            audit_args+=(--signed-buffer-base "$signed_buffer_base")
+            narrowing_base=$cast_base
+            if git merge-base --is-ancestor "$narrowing_base" "$ARITHMETIC_NARROWING_MIGRATION_BASE" 2>/dev/null && \
+               git merge-base --is-ancestor "$ARITHMETIC_NARROWING_MIGRATION_BASE" HEAD; then
+              narrowing_base=$ARITHMETIC_NARROWING_MIGRATION_BASE
+            fi
+            audit_args+=(--arithmetic-narrowing-base "$narrowing_base")
+            parameter_base=$cast_base
+            if git merge-base --is-ancestor "$parameter_base" "$U32_PARAMETER_MIGRATION_BASE" 2>/dev/null && \
+               git merge-base --is-ancestor "$U32_PARAMETER_MIGRATION_BASE" HEAD; then
+              parameter_base=$U32_PARAMETER_MIGRATION_BASE
+            fi
+            audit_args+=(--u32-parameter-base "$parameter_base")
+          fi
+          # A new baseline on a PR must already be monotone across PR pushes.
+          if [[ -n "$PARAMETER_PREVIOUS_HEAD" && "$PARAMETER_PREVIOUS_HEAD" != "$OVERFLOW_BASE" ]]; then
+            if ! git cat-file -e "$PARAMETER_PREVIOUS_HEAD^{commit}"; then
+              git fetch --no-tags origin "$PARAMETER_PREVIOUS_HEAD"
+            fi
+            audit_args+=(--u32-parameter-baseline-base "$PARAMETER_PREVIOUS_HEAD")
+          fi
+          python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so --clang clang-22 \
+            --arithmetic-inventory integer-arithmetic.txt --range-cast-inventory range-casts.txt \
+            --nodiscard-inventory nodiscard.txt --strict-bench-casts --cast-inventory explicit-casts.txt \
+            --explicit-i64-inventory explicit-i64-conversions.txt \
+            --diagnostic-inventory integer-policy-diagnostics.txt \
+            --signed-buffer-inventory unsigned-buffer-arithmetic.jsonl \
+            --strict-signed-buffer-function rut::materialize_general_target_transform \
+            --strict-signed-buffer-function rut::materialize_request_target_transform \
+            --strict-signed-buffer-function rut::build_redirect_response \
+            --strict-signed-buffer-function rut::stage_redirect_response \
+            --u32-parameter-inventory unsigned-32-parameters.jsonl \
+            --32bit-field-inventory 32bit-fields.jsonl \
+            --strict-32bit-fields-in src/runtime/ws_extensions.cc \
+            --u32-parameter-coverage unsigned-32-parameter-coverage.json \
+            --u32-parameter-baseline scripts/clang/u32-parameter-baseline.json \
+            --require-u32-parameter-baseline-coverage \
+            --require-u32-parameter-source-coverage \
+            --u32-parameter-other-platform include/rut/runtime/kqueue_backend.h \
+            --u32-parameter-other-platform include/rut/runtime/kqueue_event_loop.h \
+            --u32-parameter-other-platform src/runtime/kqueue_backend.cc \
+            --write-u32-parameter-baseline unsigned-32-parameter-identities.json \
+            --scan-http-simd-variants \
+            --scan-ebpf-plan \
+            --scan-header include/rut/runtime/debug.h \
+            --scan-header include/rut/runtime/ebpf_handoff.h \
+            --scan-header include/rut/harness/replay_driver.h \
+            --strict-u32-parameters-in src/runtime/http_cache.cc \
+            --strict-u32-parameters-in include/rut/runtime/http_cache.h \
+            --strict-u32-parameters-in include/rut/runtime/cache_table.h \
+            --strict-u32-parameters-in include/rut/runtime/http_cache_connection.h \
+            --strict-u32-parameters-in src/runtime/memory_http_cache_store.cc \
+            --strict-u32-parameters-in include/rut/runtime/memory_http_cache_store.h \
+            --strict-u32-parameters-in include/rut/runtime/buffered_send_vector.h \
+            --strict-u32-parameters-in include/rut/runtime/response_body_chain.h \
+            --strict-u32-parameters-in src/runtime/response_body_chain.cc \
+            --strict-u32-parameters-in include/rut/common/types.h \
+            --strict-u32-parameters-in include/rut/common/range_int.h \
+            --strict-u32-parameters-in src/runtime/hpack.cc \
+            --strict-u32-parameters-in include/rut/runtime/hpack.h \
+            --strict-u32-parameters-in src/runtime/http2_conn.cc \
+            --strict-u32-parameters-in include/rut/runtime/http2_conn.h \
+            --strict-u32-parameters-in src/runtime/http2_frame.cc \
+            --strict-u32-parameters-in include/rut/runtime/http2_frame.h \
+            --strict-u32-parameters-in include/rut/common/byte_span.h \
+            --strict-u32-parameters-in include/rut/common/strict_local_response.h \
+            --strict-u32-parameters-in include/rut/runtime/callbacks_h2.h \
+            --strict-u32-parameters-in include/rut/runtime/slice_pool.h \
+            --strict-u32-parameters-in include/rut/runtime/ws_h2.h \
+            --strict-u32-parameters-in src/runtime/ws_h2.cc \
+            --strict-u32-parameters-in include/rut/runtime/http_parser.h \
+            --strict-u32-parameters-in src/runtime/http_parser.cc \
+            --strict-u32-parameters-in include/rut/runtime/debug.h \
+            --strict-u32-parameters-in include/rut/runtime/ebpf_handoff.h \
+            --strict-u32-parameters-in include/rut/harness/replay_driver.h \
+            --strict-u32-parameters-in include/rut/runtime/crypto_c.h \
+            --strict-u32-parameters-in src/runtime/dns.cc \
+            --strict-u32-parameters-in include/rut/runtime/https_fetch.h \
+            --strict-u32-parameters-in src/runtime/https_fetch.cc \
+            --strict-u32-parameters-in include/rut/common/ebpf_handoff_bytecode.h \
+            --strict-u32-parameters-in include/rut/runtime/chunked_parser.h \
+            --strict-u32-parameters-in src/runtime/chunked_parser.cc \
+            --strict-u32-parameters-in include/rut/runtime/ws_handshake.h \
+            --strict-u32-parameters-in src/runtime/ws_handshake.cc \
+            --strict-u32-parameters-in src/runtime/ws_terminate.cc \
+            --strict-u32-parameters-in include/rut/runtime/yield_heap.h \
+            --strict-u32-parameters-in include/rut/runtime/timer_control.h \
+            --strict-u32-parameters-in include/rut/compiler/node_pool.h \
+            --strict-u32-parameters-in include/rut/runtime/collected_values.h \
+            --strict-u32-parameters-in include/rut/runtime/drain.h \
+            --strict-u32-parameters-in src/compiler/lower_rir.cc \
+            --strict-u32-parameters-in include/rut/compiler/ebpf_plan.h \
+            --strict-u32-parameters-in src/compiler/ebpf_plan.cc \
+            --strict-u32-parameters-in include/rut/runtime/simd/simd.h \
+            --strict-u32-parameters-in src/runtime/simd/simd.h \
+            --strict-u32-parameters-in src/runtime/simd/char_tables.h \
+            --strict-u32-parameters-in src/runtime/simd/scalar.cc \
+            --strict-u32-parameters-in src/runtime/simd/sse2.cc \
+            --strict-u32-parameters-in src/runtime/simd/avx2.cc \
+            --strict-u32-parameters-in src/runtime/simd/avx512.cc \
+            --strict-u32-parameters-in src/runtime/simd/neon.cc \
+            --strict-u32-parameters-in src/runtime/simd/sve.cc \
+            "${audit_args[@]}"
+      - name: Compare range_int code generation with native integers
+        if: matrix.compiler == 'clang' && matrix.shard == 1
+        run: |
+          python3 scripts/check_range_int_codegen.py --compiler clang++-22
+          python3 scripts/check_range_int_codegen.py --compiler clang++-22 --target aarch64-linux-gnu
       - uses: actions/upload-artifact@v4
         if: always() && matrix.compiler == 'clang' && matrix.shard == 1
         with:
           name: runtime-arithmetic-${{ matrix.build_type }}
-          path: runtime-arithmetic.txt
+          path: |
+            runtime-arithmetic.txt
+            integer-arithmetic.txt
+            range-casts.txt
+            explicit-casts.txt
+            explicit-i64-conversions.txt
+            integer-policy-diagnostics.txt
+            unsigned-buffer-arithmetic.jsonl
+            unsigned-32-parameters.jsonl
+            32bit-fields.jsonl
+            unsigned-32-parameter-coverage.json
+            unsigned-32-parameter-identities.json
+            nodiscard.txt
           if-no-files-found: ignore
 
       # Publish immediately after building so long-running tests do not delay
@@ -854,11 +1052,8 @@ jobs:
       - uses: actions/checkout@v6
       - name: Install compiler
         run: |
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
-          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | \
-            sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
           if ! command -v clang++-22 >/dev/null || ! clang++-22 --version >/dev/null; then
-            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+            bash scripts/setup_llvm_apt.sh
             sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends clang-22
           fi
           clang++-22 --version

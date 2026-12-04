@@ -13,14 +13,15 @@ struct WsH2Session;
 // opaque (including compressed protobuf messages and binary metadata). Queue
 // capacities match the advertised stream window; credit is returned on drain.
 struct GrpcExchange {
-    static constexpr u32 kWindow = 65535;
+    static constexpr i64 kWindow = 65535;
     static constexpr u32 kHeaders = 16384;
     static constexpr u32 kMaxResponseMutations = 16;
+    using MutationByteCount = range_int<0, __int128_t{kHeaders} + 1>;
     struct ResponseMutation {
-        u16 name_offset;
-        u16 name_len;
-        u16 value_offset;
-        u16 value_len;
+        MutationByteCount name_offset;
+        MutationByteCount name_len;
+        MutationByteCount value_offset;
+        MutationByteCount value_len;
         u8 mode;
     };
     ConnectionBase* downstream;
@@ -38,7 +39,7 @@ struct GrpcExchange {
     u32 ws_offers_len;
     u64 deadline_us;
     u64 request_bytes;
-    u32 expected_request_bytes;
+    i64 expected_request_bytes;
     bool has_request_length;
     bool request_end;
     bool request_headers_sent;
@@ -50,16 +51,16 @@ struct GrpcExchange {
     u32* backend_active;
     bool slot_held;
     u16 upstream_id;
-    u32 upload_len;
-    u32 download_len;
+    i64 upload_len;
+    i64 download_len;
     u64 response_bytes;
-    u32 expected_response_bytes;
-    u32 request_headers_len;
+    i64 expected_response_bytes;
+    i64 request_headers_len;
     u32 request_trailers_len;
-    u32 response_headers_len;
+    i64 response_headers_len;
     u32 response_trailers_len;
     bool has_response_length;
-    u32 response_mutation_bytes;
+    MutationByteCount response_mutation_bytes;
     u8 response_mutation_count;
     bool response_mutation_overflow;
     ResponseMutation response_mutations[kMaxResponseMutations];
@@ -91,27 +92,50 @@ struct GrpcExchange {
         backend_active = nullptr;
         slot_held = false;
         upstream_id = 0;
-        upload_len = download_len = response_bytes = expected_response_bytes = 0;
+        upload_len = download_len = 0;
+        response_bytes = 0;
+        expected_response_bytes = 0;
         request_headers_len = request_trailers_len = 0;
         response_headers_len = response_trailers_len = 0;
         has_response_length = false;
-        response_mutation_bytes = 0;
+        response_mutation_bytes = {};
         response_mutation_count = 0;
         response_mutation_overflow = false;
     }
 };
 
+[[nodiscard]] inline bool grpc_pop(u8* buf, i64* len, i64 n) {
+    if (!len) return false;
+    range_int<0, GrpcExchange::kWindow + 1> available;
+    range_int<0> consumed;
+    if (!available.try_set(*len) || !consumed.try_set(n) || consumed.value() > available.value())
+        return false;
+    const auto remaining = (available - consumed).max(range_constant<0>());
+    if (remaining.value()) __builtin_memmove(buf, buf + consumed.index(), remaining.to_u64());
+    *len = remaining.value();
+    return true;
+}
+
 // The same bounded index belongs to downstream and upstream HTTP/2 sessions.
 // Only upstream sessions join the shard-local pool; mappings keep stream IDs
 // independent on the two hops, allowing multiple downstream clients to share it.
 struct GrpcProxyState {
+    static constexpr i64 kStreamSlots = 64;
+    using Slot = range_int<0, kStreamSlots>;
+
     TlsClientContext client_tls;
     bool tls_verified;
-    GrpcExchange* streams[64];
+    GrpcExchange* streams[kStreamSlots];
     ConnectionBase* pool_next;
     u32 active;
-    u32 cursor;
-    u32 control_len;
+
+private:
+    i64 cursor;
+
+public:
+    [[nodiscard]] bool read_cursor(Slot* out) const { return out && out->try_set(cursor); }
+    void set_cursor(Slot value) { cursor = value.value(); }
+    i64 control_len;
     u32 pending_cancel_count;
     // At most 64 header-sent streams can be awaiting cancellation.
     u32 pending_cancels[64];
@@ -134,7 +158,9 @@ struct GrpcProxyState {
         tls_verified = false;
         for (auto& stream : streams) stream = nullptr;
         pool_next = nullptr;
-        active = cursor = control_len = pending_cancel_count = 0;
+        active = pending_cancel_count = 0;
+        control_len = 0;
+        set_cursor(Slot{});
         connected_at_us = idle_since_us = timer_deadline_us = 0;
         upstream = connecting = busy = preface_sent = session_failure_recorded = false;
         websocket_http1 = websocket_http1_downstream = false;

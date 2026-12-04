@@ -26,10 +26,9 @@ inline void set_detail(HarnessResult& result, const char* detail) {
     result.detail[i] = '\0';
 }
 
-inline bool publish_replay_result(const HarnessSpec& spec,
-                                  HarnessResult& result,
-                                  u32 sequence,
-                                  const ReplayResult& replay) {
+[[nodiscard]] inline bool publish_replay_result(const HarnessSpec& spec,
+                                                HarnessResult& result,
+                                                const ReplayResult& replay) {
     if (result.semantic_events >= spec.limits.max_semantic_events) {
         result.outcome = Outcome::Failed;
         result.has_reached_limit = true;
@@ -41,7 +40,7 @@ inline bool publish_replay_result(const HarnessSpec& spec,
     Observation event{};
     event.kind = ObservationKind::ResponseProduced;
     event.phase = Phase::Observe;
-    event.sequence = sequence;
+    event.sequence = result.semantic_events;
     event.value0 = replay.expected_status;
     event.value1 = replay.actual_status;
     event.label = replay.replayed ? Str{"replayed", 8}
@@ -131,7 +130,7 @@ ReplayItemResult drive_replay_one(Loop& loop,
     }
     out.harness.outcome = detail::replay_outcome(out.replay);
     out.harness.phase = Phase::Observe;
-    if (!detail::publish_replay_result(spec, out.harness, 0, out.replay)) {
+    if (!detail::publish_replay_result(spec, out.harness, out.replay)) {
         out.harness.cleanup = CleanupOutcome::Clean;
         return out;
     }
@@ -219,7 +218,7 @@ ReplayDriverResult drive_replay_file(Loop& loop, ReplayReader& reader, const Har
         }
         out.harness.backend_completions += replay.backend_completions;
 
-        if (!detail::publish_replay_result(spec, out.harness, out.replay.total - 1, replay)) {
+        if (!detail::publish_replay_result(spec, out.harness, replay)) {
             stopped_by_observer = !out.harness.has_reached_limit;
             break;
         }
