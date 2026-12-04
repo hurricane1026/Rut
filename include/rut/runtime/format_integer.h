@@ -17,6 +17,24 @@ inline constexpr u32 kFormatIntegerBufferSize = [] {
     return size;
 }();
 
+inline constexpr i64 kWideFormatIntegerBufferSize = 40;
+
+[[nodiscard]] inline Str format_integer_wide(__int128 value,
+                                             char (&buffer)[kWideFormatIntegerBufferSize]) {
+    const bool negative = value < 0;
+    unsigned __int128 magnitude = static_cast<unsigned __int128>(value);
+    if (negative) magnitude = 0 - magnitude;
+    char* cursor = buffer + sizeof(buffer);
+    do {
+        *--cursor = static_cast<char>('0' + magnitude % 10);
+        magnitude /= 10;
+    } while (magnitude != 0);
+    if (negative) *--cursor = '-';
+    StrLength length;
+    if (!length.try_set(buffer + sizeof(buffer) - cursor)) return {};
+    return {cursor, length};
+}
+
 // Canonical signed decimal into caller-owned scratch: no allocation, NUL or
 // padding. The returned view occupies the tail of the buffer.
 [[nodiscard]] inline Str format_integer(i64 value, char (&buffer)[kFormatIntegerBufferSize]) {

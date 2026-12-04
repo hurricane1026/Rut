@@ -4594,7 +4594,7 @@ static FrontendResult<HirExpr> analyze_json_hir_value(const HirExpr& value,
     json::Op op;
     if (value.type == HirTypeKind::Str)
         op = json::Op::Quote;
-    else if (value.type == HirTypeKind::I32 || value.type == HirTypeKind::I64)
+    else if (integer_bits(value.type))
         op = json::Op::Integer;
     else if (value.type == HirTypeKind::Bool)
         op = json::Op::Boolean;
@@ -4669,7 +4669,7 @@ static FrontendResult<HirExpr> analyze_json_value(const AstExpr& ast,
     json::Op op;
     if (value->type == HirTypeKind::Str)
         op = json::Op::Quote;
-    else if (value->type == HirTypeKind::I32 || value->type == HirTypeKind::I64)
+    else if (integer_bits(value->type))
         op = json::Op::Integer;
     else if (value->type == HirTypeKind::Bool)
         op = json::Op::Boolean;
@@ -6764,8 +6764,10 @@ static FrontendResult<HirExpr> function_call_body(const HirFunction& fn,
     // Inspect the retained lexical body when deciding whether this helper has
     // resumable effects, so dead result values do not erase the operation.
     const bool kLexical = uses_lexical_values(route) || hir_has_resumable_call(fn.body) ||
+                          hir_requires_ordered_evaluation(fn.body) ||
                           (fn.lexical_body_index < fn.exprs.len &&
-                           hir_has_resumable_call(fn.exprs[fn.lexical_body_index]));
+                           (hir_has_resumable_call(fn.exprs[fn.lexical_body_index]) ||
+                            hir_requires_ordered_evaluation(fn.exprs[fn.lexical_body_index])));
     // Predicates, byte views and variant projections need the same shared
     // lexical initializers as records/tuples. Expanding their normalized guard
     // and slice graphs at every use makes bounded source codecs grow sharply.
@@ -6820,7 +6822,9 @@ static FrontendResult<HirExpr> function_call_body(const HirFunction& fn,
         case HirExprKind::Mul:
         case HirExprKind::Div:
         case HirExprKind::Mod:
+            return true;
         case HirExprKind::WidenI64:
+        case HirExprKind::IntegerCast:
         case HirExprKind::MaxInt:
         case HirExprKind::MinInt:
         case HirExprKind::Or:
@@ -21233,6 +21237,7 @@ static bool static_for_init_repeatable(const HirExpr& expr) {
         case HirExprKind::Div:
         case HirExprKind::Mod:
         case HirExprKind::WidenI64:
+        case HirExprKind::IntegerCast:
         case HirExprKind::MaxInt:
         case HirExprKind::MinInt:
         case HirExprKind::Or:
@@ -21256,6 +21261,14 @@ static bool static_for_init_repeatable(const HirExpr& expr) {
             break;
         default:
             return false;
+    }
+    if (expr.kind == HirExprKind::IntegerCast) {
+        if (!expr.lhs || !integer_bits(expr.lhs->type) || !integer_bits(expr.type)) return false;
+        const bool lossless = (unsigned_integer(expr.lhs->type) == unsigned_integer(expr.type) &&
+                               integer_bits(expr.lhs->type) <= integer_bits(expr.type)) ||
+                              (!unsigned_integer(expr.type) &&
+                               integer_bits(expr.lhs->type) < integer_bits(expr.type));
+        if (!lossless) return false;
     }
     if (expr.lhs != nullptr && !static_for_init_repeatable(*expr.lhs)) return false;
     if (expr.rhs != nullptr && !static_for_init_repeatable(*expr.rhs)) return false;

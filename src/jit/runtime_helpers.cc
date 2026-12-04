@@ -4420,3 +4420,12 @@ extern "C" [[nodiscard]] const char* rut_helper_bytes_concat(void* conn,
     const rut::RawStr raw{kText.ptr, kText.len.value()};
     return rut_helper_str_concat(conn, arena, &raw, 1, out_ptr, out_size);
 }
+
+[[nodiscard]] rut::u8 rut_helper_format_wide_int(
+    void* conn, void* arena, __int128 value, const char** out_ptr, rut::i64* out_size) {
+    if (!out_ptr || !out_size) return 0;
+    char buffer[rut::kWideFormatIntegerBufferSize];
+    const rut::Str text = rut::format_integer_wide(value, buffer);
+    const rut::RawStr raw{text.ptr, text.len.value()};
+    return rut_helper_str_concat(conn, arena, &raw, 1, out_ptr, out_size);
+}
