@@ -440,7 +440,9 @@ def main():
                         ROOT / 'scripts/clang/signed_buffer_arithmetic_cases.cc'], check=True)
     subprocess.run([args.clang, *load_plugin, *signed_buffer_check,
                     '-Xclang', '-plugin-arg-rut-signed-buffer-arithmetic', '-Xclang',
-                    'rut::strict_target_extent', '-Xclang', '-verify', '-I', ROOT / 'include',
+                    'rut::strict_target_extent',
+                    '-Xclang', '-plugin-arg-rut-signed-buffer-arithmetic', '-Xclang',
+                    'rut::strict_redirect_extent', '-Xclang', '-verify', '-I', ROOT / 'include',
                     '-std=c++23', ROOT / 'scripts/clang/strict_signed_buffer_cases.cc'], check=True)
     for function in args.strict_signed_buffer_function:
         signed_buffer_check += ['-Xclang', '-plugin-arg-rut-signed-buffer-arithmetic',

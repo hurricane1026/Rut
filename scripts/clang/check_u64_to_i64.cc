@@ -1927,6 +1927,24 @@ public:
         return true;
     }
 
+    bool VisitCXXOperatorCallExpr(const CXXOperatorCallExpr* call) {
+        const auto* method = dyn_cast_or_null<CXXMethodDecl>(call->getDirectCallee());
+        if (call->getOperator() != OO_Call || !method || !method->getParent()->isLambda() ||
+            call->getNumArgs() != method->getNumParams() + 1)
+            return true;
+        for (const auto* param : method->parameters()) {
+            const auto* argument = call->getArg(param->getFunctionScopeIndex() + 1);
+            if (!is_u32(param->getType()) || !is_u32(argument->IgnoreParenImpCasts()->getType()))
+                continue;
+            const auto source = scoped(argument);
+            if (!valid(source)) continue;
+            const auto destination =
+                ScopedStorage{method->getCanonicalDecl(), param->getCanonicalDecl(), nullptr};
+            scoped_inputs[destination].emplace_back(source, argument->getSourceRange());
+        }
+        return true;
+    }
+
     bool VisitCallExpr(const CallExpr* expr) {
         const auto* callee = expr->getDirectCallee();
         if (!callee || !callee->getIdentifier()) return true;

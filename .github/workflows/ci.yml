@@ -383,6 +383,8 @@ jobs:
             --signed-buffer-inventory unsigned-buffer-arithmetic.jsonl \
             --strict-signed-buffer-function rut::materialize_general_target_transform \
             --strict-signed-buffer-function rut::materialize_request_target_transform \
+            --strict-signed-buffer-function rut::build_redirect_response \
+            --strict-signed-buffer-function rut::stage_redirect_response \
             --u32-parameter-inventory unsigned-32-parameters.jsonl \
             --32bit-field-inventory 32bit-fields.jsonl \
             --strict-32bit-fields-in src/runtime/ws_extensions.cc \
