@@ -2270,7 +2270,7 @@ and supply a trusted expected value.
 
 Runnable example: [examples/uuid.rut](../examples/uuid.rut).
 
-`uuid() -> str?` generates 36 lowercase ASCII bytes using the OS CSPRNG (RFC 9562, version 4 and RFC variant). Handle entropy failure, missing request arena, shared-budget exhaustion and SlicePool exhaustion explicitly:
+`uuid() -> str?` generates 36 lowercase ASCII bytes using the OS CSPRNG (RFC 9562, version 4 and RFC variant). Handle entropy failure, missing usable arena, shared-budget exhaustion and SlicePool exhaustion explicitly:
 
 ```swift
 route GET "/id" {
@@ -2282,7 +2282,7 @@ route GET "/id" {
 
 Linux makes one nonblocking `getrandom` call; macOS uses `getentropy`. Failures, including short reads, return nil without fallback or retry. Each call is fresh; reusing a bound local preserves its value. Results use the existing request-owned JSON arena and share its 256 KiB used-byte budget (40 bytes per UUID after alignment). Views remain valid until request retirement/reset, and HTTP/2 local responses copy their body into stream-owned storage before that reset.
 
-The call must directly initialize a top-level route `let`, as above. Calls in `guard let`/`if let` expressions, inside helpers, and nested in larger expressions are rejected until single evaluation of fresh values is supported there. ID values already generated may be passed to ordinary helpers or forwarded using `req.set` or `req.add` after unwrapping. No arguments or implicit pipe stage are accepted. User functions/bindings named `uuid` shadow it. `wait` routes reject UUID calls. Timers and randomness inside `chain after` header effects are unsupported. Random UUIDs do not promise absolute uniqueness or ordered IDs. `randomBytes(n)` remains a target API, not an alias for `uuid()`.
+The call must directly initialize a top-level route `let`, as above. Calls in `guard let`/`if let` expressions, inside helpers, and nested in larger expressions are rejected until single evaluation of fresh values is supported there. ID values already generated may be passed to ordinary helpers or forwarded using `req.set` or `req.add` after unwrapping. No arguments or implicit pipe stage are accepted. User functions/bindings named `uuid` shadow it. `wait` routes reject UUID calls. Timers and randomness inside `chain after` header effects are unsupported. Random UUIDs do not promise absolute uniqueness or ordered IDs. `randomBytes(n)` is implemented separately with its own bounded byte-string contract.
 
 ## Math library (implemented)
 
@@ -2343,8 +2343,10 @@ jwt:     jwtDecode(tok, secret) -> Json? (HS256/384/512 verified claims;
          key, ttl:i32) -> str?; Crypto.issueJwtHs256WithIdAndScope wrapper;
          ⏳ other RS/ES algorithms and arbitrary-claims DSL jwtEncode
 crypto:  aesGcmEncrypt/Decrypt uuid()
-         randomBytes(n) -> str? (CSPRNG bytes, 1..4096 bytes, request-arena
-         owned; direct route-let initializer only, rejected in wait/timer)
+         randomBytes(n) -> str? (one unwrapped i32 length, 1..4096 CSPRNG
+         bytes; request-arena owned; nil on invalid bounds, missing usable arena,
+         budget/pool/entropy failure; direct top-level route-let initializer;
+         rejected in wait/timer/chain-after effects)
 encode:  base64 base64url hex urlEncode urlDecode htmlDecode unicodeNormalize
 time:    time.nowMicros() -> i64 (monotonic µs; latched per invocation — all
          uses in one request or message callback see the same value)

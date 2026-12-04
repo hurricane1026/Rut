@@ -5113,7 +5113,15 @@ aesGcmEncrypt(key, plaintext, nonce)        // [u8] — AES-256-GCM authenticate
 aesGcmDecrypt(key, ciphertext)              // error-capable decrypt + verify tag
 
 // --- Random ---
-randomBytes(n)                // [u8] — cryptographically secure random
+randomBytes(n)                // str? — 1..4096 CSPRNG bytes, request-owned
+// Requires one unwrapped i32 length and a direct top-level route-let initializer.
+// The optional is nil on invalid bounds, missing usable arena, exhausted
+// shared request budget, pool allocation failure, or entropy failure. Linux uses
+// one nonblocking getrandom call; macOS uses bounded getentropy chunks. There is
+// no time/PID/counter fallback, and failed attempts publish no partial value.
+// Wait routes, timer bodies, and response-time chain-after effects reject the call
+// because resumed evaluation could re-materialize a fresh value. The returned
+// view is request-owned and remains valid until request retirement/reset.
 uuid()                        // implemented: str? — RFC 9562 UUID v4
 // Explicit guard-let / fallback required: entropy/context/capacity failure is nil.
 // Linux uses one nonblocking getrandom(16) call; macOS uses getentropy(16).
