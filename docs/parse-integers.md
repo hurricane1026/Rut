@@ -1,8 +1,7 @@
 # Strict decimal integer parsing
 
 `parseInt(value) -> i32?` and `parseInt64(value) -> i64?` accept an unwrapped
-`str` or `Bytes`. No import is required. `parseInt64` produces an inferred `i64`;
-it does not add source-level `i64` annotations.
+`str` or `Bytes`. No import is required.
 
 | Input | `parseInt` | `parseInt64` |
 | --- | --- | --- |

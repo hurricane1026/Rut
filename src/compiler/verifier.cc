@@ -147,6 +147,9 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
             if (!valid_bytes_construction(*fn, inst))
                 return verify_fail(
                     summary, VerifyIssueCode::InvalidStringOperation, function_index, bi, ii);
+            if (!valid_integer_operation(*fn, inst))
+                return verify_fail(
+                    summary, VerifyIssueCode::InvalidIntegerOperation, function_index, bi, ii);
             if (!valid_integer_parse(*fn, inst))
                 return verify_fail(
                     summary, VerifyIssueCode::InvalidIntegerParse, function_index, bi, ii);

@@ -217,7 +217,8 @@ struct Parser {
     // Decode source integers once for expressions and bounded configuration
     // fields. Keep the original token text/span for diagnostics. Check before
     // multiplying so arbitrarily long inputs cannot wrap into a valid value.
-    static FrontendResult<u64> parse_integer_literal(const Token& token, u64 maximum) {
+    template <typename UInt>
+    static FrontendResult<UInt> parse_integer_literal(const Token& token, UInt maximum) {
         const Str kText = token.text;
         u32 radix = 10;
         i64 begin = 0;
@@ -229,7 +230,7 @@ struct Parser {
         }
         if (begin == kText.len.value() || kText.ptr[begin] == '_')
             return frontend_error(FrontendError::InvalidInteger, span_from(token), kText);
-        u64 value = 0;
+        UInt value = 0;
         for (i64 i = begin; i < kText.len.value(); ++i) {
             const char kC = kText.ptr[i];
             if (kC == '_') continue;
@@ -248,7 +249,7 @@ struct Parser {
     template <i64 Maximum>
     static FrontendResult<range_int<0, __int128_t{Maximum} + 1>> parse_integer_literal(
         const Token& token) {
-        auto parsed = parse_integer_literal(token, Maximum);
+        auto parsed = parse_integer_literal(token, u64{Maximum});
         if (!parsed) return core::make_unexpected(parsed.error());
         range_int<0, __int128_t{Maximum} + 1> bounded;
         if (!bounded.try_set(parsed.value()))
@@ -1178,17 +1179,7 @@ struct Parser {
                     return expr;
                 }
             }
-            // Literals accumulate to i64 (cap INT64_MAX); analyze types the
-            // result I32 when it fits i32, else I64 (oversized auto-widening).
-            auto parsed_value = parse_integer_literal(tok, u64{INT64_MAX});
-            if (!parsed_value) return core::make_unexpected(parsed_value.error());
-            range_int<0> value;
-            if (!value.try_set(parsed_value.value()))
-                return frontend_error(FrontendError::InvalidInteger, span_from(tok), tok.text);
-            expr.kind = AstExprKind::IntLit;
-            expr.int_value = value.value();
-            expr.span = span_from(tok);
-            return expr;
+            return integer_expression(tok, false, span_from(tok));
         }
         if (cur().type == TokenType::StringLit) {
             const Token tok = cur();
@@ -1632,20 +1623,31 @@ struct Parser {
         return true;
     }
 
-    // `-<intlit>` fusion shared by unary parsing and match-arm patterns. The
-    // caller has consumed the `-`; cur() must be the IntLit. The magnitude
-    // accumulates in u64 with cap 2^63 so INT64_MIN is representable.
+    static FrontendResult<AstExpr> integer_expression(const Token& token,
+                                                      bool negative,
+                                                      Span span) {
+        const auto sign_bit = __uint128_t{1} << 127;
+        auto magnitude = parse_integer_literal(token, negative ? sign_bit : sign_bit - 1);
+        if (!magnitude) return core::make_unexpected(magnitude.error());
+        const auto value = negative && magnitude.value() != 0
+                               ? -static_cast<__int128>(magnitude.value() - 1) - 1
+                               : static_cast<__int128>(magnitude.value());
+        AstExpr expr{};
+        expr.span = span;
+        if (value >= INT64_MIN && value <= INT64_MAX) {
+            expr.kind = AstExprKind::IntLit;
+            expr.int_value = static_cast<i64>(value);
+        } else {
+            expr.kind = AstExprKind::WideIntLit;
+            expr.wide_value.set(value);
+        }
+        return expr;
+    }
+
     FrontendResult<AstExpr> parse_fused_negative_int_lit(const Token& minus) {
         const Token tok = cur();
         pos++;
-        auto parsed_mag = parse_integer_literal(tok, 0x8000000000000000ull);
-        if (!parsed_mag) return core::make_unexpected(parsed_mag.error());
-        AstExpr lit{};
-        lit.kind = AstExprKind::IntLit;
-        if (!try_signed_magnitude(parsed_mag.value(), true, &lit.int_value))
-            return frontend_error(FrontendError::InvalidInteger, span_from(tok), tok.text);
-        lit.span = Span{minus.start, tok.end, minus.line, minus.col};
-        return lit;
+        return integer_expression(tok, true, Span{minus.start, tok.end, minus.line, minus.col});
     }
 
     // Match-arm pattern position: a negative int literal (`-1 => ...`) is a

@@ -17,6 +17,7 @@
 #include "rut/common/ws_message.h"
 #include "rut/compiler/ast.h"
 #include "rut/compiler/diagnostic.h"
+#include "rut/compiler/integer_type.h"
 #include "rut/compiler/node_pool.h"
 
 namespace rut {
@@ -142,6 +143,7 @@ enum class MirValueKind : u8 {
     Mul,
     Div,
     Mod,
+    IntegerCast,
     WidenI64,
     TimeNowMicros,
     TimeNowUnix,
@@ -203,6 +205,13 @@ enum class MirTypeKind : u8 {
     ByteSize,
     IP,
     Collected,
+    Int,
+    I8,
+    I16,
+    U8,
+    U16,
+    U32,
+    U64,
 };
 
 struct MirTypeShape {
@@ -286,6 +295,7 @@ struct MirValue {
     bool may_error = false;
     bool bool_value = false;
     i64 int_value = 0;
+    WideIntegerBits wide_value{};
     Str str_value{};
     Str msg{};
     u32 local_index = 0;

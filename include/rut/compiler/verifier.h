@@ -67,6 +67,7 @@ enum class VerifyIssueCode : u8 {
     InvalidPhi,
     InvalidBytesSubscript,
     InvalidIntegerParse,
+    InvalidIntegerOperation,
     InvalidCacheNotification,
 };
 
@@ -157,6 +158,22 @@ inline bool valid_bytes_construction(const Function& fn, const Instruction& inst
            result->kind == TypeKind::Optional && result->inner &&
            result->inner->kind == TypeKind::Str && !result->inner->inner &&
            !result->inner->struct_def;
+}
+
+inline bool valid_integer_operation(const Function& fn, const Instruction& inst) {
+    const bool constant = inst.op == Opcode::ConstInteger;
+    const bool cast = inst.op == Opcode::IntegerCast;
+    if (!constant && !cast && !(inst.op >= Opcode::Add && inst.op <= Opcode::MinInt)) return true;
+    if (inst.extra_operands || inst.operand_count != (constant ? 0u : cast ? 1u : 2u)) return false;
+    const auto kind = [&](ValueId id) {
+        const auto* type = fn.values && id.id < fn.value_count ? fn.values[id.id].type : nullptr;
+        return type && !type->inner && !type->struct_def ? type->kind : TypeKind::Void;
+    };
+    const auto target = kind(inst.result);
+    if (!integer_bits(target)) return false;
+    if (constant) return integer_fits(target, inst.imm.wide_val.value());
+    if (cast) return integer_bits(kind(inst.operands[0])) != 0;
+    return kind(inst.operands[0]) == target && kind(inst.operands[1]) == target;
 }
 
 inline bool valid_integer_parse(const Function& fn, const Instruction& inst) {
@@ -1162,10 +1179,8 @@ inline bool valid_persistent_scalar(const Function& fn, const Instruction& inst)
     const auto* type = fn.values[value.id].type;
     if (!type || type->inner || type->struct_def) return false;
     if (count) return type->kind == TypeKind::I32;
-    return inst.imm.i32_val >= static_cast<i32>(kPersistentLocalSlotBase) &&
-           inst.imm.i32_val < static_cast<i32>(kMaxJitHandlerSlots) &&
-           (type->kind == TypeKind::Bool || type->kind == TypeKind::I32 ||
-            type->kind == TypeKind::I64);
+    return inst.imm.i32_val >= 0 &&
+           persistent_scalar_fits(static_cast<u32>(inst.imm.i32_val), type->kind);
 }
 
 inline bool valid_dynamic_timer(const Function& fn, const Instruction& inst) {

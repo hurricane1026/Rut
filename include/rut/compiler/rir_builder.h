@@ -438,6 +438,25 @@ struct Builder {
         return vid;
     }
 
+    Result<ValueId> emit_integer(TypeKind kind, __int128 val, SourceLoc loc) {
+        if (!integer_fits(kind, val)) return err(RirError::InvalidState);
+        auto* ty = TRY(make_type(kind));
+        auto [inst, vid] = TRY(emit(Opcode::ConstInteger, ty, loc));
+        inst->imm.wide_val.set(val);
+        return vid;
+    }
+
+    Result<ValueId> emit_integer_cast(TypeKind kind, ValueId input, SourceLoc loc) {
+        if (!valid_val(input) || !integer_bits(kind) ||
+            !integer_bits(cur_func->values[input.id].type->kind))
+            return err(RirError::InvalidState);
+        auto* ty = TRY(make_type(kind));
+        auto [inst, vid] = TRY(emit(Opcode::IntegerCast, ty, loc));
+        inst->operands[0] = input;
+        inst->operand_count = 1;
+        return vid;
+    }
+
     Result<ValueId> emit_const_bool(bool val, SourceLoc loc = {}) {
         auto* ty = TRY(make_type(TypeKind::Bool));
         auto [inst, vid] = TRY(emit(Opcode::ConstBool, ty, loc));
@@ -685,9 +704,7 @@ struct Builder {
     }
 
     Result<ValueId> emit_ctx_load_scalar(u32 slot, TypeKind kind, SourceLoc loc = {}) {
-        if (slot < kPersistentLocalSlotBase || slot >= kMaxJitHandlerSlots ||
-            (kind != TypeKind::Bool && kind != TypeKind::I32 && kind != TypeKind::I64))
-            return err(RirError::InvalidState);
+        if (!persistent_scalar_fits(slot, kind)) return err(RirError::InvalidState);
         auto* ty = TRY(make_type(kind));
         auto [inst, value] = TRY(emit(Opcode::CtxLoadSlotScalar, ty, loc));
         inst->imm.i32_val = static_cast<i32>(slot);
@@ -695,9 +712,8 @@ struct Builder {
     }
 
     VoidResult emit_ctx_store_scalar(u32 slot, ValueId value, SourceLoc loc = {}) {
-        if (slot < kPersistentLocalSlotBase || slot >= kMaxJitHandlerSlots || !valid_val(value) ||
-            (!val_has_type(value, TypeKind::Bool) && !val_has_type(value, TypeKind::I32) &&
-             !val_has_type(value, TypeKind::I64)))
+        if (!valid_val(value) || !cur_func->values[value.id].type ||
+            !persistent_scalar_fits(slot, cur_func->values[value.id].type->kind))
             return err(RirError::InvalidState);
         auto result = TRY(emit(Opcode::CtxStoreSlotScalar, nullptr, loc));
         result.inst->imm.i32_val = static_cast<i32>(slot);
@@ -1228,8 +1244,7 @@ struct Builder {
         if (cmp_op != Opcode::CmpEq && cmp_op != Opcode::CmpNe) {
             if (!lhs_ty) return err(RirError::InvalidState);
             auto k = lhs_ty->kind;
-            bool orderable = k == TypeKind::I32 || k == TypeKind::I64 || k == TypeKind::U32 ||
-                             k == TypeKind::U64 || k == TypeKind::F64 || k == TypeKind::ByteSize ||
+            bool orderable = integer_bits(k) || k == TypeKind::F64 || k == TypeKind::ByteSize ||
                              k == TypeKind::Duration || k == TypeKind::Time ||
                              k == TypeKind::StatusCode || k == TypeKind::Str;
             if (!orderable) return err(RirError::InvalidState);
@@ -1260,12 +1275,9 @@ struct Builder {
     Result<ValueId> emit_bit(Opcode bit_op, ValueId lhs, ValueId rhs, SourceLoc loc = {}) {
         if (!is_bit_opcode(bit_op) || !valid_val(lhs) || !valid_val(rhs))
             return err(RirError::InvalidState);
-        // Same-width integer operands only: both i32 or both i64 (shift
-        // amounts share the operand width).
-        const bool both_i32 = val_has_type(lhs, TypeKind::I32) && val_has_type(rhs, TypeKind::I32);
-        const bool both_i64 = val_has_type(lhs, TypeKind::I64) && val_has_type(rhs, TypeKind::I64);
-        if (!both_i32 && !both_i64) return err(RirError::InvalidState);
-        auto* ty = TRY(make_type(both_i64 ? TypeKind::I64 : TypeKind::I32));
+        auto* ty = cur_func->values[lhs.id].type;
+        if (!ty || !integer_bits(ty->kind) || !val_has_type(rhs, ty->kind))
+            return err(RirError::InvalidState);
         auto [inst, vid] = TRY(emit(bit_op, ty, loc));
         inst->operands[0] = lhs;
         inst->operands[1] = rhs;
@@ -1293,11 +1305,9 @@ struct Builder {
     Result<ValueId> emit_arith(Opcode arith_op, ValueId lhs, ValueId rhs, SourceLoc loc = {}) {
         if (!is_arith_opcode(arith_op) || !valid_val(lhs) || !valid_val(rhs))
             return err(RirError::InvalidState);
-        // Same-width integer operands only: both i32 or both i64.
-        const bool both_i32 = val_has_type(lhs, TypeKind::I32) && val_has_type(rhs, TypeKind::I32);
-        const bool both_i64 = val_has_type(lhs, TypeKind::I64) && val_has_type(rhs, TypeKind::I64);
-        if (!both_i32 && !both_i64) return err(RirError::InvalidState);
-        auto* ty = TRY(make_type(both_i64 ? TypeKind::I64 : TypeKind::I32));
+        auto* ty = cur_func->values[lhs.id].type;
+        if (!ty || !integer_bits(ty->kind) || !val_has_type(rhs, ty->kind))
+            return err(RirError::InvalidState);
         auto [inst, vid] = TRY(emit(arith_op, ty, loc));
         inst->operands[0] = lhs;
         inst->operands[1] = rhs;

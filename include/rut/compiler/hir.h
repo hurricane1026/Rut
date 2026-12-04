@@ -18,6 +18,7 @@
 #include "rut/common/ws_message.h"
 #include "rut/compiler/ast.h"
 #include "rut/compiler/diagnostic.h"
+#include "rut/compiler/integer_type.h"
 #include "rut/compiler/node_pool.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/json.h"
@@ -246,9 +247,7 @@ enum class HirExprKind : u8 {
     BitXor,
     BitShl,
     BitShr,
-    // Arithmetic operators — binary i32 ops on lhs/rhs. Overflow wraps
-    // two's-complement; x / 0 and x % 0 are 0; INT_MIN / -1 is INT_MIN and
-    // INT_MIN % -1 is 0 (analyze fold and codegen agree by construction).
+    // Every arithmetic operation checks the signed or unsigned result domain.
     // Unary minus is Sub(IntLit 0, x) from the parser.
     Add,
     Sub,
@@ -257,6 +256,7 @@ enum class HirExprKind : u8 {
     Mod,
     // Sign-extend a runtime i32 to i64 — produced only by the `i64(x)`
     // builtin (literals fold at analyze time). Operand in lhs; result I64.
+    IntegerCast,
     WidenI64,
     // `time.nowMicros()` — monotonic microseconds, type I64, nullary.
     TimeNowMicros,
@@ -366,6 +366,13 @@ enum class HirTypeKind : u8 {
     UdpSocket,
     Collected,  // immutable bounded result collection; element shape below
     TimerHandle,
+    Int,
+    I8,
+    I16,
+    U8,
+    U16,
+    U32,
+    U64,
 };
 
 constexpr bool is_ws_enum_type(HirTypeKind type) {
@@ -577,6 +584,8 @@ struct HirExpr {
     bool is_json_encoded = false;
     bool bool_value = false;
     i64 int_value = 0;
+    WideIntegerBits wide_value{};
+    bool bare_integer = false;
     Str str_value{};
     Str msg{};
     u32 local_index = 0;
@@ -634,8 +643,12 @@ struct HirExpr {
 
 // A bounded String construction can allocate/fail; preserve its selected branch
 // and call-site evaluation even when pure scalar trees can still be substituted.
-inline bool hir_has_string_construction(const HirExpr& value, u32 depth = 0) {
+inline bool hir_requires_ordered_evaluation(const HirExpr& value, u32 depth = 0) {
     if (depth > 128) return true;
+    if (value.kind == HirExprKind::Add || value.kind == HirExprKind::Sub ||
+        value.kind == HirExprKind::Mul || value.kind == HirExprKind::Div ||
+        value.kind == HirExprKind::Mod || value.kind == HirExprKind::IntegerCast)
+        return true;
     if (value.kind == HirExprKind::StringConcat || value.kind == HirExprKind::ReqHeaderAll ||
         value.kind == HirExprKind::ReqQueryAll || value.kind == HirExprKind::StringSplit ||
         value.kind == HirExprKind::StringTransform || value.kind == HirExprKind::RegexReplace ||
@@ -646,13 +659,14 @@ inline bool hir_has_string_construction(const HirExpr& value, u32 depth = 0) {
                                               value.int_value == u8(json::Op::FormatInt)))
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
-    if (value.lhs && hir_has_string_construction(*value.lhs, depth + 1)) return true;
-    if (value.rhs && hir_has_string_construction(*value.rhs, depth + 1)) return true;
+    if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, depth + 1)) return true;
+    if (value.rhs && hir_requires_ordered_evaluation(*value.rhs, depth + 1)) return true;
     for (u32 i = 0; i < value.args.len; ++i)
-        if (value.args[i] && hir_has_string_construction(*value.args[i], depth + 1)) return true;
+        if (value.args[i] && hir_requires_ordered_evaluation(*value.args[i], depth + 1))
+            return true;
     for (u32 i = 0; i < value.field_inits.len; ++i)
         if (value.field_inits[i].value &&
-            hir_has_string_construction(*value.field_inits[i].value, depth + 1))
+            hir_requires_ordered_evaluation(*value.field_inits[i].value, depth + 1))
             return true;
     return false;
 }

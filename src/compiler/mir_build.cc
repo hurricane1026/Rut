@@ -305,6 +305,7 @@ static bool forward_preflight_metadata_valid(const MirModule& module, const MirF
 }
 
 static MirTypeKind mir_type_kind(HirTypeKind kind) {
+    if (integer_bits(kind)) return integer_kind<MirTypeKind>(kind);
     return kind == HirTypeKind::Bool ? MirTypeKind::Bool
            : (kind == HirTypeKind::I32 || kind == HirTypeKind::TcpConnection ||
               kind == HirTypeKind::UdpSocket || is_ws_enum_type(kind))
@@ -355,9 +356,8 @@ static bool shape_carrier_ready(const MirModule& mir,
     if (shape_index >= mir.type_shapes.len) return false;
     const auto& shape = mir.type_shapes[shape_index];
     if (!shape.is_concrete) return false;
-    if (shape.type == MirTypeKind::Bool || shape.type == MirTypeKind::I32 ||
-        shape.type == MirTypeKind::I64 || shape.type == MirTypeKind::Str ||
-        shape.type == MirTypeKind::Method)
+    if (shape.type == MirTypeKind::Bool || integer_bits(shape.type) ||
+        shape.type == MirTypeKind::Str || shape.type == MirTypeKind::Method)
         return true;
     if (shape.type == MirTypeKind::Struct)
         return shape.struct_index < mir.structs.len && struct_ready[shape.struct_index];
@@ -384,8 +384,8 @@ static bool shape_slot_carrier_ready(const MirModule& mir,
     const auto& shape = mir.type_shapes[shape_index];
     if (!shape.is_concrete) return false;
     if (shape.type == MirTypeKind::Method) return false;
-    if (shape.type == MirTypeKind::Bool || shape.type == MirTypeKind::I32 ||
-        shape.type == MirTypeKind::I64 || shape.type == MirTypeKind::Str)
+    if (shape.type == MirTypeKind::Bool || integer_bits(shape.type) ||
+        shape.type == MirTypeKind::Str)
         return true;
     if (shape.type == MirTypeKind::Struct)
         return shape.struct_index < mir.structs.len && struct_ready[shape.struct_index];
@@ -600,7 +600,8 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
     }
     if (expr.kind == HirExprKind::IntLit) {
         v.kind = MirValueKind::IntConst;
-        v.type = mir_type_kind(expr.type);  // I32 or I64
+        v.type = mir_type_kind(expr.type);
+        v.wide_value = expr.wide_value;
         v.int_value = expr.int_value;
         return v;
     }
@@ -1347,14 +1348,16 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.error_variant_index = expr.error_variant_index;
         return v;
     }
-    if (expr.kind == HirExprKind::WidenI64 || expr.kind == HirExprKind::BytesCount) {
+    if (expr.kind == HirExprKind::WidenI64 || expr.kind == HirExprKind::IntegerCast ||
+        expr.kind == HirExprKind::BytesCount) {
         auto operand = mir_value(*expr.lhs, module, fn, ctx);
         if (!operand) return core::make_unexpected(operand.error());
         if (!fn->values.push(operand.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        v.kind = expr.kind == HirExprKind::BytesCount ? MirValueKind::BytesCount
-                                                      : MirValueKind::WidenI64;
-        v.type = expr.kind == HirExprKind::BytesCount ? MirTypeKind::I32 : MirTypeKind::I64;
+        v.kind = expr.kind == HirExprKind::BytesCount    ? MirValueKind::BytesCount
+                 : expr.kind == HirExprKind::IntegerCast ? MirValueKind::IntegerCast
+                                                         : MirValueKind::WidenI64;
+        v.type = mir_type_kind(expr.type);
         v.lhs = &fn->values[fn->values.len - 1];
         return v;
     }
@@ -1413,9 +1416,10 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
             return frontend_error(FrontendError::OutOfMemory, expr.span);
         MirValue* else_ptr = &fn->values[fn->values.len - 1];
         v.kind = MirValueKind::IfElse;
-        v.is_branch_conditional = !expr.is_eager_fallback &&
-                                  (fn->is_ws_callback || expr.type == HirTypeKind::Collected ||
-                                   hir_has_string_construction(expr) || hir_has_http_call(expr));
+        v.is_branch_conditional =
+            !expr.is_eager_fallback &&
+            (fn->is_ws_callback || expr.type == HirTypeKind::Collected ||
+             hir_requires_ordered_evaluation(expr) || hir_has_http_call(expr));
         v.type = mir_type_kind(expr.type);
         v.lhs = cond_ptr;
         v.rhs = then_ptr;
