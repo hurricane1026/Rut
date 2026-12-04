@@ -197,24 +197,29 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
             u32 available;
             if (!(wire_size - cursor).to(&available)) return Result::Error;
             const char* const input = wire_ + cursor.index();
-            u32 consumed = 0, start = 0, length = 0;
+            i64 consumed = 0, start = 0, length = 0;
             const auto kStatus = chunks_.feed(
                 reinterpret_cast<const u8*>(input), available, &consumed, &start, &length);
             if (kStatus == ChunkStatus::Error) return Result::Error;
+            range_int<0, range_constant<kMaxWire>().value() + 1> source_start;
+            range_int<0, range_constant<kMaxWire>().value() + 1> copied;
+            range_int<0, range_constant<kMaxWire>().value() + 1> consumed_bytes;
+            if (!source_start.try_set(start) || !copied.try_set(length) ||
+                !consumed_bytes.try_set(consumed))
+                return Result::Error;
             const auto body_cursor = range_int{body_len_};
-            const auto source_start = range_int{start};
-            const auto copied = range_int{length};
             auto next_body = body_cursor;
             auto next_input = cursor;
             const i64 next_body_value = (body_cursor + copied).value();
-            const i64 next_input_value = (cursor + range_int{consumed}).value();
+            const i64 next_input_value = (cursor + consumed_bytes).value();
             if (next_body_value < 0 || next_body_value > body_limit ||
                 !next_body.try_set(next_body_value) || next_input_value < 0 ||
                 next_input_value > wire_size || !next_input.try_set(next_input_value) ||
                 (length && (source_start + copied).value() > consumed))
                 return Result::Error;
             if (length)
-                __builtin_memcpy(body_ + body_cursor.index(), input + source_start.index(), length);
+                __builtin_memcpy(
+                    body_ + body_cursor.index(), input + source_start.index(), copied.to_u64());
             body_len_ = next_body.to<u32>();
             offset_ = next_input.to<u32>();
             if (kStatus == ChunkStatus::Done)

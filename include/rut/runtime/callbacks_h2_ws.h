@@ -325,7 +325,7 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
         const auto kAvailable = range_constant<kCapacity>() - previous;
         u32 n = kAvailable.max(range_int<0, 1>{}).to<u32>();
         if (n > c.recv_buf.len()) n = c.recv_buf.len();
-        u32 consumed = n, start = 0, produced = n;
+        i64 consumed = n, start = 0, produced = n;
         if (!x->ws_accepted) {
             if (c.resp_body_mode == BodyMode::ContentLength) {
                 if (c.resp_body_remaining < 0) {
@@ -353,15 +353,22 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
                 break;
             }
         }
-        const auto buffered = previous + range_int(produced);
+        range_int<0, kCapacity + 1> produced_bytes;
+        range_int<0, kCapacity + 1> start_bytes;
+        if (!produced_bytes.try_set(produced) || !start_bytes.try_set(start) || consumed < 0 ||
+            consumed > n || (start_bytes + produced_bytes).value() > consumed) {
+            x->failure = 13;
+            break;
+        }
+        const auto buffered = previous + produced_bytes;
         if (buffered.value() > kCapacity) {
             x->failure = 13;
             break;
         }
         if (produced)
             __builtin_memcpy(x->download + previous.index(),
-                             c.recv_buf.data() + range_int{start}.template to<i64>(),
-                             produced);
+                             c.recv_buf.data() + start_bytes.index(),
+                             produced_bytes.to_u64());
         x->download_len = buffered.value();
         if (x->ws && x->ws_accepted && !ws_h2_process(*x, false)) x->failure = 13;
         c.consume_request_receive_buffer(consumed);

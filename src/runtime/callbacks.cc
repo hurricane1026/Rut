@@ -433,7 +433,7 @@ void capture_request_metadata(Connection& conn) {
                 const u8* body_start = data + range_int{parser.header_end}.template to<i64>();
                 u32 pos = 0;
                 while (pos < kBodyInBuf) {
-                    u32 consumed = 0, out_start = 0, out_len = 0;
+                    i64 consumed = 0, out_start = 0, out_len = 0;
                     const ChunkStatus kChunkStatus = conn.req_chunk_parser.feed(
                         body_start + range_int{pos}.template to<i64>(),
                         wrapping_sub(range_int{kBodyInBuf}.template to<u32>(),
@@ -441,8 +441,13 @@ void capture_request_metadata(Connection& conn) {
                         &consumed,
                         &out_start,
                         &out_len);
-                    pos = wrapping_add(range_int{pos}.template to<u32>(),
-                                       range_int{consumed}.template to<u32>());
+                    range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
+                    if (!consumed_bytes.try_set(consumed) ||
+                        !(range_int{pos} + consumed_bytes).to(&pos)) {
+                        conn.req_malformed = true;
+                        break;
+                    }
+
                     if (kChunkStatus == ChunkStatus::Done || kChunkStatus == ChunkStatus::NeedMore)
                         break;
                     if (kChunkStatus == ChunkStatus::Error) {

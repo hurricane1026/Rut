@@ -20,11 +20,16 @@ using HexDigit = range_int<0, 16>;
 }
 }  // namespace
 
-ChunkStatus ChunkedParser::feed(
-    const u8* input, u32 in_len, u32* consumed, u32* out_start, u32* out_len) {
-    u32 pos = 0;
+[[nodiscard]] ChunkStatus ChunkedParser::feed(
+    const u8* input, i64 in_len, i64* consumed, i64* out_start, i64* out_len) {
+    range_int<0, kI64ExclusiveEnd> length;
+    if (!length.try_set(in_len)) {
+        *consumed = 0;
+        return ChunkStatus::Error;
+    }
+    i64 pos = 0;
 
-    while (pos < in_len) {
+    while (pos < length.value()) {
         u8 c = input[pos];
 
         switch (state) {
@@ -85,28 +90,29 @@ ChunkStatus ChunkedParser::feed(
 
             case State::Data: {
                 // Bulk copy: consume min(remaining input, chunk_remaining).
-                const auto cursor = range_int{pos};
+                range_int<0, kI64ExclusiveEnd> cursor;
+                if (!cursor.try_set(pos)) {
+                    *consumed = pos;
+                    return ChunkStatus::Error;
+                }
                 range_int<0, kI64ExclusiveEnd> remaining;
                 if (!remaining.try_set(chunk_remaining)) {
                     *consumed = pos;
                     return ChunkStatus::Error;
                 }
-                auto available = cursor;
-                if (!available.try_set((range_int{in_len} - cursor).value())) {
+                range_int<0, kI64ExclusiveEnd> available;
+                if (!available.try_set((length - cursor).value())) {
                     *consumed = pos;
                     return ChunkStatus::Error;
                 }
                 const auto taken = available.min(remaining);
-                u32 next;
-                i64 left;
-                if (!(cursor + taken).to(&next) || !(remaining - taken).to(&left)) {
-                    *consumed = pos;
-                    return ChunkStatus::Error;
-                }
+                const auto unconsumed = (available - taken).max(range_constant<0>());
+                const auto next = (length - unconsumed).max(range_constant<0>());
+                const auto left = (remaining - taken).max(range_constant<0>());
                 *out_start = pos;
-                *out_len = taken.to<u32>();
-                *consumed = next;
-                chunk_remaining = left;
+                *out_len = taken.value();
+                *consumed = next.value();
+                chunk_remaining = left.value();
                 if (chunk_remaining == 0) {
                     state = State::DataCR;
                 }

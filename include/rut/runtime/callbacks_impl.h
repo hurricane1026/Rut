@@ -1027,15 +1027,15 @@ inline bool ordinary_local_response_request_boundary_reusable(const Connection& 
         probe.reset();
         i64 offset = 0;
         while (offset < body_len) {
-            u32 consumed = 0;
-            u32 out_start = 0;
-            u32 out_len = 0;
+            i64 consumed = 0;
+            i64 out_start = 0;
+            i64 out_len = 0;
             range_int<0, __int128_t{UINT32_MAX} + 1> remaining;
             if (!remaining.try_set(body_len - offset)) return false;
             const ChunkStatus status =
-                probe.feed(body + offset, remaining.to<u32>(), &consumed, &out_start, &out_len);
-            if (range_int{consumed}.value() > remaining.value()) return false;
-            offset += range_int{consumed}.value();
+                probe.feed(body + offset, remaining.value(), &consumed, &out_start, &out_len);
+            if (consumed < 0 || consumed > remaining.value()) return false;
+            offset += consumed;
             if (status == ChunkStatus::Done)
                 return probe.state == ChunkedParser::State::Complete && offset == body_len;
             if (status == ChunkStatus::Error || consumed == 0) return false;
@@ -1107,16 +1107,18 @@ inline bool refresh_initial_connect_request_boundary(Connection& conn) {
         probe.reset();
         BufferOffset pos;
         while (pos.value() < body_len.value() && probe.state != ChunkedParser::State::Complete) {
-            u32 consumed = 0, out_start = 0, out_len = 0;
+            i64 consumed = 0, out_start = 0, out_len = 0;
             BufferOffset remaining;
             if (!remaining.try_set((body_len - pos).value())) return false;
             const ChunkStatus status = probe.feed(conn.recv_buf.data() + (kHeaderEnd + pos).index(),
-                                                  remaining.to<decltype(parser.header_end)>(),
+                                                  remaining.value(),
                                                   &consumed,
                                                   &out_start,
                                                   &out_len);
-            if (range_int{consumed}.value() > remaining.value() || consumed == 0 ||
-                status == ChunkStatus::Error || !pos.try_set((pos + range_int{consumed}).value()))
+            BufferOffset consumed_bytes;
+            if (!consumed_bytes.try_set(consumed) || consumed > remaining.value() ||
+                consumed == 0 || status == ChunkStatus::Error ||
+                !pos.try_set((pos + consumed_bytes).value()))
                 return false;
         }
         if (probe.state != ChunkedParser::State::Complete) return false;
@@ -7449,7 +7451,7 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
             ChunkedParser probe = conn.req_chunk_parser;
             u32 pos = 0;
             while (pos < suffix_len && probe.state != ChunkedParser::State::Complete) {
-                u32 consumed = 0, out_start = 0, out_len = 0;
+                i64 consumed = 0, out_start = 0, out_len = 0;
                 const ChunkStatus status =
                     probe.feed(suffix + range_int{pos}.template to<i64>(),
                                wrapping_sub(range_int{suffix_len}.template to<u32>(),
@@ -7457,8 +7459,12 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
                                &consumed,
                                &out_start,
                                &out_len);
-                pos = wrapping_add(range_int{pos}.template to<u32>(),
-                                   range_int{consumed}.template to<u32>());
+                range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
+                if (!consumed_bytes.try_set(consumed) ||
+                    !(range_int{pos} + consumed_bytes).to(&pos)) {
+                    break;
+                }
+
                 if (status == ChunkStatus::Error || consumed == 0) break;
             }
             complete_suffix = probe.state == ChunkedParser::State::Complete;
@@ -7526,7 +7532,7 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
         }
         u32 pos = 0;
         while (pos < suffix_len && probe.state != ChunkedParser::State::Complete) {
-            u32 consumed = 0, out_start = 0, out_len = 0;
+            i64 consumed = 0, out_start = 0, out_len = 0;
             const ChunkStatus status =
                 probe.feed(suffix + range_int{pos}.template to<i64>(),
                            wrapping_sub(range_int{suffix_len}.template to<u32>(),
@@ -7534,8 +7540,11 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
                            &consumed,
                            &out_start,
                            &out_len);
-            pos = wrapping_add(range_int{pos}.template to<u32>(),
-                               range_int{consumed}.template to<u32>());
+            range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
+            if (!consumed_bytes.try_set(consumed) || !(range_int{pos} + consumed_bytes).to(&pos)) {
+                break;
+            }
+
             if (status == ChunkStatus::Error || consumed == 0) break;
         }
         if (probe.state == ChunkedParser::State::Complete) {
@@ -11876,7 +11885,7 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         const u8* body_data = conn.upstream_recv_buf.data();
         u32 pos = 0;
         while (pos < kDataLen) {
-            u32 consumed = 0, out_start = 0, out_len = 0;
+            i64 consumed = 0, out_start = 0, out_len = 0;
             const ChunkStatus kChunkStatus =
                 conn.resp_chunk_parser.feed(body_data + range_int{pos}.template to<i64>(),
                                             wrapping_sub(range_int{kDataLen}.template to<u32>(),
@@ -11884,8 +11893,12 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                                             &consumed,
                                             &out_start,
                                             &out_len);
-            pos = wrapping_add(range_int{pos}.template to<u32>(),
-                               range_int{consumed}.template to<u32>());
+            range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
+            if (!consumed_bytes.try_set(consumed) || !(range_int{pos} + consumed_bytes).to(&pos)) {
+                loop->close_conn(conn);
+                return;
+            }
+
             if (kChunkStatus == ChunkStatus::Done) break;
             if (kChunkStatus == ChunkStatus::Error) {
                 loop->close_conn(conn);
@@ -12643,7 +12656,7 @@ void on_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         const u8* body_data = conn.recv_buf.data();
         u32 pos = 0;
         while (pos < kDataLen) {
-            u32 consumed = 0, out_start = 0, out_len = 0;
+            i64 consumed = 0, out_start = 0, out_len = 0;
             const ChunkStatus kChunkStatus =
                 conn.req_chunk_parser.feed(body_data + range_int{pos}.template to<i64>(),
                                            wrapping_sub(range_int{kDataLen}.template to<u32>(),
@@ -12651,8 +12664,12 @@ void on_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                                            &consumed,
                                            &out_start,
                                            &out_len);
-            pos = wrapping_add(range_int{pos}.template to<u32>(),
-                               range_int{consumed}.template to<u32>());
+            range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
+            if (!consumed_bytes.try_set(consumed) || !(range_int{pos} + consumed_bytes).to(&pos)) {
+                loop->close_conn(conn);
+                return;
+            }
+
             if (kChunkStatus == ChunkStatus::Done) break;
             if (kChunkStatus == ChunkStatus::Error) {
                 loop->close_conn(conn);
@@ -17673,7 +17690,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 conn.upstream_recv_buf.data() + range_int{kHeaderLen}.template to<i64>();
             u32 pos = 0;
             while (pos < kInitialBodyLen) {
-                u32 consumed = 0, out_start = 0, out_len = 0;
+                i64 consumed = 0, out_start = 0, out_len = 0;
                 const ChunkStatus kChunkStatus =
                     probe.feed(body_start + range_int{pos}.template to<i64>(),
                                wrapping_sub(range_int{kInitialBodyLen}.template to<u32>(),
@@ -17681,8 +17698,13 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                                &consumed,
                                &out_start,
                                &out_len);
-                pos = wrapping_add(range_int{pos}.template to<u32>(),
-                                   range_int{consumed}.template to<u32>());
+                range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
+                if (!consumed_bytes.try_set(consumed) ||
+                    !(range_int{pos} + consumed_bytes).to(&pos)) {
+                    loop->close_conn(conn);
+                    return;
+                }
+
                 if (kChunkStatus == ChunkStatus::Error) {
                     (void)detach_upstream_close_only(loop, conn);
                     static const char k502[] =
@@ -17747,7 +17769,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             conn.upstream_recv_buf.data() + range_int{kHeaderLen}.template to<i64>();
         u32 pos = 0;
         while (pos < kInitialBodyLen) {
-            u32 consumed = 0, out_start = 0, out_len = 0;
+            i64 consumed = 0, out_start = 0, out_len = 0;
             const ChunkStatus kChunkStatus = conn.resp_chunk_parser.feed(
                 body_start + range_int{pos}.template to<i64>(),
                 wrapping_sub(range_int{kInitialBodyLen}.template to<u32>(),
@@ -17755,8 +17777,12 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 &consumed,
                 &out_start,
                 &out_len);
-            pos = wrapping_add(range_int{pos}.template to<u32>(),
-                               range_int{consumed}.template to<u32>());
+            range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
+            if (!consumed_bytes.try_set(consumed) || !(range_int{pos} + consumed_bytes).to(&pos)) {
+                loop->close_conn(conn);
+                return;
+            }
+
             if (kChunkStatus == ChunkStatus::Done) {
                 chunked_done = true;
                 break;

@@ -15,9 +15,9 @@ static ChunkStatus feed_all(
     u32 offset = 0;
 
     while (offset < in_len) {
-        u32 consumed = 0;
-        u32 out_start = 0;
-        u32 out_len = 0;
+        i64 consumed = 0;
+        i64 out_start = 0;
+        i64 out_len = 0;
 
         ChunkStatus s = p->feed(input + offset, in_len - offset, &consumed, &out_start, &out_len);
 
@@ -90,7 +90,7 @@ TEST(chunked, accepts_large_chunk_size_incrementally) {
     ChunkedParser p;
     p.reset();
     const u8 header[] = "100000000\r\n";  // 4 GiB, without allocating the body.
-    u32 consumed = 0, out_start = 0, out_len = 0;
+    i64 consumed = 0, out_start = 0, out_len = 0;
     CHECK_EQ(p.feed(header, sizeof(header) - 1, &consumed, &out_start, &out_len),
              ChunkStatus::NeedMore);
     CHECK_EQ(consumed, sizeof(header) - 1);
@@ -106,7 +106,7 @@ TEST(chunked, rejects_chunk_size_over_i64) {
     ChunkedParser p;
     p.reset();
     const u8 input[] = "8000000000000000\r\n";
-    u32 consumed = 0, out_start = 0, out_len = 0;
+    i64 consumed = 0, out_start = 0, out_len = 0;
     CHECK_EQ(p.feed(input, sizeof(input) - 1, &consumed, &out_start, &out_len), ChunkStatus::Error);
 }
 
@@ -198,9 +198,9 @@ TEST(chunked, incremental) {
     ChunkStatus final_status = ChunkStatus::NeedMore;
 
     while (offset < len) {
-        u32 consumed = 0;
-        u32 out_start = 0;
-        u32 out_len = 0;
+        i64 consumed = 0;
+        i64 out_start = 0;
+        i64 out_len = 0;
 
         ChunkStatus s = p.feed(input + offset, 1, &consumed, &out_start, &out_len);
 
@@ -286,9 +286,9 @@ TEST(chunked, split_across_calls) {
         // Feed first part.
         u32 offset = 0;
         while (offset < split) {
-            u32 consumed = 0;
-            u32 out_start = 0;
-            u32 out_len = 0;
+            i64 consumed = 0;
+            i64 out_start = 0;
+            i64 out_len = 0;
             u32 remaining = split - offset;
 
             ChunkStatus s = p.feed(input + offset, remaining, &consumed, &out_start, &out_len);
@@ -318,9 +318,9 @@ TEST(chunked, split_across_calls) {
         // Feed second part.
         offset = split;
         while (offset < len) {
-            u32 consumed = 0;
-            u32 out_start = 0;
-            u32 out_len = 0;
+            i64 consumed = 0;
+            i64 out_start = 0;
+            i64 out_len = 0;
             u32 remaining = len - offset;
 
             ChunkStatus s = p.feed(input + offset, remaining, &consumed, &out_start, &out_len);
@@ -380,7 +380,7 @@ TEST(chunked, accepts_wide_chunk_size) {
 
     const char* raw = "FFFFFFFF1\r\n";
     auto len = str_len(raw);
-    u32 consumed = 0, out_start = 0, out_len = 0;
+    i64 consumed = 0, out_start = 0, out_len = 0;
     CHECK_EQ(p.feed(reinterpret_cast<const u8*>(raw), len, &consumed, &out_start, &out_len),
              ChunkStatus::NeedMore);
     CHECK_EQ(p.chunk_remaining, i64{0xFFFF'FFFF1});
@@ -394,7 +394,7 @@ TEST(chunk, empty_size_cr) {
     const u8 input[] = "\r\n\r\n";
     ChunkedParser p;
     p.reset();
-    u32 consumed = 0, out_start = 0, out_len = 0;
+    i64 consumed = 0, out_start = 0, out_len = 0;
     CHECK_EQ(static_cast<u8>(p.feed(input, 4, &consumed, &out_start, &out_len)),
              static_cast<u8>(ChunkStatus::Error));
 }
@@ -404,7 +404,7 @@ TEST(chunk, empty_size_semicolon) {
     const u8 input[] = ";ext\r\n\r\n";
     ChunkedParser p;
     p.reset();
-    u32 consumed = 0, out_start = 0, out_len = 0;
+    i64 consumed = 0, out_start = 0, out_len = 0;
     CHECK_EQ(static_cast<u8>(p.feed(input, 8, &consumed, &out_start, &out_len)),
              static_cast<u8>(ChunkStatus::Error));
 }
@@ -416,7 +416,7 @@ TEST(error, size_lf_missing) {
     const u8 input[] = "3\rX";
     ChunkedParser p;
     p.reset();
-    u32 consumed = 0, out_start = 0, out_len = 0;
+    i64 consumed = 0, out_start = 0, out_len = 0;
     // First feed: "3" → Size, "\r" → SizeLF state
     // "X" → not \n → Error
     ChunkStatus s = p.feed(input, 3, &consumed, &out_start, &out_len);
@@ -440,7 +440,7 @@ TEST(error, trailer_lf_missing) {
     const u8 input[] = "0\r\n\rX";
     ChunkedParser p;
     p.reset();
-    u32 consumed = 0, out_start = 0, out_len = 0;
+    i64 consumed = 0, out_start = 0, out_len = 0;
     // Feed everything
     u32 offset = 0;
     ChunkStatus s = ChunkStatus::NeedMore;
@@ -462,7 +462,7 @@ TEST(error, trailer_end_lf_missing) {
     ChunkStatus s = feed_all(&p, input, 5, body, &body_len);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ChunkStatus::Done));
     // Feed more after completion
-    u32 consumed = 0, out_start = 0, out_len = 0;
+    i64 consumed = 0, out_start = 0, out_len = 0;
     const u8 extra[] = "extra data";
     s = p.feed(extra, 10, &consumed, &out_start, &out_len);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ChunkStatus::Done));
@@ -472,4 +472,18 @@ TEST(error, trailer_end_lf_missing) {
 
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
+}
+
+TEST(chunked_parser, negative_input_length_fails_without_mutating_parser_or_output) {
+    ChunkedParser p;
+    p.reset();
+    const u8 input[] = {'0'};
+    i64 consumed = 99, out_start = 77, out_len = 55;
+    CHECK_EQ(p.feed(input, -1, &consumed, &out_start, &out_len), ChunkStatus::Error);
+    CHECK_EQ(consumed, 0);
+    CHECK_EQ(out_start, 77);
+    CHECK_EQ(out_len, 55);
+    CHECK_EQ(p.state, ChunkedParser::State::Size);
+    CHECK_EQ(p.chunk_remaining, 0);
+    CHECK_FALSE(p.has_digits);
 }
