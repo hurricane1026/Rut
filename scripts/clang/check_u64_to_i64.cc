@@ -2291,6 +2291,48 @@ class IntegerWidthVisitor : public RecursiveASTVisitor<IntegerWidthVisitor> {
         audit_callable_specialization(written, {}, &member);
     }
 
+    void audit_instantiated_fields(TemplateSpecializationTypeLoc written) {
+        const auto& source = context.getSourceManager();
+        const auto loc = source.getExpansionLoc(written.getBeginLoc());
+        if (!audit_location(loc) || written.getType()->isDependentType()) return;
+        const auto* record = written.getType()->getAsCXXRecordDecl();
+        const auto* owner = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+            record ? record->getDefinition() : nullptr);
+        if (!owner ||
+            isa<ClassTemplatePartialSpecializationDecl*>(owner->getSpecializedTemplateOrPartial()))
+            return;
+
+        const auto definition = source.getExpansionLoc(owner->getLocation());
+        const auto file = source.getFileEntryRefForID(source.getFileID(definition));
+        if (!source.isWrittenInMainFile(definition) &&
+            (!file || !identity_paths.is_first_party(file->getFileEntry().tryGetRealPathName())))
+            return;
+
+        // Inspect only the substituted members. Their written type arguments retain width aliases.
+        const MemberTemplate member{owner, written};
+        for (const auto* declaration : owner->decls()) {
+            const auto* field = dyn_cast<FieldDecl>(declaration);
+            const auto* storage = dyn_cast<VarDecl>(declaration);
+            const DeclaratorDecl* member_field = field;
+            if (storage && storage->isStaticDataMember()) member_field = storage;
+            if (!member_field || member_field->isImplicit()) continue;
+            Aliases aliases;
+            if (!has_unmarked_width(member_field->getType(), aliases, Site::Field, &member))
+                continue;
+            report_field(loc, written.getSourceRange(), aliases);
+            report_type_macro(written.getBeginLoc(), Site::Field);
+        }
+    }
+
+    void report_field(SourceLocation loc, SourceRange range, const Aliases& aliases) {
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(
+            DiagnosticsEngine::Warning,
+            "32-bit integer field requires a named ABI or protocol type");
+        diagnostics.Report(loc, id) << context.getSourceManager().getExpansionRange(range);
+        report_aliases(aliases, Site::Field);
+    }
+
 public:
     IntegerWidthVisitor(ASTContext& context, llvm::StringRef checkout)
         : context(context), identity_paths(checkout) {}
@@ -2313,6 +2355,8 @@ public:
             if (named)
                 audit_callable_specialization(written,
                                               named->getTemplatedDecl()->getUnderlyingType());
+        } else {
+            audit_instantiated_fields(written);
         }
         return true;
     }
@@ -2356,13 +2400,7 @@ public:
         if (field.isImplicit() || !audit_location(loc) ||
             !has_unmarked_width(field.getType(), aliases, Site::Field))
             return;
-        auto& diagnostics = context.getDiagnostics();
-        const auto id = diagnostics.getCustomDiagID(
-            DiagnosticsEngine::Warning,
-            "32-bit integer field requires a named ABI or protocol type");
-        diagnostics.Report(loc, id)
-            << source.getExpansionRange(SourceRange(field.getBeginLoc(), field.getLocation()));
-        report_aliases(aliases, Site::Field);
+        report_field(loc, SourceRange(field.getBeginLoc(), field.getLocation()), aliases);
         if (const auto* info = field.getTypeSourceInfo())
             report_type_macro(info->getTypeLoc().getBeginLoc(), Site::Field);
     }

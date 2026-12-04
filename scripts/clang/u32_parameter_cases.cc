@@ -129,6 +129,9 @@ struct ParameterizedStorage {
     static constexpr T max_entries{};
 };
 ParameterizedStorage<WireField> protocol_storage;
+// expected-warning@+1 2 {{32-bit integer field requires a named ABI or protocol type}}
+ParameterizedStorage<unsigned> narrow_storage;
+ParameterizedStorage<i64> signed_storage;
 
 // expected-warning@+1 {{type source introduces an unmarked 32-bit unsigned parameter}}
 using OsCount = unsigned;  // RUT_32BIT: ABI
