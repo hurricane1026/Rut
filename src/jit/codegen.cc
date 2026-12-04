@@ -352,7 +352,7 @@ struct Ctx {
         return fn_req_header;
     }
 
-    LLVMValueRef get_req_header_count() {
+    [[nodiscard]] LLVMValueRef get_req_header_count() {
         if (!fn_req_header_count) {
             LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty};
             LLVMTypeRef ft = LLVMFunctionType(i32_ty, params, 4, 0);
@@ -361,7 +361,7 @@ struct Ctx {
         return fn_req_header_count;
     }
 
-    LLVMValueRef get_req_header_at() {
+    [[nodiscard]] LLVMValueRef get_req_header_at() {
         if (!fn_req_header_at) {
             LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty, i64_ty, ptr_ty, ptr_ty, ptr_ty};
             LLVMTypeRef ft = LLVMFunctionType(void_ty, params, 8, 0);
@@ -584,7 +584,7 @@ struct Ctx {
     }
 
     // i32 rut_helper_req_query_count(ptr, i32, ptr, i32)
-    LLVMValueRef get_req_query_count() {
+    [[nodiscard]] LLVMValueRef get_req_query_count() {
         if (!fn_req_query_count) {
             LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty};
             LLVMTypeRef ft = LLVMFunctionType(i32_ty, params, 4, 0);
@@ -594,7 +594,7 @@ struct Ctx {
     }
 
     // void rut_helper_req_query_at(ptr, i32, ptr, i32, i64, ptr, ptr, ptr)
-    LLVMValueRef get_req_query_at() {
+    [[nodiscard]] LLVMValueRef get_req_query_at() {
         if (!fn_req_query_at) {
             LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty, i64_ty, ptr_ty, ptr_ty, ptr_ty};
             LLVMTypeRef ft = LLVMFunctionType(void_ty, params, 8, 0);

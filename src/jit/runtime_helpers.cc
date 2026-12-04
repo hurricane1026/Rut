@@ -1276,11 +1276,11 @@ void rut_helper_req_unique_cookie(const u8* req_data,
 namespace {
 
 template <typename Fn>
-bool scan_matching_query_params(const u8* req_data,
-                                JitRequestLength req_len,
-                                const char* name,
-                                JitLookupNameLength name_len,
-                                Fn&& on_match) {
+[[nodiscard]] bool scan_matching_query_params(const u8* req_data,
+                                              JitRequestLength req_len,
+                                              const char* name,
+                                              JitLookupNameLength name_len,
+                                              Fn&& on_match) {
     if (!req_data || !http_query_name_valid({name, name_len})) return false;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return false;
@@ -1316,10 +1316,10 @@ bool scan_matching_query_params(const u8* req_data,
 
 }  // namespace
 
-JitHeaderCount rut_helper_req_query_count(const u8* req_data,
-                                          JitRequestLength req_len,
-                                          const char* name,
-                                          JitLookupNameLength name_len) {
+[[nodiscard]] JitHeaderCount rut_helper_req_query_count(const u8* req_data,
+                                                        JitRequestLength req_len,
+                                                        const char* name,
+                                                        JitLookupNameLength name_len) {
     JitHeaderCount count = 0;
     if (!scan_matching_query_params(req_data, req_len, name, name_len, [&](Str) {
             ++count;

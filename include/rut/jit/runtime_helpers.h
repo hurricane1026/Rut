@@ -285,10 +285,10 @@ void rut_helper_req_query(const rut::u8* req_data,
 
 // Count exact query parameter occurrences for a valid query parameter name.
 // Returns -1 if request parsing or parameter-name validation fails.
-rut::JitHeaderCount rut_helper_req_query_count(const rut::u8* req_data,
-                                               rut::JitRequestLength req_len,
-                                               const char* name,
-                                               rut::JitLookupNameLength name_len);
+[[nodiscard]] rut::JitHeaderCount rut_helper_req_query_count(const rut::u8* req_data,
+                                                             rut::JitRequestLength req_len,
+                                                             const char* name,
+                                                             rut::JitLookupNameLength name_len);
 
 // Look up the Nth (0-based) query parameter value for a valid parameter name.
 // Returns Optional(Str): *out_has_value = 1 if found, 0 if out of range,

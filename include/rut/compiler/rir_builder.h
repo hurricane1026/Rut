@@ -518,7 +518,7 @@ struct Builder {
         return vid;
     }
 
-    Result<ValueId> emit_req_header_count(Str name, SourceLoc loc = {}) {
+    [[nodiscard]] Result<ValueId> emit_req_header_count(Str name, SourceLoc loc = {}) {
         if (!name.ptr || name.len.value() == 0) return err(RirError::InvalidState);
         for (i64 i = 0; i < name.len.value(); ++i)
             if (!is_http_tchar(byte_value(name.ptr[i]))) return err(RirError::InvalidState);
@@ -528,7 +528,7 @@ struct Builder {
         return vid;
     }
 
-    Result<ValueId> emit_req_header_at(Str name, ValueId index, SourceLoc loc = {}) {
+    [[nodiscard]] Result<ValueId> emit_req_header_at(Str name, ValueId index, SourceLoc loc = {}) {
         if (!name.ptr || name.len == 0) return err(RirError::InvalidState);
         for (i64 i = 0; i < name.len.value(); ++i)
             if (!is_http_tchar(byte_value(name.ptr[i]))) return err(RirError::InvalidState);
@@ -543,7 +543,7 @@ struct Builder {
         return vid;
     }
 
-    Result<ValueId> emit_req_query_count(Str name, SourceLoc loc = {}) {
+    [[nodiscard]] Result<ValueId> emit_req_query_count(Str name, SourceLoc loc = {}) {
         if (!http_query_name_valid(name)) return err(RirError::InvalidState);
         auto* ty = TRY(make_type(TypeKind::I32));
         auto [inst, vid] = TRY(emit(Opcode::ReqQueryCount, ty, loc));
