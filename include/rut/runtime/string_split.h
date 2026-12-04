@@ -44,7 +44,7 @@ inline CollectedValues* split_string(SliceArena* arena, Str input, Str separator
         matched = 0;
     }
     if (!fields.push({data + start, input_len - start})) return nullptr;
-    constexpr u32 kOffset = 0;
+    constexpr i64 kOffset = 0;
     auto* result = CollectedValues::create(arena, sizeof(Str), fields.len, &kOffset, 1);
     if (!result) return nullptr;
     for (u32 i = 0; i < fields.len; ++i)

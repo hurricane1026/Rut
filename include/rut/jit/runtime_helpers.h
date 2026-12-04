@@ -9,6 +9,9 @@ struct SlicePoolBackend;
 using SliceArena = Arena<SlicePoolBackend>;
 // Generated and native HTTP handler/helper calls carry request length as LLVM i32.
 using JitIpv4Address = u32;        // RUT_32BIT: PROTOCOL IPv4 network-order address.
+using JitCollectionSize = u32;     // RUT_32BIT: ABI generated collection size or offset argument.
+using JitCollectionIndex = i32;    // RUT_32BIT: ABI generated signed collection index argument.
+using JitCollectionCount = i32;    // RUT_32BIT: ABI generated collection count return.
 using JitIntegerWidth = u32;       // RUT_32BIT: ABI generated integer-width i32 argument.
 using JitJsonCount = i32;          // RUT_32BIT: ABI generated WebSocket JSON count comparison.
 using JitJsonPathLength = u32;     // RUT_32BIT: ABI generated WebSocket JSON path i32 length.
@@ -797,17 +800,19 @@ extern "C" void rut_helper_json(void* conn,
 extern "C" void rut_helper_resp_body(
     void* conn, const char* ptr, rut::i64 len, const rut::u8* request, rut::i64 request_len);
 
-extern "C" void* rut_helper_collect_new(void* conn,
-                                        void* arena,
-                                        rut::u32 width,
-                                        rut::u32 capacity,
-                                        const rut::u32* offsets,
-                                        rut::u32 strings);
-extern "C" rut::u8 rut_helper_collect_push(void* collection, const void* value, rut::u32 width);
-extern "C" rut::i32 rut_helper_collect_count(const void* collection);
-extern "C" const void* rut_helper_collect_get(const void* collection,
-                                              rut::i32 index,
-                                              rut::u32 width);
+extern "C" [[nodiscard]] void* rut_helper_collect_new(void* conn,
+                                                      void* arena,
+                                                      rut::JitCollectionSize width,
+                                                      rut::JitCollectionSize capacity,
+                                                      const rut::JitCollectionSize* offsets,
+                                                      rut::JitCollectionSize strings);
+extern "C" [[nodiscard]] rut::u8 rut_helper_collect_push(void* collection,
+                                                         const void* value,
+                                                         rut::JitCollectionSize width);
+extern "C" [[nodiscard]] rut::JitCollectionCount rut_helper_collect_count(const void* collection);
+extern "C" [[nodiscard]] const void* rut_helper_collect_get(const void* collection,
+                                                            rut::JitCollectionIndex index,
+                                                            rut::JitCollectionSize width);
 
 extern "C" [[nodiscard]] const char* rut_helper_bytes_concat(void* conn,
                                                              void* arena,

@@ -475,7 +475,7 @@ void rut_helper_req_header(const u8* req_data,
     if (count > CollectedValues::kMaxItems) return nullptr;
     auto* storage = static_cast<SliceArena*>(arena);
     if (!storage && conn) storage = &static_cast<ConnectionBase*>(conn)->json_arena;
-    const u32 offset = 0;
+    const i64 offset = 0;
     auto* values = CollectedValues::create(storage, sizeof(Str), count ? count : 1, &offset, 1);
     if (!values) return nullptr;
     for (u32 i = 0; i < pc.req.header_count; ++i) {
@@ -1383,7 +1383,7 @@ void rut_helper_req_query(const u8* req_data,
     }
     auto* storage = static_cast<SliceArena*>(arena);
     if (!storage && conn) storage = &static_cast<ConnectionBase*>(conn)->json_arena;
-    const u32 kOffset = 0;
+    const i64 kOffset = 0;
     auto* values =
         CollectedValues::create(storage, sizeof(Str), matches.len ? matches.len : 1, &kOffset, 1);
     if (!values) return nullptr;
@@ -4071,27 +4071,32 @@ extern "C" [[nodiscard]] rut::i32 rut_helper_bytes_find(const char* data,
 
 extern "C" void* rut_helper_collect_new(void* conn,
                                         void* arena,
-                                        rut::u32 width,
-                                        rut::u32 capacity,
-                                        const rut::u32* offsets,
-                                        rut::u32 strings) {
+                                        rut::JitCollectionSize width,
+                                        rut::JitCollectionSize capacity,
+                                        const rut::JitCollectionSize* offsets,
+                                        rut::JitCollectionSize strings) {
     auto* storage = static_cast<rut::SliceArena*>(arena);
     if (!storage && conn) storage = &static_cast<rut::ConnectionBase*>(conn)->json_arena;
-    return rut::CollectedValues::create(storage, width, capacity, offsets, strings);
+    if (strings > rut::CollectedValues::kMaxStrings || (strings && !offsets)) return nullptr;
+    rut::i64 converted_offsets[rut::CollectedValues::kMaxStrings]{};
+    for (rut::i64 i = 0; i < strings; ++i) converted_offsets[i] = offsets[i];
+    return rut::CollectedValues::create(storage, width, capacity, converted_offsets, strings);
 }
-extern "C" rut::u8 rut_helper_collect_push(void* collection, const void* value, rut::u32 width) {
-    return collection && static_cast<rut::CollectedValues*>(collection)->append(value, width);
+extern "C" rut::u8 rut_helper_collect_push(void* collection,
+                                           const void* value,
+                                           rut::JitCollectionSize width) {
+    auto* values = reinterpret_cast<rut::CollectedValues*>(collection);
+    return values && values->append(value, width);
 }
-extern "C" rut::i32 rut_helper_collect_count(const void* collection) {
-    return collection
-               ? static_cast<rut::i32>(static_cast<const rut::CollectedValues*>(collection)->count)
-               : 0;
+extern "C" rut::JitCollectionCount rut_helper_collect_count(const void* collection) {
+    const auto* values = reinterpret_cast<const rut::CollectedValues*>(collection);
+    return values ? values->count.to<rut::JitCollectionCount>() : 0;
 }
 extern "C" const void* rut_helper_collect_get(const void* collection,
-                                              rut::i32 index,
-                                              rut::u32 width) {
-    return collection ? static_cast<const rut::CollectedValues*>(collection)->get(index, width)
-                      : nullptr;
+                                              rut::JitCollectionIndex index,
+                                              rut::JitCollectionSize width) {
+    const auto* values = reinterpret_cast<const rut::CollectedValues*>(collection);
+    return values ? values->get(index, width) : nullptr;
 }
 
 extern "C" [[nodiscard]] const char* rut_helper_bytes_concat(void* conn,
