@@ -354,8 +354,8 @@ int main(int argc, char** argv) {
                 if (!EbpfHandoffKernel::output_progress(pair.fds[0], pair.output_start) ||
                     !kernel.enroll(pair.fds[1],
                                    pair.fds[0],
-                                   pair.source_cookie,
-                                   pair.target_cookie,
+                                   &pair.source_cookie,
+                                   &pair.target_cookie,
                                    kIndex,
                                    pair.generation)) {
                     const int kError = errno;

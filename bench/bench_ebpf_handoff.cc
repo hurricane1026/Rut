@@ -265,14 +265,14 @@ bool control_selftest(EbpfHandoffKernel& kernel) {
     state.control = 19;
     if (!EbpfHandoffKernel::update(kernel.fds[EbpfHandoffKernel::State], &source_cookie, &state))
         return false;
-    if (kernel.enroll(source.relay, target.relay, source_cookie, target_cookie) ||
+    if (kernel.enroll(source.relay, target.relay, &source_cookie, &target_cookie) ||
         !kernel.inspect(source_cookie, state) || state.control != 19)
         return false;
     if (!EbpfHandoffKernel::remove(kernel.fds[EbpfHandoffKernel::State], &source_cookie) ||
-        !kernel.enroll(source.relay, target.relay, source_cookie, target_cookie))
+        !kernel.enroll(source.relay, target.relay, &source_cookie, &target_cookie))
         return false;
     // A duplicate target key must not delete the existing, successful enrollment.
-    if (kernel.enroll(source.relay, target.relay, source_cookie, target_cookie)) return false;
+    if (kernel.enroll(source.relay, target.relay, &source_cookie, &target_cookie)) return false;
     return kernel.inspect(source_cookie, state) && state.control == 0 &&
            kernel.retire(source_cookie, target_cookie);
 }
@@ -297,7 +297,7 @@ bool notification_selftest(EbpfHandoffKernel& kernel) {
         Connection source, target;
         u64 target_cookie = 0;
         if (!source.open() || !target.open() ||
-            !kernel.enroll(source.relay, target.relay, cookies[i], target_cookie, 7, i + 1u) ||
+            !kernel.enroll(source.relay, target.relay, &cookies[i], &target_cookie, 7, i + 1u) ||
             kernel.commit(cookies[i], 0, 1) != EbpfHandoffKernel::Result::Committed)
             return false;
         // A packet crossing the body end passes intact to userspace and emits
@@ -326,7 +326,7 @@ bool notification_selftest(EbpfHandoffKernel& kernel) {
     Connection source, target;
     u64 source_cookie = 0, target_cookie = 0;
     if (!source.open() || !target.open() ||
-        !kernel.enroll(source.relay, target.relay, source_cookie, target_cookie, 7, 999) ||
+        !kernel.enroll(source.relay, target.relay, &source_cookie, &target_cookie, 7, 999) ||
         kernel.commit(source_cookie, 0, 1) != EbpfHandoffKernel::Result::Committed ||
         !EbpfHandoffKernel::remove(kernel.fds[EbpfHandoffKernel::Target], &target_cookie) ||
         !send_all(source.client, "a", 1))
@@ -458,7 +458,7 @@ int main(int argc, char** argv) {
     if (kSplice && pipe2(pipe.fds, O_CLOEXEC) != 0) return 2;
     u64 source_cookie = 0, target_cookie = 0;
     if (available &&
-        !kernel.enroll(source.relay, target.relay, source_cookie, target_cookie, 7, 19)) {
+        !kernel.enroll(source.relay, target.relay, &source_cookie, &target_cookie, 7, 19)) {
         perror("enroll");
         kernel.destroy();
         return 2;
