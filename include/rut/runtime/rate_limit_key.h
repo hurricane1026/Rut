@@ -33,6 +33,16 @@ struct RateLimitKeyInput {
 
 namespace rl_detail {
 
+// Extractor cursors are bounded by the admitted request or path extent.
+[[nodiscard]] inline bool checked_span_length(i64 start, i64 end, i64* out) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_start;
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_end;
+    if (!out || !bounded_start.try_set(start) || !bounded_end.try_set(end) || start > end)
+        return false;
+    *out = (bounded_end - bounded_start).value();
+    return true;
+}
+
 inline u8 lower(u8 c) {
     return (c >= 'A' && c <= 'Z') ? u8(range_int{c}.template to<i64>() + 32) : c;
 }
@@ -88,7 +98,8 @@ inline u8 lower(u8 c) {
         i64 line_end = colon;
         while (line_end + 1 < end && (p[line_end] != '\r' || p[line_end + 1] != '\n')) line_end++;
         if (colon < end && p[colon] == ':') {
-            const i64 nlen = colon - line_start;
+            i64 nlen = 0;
+            if (!checked_span_length(line_start, colon, &nlen)) return {nullptr, 0};
             if (ci_eq(p + line_start, nlen, name, name_len)) {
                 i64 vs = colon + 1;
                 if (vs > line_end) {
@@ -98,7 +109,8 @@ inline u8 lower(u8 c) {
                 while (vs < line_end && (p[vs] == ' ' || p[vs] == '\t')) vs++;
                 i64 ve = line_end;
                 while (ve > vs && (p[ve - 1] == ' ' || p[ve - 1] == '\t')) ve--;
-                const i64 value_len = ve - vs;
+                i64 value_len = 0;
+                if (!checked_span_length(vs, ve, &value_len)) return {nullptr, 0};
                 if (!unique) return {p + vs, value_len};
                 if (first.ptr != nullptr) return {nullptr, 0};
                 first = {p + vs, value_len};
@@ -139,7 +151,9 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
     const i64 ts = ++i;
     while (i < end && p[i] != ' ' && p[i] != '\r' && p[i] != '\n') i++;  // request-target
     if (i >= end || p[i] != ' ') return trusted_fallback();
-    *out = {p + ts, i - ts};
+    i64 target_len = 0;
+    if (!checked_span_length(ts, i, &target_len)) return RequestTargetStatus::Invalid;
+    *out = {p + ts, target_len};
     return RequestTargetStatus::Present;
 }
 
@@ -166,7 +180,8 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
     while (i < plen && p[i] != '#') {
         const i64 ks = i;
         while (i < plen && p[i] != '=' && p[i] != '&' && p[i] != '#') i++;
-        const i64 klen = i - ks;
+        i64 klen = 0;
+        if (!checked_span_length(ks, i, &klen)) return {nullptr, 0};
         const char* vp = nullptr;
         i64 vlen = 0;
         if (i < plen && p[i] == '=') {
@@ -174,7 +189,7 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
             const i64 vs = i;
             while (i < plen && p[i] != '&' && p[i] != '#') i++;
             vp = p + vs;
-            vlen = i - vs;
+            if (!checked_span_length(vs, i, &vlen)) return {nullptr, 0};
         }
         if (Str{p + ks, klen}.eq(Str{name, name_len})) return {vp ? vp : p + ks, vp ? vlen : 0};
         if (i < plen && p[i] == '&') i++;
@@ -229,8 +244,11 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
                 while (cookie_value_end > value_start &&
                        (p[cookie_value_end - 1] == ' ' || p[cookie_value_end - 1] == '\t'))
                     cookie_value_end--;
-                const i64 key_len = key_end - key_start;
-                const i64 value_len = cookie_value_end - value_start;
+                i64 key_len = 0;
+                i64 value_len = 0;
+                if (!checked_span_length(key_start, key_end, &key_len) ||
+                    !checked_span_length(value_start, cookie_value_end, &value_len))
+                    return {nullptr, 0};
                 if (Str{p + key_start, key_len}.eq(Str{name, name_len}))
                     return {p + value_start, value_len};
             }
