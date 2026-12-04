@@ -2954,75 +2954,81 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.set_value(inst.result, c.get_value(inst.operands[0]));
                 break;
             }
-            auto value = c.get_value(inst.operands[0]);
-            const auto input_kind = c.cur_fn->values[inst.operands[0].id].type->kind;
-            if (kJsonOp == json::Op::FormatInt ||
-                (kJsonOp == json::Op::Integer && input_kind == rir::TypeKind::Int)) {
-                if (input_kind == rir::TypeKind::Int) {
-                    LLVMTypeRef params[] = {c.ptr_ty,
-                                            c.ptr_ty,
-                                            LLVMInt128TypeInContext(c.llvm_ctx),
-                                            c.ptr_ty,
-                                            c.ptr_ty};
+            if (inst.operand_count == 1) {
+                auto value = c.get_value(inst.operands[0]);
+                const auto input_kind = c.cur_fn->values[inst.operands[0].id].type->kind;
+                if (kJsonOp == json::Op::FormatInt ||
+                    (kJsonOp == json::Op::Integer && input_kind == rir::TypeKind::Int)) {
+                    if (input_kind == rir::TypeKind::Int) {
+                        LLVMTypeRef params[] = {c.ptr_ty,
+                                                c.ptr_ty,
+                                                LLVMInt128TypeInContext(c.llvm_ctx),
+                                                c.ptr_ty,
+                                                c.ptr_ty};
+                        const auto kType = LLVMFunctionType(c.i8_ty, params, 5, 0);
+                        auto helper =
+                            LLVMGetNamedFunction(c.llvm_mod, "rut_helper_format_wide_int");
+                        if (!helper)
+                            helper =
+                                LLVMAddFunction(c.llvm_mod, "rut_helper_format_wide_int", kType);
+                        const auto ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "format.ptr");
+                        const auto len = LLVMBuildAlloca(c.builder, c.i64_ty, "format.len");
+                        LLVMValueRef args[] = {c.param_conn, c.param_arena, value, ptr, len};
+                        const auto has =
+                            LLVMBuildCall2(c.builder, kType, helper, args, 5, "format.has");
+                        const auto* result_type = c.cur_fn->values[inst.result.id].type;
+                        auto result = LLVMGetUndef(c.str_ty);
+                        result = LLVMBuildInsertValue(
+                            c.builder,
+                            result,
+                            LLVMBuildLoad2(c.builder, c.ptr_ty, ptr, "format.data"),
+                            0,
+                            "");
+                        result = LLVMBuildInsertValue(
+                            c.builder,
+                            result,
+                            LLVMBuildLoad2(c.builder, c.i64_ty, len, "format.size"),
+                            1,
+                            "");
+                        if (kJsonOp == json::Op::FormatInt) {
+                            auto optional = LLVMGetUndef(c.map_type(result_type));
+                            optional = LLVMBuildInsertValue(c.builder, optional, has, 0, "");
+                            optional = LLVMBuildInsertValue(c.builder, optional, result, 1, "");
+                            result = optional;
+                        }
+                        c.set_value(inst.result, result);
+                        break;
+                    }
+                    if (input_kind == rir::TypeKind::I32)
+                        value = LLVMBuildSExt(c.builder, value, c.i64_ty, "format.i64");
+                    LLVMTypeRef params[] = {c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.ptr_ty};
                     const auto kType = LLVMFunctionType(c.i8_ty, params, 5, 0);
-                    auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_format_wide_int");
+                    auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_format_int");
                     if (!helper)
-                        helper = LLVMAddFunction(c.llvm_mod, "rut_helper_format_wide_int", kType);
-                    const auto ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "format.ptr");
-                    const auto len = LLVMBuildAlloca(c.builder, c.i64_ty, "format.len");
-                    LLVMValueRef args[] = {c.param_conn, c.param_arena, value, ptr, len};
-                    const auto has =
+                        helper = LLVMAddFunction(c.llvm_mod, "rut_helper_format_int", kType);
+                    const auto kPointer = LLVMBuildAlloca(c.builder, c.ptr_ty, "format.ptr");
+                    const auto kLength = LLVMBuildAlloca(c.builder, c.i64_ty, "format.len");
+                    LLVMValueRef args[] = {c.param_conn, c.param_arena, value, kPointer, kLength};
+                    const auto kHas =
                         LLVMBuildCall2(c.builder, kType, helper, args, 5, "format.has");
                     const auto* result_type = c.cur_fn->values[inst.result.id].type;
-                    auto result = LLVMGetUndef(c.str_ty);
+                    auto result = LLVMGetUndef(c.map_type(result_type));
+                    result = LLVMBuildInsertValue(c.builder, result, kHas, 0, "");
                     result = LLVMBuildInsertValue(
                         c.builder,
                         result,
-                        LLVMBuildLoad2(c.builder, c.ptr_ty, ptr, "format.data"),
-                        0,
-                        "");
-                    result = LLVMBuildInsertValue(
-                        c.builder,
-                        result,
-                        LLVMBuildLoad2(c.builder, c.i64_ty, len, "format.size"),
+                        LLVMBuildLoad2(c.builder, c.ptr_ty, kPointer, "format.data"),
                         1,
                         "");
-                    if (kJsonOp == json::Op::FormatInt) {
-                        auto optional = LLVMGetUndef(c.map_type(result_type));
-                        optional = LLVMBuildInsertValue(c.builder, optional, has, 0, "");
-                        optional = LLVMBuildInsertValue(c.builder, optional, result, 1, "");
-                        result = optional;
-                    }
+                    result = LLVMBuildInsertValue(
+                        c.builder,
+                        result,
+                        LLVMBuildLoad2(c.builder, c.i64_ty, kLength, "format.size"),
+                        2,
+                        "");
                     c.set_value(inst.result, result);
                     break;
                 }
-                if (input_kind == rir::TypeKind::I32)
-                    value = LLVMBuildSExt(c.builder, value, c.i64_ty, "format.i64");
-                LLVMTypeRef params[] = {c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.ptr_ty};
-                const auto kType = LLVMFunctionType(c.i8_ty, params, 5, 0);
-                auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_format_int");
-                if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_format_int", kType);
-                const auto kPointer = LLVMBuildAlloca(c.builder, c.ptr_ty, "format.ptr");
-                const auto kLength = LLVMBuildAlloca(c.builder, c.i64_ty, "format.len");
-                LLVMValueRef args[] = {c.param_conn, c.param_arena, value, kPointer, kLength};
-                const auto kHas = LLVMBuildCall2(c.builder, kType, helper, args, 5, "format.has");
-                const auto* result_type = c.cur_fn->values[inst.result.id].type;
-                auto result = LLVMGetUndef(c.map_type(result_type));
-                result = LLVMBuildInsertValue(c.builder, result, kHas, 0, "");
-                result = LLVMBuildInsertValue(
-                    c.builder,
-                    result,
-                    LLVMBuildLoad2(c.builder, c.ptr_ty, kPointer, "format.data"),
-                    1,
-                    "");
-                result = LLVMBuildInsertValue(
-                    c.builder,
-                    result,
-                    LLVMBuildLoad2(c.builder, c.i64_ty, kLength, "format.size"),
-                    2,
-                    "");
-                c.set_value(inst.result, result);
-                break;
             }
             if (kJsonOp == json::Op::BytesConcat) {
                 const auto left = c.get_value(inst.operands[0]);
