@@ -28,14 +28,16 @@ NODISCARD_MESSAGE = 'non-void functions require [[nodiscard]]'
 MUTABLE_REFERENCE_MESSAGE = 'use a pointer for a mutable scalar parameter'
 VOID_DISCARD_MESSAGE = 'void cast discards a [[nodiscard]] result'
 FUNCTIONAL_CAST_MESSAGE = 'narrowing numeric functional casts are prohibited'
+WIDENING_FUNCTIONAL_CAST_MESSAGE = 'widening runtime integer functional casts are prohibited'
 UNSIGNED_PARAMETER_MESSAGE = '32-bit unsigned parameter requires a named ABI or protocol type'
 PARAMETER_ORIGIN_MESSAGE = 'type source introduces an unmarked 32-bit unsigned parameter'
 PARAMETER_MESSAGES = (UNSIGNED_PARAMETER_MESSAGE, PARAMETER_ORIGIN_MESSAGE)
 FIELD_MESSAGE = '32-bit integer field requires a named ABI or protocol type'
 FIELD_ORIGIN_MESSAGE = 'type source introduces an unmarked 32-bit integer field'
 FIELD_MESSAGES = (FIELD_MESSAGE, FIELD_ORIGIN_MESSAGE)
+FUNCTIONAL_CAST_MESSAGES = (FUNCTIONAL_CAST_MESSAGE, WIDENING_FUNCTIONAL_CAST_MESSAGE)
 CAST_MESSAGES = ('static_cast is prohibited', 'C-style casts are prohibited',
-                 FUNCTIONAL_CAST_MESSAGE)
+                 *FUNCTIONAL_CAST_MESSAGES)
 TU_EXTENSIONS = {'.cc', '.cpp', '.cxx', '.c++', '.c'}
 SOURCE_EXTENSIONS = TU_EXTENSIONS | {'.h', '.hh', '.hpp', '.hxx', '.inc'}
 CAST_FOLDERS = ('src', 'include', 'tests', 'testing', 'bench', 'helpers')
@@ -314,6 +316,8 @@ def main():
                         help='reject unmarked 32-bit fields and type sources changed since this commit')
     parser.add_argument('--32bit-field-inventory', dest='integer_field_inventory', type=Path,
                         help='write 32-bit integer fields found by Clang as JSONL')
+    parser.add_argument('--strict-32bit-fields-in', type=Path, action='append', default=[],
+                        help='require production coverage and reject all unmarked 32-bit fields in this file')
     parser.add_argument('--overflow-base',
                         help='audit checked arithmetic and mutable scalar references since the merge base')
     parser.add_argument('--signed-buffer-base',
@@ -327,7 +331,7 @@ def main():
     parser.add_argument('--nodiscard-base', help='require [[nodiscard]] on declarations changed since this commit')
     parser.add_argument('--cast-base', help='fail on casts changed since this commit instead of all casts')
     parser.add_argument('--functional-cast-base',
-                        help='separate migration boundary for narrowing functional casts')
+                        help='separate migration boundary for numeric functional casts')
     parser.add_argument('--strict-bench-casts', action='store_true',
                         help='scan all tracked benchmark sources and reject every cast in bench/')
     parser.add_argument('--cast-inventory', type=Path, help='write all static_cast and C-style cast sites')
@@ -376,6 +380,10 @@ def main():
     for path in strict_parameter_files:
         if not first_party(path) or not path.is_file():
             parser.error(f'invalid strict u32 parameter file {path}')
+    strict_field_files = {(ROOT / path).resolve() for path in args.strict_32bit_fields_in}
+    for path in strict_field_files:
+        if not first_party(path) or not path.is_file():
+            parser.error(f'invalid strict 32-bit field file {path}')
     tracked_parameter_files = set()
     if (args.u32_parameter_coverage or args.require_u32_parameter_baseline_coverage or
             args.require_u32_parameter_source_coverage):
@@ -396,7 +404,7 @@ def main():
             ROOT / identity.rpartition(':')[0]
             for identity in parameter_budget.keys() | previous_counts.keys()
         } & tracked_parameter_files
-    parameter_files = strict_parameter_files | tracked_parameter_files
+    parameter_files = strict_parameter_files | strict_field_files | tracked_parameter_files
     parameter_file_names = {path.name for path in parameter_files}
     subprocess.run([args.clang, '--target=arm64-apple-darwin', '-ffreestanding',
                     '-std=c++23', '-fsyntax-only', '-I', ROOT / 'include',
@@ -598,9 +606,9 @@ def main():
             for site, keys in observed_keys.items():
                 parameter_keys[site] |= keys
     sites = sorted(sites)
-    uncovered = strict_parameter_files - covered
+    uncovered = (strict_parameter_files | strict_field_files) - covered
     for path in sorted(uncovered):
-        print(f'{path.relative_to(ROOT)}: missing production compile coverage for strict parameter checks')
+        print(f'{path.relative_to(ROOT)}: missing production compile coverage for strict width checks')
     uncovered_legacy = legacy_parameter_files - covered
     for path in sorted(uncovered_legacy):
         print(f'{path.relative_to(ROOT)}: missing production compile coverage for parameter baseline')
@@ -690,8 +698,10 @@ def main():
     field_rows = []
     for path, line, column, span, message in fields:
         first, last = (span[0], span[2]) if span else (line, line)
-        rejected = any(interval and interval.start <= last and first < interval.stop
-                       for interval in field_changed.get(path, ()))
+        rejected = path in strict_field_files or any(
+            interval and interval.start <= last and first < interval.stop
+            for interval in field_changed.get(path, ())
+        )
         if rejected:
             failures.append((path, line, column, span, message))
         if args.integer_field_inventory:
@@ -700,7 +710,7 @@ def main():
     if args.integer_field_inventory:
         args.integer_field_inventory.write_text(''.join(row + '\n' for row in field_rows))
     print(f'{sum(site[-1] == FIELD_MESSAGE for site in fields)} unmarked 32-bit integer fields, '
-          f'{sum(site[-1] in FIELD_MESSAGES for site in failures)} changed fields or sources rejected')
+          f'{sum(site[-1] in FIELD_MESSAGES for site in failures)} fields or sources rejected')
     unsigned_buffer_sites = [site for site in sites if site[-1] == SIGNED_BUFFER_MESSAGE]
     if args.signed_buffer_inventory:
         args.signed_buffer_inventory.write_text(''.join(
@@ -727,7 +737,7 @@ def main():
     for site in casts:
         path, line, _, span, _ = site
         first, last = (span[0], span[2]) if span else (line, line)
-        functional = site[-1] == FUNCTIONAL_CAST_MESSAGE
+        functional = site[-1] in FUNCTIONAL_CAST_MESSAGES
         base = args.functional_cast_base if functional and args.functional_cast_base else args.cast_base
         changed_lines = functional_cast_changed if functional else cast_changed
         strict = not base or (args.strict_bench_casts and path.is_relative_to(ROOT / 'bench'))

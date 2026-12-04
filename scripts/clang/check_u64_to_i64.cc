@@ -1707,6 +1707,11 @@ class SignedBufferArithmeticVisitor : public RecursiveASTVisitor<SignedBufferAri
         return nullptr;
     }
 
+    static bool is_writer_extent(const FieldDecl* field) {
+        return field && (field->getName() == "cap" || field->getName() == "len") &&
+               field->getParent()->getQualifiedNameAsString() == "rut::json::Writer";
+    }
+
     static bool arithmetic(BinaryOperatorKind kind) {
         return kind == BO_Add || kind == BO_Sub || kind == BO_Mul || kind == BO_Div ||
                kind == BO_Rem || kind == BO_AddAssign || kind == BO_SubAssign ||
@@ -1715,8 +1720,16 @@ class SignedBufferArithmeticVisitor : public RecursiveASTVisitor<SignedBufferAri
 
     bool computes_amount(const Expr* expr) const {
         expr = expr->IgnoreParenCasts();
-        if (expr->isTypeDependent() || expr->isValueDependent() ||
-            !expr->getType()->isIntegerType() || expr->getIntegerConstantExpr(context))
+        if (expr->isTypeDependent() || expr->isValueDependent()) return false;
+        if (const auto* op = dyn_cast<CXXOperatorCallExpr>(expr)) {
+            const auto* range = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+                op->getType()->getAsCXXRecordDecl());
+            if (range &&
+                range->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::range_int")
+                return op->getOperator() == OO_Plus || op->getOperator() == OO_Minus ||
+                       op->getOperator() == OO_Star;
+        }
+        if (!expr->getType()->isIntegerType() || expr->getIntegerConstantExpr(context))
             return false;
         if (const auto* binary = dyn_cast<BinaryOperator>(expr))
             return arithmetic(binary->getOpcode());
@@ -1798,8 +1811,12 @@ public:
             mark_buffer_amount(left);
         if (expr->isCompoundAssignmentOp() && arithmetic(kind))
             record_computation(value(left), expr->getSourceRange());
-        else if (kind == BO_Assign)
-            record_assignment(value(left), right, expr->getSourceRange());
+        else if (kind == BO_Assign) {
+            const auto* destination = value(left);
+            if (is_writer_extent(dyn_cast_or_null<FieldDecl>(destination)))
+                mark_buffer_amount(right);
+            record_assignment(destination, right, expr->getSourceRange());
+        }
         return true;
     }
 
@@ -1825,7 +1842,8 @@ public:
         if (!address || address->getOpcode() != UO_AddrOf) return true;
         const auto* object = call->getImplicitObjectArgument()->IgnoreParenImpCasts();
         const auto* construction = dyn_cast<CXXConstructExpr>(object);
-        if (construction && construction->getNumArgs() && computes_amount(construction->getArg(0)))
+        if (computes_amount(object) || (construction && construction->getNumArgs() &&
+                                        computes_amount(construction->getArg(0))))
             record_computation(value(address->getSubExpr()), call->getSourceRange());
         return true;
     }
@@ -1878,6 +1896,20 @@ public:
         if (expr->getNumArgs() == 2 && record->getIdentifier() && record->getName() == "Str" &&
             record->getQualifiedNameAsString() == "rut::Str")
             mark_buffer_amount(expr->getArg(1));
+        return true;
+    }
+
+    bool VisitInitListExpr(const InitListExpr* expr) {
+        const auto* record = expr->getType()->getAsCXXRecordDecl();
+        if (!record || record->getQualifiedNameAsString() != "rut::json::Writer") return true;
+        const auto* initialization = expr->isSemanticForm() ? expr : expr->getSemanticForm();
+        if (!initialization) return true;
+        // The semantic initializer preserves field positions for designated initializers.
+        for (const auto* field : record->fields()) {
+            const auto index = field->getFieldIndex();
+            if (index < initialization->getNumInits() && is_writer_extent(field))
+                mark_buffer_amount(initialization->getInit(index));
+        }
         return true;
     }
 
@@ -1947,6 +1979,7 @@ public:
     bool VisitExplicitCastExpr(const ExplicitCastExpr* cast) {
         const auto* functional = dyn_cast<CXXFunctionalCastExpr>(cast);
         bool narrowing = false;
+        bool runtime_integer_conversion = false;
         if (functional && !cast->isTypeDependent() && !cast->isValueDependent()) {
             const Expr* operand = functional->getSubExpr();
             if (const auto* init = dyn_cast<InitListExpr>(operand)) {
@@ -1979,6 +2012,9 @@ public:
                             narrowing = false;
                     }
                 }
+                runtime_integer_conversion =
+                    !context.hasSameUnqualifiedType(source_type, target_type) &&
+                    !operand->isIntegerConstantExpr(context);
             } else if (source_float && target_int) {
                 narrowing = true;
             } else if (source_int && target_float) {
@@ -1997,7 +2033,17 @@ public:
                                 llvm::APFloat::semanticsMaxExponent(target_semantics);
             }
         }
-        if (!narrowing && !isa<CXXStaticCastExpr, CStyleCastExpr>(cast)) return true;
+        const char* message;
+        if (narrowing)
+            message = "narrowing numeric functional casts are prohibited";
+        else if (runtime_integer_conversion)
+            message = "widening runtime integer functional casts are prohibited";
+        else if (isa<CXXStaticCastExpr>(cast))
+            message = "static_cast is prohibited";
+        else if (isa<CStyleCastExpr>(cast))
+            message = "C-style casts are prohibited";
+        else
+            return true;
         const auto& source = context.getSourceManager();
         auto loc = source.getSpellingLoc(cast->getBeginLoc());
         if (!loc.isFileID() || source.isWrittenInScratchSpace(loc))
@@ -2005,16 +2051,10 @@ public:
         if (loc.isInvalid() || source.isInSystemHeader(loc)) return true;
 
         auto& diagnostics = context.getDiagnostics();
-        const auto id = narrowing ? diagnostics.getCustomDiagID(
-                                        DiagnosticsEngine::Warning,
-                                        "narrowing numeric functional casts are prohibited")
-                        : isa<CXXStaticCastExpr>(cast)
-                            ? diagnostics.getCustomDiagID(DiagnosticsEngine::Warning,
-                                                          "static_cast is prohibited")
-                            : diagnostics.getCustomDiagID(DiagnosticsEngine::Warning,
-                                                          "C-style casts are prohibited");
+        const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning, "%0");
         const auto end = source.getSpellingLoc(cast->getEndLoc());
         auto report = diagnostics.Report(loc, id);
+        report << message;
         if (!cast->getBeginLoc().isMacroID() && end.isValid() &&
             source.isWrittenInSameFile(loc, end) && !source.isBeforeInTranslationUnit(end, loc))
             report << SourceRange(loc, end);

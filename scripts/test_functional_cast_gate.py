@@ -11,6 +11,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MESSAGE = 'narrowing numeric functional casts are prohibited'
+WIDENING_MESSAGE = 'widening runtime integer functional casts are prohibited'
+BUFFER_MESSAGE = 'use i64 or range_int for buffer size and offset arithmetic'
 ARITHMETIC_MESSAGE = 'integer arithmetic result may not fit the destination'
 PARAMETER_MESSAGE = '32-bit unsigned parameter requires a named ABI or protocol type'
 PARAMETER_ORIGIN_MESSAGE = 'type source introduces an unmarked 32-bit unsigned parameter'
@@ -142,11 +144,12 @@ def main():
                           'I declared_size();\n'
                           'void declared_parameter(decltype(declared_size()) value);\n'
                           'using FieldWidth = I;\n'
-                          'struct Buffer { FieldWidth capacity; };\n')
+                          'struct Buffer { FieldWidth capacity; };\n'
+                          'struct LegacyField { int number; };\n')
         bench = root / 'bench' / 'probe.cc'
         bench.write_text("using U = unsigned; constexpr U zero = U{'0'};\n")
         commands = [{'directory': str(root), 'file': str(source),
-                     'arguments': [args.clang, '-std=c++23', '-c', str(source),
+                     'arguments': [args.clang, '-std=c++23', '-I' + str(root / 'include'), '-c', str(source),
                                    '-o', str(root / 'build' / 'probe.o')]}]
         (root / 'build' / 'compile_commands.json').write_text(json.dumps(commands))
         for command in (['git', 'init', '-q'], ['git', 'add', 'src', 'bench', 'scripts', 'include'],
@@ -169,7 +172,33 @@ def main():
         changed = run(driver, root)
         if changed.returncode != 1 or f'1 prohibited casts (2 found): {MESSAGE}' not in changed.stdout:
             raise RuntimeError('new functional cast did not fail:\n' + changed.stdout + changed.stderr)
-        source.write_text(source.read_text().split('U added')[0])
+        source.write_text(original_source + 'int widen(unsigned char n) { return int{n}; }\n')
+        widening = run(driver, root)
+        if (widening.returncode != 1 or
+                f'1 prohibited casts (1 found): {WIDENING_MESSAGE}' not in widening.stdout):
+            raise RuntimeError('new widening brace cast did not fail:\n' +
+                               widening.stdout + widening.stderr)
+        source.write_text(original_source + '#include "rut/runtime/json.h"\n'
+                          '[[nodiscard]] bool buffer(char* out, rut::range_int<1, 65536> cap) {\n'
+                          '    U extent;\n'
+                          '    if (!(cap - rut::range_int<1, 2>{}).to(&extent)) return false;\n'
+                          '    rut::json::Writer writer{out, extent};\n'
+                          '    return writer.ok;\n}\n')
+        buffer = run([*driver, '--signed-buffer-base', 'HEAD'], root)
+        if buffer.returncode != 1 or sum(
+            row.startswith('src/probe.cc:') and row.endswith(BUFFER_MESSAGE)
+            for row in buffer.stdout.splitlines()
+        ) != 2:
+            raise RuntimeError('range result narrowed before a signed writer was accepted:\n' +
+                               buffer.stdout + buffer.stderr)
+        source.write_text(original_source)
+        strict_field = run([*driver, '--strict-32bit-fields-in', 'src/probe.cc'], root)
+        if strict_field.returncode != 1 or not any(
+            row.startswith('src/probe.cc:') and row.endswith(FIELD_MESSAGE)
+            for row in strict_field.stdout.splitlines()
+        ):
+            raise RuntimeError('unchanged narrow field in a strict file was accepted:\n' +
+                               strict_field.stdout + strict_field.stderr)
         source.write_text(source.read_text().replace('    a - b\n', '    a - b + 1\n'))
         span = run(driver, root)
         if span.returncode != 1 or f'1 prohibited casts (1 found): {MESSAGE}' not in span.stdout:

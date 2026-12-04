@@ -68,8 +68,19 @@ Count same_width(Count value) {
     return Count{value};
 }
 i64 widen_signed(int value) {
+    // expected-warning@+1 {{widening runtime integer functional casts are prohibited}}
     return i64(value);
 }
+int widen_braced(unsigned char value) {
+    // expected-warning@+1 {{widening runtime integer functional casts are prohibited}}
+    return int{value};
+}
+int ordinary_initialization(unsigned char value) {
+    const int widened{value};
+    return widened;
+}
+constexpr unsigned char kByte = 12;
+constexpr int kWidened = int{kByte};
 struct Box {
     explicit Box(i64) {}
 };

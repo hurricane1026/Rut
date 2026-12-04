@@ -383,6 +383,7 @@ jobs:
             --signed-buffer-inventory unsigned-buffer-arithmetic.jsonl \
             --u32-parameter-inventory unsigned-32-parameters.jsonl \
             --32bit-field-inventory 32bit-fields.jsonl \
+            --strict-32bit-fields-in src/runtime/ws_extensions.cc \
             --u32-parameter-coverage unsigned-32-parameter-coverage.json \
             --u32-parameter-baseline scripts/clang/u32-parameter-baseline.json \
             --require-u32-parameter-baseline-coverage \

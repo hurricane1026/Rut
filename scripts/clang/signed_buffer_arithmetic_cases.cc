@@ -1,6 +1,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/buffer.h"
 #include "rut/common/range_int.h"
+#include "rut/runtime/json.h"
 
 #include <sys/socket.h>
 #include <unistd.h>
@@ -133,4 +134,21 @@ void buffer_available_storage(rut::SliceBuffer* buffer) {
     const i64 signed_available = buffer->write_avail();
     (void)available;
     (void)signed_available;
+}
+
+rut::Str checked_span(const char* data,
+                      rut::range_int<0, 65536> start,
+                      rut::range_int<0, 65536> end) {
+    Bytes span;
+    if (!(end - start).to(&span)) return {};  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    return {data, span};  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+}
+
+void checked_writer_capacity(char* out, rut::range_int<1, 65536> buffer_size) {
+    Bytes extent;
+    if (!(buffer_size - rut::range_int<1, 2>{}).to(&extent)) return;  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    rut::json::Writer positional{out, extent};  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    rut::json::Writer designated{.data = out, .cap = extent};  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    rut::json::Writer signed_extent{out, (buffer_size - rut::range_int<1, 2>{}).value()};
+    signed_extent.cap = extent;  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
 }
