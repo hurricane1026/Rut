@@ -191,6 +191,8 @@ def main():
                         help='report tracked production files seen and missed by this build')
     parser.add_argument('--scan-http-simd-variants', action='store_true',
                         help='audit every HTTP scanner implementation, regardless of the build ISA')
+    parser.add_argument('--scan-ebpf-plan', action='store_true',
+                        help='audit the optional Linux eBPF compiler plan')
     parser.add_argument('--u32-parameter-baseline', type=Path,
                         help='reject parameter identities outside the recorded legacy counts')
     parser.add_argument('--u32-parameter-baseline-base', action='append', default=[],
@@ -390,6 +392,15 @@ def main():
         for variant, *profile in profiles:
             path = ROOT / 'src/runtime/simd' / f'{variant}.cc'
             commands.add((ROOT, path, (*common, *profile, str(path)), True))
+    if args.scan_ebpf_plan and not any(
+        path == ROOT / 'src/compiler/ebpf_plan.cc' for _, path, _, _ in commands
+    ):
+        # The default Linux build omits the planner. Its source depends
+        # only on project headers and the host C ABI, not LLVM or libbpf.
+        path = ROOT / 'src/compiler/ebpf_plan.cc'
+        flags = ('-std=c++23', '-fno-exceptions', '-fno-rtti', '-DRUT_ENABLE_EBPF=1',
+                 f'-I{ROOT / "include"}', f'-I{ROOT / "src"}', str(path))
+        commands.add((ROOT, path, flags, True))
     if args.strict_bench_casts:
         tracked = subprocess.check_output(['git', 'ls-files', '-z', '--', 'bench'], cwd=ROOT)
         for name in tracked.decode().split('\0'):
