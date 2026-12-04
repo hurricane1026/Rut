@@ -51832,3 +51832,34 @@ TEST(frontend, configurable_ast_limits_and_var_range_loops) {
     CHECK(verification.ok);
     rir.destroy();
 }
+
+TEST(frontend, configured_upstream_backend_limit_cannot_exceed_ast_storage) {
+    std::string source = "upstream api { backends: [";
+    for (int i = 0; i < 9; ++i) {
+        if (i != 0) source += ", ";
+        source += "\"127.0.0.1:" + std::to_string(9001 + i) + "\"";
+    }
+    source += "] }\nroute GET \"/\" { return 200 }\n";
+
+    auto tokens = lex(lit(source.c_str()));
+    REQUIRE(tokens);
+    AstLimits limits{};
+    limits.max_upstream_backends = 64;
+    auto parsed = parse_file(tokens.value(), limits);
+    REQUIRE_FALSE(parsed);
+    CHECK_EQ(parsed.error().code, FrontendError::TooManyItems);
+}
+
+TEST(frontend, range_loop_match_is_rejected_instead_of_dropped) {
+    const char* source =
+        "route GET \"/\" { for i in 0..<3 { match i { 0 => return 200 _ => return 400 } } "
+        "return 500 }\n";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE_FALSE(hir);
+    CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+    CHECK(hir.error().detail.eq(lit("range-loop bodies do not support match statements")));
+}
