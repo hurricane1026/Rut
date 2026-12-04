@@ -19347,29 +19347,43 @@ static FrontendResult<void> validate_imported_selected_names(
 
 // Nominal IDs are module-local. Sibling imports can insert unrelated types
 // before a library, so refresh IDs by their exported name before interning shapes.
-static void remap_imported_shape_ids(const ImportedModuleInfo& imported,
-                                     const HirModule& target,
-                                     HirTypeKind type,
-                                     u32& variant,
-                                     u32& structure,
-                                     u32 tuple_len,
-                                     const HirTypeKind* tuple_types,
-                                     u32* tuple_variants,
-                                     u32* tuple_structs) {
-    const auto remap = [&](HirTypeKind kind, u32& vi, u32& si) {
-        if (kind == HirTypeKind::Struct && si < imported.module->structs.len) {
-            const Str name = import_visible_name(imported, imported.module->structs[si].name);
-            const u32 found = find_struct_index(target, name);
-            if (found < target.structs.len) si = found;
+struct MutableHirNominalSlots {
+    decltype(HirStruct::FieldDecl::variant_index)* variant;
+    decltype(HirStruct::FieldDecl::struct_index)* structure;
+};
+
+struct MutableHirTupleShapeView {
+    i64 len;
+    const HirTypeKind* types;
+    decltype(HirStruct::FieldDecl::variant_index)* variant_indices;
+    decltype(HirStruct::FieldDecl::struct_index)* struct_indices;
+};
+
+[[nodiscard]] static bool remap_imported_shape_ids(const ImportedModuleInfo& imported,
+                                                   const HirModule& target,
+                                                   HirTypeKind type,
+                                                   MutableHirNominalSlots nominal,
+                                                   const MutableHirTupleShapeView& tuple) {
+    range_int<0, range_constant<kMaxTupleSlots>().value() + 1> count;
+    if (!count.try_set(tuple.len)) return false;
+    const auto remap = [&](HirTypeKind kind, MutableHirNominalSlots slots) {
+        if (kind == HirTypeKind::Struct && *slots.structure < imported.module->structs.len) {
+            const Str name =
+                import_visible_name(imported, imported.module->structs[*slots.structure].name);
+            const auto found = find_struct_index(target, name);
+            if (found < target.structs.len) *slots.structure = found;
         }
-        if (kind == HirTypeKind::Variant && vi < imported.module->variants.len) {
-            const Str name = import_visible_name(imported, imported.module->variants[vi].name);
-            const u32 found = find_variant_index(target, name);
-            if (found < target.variants.len) vi = found;
+        if (kind == HirTypeKind::Variant && *slots.variant < imported.module->variants.len) {
+            const Str name =
+                import_visible_name(imported, imported.module->variants[*slots.variant].name);
+            const auto found = find_variant_index(target, name);
+            if (found < target.variants.len) *slots.variant = found;
         }
     };
-    remap(type, variant, structure);
-    for (u32 i = 0; i < tuple_len; ++i) remap(tuple_types[i], tuple_variants[i], tuple_structs[i]);
+    remap(type, nominal);
+    for (i64 i = 0; i < count.value(); ++i)
+        remap(tuple.types[i], {&tuple.variant_indices[i], &tuple.struct_indices[i]});
+    return true;
 }
 
 static FrontendResult<void> merge_imported_functions(
@@ -19412,26 +19426,26 @@ static FrontendResult<void> merge_imported_functions(
     };
     auto refresh_imported_function_signature_shapes = [&](HirFunction* fn,
                                                           Span span) -> FrontendResult<void> {
-        remap_imported_shape_ids(*current_import,
-                                 *mod,
-                                 fn->return_type,
-                                 fn->return_variant_index,
-                                 fn->return_struct_index,
-                                 fn->return_tuple_len,
-                                 fn->return_tuple_types,
-                                 fn->return_tuple_variant_indices,
-                                 fn->return_tuple_struct_indices);
+        if (!remap_imported_shape_ids(*current_import,
+                                      *mod,
+                                      fn->return_type,
+                                      {&fn->return_variant_index, &fn->return_struct_index},
+                                      {fn->return_tuple_len,
+                                       fn->return_tuple_types,
+                                       fn->return_tuple_variant_indices,
+                                       fn->return_tuple_struct_indices}))
+            return frontend_error(FrontendError::UnsupportedSyntax, span);
         for (u32 pi = 0; pi < fn->params.len; pi++) {
             auto& param = fn->params[pi];
-            remap_imported_shape_ids(*current_import,
-                                     *mod,
-                                     param.type,
-                                     param.variant_index,
-                                     param.struct_index,
-                                     param.tuple_len,
-                                     param.tuple_types,
-                                     param.tuple_variant_indices,
-                                     param.tuple_struct_indices);
+            if (!remap_imported_shape_ids(*current_import,
+                                          *mod,
+                                          param.type,
+                                          {&param.variant_index, &param.struct_index},
+                                          {param.tuple_len,
+                                           param.tuple_types,
+                                           param.tuple_variant_indices,
+                                           param.tuple_struct_indices}))
+                return frontend_error(FrontendError::UnsupportedSyntax, span);
             if (param.type == HirTypeKind::Collected) {
                 auto shape = refresh_collection_shape(param.shape_index, span);
                 if (!shape) return core::make_unexpected(shape.error());
@@ -19503,15 +19517,15 @@ static FrontendResult<void> merge_imported_functions(
         return {};
     };
     auto refresh_imported_expr_shape = [&](HirExpr* expr, Span span) -> FrontendResult<void> {
-        remap_imported_shape_ids(*current_import,
-                                 *mod,
-                                 expr->type,
-                                 expr->variant_index,
-                                 expr->struct_index,
-                                 expr->tuple_len,
-                                 expr->tuple_types,
-                                 expr->tuple_variant_indices,
-                                 expr->tuple_struct_indices);
+        if (!remap_imported_shape_ids(*current_import,
+                                      *mod,
+                                      expr->type,
+                                      {&expr->variant_index, &expr->struct_index},
+                                      {expr->tuple_len,
+                                       expr->tuple_types,
+                                       expr->tuple_variant_indices,
+                                       expr->tuple_struct_indices}))
+            return frontend_error(FrontendError::UnsupportedSyntax, span);
         if (expr->type == HirTypeKind::Collected) {
             auto shape = refresh_collection_shape(expr->shape_index, span);
             if (!shape) return core::make_unexpected(shape.error());
@@ -20012,15 +20026,15 @@ static FrontendResult<void> merge_imported_simple_decls(
             for (u32 fi = 0; fi < structure.fields.len; ++fi) {
                 auto& field = structure.fields[fi];
                 if (field.is_error_type) continue;
-                remap_imported_shape_ids(imported,
-                                         *mod,
-                                         field.type,
-                                         field.variant_index,
-                                         field.struct_index,
-                                         field.tuple_len,
-                                         field.tuple_types,
-                                         field.tuple_variant_indices,
-                                         field.tuple_struct_indices);
+                if (!remap_imported_shape_ids(imported,
+                                              *mod,
+                                              field.type,
+                                              {&field.variant_index, &field.struct_index},
+                                              {field.tuple_len,
+                                               field.tuple_types,
+                                               field.tuple_variant_indices,
+                                               field.tuple_struct_indices}))
+                    return frontend_error(FrontendError::UnsupportedSyntax, imported.span);
                 auto shape = intern_hir_type_shape(mod,
                                                    field.type,
                                                    field.generic_index,
@@ -20044,15 +20058,15 @@ static FrontendResult<void> merge_imported_simple_decls(
             for (u32 ci = 0; ci < variant.cases.len; ++ci) {
                 auto& c = variant.cases[ci];
                 if (!c.has_payload) continue;
-                remap_imported_shape_ids(imported,
-                                         *mod,
-                                         c.payload_type,
-                                         c.payload_variant_index,
-                                         c.payload_struct_index,
-                                         c.payload_tuple_len,
-                                         c.payload_tuple_types,
-                                         c.payload_tuple_variant_indices,
-                                         c.payload_tuple_struct_indices);
+                if (!remap_imported_shape_ids(imported,
+                                              *mod,
+                                              c.payload_type,
+                                              {&c.payload_variant_index, &c.payload_struct_index},
+                                              {c.payload_tuple_len,
+                                               c.payload_tuple_types,
+                                               c.payload_tuple_variant_indices,
+                                               c.payload_tuple_struct_indices}))
+                    return frontend_error(FrontendError::UnsupportedSyntax, imported.span);
                 auto shape = intern_hir_type_shape(mod,
                                                    c.payload_type,
                                                    c.payload_generic_index,
