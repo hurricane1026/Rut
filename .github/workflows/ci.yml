@@ -431,6 +431,8 @@ jobs:
             --strict-u32-parameters-in include/rut/common/ebpf_handoff_bytecode.h \
             --strict-u32-parameters-in include/rut/runtime/chunked_parser.h \
             --strict-u32-parameters-in src/runtime/chunked_parser.cc \
+            --strict-u32-parameters-in include/rut/runtime/ws_handshake.h \
+            --strict-u32-parameters-in src/runtime/ws_handshake.cc \
             --strict-u32-parameters-in src/compiler/lower_rir.cc \
             --strict-u32-parameters-in include/rut/compiler/ebpf_plan.h \
             --strict-u32-parameters-in src/compiler/ebpf_plan.cc \
