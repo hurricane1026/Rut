@@ -264,7 +264,7 @@ bool KqueueBackend::queue(u32 id, IoEventType type, i32 result, u32 episode, u8 
     return true;
 }
 
-u32 KqueueBackend::pop_pending(IoEvent* event, Connection* conns, u32 max_conns) {
+[[nodiscard]] i64 KqueueBackend::pop_pending(IoEvent* event, Connection* conns, i64 max_conns) {
     while (pending_count) {
         const IoEvent candidate = pending_[--pending_count];
         if (io_event_is_upstream(candidate.type) &&
@@ -553,9 +553,12 @@ bool KqueueBackend::receive(Connection& conn, bool upstream, IoEvent& event) {
     return true;
 }
 
-u32 KqueueBackend::wait(
-    IoEvent* events, u32 max_events, Connection* conns, u32 max_conns, u32 maintenance_timeout_ms) {
-    if (max_events == 0 || failure_code()) return 0;
+[[nodiscard]] i64 KqueueBackend::wait(
+    IoEvent* events, i64 max_events, Connection* conns, i64 max_conns, i64 maintenance_timeout_ms) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_timeout;
+    if (max_events <= 0 || max_conns < 0 || !bounded_timeout.try_set(maintenance_timeout_ms) ||
+        failure_code())
+        return 0;
     if (pending_count && pending_streak_ < kPendingBurstQuota)
         return pop_pending(events, conns, max_conns);
     if (tls_read_hint_ < kMaxFdMap && tls_read_hint_ < max_conns && conns) {
@@ -570,12 +573,16 @@ u32 KqueueBackend::wait(
     // and connection slots before the next wait, so never cache a stale batch.
     struct kevent64_s ready;
     const struct timespec zero{};
-    const struct timespec maintenance_timeout = {
-        static_cast<time_t>(maintenance_timeout_ms / 1000u),
-        static_cast<long>((maintenance_timeout_ms % 1000u) * 1000000u)};
-    const struct timespec* timeout = pending_count                       ? &zero
-                                     : maintenance_timeout_ms == ~u32{0} ? nullptr
-                                                                         : &maintenance_timeout;
+    struct timespec maintenance_timeout{};
+    const auto seconds = bounded_timeout.divided_by<1000>();
+    const auto nanoseconds = bounded_remainder<1000>(bounded_timeout.to_u64()).scaled_by<1000000>();
+    if (!seconds.try_to_signed(&maintenance_timeout.tv_sec) ||
+        !nanoseconds.try_to_signed(&maintenance_timeout.tv_nsec))
+        return 0;
+    const struct timespec* timeout = pending_count ? &zero
+                                     : maintenance_timeout_ms == kInfiniteWait
+                                         ? nullptr
+                                         : &maintenance_timeout;
     int n;
     do {
         n = kevent64(kqueue_fd, nullptr, 0, &ready, 1, 0, timeout);

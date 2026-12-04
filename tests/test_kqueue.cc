@@ -202,7 +202,7 @@ TEST(kqueue, accept_fd_exhaustion_stops_backend) {
     exhausted.rlim_cur = 0;
     REQUIRE_EQ(setrlimit(RLIMIT_NOFILE, &exhausted), 0);
     IoEvent event;
-    const u32 count = b.wait(&event, 1, nullptr, 0);
+    const auto count = b.wait(&event, 1, nullptr, 0);
     const int restored = setrlimit(RLIMIT_NOFILE, &original);
     REQUIRE_EQ(restored, 0);
     CHECK_EQ(count, 0u);
@@ -448,6 +448,18 @@ TEST(kqueue, eof_preserves_unread_bytes) {
     REQUIRE_EQ(b.wait(&event, 1, &conn, 1), 1u);
     CHECK_EQ(event.type, IoEventType::Send);
     CHECK_EQ(event.result, 2);
+}
+
+TEST(kqueue, wait_rejects_invalid_signed_limits_before_native_wait) {
+    Backend backend;
+    REQUIRE(backend.init());
+    auto& b = *backend.value;
+    IoEvent event{};
+    CHECK_EQ(b.wait(&event, -1, nullptr, 0, 0), 0);
+    CHECK_EQ(b.wait(&event, 1, nullptr, -1, 0), 0);
+    CHECK_EQ(b.wait(&event, 1, nullptr, 0, -1), 0);
+    CHECK_EQ(b.wait(&event, 1, nullptr, 0, 1LL << 32), 0);
+    CHECK_EQ(b.failure_code(), 0);
 }
 
 TEST(kqueue, refused_connect_reports_error_and_retires_episode) {

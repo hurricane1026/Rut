@@ -68,11 +68,12 @@ struct KqueueBackend {
     bool enable_background_timer_wakeup() const { return kqueue_fd >= 0; }
     void wake_background_timers() { wake(); }
     i32 failure_code() const { return failure_.load(std::memory_order_acquire); }
-    u32 wait(IoEvent* events,
-             u32 max_events,
-             Connection* conns,
-             u32 max_conns,
-             u32 maintenance_timeout_ms = ~u32{0});
+    static constexpr i64 kInfiniteWait = range_constant<UINT32_MAX>().value();
+    [[nodiscard]] i64 wait(IoEvent* events,
+                           i64 max_events,
+                           Connection* conns,
+                           i64 max_conns,
+                           i64 maintenance_timeout_ms = kInfiniteWait);
 
 private:
     // Paused downstream reads retain EOF detection without spinning on data.
@@ -91,7 +92,7 @@ private:
     bool register_read(u32 conn_id, bool upstream);
     bool arm_send(u32 conn_id, SendState& state);
     bool queue(u32 conn_id, IoEventType type, i32 result, u32 episode = 0, u8 aux = 0);
-    u32 pop_pending(IoEvent* event, Connection* conns, u32 max_conns);
+    [[nodiscard]] i64 pop_pending(IoEvent* event, Connection* conns, i64 max_conns);
     [[nodiscard]] bool start_send(decltype(Connection::fd) fd,
                                   i64 conn_id,
                                   const u8* buf,
