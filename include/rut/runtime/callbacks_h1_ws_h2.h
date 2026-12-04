@@ -60,13 +60,15 @@ void h1ws_h2_complete_http(Loop* loop, Connection& c, GrpcExchange& x) {
         if (!c.req_start_us) return;
         c.downstream_req_size = c.req_size =
             c.ws_client_header_len ? c.ws_client_header_len : c.req_header_end;
-        u64 kBytes = 0;
+        constexpr auto kMaxReported = range_constant<UINT32_MAX>();
+        using ReportedBytes = range_int<0, __int128_t{UINT32_MAX} + 1>;
+        ReportedBytes reported = kMaxReported;
+        ReportedBytes body_len;
         range_int<0, __int128_t{GrpcExchange::kHeaders} + 1> headers_len;
-        if (!headers_len.try_set(x.response_headers_len) ||
-            add_overflow(headers_len.to_u64(), x.staged_response_bytes, &kBytes))
-            kBytes = UINT64_MAX;
-        on_request_complete(
-            loop, c, c.resp_status, kBytes > 0xffffffffu ? 0xffffffffu : static_cast<u32>(kBytes));
+        if (headers_len.try_set(x.response_headers_len) &&
+            body_len.try_set(x.staged_response_bytes))
+            reported = (headers_len + body_len).min(kMaxReported);
+        on_request_complete(loop, c, c.resp_status, reported.value());
     }
 }
 
