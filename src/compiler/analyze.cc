@@ -282,11 +282,27 @@ static bool validate_regex_literal(Str pattern, std::string* error) {
 }
 #endif
 
+// The view borrows the compact element arrays used by HIR tuple shapes.
+// Keep its element representation tied to the actual storage, not merely
+// to the current tuple length field width.
+static_assert(__is_same(decltype(HirStruct::FieldDecl::tuple_len)*,
+                        decltype(&HirStruct::FieldDecl::tuple_variant_indices[0])));
+static_assert(__is_same(decltype(HirStruct::FieldDecl::tuple_len)*,
+                        decltype(&HirStruct::FieldDecl::tuple_struct_indices[0])));
+static_assert(__is_same(decltype(HirStruct::FieldDecl::tuple_len)*,
+                        decltype(&HirVariant::CaseDecl::payload_tuple_variant_indices[0])));
+static_assert(__is_same(decltype(HirStruct::FieldDecl::tuple_len)*,
+                        decltype(&HirVariant::CaseDecl::payload_tuple_struct_indices[0])));
+static_assert(__is_same(decltype(HirStruct::FieldDecl::tuple_len)*,
+                        decltype(&HirExpr::tuple_variant_indices[0])));
+static_assert(__is_same(decltype(HirStruct::FieldDecl::tuple_len)*,
+                        decltype(&HirExpr::tuple_struct_indices[0])));
+
 struct HirTupleShapeView {
     i64 len;
     const HirTypeKind* types;
-    const decltype(HirStruct::FieldDecl::tuple_variant_indices)* variant_indices;
-    const decltype(HirStruct::FieldDecl::tuple_struct_indices)* struct_indices;
+    const decltype(HirStruct::FieldDecl::tuple_len)* variant_indices;
+    const decltype(HirStruct::FieldDecl::tuple_len)* struct_indices;
 };
 
 [[nodiscard]] static bool type_shape_is_simple_importable(const HirTypeKind type,
@@ -318,15 +334,14 @@ struct HirTupleShapeView {
             range_int<0, range_constant<kMaxTupleSlots>().value() + 1> count;
             if (!count.try_set(tuple.len)) return false;
             for (i64 i = 0; i < count.value(); i++) {
-                if (tuple.types[i] == HirTypeKind::Struct &&
-                    (*tuple.struct_indices)[i] != 0xffffffffu)
+                if (tuple.types[i] == HirTypeKind::Struct && tuple.struct_indices[i] != 0xffffffffu)
                     continue;
                 if (tuple.types[i] == HirTypeKind::Variant &&
-                    (*tuple.variant_indices)[i] != 0xffffffffu)
+                    tuple.variant_indices[i] != 0xffffffffu)
                     continue;
                 if (!type_shape_is_simple_importable(tuple.types[i],
-                                                     (*tuple.variant_indices)[i],
-                                                     (*tuple.struct_indices)[i],
+                                                     tuple.variant_indices[i],
+                                                     tuple.struct_indices[i],
                                                      {0, nullptr, nullptr, nullptr}))
                     return false;
             }
@@ -373,17 +388,15 @@ static bool same_type_shape_node(const HirTypeShape& lhs, const HirTypeShape& rh
     return true;
 }
 
+[[nodiscard]]
 static FrontendResult<u32> intern_hir_type_shape(HirModule* mod,
                                                  HirTypeKind type,
-                                                 u32 generic_index,
-                                                 u32 variant_index,
-                                                 u32 struct_index,
-                                                 u32 tuple_len,
-                                                 const HirTypeKind* tuple_types,
-                                                 const u32* tuple_variant_indices,
-                                                 const u32* tuple_struct_indices,
+                                                 i64 generic_index,
+                                                 i64 variant_index,
+                                                 i64 struct_index,
+                                                 const HirTupleShapeView& tuple,
                                                  Span span,
-                                                 u32 array_elem_shape_index = 0xffffffffu) {
+                                                 i64 array_elem_shape_index = 0xffffffffLL) {
     // Normalize: HirExpr's variant_index defaults to 0 (not the 0xffffffffu
     // sentinel), so callers that pass `out.variant_index` for a non-Variant
     // type accidentally poison dedup. Force the index fields to sentinel
@@ -391,14 +404,23 @@ static FrontendResult<u32> intern_hir_type_shape(HirModule* mod,
     if (type != HirTypeKind::Variant) variant_index = 0xffffffffu;
     if (type != HirTypeKind::Struct) struct_index = 0xffffffffu;
     if (type != HirTypeKind::Generic) generic_index = 0xffffffffu;
+    range_int<0, UINT32_MAX + 1LL> generic_slot;
+    range_int<0, UINT32_MAX + 1LL> variant_slot;
+    range_int<0, UINT32_MAX + 1LL> struct_slot;
+    range_int<0, UINT32_MAX + 1LL> array_slot;
+    range_int<0, range_constant<kMaxTupleSlots>().value() + 1> tuple_count;
+    if (!generic_slot.try_set(generic_index) || !variant_slot.try_set(variant_index) ||
+        !struct_slot.try_set(struct_index) || !array_slot.try_set(array_elem_shape_index) ||
+        !tuple_count.try_set(tuple.len))
+        return frontend_error(FrontendError::UnsupportedSyntax, span);
     HirTypeShape shape{};
     shape.type = type;
-    shape.generic_index = generic_index;
-    shape.variant_index = variant_index;
-    shape.struct_index = struct_index;
-    shape.tuple_len = tuple_len;
+    shape.generic_index = generic_slot.to<decltype(shape.generic_index)>();
+    shape.variant_index = variant_slot.to<decltype(shape.variant_index)>();
+    shape.struct_index = struct_slot.to<decltype(shape.struct_index)>();
+    shape.tuple_len = tuple_count.to<decltype(shape.tuple_len)>();
     shape.array_elem_shape_index = (type == HirTypeKind::Array || type == HirTypeKind::Collected)
-                                       ? array_elem_shape_index
+                                       ? array_slot.to<decltype(shape.array_elem_shape_index)>()
                                        : 0xffffffffu;
     shape.is_concrete =
         type == HirTypeKind::Bool || type == HirTypeKind::I32 || type == HirTypeKind::I64 ||
@@ -413,27 +435,24 @@ static FrontendResult<u32> intern_hir_type_shape(HirModule* mod,
         // shape is actually resolved. Element shape is already interned (the
         // caller passed array_elem_shape_index), so just look it up.
         shape.is_concrete = array_elem_shape_index < mod->type_shapes.len &&
-                            mod->type_shapes[array_elem_shape_index].is_concrete;
+                            mod->type_shapes[array_slot.index()].is_concrete;
     }
     if (type == HirTypeKind::Tuple) {
         shape.is_concrete = true;
-        for (u32 i = 0; i < tuple_len; i++) {
-            const auto elem_type = tuple_types[i];
-            const u32 elem_generic_index =
-                elem_type == HirTypeKind::Generic ? tuple_struct_indices[i] : 0xffffffffu;
-            const u32 elem_variant_index =
-                elem_type == HirTypeKind::Variant ? tuple_variant_indices[i] : 0xffffffffu;
-            const u32 elem_struct_index =
-                elem_type == HirTypeKind::Struct ? tuple_struct_indices[i] : 0xffffffffu;
+        for (i64 i = 0; i < tuple_count.value(); i++) {
+            const auto elem_type = tuple.types[i];
+            const i64 elem_generic_index =
+                elem_type == HirTypeKind::Generic ? tuple.struct_indices[i] : 0xffffffffu;
+            const i64 elem_variant_index =
+                elem_type == HirTypeKind::Variant ? tuple.variant_indices[i] : 0xffffffffu;
+            const i64 elem_struct_index =
+                elem_type == HirTypeKind::Struct ? tuple.struct_indices[i] : 0xffffffffu;
             auto elem_shape = intern_hir_type_shape(mod,
                                                     elem_type,
                                                     elem_generic_index,
                                                     elem_variant_index,
                                                     elem_struct_index,
-                                                    0,
-                                                    nullptr,
-                                                    nullptr,
-                                                    nullptr,
+                                                    {0, nullptr, nullptr, nullptr},
                                                     span);
             if (!elem_shape) return core::make_unexpected(elem_shape.error());
             shape.tuple_elem_shape_indices[i] = elem_shape.value();
@@ -524,6 +543,10 @@ struct GenericBinding {
     u32 tuple_variant_indices[kMaxTupleSlots]{};
     u32 tuple_struct_indices[kMaxTupleSlots]{};
 };
+static_assert(__is_same(decltype(HirStruct::FieldDecl::tuple_len)*,
+                        decltype(&GenericBinding::tuple_variant_indices[0])));
+static_assert(__is_same(decltype(HirStruct::FieldDecl::tuple_len)*,
+                        decltype(&GenericBinding::tuple_struct_indices[0])));
 
 static FrontendResult<u32> instantiate_struct(HirModule* mod,
                                               u32 template_struct_index,
@@ -629,8 +652,8 @@ static bool hir_type_shape_satisfies_eq_constraint(const HirModule& mod,
             for (i64 i = 0; i < count.value(); i++) {
                 if (!hir_type_shape_satisfies_eq_constraint(mod,
                                                             tuple.types[i],
-                                                            (*tuple.variant_indices)[i],
-                                                            (*tuple.struct_indices)[i],
+                                                            tuple.variant_indices[i],
+                                                            tuple.struct_indices[i],
                                                             {0, nullptr, nullptr, nullptr},
                                                             struct_visiting,
                                                             variant_visiting))
@@ -646,17 +669,17 @@ static bool hir_type_shape_satisfies_eq_constraint(const HirModule& mod,
             const auto& st = mod.structs[index.index()];
             for (u32 i = 0; i < st.fields.len; i++) {
                 const auto& field = st.fields[i];
-                const bool ok = field.is_error_type || hir_type_shape_satisfies_eq_constraint(
-                                                           mod,
-                                                           field.type,
-                                                           field.variant_index,
-                                                           field.struct_index,
-                                                           {field.tuple_len,
-                                                            field.tuple_types,
-                                                            &field.tuple_variant_indices,
-                                                            &field.tuple_struct_indices},
-                                                           struct_visiting,
-                                                           variant_visiting);
+                const bool ok = field.is_error_type ||
+                                hir_type_shape_satisfies_eq_constraint(mod,
+                                                                       field.type,
+                                                                       field.variant_index,
+                                                                       field.struct_index,
+                                                                       {field.tuple_len,
+                                                                        field.tuple_types,
+                                                                        field.tuple_variant_indices,
+                                                                        field.tuple_struct_indices},
+                                                                       struct_visiting,
+                                                                       variant_visiting);
                 if (!ok) {
                     struct_visiting[index.index()] = false;
                     return false;
@@ -680,8 +703,8 @@ static bool hir_type_shape_satisfies_eq_constraint(const HirModule& mod,
                                                             c.payload_struct_index,
                                                             {c.payload_tuple_len,
                                                              c.payload_tuple_types,
-                                                             &c.payload_tuple_variant_indices,
-                                                             &c.payload_tuple_struct_indices},
+                                                             c.payload_tuple_variant_indices,
+                                                             c.payload_tuple_struct_indices},
                                                             struct_visiting,
                                                             variant_visiting)) {
                     variant_visiting[index.index()] = false;
@@ -707,8 +730,8 @@ static bool generic_binding_satisfies_eq_constraint(const HirModule& mod,
                                                   binding.struct_index,
                                                   {binding.tuple_len,
                                                    binding.tuple_types,
-                                                   &binding.tuple_variant_indices,
-                                                   &binding.tuple_struct_indices},
+                                                   binding.tuple_variant_indices,
+                                                   binding.tuple_struct_indices},
                                                   struct_visiting,
                                                   variant_visiting);
 }
@@ -736,8 +759,8 @@ static bool hir_type_shape_satisfies_ord_constraint(const HirModule& mod,
             for (i64 i = 0; i < count.value(); i++) {
                 if (!hir_type_shape_satisfies_ord_constraint(mod,
                                                              tuple.types[i],
-                                                             (*tuple.variant_indices)[i],
-                                                             (*tuple.struct_indices)[i],
+                                                             tuple.variant_indices[i],
+                                                             tuple.struct_indices[i],
                                                              {0, nullptr, nullptr, nullptr},
                                                              struct_visiting,
                                                              variant_visiting))
@@ -763,8 +786,8 @@ static bool hir_type_shape_satisfies_ord_constraint(const HirModule& mod,
                                                              field.struct_index,
                                                              {field.tuple_len,
                                                               field.tuple_types,
-                                                              &field.tuple_variant_indices,
-                                                              &field.tuple_struct_indices},
+                                                              field.tuple_variant_indices,
+                                                              field.tuple_struct_indices},
                                                              struct_visiting,
                                                              variant_visiting)) {
                     struct_visiting[index.index()] = false;
@@ -789,8 +812,8 @@ static bool hir_type_shape_satisfies_ord_constraint(const HirModule& mod,
                                                              c.payload_struct_index,
                                                              {c.payload_tuple_len,
                                                               c.payload_tuple_types,
-                                                              &c.payload_tuple_variant_indices,
-                                                              &c.payload_tuple_struct_indices},
+                                                              c.payload_tuple_variant_indices,
+                                                              c.payload_tuple_struct_indices},
                                                              struct_visiting,
                                                              variant_visiting)) {
                     variant_visiting[index.index()] = false;
@@ -816,8 +839,8 @@ static bool generic_binding_satisfies_ord_constraint(const HirModule& mod,
                                                    binding.struct_index,
                                                    {binding.tuple_len,
                                                     binding.tuple_types,
-                                                    &binding.tuple_variant_indices,
-                                                    &binding.tuple_struct_indices},
+                                                    binding.tuple_variant_indices,
+                                                    binding.tuple_struct_indices},
                                                    struct_visiting,
                                                    variant_visiting);
 }
@@ -969,10 +992,10 @@ static FrontendResult<u32> instantiate_variant(HirModule* mod,
                                                        case_decl.payload_generic_index,
                                                        case_decl.payload_variant_index,
                                                        case_decl.payload_struct_index,
-                                                       case_decl.payload_tuple_len,
-                                                       case_decl.payload_tuple_types,
-                                                       case_decl.payload_tuple_variant_indices,
-                                                       case_decl.payload_tuple_struct_indices,
+                                                       {case_decl.payload_tuple_len,
+                                                        case_decl.payload_tuple_types,
+                                                        case_decl.payload_tuple_variant_indices,
+                                                        case_decl.payload_tuple_struct_indices},
                                                        span);
             if (!payload_shape) return core::make_unexpected(payload_shape.error());
             case_decl.payload_shape_index = payload_shape.value();
@@ -1166,10 +1189,10 @@ static FrontendResult<u32> instantiate_struct(HirModule* mod,
                                                  field.generic_index,
                                                  field.variant_index,
                                                  field.struct_index,
-                                                 field.tuple_len,
-                                                 field.tuple_types,
-                                                 field.tuple_variant_indices,
-                                                 field.tuple_struct_indices,
+                                                 {field.tuple_len,
+                                                  field.tuple_types,
+                                                  field.tuple_variant_indices,
+                                                  field.tuple_struct_indices},
                                                  span);
         if (!field_shape) return core::make_unexpected(field_shape.error());
         field.shape_index = field_shape.value();
@@ -1264,10 +1287,10 @@ static FrontendResult<void> refresh_concrete_struct_instances(HirModule* mod) {
                                                      field.generic_index,
                                                      field.variant_index,
                                                      field.struct_index,
-                                                     field.tuple_len,
-                                                     field.tuple_types,
-                                                     field.tuple_variant_indices,
-                                                     field.tuple_struct_indices,
+                                                     {field.tuple_len,
+                                                      field.tuple_types,
+                                                      field.tuple_variant_indices,
+                                                      field.tuple_struct_indices},
                                                      refreshed.span);
             if (!field_shape) return core::make_unexpected(field_shape.error());
             field.shape_index = field_shape.value();
@@ -1397,10 +1420,10 @@ static FrontendResult<void> refresh_concrete_variant_instances(HirModule* mod) {
                                                            case_decl.payload_generic_index,
                                                            case_decl.payload_variant_index,
                                                            case_decl.payload_struct_index,
-                                                           case_decl.payload_tuple_len,
-                                                           case_decl.payload_tuple_types,
-                                                           case_decl.payload_tuple_variant_indices,
-                                                           case_decl.payload_tuple_struct_indices,
+                                                           {case_decl.payload_tuple_len,
+                                                            case_decl.payload_tuple_types,
+                                                            case_decl.payload_tuple_variant_indices,
+                                                            case_decl.payload_tuple_struct_indices},
                                                            refreshed.span);
                 if (!payload_shape) return core::make_unexpected(payload_shape.error());
                 case_decl.payload_shape_index = payload_shape.value();
@@ -2224,10 +2247,10 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                                                     0xffffffffu,
                                                     elem_variant_index,
                                                     elem_struct_index,
-                                                    elem_tuple_len,
-                                                    elem_tuple_types,
-                                                    elem_tuple_variant_indices,
-                                                    elem_tuple_struct_indices,
+                                                    {elem_tuple_len,
+                                                     elem_tuple_types,
+                                                     elem_tuple_variant_indices,
+                                                     elem_tuple_struct_indices},
                                                     span,
                                                     elem_nested_array_shape);
             if (!elem_shape) return core::make_unexpected(elem_shape.error());
@@ -2829,10 +2852,10 @@ static FrontendResult<void> fill_bound_binding_from_type_metadata(GenericBinding
                                                     binding->generic_index,
                                                     binding->variant_index,
                                                     binding->struct_index,
-                                                    binding->tuple_len,
-                                                    binding->tuple_types,
-                                                    binding->tuple_variant_indices,
-                                                    binding->tuple_struct_indices,
+                                                    {binding->tuple_len,
+                                                     binding->tuple_types,
+                                                     binding->tuple_variant_indices,
+                                                     binding->tuple_struct_indices},
                                                     span);
         if (!computed_shape) return core::make_unexpected(computed_shape.error());
         binding->shape_index = computed_shape.value();
@@ -2929,10 +2952,10 @@ static FrontendResult<void> concretize_named_instance_shape(HirExpr* expr,
                                            expr->generic_index,
                                            expr->variant_index,
                                            expr->struct_index,
-                                           expr->tuple_len,
-                                           expr->tuple_types,
-                                           expr->tuple_variant_indices,
-                                           expr->tuple_struct_indices,
+                                           {expr->tuple_len,
+                                            expr->tuple_types,
+                                            expr->tuple_variant_indices,
+                                            expr->tuple_struct_indices},
                                            expr->span);
         if (!shape) return core::make_unexpected(shape.error());
         expr->shape_index = shape.value();
@@ -3091,10 +3114,10 @@ static FrontendResult<void> concretize_tuple_associated_shape(
                                        expr->generic_index,
                                        expr->variant_index,
                                        expr->struct_index,
-                                       expr->tuple_len,
-                                       expr->tuple_types,
-                                       expr->tuple_variant_indices,
-                                       expr->tuple_struct_indices,
+                                       {expr->tuple_len,
+                                        expr->tuple_types,
+                                        expr->tuple_variant_indices,
+                                        expr->tuple_struct_indices},
                                        expr->span);
     if (!shape) return core::make_unexpected(shape.error());
     expr->shape_index = shape.value();
@@ -3503,17 +3526,15 @@ static FrontendResult<void> apply_declared_type_to_expr(HirExpr* expr,
                                           stmt.span,
                                           &array_elem_shape_index);
     if (!declared) return core::make_unexpected(declared.error());
-    auto declared_shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
-                                                declared.value(),
-                                                0xffffffffu,
-                                                variant_index,
-                                                struct_index,
-                                                tuple_len,
-                                                tuple_types,
-                                                tuple_variant_indices,
-                                                tuple_struct_indices,
-                                                stmt.span,
-                                                array_elem_shape_index);
+    auto declared_shape =
+        intern_hir_type_shape(const_cast<HirModule*>(&mod),
+                              declared.value(),
+                              0xffffffffu,
+                              variant_index,
+                              struct_index,
+                              {tuple_len, tuple_types, tuple_variant_indices, tuple_struct_indices},
+                              stmt.span,
+                              array_elem_shape_index);
     if (!declared_shape) return core::make_unexpected(declared_shape.error());
     if (expr->type == HirTypeKind::Unknown && (expr->may_nil || expr->may_error)) {
         expr->type = declared.value();
@@ -3567,17 +3588,15 @@ static FrontendResult<HirExpr> analyze_empty_array_lit_with_declared_type(const 
     if (!declared) return core::make_unexpected(declared.error());
     if (declared.value() != HirTypeKind::Array || array_elem_shape_index >= mod.type_shapes.len)
         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
-    auto declared_shape = intern_hir_type_shape(&mod,
-                                                declared.value(),
-                                                0xffffffffu,
-                                                variant_index,
-                                                struct_index,
-                                                tuple_len,
-                                                tuple_types,
-                                                tuple_variant_indices,
-                                                tuple_struct_indices,
-                                                stmt.span,
-                                                array_elem_shape_index);
+    auto declared_shape =
+        intern_hir_type_shape(&mod,
+                              declared.value(),
+                              0xffffffffu,
+                              variant_index,
+                              struct_index,
+                              {tuple_len, tuple_types, tuple_variant_indices, tuple_struct_indices},
+                              stmt.span,
+                              array_elem_shape_index);
     if (!declared_shape) return core::make_unexpected(declared_shape.error());
 
     HirExpr out{};
@@ -3910,10 +3929,10 @@ static FrontendResult<HirExpr> analyze_bitwise_namespace_call(const AstExpr& exp
                                            slot.generic_index,
                                            slot.variant_index,
                                            slot.struct_index,
-                                           slot.tuple_len,
-                                           slot.tuple_types,
-                                           slot.tuple_variant_indices,
-                                           slot.tuple_struct_indices,
+                                           {slot.tuple_len,
+                                            slot.tuple_types,
+                                            slot.tuple_variant_indices,
+                                            slot.tuple_struct_indices},
                                            arg.span);
         if (!shape) return core::make_unexpected(shape.error());
         slot.shape_index = shape.value();
@@ -4854,10 +4873,7 @@ static FrontendResult<HirExpr> make_string_split(const HirExpr& text,
                                          0xffffffffu,
                                          0xffffffffu,
                                          0xffffffffu,
-                                         0,
-                                         nullptr,
-                                         nullptr,
-                                         nullptr,
+                                         {0, nullptr, nullptr, nullptr},
                                          span);
     if (!element) return core::make_unexpected(element.error());
     auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
@@ -4865,10 +4881,7 @@ static FrontendResult<HirExpr> make_string_split(const HirExpr& text,
                                        0xffffffffu,
                                        0xffffffffu,
                                        0xffffffffu,
-                                       0,
-                                       nullptr,
-                                       nullptr,
-                                       nullptr,
+                                       {0, nullptr, nullptr, nullptr},
                                        span,
                                        element.value());
     if (!shape) return core::make_unexpected(shape.error());
@@ -5551,10 +5564,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                                          0xffffffffu,
                                                          0xffffffffu,
                                                          0xffffffffu,
-                                                         0,
-                                                         nullptr,
-                                                         nullptr,
-                                                         nullptr,
+                                                         {0, nullptr, nullptr, nullptr},
                                                          expr.span);
                     if (!element) return core::make_unexpected(element.error());
                     auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
@@ -5562,10 +5572,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                                        0xffffffffu,
                                                        0xffffffffu,
                                                        0xffffffffu,
-                                                       0,
-                                                       nullptr,
-                                                       nullptr,
-                                                       nullptr,
+                                                       {0, nullptr, nullptr, nullptr},
                                                        expr.span,
                                                        element.value());
                     if (!shape) return core::make_unexpected(shape.error());
@@ -5778,10 +5785,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                                out.generic_index,
                                                out.variant_index,
                                                out.struct_index,
-                                               out.tuple_len,
-                                               out.tuple_types,
-                                               out.tuple_variant_indices,
-                                               out.tuple_struct_indices,
+                                               {out.tuple_len,
+                                                out.tuple_types,
+                                                out.tuple_variant_indices,
+                                                out.tuple_struct_indices},
                                                arg.span);
             if (!shape) return core::make_unexpected(shape.error());
             out.shape_index = shape.value();
@@ -5921,8 +5928,8 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                                             recv.struct_index,
                                                             {recv.tuple_len,
                                                              recv.tuple_types,
-                                                             &recv.tuple_variant_indices,
-                                                             &recv.tuple_struct_indices},
+                                                             recv.tuple_variant_indices,
+                                                             recv.tuple_struct_indices},
                                                             struct_visiting,
                                                             variant_visiting)) {
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
@@ -5950,8 +5957,8 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                                              recv.struct_index,
                                                              {recv.tuple_len,
                                                               recv.tuple_types,
-                                                              &recv.tuple_variant_indices,
-                                                              &recv.tuple_struct_indices},
+                                                              recv.tuple_variant_indices,
+                                                              recv.tuple_struct_indices},
                                                              struct_visiting,
                                                              variant_visiting)) {
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
@@ -12148,16 +12155,14 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         out.type = HirTypeKind::Struct;
         out.struct_index = concrete_struct_index;
         out.str_value = resolved_struct_name;
-        auto struct_shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
-                                                  out.type,
-                                                  out.generic_index,
-                                                  out.variant_index,
-                                                  out.struct_index,
-                                                  out.tuple_len,
-                                                  out.tuple_types,
-                                                  out.tuple_variant_indices,
-                                                  out.tuple_struct_indices,
-                                                  expr.span);
+        auto struct_shape = intern_hir_type_shape(
+            const_cast<HirModule*>(&mod),
+            out.type,
+            out.generic_index,
+            out.variant_index,
+            out.struct_index,
+            {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
+            expr.span);
         if (!struct_shape) return core::make_unexpected(struct_shape.error());
         out.shape_index = struct_shape.value();
         for (u32 fi = 0; fi < expr.field_inits.len; fi++) {
@@ -12419,16 +12424,14 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                                    : 0xffffffffu);
             }
         }
-        auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
-                                           out.type,
-                                           out.generic_index,
-                                           out.variant_index,
-                                           out.struct_index,
-                                           out.tuple_len,
-                                           out.tuple_types,
-                                           out.tuple_variant_indices,
-                                           out.tuple_struct_indices,
-                                           expr.span);
+        auto shape = intern_hir_type_shape(
+            const_cast<HirModule*>(&mod),
+            out.type,
+            out.generic_index,
+            out.variant_index,
+            out.struct_index,
+            {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
+            expr.span);
         if (!shape) return core::make_unexpected(shape.error());
         out.shape_index = shape.value();
         out.span = expr.span;
@@ -12933,16 +12936,14 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         out.case_index = case_index;
         out.int_value = static_cast<i32>(case_index);
         out.str_value = expr.str_value;
-        auto variant_shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
-                                                   out.type,
-                                                   out.generic_index,
-                                                   out.variant_index,
-                                                   out.struct_index,
-                                                   out.tuple_len,
-                                                   out.tuple_types,
-                                                   out.tuple_variant_indices,
-                                                   out.tuple_struct_indices,
-                                                   expr.span);
+        auto variant_shape = intern_hir_type_shape(
+            const_cast<HirModule*>(&mod),
+            out.type,
+            out.generic_index,
+            out.variant_index,
+            out.struct_index,
+            {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
+            expr.span);
         if (!variant_shape) return core::make_unexpected(variant_shape.error());
         out.shape_index = variant_shape.value();
         return out;
@@ -12997,10 +12998,10 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                     first_elem_snapshot.generic_index,
                                                     first_elem_snapshot.variant_index,
                                                     first_elem_snapshot.struct_index,
-                                                    first_elem_snapshot.tuple_len,
-                                                    first_elem_snapshot.tuple_types,
-                                                    first_elem_snapshot.tuple_variant_indices,
-                                                    first_elem_snapshot.tuple_struct_indices,
+                                                    {first_elem_snapshot.tuple_len,
+                                                     first_elem_snapshot.tuple_types,
+                                                     first_elem_snapshot.tuple_variant_indices,
+                                                     first_elem_snapshot.tuple_struct_indices},
                                                     expr.span);
             if (!elem_shape) return core::make_unexpected(elem_shape.error());
             first_elem_shape_index = elem_shape.value();
@@ -13010,10 +13011,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                  0xffffffffu,
                                                  0xffffffffu,
                                                  0xffffffffu,
-                                                 0,
-                                                 nullptr,
-                                                 nullptr,
-                                                 nullptr,
+                                                 {0, nullptr, nullptr, nullptr},
                                                  expr.span,
                                                  first_elem_shape_index);
         if (!array_shape) return core::make_unexpected(array_shape.error());
@@ -13043,16 +13041,14 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             if (!out.args.push(&route->exprs[route->exprs.len - 1]))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
         }
-        auto tuple_shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
-                                                 out.type,
-                                                 out.generic_index,
-                                                 out.variant_index,
-                                                 out.struct_index,
-                                                 out.tuple_len,
-                                                 out.tuple_types,
-                                                 out.tuple_variant_indices,
-                                                 out.tuple_struct_indices,
-                                                 expr.span);
+        auto tuple_shape = intern_hir_type_shape(
+            const_cast<HirModule*>(&mod),
+            out.type,
+            out.generic_index,
+            out.variant_index,
+            out.struct_index,
+            {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
+            expr.span);
         if (!tuple_shape) return core::make_unexpected(tuple_shape.error());
         out.shape_index = tuple_shape.value();
         return out;
@@ -13770,8 +13766,8 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                              lhs->struct_index,
                                                              {lhs->tuple_len,
                                                               lhs->tuple_types,
-                                                              &lhs->tuple_variant_indices,
-                                                              &lhs->tuple_struct_indices},
+                                                              lhs->tuple_variant_indices,
+                                                              lhs->tuple_struct_indices},
                                                              struct_visiting,
                                                              variant_visiting)) {
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
@@ -13895,10 +13891,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                         0xffffffffu,
                                                         0xffffffffu,
                                                         0xffffffffu,
-                                                        0,
-                                                        nullptr,
-                                                        nullptr,
-                                                        nullptr,
+                                                        {0, nullptr, nullptr, nullptr},
                                                         expr.span);
                 if (!bool_shape) return core::make_unexpected(bool_shape.error());
                 missing.shape_index = bool_shape.value();
@@ -14598,16 +14591,14 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             out.struct_index = source->tuple_struct_indices[slot_index];
         else if (out.type == HirTypeKind::Variant)
             out.variant_index = source->tuple_variant_indices[slot_index];
-        auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
-                                           out.type,
-                                           out.generic_index,
-                                           out.variant_index,
-                                           out.struct_index,
-                                           out.tuple_len,
-                                           out.tuple_types,
-                                           out.tuple_variant_indices,
-                                           out.tuple_struct_indices,
-                                           arg.span);
+        auto shape = intern_hir_type_shape(
+            const_cast<HirModule*>(&mod),
+            out.type,
+            out.generic_index,
+            out.variant_index,
+            out.struct_index,
+            {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
+            arg.span);
         if (!shape) return core::make_unexpected(shape.error());
         out.shape_index = shape.value();
         out.span = arg.span;
@@ -15730,10 +15721,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                                              0xffffffffu,
                                              0xffffffffu,
                                              step.body.tuple_struct_indices[1],
-                                             0,
-                                             nullptr,
-                                             nullptr,
-                                             nullptr,
+                                             {0, nullptr, nullptr, nullptr},
                                              expr.span);
         if (!element) return core::make_unexpected(element.error());
         auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
@@ -15741,10 +15729,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                                            0xffffffffu,
                                            0xffffffffu,
                                            0xffffffffu,
-                                           0,
-                                           nullptr,
-                                           nullptr,
-                                           nullptr,
+                                           {0, nullptr, nullptr, nullptr},
                                            expr.span,
                                            element.value());
         if (!shape) return core::make_unexpected(shape.error());
@@ -16026,16 +16011,14 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             out.struct_index = source.tuple_struct_indices[slot_index];
         else if (out.type == HirTypeKind::Variant)
             out.variant_index = source.tuple_variant_indices[slot_index];
-        auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
-                                           out.type,
-                                           out.generic_index,
-                                           out.variant_index,
-                                           out.struct_index,
-                                           out.tuple_len,
-                                           out.tuple_types,
-                                           out.tuple_variant_indices,
-                                           out.tuple_struct_indices,
-                                           span);
+        auto shape = intern_hir_type_shape(
+            const_cast<HirModule*>(&mod),
+            out.type,
+            out.generic_index,
+            out.variant_index,
+            out.struct_index,
+            {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
+            span);
         if (!shape) return core::make_unexpected(shape.error());
         out.shape_index = shape.value();
         out.span = span;
@@ -19418,10 +19401,7 @@ static FrontendResult<void> merge_imported_functions(
                                            0xffffffffu,
                                            0xffffffffu,
                                            structure,
-                                           0,
-                                           nullptr,
-                                           nullptr,
-                                           nullptr,
+                                           {0, nullptr, nullptr, nullptr},
                                            span);
         if (!inner) return core::make_unexpected(inner.error());
         return intern_hir_type_shape(mod,
@@ -19429,10 +19409,7 @@ static FrontendResult<void> merge_imported_functions(
                                      0xffffffffu,
                                      0xffffffffu,
                                      0xffffffffu,
-                                     0,
-                                     nullptr,
-                                     nullptr,
-                                     nullptr,
+                                     {0, nullptr, nullptr, nullptr},
                                      span,
                                      inner.value());
     };
@@ -19471,10 +19448,10 @@ static FrontendResult<void> merge_imported_functions(
                                                    param.type_args[ai].generic_index,
                                                    param.type_args[ai].variant_index,
                                                    param.type_args[ai].struct_index,
-                                                   param.type_args[ai].tuple_len,
-                                                   param.type_args[ai].tuple_types,
-                                                   param.type_args[ai].tuple_variant_indices,
-                                                   param.type_args[ai].tuple_struct_indices,
+                                                   {param.type_args[ai].tuple_len,
+                                                    param.type_args[ai].tuple_types,
+                                                    param.type_args[ai].tuple_variant_indices,
+                                                    param.type_args[ai].tuple_struct_indices},
                                                    span);
                 if (!shape) return core::make_unexpected(shape.error());
                 param.type_args[ai].shape_index = shape.value();
@@ -19484,10 +19461,10 @@ static FrontendResult<void> merge_imported_functions(
                                                param.generic_index,
                                                param.variant_index,
                                                param.struct_index,
-                                               param.tuple_len,
-                                               param.tuple_types,
-                                               param.tuple_variant_indices,
-                                               param.tuple_struct_indices,
+                                               {param.tuple_len,
+                                                param.tuple_types,
+                                                param.tuple_variant_indices,
+                                                param.tuple_struct_indices},
                                                span);
             if (!shape) return core::make_unexpected(shape.error());
             param.shape_index = shape.value();
@@ -19498,10 +19475,10 @@ static FrontendResult<void> merge_imported_functions(
                                                fn->return_type_args[ai].generic_index,
                                                fn->return_type_args[ai].variant_index,
                                                fn->return_type_args[ai].struct_index,
-                                               fn->return_type_args[ai].tuple_len,
-                                               fn->return_type_args[ai].tuple_types,
-                                               fn->return_type_args[ai].tuple_variant_indices,
-                                               fn->return_type_args[ai].tuple_struct_indices,
+                                               {fn->return_type_args[ai].tuple_len,
+                                                fn->return_type_args[ai].tuple_types,
+                                                fn->return_type_args[ai].tuple_variant_indices,
+                                                fn->return_type_args[ai].tuple_struct_indices},
                                                span);
             if (!shape) return core::make_unexpected(shape.error());
             fn->return_type_args[ai].shape_index = shape.value();
@@ -19518,10 +19495,10 @@ static FrontendResult<void> merge_imported_functions(
                                                fn->return_generic_index,
                                                fn->return_variant_index,
                                                fn->return_struct_index,
-                                               fn->return_tuple_len,
-                                               fn->return_tuple_types,
-                                               fn->return_tuple_variant_indices,
-                                               fn->return_tuple_struct_indices,
+                                               {fn->return_tuple_len,
+                                                fn->return_tuple_types,
+                                                fn->return_tuple_variant_indices,
+                                                fn->return_tuple_struct_indices},
                                                span);
             if (!shape) return core::make_unexpected(shape.error());
             fn->return_shape_index = shape.value();
@@ -19558,10 +19535,10 @@ static FrontendResult<void> merge_imported_functions(
                                            expr->generic_index,
                                            expr->variant_index,
                                            expr->struct_index,
-                                           expr->tuple_len,
-                                           expr->tuple_types,
-                                           expr->tuple_variant_indices,
-                                           expr->tuple_struct_indices,
+                                           {expr->tuple_len,
+                                            expr->tuple_types,
+                                            expr->tuple_variant_indices,
+                                            expr->tuple_struct_indices},
                                            span);
         if (!shape) return core::make_unexpected(shape.error());
         expr->shape_index = shape.value();
@@ -19674,10 +19651,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                            arg->generic_index,
                                            arg->variant_index,
                                            arg->struct_index,
-                                           arg->tuple_len,
-                                           arg->tuple_types,
-                                           arg->tuple_variant_indices,
-                                           arg->tuple_struct_indices,
+                                           {arg->tuple_len,
+                                            arg->tuple_types,
+                                            arg->tuple_variant_indices,
+                                            arg->tuple_struct_indices},
                                            span);
         if (!shape) return core::make_unexpected(shape.error());
         arg->shape_index = shape.value();
@@ -19849,10 +19826,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                                        method.params[ai].generic_index,
                                                        method.params[ai].variant_index,
                                                        method.params[ai].struct_index,
-                                                       method.params[ai].tuple_len,
-                                                       method.params[ai].tuple_types,
-                                                       method.params[ai].tuple_variant_indices,
-                                                       method.params[ai].tuple_struct_indices,
+                                                       {method.params[ai].tuple_len,
+                                                        method.params[ai].tuple_types,
+                                                        method.params[ai].tuple_variant_indices,
+                                                        method.params[ai].tuple_struct_indices},
                                                        imported.span);
                     if (!shape) return core::make_unexpected(shape.error());
                     method.params[ai].shape_index = shape.value();
@@ -19863,10 +19840,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                                        method.return_generic_index,
                                                        method.return_variant_index,
                                                        method.return_struct_index,
-                                                       method.return_tuple_len,
-                                                       method.return_tuple_types,
-                                                       method.return_tuple_variant_indices,
-                                                       method.return_tuple_struct_indices,
+                                                       {method.return_tuple_len,
+                                                        method.return_tuple_types,
+                                                        method.return_tuple_variant_indices,
+                                                        method.return_tuple_struct_indices},
                                                        imported.span);
                     if (!shape) return core::make_unexpected(shape.error());
                     method.return_shape_index = shape.value();
@@ -19900,16 +19877,17 @@ static FrontendResult<void> merge_imported_simple_decls(
                         &imported_struct.fields[fi].type_args[ai], imported.span);
                     if (!refreshed) return core::make_unexpected(refreshed.error());
                 }
-                auto shape = intern_hir_type_shape(mod,
-                                                   imported_struct.fields[fi].type,
-                                                   imported_struct.fields[fi].generic_index,
-                                                   imported_struct.fields[fi].variant_index,
-                                                   imported_struct.fields[fi].struct_index,
-                                                   imported_struct.fields[fi].tuple_len,
-                                                   imported_struct.fields[fi].tuple_types,
-                                                   imported_struct.fields[fi].tuple_variant_indices,
-                                                   imported_struct.fields[fi].tuple_struct_indices,
-                                                   imported.span);
+                auto shape =
+                    intern_hir_type_shape(mod,
+                                          imported_struct.fields[fi].type,
+                                          imported_struct.fields[fi].generic_index,
+                                          imported_struct.fields[fi].variant_index,
+                                          imported_struct.fields[fi].struct_index,
+                                          {imported_struct.fields[fi].tuple_len,
+                                           imported_struct.fields[fi].tuple_types,
+                                           imported_struct.fields[fi].tuple_variant_indices,
+                                           imported_struct.fields[fi].tuple_struct_indices},
+                                          imported.span);
                 if (!shape) return core::make_unexpected(shape.error());
                 imported_struct.fields[fi].shape_index = shape.value();
             }
@@ -19925,8 +19903,8 @@ static FrontendResult<void> merge_imported_simple_decls(
                                                      field.struct_index,
                                                      {field.tuple_len,
                                                       field.tuple_types,
-                                                      &field.tuple_variant_indices,
-                                                      &field.tuple_struct_indices})) {
+                                                      field.tuple_variant_indices,
+                                                      field.tuple_struct_indices})) {
                     ok = false;
                     break;
                 }
@@ -19963,10 +19941,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                           imported_variant.cases[ci].payload_generic_index,
                                           imported_variant.cases[ci].payload_variant_index,
                                           imported_variant.cases[ci].payload_struct_index,
-                                          imported_variant.cases[ci].payload_tuple_len,
-                                          imported_variant.cases[ci].payload_tuple_types,
-                                          imported_variant.cases[ci].payload_tuple_variant_indices,
-                                          imported_variant.cases[ci].payload_tuple_struct_indices,
+                                          {imported_variant.cases[ci].payload_tuple_len,
+                                           imported_variant.cases[ci].payload_tuple_types,
+                                           imported_variant.cases[ci].payload_tuple_variant_indices,
+                                           imported_variant.cases[ci].payload_tuple_struct_indices},
                                           imported.span);
                 if (!shape) return core::make_unexpected(shape.error());
                 imported_variant.cases[ci].payload_shape_index = shape.value();
@@ -19983,8 +19961,8 @@ static FrontendResult<void> merge_imported_simple_decls(
                                                      c.payload_struct_index,
                                                      {c.payload_tuple_len,
                                                       c.payload_tuple_types,
-                                                      &c.payload_tuple_variant_indices,
-                                                      &c.payload_tuple_struct_indices})) {
+                                                      c.payload_tuple_variant_indices,
+                                                      c.payload_tuple_struct_indices})) {
                     ok = false;
                     break;
                 }
@@ -20051,10 +20029,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                                    field.generic_index,
                                                    field.variant_index,
                                                    field.struct_index,
-                                                   field.tuple_len,
-                                                   field.tuple_types,
-                                                   field.tuple_variant_indices,
-                                                   field.tuple_struct_indices,
+                                                   {field.tuple_len,
+                                                    field.tuple_types,
+                                                    field.tuple_variant_indices,
+                                                    field.tuple_struct_indices},
                                                    imported.span);
                 if (!shape) return core::make_unexpected(shape.error());
                 field.shape_index = shape.value();
@@ -20083,10 +20061,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                                    c.payload_generic_index,
                                                    c.payload_variant_index,
                                                    c.payload_struct_index,
-                                                   c.payload_tuple_len,
-                                                   c.payload_tuple_types,
-                                                   c.payload_tuple_variant_indices,
-                                                   c.payload_tuple_struct_indices,
+                                                   {c.payload_tuple_len,
+                                                    c.payload_tuple_types,
+                                                    c.payload_tuple_variant_indices,
+                                                    c.payload_tuple_struct_indices},
                                                    imported.span);
                 if (!shape) return core::make_unexpected(shape.error());
                 c.payload_shape_index = shape.value();
@@ -21249,10 +21227,10 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                                             slot.generic_index,
                                                             slot.variant_index,
                                                             slot.struct_index,
-                                                            slot.tuple_len,
-                                                            slot.tuple_types,
-                                                            slot.tuple_variant_indices,
-                                                            slot.tuple_struct_indices,
+                                                            {slot.tuple_len,
+                                                             slot.tuple_types,
+                                                             slot.tuple_variant_indices,
+                                                             slot.tuple_struct_indices},
                                                             bstmt.span);
                     if (!slot_shape) return core::make_unexpected(slot_shape.error());
                     slot.shape_index = slot_shape.value();
@@ -23878,10 +23856,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                          param.generic_index,
                                                          param.variant_index,
                                                          param.struct_index,
-                                                         param.tuple_len,
-                                                         param.tuple_types,
-                                                         param.tuple_variant_indices,
-                                                         param.tuple_struct_indices,
+                                                         {param.tuple_len,
+                                                          param.tuple_types,
+                                                          param.tuple_variant_indices,
+                                                          param.tuple_struct_indices},
                                                          item.protocol.span);
                 if (!param_shape) return core::make_unexpected(param_shape.error());
                 param.shape_index = param_shape.value();
@@ -23908,10 +23886,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                           method.return_generic_index,
                                                           method.return_variant_index,
                                                           method.return_struct_index,
-                                                          method.return_tuple_len,
-                                                          method.return_tuple_types,
-                                                          method.return_tuple_variant_indices,
-                                                          method.return_tuple_struct_indices,
+                                                          {method.return_tuple_len,
+                                                           method.return_tuple_types,
+                                                           method.return_tuple_variant_indices,
+                                                           method.return_tuple_struct_indices},
                                                           item.protocol.span);
                 if (!return_shape) return core::make_unexpected(return_shape.error());
                 method.return_shape_index = return_shape.value();
@@ -23996,10 +23974,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                 case_decl.payload_type_args[ai].generic_index,
                                 case_decl.payload_type_args[ai].variant_index,
                                 case_decl.payload_type_args[ai].struct_index,
-                                case_decl.payload_type_args[ai].tuple_len,
-                                case_decl.payload_type_args[ai].tuple_types,
-                                case_decl.payload_type_args[ai].tuple_variant_indices,
-                                case_decl.payload_type_args[ai].tuple_struct_indices,
+                                {case_decl.payload_type_args[ai].tuple_len,
+                                 case_decl.payload_type_args[ai].tuple_types,
+                                 case_decl.payload_type_args[ai].tuple_variant_indices,
+                                 case_decl.payload_type_args[ai].tuple_struct_indices},
                                 item.variant.span);
                             if (!arg_shape) return core::make_unexpected(arg_shape.error());
                             case_decl.payload_type_args[ai].shape_index = arg_shape.value();
@@ -24048,10 +24026,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                       case_decl.payload_generic_index,
                                                       case_decl.payload_variant_index,
                                                       case_decl.payload_struct_index,
-                                                      case_decl.payload_tuple_len,
-                                                      case_decl.payload_tuple_types,
-                                                      case_decl.payload_tuple_variant_indices,
-                                                      case_decl.payload_tuple_struct_indices,
+                                                      {case_decl.payload_tuple_len,
+                                                       case_decl.payload_tuple_types,
+                                                       case_decl.payload_tuple_variant_indices,
+                                                       case_decl.payload_tuple_struct_indices},
                                                       item.variant.span);
                             if (!payload_shape) return core::make_unexpected(payload_shape.error());
                             case_decl.payload_shape_index = payload_shape.value();
@@ -24080,10 +24058,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                            case_decl.payload_generic_index,
                                                            case_decl.payload_variant_index,
                                                            case_decl.payload_struct_index,
-                                                           case_decl.payload_tuple_len,
-                                                           case_decl.payload_tuple_types,
-                                                           case_decl.payload_tuple_variant_indices,
-                                                           case_decl.payload_tuple_struct_indices,
+                                                           {case_decl.payload_tuple_len,
+                                                            case_decl.payload_tuple_types,
+                                                            case_decl.payload_tuple_variant_indices,
+                                                            case_decl.payload_tuple_struct_indices},
                                                            item.variant.span);
                 if (!payload_shape) return core::make_unexpected(payload_shape.error());
                 case_decl.payload_shape_index = payload_shape.value();
@@ -24171,10 +24149,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                       field.type_args[ai].generic_index,
                                                       field.type_args[ai].variant_index,
                                                       field.type_args[ai].struct_index,
-                                                      field.type_args[ai].tuple_len,
-                                                      field.type_args[ai].tuple_types,
-                                                      field.type_args[ai].tuple_variant_indices,
-                                                      field.type_args[ai].tuple_struct_indices,
+                                                      {field.type_args[ai].tuple_len,
+                                                       field.type_args[ai].tuple_types,
+                                                       field.type_args[ai].tuple_variant_indices,
+                                                       field.type_args[ai].tuple_struct_indices},
                                                       item.struct_decl.span);
                             if (!arg_shape) return core::make_unexpected(arg_shape.error());
                             field.type_args[ai].shape_index = arg_shape.value();
@@ -24278,10 +24256,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                          field.generic_index,
                                                          field.variant_index,
                                                          field.struct_index,
-                                                         field.tuple_len,
-                                                         field.tuple_types,
-                                                         field.tuple_variant_indices,
-                                                         field.tuple_struct_indices,
+                                                         {field.tuple_len,
+                                                          field.tuple_types,
+                                                          field.tuple_variant_indices,
+                                                          field.tuple_struct_indices},
                                                          item.struct_decl.span);
                 if (!field_shape) return core::make_unexpected(field_shape.error());
                 field.shape_index = field_shape.value();
@@ -24462,10 +24440,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                   fn.return_type_args[ai].generic_index,
                                                   fn.return_type_args[ai].variant_index,
                                                   fn.return_type_args[ai].struct_index,
-                                                  fn.return_type_args[ai].tuple_len,
-                                                  fn.return_type_args[ai].tuple_types,
-                                                  fn.return_type_args[ai].tuple_variant_indices,
-                                                  fn.return_type_args[ai].tuple_struct_indices,
+                                                  {fn.return_type_args[ai].tuple_len,
+                                                   fn.return_type_args[ai].tuple_types,
+                                                   fn.return_type_args[ai].tuple_variant_indices,
+                                                   fn.return_type_args[ai].tuple_struct_indices},
                                                   span);
                         if (!arg_shape) return core::make_unexpected(arg_shape.error());
                         fn.return_type_args[ai].shape_index = arg_shape.value();
@@ -24621,10 +24599,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                   param.type_args[ai].generic_index,
                                                   param.type_args[ai].variant_index,
                                                   param.type_args[ai].struct_index,
-                                                  param.type_args[ai].tuple_len,
-                                                  param.type_args[ai].tuple_types,
-                                                  param.type_args[ai].tuple_variant_indices,
-                                                  param.type_args[ai].tuple_struct_indices,
+                                                  {param.type_args[ai].tuple_len,
+                                                   param.type_args[ai].tuple_types,
+                                                   param.type_args[ai].tuple_variant_indices,
+                                                   param.type_args[ai].tuple_struct_indices},
                                                   span);
                         if (!arg_shape) return core::make_unexpected(arg_shape.error());
                         param.type_args[ai].shape_index = arg_shape.value();
@@ -24746,10 +24724,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                       fn.return_generic_index,
                                       fn.return_variant_index,
                                       fn.return_struct_index,
-                                      fn.return_tuple_len,
-                                      fn.return_tuple_types,
-                                      fn.return_tuple_variant_indices,
-                                      fn.return_tuple_struct_indices,
+                                      {fn.return_tuple_len,
+                                       fn.return_tuple_types,
+                                       fn.return_tuple_variant_indices,
+                                       fn.return_tuple_struct_indices},
                                       span,
                                       fn.return_type == HirTypeKind::Collected
                                           ? collection_element_shape(mod, fn.return_shape_index)
@@ -24763,10 +24741,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                      fn.params[pi].generic_index,
                                                      fn.params[pi].variant_index,
                                                      fn.params[pi].struct_index,
-                                                     fn.params[pi].tuple_len,
-                                                     fn.params[pi].tuple_types,
-                                                     fn.params[pi].tuple_variant_indices,
-                                                     fn.params[pi].tuple_struct_indices,
+                                                     {fn.params[pi].tuple_len,
+                                                      fn.params[pi].tuple_types,
+                                                      fn.params[pi].tuple_variant_indices,
+                                                      fn.params[pi].tuple_struct_indices},
                                                      span);
             if (!param_shape) return core::make_unexpected(param_shape.error());
             fn.params[pi].shape_index = param_shape.value();
@@ -24993,10 +24971,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                       fn.return_generic_index,
                                       fn.return_variant_index,
                                       fn.return_struct_index,
-                                      fn.return_tuple_len,
-                                      fn.return_tuple_types,
-                                      fn.return_tuple_variant_indices,
-                                      fn.return_tuple_struct_indices,
+                                      {fn.return_tuple_len,
+                                       fn.return_tuple_types,
+                                       fn.return_tuple_variant_indices,
+                                       fn.return_tuple_struct_indices},
                                       span,
                                       fn.return_type == HirTypeKind::Collected
                                           ? collection_element_shape(mod, fn.return_shape_index)
@@ -25311,10 +25289,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                      assoc.generic_index,
                                                      assoc.variant_index,
                                                      assoc.struct_index,
-                                                     assoc.tuple_len,
-                                                     assoc.tuple_types,
-                                                     assoc.tuple_variant_indices,
-                                                     assoc.tuple_struct_indices,
+                                                     {assoc.tuple_len,
+                                                      assoc.tuple_types,
+                                                      assoc.tuple_variant_indices,
+                                                      assoc.tuple_struct_indices},
                                                      item.impl_decl.span);
             if (!assoc_shape) return core::make_unexpected(assoc_shape.error());
             assoc.shape_index = assoc_shape.value();
@@ -25435,10 +25413,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                   fn.return_type_args[ai].generic_index,
                                                   fn.return_type_args[ai].variant_index,
                                                   fn.return_type_args[ai].struct_index,
-                                                  fn.return_type_args[ai].tuple_len,
-                                                  fn.return_type_args[ai].tuple_types,
-                                                  fn.return_type_args[ai].tuple_variant_indices,
-                                                  fn.return_type_args[ai].tuple_struct_indices,
+                                                  {fn.return_type_args[ai].tuple_len,
+                                                   fn.return_type_args[ai].tuple_types,
+                                                   fn.return_type_args[ai].tuple_variant_indices,
+                                                   fn.return_type_args[ai].tuple_struct_indices},
                                                   item.func.span);
                         if (!arg_shape) return core::make_unexpected(arg_shape.error());
                         fn.return_type_args[ai].shape_index = arg_shape.value();
@@ -25595,10 +25573,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                   param.type_args[ai].generic_index,
                                                   param.type_args[ai].variant_index,
                                                   param.type_args[ai].struct_index,
-                                                  param.type_args[ai].tuple_len,
-                                                  param.type_args[ai].tuple_types,
-                                                  param.type_args[ai].tuple_variant_indices,
-                                                  param.type_args[ai].tuple_struct_indices,
+                                                  {param.type_args[ai].tuple_len,
+                                                   param.type_args[ai].tuple_types,
+                                                   param.type_args[ai].tuple_variant_indices,
+                                                   param.type_args[ai].tuple_struct_indices},
                                                   item.func.span);
                         if (!arg_shape) return core::make_unexpected(arg_shape.error());
                         param.type_args[ai].shape_index = arg_shape.value();
@@ -25717,10 +25695,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                       param.generic_index,
                                       param.variant_index,
                                       param.struct_index,
-                                      param.tuple_len,
-                                      param.tuple_types,
-                                      param.tuple_variant_indices,
-                                      param.tuple_struct_indices,
+                                      {param.tuple_len,
+                                       param.tuple_types,
+                                       param.tuple_variant_indices,
+                                       param.tuple_struct_indices},
                                       item.func.span,
                                       param.type == HirTypeKind::Collected
                                           ? collection_element_shape(mod, param.shape_index)
@@ -25737,10 +25715,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                       fn.return_generic_index,
                                       fn.return_variant_index,
                                       fn.return_struct_index,
-                                      fn.return_tuple_len,
-                                      fn.return_tuple_types,
-                                      fn.return_tuple_variant_indices,
-                                      fn.return_tuple_struct_indices,
+                                      {fn.return_tuple_len,
+                                       fn.return_tuple_types,
+                                       fn.return_tuple_variant_indices,
+                                       fn.return_tuple_struct_indices},
                                       item.func.span,
                                       fn.return_type == HirTypeKind::Collected
                                           ? collection_element_shape(mod, fn.return_shape_index)
@@ -26143,10 +26121,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                      assoc.generic_index,
                                                      assoc.variant_index,
                                                      assoc.struct_index,
-                                                     assoc.tuple_len,
-                                                     assoc.tuple_types,
-                                                     assoc.tuple_variant_indices,
-                                                     assoc.tuple_struct_indices,
+                                                     {assoc.tuple_len,
+                                                      assoc.tuple_types,
+                                                      assoc.tuple_variant_indices,
+                                                      assoc.tuple_struct_indices},
                                                      item.impl_decl.span);
             if (!assoc_shape) return core::make_unexpected(assoc_shape.error());
             assoc.shape_index = assoc_shape.value();
@@ -26213,10 +26191,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                           method_generic_index,
                                                           method_variant_index,
                                                           method_struct_index,
-                                                          method_tuple_len,
-                                                          method_tuple_types,
-                                                          method_tuple_variant_indices,
-                                                          method_tuple_struct_indices,
+                                                          {method_tuple_len,
+                                                           method_tuple_types,
+                                                           method_tuple_variant_indices,
+                                                           method_tuple_struct_indices},
                                                           method_ast.span);
                 if (!method_shape) return core::make_unexpected(method_shape.error());
                 HirExpr actual{};
@@ -26279,10 +26257,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                           method_generic_index,
                                                           method_variant_index,
                                                           method_struct_index,
-                                                          method_tuple_len,
-                                                          method_tuple_types,
-                                                          method_tuple_variant_indices,
-                                                          method_tuple_struct_indices,
+                                                          {method_tuple_len,
+                                                           method_tuple_types,
+                                                           method_tuple_variant_indices,
+                                                           method_tuple_struct_indices},
                                                           method_ast.span);
                 if (!method_shape) return core::make_unexpected(method_shape.error());
                 HirExpr actual{};
@@ -27575,10 +27553,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                                 slot.generic_index,
                                                                 slot.variant_index,
                                                                 slot.struct_index,
-                                                                slot.tuple_len,
-                                                                slot.tuple_types,
-                                                                slot.tuple_variant_indices,
-                                                                slot.tuple_struct_indices,
+                                                                {slot.tuple_len,
+                                                                 slot.tuple_types,
+                                                                 slot.tuple_variant_indices,
+                                                                 slot.tuple_struct_indices},
                                                                 stmt.span);
                         if (!slot_shape) return core::make_unexpected(slot_shape.error());
                         slot.shape_index = slot_shape.value();
