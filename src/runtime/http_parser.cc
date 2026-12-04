@@ -386,7 +386,7 @@ using Http1ScanLength = range_int<0, __int128_t{UINT32_MAX} + 1>;
     // request-handling code (logging, OPTIONS responder, CONNECT
     // tunnel setup) can still see the original target.
     {
-        u32 uri_start = pos;
+        const auto uri_start = range_int{pos};
         i64 scanned_canon_end = 0;
         simd::ScanExtent uri_end;
         if (!uri_end.try_set(
@@ -395,19 +395,18 @@ using Http1ScanLength = range_int<0, __int128_t{UINT32_MAX} + 1>;
         simd::ScanExtent canon_end;
         if (!canon_end.try_set(scanned_canon_end)) return ParseStatus::Error;
         if (UNLIKELY(uri_end >= len)) goto maybe_incomplete;
-        u32 uri_length;
-        if (UNLIKELY(uri_end == uri_start || !(uri_end - range_int(uri_start)).to(&uri_length)))
-            return ParseStatus::Error;
-        req->path = {reinterpret_cast<const char*>(buf + range_int{uri_start}.index()), uri_length};
-        for (i64 i = uri_start; i < uri_end.value(); i++) req->target_has_fragment |= buf[i] == '#';
-        if (buf[uri_start] == '/') {
-            u32 canonical_length;
-            if (UNLIKELY(canon_end.value() > uri_end.value() ||
-                         !(canon_end - range_int(uri_start)).to(&canonical_length)))
+        if (UNLIKELY(uri_end.value() <= uri_start.value())) return ParseStatus::Error;
+        const i64 uri_length = (uri_end - uri_start).value();
+        req->path = {reinterpret_cast<const char*>(buf + uri_start.index()), uri_length};
+        for (i64 i = uri_start.value(); i < uri_end.value(); i++)
+            req->target_has_fragment |= buf[i] == '#';
+        if (buf[uri_start.index()] == '/') {
+            if (UNLIKELY(canon_end.value() < uri_start.value() ||
+                         canon_end.value() > uri_end.value()))
                 return ParseStatus::Error;
+            const i64 canonical_length = (canon_end - uri_start).value();
             req->path_canon = finalize_path_canonical(
-                reinterpret_cast<const char*>(buf + range_int{uri_start}.index()),
-                canonical_length);
+                reinterpret_cast<const char*>(buf + uri_start.index()), canonical_length);
         }
         pos = (uri_end + range_int<1, 2>{}).min(range_int(len)).to<decltype(pos)>();
     }
