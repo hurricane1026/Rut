@@ -121,10 +121,7 @@ jobs:
           submodules: recursive
       - name: Install tools
         run: |
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
-          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | \
-            sudo tee /etc/apt/sources.list.d/llvm.list
-          sudo apt-get update
+          bash scripts/setup_llvm_apt.sh
           sudo apt-get install -y clang-22 clang-tidy-22 llvm-22-dev cmake ninja-build libboost-dev ragel
           clang-22 --version
           clang-tidy-22 --version
@@ -1042,11 +1039,8 @@ jobs:
       - uses: actions/checkout@v6
       - name: Install compiler
         run: |
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
-          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | \
-            sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
           if ! command -v clang++-22 >/dev/null || ! clang++-22 --version >/dev/null; then
-            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+            bash scripts/setup_llvm_apt.sh
             sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends clang-22
           fi
           clang++-22 --version
