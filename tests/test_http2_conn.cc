@@ -816,6 +816,7 @@ TEST(http2_conn, peer_settings_ack_waits_for_output_room) {
     setup(c, cap);
     c.preface_seen = true;
     Http2Settings settings;
+    settings.set_defaults();
     settings.initial_window_size = 131072;
     u8 frame[64];
     const i64 frame_size = write_settings_frame(frame, settings).value();
