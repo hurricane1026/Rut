@@ -99,6 +99,8 @@ TEST(rate_limit_enforce, signed_extractor_spans_preserve_values_and_guards) {
     CHECK(header_value(in, "x-key", 5).eq(Str{"abc", 3}));
     CHECK(query_value(in, "uid", 3).eq(Str{"42", 2}));
     CHECK(query_value(in, "empty", 5).empty());
+    CHECK(query_value(in, "empty", 5).ptr != nullptr);
+    CHECK(query_value(in, "absent", 6).ptr == nullptr);
     CHECK(cookie_value(in, "sid", 3).eq(Str{"xyz", 3}));
     RateLimitKeyInput fallback{};
     fallback.path = "/p?uid=42";
