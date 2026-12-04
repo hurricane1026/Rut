@@ -2,6 +2,8 @@
 
 #include "rut/common/integer_conversion.h"
 
+#include <limits.h>
+
 namespace rut {
 
 // One past INT64_MAX is a valid bound, even though it is not an i64 value.
@@ -10,14 +12,23 @@ inline constexpr __int128_t kI64ExclusiveEnd = __int128_t{INT64_MAX} + 1;
 namespace detail {
 
 template <typename T>
-concept RangeSource =
-    __is_same(T, char) || __is_same(T, i8) || __is_same(T, u8) || __is_same(T, i16) ||
-    __is_same(T, u16) || __is_same(T, i32) || __is_same(T, u32) || __is_same(T, i64);
+concept SignedAbiInteger = (__is_same(T, signed char) || __is_same(T, short) || __is_same(T, int) ||
+                            __is_same(T, long) || __is_same(T, long long)) &&
+                           sizeof(T) <= sizeof(i64);
 
 template <typename T>
+concept UnsignedAbiInteger =
+    (__is_same(T, unsigned char) || __is_same(T, unsigned short) || __is_same(T, unsigned int) ||
+     __is_same(T, unsigned long) || __is_same(T, unsigned long long)) &&
+    sizeof(T) <= sizeof(u64);
+
+template <typename T>
+concept RangeSource =
+    __is_same(T, char) || SignedAbiInteger<T> || (UnsignedAbiInteger<T> && sizeof(T) < sizeof(i64));
+
+template <RangeSource T>
 inline constexpr bool kRangeSourceSigned =
-    (__is_same(T, char) && (char(-1) < char(0))) || __is_same(T, i8) || __is_same(T, i16) ||
-    __is_same(T, i32) || __is_same(T, i64);
+    (__is_same(T, char) && CHAR_MIN < 0) || SignedAbiInteger<T>;
 
 template <RangeSource T>
 inline constexpr __int128_t kRangeSourceEnd =
@@ -27,10 +38,7 @@ template <RangeSource T>
 inline constexpr i64 kRangeSourceBegin = kRangeSourceSigned<T> ? -kRangeSourceEnd<T> : 0;
 
 template <typename T>
-concept RangeSetSource =
-    __is_same(T, i8) || __is_same(T, u8) || __is_same(T, i16) || __is_same(T, u16) ||
-    __is_same(T, i32) || __is_same(T, u32) || __is_same(T, i64) || __is_same(T, u64) ||
-    (__is_same(T, size_t) && sizeof(T) <= sizeof(u64));
+concept RangeSetSource = SignedAbiInteger<T> || UnsignedAbiInteger<T>;
 
 struct RangeProof {};
 inline constexpr RangeProof kRangeProof{};
@@ -143,7 +151,7 @@ public:
     template <detail::RangeSetSource T>
         requires(!__is_same(T, i64) && !__is_same(T, u64))
     [[nodiscard]] constexpr bool try_set(T value) {
-        if constexpr (detail::kRangeSourceSigned<T>) {
+        if constexpr (detail::SignedAbiInteger<T>) {
             const i64 widened = value;
             return try_set(widened);
         } else {
@@ -255,9 +263,7 @@ public:
     }
 
     // out must point to writable storage. Write only if the ABI type can hold the value.
-    template <typename T>
-        requires(__is_same(T, signed char) || __is_same(T, short) || __is_same(T, int) ||
-                 __is_same(T, long) || __is_same(T, long long))
+    template <detail::SignedAbiInteger T>
     [[nodiscard]] constexpr bool try_to_signed(T* out) const {
         constexpr auto kLimit = __int128_t{1} << (sizeof(T) * __CHAR_BIT__ - 1);
         if constexpr (Begin < -kLimit || End > kLimit) {
@@ -270,10 +276,7 @@ public:
     }
 
     // Write only if the unsigned ABI type can represent the value.
-    template <typename T>
-        requires(__is_same(T, unsigned char) || __is_same(T, unsigned short) ||
-                 __is_same(T, unsigned int) || __is_same(T, unsigned long) ||
-                 __is_same(T, unsigned long long))
+    template <detail::UnsignedAbiInteger T>
     [[nodiscard]] constexpr bool try_to_unsigned(T* out) const {
         constexpr auto kLimit = __int128_t{1} << (sizeof(T) * __CHAR_BIT__);
         if constexpr (Begin < 0)
