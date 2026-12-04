@@ -282,13 +282,17 @@ static bool validate_regex_literal(Str pattern, std::string* error) {
 }
 #endif
 
-static bool type_shape_is_simple_importable(const HirTypeKind type,
-                                            u32 variant_index,
-                                            u32 struct_index,
-                                            u32 tuple_len,
-                                            const HirTypeKind* tuple_types,
-                                            const u32* tuple_variant_indices,
-                                            const u32* tuple_struct_indices) {
+struct ImportedTupleShapeView {
+    i64 len;
+    const HirTypeKind* types;
+    const decltype(HirStruct::FieldDecl::tuple_variant_indices)* variant_indices;
+    const decltype(HirStruct::FieldDecl::tuple_struct_indices)* struct_indices;
+};
+
+[[nodiscard]] static bool type_shape_is_simple_importable(const HirTypeKind type,
+                                                          i64 variant_index,
+                                                          i64 struct_index,
+                                                          const ImportedTupleShapeView& tuple) {
     switch (type) {
         case HirTypeKind::Bool:
         case HirTypeKind::I32:
@@ -310,23 +314,24 @@ static bool type_shape_is_simple_importable(const HirTypeKind type,
             return struct_index != 0xffffffffu;
         case HirTypeKind::Variant:
             return variant_index != 0xffffffffu;
-        case HirTypeKind::Tuple:
-            for (u32 i = 0; i < tuple_len; i++) {
-                if (tuple_types[i] == HirTypeKind::Struct && tuple_struct_indices[i] != 0xffffffffu)
+        case HirTypeKind::Tuple: {
+            range_int<0, range_constant<kMaxTupleSlots>().value() + 1> count;
+            if (!count.try_set(tuple.len)) return false;
+            for (i64 i = 0; i < count.value(); i++) {
+                if (tuple.types[i] == HirTypeKind::Struct &&
+                    (*tuple.struct_indices)[i] != 0xffffffffu)
                     continue;
-                if (tuple_types[i] == HirTypeKind::Variant &&
-                    tuple_variant_indices[i] != 0xffffffffu)
+                if (tuple.types[i] == HirTypeKind::Variant &&
+                    (*tuple.variant_indices)[i] != 0xffffffffu)
                     continue;
-                if (!type_shape_is_simple_importable(tuple_types[i],
-                                                     tuple_variant_indices[i],
-                                                     tuple_struct_indices[i],
-                                                     0,
-                                                     nullptr,
-                                                     nullptr,
-                                                     nullptr))
+                if (!type_shape_is_simple_importable(tuple.types[i],
+                                                     (*tuple.variant_indices)[i],
+                                                     (*tuple.struct_indices)[i],
+                                                     {0, nullptr, nullptr, nullptr}))
                     return false;
             }
             return true;
+        }
         default:
             return false;
     }
@@ -19918,10 +19923,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                 if (!type_shape_is_simple_importable(field.type,
                                                      field.variant_index,
                                                      field.struct_index,
-                                                     field.tuple_len,
-                                                     field.tuple_types,
-                                                     field.tuple_variant_indices,
-                                                     field.tuple_struct_indices)) {
+                                                     {field.tuple_len,
+                                                      field.tuple_types,
+                                                      &field.tuple_variant_indices,
+                                                      &field.tuple_struct_indices})) {
                     ok = false;
                     break;
                 }
@@ -19976,10 +19981,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                 if (!type_shape_is_simple_importable(c.payload_type,
                                                      c.payload_variant_index,
                                                      c.payload_struct_index,
-                                                     c.payload_tuple_len,
-                                                     c.payload_tuple_types,
-                                                     c.payload_tuple_variant_indices,
-                                                     c.payload_tuple_struct_indices)) {
+                                                     {c.payload_tuple_len,
+                                                      c.payload_tuple_types,
+                                                      &c.payload_tuple_variant_indices,
+                                                      &c.payload_tuple_struct_indices})) {
                     ok = false;
                     break;
                 }
