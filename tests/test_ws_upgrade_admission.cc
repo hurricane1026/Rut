@@ -118,6 +118,30 @@ TEST(websocket_upgrade_admission, opening_request_uses_rfc_accept_and_canonical_
     CHECK(ws_handshake_response_matches(response, storage, offers_len));
 }
 
+TEST(websocket_upgrade_admission, accept_encoding_respects_exact_storage_capacity) {
+    static constexpr char kRequest[] =
+        "GET /ws HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    u8 storage[30]{};
+    storage[29] = 0x7f;
+    u32 offers_len = 99;
+    CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(kRequest),
+                               sizeof(kRequest) - 1,
+                               storage,
+                               29,
+                               &offers_len) == WsHandshakeRequestResult::Ready);
+    CHECK_EQ(offers_len, 0u);
+    CHECK(memcmp(storage, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", 28) == 0);
+    CHECK_EQ(storage[28], 0u);
+    CHECK_EQ(storage[29], 0x7f);
+    CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(kRequest),
+                               sizeof(kRequest) - 1,
+                               storage,
+                               28,
+                               &offers_len) == WsHandshakeRequestResult::BadRequest);
+    CHECK_EQ(storage[29], 0x7f);
+}
+
 TEST(websocket_upgrade_admission, required_subprotocol_constrains_both_handshake_peers) {
     static constexpr char kRequest[] =
         "GET /ws HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"

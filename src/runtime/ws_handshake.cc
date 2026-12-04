@@ -192,7 +192,7 @@ bool append_request_protocols(const ParsedRequest& request,
     return true;
 }
 
-bool encode_accept(Str key, u8* out, u32 out_capacity) {
+[[nodiscard]] bool encode_accept(Str key, u8* out, i64 out_capacity) {
     static constexpr char kGuid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     u32 key_input_len = 0;
     if (!range_int(key.len.value()).to(&key_input_len)) return false;
@@ -203,8 +203,12 @@ bool encode_accept(Str key, u8* out, u32 out_capacity) {
     u32 encoded_len = 0;
     return rut_crypto_digest_parts_v1(
                RUT_CRYPTO_SHA1_V1, kParts, 2, nullptr, 0, 0, digest, sizeof(digest), &digest_len) &&
-           digest_len == sizeof(digest) && out_capacity >= kAcceptCapacity.to<u32>() &&
-           rut_crypto_base64_encode_v1(digest, sizeof(digest), out, out_capacity, &encoded_len) &&
+           digest_len == sizeof(digest) && out_capacity >= kAcceptCapacity.value() &&
+           rut_crypto_base64_encode_v1(digest,
+                                       sizeof(digest),
+                                       out,
+                                       kAcceptCapacity.to<rut_crypto_size_v1>(),
+                                       &encoded_len) &&
            encoded_len == kWsHandshakeAcceptLength;
 }
 
