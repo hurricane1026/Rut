@@ -1689,6 +1689,8 @@ class NumericAccumulatorAction : public PluginASTAction {
 
 class SignedBufferArithmeticVisitor : public RecursiveASTVisitor<SignedBufferArithmeticVisitor> {
     ASTContext& context;
+    const std::vector<std::string>& strict_functions;
+    llvm::SmallVector<SourceRange> strict_ranges;
     llvm::SmallVector<std::pair<const Decl*, SourceRange>> buffer_amounts;
     llvm::SmallVector<std::pair<const Decl*, SourceRange>> computations;
     llvm::DenseMap<const Decl*, llvm::SmallVector<std::pair<const Decl*, SourceRange>, 2>> inputs;
@@ -1752,9 +1754,25 @@ class SignedBufferArithmeticVisitor : public RecursiveASTVisitor<SignedBufferAri
             !reported.insert(location.getRawEncoding()).second)
             return;
         auto& diagnostics = context.getDiagnostics();
-        const auto id = diagnostics.getCustomDiagID(
-            DiagnosticsEngine::Warning,
-            "use i64 or range_int for buffer size and offset arithmetic");
+        bool strict = false;
+        for (const auto& bounds : strict_ranges) {
+            const auto begin = source.getExpansionLoc(bounds.getBegin());
+            const auto end = source.getExpansionLoc(bounds.getEnd());
+            if (begin.isValid() && end.isValid() &&
+                source.getFileID(begin) == source.getFileID(location) &&
+                source.getFileID(end) == source.getFileID(location) &&
+                !source.isBeforeInTranslationUnit(location, begin) &&
+                !source.isBeforeInTranslationUnit(end, location)) {
+                strict = true;
+                break;
+            }
+        }
+        const auto id =
+            strict ? diagnostics.getCustomDiagID(DiagnosticsEngine::Warning,
+                                                 "narrow buffer extent in strict signed function")
+                   : diagnostics.getCustomDiagID(
+                         DiagnosticsEngine::Warning,
+                         "use i64 or range_int for buffer size and offset arithmetic");
         diagnostics.Report(location, id) << range;
     }
 
@@ -1777,13 +1795,32 @@ class SignedBufferArithmeticVisitor : public RecursiveASTVisitor<SignedBufferAri
             context.getSourceManager().isInSystemHeader(range.getBegin()))
             return;
         if (computes_amount(input)) record_computation(carrier, range);
-        if (const auto* from = value(input); from && is_u32(from->getType()))
+        if (const auto* from = value(input); from && is_u32(from->getType())) {
+            // A local explicitly typed as decltype(field) stages a conversion
+            // for that exact stored boundary. Other direct byte uses of the
+            // local still seed the analysis and are checked independently.
+            if (const auto* var = dyn_cast<VarDecl>(from))
+                if (const auto* type = dyn_cast<DecltypeType>(var->getType().getTypePtr()))
+                    if (const auto* field = value(type->getUnderlyingExpr());
+                        field && field->getCanonicalDecl() == carrier->getCanonicalDecl())
+                        return;
             inputs[carrier->getCanonicalDecl()].emplace_back(from->getCanonicalDecl(), range);
+        }
     }
 
 public:
-    explicit SignedBufferArithmeticVisitor(ASTContext& context) : context(context) {}
+    explicit SignedBufferArithmeticVisitor(ASTContext& context,
+                                           const std::vector<std::string>& strict_functions)
+        : context(context), strict_functions(strict_functions) {}
     bool shouldVisitTemplateInstantiations() const { return true; }
+
+    bool VisitFunctionDecl(const FunctionDecl* decl) {
+        if (decl->hasBody())
+            for (const auto& name : strict_functions)
+                if (decl->getQualifiedNameAsString() == name)
+                    strict_ranges.push_back(decl->getBody()->getSourceRange());
+        return true;
+    }
 
     bool VisitVarDecl(const VarDecl* decl) {
         if (!decl->hasInit()) return true;
@@ -1840,11 +1877,10 @@ public:
             return true;
         const auto* address = dyn_cast<UnaryOperator>(call->getArg(0)->IgnoreParenImpCasts());
         if (!address || address->getOpcode() != UO_AddrOf) return true;
-        const auto* object = call->getImplicitObjectArgument()->IgnoreParenImpCasts();
-        const auto* construction = dyn_cast<CXXConstructExpr>(object);
-        if (computes_amount(object) || (construction && construction->getNumArgs() &&
-                                        computes_amount(construction->getArg(0))))
-            record_computation(value(address->getSubExpr()), call->getSourceRange());
+        // A checked narrowing still creates a narrow carrier.  When it flows to
+        // a byte extent, report it even if the source is a plain signed length
+        // or a named range expression rather than immediate arithmetic.
+        record_computation(value(address->getSubExpr()), call->getSourceRange());
         return true;
     }
 
@@ -1852,6 +1888,9 @@ public:
         const auto* callee = expr->getDirectCallee();
         if (!callee || !callee->getIdentifier()) return true;
         const auto name = callee->getName();
+        if (callee->getQualifiedNameAsString() == "rut::normalize_forward_target" &&
+            expr->getNumArgs() == 4)
+            mark_buffer_amount(expr->getArg(2));
         if (name == "client_send" && callee->getQualifiedNameAsString() == "rut::client_send" &&
             expr->getNumArgs() == 4)
             mark_buffer_amount(expr->getArg(3));
@@ -1878,6 +1917,9 @@ public:
         const auto* method = dyn_cast<CXXMethodDecl>(callee);
         if (!method) return true;
         const auto* record = method->getParent();
+        if (record->getQualifiedNameAsString() == "rut::Arena" && name == "alloc" &&
+            expr->getNumArgs() == 1)
+            mark_buffer_amount(expr->getArg(0));
         if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(record);
             spec &&
             spec->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::BasicBuffer") {
@@ -1953,19 +1995,28 @@ public:
 };
 
 class SignedBufferArithmeticConsumer : public ASTConsumer {
+    const std::vector<std::string> strict_functions;
+
+public:
+    explicit SignedBufferArithmeticConsumer(std::vector<std::string> names)
+        : strict_functions(std::move(names)) {}
+
+private:
     void HandleTranslationUnit(ASTContext& context) override {
-        SignedBufferArithmeticVisitor visitor(context);
+        SignedBufferArithmeticVisitor visitor(context, strict_functions);
         visitor.TraverseDecl(context.getTranslationUnitDecl());
         visitor.finish();
     }
 };
 
 class SignedBufferArithmeticAction : public PluginASTAction {
+    std::vector<std::string> strict_functions;
     std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
-        return std::make_unique<SignedBufferArithmeticConsumer>();
+        return std::make_unique<SignedBufferArithmeticConsumer>(strict_functions);
     }
 
-    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>&) override {
+    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>& args) override {
+        strict_functions = args;
         return true;
     }
 };

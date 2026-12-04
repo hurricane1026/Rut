@@ -381,6 +381,8 @@ jobs:
             --explicit-i64-inventory explicit-i64-conversions.txt \
             --diagnostic-inventory integer-policy-diagnostics.txt \
             --signed-buffer-inventory unsigned-buffer-arithmetic.jsonl \
+            --strict-signed-buffer-function rut::materialize_general_target_transform \
+            --strict-signed-buffer-function rut::materialize_request_target_transform \
             --u32-parameter-inventory unsigned-32-parameters.jsonl \
             --32bit-field-inventory 32bit-fields.jsonl \
             --strict-32bit-fields-in src/runtime/ws_extensions.cc \

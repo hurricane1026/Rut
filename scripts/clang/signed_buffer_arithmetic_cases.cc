@@ -2,6 +2,7 @@
 #include "rut/common/buffer.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/json.h"
+#include "rut/runtime/arena.h"
 
 #include <sys/socket.h>
 #include <unistd.h>
@@ -151,4 +152,43 @@ void checked_writer_capacity(char* out, rut::range_int<1, 65536> buffer_size) {
     rut::json::Writer designated{.data = out, .cap = extent};  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
     rut::json::Writer signed_extent{out, (buffer_size - rut::range_int<1, 2>{}).value()};
     signed_extent.cap = extent;  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+}
+
+namespace rut {
+bool normalize_forward_target(Str input, char* output, i64 capacity, i64* length);
+}
+void checked_target_extents(rut::Arena<rut::MmapBackend>& arena, rut::Str input, char* out) {
+    Bytes count = 0;
+    if (!rut::range_int(input.len.value()).to(&count)) return;  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    const Bytes copied = count;  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    i64 length = 0;
+    (void)rut::normalize_forward_target(input, out, copied, &length);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    (void)arena.alloc(count);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    rut::range_int<0, 65536> admitted;
+    if (!admitted.try_set(input.len.value())) return;
+    const auto difference = admitted - rut::range_int<1, 2>{};
+    Bytes tail = 0;
+    if (!difference.to(&tail)) return;  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    __builtin_memcpy(out, input.ptr, tail);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    (void)rut::normalize_forward_target(input, out, input.len.value(), &length);
+    (void)arena.alloc(input.len.value());
+}
+
+void checked_protocol_only(i64 input) {
+    Bytes wire_value = 0;
+    if (rut::range_int{input}.to(&wire_value)) emit_stream_id(wire_value);
+}
+
+struct PersistedExtent { Bytes end; };
+void checked_storage_boundary(PersistedExtent& state, char* out, const char* data, i64 input) {
+    decltype(state.end) physical = 0;
+    if (!rut::range_int{input}.to(&physical)) return;
+    state.end = physical;
+    __builtin_memcpy(out, data, state.end);
+}
+void checked_storage_and_buffer(PersistedExtent& state, char* out, const char* data, i64 input) {
+    decltype(state.end) physical = 0;
+    if (!rut::range_int{input}.to(&physical)) return;  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    state.end = physical;
+    __builtin_memcpy(out, data, physical);  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
 }

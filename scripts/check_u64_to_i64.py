@@ -43,8 +43,9 @@ SOURCE_EXTENSIONS = TU_EXTENSIONS | {'.h', '.hh', '.hpp', '.hxx', '.inc'}
 CAST_FOLDERS = ('src', 'include', 'tests', 'testing', 'bench', 'helpers')
 NUMERIC_ACCUMULATOR_MESSAGE = 'Narrow radix accumulator requires checked range storage'
 SIGNED_BUFFER_MESSAGE = 'use i64 or range_int for buffer size and offset arithmetic'
+STRICT_SIGNED_BUFFER_MESSAGE = 'narrow buffer extent in strict signed function'
 ARITHMETIC_MESSAGES = (ARITHMETIC_MESSAGE, NARROWING_MESSAGE)
-MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, SIGNED_BUFFER_MESSAGE, STR_BOUND_MESSAGE,
+MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, SIGNED_BUFFER_MESSAGE, STRICT_SIGNED_BUFFER_MESSAGE, STR_BOUND_MESSAGE,
             STR_NARROW_MESSAGE, EXPLICIT_I64_MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE,
             INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
             ADDRESS_MESSAGE, BIT_CAST_MESSAGE, VOID_DISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
@@ -324,6 +325,8 @@ def main():
                         help='reject unsigned 32-bit buffer arithmetic changed since this commit')
     parser.add_argument('--signed-buffer-inventory', type=Path,
                         help='write existing unsigned 32-bit buffer arithmetic diagnostics as JSONL')
+    parser.add_argument('--strict-signed-buffer-function', action='append', default=[],
+                        help='reject narrow buffer extents in this qualified function')
     parser.add_argument('--range-cast-inventory', type=Path,
                         help='write all explicit narrowing casts derived from range_int::value()')
     parser.add_argument('--nodiscard-inventory', type=Path,
@@ -433,6 +436,13 @@ def main():
         subprocess.run([args.clang, *char_flags, *load_plugin, *signed_buffer_check,
                         '-Xclang', '-verify', '-I', ROOT / 'include', '-std=c++23',
                         ROOT / 'scripts/clang/signed_buffer_arithmetic_cases.cc'], check=True)
+    subprocess.run([args.clang, *load_plugin, *signed_buffer_check,
+                    '-Xclang', '-plugin-arg-rut-signed-buffer-arithmetic', '-Xclang',
+                    'rut::strict_target_extent', '-Xclang', '-verify', '-I', ROOT / 'include',
+                    '-std=c++23', ROOT / 'scripts/clang/strict_signed_buffer_cases.cc'], check=True)
+    for function in args.strict_signed_buffer_function:
+        signed_buffer_check += ['-Xclang', '-plugin-arg-rut-signed-buffer-arithmetic',
+                                '-Xclang', function]
 
     overflow_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-overflow-result']
     subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
