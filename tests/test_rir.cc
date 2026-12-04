@@ -3335,7 +3335,6 @@ TEST(RirVerifier, IpInCidrRequiresIpAndCidrCarrier) {
 }
 
 TEST(RirVerifier, TimeNowUnixRequiresOptionalI64CarrierAndZeroOperands) {
-TEST(RirVerifier, RandomBytesRequiresI32CountAndOptionalStrCarrier) {
     TestContext tc;
     REQUIRE(tc.init());
     Builder b;
@@ -3354,6 +3353,18 @@ TEST(RirVerifier, RandomBytesRequiresI32CountAndOptionalStrCarrier) {
         if (mode == 0) inst.operand_count = 1;
         if (mode == 1) inst.result = number;
         if (mode == 2) inst.result = kNoValue;
+        CHECK_FALSE(verify_function(fn).ok);
+    }
+    inst = saved;
+    CHECK(verify_function(fn).ok);
+    tc.destroy();
+}
+
+TEST(RirVerifier, RandomBytesRequiresI32CountAndOptionalStrCarrier) {
+    TestContext tc;
+    REQUIRE(tc.init());
+    Builder b;
+    b.init(&tc.mod);
     auto* fn = V(b.create_function(lit("rand_bytes"), lit("/"), 'P'));
     auto entry = V(b.create_block(fn, lit("entry")));
     b.set_insert_point(fn, entry);
