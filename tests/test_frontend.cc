@@ -52779,6 +52779,7 @@ TEST(frontend, default_int_bindings_convert_at_index_builtins) {
     for (
         const char* source : {
             R"rut(route GET "/" { let start = 0 let end = 2 let value = "abc".slice(start, end) return 200 })rut",
+            R"rut(route GET "/" { let start = 0 let value = "abc".find("b", start) return 200 })rut",
             R"rut(route GET "/" { guard let doc = json.parse("[1]") else { return 400 } let index = 0 guard let value = json.at(doc, index) else { return 500 } return 200 })rut",
         }) {
         auto tokens = lex(lit(source));

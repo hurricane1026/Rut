@@ -706,6 +706,125 @@ route GET "/sleep" { wait(1000) return 200 }
     rir.destroy();
 }
 
+TEST(jit, bytes_find_and_collect_bytes_default_integer_regressions) {
+    const char* source = R"rut(
+func step(_ bytes: Bytes, _ position: i32) {
+    guard let value = bytes[position] else { nil }
+    (position + 1, i64(value), position + 1 == bytes.count)
+}
+route GET "/find" {
+    let start = 2
+    guard let at = b"xyxy".find(b"y", start) else { return 400 }
+    if at == 3 { return 204 } else { return 422 }
+}
+route GET "/collect" {
+    guard let values = collectBytes(b"x", 0, 8, step) else { return 400 }
+    guard let value = values.get(0) else { return 404 }
+    if value == 120 { return 204 } else { return 422 }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    Connection connection;
+    connection.reset();
+    SlicePool pool;
+    REQUIRE(pool.init(16));
+    connection.json_arena.backend.pool = &pool;
+    for (i64 route = 0; route < 2; ++route) {
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup((std::string("handler_route_") + std::to_string(route)).c_str()));
+        REQUIRE(handler);
+        auto result = HandlerResult::unpack(handler(&connection,
+                                                    connection.reset_jit_ctx(),
+                                                    reinterpret_cast<const u8*>(kGetRootRequest),
+                                                    sizeof(kGetRootRequest) - 1,
+                                                    nullptr));
+        CHECK_EQ(result.status_code, 204u);
+        connection.reset();
+        connection.json_arena.backend.pool = &pool;
+    }
+    pool.destroy();
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, checked_respond_helper_preserves_unused_arithmetic) {
+    const char* source = R"rut(
+func checked(n: i32) -> i32 {
+    guard n > 0 else { respond 403 }
+    let unused = 10 / (n - 1)
+    7
+}
+func post_guard(n: i32) -> i32 {
+    guard n > 0 else { respond 403 }
+    let unused = 10 / n
+    7
+}
+func pre_guard(n: i32) -> i32 {
+    let unused = 10 / n
+    guard n > 0 else { respond 403 }
+    7
+}
+func guard_only(_ n: i32, _ unused: i32) -> i32 {
+    guard n > 0 else { respond 403 }
+    7
+}
+route GET "/r0-zero" { let value = checked(0) return 204 }
+route GET "/r1-one" { let value = checked(1) return 204 }
+route GET "/r2-two" { let value = checked(2) return 204 }
+route GET "/r3-post-zero" { let value = post_guard(0) return 204 }
+route GET "/r4-post-one" { let value = post_guard(1) return 204 }
+route GET "/r5-pre-zero" { let value = pre_guard(0) return 204 }
+route GET "/r6-checked-argument" {
+    let zero: i32 = 0
+    let value = guard_only(0, 10 / zero)
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    const u16 expected[] = {403, 500, 204, 403, 204, 500, 500};
+    for (i64 route = 0; route < 7; ++route) {
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup((std::string("handler_route_") + std::to_string(route)).c_str()));
+        REQUIRE(handler);
+        auto result = HandlerResult::unpack(handler(nullptr,
+                                                    nullptr,
+                                                    reinterpret_cast<const u8*>(kGetRootRequest),
+                                                    sizeof(kGetRootRequest) - 1,
+                                                    nullptr));
+        CHECK_EQ(result.status_code, expected[route]);
+    }
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, codegen_rejects_yielding_cycle_and_returns_counterexample) {
     auto lexed = lex(lit("route GET \"/sleep\" { wait(1000) return 200 }"));
     REQUIRE(lexed);

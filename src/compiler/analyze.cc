@@ -66,6 +66,8 @@ using GeneratedNameSegment = Str;
 [[nodiscard]] static FrontendResult<Str> store_generated_name(HirGeneratedNames** store_ptr,
                                                               const GeneratedNameSegment* segments,
                                                               i64 segment_count);
+[[nodiscard]] static FrontendResult<HirGeneratedNames*> ensure_generated_names(
+    HirGeneratedNames** store_ptr);
 
 struct ScopedAnalyzeOwnedBuffers {
     HirGeneratedNames** previous;
@@ -1951,22 +1953,9 @@ static const HirImplMethod* find_impl_method(const HirImpl& impl, Str name) {
     // body without asking mmap for a zero-length mapping.
     static char empty_generated_name = '\0';
     if (len.value() == 0) return Str{&empty_generated_name, 0};
-    if (store == nullptr) {
-        void* owner_region = mmap(nullptr,
-                                  sizeof(HirGeneratedNames),
-                                  PROT_READ | PROT_WRITE,
-                                  MAP_PRIVATE | MAP_ANONYMOUS,
-                                  -1,
-                                  0);
-        if (owner_region == MAP_FAILED) return frontend_error(FrontendError::OutOfMemory, {});
-        store = ::new (owner_region) HirGeneratedNames{};
-        if (!store->arena.init(4096)) {
-            store->~HirGeneratedNames();
-            munmap(owner_region, sizeof(HirGeneratedNames));
-            store = nullptr;
-            return frontend_error(FrontendError::OutOfMemory, {});
-        }
-    }
+    auto ensured = ensure_generated_names(store_ptr);
+    if (!ensured) return core::make_unexpected(ensured.error());
+    store = ensured.value();
     char* buf = static_cast<char*>(store->arena.alloc(len));
     auto* node = store->arena.alloc_t<HirGeneratedName>();
     if (buf == nullptr || node == nullptr) return frontend_error(FrontendError::OutOfMemory, {});
@@ -1983,6 +1972,27 @@ static const HirImplMethod* find_impl_method(const HirImpl& impl, Str name) {
     node->next = store->head;
     store->head = node;
     return Str{buf, len};
+}
+
+[[nodiscard]] static FrontendResult<HirGeneratedNames*> ensure_generated_names(
+    HirGeneratedNames** store_ptr) {
+    HirGeneratedNames*& store = *store_ptr;
+    if (store != nullptr) return store;
+    void* owner_region = mmap(nullptr,
+                              sizeof(HirGeneratedNames),
+                              PROT_READ | PROT_WRITE,
+                              MAP_PRIVATE | MAP_ANONYMOUS,
+                              -1,
+                              0);
+    if (owner_region == MAP_FAILED) return frontend_error(FrontendError::OutOfMemory, {});
+    store = ::new (owner_region) HirGeneratedNames{};
+    if (!store->arena.init(4096)) {
+        store->~HirGeneratedNames();
+        munmap(owner_region, sizeof(HirGeneratedNames));
+        store = nullptr;
+        return frontend_error(FrontendError::OutOfMemory, {});
+    }
+    return store;
 }
 
 static FrontendResult<Str> make_protocol_default_function_name(HirGeneratedNames*& store,
@@ -3727,14 +3737,14 @@ struct ExprValueBinding {
     const ExprValueBinding* parent = nullptr;
 };
 
-static FrontendResult<HirExpr> instantiate_function_expr(
+[[nodiscard]] static FrontendResult<HirExpr> instantiate_function_expr(
     const HirExpr& expr,
     HirRoute* route,
     const HirModule& mod,
     const HirExpr* args,
-    u32 arg_count,
+    i64 arg_count,
     const GenericBinding* generic_bindings,
-    u32 generic_binding_count,
+    i64 generic_binding_count,
     const ExprValueBinding* bindings = nullptr);
 static FrontendResult<HirExpr> normalize_function_expr(
     const HirExpr& expr, HirFunction* fn, const HirLocal* locals, u32 local_count, u32 param_count);
@@ -5458,7 +5468,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 auto value = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
                 if (!value) return core::make_unexpected(value.error());
                 last = value.value();
-                if (kSlicing && last.type == HirTypeKind::Int) {
+                if (last.type == HirTypeKind::Int) {
                     auto converted = convert_integer(last, HirTypeKind::I32, *route);
                     if (!converted) return core::make_unexpected(converted.error());
                 }
@@ -6759,6 +6769,21 @@ static bool uses_lexical_values(const HirRoute* route) {
     return false;
 }
 
+[[nodiscard]] static bool hir_contains_respond_guard_then(const HirExpr& value, i64 depth = 0) {
+    if (depth > 128) return true;
+    if (value.kind == HirExprKind::RespondGuardThen) return true;
+    if (value.lhs && hir_contains_respond_guard_then(*value.lhs, depth + 1)) return true;
+    if (value.rhs && hir_contains_respond_guard_then(*value.rhs, depth + 1)) return true;
+    for (i64 i = 0; i < value.args.len; ++i)
+        if (value.args[i] && hir_contains_respond_guard_then(*value.args[i], depth + 1))
+            return true;
+    for (i64 i = 0; i < value.field_inits.len; ++i)
+        if (value.field_inits[i].value &&
+            hir_contains_respond_guard_then(*value.field_inits[i].value, depth + 1))
+            return true;
+    return false;
+}
+
 [[nodiscard]] static bool hir_has_resumable_call(const HirExpr& value, i64 depth = 0) {
     range_int<0, 129> admitted_depth;
     if (!admitted_depth.try_set(depth)) return true;
@@ -6797,14 +6822,23 @@ static bool uses_lexical_values(const HirRoute* route) {
     return false;
 }
 
-static FrontendResult<HirExpr> function_call_body(const HirFunction& fn,
-                                                  const HirRoute* route,
-                                                  Span span) {
+[[nodiscard]] static FrontendResult<HirExpr> function_call_body(const HirFunction& fn,
+                                                                const HirRoute* route,
+                                                                Span span,
+                                                                bool force_lexical = false) {
+    // Respond guards are represented separately for the normalized body. Use
+    // that legacy representation unless this call explicitly needs lexical
+    // evaluation for checked work; otherwise aggregate helpers duplicate the
+    // embedded guard and the lifted guard.
+    const bool lexical_checked = fn.lexical_body_index < fn.exprs.len &&
+                                 hir_has_checked_arithmetic(fn.exprs[fn.lexical_body_index]);
+    if (fn.respond_guards.len != 0 && !force_lexical && !lexical_checked) return fn.body;
     // The normalized value body can discard an unused binding initializer.
     // Inspect the retained lexical body when deciding whether this helper has
     // resumable effects, so dead result values do not erase the operation.
-    const bool kLexical = uses_lexical_values(route) || hir_has_resumable_call(fn.body) ||
-                          hir_has_checked_arithmetic(fn.body) ||
+    const bool kLexical = force_lexical || lexical_checked || uses_lexical_values(route) ||
+                          hir_has_resumable_call(fn.body) ||
+                          (fn.respond_guards.len == 0 && hir_has_checked_arithmetic(fn.body)) ||
                           (fn.lexical_body_index < fn.exprs.len &&
                            (hir_has_resumable_call(fn.exprs[fn.lexical_body_index]) ||
                             hir_has_checked_arithmetic(fn.exprs[fn.lexical_body_index])));
@@ -6812,10 +6846,11 @@ static FrontendResult<HirExpr> function_call_body(const HirFunction& fn,
     // lexical initializers as records/tuples. Expanding their normalized guard
     // and slice graphs at every use makes bounded source codecs grow sharply.
     const bool kValueBody =
-        hir_requires_ordered_evaluation(fn.body) || fn.body.type == HirTypeKind::Struct ||
-        fn.body.type == HirTypeKind::Tuple || fn.body.type == HirTypeKind::Variant ||
-        fn.body.type == HirTypeKind::Bool || fn.body.type == HirTypeKind::Bytes ||
-        fn.body.type == HirTypeKind::I64 || fn.body.type == HirTypeKind::Collected;
+        (fn.respond_guards.len == 0 && hir_requires_ordered_evaluation(fn.body)) ||
+        fn.body.type == HirTypeKind::Struct || fn.body.type == HirTypeKind::Tuple ||
+        fn.body.type == HirTypeKind::Variant || fn.body.type == HirTypeKind::Bool ||
+        fn.body.type == HirTypeKind::Bytes || fn.body.type == HirTypeKind::I64 ||
+        fn.body.type == HirTypeKind::Collected;
     if (!kLexical && (!kValueBody || fn.lexical_body_index >= fn.exprs.len)) return fn.body;
     if (fn.lexical_body_index >= fn.exprs.len)
         return frontend_error(FrontendError::UnsupportedSyntax,
@@ -6946,32 +6981,40 @@ struct LexicalCallArguments {
     }
 };
 
-static FrontendResult<HirExpr> inline_function_call(const HirFunction& fn,
-                                                    HirRoute* route,
-                                                    const HirModule& mod,
-                                                    const HirExpr* args,
-                                                    u32 arg_count,
-                                                    const GenericBinding* generic_bindings,
-                                                    u32 generic_binding_count,
-                                                    Span span,
-                                                    const ExprValueBinding* bindings = nullptr) {
-    if (arg_count > AstExpr::kMaxArgs) return frontend_error(FrontendError::TooManyItems, span);
+[[nodiscard]] static FrontendResult<HirExpr> inline_call(const HirFunction& fn,
+                                                         HirRoute* route,
+                                                         const HirModule& mod,
+                                                         const HirExpr* args,
+                                                         i64 arg_count,
+                                                         const GenericBinding* generic_bindings,
+                                                         i64 generic_binding_count,
+                                                         Span span,
+                                                         const ExprValueBinding* bindings = nullptr,
+                                                         bool force_lexical = false) {
+    range_int<0, range_constant<AstExpr::kMaxArgs>().value() + 1> checked_arg_count;
+    if (!checked_arg_count.try_set(arg_count))
+        return frontend_error(FrontendError::TooManyItems, span);
+    range_int<0, range_constant<HirFunction::kMaxTypeParams>().value() + 1>
+        checked_generic_binding_count;
+    if (!checked_generic_binding_count.try_set(generic_binding_count))
+        return frontend_error(FrontendError::TooManyItems, span);
+    const i64 safe_arg_count = checked_arg_count.value();
     HirExpr values[AstExpr::kMaxArgs]{};
     LexicalCallArguments evaluated{route, {}};
-    for (u32 i = 0; i < arg_count; ++i) {
+    for (i64 i = 0; i < safe_arg_count; ++i) {
         values[i] = args[i];
         auto bound = evaluated.bind(values[i]);
         if (!bound) return core::make_unexpected(bound.error());
     }
-    auto body = function_call_body(fn, route, span);
+    auto body = function_call_body(fn, route, span, force_lexical);
     if (!body) return core::make_unexpected(body.error());
     auto result = instantiate_function_expr(body.value(),
                                             route,
                                             mod,
                                             values,
-                                            arg_count,
+                                            checked_arg_count.value(),
                                             generic_bindings,
-                                            generic_binding_count,
+                                            checked_generic_binding_count.value(),
                                             bindings);
     if (!result) return core::make_unexpected(result.error());
     auto conversion = convert_integer(result.value(), fn.return_type, *route);
@@ -6979,14 +7022,15 @@ static FrontendResult<HirExpr> inline_function_call(const HirFunction& fn,
     return evaluated.finish(result.value());
 }
 
-static FrontendResult<HirExpr> instantiate_function_expr(const HirExpr& expr,
-                                                         HirRoute* route,
-                                                         const HirModule& mod,
-                                                         const HirExpr* args,
-                                                         u32 arg_count,
-                                                         const GenericBinding* generic_bindings,
-                                                         u32 generic_binding_count,
-                                                         const ExprValueBinding* bindings) {
+[[nodiscard]] static FrontendResult<HirExpr> instantiate_function_expr(
+    const HirExpr& expr,
+    HirRoute* route,
+    const HirModule& mod,
+    const HirExpr* args,
+    i64 arg_count,
+    const GenericBinding* generic_bindings,
+    i64 generic_binding_count,
+    const ExprValueBinding* bindings) {
     // Every instantiated tree needs the destination scope's owning node pool.
     if (!route)
         return frontend_error(FrontendError::UnsupportedSyntax,
@@ -7197,15 +7241,15 @@ static FrontendResult<HirExpr> instantiate_function_expr(const HirExpr& expr,
         }
         if (fn.respond_guards.len != 0)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, fn.name);
-        auto inlined = inline_function_call(fn,
-                                            route,
-                                            mod,
-                                            call_args,
-                                            call_arg_count,
-                                            impl_bindings,
-                                            impl_binding_count,
-                                            expr.span,
-                                            bindings);
+        auto inlined = inline_call(fn,
+                                   route,
+                                   mod,
+                                   call_args,
+                                   call_arg_count,
+                                   impl_bindings,
+                                   impl_binding_count,
+                                   expr.span,
+                                   bindings);
         if (!inlined) return core::make_unexpected(inlined.error());
         if (fn.return_type != HirTypeKind::Unknown &&
             (inlined->kind == HirExprKind::Nil || inlined->kind == HirExprKind::Error)) {
@@ -9079,6 +9123,48 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                                 return frontend_error(FrontendError::TooManyItems, respond.span);
                         }
                     }
+                    if (scratch->is_lexical_helper) {
+                        auto tail =
+                            self(self, si + 1, succ_locals, succ_count, cur_allow_respond_guards);
+                        if (!tail) return core::make_unexpected(tail.error());
+                        HirExpr ordered = *tail;
+                        ordered.kind = HirExprKind::RespondGuardThen;
+                        ordered.span = inner.span;
+                        ordered.lhs = nullptr;
+                        ordered.rhs = nullptr;
+                        ordered.args.len = 0;
+                        ordered.field_inits.len = 0;
+                        ordered.respond_response_headers = nullptr;
+                        ordered.respond_response_header_count = 0;
+                        if (!scratch->exprs.push(cond.value()) ||
+                            !scratch->exprs.push(tail.value()))
+                            return frontend_error(FrontendError::OutOfMemory, inner.span);
+                        ordered.lhs = &scratch->exprs[scratch->exprs.len - 2];
+                        ordered.rhs = &scratch->exprs[scratch->exprs.len - 1];
+                        ordered.respond_status_code = guard.fail_term.status_code;
+                        ordered.respond_response_body = guard.fail_term.response_body;
+                        if (guard.fail_term.response_headers.len != 0) {
+                            HirGeneratedNames** owner =
+                                g_analyze_owned_buffers != nullptr
+                                    ? g_analyze_owned_buffers
+                                    : &const_cast<HirModule&>(mod).generated_names;
+                            auto ensured = ensure_generated_names(owner);
+                            if (!ensured) return core::make_unexpected(ensured.error());
+                            HirGeneratedNames* names = ensured.value();
+                            auto* headers = names->arena.alloc_array<HirExpr::RespondHeader>(
+                                guard.fail_term.response_headers.len);
+                            if (headers == nullptr)
+                                return frontend_error(FrontendError::OutOfMemory, inner.span);
+                            for (i64 hi = 0; hi < guard.fail_term.response_headers.len; ++hi) {
+                                const auto& hdr = guard.fail_term.response_headers[hi];
+                                headers[hi] = {hdr.key, hdr.value};
+                            }
+                            ordered.respond_response_headers = headers;
+                            ordered.respond_response_header_count =
+                                guard.fail_term.response_headers.len;
+                        }
+                        return finish_message_initializer(initializer_key, ordered, inner.span);
+                    }
                     if (!scratch->guards.push(guard))
                         return frontend_error(FrontendError::TooManyItems, inner.span);
                     return self(self, si + 1, succ_locals, succ_count, cur_allow_respond_guards);
@@ -9297,13 +9383,14 @@ static FrontendResult<void> build_lexical_function_body(const AstStatement& sour
                                                         const HirLocal* params,
                                                         u32 error_variant_index) {
     fn.lexical_body_index = 0xffffffffu;
-    if (fn.has_non_response_statement_effect || fn.respond_guards.len != 0) return {};
+    if (fn.has_non_response_statement_effect) return {};
     auto scratch = std::make_unique<HirRoute>();
     scratch->is_helper_scratch = true;
     scratch->is_lexical_helper = true;
+    scratch->allow_respond_effects = true;
     scratch->error_variant_index = error_variant_index;
     auto body = analyze_function_body_stmt(
-        source, scratch.get(), mod, params, fn.params.len, nullptr, false);
+        source, scratch.get(), mod, params, fn.params.len, nullptr, true);
     if (!body) {
         // A valid HTTP helper can still use recovery/effects unavailable in a
         // synchronous message callback. Reject that call, not the declaration.
@@ -15877,6 +15964,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 case HirExprKind::Div:
                 case HirExprKind::Mod:
                 case HirExprKind::WidenI64:
+                case HirExprKind::IntegerCast:
                 case HirExprKind::MaxInt:
                 case HirExprKind::MinInt:
                 case HirExprKind::Or:
@@ -15912,6 +16000,18 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 default:
                     return false;
             }
+            if (value.kind == HirExprKind::IntegerCast) {
+                if (!value.lhs || !integer_bits(value.lhs->type) || !integer_bits(value.type))
+                    return false;
+                const bool source_unsigned = unsigned_integer(value.lhs->type);
+                const bool target_unsigned = unsigned_integer(value.type);
+                const bool lossless =
+                    source_unsigned == target_unsigned
+                        ? integer_bits(value.lhs->type) <= integer_bits(value.type)
+                        : source_unsigned && !target_unsigned &&
+                              integer_bits(value.lhs->type) < integer_bits(value.type);
+                if (!lossless) return false;
+            }
             if (value.kind == HirExprKind::BoundValue) return true;
             if (value.lhs && !self(self, *value.lhs, depth + 1)) return false;
             if (value.rhs && !self(self, *value.rhs, depth + 1)) return false;
@@ -15943,7 +16043,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         arguments[0].lhs = result.lhs;
         arguments[1].kind = HirExprKind::BoundValue;
         arguments[1].lhs = result.rhs;
-        auto expanded = inline_function_call(step, route, mod, arguments, 2, nullptr, 0, expr.span);
+        auto expanded = inline_call(step, route, mod, arguments, 2, nullptr, 0, expr.span);
         if (!expanded) return core::make_unexpected(expanded.error());
         if (!route->exprs.push(expanded.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
@@ -16455,14 +16555,14 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                     expr.span,
                     "respond-capable helper calls are not supported in conditional pipe",
                     nullptr);
-            auto then_expr = inline_function_call(fn,
-                                                  route,
-                                                  mod,
-                                                  analyzed_args,
-                                                  effective_arg_count,
-                                                  generic_bindings,
-                                                  fn.type_params.len,
-                                                  expr.span);
+            auto then_expr = inline_call(fn,
+                                         route,
+                                         mod,
+                                         analyzed_args,
+                                         effective_arg_count,
+                                         generic_bindings,
+                                         fn.type_params.len,
+                                         expr.span);
             if (!then_expr) return core::make_unexpected(then_expr.error());
             auto pipe_then_typed = apply_return_type(then_expr.value());
             if (!pipe_then_typed) return core::make_unexpected(pipe_then_typed.error());
@@ -16589,23 +16689,44 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
     }
     if (pipe_lhs != nullptr && placeholder_count == 0)
         return fail_call(expr.span, "pipe call missing placeholder", nullptr);
-    auto respond_guards = instantiate_function_respond_guards(fn,
-                                                              route,
-                                                              mod,
-                                                              analyzed_args,
-                                                              effective_arg_count,
-                                                              generic_bindings,
-                                                              fn.type_params.len,
-                                                              respond_guard_span);
-    if (!respond_guards) return core::make_unexpected(respond_guards.error());
-    auto inlined = inline_function_call(fn,
-                                        route,
-                                        mod,
-                                        analyzed_args,
-                                        effective_arg_count,
-                                        generic_bindings,
-                                        fn.type_params.len,
-                                        expr.span);
+    bool has_checked_argument = false;
+    for (i64 ai = 0; ai < effective_arg_count; ++ai)
+        has_checked_argument |= hir_has_checked_arithmetic(analyzed_args[ai]);
+    bool has_embedded_respond_guard = false;
+    if (fn.respond_guards.len != 0) {
+        auto call_body = function_call_body(fn, route, expr.span, has_checked_argument);
+        if (!call_body) return core::make_unexpected(call_body.error());
+        has_embedded_respond_guard =
+            hir_contains_respond_guard_then(call_body.value()) &&
+            (hir_has_checked_arithmetic(call_body.value()) ||
+             hir_requires_ordered_evaluation(call_body.value()) || has_checked_argument);
+        if (has_embedded_respond_guard && (route == nullptr || !route->allow_respond_effects))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                expr.span,
+                lit_str("respond-capable helper calls are only supported in route let prefixes"));
+    }
+    if (!has_embedded_respond_guard) {
+        auto respond_guards = instantiate_function_respond_guards(fn,
+                                                                  route,
+                                                                  mod,
+                                                                  analyzed_args,
+                                                                  effective_arg_count,
+                                                                  generic_bindings,
+                                                                  fn.type_params.len,
+                                                                  respond_guard_span);
+        if (!respond_guards) return core::make_unexpected(respond_guards.error());
+    }
+    auto inlined = inline_call(fn,
+                               route,
+                               mod,
+                               analyzed_args,
+                               effective_arg_count,
+                               generic_bindings,
+                               fn.type_params.len,
+                               expr.span,
+                               nullptr,
+                               has_embedded_respond_guard);
     if (!inlined) {
         return core::make_unexpected(inlined.error());
     }

@@ -181,6 +181,9 @@ enum class HirExprKind : u8 {
     // property; the result's HirTypeShape carries only `array_elem_shape_index`.
     ArrayLit,
     TupleSlot,
+    // Ordered helper guard: lhs is the condition and rhs is the successful
+    // continuation; a false condition returns the attached response status.
+    RespondGuardThen,
     VariantCase,
     IfElse,
     Call,
@@ -619,6 +622,14 @@ struct HirExpr {
     HirExpr* rhs = nullptr;
     bool is_pipe_conditional = false;
     bool is_eager_fallback = false;
+    i16 respond_status_code = 0;
+    Str respond_response_body{};
+    struct RespondHeader {
+        Str key{};
+        Str value{};
+    };
+    RespondHeader* respond_response_headers = nullptr;
+    u8 respond_response_header_count = 0;
     bool is_wait_result = false;
     WaitEventKind wait_event_kind = WaitEventKind::Timer;
     u32 wait_payload = 0;
