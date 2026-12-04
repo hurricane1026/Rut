@@ -9787,6 +9787,17 @@ one invocation shares a parse while later requests cannot reuse stale counts.
 The operation supplies the presence evidence needed for absence-only anonymous
 policy; a nil singleton field by itself cannot distinguish absence from duplicates.
 
+`req.headerAt("Name", index) -> str?` returns the zero-based occurrence in
+original wire order, using case-insensitive HTTP-token matching. `req.queryCount("name")
+-> i32` counts exact query-name matches, while `req.queryAt("name", index)
+-> str?` returns the zero-based value in target order (including empty
+ values). Header and query indices accept i32 or i64; negative or out-of-range
+ indices return nil, invalid names and parse failures return nil (or -1 for the
+ count), and successful values borrow the request without allocation. These
+ indexed reads are unavailable in timer bodies and may be used in static-loop
+ bindings because their values are borrowed and non-allocating; index expressions
+ remain subject to ordinary analysis.
+
 ### Static authentication helper layer
 
 JWT scope set helpers support forbidden-only checks, allowed subsets, exact

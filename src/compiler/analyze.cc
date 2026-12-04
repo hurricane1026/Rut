@@ -21068,6 +21068,8 @@ static bool static_for_init_repeatable(const HirExpr& expr) {
         case HirExprKind::ReqMethod:
         case HirExprKind::ReqHeaderCount:
         case HirExprKind::ReqQueryCount:
+        case HirExprKind::ReqHeaderAt:
+        case HirExprKind::ReqQueryAt:
         case HirExprKind::ReqTlsClientCertSha256:
         case HirExprKind::ReqRoutingString:
         case HirExprKind::ReqConnectionScalar:
@@ -23076,6 +23078,8 @@ static bool hir_expr_uses_request(const HirExpr& e) {
         case HirExprKind::StringSplit:
         case HirExprKind::ReqHeaderCount:
         case HirExprKind::ReqQueryCount:
+        case HirExprKind::ReqHeaderAt:
+        case HirExprKind::ReqQueryAt:
         case HirExprKind::ReqUniqueHeader:
         case HirExprKind::ReqHeader:
         case HirExprKind::ReqParam:

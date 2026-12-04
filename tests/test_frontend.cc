@@ -47933,6 +47933,8 @@ TEST(frontend, header_count_requires_literal_token_name_and_request_context) {
         R"rut(route GET "/" { let n = req.headerCount("X", "Y") return 200 })rut",
         R"rut(route GET "/" { if req.headerCount("X") { return 200 } else { return 401 } })rut",
         R"rut(timer t, every: 1s { let n = req.headerCount("Authorization") })rut",
+        R"rut(timer t, every: 1s { let n = req.headerAt("Authorization", 0) })rut",
+        R"rut(timer t, every: 1s { let n = req.queryAt("tag", 0) })rut",
         R"rut(func count() -> i32 { req.headerCount("Authorization") }
                timer t, every: 1s { let n = count() })rut",
     };
@@ -50812,6 +50814,30 @@ TEST(frontend, analyze_rejects_allocating_for_loop_body_bindings) {
             lit("static for-loop body bindings must be non-allocating; bind the value before "
                 "the loop")));
     }
+}
+
+TEST(frontend, indexed_reads_are_allowed_in_static_loop_bindings) {
+    const auto source = lit(R"rut(
+route GET "/x" {
+    for i in [0, 1] {
+        let h = req.headerAt("X-Key", i).or("")
+        let q = req.queryAt("tag", i).or("")
+        if h == q { return 200 }
+    }
+    return 404
+})rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
 }
 
 TEST(frontend, parse_tuple_slot_projection) {
