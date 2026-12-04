@@ -1,5 +1,6 @@
 #include "rut/compiler/analyze.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/http_query.h"
 #include "rut/common/range_int.h"
@@ -165,14 +166,13 @@ constexpr Str kBitwiseOperandDetail = lit_str(
     "guard let / if let / .or(default)");
 // Fix-it details for the arithmetic operators (DESIGN.md §3.2.1).
 constexpr Str kArithOperandDetail = lit_str(
-    "arithmetic operands must be plain i32 values; bind optional or fallible "
+    "arithmetic operands must be plain integers; bind optional or fallible "
     "values first with guard let / if let / .or(default)");
-constexpr Str kArithDivZeroDetail = lit_str(
-    "divisor is the literal 0; x / 0 and x % 0 evaluate to 0 at runtime — "
-    "compute the divisor in a let binding if that is intended");
+constexpr Str kArithDivZeroDetail = lit_str("divisor is the literal 0");
+constexpr Str kArithOverflowDetail = lit_str("integer arithmetic result exceeds the operand range");
 constexpr Str kArithMixedWidthDetail = lit_str(
-    "arithmetic and comparison operands must be the same integer type; wrap "
-    "the i32 side in i64(x)");
+    "arithmetic and comparison operands must have the same integer type; convert both to int or "
+    "choose an explicit fixed width");
 constexpr Str kI64FallibleDetail = lit_str(
     "a fallible i64 value has no error carrier yet; handle the error inside "
     "the fallback (e.g. any(x, <plain default>)) or keep the value i32");
@@ -200,7 +200,7 @@ constexpr Str kMinMaxDetail = lit_str(
     "max/min expect two plain integer values of the same width (i32 or i64; "
     "wrap an i32 side in i64(x); int literals adopt the i64 side)");
 constexpr Str kI64ArgDetail = lit_str(
-    "i64() expects exactly one plain i32 or i64 value; bind optional or "
+    "integer conversion expects exactly one plain integer value; bind optional or "
     "fallible values first with guard let / if let / .or(default)");
 // Cache<K, i64> state declarations and ops (DESIGN.md §3.3.6).
 constexpr Str kStateDeclDetail = lit_str(
@@ -423,11 +423,11 @@ static FrontendResult<u32> intern_hir_type_shape(HirModule* mod,
                                        ? array_slot.to<decltype(shape.array_elem_shape_index)>()
                                        : 0xffffffffu;
     shape.is_concrete =
-        type == HirTypeKind::Bool || type == HirTypeKind::I32 || type == HirTypeKind::I64 ||
-        type == HirTypeKind::Str || type == HirTypeKind::Json || type == HirTypeKind::Method ||
-        type == HirTypeKind::ByteSize || type == HirTypeKind::IP || type == HirTypeKind::Response ||
-        is_ws_borrowed_type(type) || is_ws_enum_type(type) || type == HirTypeKind::Bytes ||
-        type == HirTypeKind::TcpConnection || type == HirTypeKind::UdpSocket;
+        type == HirTypeKind::Bool || integer_bits(type) || type == HirTypeKind::Str ||
+        type == HirTypeKind::Json || type == HirTypeKind::Method || type == HirTypeKind::ByteSize ||
+        type == HirTypeKind::IP || type == HirTypeKind::Response || is_ws_borrowed_type(type) ||
+        is_ws_enum_type(type) || type == HirTypeKind::Bytes || type == HirTypeKind::TcpConnection ||
+        type == HirTypeKind::UdpSocket;
     if (type == HirTypeKind::Variant) shape.is_concrete = variant_index != 0xffffffffu;
     if (type == HirTypeKind::Struct) shape.is_concrete = struct_index != 0xffffffffu;
     if (type == HirTypeKind::Array || type == HirTypeKind::Collected) {
@@ -511,6 +511,7 @@ struct RouteNamedErrorCase {
 };
 
 struct ConstValue {
+    WideIntegerBits wide_value{};
     HirTypeKind type = HirTypeKind::Unknown;
     bool bool_value = false;
     i64 int_value = 0;
@@ -635,6 +636,13 @@ static bool hir_type_shape_satisfies_eq_constraint(const HirModule& mod,
             return false;
         case HirTypeKind::Bool:
         case HirTypeKind::I32:
+        case HirTypeKind::Int:
+        case HirTypeKind::I8:
+        case HirTypeKind::U8:
+        case HirTypeKind::I16:
+        case HirTypeKind::U16:
+        case HirTypeKind::U32:
+        case HirTypeKind::U64:
         case HirTypeKind::I64:
         case HirTypeKind::Str:
         case HirTypeKind::Bytes:
@@ -746,6 +754,13 @@ static bool hir_type_shape_satisfies_ord_constraint(const HirModule& mod,
         case HirTypeKind::Generic:
             return false;
         case HirTypeKind::I32:
+        case HirTypeKind::Int:
+        case HirTypeKind::I8:
+        case HirTypeKind::U8:
+        case HirTypeKind::I16:
+        case HirTypeKind::U16:
+        case HirTypeKind::U32:
+        case HirTypeKind::U64:
         case HirTypeKind::I64:
         case HirTypeKind::Str:
         // ByteSize is an ordered scalar; lower_rir emits a native compare.
@@ -2069,6 +2084,19 @@ static u32 find_generic_param_index(
     return type_params.len;
 }
 
+static HirTypeKind integer_type_named(Str name) {
+    if (name.eq(lit_str("int"))) return HirTypeKind::Int;
+    if (name.eq(lit_str("i8"))) return HirTypeKind::I8;
+    if (name.eq(lit_str("u8"))) return HirTypeKind::U8;
+    if (name.eq(lit_str("i16"))) return HirTypeKind::I16;
+    if (name.eq(lit_str("u16"))) return HirTypeKind::U16;
+    if (name.eq(lit_str("i32"))) return HirTypeKind::I32;
+    if (name.eq(lit_str("u32"))) return HirTypeKind::U32;
+    if (name.eq(lit_str("i64"))) return HirTypeKind::I64;
+    if (name.eq(lit_str("u64"))) return HirTypeKind::U64;
+    return HirTypeKind::Unknown;
+}
+
 static HirTypeKind resolve_named_type(const HirModule& mod,
                                       Str name,
                                       u32& variant_index,
@@ -2076,7 +2104,7 @@ static HirTypeKind resolve_named_type(const HirModule& mod,
     variant_index = 0xffffffffu;
     struct_index = 0xffffffffu;
     if (name.eq({"bool", 4})) return HirTypeKind::Bool;
-    if (name.eq({"i32", 3})) return HirTypeKind::I32;
+    if (auto integer = integer_type_named(name); integer != HirTypeKind::Unknown) return integer;
     if (name.eq({"str", 3})) return HirTypeKind::Str;
     if (name.eq(lit_str("Bytes"))) return HirTypeKind::Bytes;
     if (name.eq(lit_str("TcpConnection"))) return HirTypeKind::TcpConnection;
@@ -3370,12 +3398,8 @@ static bool bind_generic_shape(GenericBinding* generic_bindings,
                                const HirExpr& actual) {
     if (generic_index >= generic_binding_count) return false;
     if (actual.type == HirTypeKind::Associated) return false;
-    // i64 is unnameable in type position, so it cannot bind a generic type
-    // parameter either — the MIR/RIR generic-carrier paths have no i64
-    // fields/payloads yet. Rejecting here (the single binding choke point)
-    // keeps Box(value: 2147483648) a clear analyze error instead of a
-    // confusing lowering failure.
-    if (actual.type == HirTypeKind::I64) return false;
+    // The generic integer payload carrier currently holds an i32.
+    if (integer_bits(actual.type) && actual.type != HirTypeKind::I32) return false;
     auto& binding = generic_bindings[generic_index];
     if (!binding.bound) {
         binding.bound = true;
@@ -3507,10 +3531,31 @@ static bool bind_named_generic_shape(const HirModule& mod,
     return same_hir_type_shape(mod, actual, expected);
 }
 
+static FrontendResult<void> convert_integer(HirExpr& expr, HirTypeKind target, HirRoute& route);
+template <typename Value>
+static __int128 integer_value(const Value& expr) {
+    return expr.type == HirTypeKind::Int || expr.type == HirTypeKind::U64 ? expr.wide_value.value()
+                                                                          : expr.int_value;
+}
+
+template <typename Value>
+static void store_integer(Value& expr, HirTypeKind type, __int128 value) {
+    expr.type = type;
+    expr.wide_value.set(value);
+    if (value >= INT64_MIN && value <= INT64_MAX) expr.int_value = static_cast<i64>(value);
+}
+
+static bool adopt_literal(HirExpr& expr, HirTypeKind type);
+
 static FrontendResult<void> apply_declared_type_to_expr(HirExpr* expr,
                                                         const HirModule& mod,
-                                                        const AstStatement& stmt) {
-    if (!stmt.has_type) return {};
+                                                        const AstStatement& stmt,
+                                                        HirRoute& route) {
+    if (!stmt.has_type) {
+        adopt_literal(*expr, HirTypeKind::Int);
+        expr->bare_integer = false;
+        return {};
+    }
     u32 variant_index = 0xffffffffu;
     u32 struct_index = 0xffffffffu;
     u32 tuple_len = 0;
@@ -3531,6 +3576,9 @@ static FrontendResult<void> apply_declared_type_to_expr(HirExpr* expr,
                                           stmt.span,
                                           &array_elem_shape_index);
     if (!declared) return core::make_unexpected(declared.error());
+    auto conversion = convert_integer(*expr, declared.value(), route);
+    if (!conversion) return core::make_unexpected(conversion.error());
+    expr->bare_integer = false;
     auto declared_shape =
         intern_hir_type_shape(const_cast<HirModule*>(&mod),
                               declared.value(),
@@ -3879,16 +3927,6 @@ static bool bitwise_namespace_receiver(const AstExpr& lhs) {
 // form: `mask | bitwise.and(_, 3)`).
 static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
 
-// Preserve the modulo-2^64 representation used by constant-folded wrapping operations.
-[[nodiscard]] static constexpr u64 unsigned_wrapping_value(i64 value) {
-    if (value >= 0) return range_int{value}.max(range_int<0, 1>{}).to_u64();
-    const i64 inverted = -(value + 1L);
-    return ~range_int{inverted}.max(range_int<0, 1>{}).to_u64();
-}
-static_assert(unsigned_wrapping_value(0) == 0 && unsigned_wrapping_value(-1) == UINT64_MAX &&
-              unsigned_wrapping_value(INT64_MIN) == (u64{1} << 63) &&
-              unsigned_wrapping_value(INT64_MAX) == INT64_MAX);
-
 static FrontendResult<HirExpr> analyze_bitwise_namespace_call(const AstExpr& expr,
                                                               HirRoute* route,
                                                               const HirModule& mod,
@@ -3975,57 +4013,58 @@ static FrontendResult<HirExpr> analyze_bitwise_namespace_call(const AstExpr& exp
         rhs_expr.type = HirTypeKind::I32;
         rhs_expr.span = expr.span;
         rhs_expr.int_value = -1;
+        rhs_expr.bare_integer = true;
     } else {
         auto rhs = analyze_arg(*expr.args[1]);
         if (!rhs) return core::make_unexpected(rhs.error());
         rhs_expr = rhs.value();
     }
-    // Same-width rule as arithmetic: both operands i32 or both i64, with a
-    // bare int literal adopting the i64 side (this also widens flip's
-    // synthesized -1 next to an i64 operand). Shift amounts share the
-    // operand width; out-of-range amounts saturate at that width.
-    adopt_int_literal_type(&lhs.value(), &rhs_expr);
-    const bool int_typed = (lhs->type == HirTypeKind::I32 || lhs->type == HirTypeKind::I64) &&
-                           (rhs_expr.type == HirTypeKind::I32 || rhs_expr.type == HirTypeKind::I64);
-    if (!int_typed || lhs->may_nil || lhs->may_error || rhs_expr.may_nil || rhs_expr.may_error)
+    if (is_flip && unsigned_integer(lhs->type))
+        store_integer(rhs_expr, lhs->type, (__int128{1} << integer_bits(lhs->type)) - 1);
+    if (lhs->bare_integer && rhs_expr.bare_integer) {
+        // Preserve the established bit width of literal-only bit patterns.
+        auto width =
+            integer_bits(lhs->type) >= integer_bits(rhs_expr.type) ? lhs->type : rhs_expr.type;
+        adopt_literal(*lhs, width);
+        adopt_literal(rhs_expr, width);
+    } else {
+        adopt_int_literal_type(&lhs.value(), &rhs_expr);
+    }
+    if (!integer_bits(lhs->type) || !integer_bits(rhs_expr.type) || lhs->may_nil ||
+        lhs->may_error || rhs_expr.may_nil || rhs_expr.may_error)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kBitwiseOperandDetail);
     if (lhs->type != rhs_expr.type)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithMixedWidthDetail);
-    const bool is64 = lhs->type == HirTypeKind::I64;
     if (lhs->kind == HirExprKind::IntLit && rhs_expr.kind == HirExprKind::IntLit) {
-        const i64 a = lhs->int_value;
-        const i64 n = rhs_expr.int_value;
-        const u64 width = is64 ? 64u : 32u;
-        i64 folded = 0;
+        const auto width = integer_bits(lhs->type);
+        const auto a = integer_value(*lhs), n = integer_value(rhs_expr);
+        __uint128_t bits;
         switch (bit_kind) {
             case HirExprKind::BitAnd:
-                folded = a & n;
+                bits = a & n;
                 break;
             case HirExprKind::BitOr:
-                folded = a | n;
+                bits = a | n;
                 break;
             case HirExprKind::BitXor:
-                folded = a ^ n;
+                bits = a ^ n;
                 break;
             case HirExprKind::BitShl:
-                folded = static_cast<u64>(n) >= width
-                             ? 0
-                             : (is64 ? signed_wrapping_value(unsigned_wrapping_value(a) << n)
-                                     : range_int{i32(u32(a) << u32(n))}.to<i64>());
-                break;
-            case HirExprKind::BitShr:
-                // Arithmetic shift at the operand width; i32 values stored in
-                // i64 shift identically for n < 32.
-                folded = static_cast<u64>(n) >= width ? (a < 0 ? -1 : 0) : (a >> n);
+                bits = n < 0 || n >= width ? 0 : __uint128_t(a) << n;
                 break;
             default:
+                bits = n < 0 || n >= width ? (a < 0 ? -1 : 0) : a >> n;
                 break;
         }
+        // Normalize to the source width, including sign extension.
+        const auto shift = 128 - width;
+        bits <<= shift;
+        auto folded =
+            unsigned_integer(lhs->type) ? __int128(bits >> shift) : __int128(bits) >> shift;
         HirExpr out{};
         out.kind = HirExprKind::IntLit;
-        out.type = lhs->type;
         out.span = expr.span;
-        out.int_value = folded;
+        store_integer(out, lhs->type, folded);
         return out;
     }
     HirExpr out{};
@@ -4040,69 +4079,78 @@ static FrontendResult<HirExpr> analyze_bitwise_namespace_call(const AstExpr& exp
     return out;
 }
 
-// Compile-time evaluation of one arithmetic op. Must match the runtime
-// semantics compiled in codegen.cc (Opcode::Add..Mod): overflow wraps
-// two's-complement, x / 0 and x % 0 are 0, INT_MIN / -1 is INT_MIN,
-// INT_MIN % -1 is 0. Uses u32 arithmetic so the compiler itself never hits
-// signed-overflow UB. Shared by the analyze-time literal fold and
-// const_eval_expr so the two can't drift apart.
-static i32 fold_arith_i32(HirExprKind kind, i32 a, i32 b) {
-    const bool ovf = a == static_cast<i32>(0x80000000u) && b == -1;
+// Use the same checked operations for literal folding and const locals.
+template <typename T>
+static bool fold_arith(HirExprKind kind, T a, T b, T* out) {
     switch (kind) {
         case HirExprKind::Add:
-            return static_cast<i32>(static_cast<u32>(a) + static_cast<u32>(b));
+            return !add_overflow(a, b, out);
         case HirExprKind::Sub:
-            return static_cast<i32>(static_cast<u32>(a) - static_cast<u32>(b));
+            return !sub_overflow(a, b, out);
         case HirExprKind::Mul:
-            return static_cast<i32>(static_cast<u32>(a) * static_cast<u32>(b));
+            return !mul_overflow(a, b, out);
         case HirExprKind::Div:
-            if (b == 0) return 0;
-            return ovf ? static_cast<i32>(0x80000000u) : a / b;
         case HirExprKind::Mod:
-            if (b == 0) return 0;
-            return ovf ? 0 : a % b;
+            if (b == 0) return false;
+            if (b == -1) {
+                if (kind == HirExprKind::Div) return !sub_overflow(T{0}, a, out);
+                *out = 0;
+            } else {
+                *out = kind == HirExprKind::Div ? a / b : a % b;
+            }
+            return true;
         default:
-            return 0;
+            return false;
     }
 }
 
-// 64-bit twin of fold_arith_i32, same total semantics at i64 width.
-static i64 fold_arith_i64(HirExprKind kind, i64 a, i64 b) {
-    const bool ovf = a == INT64_MIN && b == -1;
-    switch (kind) {
-        case HirExprKind::Add:
-            return signed_wrapping_value(unsigned_wrapping_value(a) + unsigned_wrapping_value(b));
-        case HirExprKind::Sub:
-            return signed_wrapping_value(unsigned_wrapping_value(a) - unsigned_wrapping_value(b));
-        case HirExprKind::Mul:
-            return signed_wrapping_value(unsigned_wrapping_value(a) * unsigned_wrapping_value(b));
-        case HirExprKind::Div:
-            if (b == 0) return 0;
-            return ovf ? INT64_MIN : a / b;
-        case HirExprKind::Mod:
-            if (b == 0) return 0;
-            return ovf ? 0 : a % b;
-        default:
-            return 0;
-    }
+static bool adopt_literal(HirExpr& expr, HirTypeKind type) {
+    if (!integer_bits(type) || expr.kind != HirExprKind::IntLit || !expr.bare_integer) return false;
+    if (expr.may_nil || expr.may_error) return false;
+    if (expr.type == type) return true;
+    auto value = integer_value(expr);
+    if (!integer_fits(type, value)) return false;
+    store_integer(expr, type, value);
+    expr.shape_index = 0xffffffffu;
+    return true;
 }
 
-// Literal adoption: a bare int literal next to an i64 operand retypes to I64
-// (always lossless — int_value is 64-bit). Required so the parser's unary
-// minus desugar `Sub(IntLit 0, x)` and spellings like `i64(x) + 1` work
-// without an explicit i64() on the literal. Mixed NON-literal widths stay an
-// error (kArithMixedWidthDetail).
+// A boundary converts the completed value. Its destination never changes the
+// width of an operator inside the expression being stored.
+static FrontendResult<void> convert_integer(HirExpr& expr, HirTypeKind target, HirRoute& route) {
+    if (!integer_bits(target) || !integer_bits(expr.type) || expr.may_nil || expr.may_error)
+        return {};
+    if (expr.kind == HirExprKind::IntLit) {
+        auto value = integer_value(expr);
+        if (!integer_fits(target, value))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax, expr.span, kArithOverflowDetail);
+        if (expr.type != target) expr.shape_index = 0xffffffffu;
+        store_integer(expr, target, value);
+        expr.bare_integer = false;
+    } else if (expr.type != target) {
+        if (!route.exprs.push(expr)) return frontend_error(FrontendError::OutOfMemory, expr.span);
+        auto* operand = &route.exprs[route.exprs.len - 1];
+        expr = {};
+        expr.kind = HirExprKind::IntegerCast;
+        expr.type = target;
+        expr.span = operand->span;
+        expr.lhs = operand;
+    }
+    return {};
+}
+
 static void adopt_int_literal_type(HirExpr* a, HirExpr* b) {
-    if (a->type == HirTypeKind::I64 && b->kind == HirExprKind::IntLit &&
-        b->type == HirTypeKind::I32)
-        b->type = HirTypeKind::I64;
-    if (b->type == HirTypeKind::I64 && a->kind == HirExprKind::IntLit &&
-        a->type == HirTypeKind::I32)
-        a->type = HirTypeKind::I64;
+    if (a->bare_integer && b->bare_integer) {
+        adopt_literal(*a, HirTypeKind::Int);
+        adopt_literal(*b, HirTypeKind::Int);
+    } else if (a->bare_integer)
+        adopt_literal(*a, b->type);
+    else if (b->bare_integer)
+        adopt_literal(*b, a->type);
 }
 
-// Arithmetic operators `+ - * / %` — binary i32 ops (semantics: see
-// fold_arith_i32 above).
+// Arithmetic operators on same-width operands.
 static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                                                   HirRoute* route,
                                                   const HirModule& mod,
@@ -4168,18 +4216,15 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         return out;
     }
     adopt_int_literal_type(&lhs.value(), &rhs.value());
-    const bool int_typed = (lhs->type == HirTypeKind::I32 || lhs->type == HirTypeKind::I64) &&
-                           (rhs->type == HirTypeKind::I32 || rhs->type == HirTypeKind::I64);
+    const bool int_typed = integer_bits(lhs->type) && integer_bits(rhs->type);
     if (!int_typed || lhs->may_nil || lhs->may_error || rhs->may_nil || rhs->may_error)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithOperandDetail);
     if (lhs->type != rhs->type)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithMixedWidthDetail);
-    const bool is_i64 = lhs->type == HirTypeKind::I64;
     const bool is_div_or_mod = arith_kind == HirExprKind::Div || arith_kind == HirExprKind::Mod;
     // A literal zero divisor is a compile-time error even when the dividend
-    // is a runtime value — x / 0 is almost certainly a bug, not a request
-    // for the defined 0 result.
-    if (is_div_or_mod && rhs->kind == HirExprKind::IntLit && rhs->int_value == 0)
+    // is a runtime value.
+    if (is_div_or_mod && rhs->kind == HirExprKind::IntLit && integer_value(*rhs) == 0)
         return frontend_error(
             FrontendError::UnsupportedSyntax, expr.rhs->span, kArithDivZeroDetail);
     if (lhs->kind == HirExprKind::IntLit && rhs->kind == HirExprKind::IntLit) {
@@ -4187,10 +4232,12 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         out.kind = HirExprKind::IntLit;
         out.type = lhs->type;
         out.span = expr.span;
-        out.int_value =
-            is_i64 ? fold_arith_i64(arith_kind, lhs->int_value, rhs->int_value)
-                   : range_int{fold_arith_i32(arith_kind, i32(lhs->int_value), i32(rhs->int_value))}
-                         .to<i64>();
+        __int128 result;
+        if (!fold_arith(arith_kind, integer_value(*lhs), integer_value(*rhs), &result) ||
+            !integer_fits(lhs->type, result))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax, expr.span, kArithOverflowDetail);
+        store_integer(out, lhs->type, result);
         return out;
     }
     HirExpr out{};
@@ -4975,6 +5022,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             if (!cancel) {
                 auto delay = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
                 if (!delay) return core::make_unexpected(delay.error());
+                if (integer_bits(delay->type) && delay->type != HirTypeKind::I32) {
+                    auto converted = convert_integer(*delay, HirTypeKind::I64, *route);
+                    if (!converted) return core::make_unexpected(converted.error());
+                }
                 if ((delay->type != HirTypeKind::I32 && delay->type != HirTypeKind::I64) ||
                     delay->may_nil || delay->may_error)
                     return frontend_error(
@@ -5188,10 +5239,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             if (!key) return core::make_unexpected(key.error());
             auto value = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
             if (!value) return core::make_unexpected(value.error());
-            // A bare int literal value adopts i64 (`set(k, 0)` works); a
-            // runtime i32 needs the explicit i64(x).
-            if (value->kind == HirExprKind::IntLit && value->type == HirTypeKind::I32)
-                value->type = HirTypeKind::I64;
+            if (value->bare_integer || value->type == HirTypeKind::Int) {
+                auto conversion = convert_integer(*value, HirTypeKind::I64, *route);
+                if (!conversion) return core::make_unexpected(conversion.error());
+            }
             if (key->type != HirTypeKind::IP || key->may_nil || key->may_error ||
                 value->type != HirTypeKind::I64 || value->may_nil || value->may_error)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kCacheSetDetail);
@@ -6553,7 +6604,9 @@ static FrontendResult<HirExpr> analyze_match_pattern(const AstExpr& pattern_expr
         return out;
     }
 
-    return analyze_expr(pattern_expr, route, mod, locals, local_count, nullptr);
+    auto pattern = analyze_expr(pattern_expr, route, mod, locals, local_count, nullptr);
+    if (pattern) adopt_literal(pattern.value(), subject.type);
+    return pattern;
 }
 
 static void bind_match_payload(MatchPayloadBinding* binding,
@@ -6707,7 +6760,7 @@ static FrontendResult<HirExpr> function_call_body(const HirFunction& fn,
     // lexical initializers as records/tuples. Expanding their normalized guard
     // and slice graphs at every use makes bounded source codecs grow sharply.
     const bool kValueBody =
-        hir_has_string_construction(fn.body) || fn.body.type == HirTypeKind::Struct ||
+        hir_requires_ordered_evaluation(fn.body) || fn.body.type == HirTypeKind::Struct ||
         fn.body.type == HirTypeKind::Tuple || fn.body.type == HirTypeKind::Variant ||
         fn.body.type == HirTypeKind::Bool || fn.body.type == HirTypeKind::Bytes ||
         fn.body.type == HirTypeKind::I64 || fn.body.type == HirTypeKind::Collected;
@@ -6805,7 +6858,7 @@ struct LexicalCallArguments {
             value.type == HirTypeKind::Variant || value.type == HirTypeKind::Bool ||
             value.type == HirTypeKind::Bytes || value.type == HirTypeKind::Collected;
         if (route == nullptr || (!uses_lexical_values(route) && !kValueArgument &&
-                                 !hir_has_string_construction(value) &&
+                                 !hir_requires_ordered_evaluation(value) &&
                                  !hir_has_resumable_call(value) && !hir_has_net_error_query(value)))
             return {};
         const bool kEvaluated = call_argument_needs_evaluation(value);
@@ -6869,6 +6922,8 @@ static FrontendResult<HirExpr> inline_function_call(const HirFunction& fn,
                                             generic_binding_count,
                                             bindings);
     if (!result) return core::make_unexpected(result.error());
+    auto conversion = convert_integer(result.value(), fn.return_type, *route);
+    if (!conversion) return core::make_unexpected(conversion.error());
     return evaluated.finish(result.value());
 }
 
@@ -8285,8 +8340,8 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
             bool matched = false;
             if ((pattern->kind == HirExprKind::ConstWsCase && pattern->type == subject_value.type &&
                  is_ws_enum_type(subject_value.type)) ||
-                (pattern->kind == HirExprKind::IntLit && subject_value.type == HirTypeKind::I32)) {
-                matched = pattern->int_value == subject_value.int_value;
+                (pattern->kind == HirExprKind::IntLit && integer_bits(subject_value.type))) {
+                matched = integer_value(*pattern) == integer_value(subject_value);
             } else if (pattern->kind == HirExprKind::BoolLit &&
                        subject_value.type == HirTypeKind::Bool) {
                 matched = binary_match_case_value(pattern.value()) == subject_value.bool_value;
@@ -8603,7 +8658,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                 // (MIR has no ArrayLit lowering yet).
                 if (init->kind == HirExprKind::ArrayLit)
                     return frontend_error(FrontendError::UnsupportedSyntax, inner.expr.span);
-                auto typed = apply_declared_type_to_expr(&init.value(), mod, inner);
+                auto typed = apply_declared_type_to_expr(&init.value(), mod, inner, *scratch);
                 if (!typed) return core::make_unexpected(typed.error());
                 if (cur_local_count >= HirRoute::kMaxLocals)
                     return frontend_error(FrontendError::TooManyItems, inner.span);
@@ -9326,14 +9381,19 @@ static bool ws_infallible_binding(const HirExpr& expr, u32 depth = 0) {
                ws_infallible_binding(*expr.rhs, depth + 1) &&
                ws_infallible_binding(*expr.args[0], depth + 1);
     }
+    if (expr.kind == HirExprKind::IntegerCast && expr.lhs) {
+        const auto from = expr.lhs->type, to = expr.type;
+        const bool lossless = (unsigned_integer(from) == unsigned_integer(to) &&
+                               integer_bits(from) <= integer_bits(to)) ||
+                              (!unsigned_integer(to) && integer_bits(from) < integer_bits(to));
+        return lossless && ws_infallible_binding(*expr.lhs, depth + 1);
+    }
     if (expr.kind == HirExprKind::WidenI64)
         return expr.lhs && ws_infallible_binding(*expr.lhs, depth + 1);
-    if (expr.kind == HirExprKind::Add || expr.kind == HirExprKind::Sub ||
-        expr.kind == HirExprKind::Mul || expr.kind == HirExprKind::Div ||
-        expr.kind == HirExprKind::Mod || expr.kind == HirExprKind::BitAnd ||
-        expr.kind == HirExprKind::BitOr || expr.kind == HirExprKind::BitXor ||
-        expr.kind == HirExprKind::BitShl || expr.kind == HirExprKind::BitShr ||
-        expr.kind == HirExprKind::MaxInt || expr.kind == HirExprKind::MinInt)
+    if (expr.kind == HirExprKind::BitAnd || expr.kind == HirExprKind::BitOr ||
+        expr.kind == HirExprKind::BitXor || expr.kind == HirExprKind::BitShl ||
+        expr.kind == HirExprKind::BitShr || expr.kind == HirExprKind::MaxInt ||
+        expr.kind == HirExprKind::MinInt)
         return expr.lhs && expr.rhs && ws_infallible_binding(*expr.lhs, depth + 1) &&
                ws_infallible_binding(*expr.rhs, depth + 1);
     return (expr.kind == HirExprKind::Eq || expr.kind == HirExprKind::Lt ||
@@ -10621,7 +10681,7 @@ static FrontendResult<void> analyze_ws_binding(const AstStatement& stmt,
                               lit_str("message bindings require a fresh name"));
     auto value = analyze_ws_value(stmt.expr, scope, mod);
     if (!value) return core::make_unexpected(value.error());
-    auto declared = apply_declared_type_to_expr(&value.value(), mod, stmt);
+    auto declared = apply_declared_type_to_expr(&value.value(), mod, stmt, *scope.route);
     if (!declared) return core::make_unexpected(declared.error());
     if (!ws_infallible_binding(value.value()))
         return frontend_error(FrontendError::UnsupportedSyntax,
@@ -10875,7 +10935,8 @@ static FrontendResult<HirExpr> analyze_ws_proven_value(const AstExpr& expr,
         kKind != HirExprKind::HasValue && kKind != HirExprKind::ValueOf &&
         kKind != HirExprKind::RegexMatch && kKind != HirExprKind::Nil)
         return false;
-    if (a.int_value != b.int_value || a.bool_value != b.bool_value ||
+    if ((kKind == HirExprKind::IntLit && integer_value(a) != integer_value(b)) ||
+        a.int_value != b.int_value || a.bool_value != b.bool_value ||
         a.local_index != b.local_index || !a.str_value.eq(b.str_value) || a.args.len != b.args.len)
         return false;
     const auto kSame = [&](const HirExpr* lhs, const HirExpr* rhs) {
@@ -12013,8 +12074,15 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         out.int_value = expr.int_value;
         return out;
     }
+    if (expr.kind == AstExprKind::WideIntLit) {
+        out.kind = HirExprKind::IntLit;
+        out.bare_integer = true;
+        store_integer(out, HirTypeKind::Int, expr.wide_value.value());
+        return out;
+    }
     if (expr.kind == AstExprKind::IntLit) {
         out.kind = HirExprKind::IntLit;
+        out.bare_integer = true;
         // Literal auto-widening: fits i32 → I32, else I64 (the parser caps
         // the magnitude at the i64 range).
         out.type = (expr.int_value >= -2147483648LL && expr.int_value <= 2147483647LL)
@@ -12239,6 +12307,8 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             auto field_value =
                 analyze_expr(*expr.field_inits[fi].value, route, mod, locals, local_count, binding);
             if (!field_value) return core::make_unexpected(field_value.error());
+            auto conversion = convert_integer(*field_value, field_decl.type, *route);
+            if (!conversion) return core::make_unexpected(conversion.error());
             if (field_value->may_nil || field_value->may_error)
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.field_inits[fi].value->span);
@@ -13793,9 +13863,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         if (expr.kind != AstExprKind::Eq && (lhs_maybe_missing || rhs_maybe_missing))
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
         if (lhs->type != rhs->type) {
-            const bool mixed_int =
-                (lhs->type == HirTypeKind::I32 && rhs->type == HirTypeKind::I64) ||
-                (lhs->type == HirTypeKind::I64 && rhs->type == HirTypeKind::I32);
+            const bool mixed_int = integer_bits(lhs->type) && integer_bits(rhs->type);
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.span,
                                   mixed_int ? kArithMixedWidthDetail : Str{});
@@ -14096,6 +14164,8 @@ static FrontendResult<HirExpr> analyze_expr(const AstExpr& expr,
                                             u32 local_count,
                                             const MatchPayloadBinding* binding) {
     auto result = analyze_expr_impl(expr, route, mod, locals, local_count, binding, false);
+    if (result && expr.kind != AstExprKind::IntLit && expr.kind != AstExprKind::WideIntLit)
+        result->bare_integer = false;
     if (result && route != nullptr) {
         const auto kKind = result->kind;
         const bool kHttp = result->type == HirTypeKind::Response ||
@@ -14828,7 +14898,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             out.error_struct_index = rhs->error_struct_index;
             out.error_variant_index = rhs->error_variant_index;
             out.is_eager_fallback = true;
-            if (out.type == HirTypeKind::I64 && out.may_error)
+            if (integer_bits(out.type) && out.type != HirTypeKind::I32 && out.may_error)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
             return out;
@@ -14871,7 +14941,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         out.may_error = rhs->may_error;
         out.error_struct_index = rhs->error_struct_index;
         out.error_variant_index = rhs->error_variant_index;
-        if (out.type == HirTypeKind::I64 && out.may_error)
+        if (integer_bits(out.type) && out.type != HirTypeKind::I32 && out.may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
         return out;
     }
@@ -14952,7 +15022,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             out.error_struct_index = rhs->error_struct_index;
             out.error_variant_index = rhs->error_variant_index;
             out.is_eager_fallback = true;
-            if (out.type == HirTypeKind::I64 && out.may_error)
+            if (integer_bits(out.type) && out.type != HirTypeKind::I32 && out.may_error)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
             return out;
@@ -15002,7 +15072,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         // The scalar error carrier's payload is Optional<i32>; a fallible
         // i64 result would fail deep in lowering (mis-reported as OOM).
         // Reject here until the i64 error carrier exists.
-        if (out.type == HirTypeKind::I64 && out.may_error)
+        if (integer_bits(out.type) && out.type != HirTypeKind::I32 && out.may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
         return out;
     }
@@ -15556,9 +15626,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             auto rhs = analyze_builtin_arg(*expr.args[1]);
             if (!rhs) return core::make_unexpected(rhs.error());
             adopt_int_literal_type(&lhs.value(), &rhs.value());
-            const bool int_typed =
-                (lhs->type == HirTypeKind::I32 || lhs->type == HirTypeKind::I64) &&
-                (rhs->type == HirTypeKind::I32 || rhs->type == HirTypeKind::I64);
+            const bool int_typed = integer_bits(lhs->type) && integer_bits(rhs->type);
             if (!int_typed || lhs->may_nil || lhs->may_error || rhs->may_nil || rhs->may_error ||
                 lhs->type != rhs->type)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kMinMaxDetail);
@@ -15567,9 +15635,8 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 out.kind = HirExprKind::IntLit;
                 out.type = lhs->type;
                 out.span = expr.span;
-                const i64 a = lhs->int_value;
-                const i64 b = rhs->int_value;
-                out.int_value = is_max ? (a > b ? a : b) : (a < b ? a : b);
+                const auto a = integer_value(*lhs), b = integer_value(*rhs);
+                store_integer(out, lhs->type, is_max ? (a > b ? a : b) : (a < b ? a : b));
                 return out;
             }
             HirExpr out{};
@@ -15873,35 +15940,18 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                             route);
     }
 
-    // `i64(x)` — Swift-initializer-style conversion builtin. A user binding
-    // or function named `i64` shadows it (same rule as the bitwise
-    // namespace). Identity on i64, fold on literals, WidenI64 (sign-extend)
-    // on runtime i32 values.
-    if (expr.name.eq({"i64", 3}) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, {"i64", 3})) {
-        if (expr.args.len != 1 || expr.args[0] == nullptr)
+    const auto target_integer = integer_type_named(expr.name);
+    if (integer_bits(target_integer) &&
+        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        if (expr.args.len != 1 || !expr.args[0])
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64ArgDetail);
         auto arg = analyze_builtin_arg(*expr.args[0]);
         if (!arg) return core::make_unexpected(arg.error());
-        if (arg->may_nil || arg->may_error)
+        if (!integer_bits(arg->type) || arg->may_nil || arg->may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64ArgDetail);
-        if (arg->type == HirTypeKind::I64) return arg.value();
-        if (arg->type != HirTypeKind::I32)
-            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64ArgDetail);
-        if (arg->kind == HirExprKind::IntLit) {
-            HirExpr out = arg.value();
-            out.type = HirTypeKind::I64;
-            out.span = expr.span;
-            return out;
-        }
-        HirExpr out{};
-        out.kind = HirExprKind::WidenI64;
-        out.type = HirTypeKind::I64;
-        out.span = expr.span;
-        if (!route->exprs.push(arg.value()))
-            return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
-        return out;
+        auto converted = convert_integer(arg.value(), target_integer, *route);
+        if (!converted) return core::make_unexpected(converted.error());
+        return arg.value();
     }
 
     const Str callee_name = resolve_alias_target_leaf(mod, expr.name);
@@ -16116,7 +16166,9 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         return expected;
     };
     auto check_call_arg =
-        [&](u32 param_index, const HirExpr& analyzed_arg, Span span) -> FrontendResult<void> {
+        [&](u32 param_index, HirExpr& analyzed_arg, Span span) -> FrontendResult<void> {
+        auto conversion = convert_integer(analyzed_arg, fn.params[param_index].type, *route);
+        if (!conversion) return core::make_unexpected(conversion.error());
         if (fn.params[param_index].type == HirTypeKind::Generic) {
             if (!bind_generic_shape(generic_bindings,
                                     fn.type_params.len,
@@ -16175,7 +16227,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
     LexicalCallArguments pipe_input{route, {}};
     HirExpr pipe_value{};
     if (pipe_lhs != nullptr &&
-        (uses_lexical_values(route) || hir_has_string_construction(*pipe_lhs))) {
+        (uses_lexical_values(route) || hir_requires_ordered_evaluation(*pipe_lhs))) {
         pipe_value = *pipe_lhs;
         auto bound = pipe_input.bind(pipe_value);
         if (!bound) return core::make_unexpected(bound.error());
@@ -16479,7 +16531,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
     // Same rule as the any/all gates: a fallible i64 has no error carrier
     // yet, and an annotation-less helper body like
     // `if ok { 2147483648 } else { error(500) }` infers exactly that.
-    if (inlined->type == HirTypeKind::I64 && inlined->may_error)
+    if (integer_bits(inlined->type) && inlined->type != HirTypeKind::I32 && inlined->may_error)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
     return pipe_input.finish(inlined.value());
 }
@@ -17283,15 +17335,15 @@ static FrontendResult<void> analyze_guard_match_arms(
 
 static FrontendResult<void> record_seen_literal_match_case(
     const HirExpr& pattern,
-    FixedVec<i64, AstStatement::kMaxMatchArms>& seen_int_cases,
+    FixedVec<__int128, AstStatement::kMaxMatchArms>& seen_int_cases,
     FixedVec<Str, AstStatement::kMaxMatchArms>& seen_str_cases,
     Span span) {
     if (pattern.kind == HirExprKind::IntLit) {
         for (u32 i = 0; i < seen_int_cases.len; i++) {
-            if (seen_int_cases[i] == pattern.int_value)
+            if (seen_int_cases[i] == integer_value(pattern))
                 return frontend_error(FrontendError::UnsupportedSyntax, span);
         }
-        if (!seen_int_cases.push(pattern.int_value))
+        if (!seen_int_cases.push(integer_value(pattern)))
             return frontend_error(FrontendError::TooManyItems, span);
     } else if (pattern.kind == HirExprKind::StrLit) {
         for (u32 i = 0; i < seen_str_cases.len; i++) {
@@ -17384,7 +17436,8 @@ static bool const_eval_expr(
         return true;
     }
     if (expr.kind == HirExprKind::IntLit) {
-        out->type = expr.type;  // I32 or I64 (literal auto-widening)
+        out->type = expr.type;
+        out->wide_value = expr.wide_value;
         out->int_value = expr.int_value;
         return true;
     }
@@ -17436,6 +17489,14 @@ static bool const_eval_expr(
             return false;
         return const_eval_expr(locals[expr.local_index].init, locals, local_count, out, depth + 1);
     }
+    if (expr.kind == HirExprKind::IntegerCast && expr.lhs) {
+        ConstValue operand{};
+        if (!const_eval_expr(*expr.lhs, locals, local_count, &operand, depth + 1)) return false;
+        const auto value = integer_value(operand);
+        if (!integer_fits(expr.type, value)) return false;
+        store_integer(*out, expr.type, value);
+        return true;
+    }
     if (expr.kind == HirExprKind::WidenI64 && expr.lhs != nullptr) {
         if (!const_eval_expr(*expr.lhs, locals, local_count, out, depth + 1)) return false;
         if (out->type != HirTypeKind::I32) return false;
@@ -17446,23 +17507,17 @@ static bool const_eval_expr(
          expr.kind == HirExprKind::Mul || expr.kind == HirExprKind::Div ||
          expr.kind == HirExprKind::Mod) &&
         expr.lhs != nullptr && expr.rhs != nullptr) {
-        // Arithmetic over compile-time values (e.g. `if const n + 1 == 2`
-        // with a const local n). fold_arith_i32 keeps the semantics
-        // identical to the analyze fold and the compiled code; a const 0
-        // divisor takes the defined-0 path (the literal-0 compile error in
-        // analyze_arith_expr only covers a directly spelled `/ 0`).
         ConstValue lhs{};
         ConstValue rhs{};
         if (!const_eval_expr(*expr.lhs, locals, local_count, &lhs, depth + 1)) return false;
         if (!const_eval_expr(*expr.rhs, locals, local_count, &rhs, depth + 1)) return false;
         if (lhs.type != rhs.type) return false;
-        if (lhs.type != HirTypeKind::I32 && lhs.type != HirTypeKind::I64) return false;
-        out->type = lhs.type;
-        out->int_value =
-            lhs.type == HirTypeKind::I64
-                ? fold_arith_i64(expr.kind, lhs.int_value, rhs.int_value)
-                : range_int{fold_arith_i32(expr.kind, i32(lhs.int_value), i32(rhs.int_value))}
-                      .to<i64>();
+        __int128 result;
+        if (!integer_bits(lhs.type) ||
+            !fold_arith(expr.kind, integer_value(lhs), integer_value(rhs), &result) ||
+            !integer_fits(lhs.type, result))
+            return false;
+        store_integer(*out, lhs.type, result);
         return true;
     }
     if ((expr.kind == HirExprKind::MaxInt || expr.kind == HirExprKind::MinInt) &&
@@ -17474,11 +17529,10 @@ static bool const_eval_expr(
         if (!const_eval_expr(*expr.lhs, locals, local_count, &lhs, depth + 1)) return false;
         if (!const_eval_expr(*expr.rhs, locals, local_count, &rhs, depth + 1)) return false;
         if (lhs.type != rhs.type) return false;
-        if (lhs.type != HirTypeKind::I32 && lhs.type != HirTypeKind::I64) return false;
-        out->type = lhs.type;
-        out->int_value = expr.kind == HirExprKind::MaxInt
-                             ? (lhs.int_value > rhs.int_value ? lhs.int_value : rhs.int_value)
-                             : (lhs.int_value < rhs.int_value ? lhs.int_value : rhs.int_value);
+        if (!integer_bits(lhs.type)) return false;
+        const auto a = integer_value(lhs), b = integer_value(rhs);
+        store_integer(
+            *out, lhs.type, expr.kind == HirExprKind::MaxInt ? (a > b ? a : b) : (a < b ? a : b));
         return true;
     }
     if ((expr.kind == HirExprKind::Eq || expr.kind == HirExprKind::Lt ||
@@ -17490,13 +17544,19 @@ static bool const_eval_expr(
         if (!const_eval_expr(*expr.rhs, locals, local_count, &rhs, depth + 1)) return false;
         if (lhs.type != rhs.type) return false;
         out->type = HirTypeKind::Bool;
+        if (integer_bits(lhs.type)) {
+            const auto a = integer_value(lhs), b = integer_value(rhs);
+            out->bool_value = expr.kind == HirExprKind::Eq   ? a == b
+                              : expr.kind == HirExprKind::Lt ? a < b
+                                                             : a > b;
+            return true;
+        }
         if (expr.kind == HirExprKind::Eq) {
             if (lhs.type == HirTypeKind::Bool) {
                 out->bool_value = lhs.bool_value == rhs.bool_value;
                 return true;
             }
-            if (lhs.type == HirTypeKind::I32 || lhs.type == HirTypeKind::I64 ||
-                lhs.type == HirTypeKind::ByteSize || lhs.type == HirTypeKind::Method ||
+            if (lhs.type == HirTypeKind::ByteSize || lhs.type == HirTypeKind::Method ||
                 is_ws_enum_type(lhs.type)) {
                 out->bool_value = lhs.int_value == rhs.int_value;
                 return true;
@@ -17512,8 +17572,7 @@ static bool const_eval_expr(
             }
             return false;
         }
-        if (lhs.type == HirTypeKind::I32 || lhs.type == HirTypeKind::I64 ||
-            lhs.type == HirTypeKind::ByteSize) {
+        if (lhs.type == HirTypeKind::ByteSize) {
             out->bool_value = expr.kind == HirExprKind::Lt ? (lhs.int_value < rhs.int_value)
                                                            : (lhs.int_value > rhs.int_value);
             return true;
@@ -17695,8 +17754,8 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
             bool matched = false;
             if ((pattern->kind == HirExprKind::ConstWsCase && pattern->type == subject_value.type &&
                  is_ws_enum_type(subject_value.type)) ||
-                (pattern->kind == HirExprKind::IntLit && subject_value.type == HirTypeKind::I32)) {
-                matched = pattern->int_value == subject_value.int_value;
+                (pattern->kind == HirExprKind::IntLit && integer_bits(subject_value.type))) {
+                matched = integer_value(*pattern) == integer_value(subject_value);
             } else if (pattern->kind == HirExprKind::BoolLit &&
                        subject_value.type == HirTypeKind::Bool) {
                 matched = binary_match_case_value(pattern.value()) == subject_value.bool_value;
@@ -17760,7 +17819,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 // (MIR has no ArrayLit lowering yet).
                 if (init->kind == HirExprKind::ArrayLit)
                     return frontend_error(FrontendError::UnsupportedSyntax, inner.expr.span);
-                auto typed = apply_declared_type_to_expr(&init.value(), mod, inner);
+                auto typed = apply_declared_type_to_expr(&init.value(), mod, inner, *route);
                 if (!typed) return core::make_unexpected(typed.error());
                 local.type = init->type;
                 local.generic_index = init->generic_index;
@@ -18053,7 +18112,7 @@ static FrontendResult<void> analyze_guard_fail_body(const AstStatement& stmt,
                 // (MIR has no ArrayLit lowering yet).
                 if (init->kind == HirExprKind::ArrayLit)
                     return frontend_error(FrontendError::UnsupportedSyntax, inner.expr.span);
-                auto typed = apply_declared_type_to_expr(&init.value(), mod, inner);
+                auto typed = apply_declared_type_to_expr(&init.value(), mod, inner, *route);
                 if (!typed) return core::make_unexpected(typed.error());
                 local.type = init->type;
                 local.generic_index = init->generic_index;
@@ -18233,8 +18292,8 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             bool matched = false;
             if ((pattern->kind == HirExprKind::ConstWsCase && pattern->type == subject_value.type &&
                  is_ws_enum_type(subject_value.type)) ||
-                (pattern->kind == HirExprKind::IntLit && subject_value.type == HirTypeKind::I32)) {
-                matched = pattern->int_value == subject_value.int_value;
+                (pattern->kind == HirExprKind::IntLit && integer_bits(subject_value.type))) {
+                matched = integer_value(*pattern) == integer_value(subject_value);
             } else if (pattern->kind == HirExprKind::BoolLit &&
                        subject_value.type == HirTypeKind::Bool) {
                 matched = binary_match_case_value(pattern.value()) == subject_value.bool_value;
@@ -18687,7 +18746,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                 bool inner_seen_wildcard = false;
                 bool inner_seen_bool_true = false;
                 bool inner_seen_bool_false = false;
-                FixedVec<i64, AstStatement::kMaxMatchArms> inner_seen_int_cases;
+                FixedVec<__int128, AstStatement::kMaxMatchArms> inner_seen_int_cases;
                 FixedVec<Str, AstStatement::kMaxMatchArms> inner_seen_str_cases;
                 bool inner_seen_variant_cases[HirVariant::kMaxCases]{};
                 u32 inner_seen_variant_case_count = 0;
@@ -19051,9 +19110,9 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             ConstValue known{};
             if (!const_eval_expr(outer.init, route->locals.data, route->locals.len, &known, 0))
                 continue;
-            if (known.type != HirTypeKind::Bool && known.type != HirTypeKind::I32 &&
-                known.type != HirTypeKind::I64 && known.type != HirTypeKind::Str &&
-                known.type != HirTypeKind::Bytes && !is_ws_enum_type(known.type))
+            if (known.type != HirTypeKind::Bool && !integer_bits(known.type) &&
+                known.type != HirTypeKind::Str && known.type != HirTypeKind::Bytes &&
+                !is_ws_enum_type(known.type))
                 continue;
             HirLocal captured = outer;
             captured.ref_index = scope.locals.len;
@@ -19065,6 +19124,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             captured.init.type = known.type;
             captured.init.bool_value = known.bool_value;
             captured.init.int_value = known.int_value;
+            captured.init.wide_value = known.wide_value;
             captured.init.str_value = known.str_value;
             captured.init.kind = known.type == HirTypeKind::Bool    ? HirExprKind::BoolLit
                                  : known.type == HirTypeKind::Str   ? HirExprKind::StrLit
@@ -21598,7 +21658,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                       init->kind == HirExprKind::TimerHandleReschedule;
             if (bstmt.kind == AstStmtKind::Expr && !timer_effect)
                 return frontend_error(FrontendError::UnsupportedSyntax, bstmt.span);
-            auto typed = apply_declared_type_to_expr(&init.value(), mod, bstmt);
+            auto typed = apply_declared_type_to_expr(&init.value(), mod, bstmt, *route);
             if (!typed) return core::make_unexpected(typed.error());
             if (!is_range_loop && !timer_effect && !static_for_init_repeatable(init.value()))
                 return frontend_error(
@@ -22152,7 +22212,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                             if (prior.has_arm_guard || prior.pattern.kind != outer_pattern->kind)
                                 continue;
                             if (outer_pattern->kind == HirExprKind::IntLit &&
-                                prior.pattern.int_value == outer_pattern->int_value)
+                                integer_value(prior.pattern) == integer_value(*outer_pattern))
                                 return frontend_error(FrontendError::UnsupportedSyntax,
                                                       ast_arm.span);
                             if (outer_pattern->kind == HirExprKind::StrLit &&
@@ -22199,7 +22259,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     bool inner_seen_wildcard = false;
                     bool inner_seen_bool_true = false;
                     bool inner_seen_bool_false = false;
-                    FixedVec<i64, AstStatement::kMaxMatchArms> inner_seen_int_cases;
+                    FixedVec<__int128, AstStatement::kMaxMatchArms> inner_seen_int_cases;
                     FixedVec<Str, AstStatement::kMaxMatchArms> inner_seen_str_cases;
                     bool inner_seen_variant_cases[HirVariant::kMaxCases]{};
                     for (u32 iai = 0; iai < nested_match_stmt->match_arms.len; iai++) {
@@ -22382,7 +22442,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                             if (prior.has_arm_guard || prior.pattern.kind != pattern->kind)
                                 continue;
                             if (pattern->kind == HirExprKind::IntLit &&
-                                prior.pattern.int_value == pattern->int_value)
+                                integer_value(prior.pattern) == integer_value(*pattern))
                                 return frontend_error(FrontendError::UnsupportedSyntax,
                                                       ast_arm.span);
                             if (pattern->kind == HirExprKind::StrLit &&
@@ -22538,7 +22598,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                 if (!analyzed) return core::make_unexpected(analyzed.error());
                                 break;
                             }
-                            auto typed = apply_declared_type_to_expr(&init.value(), mod, inner);
+                            auto typed =
+                                apply_declared_type_to_expr(&init.value(), mod, inner, *route);
                             if (!typed) return core::make_unexpected(typed.error());
                             if (!is_range_loop && !static_for_init_repeatable(init.value()))
                                 return frontend_error(
@@ -22753,7 +22814,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     bool inner_seen_wildcard = false;
                     bool inner_seen_bool_true = false;
                     bool inner_seen_bool_false = false;
-                    FixedVec<i64, AstStatement::kMaxMatchArms> inner_seen_int_cases;
+                    FixedVec<__int128, AstStatement::kMaxMatchArms> inner_seen_int_cases;
                     FixedVec<Str, AstStatement::kMaxMatchArms> inner_seen_str_cases;
                     bool inner_seen_variant_cases[HirVariant::kMaxCases]{};
                     for (u32 iai = 0; iai < arm_stmt->match_arms.len; iai++) {
@@ -24517,6 +24578,11 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                           case_decl.payload_tuple_struct_indices,
                                                           item.variant.span);
                 if (!payload_type) return core::make_unexpected(payload_type.error());
+                if (integer_bits(payload_type.value()) && payload_type.value() != HirTypeKind::I32)
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          item.variant.span,
+                                          lit_str("direct integer variant payloads require i32; "
+                                                  "use a struct field for other widths"));
                 case_decl.payload_type = payload_type.value();
                 auto payload_shape = intern_hir_type_shape(&mod,
                                                            case_decl.payload_type,
@@ -25347,6 +25413,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         if (fn.return_type == HirTypeKind::Unknown) {
             if (body->type == HirTypeKind::Unknown)
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_func.body->span);
+            adopt_literal(body.value(), HirTypeKind::Int);
             fn.return_type = body->type;
             fn.return_generic_index = body->generic_index;
             if (body->type == HirTypeKind::Collected) fn.return_shape_index = body->shape_index;
@@ -25423,6 +25490,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     expected.generic_protocol_indices[cpi] =
                         fn.type_params[fn.return_generic_index].custom_protocol_indices[cpi];
             }
+            auto conversion = convert_integer(body.value(), expected.type, *scratch);
+            if (!conversion) return core::make_unexpected(conversion.error());
             if (!same_hir_type_shape(mod, body.value(), expected))
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_func.body->span);
             if (body->type == HirTypeKind::Variant &&
@@ -26963,6 +27032,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         if (fn.return_type == HirTypeKind::Unknown) {
             if (body->type == HirTypeKind::Unknown)
                 return frontend_error(FrontendError::UnsupportedSyntax, item.func.body->span);
+            adopt_literal(body.value(), HirTypeKind::Int);
             fn.return_type = body->type;
             fn.return_generic_index = body->generic_index;
             if (body->type == HirTypeKind::Collected) fn.return_shape_index = body->shape_index;
@@ -27039,6 +27109,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     expected.generic_protocol_indices[cpi] =
                         fn.type_params[fn.return_generic_index].custom_protocol_indices[cpi];
             }
+            auto conversion = convert_integer(body.value(), expected.type, scratch);
+            if (!conversion) return core::make_unexpected(conversion.error());
             if (!same_hir_type_shape(mod, body.value(), expected))
                 return frontend_error(FrontendError::UnsupportedSyntax, item.func.body->span);
             if (body->type == HirTypeKind::Variant &&
@@ -28156,7 +28228,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         return frontend_error(FrontendError::TooManyItems, stmt.span);
                     seen_wait = true;
                 }
-                auto typed = apply_declared_type_to_expr(&init.value(), mod, stmt);
+                auto typed = apply_declared_type_to_expr(&init.value(), mod, stmt, route);
                 if (!typed) return core::make_unexpected(typed.error());
                 if (init->type == HirTypeKind::Response && init->kind != HirExprKind::ResponseInit)
                     return frontend_error(

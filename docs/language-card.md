@@ -63,7 +63,7 @@ observation profile described below). Imported files cannot declare it.
 
 ```swift
 // Literals
-42  0b101010  0o52  0x2A                // integers, inferred i32/i64 by value
+42  0b101010  0o52  0x2A                // integer literals, default int in unannotated bindings
 1_000_000  0xFF_FF                      // integer digit separators
 3.14                                    // ⏳ floating-point literals
 "text"   "\(req.path)/x"                // strings, \() interpolation (ONLY form)
@@ -79,23 +79,16 @@ json({ users: [], total: 0 })           // bounded JSON construction; failure is
 // Operators — each symbol has exactly one meaning in expressions
 &&  ||  !                               // boolean (identical to Swift)
 |                                       // pipeline ONLY (see below)
-+  -  *  /  %                           // arithmetic (i32/i64, same-width operands; wraps on
-                                        // overflow; x / 0 == 0, x % 0 == 0; literal / 0 is a
-                                        // compile error; -x OK)
-i64(x)                                  // widen i32 → i64 (the ONLY conversion; literals that
-                                        // don't fit i32 are i64 automatically; no user i64
-                                        // annotations; Cache<K,i64> is fixed built-in grammar;
-                                        // typed route captures such as :id(i64) are ⏳;
-                                        // no narrowing or match on i64; bitwise.* works at
-                                        // both widths)
++  -  *  /  %                           // checked at each arithmetic step
+int(retries) + 1                        // ordinary signed integer, up to 128 bits
+u8(value)                               // checked conversion to a compact unsigned byte
 ==  !=  <  >  <=  >=                    // comparison
 =>                                      // single-expression body / match arm
 ->                                      // function return type
 @                                       // decorator
 
-// Bitwise = named functions, never symbols (i32/i64 same-width, bare
-// literals adopt the i64 side; shift amounts share the operand width and
-// saturate out of range: shiftLeft → 0, shiftRight → sign fill)
+// Bitwise functions take same-width integers. Out-of-range left shifts give
+// zero. Right shifts fill with the sign bit for signed integers and zero for unsigned.
 bitwise.and(a, b)  bitwise.or(a, b)  bitwise.xor(a, b)
 bitwise.flip(a)    bitwise.shiftLeft(a, n)  bitwise.shiftRight(a, n)
 ```
@@ -346,10 +339,22 @@ be digits or underscores. Repeated and trailing underscores are accepted:
 `1__000_`, `0xF__`. A leading underscore is an identifier character, not an
 integer separator. Decimal leading zeros do not select octal (`0009 == 9`).
 
-Every spelling denotes a signed magnitude: values through `2147483647` infer
-`i32`; larger values through `9223372036854775807` infer `i64`. A leading minus
-also permits `-0x8000_0000_0000_0000` (`i64` minimum). Overflow is a compile
-error; `0xffff_ffff` is positive `i64`, not an unsigned bit pattern or `-1`.
+An unannotated integer binding has type `int` with range −2¹²⁷ through
+2¹²⁷ − 1. Literal magnitudes outside that range are compile errors. The
+compiler selects signed 64-bit arithmetic when it proves the operation fits
+and otherwise checks the signed 128-bit result. Explicit signed and unsigned
+8-, 16-, 32- and 64-bit fields keep their width in arithmetic.
+
+```swift
+struct Budget { retries: u8 deadline: int }
+```
+
+At 255 retries, `budget.retries + 1` fails and `int(budget.retries) + 1`
+produces 256. Converting 256 to `u8` fails. A dynamic arithmetic failure
+ends the HTTP handler with 500 or closes the current WebSocket message
+callback. Division and remainder by zero fail. A signed minimum divided by
+−1 fails at the operation's width and its remainder is zero.
+
 The same decoder and field-specific bounds apply to integer configuration
 arguments, status codes, match patterns and bare integer `wait` milliseconds.
 
@@ -381,8 +386,7 @@ route POST "/number" {
 ```
 
 Use `guard let`, `if let`, `== nil` or `.or(...)` to handle failure. The existing
-`i64(...)` builtin widens an `i32`; it does not parse text. Source-level `i64`
-type annotations and unsigned 64-bit results remain unsupported. See
+`i64(...)` builtin widens an `i32`; it does not parse text. The decimal parsers return signed values. See
 [the parsing contract and performance study](parse-integers.md).
 
 ## IPv4 text parsing
@@ -1816,8 +1820,7 @@ return websocket(chat) { message in
 // IP can be passed through ordinary helper signatures, just like other scalar fields.
 // Cache<IP,i64> reads and bare writes use the callback shard. Writes run at their
 // reached statement (including after guards/inside selected branches), not as a
-// prelude; set is not an expression. Inferred counter types work; explicit user
-// i64 annotations are absent. Cache is lossy state, not durable session storage.
+// prelude; set is not an expression. Cache values occupy one signed 64-bit slot.
 let messages = Cache<IP, i64>(capacity: 1024)
 return websocket(chat) { message in
     let key = message.connection.remoteAddr
@@ -2267,8 +2270,7 @@ route GET "/api" {
   wait; branch writes in static-for routes remain unsupported. Per-shard state:
   effective limits ≈ limit × shard count.
 - Synchronous WebSocket callbacks share this Cache API, including pure read
-  predicates accepting `IP`. Counter values keep inferred `i64` types; explicit
-  user `i64` annotations remain unsupported. Bare writes execute at their reached source
+  predicates accepting `IP`. Counter values have type `i64`. Bare writes execute at their reached source
   position, after successful guards and only on selected branches. Cache remains
   lossy per-shard state; it does not retain connection/session objects.
 - Compiled reads/writes carry their declaration name identity across hot reload.
@@ -4332,9 +4334,7 @@ route POST "/number" {
 unaligned zero-based i32 offsets. Signed reads use two's complement. Negative
 offsets or incomplete input return nil without advancing a cursor or doing I/O.
 Unsigned 32-bit values retain the full 0–4294967295 range. These methods operate
-on unwrapped Bytes and take one unwrapped i32 offset. They do not add numeric
-types: unsigned 64-bit decoding and source i64
-annotations remain absent. See [ranges and complete semantics](binary-integers.md).
+on unwrapped Bytes and take one unwrapped i32 offset. Unsigned 64-bit decoding remains pending. See [ranges and complete semantics](binary-integers.md).
 
 
 ### Certificate-bound opaque-token introspection
