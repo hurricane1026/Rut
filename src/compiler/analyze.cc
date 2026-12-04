@@ -3780,14 +3780,15 @@ static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
                                                          const HirLocal* locals,
                                                          u32 local_count,
                                                          u32 depth);
-static FrontendResult<void> analyze_guard_fail_body(const AstStatement& stmt,
-                                                    HirGuardBody* body,
-                                                    HirRoute* route,
-                                                    const HirModule& mod,
-                                                    const HirLocal* locals,
-                                                    u32 local_count,
-                                                    const MatchPayloadBinding* binding,
-                                                    bool allow_loop_exit = false);
+[[nodiscard]] static FrontendResult<void> analyze_guard_fail_body(
+    const AstStatement& stmt,
+    HirGuardBody* body,
+    HirRoute* route,
+    const HirModule& mod,
+    const HirLocal* locals,
+    i64 local_count,
+    const MatchPayloadBinding* binding,
+    bool allow_loop_exit = false);
 static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                                   HirRoute* route,
                                                   const HirModule& mod,
@@ -18012,14 +18013,15 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
     return {};
 }
 
-static FrontendResult<void> analyze_guard_fail_body(const AstStatement& stmt,
-                                                    HirGuardBody* body,
-                                                    HirRoute* route,
-                                                    const HirModule& mod,
-                                                    const HirLocal* locals,
-                                                    u32 local_count,
-                                                    const MatchPayloadBinding* binding,
-                                                    bool allow_loop_exit) {
+[[nodiscard]] static FrontendResult<void> analyze_guard_fail_body(
+    const AstStatement& stmt,
+    HirGuardBody* body,
+    HirRoute* route,
+    const HirModule& mod,
+    const HirLocal* locals,
+    i64 local_count,
+    const MatchPayloadBinding* binding,
+    bool allow_loop_exit) {
     if (stmt.kind == AstStmtKind::Block) {
         FixedVec<HirLocal, HirRoute::kMaxLocals> scoped_locals;
         for (u32 i = 0; i < local_count; i++) {

@@ -1710,7 +1710,7 @@ TEST(timer_dsl, static_loop_timer_aliases_execute_once_and_obey_break_continue) 
     TimerControl control{};
     control.context = &probe;
     control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
@@ -1718,7 +1718,7 @@ TEST(timer_dsl, static_loop_timer_aliases_execute_once_and_obey_break_continue) 
         return p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -1774,7 +1774,7 @@ TEST(timer_dsl, static_loop_guard_failure_effects_execute_once_in_selected_itera
     TimerControl control{};
     control.context = &probe;
     control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
@@ -1782,7 +1782,7 @@ TEST(timer_dsl, static_loop_guard_failure_effects_execute_once_in_selected_itera
         return p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -1837,7 +1837,7 @@ TEST(timer_dsl, static_loop_if_effects_run_only_on_selected_returning_branch) {
     TimerControl control{};
     control.context = &probe;
     control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
@@ -1845,7 +1845,7 @@ TEST(timer_dsl, static_loop_if_effects_run_only_on_selected_returning_branch) {
         return p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -1900,7 +1900,7 @@ TEST(timer_dsl, compound_timer_continue_and_break_preserve_effect_counts) {
     TimerControl control{};
     control.context = &probe;
     control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
@@ -1908,7 +1908,7 @@ TEST(timer_dsl, compound_timer_continue_and_break_preserve_effect_counts) {
         return p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -1963,7 +1963,7 @@ TEST(timer_dsl, compound_timer_break_targets_innermost_loop) {
     TimerControl control{};
     control.context = &probe;
     control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
@@ -1971,7 +1971,7 @@ TEST(timer_dsl, compound_timer_break_targets_innermost_loop) {
         return p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -2028,7 +2028,7 @@ TEST(timer_dsl, scalar_match_timer_continue_and_break_preserve_effect_counts) {
     TimerControl control{};
     control.context = &probe;
     control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
@@ -2036,7 +2036,7 @@ TEST(timer_dsl, scalar_match_timer_continue_and_break_preserve_effect_counts) {
         return p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -2091,7 +2091,7 @@ TEST(timer_dsl, scalar_match_timer_break_targets_innermost_loop) {
     TimerControl control{};
     control.context = &probe;
     control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
@@ -2099,7 +2099,7 @@ TEST(timer_dsl, scalar_match_timer_break_targets_innermost_loop) {
         return p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -2157,7 +2157,7 @@ TEST(timer_dsl, static_loop_match_effects_respect_arm_and_prelude_guards) {
     TimerControl control{};
     control.context = &probe;
     control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
@@ -2165,7 +2165,7 @@ TEST(timer_dsl, static_loop_match_effects_respect_arm_and_prelude_guards) {
         return p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -2220,7 +2220,7 @@ TEST(timer_dsl, timer_body_guard_failure_skips_later_effects_and_success_reuses_
     TimerControl control{};
     control.context = &probe;
     control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
@@ -2228,7 +2228,7 @@ TEST(timer_dsl, timer_body_guard_failure_skips_later_effects_and_success_reuses_
         return p.fail_admission ? -6 : p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -2291,12 +2291,12 @@ TEST(timer_dsl, wait_frame_preserves_handle_and_rejects_short_frames_before_effe
     TimerControl control{};
     control.context = &probe;
     control.schedule = [](void* context, const char*, i64, i64) -> i64 {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         ++p.scheduled;
         return p.token;
     };
     control.change = [](void* context, i64 token, i64 delay, bool cancel) {
-        auto& p = *static_cast<Probe*>(context);
+        auto& p = *reinterpret_cast<Probe*>(context);
         ++p.changed;
         return token == p.token && (cancel || delay == 50);
     };
