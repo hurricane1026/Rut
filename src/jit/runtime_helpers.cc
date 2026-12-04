@@ -86,6 +86,13 @@ namespace {
     return length >= 0 && (length == 0 || ptr != nullptr);
 }
 
+[[nodiscard]] bool valid_header_value_length(i64 length) {
+    // Request-header rewriting and HPACK serialization enforce the same 32-bit
+    // extent limit; reject incompatible values before publishing a mutation.
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded;
+    return bounded.try_set(length);
+}
+
 [[nodiscard]] bool narrow_external_span(const char* ptr, i64 length, u32* narrowed) {
     return valid_helper_span(ptr, length) && narrow_helper_len(length, narrowed);
 }
@@ -959,27 +966,25 @@ static void record_req_header(
 
 void rut_helper_req_set_header(
     void* conn, const char* name, JitHeaderNameLength nlen, const char* val, i64 vlen) {
-    u32 value_len = 0;
-    if (!narrow_helper_len(vlen, &value_len)) {
+    if (!valid_header_value_length(vlen)) {
         if (conn) reinterpret_cast<ConnectionBase*>(conn)->req_header_override_overflow = true;
         return;
     }
-    record_req_header(conn, name, nlen, val, value_len, false);
+    record_req_header(conn, name, nlen, val, vlen, false);
 }
 
 static void record_req_owned_header(
-    void* conn, void* arena, const char* name, u32 nlen, const char* val, u32 vlen, bool append) {
+    void* conn, void* arena, const char* name, i64 nlen, const char* val, i64 vlen, bool append) {
     if (conn == nullptr) return;
     auto& c = *static_cast<ConnectionBase*>(conn);
     if (c.req_header_override_overflow) return;
-    if (c.req_header_owned_bytes > ConnectionBase::kMaxReqHeaderOwnedBytes) {
-        c.req_header_override_overflow = true;
-        return;
-    }
-    const u32 remaining = ConnectionBase::kMaxReqHeaderOwnedBytes - c.req_header_owned_bytes;
+    constexpr i64 kLimit = ConnectionBase::kMaxReqHeaderOwnedBytes;
+    range_int<0, kLimit + 1> used, name_length, value_length;
     if (c.req_header_override_count >= ConnectionBase::kMaxReqHeaderOverrides || name == nullptr ||
-        (val == nullptr && vlen != 0) || nlen > remaining || vlen > remaining - nlen ||
-        validate_response_header(name, range_int{nlen}, val, range_int{vlen}) !=
+        (val == nullptr && vlen != 0) || !used.try_set(c.req_header_owned_bytes) ||
+        !name_length.try_set(nlen) || !value_length.try_set(vlen) ||
+        (used + name_length + value_length).value() > kLimit ||
+        validate_response_header(name, name_length, val, value_length) !=
             HttpHeaderValidation::Ok) {
         c.req_header_override_overflow = true;
         return;
@@ -993,14 +998,20 @@ static void record_req_owned_header(
         }
         arena = &owned;
     }
-    auto* storage = static_cast<char*>(static_cast<SliceArena*>(arena)->alloc(nlen + vlen));
+    const auto total = name_length + value_length;
+    decltype(c.req_header_owned_bytes) next_used = 0;
+    if (!(used + total).to(&next_used)) {
+        c.req_header_override_overflow = true;
+        return;
+    }
+    auto* storage = reinterpret_cast<char*>(reinterpret_cast<SliceArena*>(arena)->alloc(total));
     if (storage == nullptr) {
         c.req_header_override_overflow = true;
         return;
     }
-    __builtin_memcpy(storage, name, nlen);
-    if (vlen != 0) __builtin_memcpy(storage + nlen, val, vlen);
-    c.req_header_owned_bytes += nlen + vlen;
+    __builtin_memcpy(storage, name, name_length.to_u64());
+    if (vlen != 0) __builtin_memcpy(storage + name_length.index(), val, value_length.to_u64());
+    c.req_header_owned_bytes = next_used;
     record_req_header(&c, storage, nlen, storage + nlen, vlen, append);
 }
 
@@ -1010,12 +1021,11 @@ void rut_helper_req_set_owned_header(void* conn,
                                      JitHeaderNameLength nlen,
                                      const char* val,
                                      i64 vlen) {
-    u32 value_len = 0;
-    if (!narrow_helper_len(vlen, &value_len) || (value_len != 0 && val == nullptr)) {
+    if (!valid_header_value_length(vlen) || (vlen != 0 && val == nullptr)) {
         if (conn) reinterpret_cast<ConnectionBase*>(conn)->req_header_override_overflow = true;
         return;
     }
-    record_req_owned_header(conn, arena, name, nlen, val, value_len, false);
+    record_req_owned_header(conn, arena, name, nlen, val, vlen, false);
 }
 
 void rut_helper_req_add_owned_header(void* conn,
@@ -1024,22 +1034,20 @@ void rut_helper_req_add_owned_header(void* conn,
                                      JitHeaderNameLength nlen,
                                      const char* val,
                                      i64 vlen) {
-    u32 value_len = 0;
-    if (!narrow_helper_len(vlen, &value_len) || (value_len != 0 && val == nullptr)) {
+    if (!valid_header_value_length(vlen) || (vlen != 0 && val == nullptr)) {
         if (conn) reinterpret_cast<ConnectionBase*>(conn)->req_header_override_overflow = true;
         return;
     }
-    record_req_owned_header(conn, arena, name, nlen, val, value_len, true);
+    record_req_owned_header(conn, arena, name, nlen, val, vlen, true);
 }
 
 void rut_helper_req_add_header(
     void* conn, const char* name, JitHeaderNameLength nlen, const char* val, i64 vlen) {
-    u32 value_len = 0;
-    if (!narrow_helper_len(vlen, &value_len)) {
+    if (!valid_header_value_length(vlen)) {
         if (conn) reinterpret_cast<ConnectionBase*>(conn)->req_header_override_overflow = true;
         return;
     }
-    record_req_header(conn, name, nlen, val, value_len, true);
+    record_req_header(conn, name, nlen, val, vlen, true);
 }
 
 void rut_helper_req_remove_header(void* conn, const char* name, JitHeaderNameLength nlen) {
@@ -1082,12 +1090,11 @@ static void record_resp_header(void* conn,
 
 void rut_helper_resp_set_header(
     void* conn, const char* name, JitHeaderNameLength nlen, const char* val, i64 vlen) {
-    u32 value_len = 0;
-    if (!narrow_helper_len(vlen, &value_len) || (value_len != 0 && val == nullptr)) {
+    if (!valid_header_value_length(vlen) || (vlen != 0 && val == nullptr)) {
         if (conn) reinterpret_cast<Connection*>(conn)->resp_header_mutation_pending_overflow = true;
         return;
     }
-    record_resp_header(conn, name, nlen, val, value_len, Connection::RespHeaderMutationMode::Set);
+    record_resp_header(conn, name, nlen, val, vlen, Connection::RespHeaderMutationMode::Set);
 }
 
 void rut_helper_resp_set_optional_header(
@@ -1103,12 +1110,11 @@ void rut_helper_resp_set_optional_header(
 
 void rut_helper_resp_add_header(
     void* conn, const char* name, JitHeaderNameLength nlen, const char* val, i64 vlen) {
-    u32 value_len = 0;
-    if (!narrow_helper_len(vlen, &value_len) || (value_len != 0 && val == nullptr)) {
+    if (!valid_header_value_length(vlen) || (vlen != 0 && val == nullptr)) {
         if (conn) reinterpret_cast<Connection*>(conn)->resp_header_mutation_pending_overflow = true;
         return;
     }
-    record_resp_header(conn, name, nlen, val, value_len, Connection::RespHeaderMutationMode::Add);
+    record_resp_header(conn, name, nlen, val, vlen, Connection::RespHeaderMutationMode::Add);
 }
 
 void rut_helper_resp_remove_header(void* conn, const char* name, JitHeaderNameLength nlen) {

@@ -30450,6 +30450,14 @@ TEST(helpers, header_mutation_rejects_wide_invalid_lengths_before_publication) {
     constexpr i64 kInvalidLengths[] = {-1, INT64_MIN, INT64_MAX, 1LL + UINT32_MAX};
     for (i64 length : kInvalidLengths) {
         conn.reset();
+        rut_helper_req_set_header(&conn, "X", 1, "v", length);
+        CHECK(conn.req_header_override_overflow);
+        CHECK_EQ(conn.req_header_override_count, 0u);
+        conn.reset();
+        rut_helper_req_add_header(&conn, "X", 1, "v", length);
+        CHECK(conn.req_header_override_overflow);
+        CHECK_EQ(conn.req_header_override_count, 0u);
+        conn.reset();
         rut_helper_req_set_owned_header(&conn, nullptr, "X", 1, "v", length);
         CHECK(conn.req_header_override_overflow);
         CHECK_EQ(conn.req_header_override_count, 0u);
@@ -30472,6 +30480,23 @@ TEST(helpers, header_mutation_rejects_wide_invalid_lengths_before_publication) {
         CHECK(conn.resp_header_mutation_pending_overflow);
         CHECK_EQ(conn.resp_header_mutation_pending_count, 0u);
     }
+}
+
+TEST(helpers, borrowed_header_values_preserve_length_and_content) {
+    Connection conn{};
+    const char value[] = "nontrivial header value";
+    constexpr i64 kValueLength = sizeof(value) - 1;
+    rut_helper_req_set_header(&conn, "X", 1, value, kValueLength);
+    REQUIRE_EQ(conn.req_header_override_count, 1u);
+    CHECK_EQ(conn.req_header_overrides[0].value.len.value(), kValueLength);
+    CHECK(conn.req_header_overrides[0].value.eq(lit("nontrivial header value")));
+    CHECK_FALSE(conn.req_header_override_overflow);
+    conn.reset();
+    rut_helper_resp_add_header(&conn, "X", 1, value, kValueLength);
+    REQUIRE_EQ(conn.resp_header_mutation_pending_count, 1u);
+    CHECK_EQ(conn.resp_header_mutations[0].value.len.value(), kValueLength);
+    CHECK(conn.resp_header_mutations[0].value.eq(lit("nontrivial header value")));
+    CHECK_FALSE(conn.resp_header_mutation_pending_overflow);
 }
 
 TEST(jit, json_allocation_failure_is_explicit) {
