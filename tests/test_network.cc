@@ -42885,7 +42885,8 @@ TEST(iouring_relay, initial_poll_admission_failure_leaves_connection_open_for_co
 }
 
 TEST(iouring_relay, checked_body_byte_add_rejects_max_and_negative_before_publication) {
-    for (const i64 seed : {INT64_MAX, i64{-1}}) {
+    constexpr i64 kInvalidSeeds[] = {INT64_MAX, -1};
+    for (const i64 seed : kInvalidSeeds) {
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
@@ -92076,7 +92077,8 @@ TEST(epoll_splice, downstream_backpressure_retains_pipe_and_does_not_read_ahead)
 
 TEST(epoll_splice, checked_body_byte_add_rejects_max_and_negative_before_publication) {
     constexpr u32 kChunk = EpollEventLoop::kResponseSpliceChunkSize;
-    for (const i64 seed : {INT64_MAX, i64{-1}}) {
+    constexpr i64 kInvalidSeeds[] = {INT64_MAX, -1};
+    for (const i64 seed : kInvalidSeeds) {
         RealEpollEpisodeGuard g;
         REQUIRE(g.create());
         REQUIRE(g.init());

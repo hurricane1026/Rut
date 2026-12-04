@@ -57,7 +57,8 @@ TEST(collected_values, invalid_signed_leaf_fails_before_allocation_or_publicatio
     auto* values = CollectedValues::create(&arena, sizeof(Str), 2, offsets, 1);
     REQUIRE(values);
     const u64 before = arena.space_used();
-    for (const i64 invalid : {-1L, INT64_MIN}) {
+    constexpr i64 kInvalidLengths[] = {-1, INT64_MIN};
+    for (const i64 invalid : kInvalidLengths) {
         const RawStr value{"x", invalid};
         CHECK_FALSE(values->append(&value, sizeof(value)));
         CHECK_EQ(values->count, 0u);

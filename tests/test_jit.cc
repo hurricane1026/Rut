@@ -30433,7 +30433,8 @@ TEST(helpers, ip_and_integer_i64_span_validation) {
 
 TEST(helpers, header_mutation_rejects_wide_invalid_lengths_before_publication) {
     Connection conn{};
-    for (i64 length : {i64{-1}, INT64_MIN, INT64_MAX, i64{UINT32_MAX} + 1}) {
+    constexpr i64 kInvalidLengths[] = {-1, INT64_MIN, INT64_MAX, 1LL + UINT32_MAX};
+    for (i64 length : kInvalidLengths) {
         conn.reset();
         rut_helper_req_set_owned_header(&conn, nullptr, "X", 1, "v", length);
         CHECK(conn.req_header_override_overflow);

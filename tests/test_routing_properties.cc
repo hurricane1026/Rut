@@ -141,7 +141,8 @@ TEST(routing_properties, regex_captures_are_bounded_and_preserve_participation) 
     connection.json_arena.backend.pool = &pool;
     const char* value = nullptr;
     i64 length = 0;
-    for (i64 invalid : {-1L, INT64_MIN}) {
+    constexpr i64 kInvalidLengths[] = {-1, INT64_MIN};
+    for (i64 invalid : kInvalidLengths) {
         value = "stale";
         length = 42;
         CHECK_EQ(rut_helper_regex_capture(&connection, "x", invalid, program, 1, &value, &length),
@@ -242,7 +243,8 @@ TEST(routing_properties, host_scopes_accept_ipv6_and_missing_host_global_fallbac
 }
 
 TEST(routing_properties, string_transform_rejects_invalid_raw_views) {
-    for (i64 invalid : {-1L, INT64_MIN}) {
+    constexpr i64 kInvalidLengths[] = {-1, INT64_MIN};
+    for (i64 invalid : kInvalidLengths) {
         const char* output = "stale";
         i64 length = 42;
         CHECK_EQ(rut_helper_str_transform(

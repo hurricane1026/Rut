@@ -4610,7 +4610,8 @@ TEST(native_program, raw_string_slots_reject_negative_before_copy) {
                 return false;
             RawStr before{};
             __builtin_memcpy(&before, &slot, sizeof(before));
-            for (i64 bad_length : {-1L, INT64_MIN}) {
+            constexpr i64 kInvalidLengths[] = {-1, INT64_MIN};
+            for (i64 bad_length : kInvalidLengths) {
                 RawStr invalid{nullptr, bad_length};
                 __builtin_memcpy(source + offset, &invalid, sizeof(invalid));
                 CHECK_FALSE(valid());
