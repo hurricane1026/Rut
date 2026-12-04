@@ -453,9 +453,8 @@ using Http1ScanLength = range_int<0, __int128_t{UINT32_MAX} + 1>;
         if (UNLIKELY(
                 !colon_pos.try_set(simd::scan_header_name(buf, range_int{pos}, range_int{len}))))
             goto maybe_incomplete;
-        u32 name_len;
-        if (UNLIKELY(colon_pos == name_start || !(colon_pos - range_int{name_start}).to(&name_len)))
-            return ParseStatus::Error;
+        if (UNLIKELY(colon_pos.value() <= range_int{name_start}.value())) return ParseStatus::Error;
+        const i64 name_len = (colon_pos - range_int{name_start}).value();
         pos = (colon_pos + range_constant<1>()).min(range_int{len}).to<decltype(pos)>();
         const u32 raw_value_start = pos;
 
@@ -489,11 +488,11 @@ using Http1ScanLength = range_int<0, __int128_t{UINT32_MAX} + 1>;
                 }
             }
 
-            u32 value_len;
-            u32 raw_value_len;
-            if (UNLIKELY(!(range_int(value_end) - range_int(value_start)).to(&value_len) ||
-                         !(cr_pos - range_int(raw_value_start)).to(&raw_value_len)))
+            if (UNLIKELY(value_end < value_start ||
+                         cr_pos.value() < range_int{raw_value_start}.value()))
                 return ParseStatus::Error;
+            const i64 value_len = (range_int{value_end} - range_int{value_start}).value();
+            const i64 raw_value_len = (cr_pos - range_int{raw_value_start}).value();
 
             // Store header
             if (UNLIKELY(hdr_count >= kMaxHeaders)) return ParseStatus::Error;
@@ -699,9 +698,8 @@ static inline void match_connection_response(const u8* val,
             return ParseStatus::Incomplete;
         if (UNLIKELY(buf[(range_int{scan} + range_int<1, 2>{}).index()] != '\n'))
             return ParseStatus::Error;
-        u32 reason_length;
-        if (UNLIKELY(!(range_int(scan) - range_int(reason_start)).to(&reason_length)))
-            return ParseStatus::Error;
+        if (UNLIKELY(scan < reason_start)) return ParseStatus::Error;
+        const i64 reason_length = (range_int{scan} - range_int{reason_start}).value();
         resp->reason = {reinterpret_cast<const char*>(buf + range_int{reason_start}.index()),
                         reason_length};
         pos = (range_int(scan) + range_int<2, 3>{}).min(range_int(len)).to<u32>();  // past \r\n
@@ -728,9 +726,8 @@ static inline void match_connection_response(const u8* val,
         if (UNLIKELY(
                 !colon_pos.try_set(simd::scan_header_name(buf, range_int{pos}, range_int{len}))))
             goto maybe_incomplete;
-        u32 name_len;
-        if (UNLIKELY(colon_pos == name_start || !(colon_pos - range_int{name_start}).to(&name_len)))
-            return ParseStatus::Error;
+        if (UNLIKELY(colon_pos.value() <= range_int{name_start}.value())) return ParseStatus::Error;
+        const i64 name_len = (colon_pos - range_int{name_start}).value();
         pos = (colon_pos + range_constant<1>()).min(range_int{len}).to<decltype(pos)>();
         const u32 raw_value_start = pos;
 
@@ -764,11 +761,11 @@ static inline void match_connection_response(const u8* val,
                 }
             }
 
-            u32 value_len;
-            u32 raw_value_len;
-            if (UNLIKELY(!(range_int(value_end) - range_int(value_start)).to(&value_len) ||
-                         !(cr_pos - range_int(raw_value_start)).to(&raw_value_len)))
+            if (UNLIKELY(value_end < value_start ||
+                         cr_pos.value() < range_int{raw_value_start}.value()))
                 return ParseStatus::Error;
+            const i64 value_len = (range_int{value_end} - range_int{value_start}).value();
+            const i64 raw_value_len = (cr_pos - range_int{raw_value_start}).value();
 
             // Store header (skip storage if at capacity — proxy only needs
             // semantic headers, so exceeding kMaxHeaders is not an error).
