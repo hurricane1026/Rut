@@ -34,14 +34,6 @@
 
 namespace rut {
 
-template <u32 Capacity>
-[[nodiscard]] bool bounded_end(u32 used, u32 add, u32* out) {
-    range_int<0, Capacity + 1> bounded_used;
-    if (!bounded_used.try_set(used)) return false;
-    const auto next = bounded_used + range_int(add);
-    return next <= Capacity && next.to(out);
-}
-
 namespace {
 bool allocate_timer_generation(i64& generation) {
     static std::atomic<i64> last_generation{0};
@@ -131,18 +123,18 @@ bool RouteConfig::add_rs256_configuration(Str value) {
         return false;
     for (u32 i = 0; i < rs256_configuration_count; ++i)
         if (rs256_configurations[i].eq(value)) return true;
-    u32 next_used = 0;
-    u32 physical_length = 0;
-    if (!value.ptr || value.len.value() == 0 || value.len.value() > Rs256Policy::kMaxText ||
-        rs256_configuration_count == Rs256Policies::kMaxPolicies ||
-        !value.len.to(&physical_length) ||
-        !bounded_end<sizeof(rs256_configuration_bytes)>(
-            rs256_configuration_bytes_used, physical_length, &next_used))
+    range_int<0, sizeof(rs256_configuration_bytes) + 1> used;
+    range_int<1, __int128_t{Rs256Policy::kMaxText} + 1> length;
+    if (!value.ptr || rs256_configuration_count == Rs256Policies::kMaxPolicies ||
+        !used.try_set(rs256_configuration_bytes_used) || !length.try_set(value.len.value()))
         return false;
-    char* out = rs256_configuration_bytes + range_int{rs256_configuration_bytes_used}.index();
-    __builtin_memcpy(out, value.ptr, value.len.to_u64());
-    rs256_configurations[rs256_configuration_count++] = {out, value.len.value()};
-    rs256_configuration_bytes_used = next_used;
+    const auto next_used = used + length;
+    if (next_used.value() > range_constant<sizeof(rs256_configuration_bytes)>().value())
+        return false;
+    char* out = rs256_configuration_bytes + used.index();
+    __builtin_memcpy(out, value.ptr, length.to_u64());
+    rs256_configurations[rs256_configuration_count++] = {out, length.value()};
+    rs256_configuration_bytes_used = next_used.to<NativeMetadataSize>();
     return true;
 }
 
@@ -152,18 +144,18 @@ bool RouteConfig::add_es256_configuration(Str value) {
         return false;
     for (u32 i = 0; i < es256_configuration_count; ++i)
         if (es256_configurations[i].eq(value)) return true;
-    u32 next_used = 0;
-    u32 physical_length = 0;
-    if (!value.ptr || value.len.value() == 0 || value.len.value() > Es256Policy::kMaxText ||
-        es256_configuration_count == Es256Policies::kMaxPolicies ||
-        !value.len.to(&physical_length) ||
-        !bounded_end<sizeof(es256_configuration_bytes)>(
-            es256_configuration_bytes_used, physical_length, &next_used))
+    range_int<0, sizeof(es256_configuration_bytes) + 1> used;
+    range_int<1, __int128_t{Es256Policy::kMaxText} + 1> length;
+    if (!value.ptr || es256_configuration_count == Es256Policies::kMaxPolicies ||
+        !used.try_set(es256_configuration_bytes_used) || !length.try_set(value.len.value()))
         return false;
-    char* out = es256_configuration_bytes + range_int{es256_configuration_bytes_used}.index();
-    __builtin_memcpy(out, value.ptr, value.len.to_u64());
-    es256_configurations[es256_configuration_count++] = {out, value.len.value()};
-    es256_configuration_bytes_used = next_used;
+    const auto next_used = used + length;
+    if (next_used.value() > range_constant<sizeof(es256_configuration_bytes)>().value())
+        return false;
+    char* out = es256_configuration_bytes + used.index();
+    __builtin_memcpy(out, value.ptr, length.to_u64());
+    es256_configurations[es256_configuration_count++] = {out, length.value()};
+    es256_configuration_bytes_used = next_used.to<NativeMetadataSize>();
     return true;
 }
 

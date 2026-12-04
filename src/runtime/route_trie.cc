@@ -143,7 +143,7 @@ bool RouteTrie::insert(Str path, u8 method_char, u16 route_idx) {
                 rollback();
                 return false;
             }
-            constexpr auto kOne = range_int<1, 2>{};
+            constexpr auto kOne = range_constant<1>();
             if (!(range_int{nodes.len} - kOne).to(&child)) {
                 rollback();
                 return false;
