@@ -3592,6 +3592,22 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             c.set_value(inst.result, v);
             break;
         }
+        case rir::Opcode::TimeNowUnix: {
+            LLVMTypeRef params[] = {c.ptr_ty};
+            const auto kType = LLVMFunctionType(c.i8_ty, params, 1, 0);
+            auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_time_now_unix");
+            if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_time_now_unix", kType);
+            LLVMValueRef out_sec = LLVMBuildAlloca(c.builder, c.i64_ty, "time.unix.out");
+            LLVMValueRef args[] = {out_sec};
+            LLVMValueRef has = LLVMBuildCall2(c.builder, kType, helper, args, 1, "time.unix.has");
+            LLVMValueRef sec = LLVMBuildLoad2(c.builder, c.i64_ty, out_sec, "time.unix.val");
+            LLVMTypeRef opt_ty = c.map_type(c.cur_fn->values[inst.result.id].type);
+            LLVMValueRef opt = LLVMGetUndef(opt_ty);
+            opt = LLVMBuildInsertValue(c.builder, opt, has, 0, "time.unix.opt.has");
+            opt = LLVMBuildInsertValue(c.builder, opt, sec, 1, "time.unix.opt.val");
+            c.set_value(inst.result, opt);
+            break;
+        }
         case rir::Opcode::MaxInt:
         case rir::Opcode::MinInt: {
             // Signed select at the operand width — single evaluation of both

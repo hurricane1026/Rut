@@ -300,6 +300,50 @@ TEST(frontend, ip_in_cidr_rejects_wrong_arity_types_and_shadowed_names) {
     REQUIRE(ast);
     CHECK_FALSE(analyze_file_heap(ast.value()));
 }
+
+TEST(frontend, time_now_unix_lowers_optional_i64_and_rejects_args_waits_and_shadowing) {
+    const char* source = R"rut(
+route GET "/unix" {
+    guard let ts = time.nowUnix() else { return 503 }
+    if ts > 0 { return 200 } else { return 500 }
+})rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::TimeNowUnix));
+    rir.destroy();
+
+    for (const auto* bad :
+         {"route GET \"/\" { let t = time.nowUnix(1) return 200 }",
+          "route GET \"/\" { let t = time.unknown() return 200 }",
+          "route GET \"/\" { wait(10ms) let t = time.nowUnix().or(0) return 200 }",
+          "route GET \"/\" { let time = 1 let t = time.nowUnix() return 200 }"}) {
+        auto bad_tokens = lex(lit(bad));
+        REQUIRE(bad_tokens);
+        auto bad_ast = parse_file_heap(bad_tokens.value());
+        REQUIRE(bad_ast);
+        CHECK_FALSE(analyze_file_heap(bad_ast.value()));
+    }
+
+    auto loop_tokens = lex(
+        lit("route GET \"/\" { for i in [1, 2] { let ts = time.nowUnix().or(0) } return 200 }"));
+    REQUIRE(loop_tokens);
+    auto loop_ast = parse_file_heap(loop_tokens.value());
+    REQUIRE(loop_ast);
+    auto loop_hir = analyze_file_heap(loop_ast.value());
+    REQUIRE_FALSE(loop_hir);
+    CHECK_EQ(loop_hir.error().code, FrontendError::UnsupportedSyntax);
+    CHECK(loop_hir.error().detail.eq(lit(
+        "static for-loop body bindings must be non-allocating; bind the value before the loop")));
+}
 static HeapFrontendResult<MirModule> build_mir_heap_for_internal_propagation(
     const HirModule& module) {
     auto mir = build_mir_for_internal_propagation(module);

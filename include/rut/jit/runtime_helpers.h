@@ -766,6 +766,13 @@ void rut_helper_cache_reset_local_state();
 // Backs the `time.nowMicros()` builtin.
 rut::i64 rut_helper_time_now_micros();
 
+// Wall-clock Unix seconds (`CLOCK_REALTIME`), backing `time.nowUnix() -> i64?`.
+// Returns 1 on success and sets *out_sec (> 0); returns 0 and sets *out_sec = 0 on failure.
+[[nodiscard]] rut::u8 rut_helper_time_now_unix(rut::i64* out_sec);
+
+// Deterministic wall-clock test hook for `time.nowUnix()`. Passing nullptr restores CLOCK_REALTIME.
+[[nodiscard]] const rut::i64* rut_helper_time_set_virtual_unix_sec(const rut::i64* now_sec);
+
 // Install a deterministic clock for the current thread. The pointed-to value
 // may advance between handler resumes. Returns the previous source for scoped
 // restoration; nullptr selects the production monotonic clock.

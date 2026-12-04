@@ -292,6 +292,16 @@ The two integer widths never mix implicitly:
 handler invocation (all uses within one request observe the same value —
 required for correctness of rate-limit algorithms, and a consequence of
 the compiler re-materializing local initializers at use sites).
+`time.nowUnix()` returns an optional wall-clock Unix timestamp in whole seconds.
+It is deliberately unlatched: each evaluation samples the current clock and may
+observe a different value after a second boundary or clock adjustment.
+`clock_gettime` failure, a nonpositive seconds value, or an invalid nanoseconds
+value returns nil.
+Routes containing `wait` reject the builtin because resumption would not
+preserve a single sample. It is also
+excluded from repeatable static-loop initializers, whose locals may be
+re-materialized at each use; bind it outside such loops when one sample is
+required.
 `max(a, b)` / `min(a, b)` are same-width integer builtins with single
 evaluation. Duration/ByteSize arithmetic (§3.3) is a separate, later
 surface.

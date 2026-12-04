@@ -177,9 +177,9 @@ constexpr Str kI64FallibleDetail = lit_str(
     "a fallible i64 value has no error carrier yet; handle the error inside "
     "the fallback (e.g. any(x, <plain default>)) or keep the value i32");
 constexpr Str kTimeMemberDetail =
-    lit_str("unknown time function; use time.nowMicros() (monotonic microseconds, i64)");
+    lit_str("unknown time function; use time.nowMicros() or time.nowUnix()");
 constexpr Str kTimeWaitDetail = lit_str(
-    "time.nowMicros() in routes containing wait is not supported yet — "
+    "time.nowMicros() and time.nowUnix() in routes containing wait are not supported yet — "
     "locals re-materialize on resume, so a pre-wait timestamp would be "
     "sampled after the wait");
 constexpr Str kUuidWaitDetail = lit_str(
@@ -5206,12 +5206,14 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         }
     }
 
-    // Builtin `time` namespace — nowMicros() only. Same shadowing rule as
+    // Builtin `time` namespace — nowMicros() and nowUnix(). Same shadowing rule as
     // `bitwise`: any user binding named `time` wins.
     if (receiver_override == nullptr && expr.lhs->kind == AstExprKind::Ident &&
         expr.lhs->name.eq({"time", 4}) &&
         !user_bound_ident_name(mod, locals, local_count, binding, {"time", 4})) {
-        if (!expr.name.eq({"nowMicros", 9}) || expr.args.len != 0)
+        const bool is_micros = expr.name.eq({"nowMicros", 9});
+        const bool is_unix = expr.name.eq({"nowUnix", 7});
+        if ((!is_micros && !is_unix) || expr.args.len != 0)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kTimeMemberDetail);
         // Wait routes re-materialize locals on resume: a pre-wait
         // `let start = time.nowMicros()` would sample AFTER the wait — the
@@ -5221,8 +5223,9 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         if (route->time_ops_blocked)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kTimeWaitDetail);
         HirExpr out{};
-        out.kind = HirExprKind::TimeNowMicros;
+        out.kind = is_unix ? HirExprKind::TimeNowUnix : HirExprKind::TimeNowMicros;
         out.type = HirTypeKind::I64;
+        out.may_nil = is_unix;
         out.span = expr.span;
         return out;
     }
@@ -22931,8 +22934,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         if (!effect) return core::make_unexpected(effect.error());
         const auto reads_response_time_state = [&](auto&& self, const HirExpr& expr) -> bool {
             if (expr.kind == HirExprKind::Uuid || expr.kind == HirExprKind::TimeNowMicros ||
-                expr.kind == HirExprKind::CacheGet || expr.kind == HirExprKind::CacheSet ||
-                expr.kind == HirExprKind::RespHeader)
+                expr.kind == HirExprKind::TimeNowUnix || expr.kind == HirExprKind::CacheGet ||
+                expr.kind == HirExprKind::CacheSet || expr.kind == HirExprKind::RespHeader)
                 return true;
             if (expr.lhs != nullptr && self(self, *expr.lhs)) return true;
             if (expr.rhs != nullptr && self(self, *expr.rhs)) return true;
@@ -28359,7 +28362,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 if (e.kind == HirExprKind::StringTransform || e.kind == HirExprKind::RegexReplace)
                     return kStringOwnedWaitDetail;
                 if (e.kind == HirExprKind::StringSplit) return kStringSplitWaitDetail;
-                if (e.kind == HirExprKind::TimeNowMicros) return kTimeWaitDetail;
+                if (e.kind == HirExprKind::TimeNowMicros || e.kind == HirExprKind::TimeNowUnix)
+                    return kTimeWaitDetail;
                 if (e.kind == HirExprKind::CacheGet || e.kind == HirExprKind::CacheSet)
                     return kCacheWaitDetail;
                 return Str{};

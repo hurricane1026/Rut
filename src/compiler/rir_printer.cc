@@ -427,6 +427,9 @@ void print_opcode(PrintBuf& buf, Opcode op) {
         case Opcode::TimeNowMicros:
             buf.put_cstr("time.now_micros");
             break;
+        case Opcode::TimeNowUnix:
+            buf.put_cstr("time.now_unix");
+            break;
         case Opcode::IpInCidr:
             buf.put_cstr("ip.in_cidr");
             break;
@@ -880,6 +883,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
         case Opcode::ReqContentLength:
         case Opcode::Uuid:
         case Opcode::TimeNowMicros:
+        case Opcode::TimeNowUnix:
             // No operands.
             break;
         case Opcode::ReqSetHeader:

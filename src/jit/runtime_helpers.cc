@@ -1491,6 +1491,30 @@ const u64* rut_helper_time_set_virtual_clock(const u64* now_us) {
     return previous;
 }
 
+static thread_local const i64* t_virtual_unix_sec = nullptr;
+
+[[nodiscard]] u8 rut_helper_time_now_unix(i64* out_sec) {
+    if (!out_sec) return 0;
+    *out_sec = 0;
+    if (t_virtual_unix_sec != nullptr) {
+        if (*t_virtual_unix_sec <= 0) return 0;
+        *out_sec = *t_virtual_unix_sec;
+        return 1;
+    }
+    struct timespec now{};
+    if (clock_gettime(CLOCK_REALTIME, &now) != 0 || now.tv_sec <= 0 || now.tv_nsec < 0 ||
+        now.tv_nsec >= 1000000000L)
+        return 0;
+    *out_sec = range_int{now.tv_sec}.value();
+    return 1;
+}
+
+[[nodiscard]] const i64* rut_helper_time_set_virtual_unix_sec(const i64* now_sec) {
+    const i64* previous = t_virtual_unix_sec;
+    t_virtual_unix_sec = now_sec;
+    return previous;
+}
+
 void rut_helper_time_unlatch() {
     t_time_cache.valid = false;
 }

@@ -137,6 +137,7 @@ enum class MirValueKind : u8 {
     Mod,
     WidenI64,
     TimeNowMicros,
+    TimeNowUnix,
     BearerMatches,
     BasicMatches,
     HmacSha256Matches,
