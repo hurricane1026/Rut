@@ -31235,37 +31235,40 @@ TEST(route_method, key_helpers_cover_all_runtime_methods) {
 // === Coverage: parse_log_method_fallback ===
 
 TEST(log_method, fallback_all) {
-    u32 mlen = 0;
+    LogMethodLength mlen;
     CHECK_EQ(parse_log_method_fallback(reinterpret_cast<const u8*>("GET /"), 5, &mlen),
              static_cast<u8>(LogHttpMethod::Get));
-    CHECK_EQ(mlen, 3u);
+    CHECK_EQ(mlen.value(), 3);
     CHECK_EQ(parse_log_method_fallback(reinterpret_cast<const u8*>("POST /"), 6, &mlen),
              static_cast<u8>(LogHttpMethod::Post));
-    CHECK_EQ(mlen, 4u);
+    CHECK_EQ(mlen.value(), 4);
     CHECK_EQ(parse_log_method_fallback(reinterpret_cast<const u8*>("PUT /"), 5, &mlen),
              static_cast<u8>(LogHttpMethod::Put));
-    CHECK_EQ(mlen, 3u);
+    CHECK_EQ(mlen.value(), 3);
     CHECK_EQ(parse_log_method_fallback(reinterpret_cast<const u8*>("DELETE /"), 8, &mlen),
              static_cast<u8>(LogHttpMethod::Delete));
-    CHECK_EQ(mlen, 6u);
+    CHECK_EQ(mlen.value(), 6);
     CHECK_EQ(parse_log_method_fallback(reinterpret_cast<const u8*>("PATCH /"), 7, &mlen),
              static_cast<u8>(LogHttpMethod::Patch));
-    CHECK_EQ(mlen, 5u);
+    CHECK_EQ(mlen.value(), 5);
     CHECK_EQ(parse_log_method_fallback(reinterpret_cast<const u8*>("HEAD /"), 6, &mlen),
              static_cast<u8>(LogHttpMethod::Head));
-    CHECK_EQ(mlen, 4u);
+    CHECK_EQ(mlen.value(), 4);
     CHECK_EQ(parse_log_method_fallback(reinterpret_cast<const u8*>("OPTIONS /"), 9, &mlen),
              static_cast<u8>(LogHttpMethod::Options));
-    CHECK_EQ(mlen, 7u);
+    CHECK_EQ(mlen.value(), 7);
     CHECK_EQ(parse_log_method_fallback(reinterpret_cast<const u8*>("CONNECT /"), 9, &mlen),
              static_cast<u8>(LogHttpMethod::Connect));
-    CHECK_EQ(mlen, 7u);
+    CHECK_EQ(mlen.value(), 7);
     CHECK_EQ(parse_log_method_fallback(reinterpret_cast<const u8*>("TRACE /"), 7, &mlen),
              static_cast<u8>(LogHttpMethod::Trace));
-    CHECK_EQ(mlen, 5u);
+    CHECK_EQ(mlen.value(), 5);
     CHECK_EQ(parse_log_method_fallback(reinterpret_cast<const u8*>("WEIRD /"), 7, &mlen),
              static_cast<u8>(LogHttpMethod::Other));
-    CHECK_EQ(mlen, 0u);
+    CHECK_EQ(mlen.value(), 0);
+    mlen = range_constant<3>();
+    CHECK_EQ(LogHttpMethod{parse_log_method_fallback(nullptr, -1, &mlen)}, LogHttpMethod::Other);
+    CHECK_EQ(mlen.value(), 0);
 }
 
 // === Coverage: on_response_sent edge cases ===

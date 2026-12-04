@@ -962,7 +962,9 @@ void on_probe_response(void* lp, Connection& conn, IoEvent ev) {
     free_probe_conn(loop, conn);
 }
 
-u8 parse_log_method_fallback(const u8* data, u32 len, u32* method_len);
+// CONNECT and OPTIONS are the longest methods recognized by the fallback.
+using LogMethodLength = range_int<0, 8>;
+[[nodiscard]] u8 parse_log_method_fallback(const u8* data, i64 len, LogMethodLength* method_len);
 void capture_request_metadata(Connection& conn);
 
 template <typename Loop>

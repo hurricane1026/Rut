@@ -87,49 +87,49 @@ bool h2_apply_forward_request_overrides(Connection& conn, const RouteConfig* con
     return static_cast<u8>(LogHttpMethod::Other);
 }
 
-u8 parse_log_method_fallback(const u8* data, u32 len, u32* method_len) {
-    *method_len = 0;
+[[nodiscard]] u8 parse_log_method_fallback(const u8* data, i64 len, LogMethodLength* method_len) {
+    *method_len = range_constant<0>();
     if (len >= 4 && data[0] == 'G' && data[1] == 'E' && data[2] == 'T' && data[3] == ' ') {
-        *method_len = 3;
+        *method_len = range_constant<3>();
         return static_cast<u8>(LogHttpMethod::Get);
     }
     if (len >= 5 && data[0] == 'P' && data[1] == 'O' && data[2] == 'S' && data[3] == 'T' &&
         data[4] == ' ') {
-        *method_len = 4;
+        *method_len = range_constant<4>();
         return static_cast<u8>(LogHttpMethod::Post);
     }
     if (len >= 4 && data[0] == 'P' && data[1] == 'U' && data[2] == 'T' && data[3] == ' ') {
-        *method_len = 3;
+        *method_len = range_constant<3>();
         return static_cast<u8>(LogHttpMethod::Put);
     }
     if (len >= 7 && data[0] == 'D' && data[1] == 'E' && data[2] == 'L' && data[3] == 'E' &&
         data[4] == 'T' && data[5] == 'E' && data[6] == ' ') {
-        *method_len = 6;
+        *method_len = range_constant<6>();
         return static_cast<u8>(LogHttpMethod::Delete);
     }
     if (len >= 6 && data[0] == 'P' && data[1] == 'A' && data[2] == 'T' && data[3] == 'C' &&
         data[4] == 'H' && data[5] == ' ') {
-        *method_len = 5;
+        *method_len = range_constant<5>();
         return static_cast<u8>(LogHttpMethod::Patch);
     }
     if (len >= 5 && data[0] == 'H' && data[1] == 'E' && data[2] == 'A' && data[3] == 'D' &&
         data[4] == ' ') {
-        *method_len = 4;
+        *method_len = range_constant<4>();
         return static_cast<u8>(LogHttpMethod::Head);
     }
     if (len >= 8 && data[0] == 'O' && data[1] == 'P' && data[2] == 'T' && data[3] == 'I' &&
         data[4] == 'O' && data[5] == 'N' && data[6] == 'S' && data[7] == ' ') {
-        *method_len = 7;
+        *method_len = range_constant<7>();
         return static_cast<u8>(LogHttpMethod::Options);
     }
     if (len >= 8 && data[0] == 'C' && data[1] == 'O' && data[2] == 'N' && data[3] == 'N' &&
         data[4] == 'E' && data[5] == 'C' && data[6] == 'T' && data[7] == ' ') {
-        *method_len = 7;
+        *method_len = range_constant<7>();
         return static_cast<u8>(LogHttpMethod::Connect);
     }
     if (len >= 6 && data[0] == 'T' && data[1] == 'R' && data[2] == 'A' && data[3] == 'C' &&
         data[4] == 'E' && data[5] == ' ') {
-        *method_len = 5;
+        *method_len = range_constant<5>();
         return static_cast<u8>(LogHttpMethod::Trace);
     }
     return static_cast<u8>(LogHttpMethod::Other);
@@ -507,28 +507,21 @@ void capture_request_metadata(Connection& conn) {
         return;
     }
 
-    u32 method_len = 0;
-    conn.req_method = parse_log_method_fallback(data, kLen, &method_len);
-    if (method_len == 0 ||
-        range_int{method_len}.template to<i64>() + 1 >= range_int{kLen}.template to<i64>() ||
-        data[method_len] != ' ')
+    LogMethodLength method_len;
+    const i64 kLength = range_int{kLen}.value();
+    conn.req_method = parse_log_method_fallback(data, kLength, &method_len);
+    const auto kPathStart = method_len + range_constant<1>();
+    if (method_len.value() == 0 || kPathStart.value() >= kLength || data[method_len.index()] != ' ')
         return;
 
-    const u32 kPathStart = wrapping_add(range_int{method_len}.template to<u32>(), u32{1});
-    u32 path_len = 0;
-    while (
-        range_int{kPathStart}.template to<i64>() + range_int{path_len}.template to<i64>() <
-            range_int{kLen}.template to<i64>() &&
-        data[range_int{kPathStart}.template to<i64>() + range_int{path_len}.template to<i64>()] !=
-            ' ' &&
-        data[range_int{kPathStart}.template to<i64>() + range_int{path_len}.template to<i64>()] !=
-            '\r' &&
-        data[range_int{kPathStart}.template to<i64>() + range_int{path_len}.template to<i64>()] !=
-            '\n') {
-        path_len++;
+    i64 path_end = kPathStart.value();
+    while (path_end < kLength) {
+        const u8 byte = data[path_end];
+        if (byte == ' ' || byte == '\r' || byte == '\n') break;
+        ++path_end;
     }
 
-    if (path_len == 0 || data[kPathStart] != '/') {
+    if (path_end == kPathStart.value() || data[kPathStart.index()] != '/') {
         // Recognized method + space + something, but the something isn't
         // origin-form (asterisk-form "*", authority-form "host:port",
         // empty path, etc.). Clear the default canon-of-"/" view so the
@@ -543,16 +536,18 @@ void capture_request_metadata(Connection& conn) {
         return;
     }
 
-    u32 copy_len = path_len;
-    if (copy_len >= sizeof(conn.req_path)) copy_len = sizeof(conn.req_path) - 1;
-    __builtin_memmove(conn.req_path, data + range_int{kPathStart}.template to<i64>(), copy_len);
-    conn.req_path[copy_len] = '\0';
+    const i64 kPathLength = path_end - kPathStart.value();
+    const auto kCopyLength = range_int{kPathLength}
+                                 .max(range_constant<0>())
+                                 .min(range_constant<sizeof(conn.req_path) - 1>());
+    __builtin_memmove(conn.req_path, data + kPathStart.index(), kCopyLength.to_u64());
+    conn.req_path[kCopyLength.index()] = '\0';
     // The strict parser failed (no path_canon emitted), but we recovered
     // a valid origin-form request-target. Synthesize a canonical view
     // over conn.req_path[] so the dispatch hot path can route this
     // request — matches the pre-round-7 behavior where the dispatch
     // site canonicalized conn.req_path on the fly.
-    conn.req_path_canon = canonicalize_request(Str{conn.req_path, copy_len});
+    conn.req_path_canon = canonicalize_request(Str{conn.req_path, kCopyLength});
 }
 
 [[nodiscard]] i64 pipeline_leftover(const Connection& conn) {
