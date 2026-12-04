@@ -3832,7 +3832,8 @@ route GET "/x" {
     REQUIRE_EQ(control.match_arms.len, 2u);
     REQUIRE_EQ(control.match_arms[0].effect_expr_indices.len, 1u);
     CHECK_EQ(control.match_arms[1].effect_expr_indices.len, 0u);
-    const u32 effect_index = control.match_arms[0].effect_expr_indices[0];
+    const i64 effect_index = control.match_arms[0].effect_expr_indices[0];
+    REQUIRE(effect_index >= 0);
     REQUIRE_LT(effect_index, hir->routes[0].exprs.len);
     CHECK_EQ(static_cast<u8>(hir->routes[0].exprs[effect_index].kind),
              static_cast<u8>(HirExprKind::CacheSet));
@@ -39519,7 +39520,8 @@ route GET "/x" {
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].control.match_arms.len, 2u);
     REQUIRE_EQ(hir->routes[0].control.match_arms[0].effect_expr_indices.len, 1u);
-    const u32 effect_index = hir->routes[0].control.match_arms[0].effect_expr_indices[0];
+    const i64 effect_index = hir->routes[0].control.match_arms[0].effect_expr_indices[0];
+    REQUIRE(effect_index >= 0);
     REQUIRE(effect_index < hir->routes[0].exprs.len);
     CHECK_EQ(static_cast<u8>(hir->routes[0].exprs[effect_index].kind),
              static_cast<u8>(HirExprKind::ReqSetHeader));

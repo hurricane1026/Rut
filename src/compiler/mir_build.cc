@@ -2005,15 +2005,16 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             }
         };
         auto set_arm_effects = [&](MirBlock* out, const HirMatchArm& arm) -> FrontendResult<void> {
-            for (u32 ei = 0; ei < arm.effect_expr_indices.len; ei++) {
-                const u32 expr_index = arm.effect_expr_indices[ei];
-                if (expr_index >= source_route.exprs.len)
+            for (i64 ei = 0; ei < arm.effect_expr_indices.len; ++ei) {
+                const i64 expr_index = arm.effect_expr_indices[ei];
+                if (expr_index < 0 || expr_index >= source_route.exprs.len)
                     return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
-                auto effect = mir_value(source_route.exprs[expr_index], module, &fn);
+                const auto& source = source_route.exprs[expr_index];
+                auto effect = mir_value(source, module, &fn);
                 if (!effect) return core::make_unexpected(effect.error());
                 if (!fn.values.push(effect.value()))
                     return frontend_error(FrontendError::OutOfMemory, arm.span);
-                if (!out->effects.push({fn.values.len - 1, source_route.exprs[expr_index].span}))
+                if (!out->effects.push({fn.values.len - 1, source.span}))
                     return frontend_error(FrontendError::TooManyItems, arm.span);
             }
             return {};

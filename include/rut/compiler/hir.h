@@ -1089,7 +1089,7 @@ struct HirMatchArm {
     // guards and immediately before its terminal body. Entries index the
     // owning HirRoute::exprs pool. CacheSet and request-header mutations are supported.
     static constexpr u32 kMaxEffects = 2;
-    FixedVec<u32, kMaxEffects> effect_expr_indices;
+    FixedVec<i64, kMaxEffects> effect_expr_indices;
     static constexpr u32 kMaxPreludeGuards = 4;
     FixedVec<HirGuard, kMaxPreludeGuards> guards;
     HirExpr cond{};

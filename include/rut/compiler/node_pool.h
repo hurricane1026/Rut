@@ -104,8 +104,10 @@ public:
         return true;
     }
 
-    T& operator[](u32 i) { return chunks_[i / kChunkSize][i % kChunkSize]; }
-    const T& operator[](u32 i) const { return chunks_[i / kChunkSize][i % kChunkSize]; }
+    [[nodiscard]] T& operator[](i64 i) { return chunks_[i / kChunkSize][i % kChunkSize]; }
+    [[nodiscard]] const T& operator[](i64 i) const {
+        return chunks_[i / kChunkSize][i % kChunkSize];
+    }
 
     // Integer address comparisons also handle pointers belonging to another pool
     // without undefined ordering/subtraction between unrelated C++ arrays.

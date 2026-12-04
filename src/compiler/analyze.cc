@@ -17840,7 +17840,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                         FrontendError::UnsupportedSyntax, inner.span, kCacheStmtDetail);
                 if (!route->exprs.push(value.value()))
                     return frontend_error(FrontendError::OutOfMemory, inner.span);
-                if (!arm->effect_expr_indices.push(route->exprs.len - 1))
+                if (!arm->effect_expr_indices.push(range_int{route->exprs.len}.value() - 1))
                     return frontend_error(FrontendError::TooManyItems, inner.span);
                 continue;
             }
@@ -25127,7 +25127,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
               target_type == HirTypeKind::Str || target_type == HirTypeKind::Struct))
             return frontend_error(FrontendError::UnsupportedSyntax, item.impl_decl.span);
 
-        FixedVec<u32, AstImplDecl::kMaxProtocols> protocol_indices;
+        FixedVec<i64, AstImplDecl::kMaxProtocols> protocol_indices;
         FixedVec<HirImpl*, AstImplDecl::kMaxProtocols> impl_headers;
         for (u32 pi = 0; pi < item.impl_decl.protocols.len; pi++) {
             const Str proto_name = item.impl_decl.protocols[pi];
@@ -25908,9 +25908,9 @@ static FrontendResult<HirModule*> analyze_file_internal(
               target_type == HirTypeKind::Str || target_type == HirTypeKind::Struct))
             return frontend_error(FrontendError::UnsupportedSyntax, item.impl_decl.span);
 
-        FixedVec<u32, AstImplDecl::kMaxProtocols> protocol_indices;
+        FixedVec<i64, AstImplDecl::kMaxProtocols> protocol_indices;
         FixedVec<HirImpl, AstImplDecl::kMaxProtocols> pending_impls;
-        FixedVec<u32, AstImplDecl::kMaxProtocols> pending_impl_indices;
+        FixedVec<i64, AstImplDecl::kMaxProtocols> pending_impl_indices;
         for (u32 pi = 0; pi < item.impl_decl.protocols.len; pi++) {
             const Str proto_name = item.impl_decl.protocols[pi];
             Str resolved_proto_name = proto_name;
@@ -25935,7 +25935,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, item.impl_decl.span, proto_name);
             }
-            u32 existing_impl_index = 0xffffffffu;
+            i64 existing_impl_index = -1;
             for (u32 ii = 0; ii < mod.impls.len; ii++) {
                 if (mod.impls[ii].protocol_index == protocol_index &&
                     impl_targets_overlap(mod,
@@ -25954,7 +25954,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             if (!protocol_indices.push(protocol_index))
                 return frontend_error(FrontendError::TooManyItems, item.impl_decl.span);
             HirImpl impl{};
-            if (existing_impl_index != 0xffffffffu) {
+            if (existing_impl_index >= 0) {
                 impl = mod.impls[existing_impl_index];
             } else {
                 impl.span = item.impl_decl.span;
@@ -26366,7 +26366,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, item.impl_decl.span, req.name);
             }
-            if (pending_impl_indices[pi] != 0xffffffffu) {
+            if (pending_impl_indices[pi] >= 0) {
                 mod.impls[pending_impl_indices[pi]] = pending_impls[pi];
             } else {
                 if (!mod.impls.push(pending_impls[pi]))
