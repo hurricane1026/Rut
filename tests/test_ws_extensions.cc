@@ -73,6 +73,34 @@ TEST(ws_extensions, unsupported_offers_can_fall_back_but_broken_grammar_cannot) 
     }
 }
 
+TEST(ws_extensions, window_number_grammar_and_two_digit_bound_are_preserved) {
+    const char* invalid[] = {
+        "permessage-deflate; server_max_window_bits=0",
+        "permessage-deflate; server_max_window_bits=7",
+        "permessage-deflate; server_max_window_bits=16",
+        "permessage-deflate; server_max_window_bits=08",
+        "permessage-deflate; server_max_window_bits=015",
+        "permessage-deflate; server_max_window_bits=999999999999999999999999999999999999",
+        "permessage-deflate; server_max_window_bits=1a",
+        "permessage-deflate; server_max_window_bits=\"1\\a\"",
+    };
+    for (const char* value : invalid) {
+        i64 length = 0;
+        while (value[length]) ++length;
+        Header header = extension({value, length});
+        WsDeflateAgreement selected{};
+        REQUIRE(ws_select_deflate_offer(&header, 1, &selected));
+        CHECK_FALSE(selected.enabled);
+        CHECK_FALSE(ws_accept_deflate_response(&header, 1, &selected));
+    }
+    Header optional = extension(lit_str("permessage-deflate; client_max_window_bits"));
+    WsDeflateAgreement selected{};
+    REQUIRE(ws_select_deflate_offer(&optional, 1, &selected));
+    CHECK(selected.enabled);
+    CHECK(selected.client_window_present);
+    CHECK_FALSE(ws_accept_deflate_response(&optional, 1, &selected));
+}
+
 TEST(ws_extensions, response_validation_uses_the_actual_agreement_not_the_client_hints) {
     Header header = extension(lit_str("permessage-deflate"));
     WsDeflateAgreement result{};
