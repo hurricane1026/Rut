@@ -833,13 +833,16 @@ static bool same_generic_binding_type_shape(const GenericBinding& lhs, const Gen
     return true;
 }
 
+[[nodiscard]]
 static bool same_variant_instance_shape(const HirVariant& variant,
-                                        u32 template_variant_index,
+                                        i64 template_variant_index,
                                         const GenericBinding* bindings,
-                                        u32 binding_count) {
+                                        i64 binding_count) {
     if (variant.template_variant_index != template_variant_index) return false;
     if (variant.instance_type_arg_count != binding_count) return false;
-    for (u32 i = 0; i < binding_count; i++) {
+    range_int<0, range_constant<HirVariant::kMaxTypeParams>().value() + 1> count;
+    if (!count.try_set(binding_count)) return false;
+    for (i64 i = 0; i < count.value(); i++) {
         if (variant.instance_type_args[i] != bindings[i].type) return false;
         if (variant.instance_generic_indices[i] != bindings[i].generic_index) return false;
         if (variant.instance_variant_indices[i] != bindings[i].variant_index) return false;
@@ -849,7 +852,9 @@ static bool same_variant_instance_shape(const HirVariant& variant,
             variant.instance_shape_indices[i] != bindings[i].shape_index)
             return false;
         if (variant.instance_tuple_lens[i] != bindings[i].tuple_len) return false;
-        for (u32 ti = 0; ti < bindings[i].tuple_len; ti++) {
+        range_int<0, range_constant<kMaxTupleSlots>().value() + 1> tuple_count;
+        if (!tuple_count.try_set(bindings[i].tuple_len)) return false;
+        for (i64 ti = 0; ti < tuple_count.value(); ti++) {
             if (variant.instance_tuple_types[i][ti] != bindings[i].tuple_types[ti]) return false;
             if (variant.instance_tuple_variant_indices[i][ti] !=
                 bindings[i].tuple_variant_indices[ti])
@@ -1033,13 +1038,16 @@ static FrontendResult<HirTypeKind> instantiate_deferred_named_type(
     return frontend_error(FrontendError::UnsupportedSyntax, span);
 }
 
+[[nodiscard]]
 static bool same_struct_instance_shape(const HirStruct& st,
-                                       u32 template_struct_index,
+                                       i64 template_struct_index,
                                        const GenericBinding* bindings,
-                                       u32 binding_count) {
+                                       i64 binding_count) {
     if (st.template_struct_index != template_struct_index) return false;
     if (st.instance_type_arg_count != binding_count) return false;
-    for (u32 i = 0; i < binding_count; i++) {
+    range_int<0, range_constant<HirStruct::kMaxTypeParams>().value() + 1> count;
+    if (!count.try_set(binding_count)) return false;
+    for (i64 i = 0; i < count.value(); i++) {
         if (st.instance_type_args[i] != bindings[i].type) return false;
         if (st.instance_generic_indices[i] != bindings[i].generic_index) return false;
         if (st.instance_variant_indices[i] != bindings[i].variant_index) return false;
@@ -1048,7 +1056,9 @@ static bool same_struct_instance_shape(const HirStruct& st,
             st.instance_shape_indices[i] != bindings[i].shape_index)
             return false;
         if (st.instance_tuple_lens[i] != bindings[i].tuple_len) return false;
-        for (u32 ti = 0; ti < bindings[i].tuple_len; ti++) {
+        range_int<0, range_constant<kMaxTupleSlots>().value() + 1> tuple_count;
+        if (!tuple_count.try_set(bindings[i].tuple_len)) return false;
+        for (i64 ti = 0; ti < tuple_count.value(); ti++) {
             if (st.instance_tuple_types[i][ti] != bindings[i].tuple_types[ti]) return false;
             if (st.instance_tuple_variant_indices[i][ti] != bindings[i].tuple_variant_indices[ti])
                 return false;
