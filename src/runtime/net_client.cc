@@ -523,24 +523,26 @@ bool NetClientWorker::write(Slot& s) {
     if (remaining_value < 0 || remaining_value > length || !remaining.try_set(remaining_value))
         return failed(s);
     const char* const pending = s.pending + cursor.index();
-    i32 written;
+    i64 result;
     if (s.ssl) {
         ERR_clear_error();
-        written = SSL_write(s.ssl, pending, remaining.to<i32>());
-        if (written <= 0) {
-            const int error = SSL_get_error(s.ssl, written);
+        const int tls_result = SSL_write(s.ssl, pending, remaining.to<int>());
+        if (tls_result <= 0) {
+            const int error = SSL_get_error(s.ssl, tls_result);
             return error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE ? false
                                                                                  : failed(s);
         }
+        result = tls_result;
     } else {
-        const auto n = send(s.fd, pending, remaining.to_u64(), platform::kSendFlags);
-        if (n < 0)
+        result = send(s.fd, pending, remaining.to_u64(), platform::kSendFlags);
+        if (result < 0)
             return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK ? false : failed(s);
-        if (!range_int{n}.to(&written)) return failed(s);
     }
-    if (s.datagram && written != length.to<i32>()) return failed(s);
-    const i64 next_offset = (cursor + range_int{written}).value();
-    if (next_offset < 0 || next_offset > length || !s.offset.try_set(next_offset)) return failed(s);
+    IoCount written;
+    if (!written.try_set(result) || written.value() > remaining.value() ||
+        (s.datagram && written.value() != length.value()))
+        return failed(s);
+    if (!s.offset.try_set((cursor + written).value())) return failed(s);
     return s.offset.value() == length.value() ? success(s, length.to<u32>()) : false;
 }
 bool NetClientWorker::read(Slot& s) {
@@ -594,24 +596,26 @@ bool NetClientWorker::read(Slot& s) {
     constexpr auto kCapacity = range_int<kMaxBytes, __int128_t{kMaxBytes} + 1>{};
     const auto available = kCapacity - buffered;
     char* const tail = s.buffer + buffered.index();
-    i32 received;
+    i64 result;
     if (s.ssl) {
         ERR_clear_error();
-        received = SSL_read(s.ssl, tail, available.to<i32>());
+        const int tls_result = SSL_read(s.ssl, tail, available.to<int>());
+        if (tls_result <= 0) {
+            const int error = SSL_get_error(s.ssl, tls_result);
+            if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE) return false;
+            if (error != SSL_ERROR_ZERO_RETURN) return failed(s);
+        }
+        result = tls_result;
     } else {
-        const auto n = recv(s.fd, tail, available.to_u64(), 0);
-        if (!range_int{n}.to(&received)) return failed(s);
+        result = recv(s.fd, tail, available.to_u64(), 0);
+        if (result < 0)
+            return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK ? false : failed(s);
     }
-    if (received > 0) {
-        if (!s.buffered.try_set((buffered + range_int{received}).value())) return failed(s);
+    if (result > 0) {
+        IoCount received;
+        if (!received.try_set(result) || !s.buffered.try_set((buffered + received).value()))
+            return failed(s);
         return false;
-    }
-    if (s.ssl) {
-        const int error = SSL_get_error(s.ssl, received);
-        if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE) return false;
-        if (error != SSL_ERROR_ZERO_RETURN) return failed(s);
-    } else if (received < 0) {
-        return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK ? false : failed(s);
     }
     s.eof = true;
     return false;
