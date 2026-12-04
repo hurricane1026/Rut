@@ -9791,7 +9791,8 @@ policy; a nil singleton field by itself cannot distinguish absence from duplicat
 original wire order, using case-insensitive HTTP-token matching. `req.queryCount("name")
 -> i32` counts exact query-name matches, while `req.queryAt("name", index)
 -> str?` returns the zero-based value in target order (including empty
- values). Header and query indices accept i32 or i64; negative or out-of-range
+values). Query names and values are matched in the raw request target; no
+percent-decoding is performed. Header and query indices accept i32 or i64; negative or out-of-range
  indices return nil, invalid names and parse failures return nil (or -1 for the
  count), and successful values borrow the request without allocation. These
  indexed reads are unavailable in timer bodies and may be used in static-loop

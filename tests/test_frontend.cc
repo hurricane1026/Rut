@@ -47935,6 +47935,7 @@ TEST(frontend, header_count_requires_literal_token_name_and_request_context) {
         R"rut(timer t, every: 1s { let n = req.headerCount("Authorization") })rut",
         R"rut(timer t, every: 1s { let n = req.headerAt("Authorization", 0) })rut",
         R"rut(timer t, every: 1s { let n = req.queryAt("tag", 0) })rut",
+        R"rut(timer t, every: 1s { let n = req.queryCount("tag") })rut",
         R"rut(func count() -> i32 { req.headerCount("Authorization") }
                timer t, every: 1s { let n = count() })rut",
     };
@@ -50822,6 +50823,7 @@ route GET "/x" {
     for i in [1] {
         let h = req.headerAt("X-Key", i).or("")
         let q = req.queryAt("tag", i).or("")
+        guard h != "blocked" && q != "blocked" else { return 403 }
     }
     return 404
 })rut");
@@ -50836,6 +50838,8 @@ route GET "/x" {
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
     CHECK(rir::verify_module(rir.module).ok);
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::ReqHeaderAt));
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::ReqQueryAt));
     rir.destroy();
 }
 
