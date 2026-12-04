@@ -256,7 +256,7 @@ struct AccessLogFlusher {
     bool flush_batch(const u8* data, u32 len);
 
 private:
-    void send_syslog(const AccessLogEntry& entry, const char* line, u32 length);
+    void send_syslog(const AccessLogEntry& entry, const char* line, i64 length);
     void record_syslog_failure();
     AccessLogSyslogDestination syslog_{};
     i64 syslog_send_failures_ = 0;

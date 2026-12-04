@@ -607,9 +607,14 @@ void AccessLogFlusher::record_syslog_failure() {
     if (syslog_send_failures_ < kMaxSyslogSendFailures) ++syslog_send_failures_;
 }
 
-void AccessLogFlusher::send_syslog(const AccessLogEntry& entry, const char* line, u32 length) {
+void AccessLogFlusher::send_syslog(const AccessLogEntry& entry, const char* line, i64 length) {
+    range_int<1, kAccessLogTextLineCapacity + 1> line_length;
+    if (!line_length.try_set(length)) {
+        record_syslog_failure();
+        return;
+    }
     char header[128];
-    i32 header_length = 0;
+    int header_length = 0;
     // Facility local0, severity informational.
     if (syslog_.format == AccessLogSyslogFormat::Rfc5424) {
         header_length = snprintf(header,
@@ -645,33 +650,31 @@ void AccessLogFlusher::send_syslog(const AccessLogEntry& entry, const char* line
                                  *host ? " " : "",
                                  syslog_.process_id);
     }
-    if (header_length <= 0 || header_length >= i32{sizeof(header)}) {
+    range_int<1, sizeof(header)> header_size;
+    if (!header_size.try_set(header_length)) {
         record_syslog_failure();
         return;
     }
-    static constexpr i64 kMessageCapacity =
-        range_int<(sizeof(header)), __int128_t{(sizeof(header))} + 1>{}.template to<i64>() +
-        range_int{kAccessLogTextLineCapacity}.template to<i64>();
+    static constexpr auto kMessageCapacity = sizeof(header) + kAccessLogTextLineCapacity;
     char message[kMessageCapacity];
-    memcpy(message, header, static_cast<size_t>(header_length));
-    const i64 payload_length =
-        range_int{length}.template to<i64>() - 1;  // strip file record delimiter
-    for (i64 i = 0; i < payload_length; ++i) {
-        const auto byte = static_cast<unsigned char>(line[i]);
-        message[range_int{header_length}.template to<i64>() + i] =
-            byte < 32 || byte == 127 ? '?' : line[i];
+    memcpy(message, header, header_size.to_u64());
+    const auto kPayloadLength = line_length - range_constant<1>();  // strip file record delimiter
+    char* payload = message + header_size.index();
+    for (i64 i = 0; i < kPayloadLength.value(); ++i) {
+        const auto byte = byte_value(line[i]);
+        payload[i] = byte < 32 || byte == 127 ? '?' : line[i];
     }
-    const i64 size = header_length + payload_length;
+    const auto kSize = header_size + kPayloadLength;
     ssize_t sent;
     do {
         sent = sendto(output_fd,
                       message,
-                      static_cast<size_t>(size),
+                      kSize.to_u64(),
                       0,
                       reinterpret_cast<const sockaddr*>(&syslog_.address),
                       syslog_.address_length);
     } while (sent < 0 && errno == EINTR);
-    if (sent != size) record_syslog_failure();
+    if (sent != kSize.value()) record_syslog_failure();
 }
 
 void AccessLogFlusher::init(i32 fd, bool compress_enabled, i32 level, u32 interval_ms) {
