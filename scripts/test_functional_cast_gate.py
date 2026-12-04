@@ -46,6 +46,50 @@ def check_parameter_identities_in_two_checkouts(root, clang, plugin):
         raise RuntimeError(f'checkout location changed parameter identities: {observed}')
 
 
+def check_native_parameter_coverage(root, clang, plugin):
+    headers = root / 'include/rut/runtime'
+    headers.mkdir(parents=True)
+    (root / 'build').mkdir()
+    (root / 'scripts').mkdir()
+    script = root / 'scripts/check_u64_to_i64.py'
+    shutil.copyfile(ROOT / 'scripts/check_u64_to_i64.py', script)
+    backend = headers / 'kqueue_backend.h'
+    event_loop = headers / 'kqueue_event_loop.h'
+    backend.write_text('void legacy(unsigned count);\n')
+    event_loop.write_text('void widened(long long extent);\n')
+    runtime = root / 'src/runtime'
+    runtime.mkdir(parents=True)
+    sources = [runtime / 'kqueue_backend.cc', runtime / 'callbacks.cc']
+    sources[0].write_text('#include "rut/runtime/kqueue_backend.h"\n')
+    sources[1].write_text('#include "rut/runtime/kqueue_event_loop.h"\n')
+    (root / 'build/compile_commands.json').write_text(json.dumps([
+        dict(directory=str(root), file=str(source),
+             arguments=[clang, '-Iinclude', '-c', str(source), '-o', 'probe.o'])
+        for source in sources
+    ]))
+    for command in (['git', 'init', '-q'],
+                    ['git', 'add', 'include', 'src'],
+                    ['git', '-c', 'commit.gpgsign=false', '-c', 'user.name=Gate Probe',
+                     '-c', 'user.email=gate@invalid', 'commit', '-qm', 'native source coverage']):
+        result = run(command, root)
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+    native_driver = [sys.executable, str(script), str(root / 'build'), str(plugin), '--clang', clang,
+                     '--audit-kqueue-parameters', '--u32-parameter-base', 'HEAD']
+    covered = run(native_driver, root)
+    if covered.returncode or '3/3 native kqueue sources covered, 1 unmarked' not in covered.stdout:
+        raise RuntimeError('native parameter coverage failed:\n' + covered.stdout + covered.stderr)
+    event_loop.write_text('void widened(unsigned extent);\n')
+    rejected = run(native_driver, root)
+    if rejected.returncode != 1 or PARAMETER_MESSAGE not in rejected.stdout:
+        raise RuntimeError('native changed parameter was accepted:\n' +
+                           rejected.stdout + rejected.stderr)
+    sources[1].write_text('')
+    missing = run(native_driver, root)
+    if missing.returncode != 1 or 'missing native kqueue parameter coverage' not in missing.stdout:
+        raise RuntimeError('native uncovered header was accepted:\n' + missing.stdout + missing.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('plugin', type=Path)
@@ -339,6 +383,8 @@ def main():
                 not in missed_baseline.stdout):
             raise RuntimeError('a dropped header was incorrectly treated as migrated:\n' +
                                missed_baseline.stdout + missed_baseline.stderr)
+        check_native_parameter_coverage(root / 'native-parameter-coverage', args.clang,
+                                        args.plugin.resolve())
     print('Numeric gate selftest passed: changed casts, arithmetic, parameters, and strict coverage')
 
 

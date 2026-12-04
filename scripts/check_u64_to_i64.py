@@ -166,6 +166,94 @@ def read_parameter_budget(raw):
     return Counter(counts)
 
 
+def command_flags(entry):
+    command = entry.get('arguments') or shlex.split(entry['command'])
+    start = 2 if Path(command[0]).name == 'ccache' else 1
+    flags = command[start:]
+    output = flags.index('-o')
+    del flags[output:output + 2]
+    flags.remove('-c')
+    return tuple(flag for flag in flags if flag != '-w')
+
+
+def included_parameter_files(cwd, source, stderr, paths, names):
+    covered = {source} & paths
+    for row in stderr.splitlines():
+        depth, _, header = row.partition(' ')
+        if depth and not depth.strip('.') and Path(header).name in names:
+            path = (cwd / header).resolve()
+            if path in paths:
+                covered.add(path)
+    return covered
+
+
+def audit_kqueue_parameters(args, plugin_args):
+    paths = {ROOT / path for path in ('src/runtime/kqueue_backend.cc',
+                                      'include/rut/runtime/kqueue_backend.h',
+                                      'include/rut/runtime/kqueue_event_loop.h')}
+    names = {path.name for path in paths}
+    sources = {ROOT / 'src/runtime/kqueue_backend.cc', ROOT / 'src/runtime/callbacks.cc'}
+    changes = changed_source_lines(args.u32_parameter_base)
+    commands = set()
+    for entry in json.loads((args.build / 'compile_commands.json').read_text()):
+        cwd = Path(entry['directory'])
+        path = (cwd / entry['file']).resolve()
+        if path in sources:
+            commands.add((cwd, path, command_flags(entry)))
+    missing_sources = sources - {path for _, path, _ in commands}
+    for path in sorted(missing_sources):
+        print(f'{path.relative_to(ROOT)}: missing native kqueue compile command')
+    if missing_sources:
+        return True
+
+    covered = set()
+    findings = set()
+    for cwd, path, flags in sorted(commands):
+        run = subprocess.run([args.clang, *flags, *plugin_args, '-H', '-Wno-error',
+                              '-fno-color-diagnostics', '-fdiagnostics-print-source-range-info'],
+                             cwd=cwd, text=True, capture_output=True)
+        if run.returncode:
+            raise RuntimeError(f'native kqueue parameter audit failed\n{run.stderr}')
+        covered.update(included_parameter_files(cwd, path, run.stderr, paths, names))
+        diagnostics = [item for item in DIAGNOSTIC.findall(run.stderr)
+                       if item[-2] in PARAMETER_MESSAGES]
+        if len(diagnostics) != sum(run.stderr.count(f'warning: {message}')
+                                   for message in PARAMETER_MESSAGES):
+            raise RuntimeError(f'could not read native kqueue parameter diagnostics\n{run.stderr}')
+        for filename, line, column, first, start, last, end, message, identity in diagnostics:
+            reported = (cwd / filename).resolve()
+            if reported in paths:
+                span = tuple(map(int, (first, start, last, end))) if first else ()
+                findings.add((reported, int(line), int(column), span, message, identity))
+
+    uncovered = paths - covered
+    for path in sorted(uncovered):
+        print(f'{path.relative_to(ROOT)}: missing native kqueue parameter coverage')
+    inventory = []
+    rejected = 0
+    for path, line, column, span, message, identity in sorted(findings):
+        first, last = (span[0], span[2]) if span else (line, line)
+        changed = any(interval and interval.start <= last and first < interval.stop
+                      for interval in changes.get(path, ()))
+        if changed:
+            print(f'{path.relative_to(ROOT)}:{line}:{column}: {message}')
+            rejected += 1
+        if message == UNSIGNED_PARAMETER_MESSAGE:
+            if not identity:
+                raise RuntimeError(f'missing native kqueue parameter identity at {path}:{line}')
+            lines = source_lines(path)
+            declaration = expression_text(lines, span) if span else lines[line - 1]
+            inventory.append(dict(path=str(path.relative_to(ROOT)), line=line, column=column,
+                                  identity=identity, declaration=declaration.decode(errors='replace'),
+                                  rejected=changed))
+    if args.u32_parameter_inventory:
+        args.u32_parameter_inventory.write_text(
+            ''.join(json.dumps(row) + '\n' for row in inventory))
+    print(f'{len(covered)}/{len(paths)} native kqueue sources covered, '
+          f'{len(inventory)} unmarked parameters, {rejected} changed sites rejected')
+    return bool(uncovered or rejected)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('build', type=Path)
@@ -205,6 +293,8 @@ def main():
                         help='require production compilation of all tracked src/include sources')
     parser.add_argument('--u32-parameter-other-platform', type=Path, action='append', default=[],
                         help='exclude a tracked source that cannot be compiled on this platform')
+    parser.add_argument('--audit-kqueue-parameters', action='store_true',
+                        help='audit unsigned parameter types in the native macOS kqueue sources')
     parser.add_argument('--write-u32-parameter-baseline', type=Path,
                         help='write the current unsigned parameter identity counts for review')
     parser.add_argument('--overflow-base',
@@ -229,6 +319,13 @@ def main():
     parser.add_argument('--explicit-i64-inventory', type=Path,
                         help='write unique explicit non-native-to-i64 diagnostics')
     args = parser.parse_args()
+    load_plugin = ['-fsyntax-only', '-Xclang', '-load', '-Xclang', str(args.plugin.resolve())]
+    parameter_width_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-u32-parameters',
+                             '-Xclang', '-plugin-arg-rut-u32-parameters', '-Xclang', str(ROOT)]
+    if args.audit_kqueue_parameters:
+        if not args.u32_parameter_base:
+            parser.error('the native kqueue audit requires a parameter comparison base')
+        return audit_kqueue_parameters(args, [*load_plugin, *parameter_width_check])
     if (args.u32_parameter_baseline and args.write_u32_parameter_baseline and
             args.u32_parameter_baseline.resolve() == args.write_u32_parameter_baseline.resolve()):
         parser.error('write the updated unsigned parameter baseline to a separate file')
@@ -287,7 +384,6 @@ def main():
     subprocess.run([args.clang, '--target=arm64-apple-darwin', '-ffreestanding',
                     '-std=c++23', '-fsyntax-only', '-I', ROOT / 'include',
                     ROOT / 'scripts/clang/native_size_range_cases.cc'], check=True)
-    load_plugin = ['-fsyntax-only', '-Xclang', '-load', '-Xclang', str(args.plugin.resolve())]
     check = [*load_plugin, '-Xclang', '-add-plugin', '-Xclang', 'rut-u64-to-i64']
     for char_flags in ((), ('-funsigned-char',)):
         subprocess.run([args.clang, *char_flags, *check, '-Xclang', '-verify',
@@ -328,8 +424,6 @@ def main():
                     str(args.plugin.resolve()), *arithmetic_check, '-Xclang', '-verify',
                     '-isystem', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/integer_arithmetic_cases.cc'], check=True)
-    parameter_width_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-u32-parameters',
-                             '-Xclang', '-plugin-arg-rut-u32-parameters', '-Xclang', str(ROOT)]
     subprocess.run([args.clang, *load_plugin, *parameter_width_check, '-Xclang', '-verify',
                     '-isystem', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/u32_parameter_cases.cc'], check=True)
@@ -365,16 +459,9 @@ def main():
         path = (cwd / entry['file']).resolve()
         if not in_cast_scope(path) or path.suffix not in TU_EXTENSIONS:
             continue
-        command = entry.get('arguments') or shlex.split(entry['command'])
-        start = 2 if Path(command[0]).name == 'ccache' else 1
-        flags = command[start:]
-        output = flags.index('-o')
-        del flags[output:output + 2]
-        flags.remove('-c')
         if path.is_relative_to(ROOT / 'bench'):
             benchmark_sources.add(path)
-        commands.add((cwd, path, tuple(flag for flag in flags if flag != '-w'),
-                      path.is_relative_to(ROOT / 'src')))
+        commands.add((cwd, path, command_flags(entry), path.is_relative_to(ROOT / 'src')))
         if path == (ROOT / 'src/runtime/parse_integer.cc').resolve():
             has_integer_parser = True
     for candidate in args.scan_header:
@@ -478,14 +565,8 @@ def main():
                 parameter_keys[site][f'{path.relative_to(ROOT)}:{identity}'] += 1
         covered = set()
         if production and parameter_files:
-            if input_file in parameter_files:
-                covered.add(input_file)
-            for row in run.stderr.splitlines():
-                depth, _, header = row.partition(' ')
-                if depth and not depth.strip('.') and Path(header).name in parameter_file_names:
-                    path = (cwd / header).resolve()
-                    if path in parameter_files:
-                        covered.add(path)
+            covered = included_parameter_files(
+                cwd, input_file, run.stderr, parameter_files, parameter_file_names)
         return sites, covered, parameter_keys
 
     sites = set()
