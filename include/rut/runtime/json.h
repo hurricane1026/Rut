@@ -147,12 +147,12 @@ struct Limits {
     i64 max_depth = kMaxDepth;
 };
 
-inline Limits& mutable_global_limits() {
+[[nodiscard]] inline Limits& mutable_global_limits() {
     static Limits limits{};
     return limits;
 }
 
-inline Limits global_limits() {
+[[nodiscard]] inline Limits global_limits() {
     return mutable_global_limits();
 }
 

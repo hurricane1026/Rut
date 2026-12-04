@@ -762,12 +762,12 @@ struct AstLimits {
     i64 max_struct_fields = 8;
 };
 
-inline AstLimits& mutable_global_ast_limits() {
+[[nodiscard]] inline AstLimits& mutable_global_ast_limits() {
     static AstLimits limits{};
     return limits;
 }
 
-inline AstLimits global_ast_limits() {
+[[nodiscard]] inline AstLimits global_ast_limits() {
     return mutable_global_ast_limits();
 }
 

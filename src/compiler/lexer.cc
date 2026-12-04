@@ -362,11 +362,10 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
             continue;
         }
         // Three-char range operators (`..<` and `...`).
-        if (c == '.' && pos + 1 < source.len && source.ptr[pos] == '.' &&
-            (source.ptr[pos + 1] == '<' || source.ptr[pos + 1] == '.')) {
-            tok.type = source.ptr[pos + 1] == '<' ? TokenType::DotDotLt : TokenType::DotDotDot;
-            pos += 2;
-            col += 2;
+        if (c == '.' && after(kOne) < source_len && source.ptr[pos] == '.' &&
+            (source.ptr[after(kOne)] == '<' || source.ptr[after(kOne)] == '.')) {
+            tok.type = source.ptr[after(kOne)] == '<' ? TokenType::DotDotLt : TokenType::DotDotDot;
+            advance(kTwo);
             tok.end = pos;
             tok.text = source.slice(tok.start, tok.end);
             if (!out.tokens.push(tok))

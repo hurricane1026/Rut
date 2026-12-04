@@ -558,18 +558,18 @@ struct Parser {
         return owned;
     }
 
-    bool push_block_stmt(AstStatement& block, AstStatement* stmt) {
+    [[nodiscard]] bool push_block_stmt(AstStatement& block, AstStatement* stmt) {
         if (block.block_stmts.len >= file->limits.max_block_statements) return false;
         return block.block_stmts.push(stmt);
     }
 
-    bool push_route_stmt(FixedVec<AstStatement*, AstRouteDecl::kMaxStatementsCap>& stmts,
-                         AstStatement* stmt) {
+    [[nodiscard]] bool push_route_stmt(
+        FixedVec<AstStatement*, AstRouteDecl::kMaxStatementsCap>& stmts, AstStatement* stmt) {
         if (stmts.len >= file->limits.max_route_statements) return false;
         return stmts.push(stmt);
     }
 
-    bool push_file_item(const AstItem& item) {
+    [[nodiscard]] bool push_file_item(const AstItem& item) {
         if (file->items.len >= file->limits.max_items) return false;
         return file->items.push(item);
     }
@@ -1768,7 +1768,7 @@ struct Parser {
         return lhs.value();
     }
 
-    FrontendResult<AstExpr> parse_range_expr() {
+    [[nodiscard]] FrontendResult<AstExpr> parse_range_expr() {
         auto lhs = parse_add_expr();
         if (!lhs) return core::make_unexpected(lhs.error());
         if (cur().type != TokenType::DotDotLt && cur().type != TokenType::DotDotDot)
@@ -1790,7 +1790,7 @@ struct Parser {
         return expr;
     }
 
-    FrontendResult<AstExpr> parse_eq_expr() {
+    [[nodiscard]] FrontendResult<AstExpr> parse_eq_expr() {
         auto lhs = parse_range_expr();
         if (!lhs) return core::make_unexpected(lhs.error());
         TokenType op = TokenType::Error;
@@ -6997,7 +6997,7 @@ struct Parser {
 
 }  // namespace
 
-FrontendResult<AstFile*> parse_file(const LexedTokens& tokens, AstLimits limits) {
+[[nodiscard]] FrontendResult<AstFile*> parse_file(const LexedTokens& tokens, AstLimits limits) {
     auto file = std::make_unique<AstFile>();
     if (limits.max_items == 0 || limits.max_items > AstFile::kMaxItemsCap)
         limits.max_items = AstFile::kMaxItemsCap;

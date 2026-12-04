@@ -726,11 +726,11 @@ inline u16 verify_yield_timer_next_state(const Instruction& inst) {
     return static_cast<u16>((packed >> 32) & 0xffffu);
 }
 
-inline bool is_bounded_loop_header_block(const Function& fn,
-                                         i64 header_block,
-                                         const Instruction& br_term,
-                                         i64* out_latch,
-                                         i64* out_exit) {
+[[nodiscard]] inline bool is_bounded_loop_header_block(const Function& fn,
+                                                       i64 header_block,
+                                                       const Instruction& br_term,
+                                                       i64* out_latch,
+                                                       i64* out_exit) {
     if (fn.yield_count != 0 || !fn.values || br_term.op != Opcode::Br || br_term.operand_count != 1)
         return false;
     const ValueId cond_id = br_term.operands[0];
