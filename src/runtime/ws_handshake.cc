@@ -1,5 +1,6 @@
 #include "rut/runtime/ws_handshake.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
@@ -107,8 +108,8 @@ bool protocol_token_valid(Str token) {
     return false;
 }
 
-bool request_protocols_valid(const ParsedRequest& request, u32* out_canonical_len) {
-    u32 canonical_len = 0;
+[[nodiscard]] bool request_protocols_valid(const ParsedRequest& request, i64* out_canonical_len) {
+    i64 canonical_len = 0;
     for (i64 i = 0; i < request.header_count; i++) {
         const Header& header = request.headers[i];
         if (!name_is(header.name, "sec-websocket-protocol", 22)) continue;
@@ -120,11 +121,10 @@ bool request_protocols_valid(const ParsedRequest& request, u32* out_canonical_le
             if (!protocol_token_valid(kToken) ||
                 token_was_offered_before(request, i, start, kToken))
                 return false;
-            range_int<0, __int128_t{UINT32_MAX} + 1> token_len;
-            if (!token_len.try_set(kToken.len.value())) return false;
-            const auto separator = canonical_len == 0 ? range_int<0, 2>::constant<0>()
-                                                      : range_int<0, 2>::constant<1>();
-            if (!(range_int{canonical_len} + separator + token_len).to(&canonical_len))
+            const i64 separator = canonical_len == 0 ? 0 : 1;
+            i64 with_separator = 0;
+            if (add_overflow(canonical_len, separator, &with_separator) ||
+                add_overflow(with_separator, kToken.len.value(), &canonical_len))
                 return false;
             if (end == header.value.len.value()) break;
             start = end;
@@ -151,15 +151,14 @@ bool request_protocols_valid(const ParsedRequest& request, u32* out_canonical_le
     return false;
 }
 
-bool append_request_protocols(const ParsedRequest& request,
-                              u8* storage,
-                              u32 storage_capacity,
-                              u32* out_offers_len) {
-    u32 offers_capacity;
-    if (!(range_int{storage_capacity} - kAcceptLength).to(&offers_capacity)) return false;
-    const auto capacity = range_int{offers_capacity};
+[[nodiscard]] bool append_request_protocols(const ParsedRequest& request,
+                                            u8* storage,
+                                            i64 storage_capacity,
+                                            i64* out_offers_len) {
+    if (storage_capacity < kAcceptLength.value()) return false;
+    const i64 capacity = storage_capacity - kAcceptLength.value();
     u8* const offers = storage + kAcceptLength.index();
-    auto cursor = range_int{u32{0}};
+    i64 cursor = 0;
     for (i64 i = 0; i < request.header_count; i++) {
         const Header& header = request.headers[i];
         if (!name_is(header.name, "sec-websocket-protocol", 22)) continue;
@@ -170,25 +169,21 @@ bool append_request_protocols(const ParsedRequest& request,
             while (end < kValue.len.value() && kValue.ptr[end] != ',') end++;
             const Str kToken = trim_ows(kValue.slice(start, end));
             if (!protocol_token_valid(kToken)) return false;
-            range_int<0, __int128_t{UINT32_MAX} + 1> token_len;
-            if (!token_len.try_set(kToken.len.value())) return false;
-            const bool needs_separator = cursor.value() != 0;
-            const auto separator =
-                needs_separator ? range_int<0, 2>::constant<1>() : range_int<0, 2>::constant<0>();
-            const auto token_start = cursor + separator;
-            const auto next = token_start + token_len;
-            decltype(cursor) end_of_token;
-            if (next.value() < 0 || next.value() > capacity || !end_of_token.try_set(next.value()))
+            const bool needs_separator = cursor != 0;
+            i64 token_start = 0;
+            i64 next = 0;
+            if (add_overflow(cursor, needs_separator ? 1 : 0, &token_start) ||
+                add_overflow(token_start, kToken.len.value(), &next) || next > capacity)
                 return false;
-            if (needs_separator) offers[cursor.index()] = ',';
-            __builtin_memcpy(offers + token_start.index(), kToken.ptr, token_len.to_u64());
-            cursor = end_of_token;
+            if (needs_separator) offers[cursor] = ',';
+            __builtin_memcpy(offers + token_start, kToken.ptr, kToken.len.to_u64());
+            cursor = next;
             if (end == kValue.len.value()) break;
             start = end;
             ++start;
         }
     }
-    *out_offers_len = cursor.to<u32>();
+    *out_offers_len = cursor;
     return true;
 }
 
@@ -263,11 +258,11 @@ bool request_upgrade_value_is_valid(Str value, bool* offers_websocket) {
 
 }  // namespace
 
-WsHandshakeRequestResult ws_prepare_h2_handshake(const ParsedRequest& request,
-                                                 u8* storage,
-                                                 u32 capacity,
-                                                 u32* offers_len) {
-    if (!offers_len || (storage && capacity < kAcceptCapacity.to<u32>()))
+[[nodiscard]] WsHandshakeRequestResult ws_prepare_h2_handshake(const ParsedRequest& request,
+                                                               u8* storage,
+                                                               i64 capacity,
+                                                               i64* offers_len) {
+    if (!offers_len || capacity < 0 || (storage && capacity < kAcceptCapacity.value()))
         return WsHandshakeRequestResult::BadRequest;
     *offers_len = 0;
     i32 versions = 0;
@@ -329,17 +324,18 @@ WsHandshakeRequestResult ws_prepare_h2_handshake(const ParsedRequest& request,
     return true;
 }
 
-WsHandshakeRequestResult ws_prepare_handshake(const u8* request,
-                                              u32 header_len,
-                                              u8* storage,
-                                              u32 storage_capacity,
-                                              u32* out_offers_len,
-                                              Str required_subprotocol,
-                                              WsDeflateAgreement* downstream_deflate) {
+[[nodiscard]] WsHandshakeRequestResult ws_prepare_handshake(
+    const u8* request,
+    i64 header_len,
+    u8* storage,
+    i64 storage_capacity,
+    i64* out_offers_len,
+    Str required_subprotocol,
+    WsDeflateAgreement* downstream_deflate) {
     if (downstream_deflate) *downstream_deflate = {};
-    if (request == nullptr || header_len == 0 || header_len > SlicePool::kSliceSize ||
-        out_offers_len == nullptr ||
-        (storage != nullptr && storage_capacity < kAcceptCapacity.to<u32>()))
+    if (request == nullptr || header_len <= 0 || header_len > SlicePool::kSliceSize ||
+        storage_capacity < 0 || out_offers_len == nullptr ||
+        (storage != nullptr && storage_capacity < kAcceptCapacity.value()))
         return WsHandshakeRequestResult::BadRequest;
     *out_offers_len = 0;
     HttpParser parser{};
@@ -493,12 +489,12 @@ WsHandshakeRequestResult ws_prepare_handshake(const u8* request,
     return kValid;
 }
 
-u32 ws_build_h1_handshake(const ParsedRequest& request,
-                          u8* output,
-                          u32 capacity,
-                          u8* storage,
-                          u32 storage_capacity,
-                          u32* offers_len) {
+[[nodiscard]] i64 ws_build_h1_handshake(const ParsedRequest& request,
+                                        u8* output,
+                                        i64 capacity,
+                                        u8* storage,
+                                        i64 storage_capacity,
+                                        i64* offers_len) {
     if (!output || !storage || !offers_len || request.method != HttpMethod::CONNECT ||
         !request.path.len.value() || request.path.ptr[0] != '/')
         return 0;
@@ -509,16 +505,12 @@ u32 ws_build_h1_handshake(const ParsedRequest& request,
         !rut_crypto_base64_encode_v1(nonce, sizeof(nonce), key, sizeof(key), &key_len) ||
         key_len != 24)
         return 0;
-    auto used = range_int{u32{0}};
-    const auto limit = range_int{capacity};
-    auto put = [&](Str text) {
-        u32 text_len = 0;
-        if (!range_int(text.len.value()).to(&text_len)) return false;
-        const auto end = used + range_int{text_len};
-        decltype(used) next;
-        if (end.value() < 0 || end.value() > limit.value() || !next.try_set(end.value()))
-            return false;
-        __builtin_memcpy(output + used.index(), text.ptr, text_len);
+    if (capacity < 0 || storage_capacity < 0) return 0;
+    i64 used = 0;
+    auto put = [&] [[nodiscard]] (Str text) {
+        i64 next = 0;
+        if (add_overflow(used, text.len.value(), &next) || next > capacity) return false;
+        __builtin_memcpy(output + used, text.ptr, text.len.to_u64());
         used = next;
         return true;
     };
@@ -535,10 +527,10 @@ u32 ws_build_h1_handshake(const ParsedRequest& request,
         if (!put(h.name) || !put(lit_str(": ")) || !put(h.value) || !put(lit_str("\r\n"))) return 0;
     }
     if (!put(lit_str("\r\n")) ||
-        ws_prepare_handshake(output, used.to<u32>(), storage, storage_capacity, offers_len) !=
+        ws_prepare_handshake(output, used, storage, storage_capacity, offers_len) !=
             WsHandshakeRequestResult::Ready)
         return 0;
-    return used.to<u32>();
+    return used;
 }
 
 [[nodiscard]] i64 ws_restrict_subprotocol(u8* request,

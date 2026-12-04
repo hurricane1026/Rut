@@ -1900,7 +1900,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
             h2_emit_status(d, stream_id, 400);
             return;
         }
-        u32 offers = 0;
+        i64 offers = 0;
         const auto kResult = ws_prepare_h2_handshake(req, nullptr, 0, &offers);
         if (kResult != WsHandshakeRequestResult::Ready) {
             if (kResult == WsHandshakeRequestResult::VersionRequired) {

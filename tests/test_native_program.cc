@@ -301,7 +301,7 @@ TEST(native_program, websocket_required_subprotocol_survives_source_removal) {
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
         "Sec-WebSocket-Protocol: chat,other\r\n\r\n";
     u8 storage[SlicePool::kSliceSize];
-    u32 offers_len = 0;
+    i64 offers_len = 0;
     CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(kRequest),
                                sizeof(kRequest) - 1,
                                storage,

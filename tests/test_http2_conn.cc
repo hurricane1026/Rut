@@ -602,7 +602,7 @@ TEST(http2_websocket, version_and_owned_subprotocol_selection) {
     Str protocol;
     REQUIRE(h2_headers_to_request(hs, 7, &request, &protocol));
     u8 storage[128];
-    u32 offers = 0;
+    i64 offers = 0;
     REQUIRE(ws_prepare_h2_handshake(request, storage, sizeof(storage), &offers) ==
             WsHandshakeRequestResult::Ready);
     const Header selected{{"sec-websocket-protocol", 22}, {"chat", 4}, {}};

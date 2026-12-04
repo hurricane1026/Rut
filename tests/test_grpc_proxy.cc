@@ -350,7 +350,7 @@ struct EchoServer {
             }
         }
         u8 accept[16384];
-        u32 offers = 0;
+        i64 offers = 0;
         if (ready && request.path.eq(lit_str("/ordinary"))) {
             static constexpr char reply[] =
                 "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -1611,7 +1611,7 @@ void h1_websocket_h2_case(rut::test::TestCase* _tc,
             } else {
                 CHECK_EQ(response.status_code, 101u);
                 u8 expected[16384];
-                u32 offers = 0;
+                i64 offers = 0;
                 CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(request),
                                            length,
                                            expected,

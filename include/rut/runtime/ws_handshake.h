@@ -22,13 +22,14 @@ inline bool ws_valid_subprotocol(Str value) {
 // Validate the bounded HTTP/1.1 opening request and write its expected Accept
 // plus canonical offered-protocol list into caller-owned SlicePool storage.
 // Request bytes are borrowed only for this synchronous call.
-WsHandshakeRequestResult ws_prepare_handshake(const u8* request,
-                                              u32 header_len,
-                                              u8* storage,
-                                              u32 storage_capacity,
-                                              u32* out_offers_len,
-                                              Str required_subprotocol = {},
-                                              WsDeflateAgreement* downstream_deflate = nullptr);
+[[nodiscard]] WsHandshakeRequestResult ws_prepare_handshake(
+    const u8* request,
+    i64 header_len,
+    u8* storage,
+    i64 storage_capacity,
+    i64* out_offers_len,
+    Str required_subprotocol = {},
+    WsDeflateAgreement* downstream_deflate = nullptr);
 
 [[nodiscard]] bool ws_handshake_response_matches(const ParsedResponse& response,
                                                  const u8* storage,
@@ -39,19 +40,19 @@ WsHandshakeRequestResult ws_prepare_handshake(const u8* request,
 
 // Translate a validated Extended CONNECT request to a fresh HTTP/1.1 Upgrade.
 // The generated Key and expected Accept are owned by the gateway, not the client.
-u32 ws_build_h1_handshake(const ParsedRequest& request,
-                          u8* output,
-                          u32 capacity,
-                          u8* storage,
-                          u32 storage_capacity,
-                          u32* offers_len);
+[[nodiscard]] i64 ws_build_h1_handshake(const ParsedRequest& request,
+                                        u8* output,
+                                        i64 capacity,
+                                        u8* storage,
+                                        i64 storage_capacity,
+                                        i64* offers_len);
 
 // RFC 8441 uses :protocol rather than Key/Accept. Storage has the same owned
 // canonical protocol-list layout as the HTTP/1 handshake (Accept bytes unused).
-WsHandshakeRequestResult ws_prepare_h2_handshake(const ParsedRequest& request,
-                                                 u8* storage,
-                                                 u32 capacity,
-                                                 u32* offers_len);
+[[nodiscard]] WsHandshakeRequestResult ws_prepare_h2_handshake(const ParsedRequest& request,
+                                                               u8* storage,
+                                                               i64 capacity,
+                                                               i64* offers_len);
 [[nodiscard]] bool ws_h2_response_matches(const Header* headers,
                                           i64 count,
                                           const u8* storage,

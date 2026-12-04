@@ -2145,7 +2145,7 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
                       candidate->alloc_ws_handshake_slice();
                       candidate->free_ws_handshake_slice(static_cast<u8*>(nullptr));
                   }) {
-        u32 validated_offers_len = 0;
+        i64 validated_offers_len = 0;
         const WsHandshakeRequestResult validation = ws_prepare_handshake(conn.recv_buf.data(),
                                                                          conn.req_header_end,
                                                                          nullptr,
@@ -2173,7 +2173,7 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
             reply(503, false);
             return false;
         }
-        u32 offers_len = 0;
+        i64 offers_len = 0;
         const WsHandshakeRequestResult result = ws_prepare_handshake(conn.recv_buf.data(),
                                                                      conn.req_header_end,
                                                                      slice,
@@ -2222,8 +2222,15 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
                         ? conn.req_initial_send_len - range_int{kRemoved}.value()
                         : 0;
         }
+        range_int<0, range_constant<SlicePool::kSliceSize>().value() + 1> bounded_offers;
+        if (!bounded_offers.try_set(offers_len)) {
+            loop->free_ws_handshake_slice(slice);
+            reply(503, false);
+            return false;
+        }
         conn.ws_handshake_slice = slice;
-        conn.ws_handshake_offers_len = offers_len;
+        conn.ws_handshake_offers_len =
+            bounded_offers.template to<decltype(conn.ws_handshake_offers_len)>();
         conn.ws_handshake_phase = WsHandshakePhase::Prepared;
         return true;
     } else {

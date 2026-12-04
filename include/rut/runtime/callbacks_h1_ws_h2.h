@@ -366,7 +366,7 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
             c.is_ws_terminate_route = kWasTerminate;
             if (!kReady) return true;
         }
-        u32 offers = 0;
+        i64 offers = 0;
         const auto kValidation = ws_prepare_handshake(c.recv_buf.data(),
                                                       parser.header_end,
                                                       c.ws_handshake_slice,

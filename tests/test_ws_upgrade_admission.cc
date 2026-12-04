@@ -44,7 +44,7 @@ TEST(websocket_upgrade_admission, parser_truncated_header_block_is_not_admitted)
         "GET /ws HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\n"
         "Upgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
         "Sec-WebSocket-Version: 13\r\n\r\n";
-    u32 offers_len = 0;
+    i64 offers_len = 0;
     REQUIRE(ws_prepare_handshake(reinterpret_cast<const u8*>(kRequest),
                                  sizeof(kRequest) - 1,
                                  storage,
@@ -90,7 +90,7 @@ TEST(websocket_upgrade_admission, opening_request_uses_rfc_accept_and_canonical_
         "Sec-WebSocket-Key: \tdGhlIHNhbXBsZSBub25jZQ== \t\r\n"
         "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: chat, superchat\r\n\r\n";
     u8 storage[SlicePool::kSliceSize]{};
-    u32 offers_len = 0;
+    i64 offers_len = 0;
     CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(kRequest),
                                static_cast<u32>(sizeof(kRequest) - 1),
                                storage,
@@ -124,7 +124,7 @@ TEST(websocket_upgrade_admission, accept_encoding_respects_exact_storage_capacit
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
     u8 storage[30]{};
     storage[29] = 0x7f;
-    u32 offers_len = 99;
+    i64 offers_len = 99;
     CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(kRequest),
                                sizeof(kRequest) - 1,
                                storage,
@@ -142,6 +142,27 @@ TEST(websocket_upgrade_admission, accept_encoding_respects_exact_storage_capacit
     CHECK_EQ(storage[29], 0x7f);
 }
 
+TEST(websocket_upgrade_admission, rejects_negative_handshake_spans_without_writes) {
+    static constexpr char kRequest[] =
+        "GET /ws HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    u8 storage[32]{};
+    storage[0] = 0x7f;
+    i64 offers_len = 99;
+    CHECK(ws_prepare_handshake(
+              reinterpret_cast<const u8*>(kRequest), -1, storage, sizeof(storage), &offers_len) ==
+          WsHandshakeRequestResult::BadRequest);
+    CHECK_EQ(offers_len, 99);
+    CHECK_EQ(storage[0], 0x7f);
+    CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(kRequest),
+                               sizeof(kRequest) - 1,
+                               storage,
+                               -1,
+                               &offers_len) == WsHandshakeRequestResult::BadRequest);
+    CHECK_EQ(offers_len, 99);
+    CHECK_EQ(storage[0], 0x7f);
+}
+
 TEST(websocket_upgrade_admission, required_subprotocol_constrains_both_handshake_peers) {
     static constexpr char kRequest[] =
         "GET /ws HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
@@ -149,7 +170,7 @@ TEST(websocket_upgrade_admission, required_subprotocol_constrains_both_handshake
         "Sec-WebSocket-Protocol: old\r\nsEc-WeBsOcKeT-pRoToCoL:\tchat, other \t\r\n\r\n";
     const Str required = lit_str("chat");
     u8 storage[SlicePool::kSliceSize]{};
-    u32 offers_len = 0;
+    i64 offers_len = 0;
     REQUIRE(ws_prepare_handshake(reinterpret_cast<const u8*>(kRequest),
                                  sizeof(kRequest) - 1,
                                  storage,
@@ -283,7 +304,7 @@ TEST(websocket_upgrade_admission, opening_request_shape_and_protocol_tokens_fail
     };
     u8 storage[SlicePool::kSliceSize]{};
     for (const char* request : invalid) {
-        u32 offers_len = 0;
+        i64 offers_len = 0;
         CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(request),
                                    static_cast<u32>(strlen(request)),
                                    storage,
@@ -294,7 +315,7 @@ TEST(websocket_upgrade_admission, opening_request_shape_and_protocol_tokens_fail
         "GET /ws HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
         "Sec-WebSocket-Version: 12\r\n\r\n";
-    u32 offers_len = 0;
+    i64 offers_len = 0;
     CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(kWrongVersion),
                                sizeof(kWrongVersion) - 1,
                                nullptr,
@@ -325,7 +346,7 @@ TEST(websocket_upgrade_admission, response_requires_matching_accept_and_offered_
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
         "Sec-WebSocket-Protocol: chat\r\n\r\n";
     u8 storage[SlicePool::kSliceSize]{};
-    u32 offers_len = 0;
+    i64 offers_len = 0;
     REQUIRE(ws_prepare_handshake(reinterpret_cast<const u8*>(kRequest),
                                  sizeof(kRequest) - 1,
                                  storage,
@@ -372,7 +393,7 @@ TEST(websocket_upgrade_admission, near_slice_capacity_offer_is_stored_without_a_
     memcpy(request + prefix_len + token_len, kSuffix, suffix_len);
     const u32 header_len = prefix_len + token_len + suffix_len;
     u8 storage[SlicePool::kSliceSize]{};
-    u32 offers_len = 0;
+    i64 offers_len = 0;
     CHECK(ws_prepare_handshake(reinterpret_cast<const u8*>(request),
                                header_len,
                                storage,

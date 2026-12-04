@@ -1378,10 +1378,10 @@ template <typename Loop>
         x->ws->callback.request_config = cfg;
         opening_request = &inspected_request;
     }
-    if (kWebsocket &&
-        ws_prepare_h2_handshake(
-            *opening_request, x->ws_offers, sizeof(x->ws_offers), &x->ws_offers_len) !=
-            WsHandshakeRequestResult::Ready) {
+    i64 offers_len = 0;
+    if (kWebsocket && ws_prepare_h2_handshake(
+                          *opening_request, x->ws_offers, sizeof(x->ws_offers), &offers_len) !=
+                          WsHandshakeRequestResult::Ready) {
         ws_h2_destroy(loop->pool, x->ws);
         loop->pool.free(reinterpret_cast<u8*>(x));
         return false;
@@ -1498,7 +1498,7 @@ template <typename Loop>
                                                         sizeof(x->request_headers),
                                                         x->ws_offers,
                                                         sizeof(x->ws_offers),
-                                                        &x->ws_offers_len)
+                                                        &offers_len)
                                 : (filtered_n ? http2_write_headers(x->request_headers,
                                                                     sizeof(x->request_headers),
                                                                     usid,
@@ -1506,7 +1506,9 @@ template <typename Loop>
                                                                     filtered_n,
                                                                     false)
                                               : 0);
-    if (!kWritten || !range_int{kWritten}.to(&x->request_headers_len)) {
+    range_int<0, range_constant<sizeof(x->ws_offers)>().value() + 1> bounded_offers;
+    if (!kWritten || !bounded_offers.try_set(offers_len) ||
+        !range_int{kWritten}.to(&x->request_headers_len)) {
         stream->state = Http2StreamState::Closed;
         grpc_release_backend_active(*x);
         ws_h2_destroy(loop->pool, x->ws);
@@ -1514,6 +1516,7 @@ template <typename Loop>
         if (fresh) loop->close_conn(*up);
         return false;
     }
+    x->ws_offers_len = bounded_offers.template to<decltype(x->ws_offers_len)>();
     x->downstream = &down;
     x->upstream = up;
     x->downstream_stream = sid;
