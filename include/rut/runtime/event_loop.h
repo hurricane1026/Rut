@@ -52,9 +52,9 @@ namespace rut {
 //
 // Derived must implement:
 //   bool submit_recv_impl(Connection& c)
-//   bool submit_send_impl(Connection& c, const u8* buf, i64 len)
+//   [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf, i64 len)
 //   bool submit_connect_impl(Connection& c, const void* addr, u32 addr_len)
-//   bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len)
+//   [[nodiscard]] bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len)
 //   bool submit_recv_upstream_impl(Connection& c)
 //   void close_conn_impl(Connection& c)
 //   Connection* alloc_conn_impl()
@@ -171,7 +171,9 @@ public:
 
     bool upstream_write_idle_scan_pending = false;
 
-    bool upstream_write_idle_candidate(const Connection& c, const u8* src, i64 len) const {
+    [[nodiscard]] bool upstream_write_idle_candidate(const Connection& c,
+                                                     const u8* src,
+                                                     i64 len) const {
         // Only an active business upload pins request_config through the shard epoch.
         // Health probes can outlive their launching config.
         if (c.is_health_probe || !src || len == 0 ||
@@ -364,7 +366,7 @@ public:
     }
 
     bool submit_recv(Connection& c) { return self().submit_recv_impl(c); }
-    bool submit_send(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send(Connection& c, const u8* buf, i64 len) {
         if (len < 0) return false;
         return self().submit_send_impl(c, buf, len);
     }
@@ -446,7 +448,7 @@ public:
     }
 
     // Upstream I/O: send/recv on upstream_fd instead of fd.
-    bool submit_send_upstream(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send_upstream(Connection& c, const u8* buf, i64 len) {
         if (len < 0) return false;
         if (c.h1_tls_upstream) return h1_tls_send(&self(), c, buf, len);
         const bool submitted = self().submit_send_upstream_impl(c, buf, len);
@@ -1826,7 +1828,7 @@ public:
         }
         return false;
     }
-    bool submit_send_impl(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf, i64 len) {
         if constexpr (requires(Backend& be, Connection& conn, const u8* ptr, u32 n) {
                           be.add_send_tls(conn, ptr, n);
                       }) {
@@ -1860,7 +1862,7 @@ public:
         }
         return false;
     }
-    bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
         const bool submitted = [&] {
             if constexpr (requires {
                               backend.add_send_upstream(

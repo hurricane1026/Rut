@@ -773,3 +773,19 @@ TEST(redirect_policy, fixed_302_source_reaches_rir_and_owned_route_config) {
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
+
+TEST(redirect_policy, header_set_slice_bounds_are_checked_before_materialization) {
+    rir::Module mod{};
+    mod.header_set_count = 1;
+    mod.header_pool_used = 1;
+    mod.header_keys[0] = lit_str("x-test");
+    mod.header_values[0] = lit_str("value");
+    RouteConfig cfg{};
+
+    mod.header_sets[0] = {1, 1};
+    CHECK_FALSE(populate_route_config(cfg, mod));
+    mod.header_sets[0] = {UINT16_MAX, UINT16_MAX};
+    CHECK_FALSE(populate_route_config(cfg, mod));
+    mod.header_sets[0] = {0, 1};
+    CHECK(populate_route_config(cfg, mod));
+}

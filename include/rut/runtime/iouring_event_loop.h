@@ -4067,7 +4067,7 @@ public:
 
     static constexpr bool supports_buffered_send_vector() { return true; }
 
-    bool submit_send_impl(Connection& c, const u8* buf, i64 length) {
+    [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf, i64 length) {
         range_int<0, __int128_t{INT32_MAX} + 1> admitted;
         if (!admitted.try_set(length)) {
             if (c.tls_active) close_conn(c);
@@ -4145,7 +4145,7 @@ public:
         return false;
     }
 
-    bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
         if (backend.add_send_upstream(c.upstream_fd, c.id, buf, len, c.upstream_episode)) {
             c.pending_ops++;
             c.upstream_send_armed = true;
@@ -9145,11 +9145,9 @@ public:
                         if (ev.result > 0) {
                             if (conn.idle_return_fd >= 0)
                                 conn.upstream_recv_idle_stale_bytes = true;
-                            const u32 stale = static_cast<u32>(ev.result);
-                            if (conn.upstream_recv_buf.len() >= stale)
-                                conn.upstream_recv_buf.set_len(wrapping_sub(
-                                    range_int{conn.upstream_recv_buf.len()}.template to<u32>(),
-                                    range_int{stale}.template to<u32>()));
+                            const i64 stale = ev.result;
+                            const i64 buffered = range_int{conn.upstream_recv_buf.len()}.value();
+                            if (buffered >= stale) conn.upstream_recv_buf.set_len(buffered - stale);
                         }
                         if (deadline_surplus) {
                             if (!ev.more) {

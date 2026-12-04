@@ -2211,16 +2211,12 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
                 return false;
             }
             const decltype(conn.req_header_end) kNewHeader = new_header;
-            const u32 kRemoved = wrapping_sub(range_int{kOldHeader}.template to<u32>(),
-                                              range_int{kNewHeader}.template to<u32>());
+            const i64 kRemoved = range_int{kOldHeader}.value() - range_int{kNewHeader}.value();
             conn.req_header_end = kNewHeader;
-            conn.recv_buf.set_len(wrapping_sub(range_int{conn.recv_buf.len()}.template to<u32>(),
-                                               range_int{kRemoved}.template to<u32>()));
+            conn.recv_buf.set_len(range_int{conn.recv_buf.len()}.value() - kRemoved);
             if (conn.req_initial_send_len != 0)
                 conn.req_initial_send_len =
-                    conn.req_initial_send_len > kRemoved
-                        ? conn.req_initial_send_len - range_int{kRemoved}.value()
-                        : 0;
+                    conn.req_initial_send_len > kRemoved ? conn.req_initial_send_len - kRemoved : 0;
         }
         range_int<0, range_constant<SlicePool::kSliceSize>().value() + 1> bounded_offers;
         if (!bounded_offers.try_set(offers_len)) {
@@ -2500,7 +2496,7 @@ void proxy_tls_parked_drained(Loop* loop, Connection& conn, i64 newly) {
 }
 
 template <typename Loop>
-bool client_send(Loop* loop, Connection& conn, const u8* buf, i64 len) {
+[[nodiscard]] bool client_send(Loop* loop, Connection& conn, const u8* buf, i64 len) {
     range_int<0, __int128_t{UINT32_MAX} + 1> admitted;
     if (!admitted.try_set(len)) return false;
     throttle_advance(conn, admitted);
@@ -2791,7 +2787,7 @@ bool try_http_cache_response(Loop* loop, Connection& conn, u16 upstream) {
         }
     }
     conn.transition_to_sending(&on_response_sent<Loop>);
-    client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+    send_terminal_response(loop, conn);
     return true;
 }
 
@@ -3639,7 +3635,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                                ordinary_local_response_version(conn));
         conn.keep_alive = false;
         conn.transition_to_sending(&on_response_sent<Loop>);
-        client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+        send_terminal_response(loop, conn);
         return;
     }
 
@@ -3861,7 +3857,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
             }
             conn.keep_alive = false;
             conn.transition_to_sending(&on_response_sent<Loop>);
-            client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+            send_terminal_response(loop, conn);
             return;
         }
     }
@@ -3944,7 +3940,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                                    ordinary_local_response_version(conn));
             conn.keep_alive = false;
             conn.transition_to_sending(&on_response_sent<Loop>);
-            client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+            send_terminal_response(loop, conn);
             return;
         }
         // Upstream concurrency cap: if the backend is already at its in-flight
@@ -3962,7 +3958,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                     conn, 503, /*keep_alive=*/false, http1_request_is_head(conn));
                 conn.keep_alive = false;
                 conn.transition_to_sending(&on_response_sent<Loop>);
-                client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+                send_terminal_response(loop, conn);
                 return;
             }
             conn.upstream_slot_held = true;
@@ -4044,7 +4040,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
             format_static_response(conn, 502, false, http1_request_is_head(conn));
             conn.keep_alive = false;
             conn.transition_to_sending(&on_response_sent<Loop>);
-            client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+            send_terminal_response(loop, conn);
             return;
         }
         conn.upstream_fd = kUpstreamFd;
@@ -4056,7 +4052,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
             format_static_response(conn, 502, false, http1_request_is_head(conn));
             conn.keep_alive = false;
             conn.transition_to_sending(&on_response_sent<Loop>);
-            client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+            send_terminal_response(loop, conn);
             return;
         }
         arm_connect_timeout(loop, conn, target);
@@ -4070,7 +4066,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                                conn.req_method == static_cast<u8>(LogHttpMethod::Head),
                                ordinary_local_response_version(conn));
         conn.transition_to_sending(&on_response_sent<Loop>);
-        client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+        send_terminal_response(loop, conn);
     } else if (route && route->action == RouteAction::JitHandler && route->fn) {
         if (route->needs_req_body) {
             if (conn.req_body_mode == BodyMode::Chunked) {
@@ -4082,7 +4078,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                                        ordinary_local_response_version(conn));
                 conn.keep_alive = false;
                 conn.transition_to_sending(&on_response_sent<Loop>);
-                client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+                send_terminal_response(loop, conn);
                 return;
             }
             if (conn.req_body_mode == BodyMode::ContentLength && conn.req_body_remaining > 0) {
@@ -4131,7 +4127,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
             format_static_response(conn, 200, conn.keep_alive, headers_only, response_version);
         }
         conn.transition_to_sending(&on_response_sent<Loop>);
-        client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+        send_terminal_response(loop, conn);
     }
 }
 
@@ -4527,10 +4523,12 @@ void on_jit_wait_send_sent(void* lp, Connection& conn, IoEvent ev) {
         const u32 kRemaining = wrapping_sub(range_int{kSendLen}.template to<u32>(),
                                             range_int{conn.send_progress}.template to<u32>());
         conn.transition_to_sending(&on_jit_wait_send_sent<Loop>);
-        client_send(loop,
-                    conn,
-                    conn.send_buf.data() + range_int{conn.send_progress}.template to<i64>(),
-                    kRemaining);
+        if (!client_send(loop,
+                         conn,
+                         conn.send_buf.data() + range_int{conn.send_progress}.template to<i64>(),
+                         kRemaining) &&
+            conn.fd >= 0)
+            loop->close_conn(conn);
         return;
     }
 
@@ -7961,57 +7959,44 @@ inline void strip_ws_extensions(Connection& conn) {
     u8* buf = conn.recv_slice;
     if (buf == nullptr) return;
     static constexpr char kHdr[] = "sec-websocket-extensions:";
-    static constexpr u32 kHdrLen = sizeof(kHdr) - 1;
-    // Scan ONLY the parsed header block — never the coalesced post-upgrade frame bytes a
-    // client may have packed after the request, and remove EVERY matching field (repeated
-    // HTTP header fields are legal), so the backend can't still negotiate an extension.
-    u32 limit = conn.req_header_end > 0 ? conn.req_header_end : conn.recv_buf.len();
-    if (limit > conn.recv_buf.len()) limit = conn.recv_buf.len();
-    u32 i = 0;
-    while (range_int{i}.template to<i64>() + range_int{kHdrLen}.template to<i64>() <=
-           range_int{limit}.template to<i64>()) {
+    static constexpr i64 kHdrLen = sizeof(kHdr) - 1;
+    // Restrict scanning to the parsed header; any coalesced frame is opaque.
+    const i64 total = range_int{conn.recv_buf.len()}.value();
+    i64 limit = conn.req_header_end > 0 ? range_int{conn.req_header_end}.value() : total;
+    if (limit > total) limit = total;
+    i64 length = total;
+    i64 i = 0;
+    while (i + kHdrLen <= limit) {
         bool match = true;
-        for (u32 j = 0; j < kHdrLen; j++) {
-            u8 c = buf[range_int{i}.template to<i64>() + range_int{j}.template to<i64>()];
-            c = ascii_lower(c);
-            if (c != byte_value(kHdr[j])) {
+        for (i64 j = 0; j < kHdrLen; j++) {
+            if (ascii_lower(buf[i + j]) != byte_value(kHdr[j])) {
                 match = false;
                 break;
             }
         }
         if (match) {
-            const u32 total = conn.recv_buf.len();
-            u32 line_end = i;
-            while (line_end < total && buf[line_end] != '\n') line_end++;
-            if (line_end < total) line_end++;  // include the LF
-            const u32 removed = wrapping_sub(range_int{line_end}.template to<u32>(),
-                                             range_int{i}.template to<u32>());
-            u32 tail_length = 0;
-            if (!(range_int{total} - range_int{line_end}).to(&tail_length)) return;
-            __builtin_memmove(buf + range_int{i}.template to<i64>(),
-                              buf + range_int{line_end}.template to<i64>(),
-                              tail_length);
-            conn.recv_buf.set_len(wrapping_sub(range_int{total}.template to<u32>(),
-                                               range_int{removed}.template to<u32>()));
-            limit = wrapping_sub(range_int{limit}.template to<u32>(),
-                                 range_int{removed}.template to<u32>());
-            if (conn.req_initial_send_len > i) {
+            i64 line_end = i;
+            while (line_end < limit && buf[line_end] != '\n') line_end++;
+            if (line_end == limit) return;  // never consume bytes beyond the header block
+            line_end++;                     // include the LF
+            const i64 removed = line_end - i;
+            range_int<0, __int128_t{UINT32_MAX} + 1> tail;
+            if (!tail.try_set(length - line_end)) return;
+            __builtin_memmove(buf + i, buf + line_end, tail.to_u64());
+            length -= removed;
+            conn.recv_buf.set_len(length);
+            limit -= removed;
+            if (conn.req_initial_send_len > i)
                 conn.req_initial_send_len =
-                    conn.req_initial_send_len > removed
-                        ? conn.req_initial_send_len - range_int{removed}.value()
-                        : 0;
-            }
+                    conn.req_initial_send_len > removed ? conn.req_initial_send_len - removed : 0;
             if (conn.req_header_end > i) {
-                conn.req_header_end =
-                    conn.req_header_end > removed
-                        ? wrapping_sub(range_int{conn.req_header_end}.template to<u32>(),
-                                       range_int{removed}.template to<u32>())
-                        : 0;
+                const i64 header_length = range_int{conn.req_header_end}.value() - removed;
+                if (!range_int{header_length}.to(&conn.req_header_end)) return;
             }
             continue;  // re-check at i (the next field) for duplicates
         }
-        while (i < limit && buf[i] != '\n') i++;  // skip to next line
-        i++;
+        while (i < limit && buf[i] != '\n') i++;
+        if (i < limit) i++;
     }
 }
 #endif
@@ -9899,7 +9884,7 @@ inline void reject_request_policy(Loop* loop, Connection& conn) {
     format_static_response(conn, 400, /*keep_alive=*/false, http1_request_is_head(conn));
     conn.keep_alive = false;
     conn.transition_to_sending(&on_response_sent<Loop>);
-    client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+    send_terminal_response(loop, conn);
 }
 
 template <typename Loop>
@@ -9913,7 +9898,7 @@ inline void reject_response_policy(Loop* loop, Connection& conn) {
     format_static_response(conn, 400, /*keep_alive=*/false, http1_request_is_head(conn));
     conn.keep_alive = false;
     conn.transition_to_sending(&on_response_sent<Loop>);
-    client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+    send_terminal_response(loop, conn);
 }
 
 // Keep a snapshotted request prefix pinned while pipeline_stash appends later
@@ -10082,7 +10067,7 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
             conn.keep_alive = false;
             conn.resp_status = kStatusInternalServerError;
             conn.transition_to_sending(&on_response_sent<Loop>);
-            client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+            send_terminal_response(loop, conn);
             return;
         }
     }
@@ -12051,7 +12036,8 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     conn.resp_body_sent += range_int{send_len}.template to<i64>();
     conn.upstream_send_len = send_len;
     conn.transition_to_sending(&on_response_body_sent<Loop>);
-    client_send(loop, conn, conn.upstream_recv_buf.data(), send_len);
+    if (!client_send(loop, conn, conn.upstream_recv_buf.data(), send_len) && conn.fd >= 0)
+        loop->close_conn(conn);
 }
 
 // The proxy response body is fully forwarded: release the upstream slot,
@@ -15451,7 +15437,7 @@ inline void respond_upstream_connect_failure(Loop* loop,
     }
     conn.resp_status = policy_status;
     conn.transition_to_sending(&on_response_sent<Loop>);
-    client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+    send_terminal_response(loop, conn);
 }
 
 inline bool strict_response_forbidden(Str name) {
@@ -16728,7 +16714,7 @@ inline void reject_strict_response(
     conn.resp_status = kStatusBadGateway;
     conn.upstream_keep_alive = false;
     conn.transition_to_sending(&on_response_sent<Loop>);
-    client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+    send_terminal_response(loop, conn);
 }
 
 template <typename Loop>
@@ -17004,7 +16990,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         conn.keep_alive = false;
         conn.resp_status = kStatusBadGateway;
         conn.transition_to_sending(&on_response_sent<Loop>);
-        client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+        send_terminal_response(loop, conn);
         return;
     }
 
@@ -17615,14 +17601,19 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             conn.upstream_recv_buf.reset();
             if (!abandon_strict_upstream(loop, conn)) return;
             conn.transition_to_sending(&on_proxy_response_sent<Loop>);
-            client_send(
-                loop, conn, conn.response_header_buf.data(), conn.response_header_buf.len());
+            if (!client_send(
+                    loop, conn, conn.response_header_buf.data(), conn.response_header_buf.len()) &&
+                conn.fd >= 0)
+                loop->close_conn(conn);
             return;
         }
         const bool complete = conn.resp_body_remaining == 0;
         conn.transition_to_sending(complete ? &on_proxy_response_sent<Loop>
                                             : &on_response_header_sent<Loop>);
-        client_send(loop, conn, conn.response_header_buf.data(), conn.response_header_buf.len());
+        if (!client_send(
+                loop, conn, conn.response_header_buf.data(), conn.response_header_buf.len()) &&
+            conn.fd >= 0)
+            loop->close_conn(conn);
         return;
     }
 
@@ -17720,7 +17711,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                     conn.keep_alive = false;
                     conn.resp_status = kStatusBadGateway;
                     conn.transition_to_sending(&on_response_sent<Loop>);
-                    client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+                    send_terminal_response(loop, conn);
                     return;
                 }
                 if (kChunkStatus == ChunkStatus::NeedMore || kChunkStatus == ChunkStatus::Done)
@@ -17745,7 +17736,10 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             conn.transition_to_sending(&on_proxy_response_sent<Loop>);
         else
             conn.transition_to_sending(&on_response_header_sent<Loop>);
-        client_send(loop, conn, conn.response_header_buf.data(), conn.response_header_buf.len());
+        if (!client_send(
+                loop, conn, conn.response_header_buf.data(), conn.response_header_buf.len()) &&
+            conn.fd >= 0)
+            loop->close_conn(conn);
         return;
     }
 
@@ -17802,7 +17796,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 conn.keep_alive = false;
                 conn.resp_status = kStatusBadGateway;
                 conn.transition_to_sending(&on_response_sent<Loop>);
-                client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+                send_terminal_response(loop, conn);
                 return;
             }
             if (kChunkStatus == ChunkStatus::NeedMore) break;
@@ -17908,7 +17902,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                     conn.transition_to_sending(&on_response_sent<Loop>);
                 }
                 conn.upstream_send_len = conn.upstream_recv_buf.len();
-                client_send(loop, conn, conn.send_buf.data(), conn.send_buf.len());
+                send_terminal_response(loop, conn);
                 return;
             }
         }
@@ -17948,10 +17942,14 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
 
     if (body_complete) {
         conn.transition_to_sending(&on_proxy_response_sent<Loop>);
-        client_send(loop, conn, conn.upstream_recv_buf.data(), initial_send_len);
+        if (!client_send(loop, conn, conn.upstream_recv_buf.data(), initial_send_len) &&
+            conn.fd >= 0)
+            loop->close_conn(conn);
     } else {
         conn.transition_to_sending(&on_response_header_sent<Loop>);
-        client_send(loop, conn, conn.upstream_recv_buf.data(), initial_send_len);
+        if (!client_send(loop, conn, conn.upstream_recv_buf.data(), initial_send_len) &&
+            conn.fd >= 0)
+            loop->close_conn(conn);
     }
 }
 

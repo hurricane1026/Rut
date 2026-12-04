@@ -613,3 +613,61 @@ TEST(websocket_upgrade_admission, validated_101_pending_send_close_retires_owned
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
+
+TEST(websocket_upgrade_admission, strip_extensions_preserves_coalesced_frame_and_lengths) {
+    SmallLoop loop;
+    loop.setup();
+    Connection* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    static constexpr char kHeader[] =
+        "GET / HTTP/1.1\r\nHost: test\r\nSec-WebSocket-Extensions: one\r\n"
+        "sEc-WebSocket-Extensions: two\r\nOther: kept\r\n\r\n";
+    static constexpr char kExpected[] = "GET / HTTP/1.1\r\nHost: test\r\nOther: kept\r\n\r\n";
+    static constexpr char kFrame[] = "\x81\x1aSec-WebSocket-Extensions: payload";
+    REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kHeader), sizeof(kHeader) - 1),
+               sizeof(kHeader) - 1);
+    REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kFrame), sizeof(kFrame) - 1),
+               sizeof(kFrame) - 1);
+    conn->req_header_end = sizeof(kHeader) - 1;
+    conn->req_initial_send_len = sizeof(kHeader) + sizeof(kFrame) - 2;
+    strip_ws_extensions(*conn);
+    CHECK_EQ(conn->req_header_end, sizeof(kExpected) - 1);
+    CHECK_EQ(conn->recv_buf.len(), sizeof(kExpected) + sizeof(kFrame) - 2);
+    CHECK_EQ(conn->req_initial_send_len, sizeof(kExpected) + sizeof(kFrame) - 2);
+    CHECK(memcmp(conn->recv_buf.data(), kExpected, sizeof(kExpected) - 1) == 0);
+    CHECK(memcmp(conn->recv_buf.data() + sizeof(kExpected) - 1, kFrame, sizeof(kFrame) - 1) == 0);
+}
+
+TEST(websocket_upgrade_admission, strip_extensions_never_consumes_beyond_header_limit) {
+    SmallLoop loop;
+    loop.setup();
+    Connection* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    static constexpr char kBytes[] =
+        "Sec-WebSocket-Extensions: partial"
+        "\nopaque frame";
+    constexpr i64 kHeader = sizeof("Sec-WebSocket-Extensions: partial") - 1;
+    REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kBytes), sizeof(kBytes) - 1),
+               sizeof(kBytes) - 1);
+    conn->req_header_end = kHeader;
+    strip_ws_extensions(*conn);
+    CHECK_EQ(conn->req_header_end, kHeader);
+    CHECK_EQ(conn->recv_buf.len(), sizeof(kBytes) - 1);
+    CHECK(memcmp(conn->recv_buf.data(), kBytes, sizeof(kBytes) - 1) == 0);
+}
+
+TEST(websocket_upgrade_admission, request_policy_rejection_closes_after_send_failure) {
+    for (bool backend_closes : {false, true}) {
+        SmallLoop loop;
+        loop.setup();
+        loop.backend.fail_send = true;
+        loop.close_on_failed_send = backend_closes;
+        Connection* conn = loop.alloc_conn();
+        REQUIRE(conn != nullptr);
+        conn->fd = 123;
+        reject_request_policy(&loop, *conn);
+        CHECK_EQ(loop.send_submit_attempts, 1u);
+        CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
+        CHECK_EQ(conn->fd, -1);
+    }
+}

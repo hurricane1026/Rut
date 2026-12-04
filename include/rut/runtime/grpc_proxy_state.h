@@ -135,7 +135,7 @@ private:
 public:
     [[nodiscard]] bool read_cursor(Slot* out) const { return out && out->try_set(cursor); }
     void set_cursor(Slot value) { cursor = value.value(); }
-    u32 control_len;
+    i64 control_len;
     u32 pending_cancel_count;
     // At most 64 header-sent streams can be awaiting cancellation.
     u32 pending_cancels[64];
@@ -158,7 +158,8 @@ public:
         tls_verified = false;
         for (auto& stream : streams) stream = nullptr;
         pool_next = nullptr;
-        active = control_len = pending_cancel_count = 0;
+        active = pending_cancel_count = 0;
+        control_len = 0;
         set_cursor(Slot{});
         connected_at_us = idle_since_us = timer_deadline_us = 0;
         upstream = connecting = busy = preface_sent = session_failure_recorded = false;

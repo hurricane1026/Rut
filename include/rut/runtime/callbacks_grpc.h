@@ -961,7 +961,8 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
     auto& h = *conn.h2;
     auto& g = h.grpc;
     if (g.connecting || conn.on_send || g.busy) return;
-    if (h.recv_credit_failed) {
+    if (h.recv_credit_failed || g.control_len < 0 ||
+        g.control_len > range_constant<sizeof(g.control)>().value()) {
         loop->close_conn(conn);
         return;
     }
@@ -975,27 +976,25 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
                 range_int{g.control_len}.template to<i64>() >=
             26) {
         i64 written = 0;
-        const auto result =
-            h.process(nullptr,
-                      0,
-                      g.control + range_int{g.control_len}.template to<i64>(),
-                      (range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{} -
-                       range_int{g.control_len})
-                          .value(),
-                      &written);
+        const auto result = h.process(nullptr,
+                                      0,
+                                      g.control + range_int{g.control_len}.template to<i64>(),
+                                      range_constant<sizeof(g.control)>().value() - g.control_len,
+                                      &written);
         if (result.close) {
             g.busy = false;
             loop->close_conn(conn);
             return;
         }
-        if (!range_int{range_int{g.control_len}.value() + written}.to(&g.control_len)) {
+        if (written < 0 || written > range_constant<sizeof(g.control)>().value() - g.control_len) {
             g.busy = false;
             loop->close_conn(conn);
             return;
         }
+        g.control_len += written;
     }
     u8* out = conn.send_buf.write_ptr();
-    u32 n = 0;
+    i64 n = 0;
     if (!g.preface_sent) {
         __builtin_memcpy(out, kClientPreface, kClientPrefaceLen);
         const auto settings_len = write_settings_frame(
@@ -1181,19 +1180,22 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
             downstreams[downstream_count++] = {
                 x->downstream, x->downstream->h2, x->downstream->handler_gen};
     }
-    const auto result =
-        h.process(conn.recv_buf.data(),
-                  conn.recv_buf.len(),
-                  g.control + range_int{g.control_len}.template to<i64>(),
-                  (range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{} -
-                   range_int{g.control_len})
-                      .value(),
-                  &written);
-    if (!range_int{range_int{g.control_len}.value() + written}.to(&g.control_len)) {
+    if (g.control_len < 0 || g.control_len > range_constant<sizeof(g.control)>().value()) {
         g.busy = false;
         loop->close_conn(conn);
         return;
     }
+    const auto result = h.process(conn.recv_buf.data(),
+                                  conn.recv_buf.len(),
+                                  g.control + range_int{g.control_len}.template to<i64>(),
+                                  range_constant<sizeof(g.control)>().value() - g.control_len,
+                                  &written);
+    if (written < 0 || written > range_constant<sizeof(g.control)>().value() - g.control_len) {
+        g.busy = false;
+        loop->close_conn(conn);
+        return;
+    }
+    g.control_len += written;
     grpc_flush_pending_cancels(h);
     if (result.consumed > conn.recv_buf.len()) {
         g.busy = false;

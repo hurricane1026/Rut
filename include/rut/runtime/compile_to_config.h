@@ -559,7 +559,9 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         return false;
     for (u32 i = 0; i < mod.header_set_count; i++) {
         const auto& ref = mod.header_sets[i];
-        if (u32{ref.offset} + ref.count > mod.header_pool_used) return false;
+        if ((range_int{ref.offset} + range_int{ref.count}).value() >
+            range_int{mod.header_pool_used}.value())
+            return false;
         if (ref.count > RouteConfig::kMaxHeadersPerSet) return false;
     }
 

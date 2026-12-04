@@ -249,7 +249,7 @@ void h1_tls_sent(void* lp, Connection& transport, IoEvent ev) {
 }
 
 template <typename Loop>
-bool h1_tls_send(Loop* loop, Connection& owner, const u8* bytes, i64 length) {
+[[nodiscard]] bool h1_tls_send(Loop* loop, Connection& owner, const u8* bytes, i64 length) {
     auto* state = owner.h1_tls_upstream;
     if (!state || !state->ready || length <= 0) return false;
     auto& transport = *state->transport;

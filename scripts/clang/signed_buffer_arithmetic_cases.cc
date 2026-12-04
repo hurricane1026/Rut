@@ -122,3 +122,8 @@ void unrelated_send(unrelated::SendLoop* loop, char* conn, const char* data, i64
     if (!rut::range_int{length - next}.to(&value) ||
         !loop->submit_send(conn, data, value)) {}
 }
+
+void wrapped_set_length(rut::SliceBuffer* buffer, Bytes total, Bytes removed) {
+    buffer->set_len(rut::wrapping_sub(rut::range_int{total}.to<Bytes>(),  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+                                     rut::range_int{removed}.to<Bytes>()));
+}
