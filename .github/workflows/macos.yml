@@ -10,7 +10,8 @@ on:
 jobs:
   kqueue:
     runs-on: macos-latest
-    timeout-minutes: 30
+    # This job builds and tests both the JIT and no-JIT configurations from scratch.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
