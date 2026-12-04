@@ -24942,9 +24942,170 @@ TEST(jit, json_helper_owned_strings_survive_workspace_reuse) {
     pool.destroy();
 }
 
+TEST(jit, json_helper_retains_large_outputs_in_request_bulk_storage) {
+    struct LimitsRestore {
+        json::Limits previous;
+        ~LimitsRestore() { json::set_global_limits(previous); }
+    } restore{json::global_limits()};
+
+    constexpr i64 kMaxResultBytes = SlicePool::kBulkSliceSize - SliceArena::Block::kHeaderSize;
+    char input[kMaxResultBytes + 2];
+    constexpr i64 kLargeResultBytes = 20000;
+    char large_input[kLargeResultBytes];
+    large_input[0] = '"';
+    __builtin_memset(large_input + 1, 'x', kLargeResultBytes - 2);
+    large_input[kLargeResultBytes - 1] = '"';
+
+    SlicePool pool;
+    REQUIRE(pool.init(8, 0, SlicePool::kMaxCachedSlices, 1));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
+    u8 has = 0;
+    const char* ptr = nullptr;
+    i64 len = 0;
+    i64 number = 0;
+    json::set_global_limits(json::Limits{32768, json::kMaxNodes, json::kMaxDepth});
+    rut_helper_json(nullptr,
+                    &arena,
+                    std::to_underlying(json::Op::Stringify),
+                    large_input,
+                    kLargeResultBytes,
+                    nullptr,
+                    0,
+                    nullptr,
+                    0,
+                    0,
+                    &has,
+                    &ptr,
+                    &len,
+                    &number);
+    REQUIRE(has);
+    CHECK_EQ(len, kLargeResultBytes);
+    CHECK((Str{ptr, len}.eq({large_input, kLargeResultBytes})));
+    REQUIRE(arena.current != nullptr);
+    CHECK(pool.is_bulk(reinterpret_cast<const u8*>(arena.current)));
+    CHECK_EQ(pool.study_bulk_borrowed, 1u);
+    arena.reset();
+    CHECK_EQ(pool.study_bulk_borrowed, 0u);
+
+    json::set_global_limits(json::Limits{kMaxResultBytes + 1, json::kMaxNodes, json::kMaxDepth});
+    input[0] = '"';
+    __builtin_memset(input + 1, 'x', kMaxResultBytes - 2);
+    input[kMaxResultBytes - 1] = '"';
+    rut_helper_json(nullptr,
+                    &arena,
+                    std::to_underlying(json::Op::Stringify),
+                    input,
+                    kMaxResultBytes,
+                    nullptr,
+                    0,
+                    nullptr,
+                    0,
+                    0,
+                    &has,
+                    &ptr,
+                    &len,
+                    &number);
+    REQUIRE(has);
+    CHECK_EQ(len, kMaxResultBytes);
+    CHECK((Str{ptr, len}.eq({input, kMaxResultBytes})));
+    REQUIRE(arena.current != nullptr);
+    CHECK(pool.is_bulk(reinterpret_cast<const u8*>(arena.current)));
+    CHECK_EQ(pool.study_bulk_borrowed, 1u);
+
+    arena.reset();
+    CHECK_EQ(pool.study_bulk_borrowed, 0u);
+    REQUIRE(arena.current != nullptr);
+    CHECK(arena.current->prev == nullptr);
+
+    __builtin_memset(input + 1, 'x', kMaxResultBytes - 1);
+    input[kMaxResultBytes] = '"';
+    rut_helper_json(nullptr,
+                    &arena,
+                    std::to_underlying(json::Op::Parse),
+                    input,
+                    kMaxResultBytes + 1,
+                    nullptr,
+                    0,
+                    nullptr,
+                    0,
+                    0,
+                    &has,
+                    &ptr,
+                    &len,
+                    &number);
+    REQUIRE(has);
+    CHECK_EQ(len, kMaxResultBytes + 1);
+    rut_helper_json(nullptr,
+                    &arena,
+                    std::to_underlying(json::Op::Stringify),
+                    input,
+                    kMaxResultBytes + 1,
+                    nullptr,
+                    0,
+                    nullptr,
+                    0,
+                    0,
+                    &has,
+                    &ptr,
+                    &len,
+                    &number);
+    CHECK_EQ(has, 0u);
+    CHECK(ptr == nullptr);
+    CHECK_EQ(len, 0);
+
+    SlicePool no_bulk_pool;
+    REQUIRE(no_bulk_pool.init(4));
+    SliceArena no_bulk_arena;
+    REQUIRE(no_bulk_arena.init(&no_bulk_pool));
+    rut_helper_json(nullptr,
+                    &no_bulk_arena,
+                    std::to_underlying(json::Op::Stringify),
+                    large_input,
+                    kLargeResultBytes,
+                    nullptr,
+                    0,
+                    nullptr,
+                    0,
+                    0,
+                    &has,
+                    &ptr,
+                    &len,
+                    &number);
+    CHECK_EQ(has, 0u);
+    CHECK(ptr == nullptr);
+    CHECK_EQ(no_bulk_pool.study_bulk_borrowed, 0u);
+    CHECK_EQ(no_bulk_arena.space_used(), 0u);
+    no_bulk_arena.destroy();
+    no_bulk_pool.destroy();
+
+    __builtin_memset(input + 1, 'x', kMaxResultBytes - 2);
+    input[kMaxResultBytes - 1] = '"';
+    rut_helper_json(nullptr,
+                    &arena,
+                    std::to_underlying(json::Op::Stringify),
+                    input,
+                    kMaxResultBytes,
+                    nullptr,
+                    0,
+                    nullptr,
+                    0,
+                    0,
+                    &has,
+                    &ptr,
+                    &len,
+                    &number);
+    REQUIRE(has);
+    CHECK_EQ(pool.study_bulk_borrowed, 1u);
+    arena.destroy();
+    CHECK_EQ(pool.study_bulk_borrowed, 0u);
+    CHECK_FALSE(arena.backend.allow_bulk);
+    pool.destroy();
+}
+
 TEST(jit, json_helper_rejects_combined_depth_and_request_budget_overflow) {
     SlicePool pool;
-    REQUIRE(pool.init(128));
+    REQUIRE(pool.init(128, 0, SlicePool::kMaxCachedSlices, 1));
     SliceArena arena;
     REQUIRE(arena.init(&pool));
     u8 has = 1;

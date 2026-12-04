@@ -1781,8 +1781,13 @@ route GET "/ws" {
 // Ordinary optional JSON APIs include parse/get/at, scalar/kind/count/keys,
 // exact numberText, stringify, member/set/remove/append, value construction and
 // concrete struct decoding. Runtime RFC 6901 pointers and independent Json values
-// are supported. JSON keeps its 8192-byte / 2048-node / depth-64 parser limits.
+// are supported. Default parser limits are 8192 bytes / 2048 nodes / depth 64;
+// configured input/parser limits remain separate from retained output storage.
 // Locals preserve decoded/edited values across later JSON operations in the callback.
+// Copied results share a 256 KiB request budget. One copied result is limited to
+// 262,112 bytes (one 256 KiB pool block minus the 32-byte arena header, already
+// 8-byte aligned).
+// Exceeding either output bound returns nil.
 func messageLabel(_ message: WebSocketMessage) -> str {
     guard let document = json.parse(message.text) else { nil }
     guard let name = json.string(document) else { nil }

@@ -93,13 +93,15 @@ struct MmapBackend {
 
 struct SlicePoolBackend {
     SlicePool* pool = nullptr;
+    bool allow_bulk = false;
 
     core::Expected<void, Error> init(SlicePool* p) {
         pool = p;
         return {};
     }
 
-    // Acquire a 16KB slice from the pool. `needed` must fit in one slice.
+    // Acquire a pool slice. Bulk blocks are opt-in for request-owned retained
+    // outputs; ordinary runtime arenas keep their existing 16KB behavior.
     [[nodiscard]] u8* acquire(i64 needed, i64* out_size);
     template <typename Size>
         requires(__is_same(Size, u64))
@@ -201,6 +203,7 @@ public:
     core::Expected<void, Error> init(Args&&... args) {
         accounting_.value_ = {};
         current = nullptr;
+        if constexpr (__is_same(Backend, SlicePoolBackend)) backend.allow_bulk = false;
         auto r = backend.init(std::forward<Args>(args)...);
         if (!r) return r;
         constexpr auto kHeader = range_constant<Block::kHeaderSize>();
@@ -273,7 +276,8 @@ public:
         return alloc_array_aligned<T>(admitted);
     }
 
-    // Free all blocks except first, reset pointer. O(blocks).
+    // Free all blocks except first, reset pointer. O(blocks); releases both
+    // ordinary and bulk pool blocks as appropriate.
     void reset() {
         if (!current) return;
         while (current->prev) {
@@ -295,6 +299,7 @@ public:
         }
         current = nullptr;
         accounting_.value_ = {};
+        if constexpr (__is_same(Backend, SlicePoolBackend)) backend.allow_bulk = false;
     }
 
     // Valid usage is below the allocated total because each block includes a header.
@@ -379,7 +384,8 @@ private:
         if constexpr (kBoundedBacking) {
             // Live mmap blocks occupy disjoint VA on supported targets (at most
             // 2^56 bytes); a SlicePool has at most UINT32_MAX unique 16 KiB
-            // loans. This requires exclusive ownership: callers must not
+            // loans plus kMaxBulkSlices bulk loans. This requires exclusive
+            // ownership: callers must not
             // copy an active Arena, modify block links/sizes, or release its
             // backing blocks independently while they are live.
             const auto next_total = accounting_.value_ + block_size;
@@ -403,7 +409,7 @@ private:
 
 // ── Type Aliases ───────────────────────────────────────────────────
 // MmapArena  — compiler/offline use (mmap-backed, variable-size blocks)
-// SliceArena — runtime hot path (SlicePool-backed, 16KB fixed blocks)
+// SliceArena — runtime hot path (SlicePool-backed, 16KB blocks and opt-in bulk blocks)
 
 using MmapArena = Arena<MmapBackend>;
 using SliceArena = Arena<SlicePoolBackend>;

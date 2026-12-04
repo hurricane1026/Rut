@@ -5120,7 +5120,9 @@ uuid()                        // implemented: str? — RFC 9562 UUID v4
 // A failure or short read publishes no result; no time/PID/counter fallback.
 // Results are 36 lowercase ASCII bytes with 122 random bits, stored in the
 // existing request SliceArena. UUID and JSON share a 256 KiB used-byte budget;
-// UUID charges 40 bytes including 8-byte alignment, and fails if the pool is full.
+// UUID charges 40 bytes including 8-byte alignment. A copied JSON result can
+// use a bulk pool block up to 262,112 bytes (256 KiB minus the 32-byte arena
+// header); configured JSON input/parser limits remain independent of this bound.
 // Views survive until request retirement/reset; no thread-local output buffer.
 // Each direct route-let call is fresh; references retain that local's value.
 // No constant folding. User bindings/functions named uuid shadow the builtin.

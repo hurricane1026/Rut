@@ -3981,9 +3981,14 @@ extern "C" void rut_helper_json(void* conn,
         }
         if (arena == nullptr) return;
         // A request cannot retain unbounded intermediate JSON results.
-        range_int<0, 262145> writer_size;
+        constexpr i64 kMaxJsonResultBytes =
+            SlicePool::kBulkSliceSize - SliceArena::Block::kHeaderSize;
+        range_int<0, __int128_t{kMaxJsonResultBytes} + 1> writer_size;
         if (!writer_size.try_set(writer.len) || arena->space_used() > 262144 - writer_size.to_u64())
             return;
+        // Large retained JSON values can use one request-owned bulk pool block.
+        // Keep the per-result bound below its usable payload after the Arena header.
+        arena->backend.allow_bulk = true;
         // Allocate a byte even for empty strings so nullptr remains failure.
         const u32 allocation_size = writer.len ? writer_size.to<u32>() : 1;
         void* raw_storage = arena->alloc(allocation_size);
