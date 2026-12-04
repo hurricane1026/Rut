@@ -540,11 +540,12 @@ bool request_upgrade_value_is_valid(Str value, bool* offers_websocket) {
                                           i64 header_len,
                                           i64 total_len,
                                           Str required_subprotocol) {
+    range_int<1, __int128_t{SlicePool::kSliceSize} + 1> required_len;
     if (request == nullptr || header_len > total_len || header_len < 4 ||
-        total_len > SlicePool::kSliceSize || !ws_valid_subprotocol(required_subprotocol))
+        total_len > SlicePool::kSliceSize ||
+        !required_len.try_set(required_subprotocol.len.value()) ||
+        !ws_valid_subprotocol(required_subprotocol))
         return 0;
-    u32 required_len = 0;
-    if (!range_int(required_subprotocol.len.value()).to(&required_len)) return 0;
     const Str headers{reinterpret_cast<const char*>(request), header_len};
     range_int<4, __int128_t{SlicePool::kSliceSize} + 1> bounded_header;
     if (!bounded_header.try_set(header_len)) return 0;
@@ -581,13 +582,12 @@ bool request_upgrade_value_is_valid(Str value, bool* offers_websocket) {
             if (!selected && contains) {
                 static constexpr char kHeader[] = "Sec-WebSocket-Protocol:";
                 constexpr i64 kHeaderBytes = sizeof(kHeader) - 1;
-                const auto length =
-                    range_int<kHeaderBytes + 2, kHeaderBytes + 3>{} + range_int{required_len};
+                const auto length = range_int<kHeaderBytes + 2, kHeaderBytes + 3>{} + required_len;
                 if (length.value() > next_value - read) return 0;
                 __builtin_memcpy(request + write, kHeader, sizeof(kHeader) - 1);
                 write += kHeaderBytes;
-                __builtin_memcpy(request + write, required_subprotocol.ptr, required_len);
-                write += range_int{required_subprotocol.len.value()}.template to<i64>();
+                __builtin_memcpy(request + write, required_subprotocol.ptr, required_len.to_u64());
+                write += required_len.value();
                 request[write] = '\r';
                 ++write;
                 request[write] = '\n';
