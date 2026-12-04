@@ -298,12 +298,16 @@ bool KqueueBackend::arm_send(u32 id, SendState& state) {
 // may coexist with EOF, and a half-closed peer may still receive our response.
 i32 KqueueBackend::flush_send(SendState& state, SSL* ssl) {
     while (state.remaining) {
+        range_int<0, __int128_t{INT32_MAX} + 1> remaining;
+        int tls_length = 0;
+        if (!remaining.try_set(state.remaining) || !remaining.try_to_signed(&tls_length))
+            return -EOVERFLOW;
         ssize_t written;
         errno = 0;
         if (state.tls) {
             if (!ssl) return -EINVAL;
             ERR_clear_error();
-            written = SSL_write(ssl, state.src + state.offset, static_cast<int>(state.remaining));
+            written = SSL_write(ssl, state.src + range_int{state.offset}.index(), tls_length);
             if (written <= 0) {
                 const int error = SSL_get_error(ssl, static_cast<int>(written));
                 if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE) {
@@ -314,16 +318,23 @@ i32 KqueueBackend::flush_send(SendState& state, SSL* ssl) {
                 return tls_error(ssl, static_cast<int>(written));
             }
         } else {
-            written =
-                send(state.fd, state.src + state.offset, state.remaining, platform::kSendFlags);
+            written = send(state.fd,
+                           state.src + range_int{state.offset}.index(),
+                           remaining.to_u64(),
+                           platform::kSendFlags);
             if (written < 0 && errno == EINTR) continue;
             if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return kWouldBlock;
             if (written <= 0) return written == 0 ? -EPIPE : -errno;
         }
-        state.offset += static_cast<u32>(written);
-        state.remaining -= static_cast<u32>(written);
+        range_int<1, __int128_t{INT32_MAX} + 1> completed;
+        if (!completed.try_set(written) ||
+            !advance_send_bytes(
+                &state.offset, &state.remaining, completed.to<decltype(state.remaining)>()))
+            return -EOVERFLOW;
     }
-    return static_cast<i32>(state.offset);
+    decltype(IoEvent::result) result = 0;
+    if (!range_int{state.offset}.to(&result)) return -EOVERFLOW;
+    return result;
 }
 
 bool KqueueBackend::finish_send(u32 id, SendState& state, SSL* ssl, IoEvent& event) {
