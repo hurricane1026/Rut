@@ -2991,27 +2991,36 @@ static bool impl_matches_binding(const HirModule& mod,
     return mod.structs[binding.struct_index].template_struct_index == impl.struct_index;
 }
 
-static void fill_binding_from_struct_instance_arg(GenericBinding* binding,
-                                                  const HirStruct& st,
-                                                  u32 arg_index) {
+[[nodiscard]] static bool fill_binding_from_struct_instance_arg(GenericBinding* binding,
+                                                                const HirStruct& st,
+                                                                i64 arg_index) {
+    range_int<0, range_constant<HirStruct::kMaxTypeParams>().value()> index;
+    if (!index.try_set(arg_index) || arg_index >= st.instance_type_arg_count) return false;
+    range_int<0, range_constant<kMaxTupleSlots>().value() + 1> tuple_count;
+    if (st.instance_type_args[index.index()] == HirTypeKind::Tuple &&
+        !tuple_count.try_set(st.instance_tuple_lens[index.index()]))
+        return false;
+
     binding->bound = true;
-    binding->type = st.instance_type_args[arg_index];
+    binding->type = st.instance_type_args[index.index()];
     binding->generic_index = binding->type == HirTypeKind::Generic
-                                 ? st.instance_generic_indices[arg_index]
+                                 ? st.instance_generic_indices[index.index()]
                                  : 0xffffffffu;
     binding->variant_index = binding->type == HirTypeKind::Variant
-                                 ? st.instance_variant_indices[arg_index]
+                                 ? st.instance_variant_indices[index.index()]
                                  : 0xffffffffu;
-    binding->struct_index =
-        binding->type == HirTypeKind::Struct ? st.instance_struct_indices[arg_index] : 0xffffffffu;
-    binding->shape_index = st.instance_shape_indices[arg_index];
+    binding->struct_index = binding->type == HirTypeKind::Struct
+                                ? st.instance_struct_indices[index.index()]
+                                : 0xffffffffu;
+    binding->shape_index = st.instance_shape_indices[index.index()];
     binding->tuple_len =
-        binding->type == HirTypeKind::Tuple ? st.instance_tuple_lens[arg_index] : 0;
-    for (u32 ti = 0; ti < binding->tuple_len; ti++) {
-        binding->tuple_types[ti] = st.instance_tuple_types[arg_index][ti];
-        binding->tuple_variant_indices[ti] = st.instance_tuple_variant_indices[arg_index][ti];
-        binding->tuple_struct_indices[ti] = st.instance_tuple_struct_indices[arg_index][ti];
+        binding->type == HirTypeKind::Tuple ? st.instance_tuple_lens[index.index()] : 0;
+    for (i64 ti = 0; ti < tuple_count.value(); ti++) {
+        binding->tuple_types[ti] = st.instance_tuple_types[index.index()][ti];
+        binding->tuple_variant_indices[ti] = st.instance_tuple_variant_indices[index.index()][ti];
+        binding->tuple_struct_indices[ti] = st.instance_tuple_struct_indices[index.index()][ti];
     }
+    return true;
 }
 
 static void apply_binding_metadata_to_expr(HirExpr* out, const GenericBinding& binding) {
@@ -3137,8 +3146,12 @@ static bool resolve_associated_binding_expr(HirExpr* out,
                 const auto& concrete = mod.structs[binding.struct_index];
                 if (concrete.template_struct_index == impl.struct_index) {
                     GenericBinding impl_bindings[HirStruct::kMaxTypeParams]{};
-                    for (u32 bi = 0; bi < concrete.instance_type_arg_count; bi++)
-                        fill_binding_from_struct_instance_arg(&impl_bindings[bi], concrete, bi);
+                    range_int<0, range_constant<HirStruct::kMaxTypeParams>().value() + 1> count;
+                    if (!count.try_set(concrete.instance_type_arg_count)) return false;
+                    for (i64 bi = 0; bi < count.value(); bi++)
+                        if (!fill_binding_from_struct_instance_arg(
+                                &impl_bindings[bi], concrete, bi))
+                            return false;
                     if (assoc->type == HirTypeKind::Generic &&
                         assoc->generic_index < concrete.instance_type_arg_count) {
                         apply_binding_metadata_to_expr(&candidate,
@@ -3200,8 +3213,11 @@ static bool resolve_alias_associated_binding(GenericBinding* out,
             const auto& concrete = mod.structs[binding.struct_index];
             if (concrete.template_struct_index == impl.struct_index) {
                 GenericBinding impl_bindings[HirStruct::kMaxTypeParams]{};
-                for (u32 bi = 0; bi < concrete.instance_type_arg_count; bi++)
-                    fill_binding_from_struct_instance_arg(&impl_bindings[bi], concrete, bi);
+                range_int<0, range_constant<HirStruct::kMaxTypeParams>().value() + 1> count;
+                if (!count.try_set(concrete.instance_type_arg_count)) return false;
+                for (i64 bi = 0; bi < count.value(); bi++)
+                    if (!fill_binding_from_struct_instance_arg(&impl_bindings[bi], concrete, bi))
+                        return false;
                 if (assoc->type == HirTypeKind::Generic &&
                     assoc->generic_index < concrete.instance_type_arg_count) {
                     apply_binding_metadata_to_expr(&resolved, impl_bindings[assoc->generic_index]);
