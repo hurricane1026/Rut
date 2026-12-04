@@ -120,13 +120,13 @@ private:
     u8 query_[272]{};
     u32 query_length_ = 0;
     char dns_out_[274]{};
-    u32 dns_out_len_ = 0;
-    u32 dns_out_sent_ = 0;
+    i64 dns_out_len_ = 0;
+    i64 dns_out_sent_ = 0;
     u8 dns_length_[2]{};
-    u32 dns_length_have_ = 0;
+    i64 dns_length_have_ = 0;
     char dns_in_[4096]{};
-    u32 dns_in_len_ = 0;
-    u32 dns_in_expected_ = 0;
+    i64 dns_in_len_ = 0;
+    i64 dns_in_expected_ = 0;
     u64 started_ = 0;
     u32 timeout_ = 0;
     JwksDnsAddresses addresses_{};

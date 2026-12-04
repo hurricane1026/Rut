@@ -528,11 +528,10 @@ enum class DnsTransfer : u8 { Blocked, Partial, Complete, Error };
 
 template <bool Write, typename Byte, size_t Capacity>
 [[nodiscard]] DnsTransfer dns_transfer(
-    int fd, SSL* ssl, Byte (&buffer)[Capacity], u32 target, u32* offset) {
+    int fd, SSL* ssl, Byte (&buffer)[Capacity], i64 target, i64* offset) {
     using Count = range_int<0, Capacity + 1>;
-    Count limit, remaining;
-    const auto cursor = range_int{*offset};
-    if (!limit.try_set(target)) return DnsTransfer::Error;
+    Count limit, remaining, cursor;
+    if (!offset || !limit.try_set(target) || !cursor.try_set(*offset)) return DnsTransfer::Error;
     const i64 remaining_value = (limit - cursor).value();
     if (remaining_value < 0 || remaining_value > limit || !remaining.try_set(remaining_value) ||
         remaining.value() == 0)
@@ -561,7 +560,7 @@ template <bool Write, typename Byte, size_t Capacity>
         return DnsTransfer::Error;
     const i64 end_value = (cursor + bytes).value();
     if (end_value < 0 || end_value > limit || !end.try_set(end_value)) return DnsTransfer::Error;
-    *offset = end.template to<u32>();
+    *offset = end.value();
     return end.value() == limit.value() ? DnsTransfer::Complete : DnsTransfer::Partial;
 }
 }  // namespace
@@ -987,7 +986,7 @@ bool JwksFetch::send_dns_query(bool aaaa, u64 now) {
     if (kConnected != 0 && errno != EINPROGRESS) return fail();
     const auto out_length = query_size + range_int<2, 3>{};
     static_assert(sizeof(query_) + 2 == sizeof(dns_out_));
-    dns_out_len_ = out_length.to<u32>();
+    dns_out_len_ = out_length.value();
     auto* frame = reinterpret_cast<u8*>(dns_out_);
     frame[0] = query_size.divided_by<256>().to<u8>();
     frame[1] = bounded_remainder<256>(query_size.to_u64()).to<u8>();
@@ -1063,7 +1062,7 @@ bool JwksFetch::advance_dns_stream(u64 now) {
             if (status == DnsTransfer::Error) return false;
             if (status == DnsTransfer::Blocked) return true;
             if (status == DnsTransfer::Partial) continue;
-            const u32 expected = range_int{read16(dns_length_)}.to<u32>();
+            const i64 expected = range_int{read16(dns_length_)}.value();
             if (expected < 12 || expected > sizeof(dns_in_)) return false;
             dns_in_expected_ = expected;
             dns_in_len_ = 0;
@@ -1076,7 +1075,9 @@ bool JwksFetch::advance_dns_stream(u64 now) {
         if (status == DnsTransfer::Blocked) return true;
         if (status == DnsTransfer::Partial) continue;
         JwksDnsAddresses result;
-        if (!jwks_dns_answer({dns_in_, dns_in_len_},
+        range_int<0, sizeof(dns_in_) + 1> body_length;
+        if (!body_length.try_set(dns_in_len_) ||
+            !jwks_dns_answer({dns_in_, body_length},
                              {reinterpret_cast<const char*>(query_), query_length_},
                              configuration_,
                              result))
