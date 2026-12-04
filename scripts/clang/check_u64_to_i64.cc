@@ -12,6 +12,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Config/llvm-config.h"
 #include "llvm/Support/MD5.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
@@ -2027,6 +2028,32 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
     const TypedefNameDecl* enclosing_alias = nullptr;
     using Aliases = llvm::SmallVector<const TypedefNameDecl*, 4>;
 
+    struct MemberTemplate {
+        const ClassTemplateSpecializationDecl* owner;
+        TemplateSpecializationTypeLoc qualifier;
+
+        QualType written_type(const SubstTemplateTypeParmType& parameter) const {
+            unsigned index = parameter.getIndex();
+            if (const auto pack_index = parameter.getPackIndex()) {
+                const auto& args = owner->getTemplateArgs();
+                if (index >= args.size()) return {};
+                const auto& pack = args.get(index);
+                if (pack.getKind() != TemplateArgument::Pack || *pack_index >= pack.pack_size())
+                    return {};
+                index += pack.pack_size() - 1 - *pack_index;
+            }
+            if (index < qualifier.getNumArgs()) {
+                const auto argument = qualifier.getArgLoc(index).getArgument();
+                if (argument.getKind() == TemplateArgument::Type) return argument.getAsType();
+            } else if (const auto* replaced = parameter.getReplacedParameter();
+                       replaced && replaced->hasDefaultArgument()) {
+                const auto& argument = replaced->getDefaultArgument().getArgument();
+                if (argument.getKind() == TemplateArgument::Type) return argument.getAsType();
+            }
+            return {};
+        }
+    };
+
     bool audit_location(SourceLocation loc) const {
         if (loc.isInvalid()) return false;
         const auto& source = context.getSourceManager();
@@ -2086,9 +2113,24 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
                !suffix.drop_front(category.size()).trim().empty();
     }
 
-    bool has_unmarked_u32(QualType type, Aliases& aliases) const {
+    bool has_unmarked_u32(QualType type,
+                          Aliases& aliases,
+                          const MemberTemplate* member = nullptr) const {
+        bool substituted = !member;
         while (!type.isNull() && !type->isDependentType()) {
             type = type.getLocalUnqualifiedType();
+            if (member) {
+                const auto* arg = dyn_cast<SubstTemplateTypeParmType>(type.getTypePtr());
+                if (arg && arg->getAssociatedDecl() == member->owner) {
+                    substituted = true;
+                    const auto written = member->written_type(*arg);
+                    if (!written.isNull() && !written->isDependentType() &&
+                        context.hasSameType(written, arg->getReplacementType())) {
+                        type = written;
+                        continue;
+                    }
+                }
+            }
             if (const auto* alias = dyn_cast<TypedefType>(type.getTypePtr())) {
                 if (type->isUnsignedIntegerType() && context.getIntWidth(type) == 32 &&
                     abi_or_protocol_alias(*alias->getDecl()))
@@ -2105,7 +2147,7 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
             } else if (const auto* array = dyn_cast<ArrayType>(type.getTypePtr())) {
                 type = array->getElementType();
             } else {
-                return type->isUnsignedIntegerType() && !type->isBooleanType() &&
+                return substituted && type->isUnsignedIntegerType() && !type->isBooleanType() &&
                        !type->isAnyCharacterType() && context.getIntWidth(type) == 32;
             }
         }
@@ -2164,7 +2206,8 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
     void inspect_callable(const FunctionProtoType& prototype,
                           const FunctionProtoType* pattern,
                           TypeLoc written,
-                          llvm::StringRef path) {
+                          llvm::StringRef path,
+                          const MemberTemplate* member) {
         if (pattern && pattern->getNumParams() != prototype.getNumParams()) pattern = nullptr;
         for (unsigned index = 0; index < prototype.getNumParams(); ++index) {
             const auto original = pattern ? pattern->getParamType(index) : QualType{};
@@ -2172,11 +2215,11 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
             const auto param = prototype.getParamType(index);
             const std::string slot = path.str() + "." + std::to_string(index);
             if (const auto* nested = callable_type(param)) {
-                inspect_callable(*nested, callable_type(original), written, slot);
+                inspect_callable(*nested, callable_type(original), written, slot, member);
                 continue;
             }
             Aliases aliases;
-            if (!has_unmarked_u32(param, aliases)) continue;
+            if (!has_unmarked_u32(param, aliases, member)) continue;
 
             auto policy = context.getPrintingPolicy();
             policy.Callbacks = &identity_paths;
@@ -2190,12 +2233,37 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
         }
     }
 
-    void audit_callable_specialization(TypeLoc written, QualType original) {
+    void audit_callable_specialization(TypeLoc written,
+                                       QualType original,
+                                       const MemberTemplate* member = nullptr) {
         const auto loc = written.getBeginLoc();
         if (!audit_location(context.getSourceManager().getExpansionLoc(loc))) return;
         if (const auto* prototype = callable_type(written.getType());
             prototype && checked_callable_types.insert(loc.getRawEncoding()).second)
-            inspect_callable(*prototype, callable_type(original), written, "");
+            inspect_callable(*prototype, callable_type(original), written, "", member);
+    }
+
+    void audit_member_callable(TypeLoc written,
+                               NestedNameSpecifierLoc qualifier,
+                               const TypedefNameDecl& alias) {
+        const auto* owner = dyn_cast<ClassTemplateSpecializationDecl>(alias.getDeclContext());
+        if (!owner || !qualifier ||
+            owner->getSpecializedTemplateOrPartial().is<ClassTemplatePartialSpecializationDecl*>())
+            return;
+#if LLVM_VERSION_MAJOR >= 22
+        const auto type = qualifier.getAsTypeLoc();
+#else
+        const auto type = qualifier.getTypeLoc();
+#endif
+        if (!type) return;
+        const auto specialization = type.getAs<TemplateSpecializationTypeLoc>();
+        if (!specialization || specialization.getTypePtr()->isTypeAlias() ||
+            specialization.getType()->getAsCXXRecordDecl() != owner)
+            return;
+
+        // The instantiated member stores canonical arguments, which lose the written ABI alias.
+        const MemberTemplate member{owner, specialization};
+        audit_callable_specialization(written, {}, &member);
     }
 
 public:
@@ -2223,6 +2291,20 @@ public:
         }
         return true;
     }
+
+#if LLVM_VERSION_MAJOR >= 22
+    bool VisitTypedefTypeLoc(TypedefTypeLoc written) {
+        audit_member_callable(written, written.getQualifierLoc(), *written.getTypePtr()->getDecl());
+        return true;
+    }
+#else
+    bool VisitElaboratedTypeLoc(ElaboratedTypeLoc written) {
+        if (const auto alias = written.getNamedTypeLoc().getAs<TypedefTypeLoc>())
+            audit_member_callable(
+                written, written.getQualifierLoc(), *alias.getTypePtr()->getDecl());
+        return true;
+    }
+#endif
 
     bool VisitParmVarDecl(const ParmVarDecl* parameter) {
         const auto& source = context.getSourceManager();

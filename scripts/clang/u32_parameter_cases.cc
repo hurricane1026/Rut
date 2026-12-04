@@ -69,6 +69,39 @@ template <typename T>
 using FixedWidthCallback = void (*)(unsigned, T);
 using OneReportedDeclaration = FixedWidthCallback<i64>;
 
+template <typename T>
+struct CallbackOwner {
+    using Fn = void (*)(T*, void (*)(T));
+    // expected-warning@+1 {{32-bit unsigned parameter requires a named ABI or protocol type}}
+    using Mixed = void (*)(unsigned, T);
+};
+// expected-warning@+1 2 {{32-bit unsigned parameter requires a named ABI or protocol type}}
+using NarrowMember = CallbackOwner<unsigned>::Fn;
+using ProtocolMember = CallbackOwner<WireField>::Fn;
+// expected-warning@+1 {{32-bit unsigned parameter requires a named ABI or protocol type}}
+using NarrowMixed = CallbackOwner<unsigned>::Mixed;
+using ProtocolMixed = CallbackOwner<WireField>::Mixed;
+
+template <typename T = unsigned>
+struct RawDefaultCallback {
+    using Fn = void (*)(T);
+};
+template <typename T = PduField>
+struct ProtocolDefaultCallback {
+    using Fn = void (*)(T);
+};
+// expected-warning@+1 {{32-bit unsigned parameter requires a named ABI or protocol type}}
+using NarrowDefault = RawDefaultCallback<>::Fn;
+using ProtocolDefault = ProtocolDefaultCallback<>::Fn;
+
+template <typename... Args>
+struct VariadicCallbackOwner {
+    using Fn = void (*)(Args...);
+};
+// expected-warning@+1 {{32-bit unsigned parameter requires a named ABI or protocol type}}
+using OneNarrowPackMember = VariadicCallbackOwner<WireField, unsigned, i64>::Fn;
+using ProtocolPackMember = VariadicCallbackOwner<WireField, PduField, i64>::Fn;
+
 // expected-warning@+1 {{type source introduces an unmarked 32-bit unsigned parameter}}
 using OsCount = unsigned;  // RUT_32BIT: ABI
 // expected-warning@+1 {{32-bit unsigned parameter requires a named ABI or protocol type}}
