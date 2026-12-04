@@ -22,11 +22,11 @@ inline constexpr i64 kWideFormatIntegerBufferSize = 40;
 [[nodiscard]] inline Str format_integer_wide(__int128 value,
                                              char (&buffer)[kWideFormatIntegerBufferSize]) {
     const bool negative = value < 0;
-    unsigned __int128 magnitude = static_cast<unsigned __int128>(value);
+    unsigned __int128 magnitude = value;
     if (negative) magnitude = 0 - magnitude;
     char* cursor = buffer + sizeof(buffer);
     do {
-        *--cursor = static_cast<char>('0' + magnitude % 10);
+        *--cursor = "0123456789"[magnitude % 10];
         magnitude /= 10;
     } while (magnitude != 0);
     if (negative) *--cursor = '-';
