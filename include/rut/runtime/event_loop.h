@@ -823,34 +823,41 @@ public:
 
     TimerControl timer_control() {
         TimerControl result{
-            &self(), [](void* context, const char* name, u32 len) {
+            &self(), [](void* context, const char* name, i64 len) {
+                if (len < 0 || (len != 0 && !name)) return false;
                 auto& loop = *static_cast<Derived*>(context);
                 loop.sync_timer_control();
                 const auto* cfg = loop.config_ptr ? *loop.config_ptr : nullptr;
                 if (!cfg) return false;
+                range_int<1, sizeof(RouteConfig::TimerEntry::name)> bounded_name;
+                if (!bounded_name.try_set(len)) return false;
+                const Str requested{name, bounded_name};
                 for (u32 i = 0; i < cfg->timer_count; ++i) {
-                    if (!Str{cfg->timers[i].name, cfg->timers[i].name_len}.eq(Str{name, len}))
-                        continue;
+                    if (!Str{cfg->timers[i].name, cfg->timers[i].name_len}.eq(requested)) continue;
                     loop.cancelled_timers[i] = true;
                     loop.dynamic_timers.cancel_callback(i);
                     return true;
                 }
                 return false;
             }};
-        result.schedule = [](void* context, const char* name, u32 length, i64 delay) -> i64 {
+        result.schedule = [](void* context, const char* name, i64 length, i64 delay) -> i64 {
             auto& loop = *static_cast<Derived*>(context);
             const auto fail = [](TimerScheduleFailure reason) {
                 return timer_schedule_failure_code(reason);
             };
             if (delay <= 0 || delay > UINT32_MAX) return fail(TimerScheduleFailure::InvalidDelay);
+            if (length < 0 || (length != 0 && !name))
+                return fail(TimerScheduleFailure::Unavailable);
             loop.sync_timer_control();
             const auto* cfg = loop.config_ptr ? *loop.config_ptr : nullptr;
             if (!cfg) return fail(TimerScheduleFailure::Unavailable);
             if constexpr (requires { loop.is_draining(); })
                 if (loop.is_draining()) return fail(TimerScheduleFailure::Shutdown);
+            range_int<1, sizeof(RouteConfig::TimerEntry::name)> bounded_name;
+            if (!bounded_name.try_set(length)) return fail(TimerScheduleFailure::Unavailable);
+            const Str requested{name, bounded_name};
             for (u32 i = 0; i < cfg->timer_count; ++i) {
-                if (!Str{cfg->timers[i].name, cfg->timers[i].name_len}.eq(Str{name, length}))
-                    continue;
+                if (!Str{cfg->timers[i].name, cfg->timers[i].name_len}.eq(requested)) continue;
                 if (loop.cancelled_timers[i]) return fail(TimerScheduleFailure::Cancelled);
                 if (cfg->timers[i].shard >= 0 &&
                     static_cast<u32>(cfg->timers[i].shard) != loop.shard_id)

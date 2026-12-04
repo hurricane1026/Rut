@@ -1771,11 +1771,10 @@ void rut_helper_cache_get(u32 instance, u32 key_ip, u8* out_has, i64* out_val) {
 }
 
 [[nodiscard]] i64 rut_helper_timer_schedule(const char* name, i64 length, i64 delay) {
-    u32 physical_length = 0;
-    if (!valid_helper_span(name, length) || !range_int{length}.to(&physical_length))
+    if (!valid_helper_span(name, length))
         return timer_schedule_failure_code(TimerScheduleFailure::Unavailable);
     const auto control = rut::active_timer_control;
-    return control.schedule ? control.schedule(control.context, name, physical_length, delay)
+    return control.schedule ? control.schedule(control.context, name, length, delay)
                             : timer_schedule_failure_code(TimerScheduleFailure::Unavailable);
 }
 
@@ -1785,10 +1784,9 @@ i64 rut_helper_timer_change(i64 handle, i64 delay, u32 cancel) {
 }
 
 [[nodiscard]] i64 rut_helper_timer_cancel(const char* name, i64 length) {
-    u32 physical_length = 0;
-    if (!valid_helper_span(name, length) || !range_int{length}.to(&physical_length)) return 0;
+    if (!valid_helper_span(name, length)) return 0;
     const auto control = rut::active_timer_control;
-    return control.cancel && control.cancel(control.context, name, physical_length) ? 1 : 0;
+    return control.cancel && control.cancel(control.context, name, length) ? 1 : 0;
 }
 
 void rut_helper_cache_set(u32 instance, u32 key_ip, i64 val) {

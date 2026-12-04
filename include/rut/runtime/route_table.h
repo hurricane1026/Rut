@@ -573,14 +573,17 @@ struct RouteConfig {
     // (they are not matched against requests). Automatic and manual instances
     // invoke these callbacks locally on their owning shard.
     static constexpr u32 kMaxTimers = 16;
+    using NativeTimerInterval = u32;  // RUT_32BIT: ABI Serialized timer interval.
+    using NativeTimerShard = i32;     // RUT_32BIT: ABI Serialized timer shard selector.
     struct TimerEntry {
         char name[32];
         NativeMetadataSize name_len = 0;
         jit::HandlerFn fn = nullptr;
-        u32 interval_ms = 0;  // Zero registers a manual callback without an automatic deadline.
+        // Zero registers a manual callback without an automatic deadline.
+        NativeTimerInterval interval_ms = 0;
         bool one_shot = false;
         // `shard: N` — fire on that shard only; -1 = every shard (default).
-        i32 shard = -1;
+        NativeTimerShard shard = -1;
     };
     TimerEntry timers[kMaxTimers];
     NativeMetadataSize timer_count = 0;
@@ -599,12 +602,12 @@ struct RouteConfig {
         return -1;
     }
 
-    bool add_timer(const char* name,
-                   u32 name_len,
-                   u32 interval_ms,
-                   jit::HandlerFn fn,
-                   i32 shard = -1,
-                   bool one_shot = false);
+    [[nodiscard]] bool add_timer(const char* name,
+                                 i64 name_len,
+                                 NativeTimerInterval interval_ms,
+                                 jit::HandlerFn fn,
+                                 NativeTimerShard shard = -1,
+                                 bool one_shot = false);
     bool refresh_timer_generation();
 
     // Cache<K, i64> instance descriptors from top-level `let x = Cache<IP,

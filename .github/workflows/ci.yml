@@ -440,6 +440,7 @@ jobs:
             --strict-u32-parameters-in src/runtime/ws_handshake.cc \
             --strict-u32-parameters-in src/runtime/ws_terminate.cc \
             --strict-u32-parameters-in include/rut/runtime/yield_heap.h \
+            --strict-u32-parameters-in include/rut/runtime/timer_control.h \
             --strict-u32-parameters-in include/rut/compiler/node_pool.h \
             --strict-u32-parameters-in include/rut/runtime/collected_values.h \
             --strict-u32-parameters-in include/rut/runtime/drain.h \

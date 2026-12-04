@@ -1709,7 +1709,7 @@ TEST(timer_dsl, static_loop_timer_aliases_execute_once_and_obey_break_continue) 
     } probe;
     TimerControl control{};
     control.context = &probe;
-    control.schedule = [](void* context, const char*, u32, i64 delay) -> i64 {
+    control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
         auto& p = *static_cast<Probe*>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
@@ -1773,7 +1773,7 @@ TEST(timer_dsl, static_loop_guard_failure_effects_execute_once_in_selected_itera
     } probe;
     TimerControl control{};
     control.context = &probe;
-    control.schedule = [](void* context, const char*, u32, i64 delay) -> i64 {
+    control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
         auto& p = *static_cast<Probe*>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
@@ -1836,7 +1836,7 @@ TEST(timer_dsl, static_loop_if_effects_run_only_on_selected_returning_branch) {
     } probe;
     TimerControl control{};
     control.context = &probe;
-    control.schedule = [](void* context, const char*, u32, i64 delay) -> i64 {
+    control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
         auto& p = *static_cast<Probe*>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
@@ -1901,7 +1901,7 @@ TEST(timer_dsl, static_loop_match_effects_respect_arm_and_prelude_guards) {
     } probe;
     TimerControl control{};
     control.context = &probe;
-    control.schedule = [](void* context, const char*, u32, i64 delay) -> i64 {
+    control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
         auto& p = *static_cast<Probe*>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
@@ -1965,7 +1965,7 @@ TEST(timer_dsl, wait_frame_preserves_handle_and_rejects_short_frames_before_effe
     } probe;
     TimerControl control{};
     control.context = &probe;
-    control.schedule = [](void* context, const char*, u32, i64) -> i64 {
+    control.schedule = [](void* context, const char*, i64, i64) -> i64 {
         auto& p = *static_cast<Probe*>(context);
         ++p.scheduled;
         return p.token;

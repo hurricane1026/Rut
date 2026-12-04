@@ -39,6 +39,7 @@
 #include "rut/runtime/json.h"
 #include "rut/runtime/rate_limit_key.h"
 #include "rut/runtime/slice_pool.h"
+#include "rut/runtime/timer_control.h"
 #include "rut/runtime/uuid.h"
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/ws_terminate.h"
@@ -238,12 +239,29 @@ TEST(helpers, ip_parse_publishes_zero_on_failure_without_storage) {
 TEST(helpers, timer_name_helpers_reject_invalid_raw_lengths) {
     CHECK_EQ(rut_helper_timer_schedule("x", -1, 1), -1);
     CHECK_EQ(rut_helper_timer_schedule("x", INT64_MIN, 1), -1);
-    CHECK_EQ(rut_helper_timer_schedule("x", i64{UINT32_MAX} + 1, 1), -1);
     CHECK_EQ(rut_helper_timer_schedule(nullptr, 1, 1), -1);
     CHECK_EQ(rut_helper_timer_cancel("x", -1), 0);
     CHECK_EQ(rut_helper_timer_cancel("x", INT64_MIN), 0);
-    CHECK_EQ(rut_helper_timer_cancel("x", i64{UINT32_MAX} + 1), 0);
     CHECK_EQ(rut_helper_timer_cancel(nullptr, 1), 0);
+}
+
+TEST(helpers, timer_name_helpers_pass_signed_lengths_to_control) {
+    const char name[] = "a timer name longer than thirty one";
+    constexpr i64 kLength = sizeof(name) - 1;
+    TimerControl control{};
+    control.schedule = [](void*, const char*, i64 length, i64) -> i64 {
+        return length == kLength ? 42 : -2;
+    };
+    control.cancel = [](void*, const char* input, i64 length) {
+        return !input || length < 0 || length == kLength;
+    };
+    ScopedTimerControl scope(control);
+    CHECK_EQ(rut_helper_timer_schedule(name, kLength, 1), 42);
+    CHECK_EQ(rut_helper_timer_cancel(name, kLength), 1);
+    CHECK_EQ(rut_helper_timer_schedule(nullptr, 1, 0), -1);
+    CHECK_EQ(rut_helper_timer_schedule(name, -1, 1), -1);
+    CHECK_EQ(rut_helper_timer_cancel(nullptr, 1), 0);
+    CHECK_EQ(rut_helper_timer_cancel(name, -1), 0);
 }
 
 TEST(helpers, ip_in_cidr_validates_strict_ipv4_cidr_and_masks) {

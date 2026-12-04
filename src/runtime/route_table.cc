@@ -47,21 +47,26 @@ bool allocate_timer_generation(i64& generation) {
 }
 }  // namespace
 
-bool RouteConfig::add_timer(
-    const char* name, u32 name_len, u32 interval_ms, jit::HandlerFn fn, i32 shard, bool one_shot) {
-    if (timer_count >= kMaxTimers || !name || name_len == 0 || name_len >= sizeof(timers[0].name) ||
-        fn == nullptr || (interval_ms == 0 && one_shot))
+[[nodiscard]] bool RouteConfig::add_timer(const char* name,
+                                          i64 name_len,
+                                          NativeTimerInterval interval_ms,
+                                          jit::HandlerFn fn,
+                                          NativeTimerShard shard,
+                                          bool one_shot) {
+    range_int<1, sizeof(TimerEntry::name)> bounded_name;
+    if (timer_count >= kMaxTimers || !name || !bounded_name.try_set(name_len) || fn == nullptr ||
+        (interval_ms == 0 && one_shot))
         return false;
+    const Str requested{name, bounded_name};
     for (u32 i = 0; i < timer_count; ++i)
-        if (Str{timers[i].name, timers[i].name_len}.eq(Str{name, name_len})) return false;
+        if (Str{timers[i].name, timers[i].name_len}.eq(requested)) return false;
     if (timer_count == 0) {
         if (!allocate_timer_generation(timer_generation)) return false;
     }
     TimerEntry& t = timers[timer_count];
-    const u32 kN = name_len;
-    for (u32 i = 0; i < kN; i++) t.name[i] = name[i];
-    t.name[kN] = '\0';
-    t.name_len = kN;
+    for (i64 i = 0; i < bounded_name.value(); i++) t.name[i] = name[i];
+    t.name[bounded_name.index()] = '\0';
+    t.name_len = bounded_name.to<decltype(t.name_len)>();
     t.fn = fn;
     t.interval_ms = interval_ms;
     t.one_shot = one_shot;

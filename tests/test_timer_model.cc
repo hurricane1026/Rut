@@ -562,6 +562,37 @@ TEST(timer, language_timer_tokens_keep_shards_and_invalid_changes_separate) {
              static_cast<i64>(TimerScheduleFailure::ShardMismatch));
 }
 
+TEST(timer, signed_timer_name_lengths_preserve_storage_and_control_bounds) {
+    EpollEventLoop loop;
+    RouteConfig cfg{};
+    const char name[] = "1234567890123456789012345678901";
+    const char oversized[] = "12345678901234567890123456789012";
+    constexpr i64 kLength = sizeof(name) - 1;
+    REQUIRE(cfg.add_timer(name, kLength, 1000, &record_timer_order<1>));
+    CHECK_FALSE(cfg.add_timer(name, -1, 1000, &record_timer_order<1>));
+    CHECK_FALSE(cfg.add_timer(name, 0, 1000, &record_timer_order<1>));
+    CHECK_FALSE(cfg.add_timer(name, sizeof(name), 1000, &record_timer_order<1>));
+    CHECK_EQ(cfg.timers[0].name_len, kLength);
+    const RouteConfig* active = &cfg;
+    loop.config_ptr = &active;
+    const auto control = loop.timer_control();
+    CHECK_EQ(control.schedule(control.context, nullptr, 1, 0),
+             timer_schedule_failure_code(TimerScheduleFailure::InvalidDelay));
+    CHECK_EQ(control.schedule(control.context, nullptr, 1, 1),
+             timer_schedule_failure_code(TimerScheduleFailure::Unavailable));
+    CHECK_EQ(control.schedule(control.context, name, -1, 1),
+             timer_schedule_failure_code(TimerScheduleFailure::Unavailable));
+    CHECK_EQ(control.schedule(control.context, oversized, sizeof(oversized) - 1, 1),
+             timer_schedule_failure_code(TimerScheduleFailure::Unavailable));
+    CHECK_EQ(control.schedule(control.context, oversized, sizeof(oversized) - 1, 0),
+             timer_schedule_failure_code(TimerScheduleFailure::InvalidDelay));
+    CHECK_FALSE(control.cancel(control.context, nullptr, 1));
+    CHECK_FALSE(control.cancel(control.context, name, -1));
+    CHECK_FALSE(control.cancel(control.context, oversized, sizeof(oversized) - 1));
+    REQUIRE(control.schedule(control.context, name, kLength, 1000) > 0);
+    CHECK(control.cancel(control.context, name, kLength));
+}
+
 TEST(timer, manual_callbacks_stay_unarmed_and_reload_never_creates_an_automatic_firing) {
     EpollEventLoop loop;
     REQUIRE(loop.pool.init(8));

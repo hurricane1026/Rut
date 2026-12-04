@@ -311,10 +311,8 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
             // against requests: register it into the timer table (route_pattern holds
             // the timer name) and skip route registration.
             if (fn.is_timer) {
-                u32 physical_name_len = 0;
-                if (!fn.route_pattern.len.to(&physical_name_len)) return false;
                 if (!target.add_timer(fn.route_pattern.ptr,
-                                      physical_name_len,
+                                      fn.route_pattern.len.value(),
                                       fn.timer_interval_ms,
                                       handler,
                                       fn.timer_shard,
