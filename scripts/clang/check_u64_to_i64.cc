@@ -1815,10 +1815,21 @@ public:
     bool shouldVisitTemplateInstantiations() const { return true; }
 
     bool VisitFunctionDecl(const FunctionDecl* decl) {
-        if (decl->hasBody())
+        if (decl->doesThisDeclarationHaveABody())
             for (const auto& name : strict_functions)
-                if (decl->getQualifiedNameAsString() == name)
+                if (decl->getQualifiedNameAsString() == name) {
                     strict_ranges.push_back(decl->getBody()->getSourceRange());
+                    llvm::MD5 hash;
+                    hash.update(name);
+                    const auto identity = hash.final().digest();
+                    auto& diagnostics = context.getDiagnostics();
+                    const auto id = diagnostics.getCustomDiagID(
+                        DiagnosticsEngine::Warning,
+                        "strict signed function definition observed [%0]");
+                    diagnostics.Report(
+                        context.getSourceManager().getExpansionLoc(decl->getLocation()), id)
+                        << identity;
+                }
         return true;
     }
 

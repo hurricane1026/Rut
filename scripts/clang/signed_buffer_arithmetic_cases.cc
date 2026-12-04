@@ -157,7 +157,7 @@ void checked_writer_capacity(char* out, rut::range_int<1, 65536> buffer_size) {
 namespace rut {
 bool normalize_forward_target(Str input, char* output, i64 capacity, i64* length);
 }
-void checked_target_extents(rut::Arena<rut::MmapBackend>& arena, rut::Str input, char* out) {
+void checked_target_extents(rut::SliceArena& arena, rut::Str input, char* out) {
     Bytes count = 0;
     if (!rut::range_int(input.len.value()).to(&count)) return;  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
     const Bytes copied = count;  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}

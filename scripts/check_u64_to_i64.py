@@ -5,6 +5,7 @@ import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -44,8 +45,9 @@ CAST_FOLDERS = ('src', 'include', 'tests', 'testing', 'bench', 'helpers')
 NUMERIC_ACCUMULATOR_MESSAGE = 'Narrow radix accumulator requires checked range storage'
 SIGNED_BUFFER_MESSAGE = 'use i64 or range_int for buffer size and offset arithmetic'
 STRICT_SIGNED_BUFFER_MESSAGE = 'narrow buffer extent in strict signed function'
+STRICT_SIGNED_BUFFER_OBSERVED = 'strict signed function definition observed'
 ARITHMETIC_MESSAGES = (ARITHMETIC_MESSAGE, NARROWING_MESSAGE)
-MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, SIGNED_BUFFER_MESSAGE, STRICT_SIGNED_BUFFER_MESSAGE, STR_BOUND_MESSAGE,
+MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, SIGNED_BUFFER_MESSAGE, STRICT_SIGNED_BUFFER_MESSAGE, STRICT_SIGNED_BUFFER_OBSERVED, STR_BOUND_MESSAGE,
             STR_NARROW_MESSAGE, EXPLICIT_I64_MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE,
             INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
             ADDRESS_MESSAGE, BIT_CAST_MESSAGE, VOID_DISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
@@ -579,8 +581,14 @@ def main():
                                    for message in MESSAGES):
             raise RuntimeError(f'Could not read Clang audit diagnostics\n{run.stderr}')
         sites = set()
+        strict_observed = set()
         parameter_keys = defaultdict(Counter)
         for filename, line, column, first, start, last, end, message, identity in diagnostics:
+            if message == STRICT_SIGNED_BUFFER_OBSERVED:
+                if not identity:
+                    raise RuntimeError('missing strict signed function identity')
+                strict_observed.add(identity)
+                continue
             path = (cwd / filename).resolve()
             line = int(line)
             if message in CAST_MESSAGES:
@@ -604,18 +612,24 @@ def main():
         if production and parameter_files:
             covered = included_parameter_files(
                 cwd, input_file, run.stderr, parameter_files, parameter_file_names)
-        return sites, covered, parameter_keys
+        return sites, covered, parameter_keys, strict_observed
 
     sites = set()
     covered = set()
     parameter_keys = defaultdict(Counter)
+    strict_observed = set()
     with ThreadPoolExecutor(max_workers=args.jobs) as workers:
-        for observed_sites, observed_files, observed_keys in workers.map(inspect, sorted(commands)):
+        for observed_sites, observed_files, observed_keys, observed_functions in workers.map(inspect, sorted(commands)):
             sites.update(observed_sites)
             covered.update(observed_files)
+            strict_observed.update(observed_functions)
             for site, keys in observed_keys.items():
                 parameter_keys[site] |= keys
     sites = sorted(sites)
+    missing_strict_functions = [name for name in args.strict_signed_buffer_function
+                                if hashlib.md5(name.encode()).hexdigest() not in strict_observed]
+    for name in missing_strict_functions:
+        print(f'{name}: missing compiled definition for strict signed buffer check')
     uncovered = (strict_parameter_files | strict_field_files) - covered
     for path in sorted(uncovered):
         print(f'{path.relative_to(ROOT)}: missing production compile coverage for strict width checks')
@@ -828,7 +842,8 @@ def main():
     direct = check_builtin_locations()
     for location in direct:
         print(location)
-    return bool(failures or direct or uncovered or uncovered_legacy or uncovered_sources)
+    return bool(failures or direct or uncovered or uncovered_legacy or uncovered_sources or
+                missing_strict_functions)
 
 
 if __name__ == '__main__':
