@@ -352,9 +352,10 @@ bool exchange(int sender,
         const u64 count = range_int(i64{n}).max(range_int<0, 1>{}).to_u64();
         for (size_t i = 0; i < count; ++i)
             if (bytes[i] != bounded_remainder<251>((received + i) % 4096).to<u8>()) {
-                if (ok)
-                    fprintf(
-                        stderr, "payload mismatch at %zu: %u\n", received + i, unsigned{bytes[i]});
+                if (ok) {
+                    const unsigned byte = bytes[i];
+                    fprintf(stderr, "payload mismatch at %zu: %u\n", received + i, byte);
+                }
                 ok = false;
             }
         received += count;

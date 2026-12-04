@@ -187,7 +187,8 @@ bool arm(Pair& pair, u32 index, u32 side, int operation) {
         // Avoid repeatedly waking on a half-close while the peer is blocked.
         if (!in.eof && in.pending == 0) event.events |= EPOLLRDHUP;
     }
-    event.data.u64 = (u64{pair.generation} << 32u) | (index * 2u + side + 1u);
+    const u64 generation = pair.generation;
+    event.data.u64 = (generation << 32u) | (index * 2u + side + 1u);
     return epoll_ctl(poll_fd, operation, pair.fds[side], &event) == 0;
 }
 
