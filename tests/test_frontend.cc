@@ -306,6 +306,12 @@ TEST(frontend, time_now_unix_lowers_optional_i64_and_rejects_args_waits_and_shad
 route GET "/unix" {
     guard let ts = time.nowUnix() else { return 503 }
     if ts > 0 { return 200 } else { return 500 }
+TEST(frontend, random_bytes_lowers_optional_str_and_rejects_bad_arity_waits_and_shadowing) {
+    const char* source = R"rut(
+route GET "/rand" {
+    let pending = randomBytes(32)
+    guard let bytes = pending else { return 503 }
+    return response(200, body: bytes)
 })rut";
     auto tokens = lex(lit(source));
     REQUIRE(tokens);
@@ -326,6 +332,15 @@ route GET "/unix" {
           "route GET \"/\" { let t = time.unknown() return 200 }",
           "route GET \"/\" { wait(10ms) let t = time.nowUnix().or(0) return 200 }",
           "route GET \"/\" { let time = 1 let t = time.nowUnix() return 200 }"}) {
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::RandomBytes));
+    rir.destroy();
+    for (const auto* bad :
+         {"route GET \"/\" { let r = randomBytes() return 200 }",
+          "route GET \"/\" { let r = randomBytes(\"32\") return 200 }",
+          "route GET \"/\" { let r = randomBytes(1, 2) return 200 }",
+          "route GET \"/\" { guard let r = randomBytes(16) else { return 503 } return 200 }",
+          "route GET \"/\" { wait(10ms) let r = randomBytes(16) return 200 }",
+          "route GET \"/\" { let randomBytes = 1 let r = randomBytes(16) return 200 }"}) {
         auto bad_tokens = lex(lit(bad));
         REQUIRE(bad_tokens);
         auto bad_ast = parse_file_heap(bad_tokens.value());
