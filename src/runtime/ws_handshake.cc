@@ -135,7 +135,7 @@ bool request_protocols_valid(const ParsedRequest& request, u32* out_canonical_le
     return true;
 }
 
-bool offered_protocol_exists(const u8* storage, u32 offers_len, Str candidate) {
+[[nodiscard]] bool offered_protocol_exists(const u8* storage, i64 offers_len, Str candidate) {
     if (offers_len == 0) return false;
     const u8* offers = storage + kAcceptLength.index();
     i64 start = 0;
@@ -301,8 +301,14 @@ WsHandshakeRequestResult ws_prepare_h2_handshake(const ParsedRequest& request,
     return WsHandshakeRequestResult::Ready;
 }
 
-bool ws_h2_response_matches(const Header* headers, u32 count, const u8* storage, u32 offers_len) {
-    if (!storage) return false;
+[[nodiscard]] bool ws_h2_response_matches(const Header* headers,
+                                          i64 count,
+                                          const u8* storage,
+                                          i64 offers_len) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_count, bounded_offers;
+    if (!storage || !bounded_count.try_set(count) || !bounded_offers.try_set(offers_len) ||
+        (count != 0 && !headers))
+        return false;
     bool selected = false;
     for (i64 i = 0; i < count; ++i) {
         const auto& h = headers[i];
@@ -424,17 +430,17 @@ WsHandshakeRequestResult ws_prepare_handshake(const u8* request,
     return WsHandshakeRequestResult::Ready;
 }
 
-bool ws_handshake_response_matches(const ParsedResponse& response,
-                                   const u8* storage,
-                                   u32 offers_len,
-                                   Str required_subprotocol,
-                                   WsDeflateAgreement* upstream_deflate,
-                                   bool opaque_extensions) {
+[[nodiscard]] bool ws_handshake_response_matches(const ParsedResponse& response,
+                                                 const u8* storage,
+                                                 i64 offers_len,
+                                                 Str required_subprotocol,
+                                                 WsDeflateAgreement* upstream_deflate,
+                                                 bool opaque_extensions) {
     if (upstream_deflate) *upstream_deflate = {};
-    if (storage == nullptr ||
+    if (storage == nullptr || offers_len < 0 ||
         offers_len > (range_int<SlicePool::kSliceSize, __int128_t{SlicePool::kSliceSize} + 1>{} -
                       kAcceptLength)
-                         .to<u32>() ||
+                         .value() ||
         (required_subprotocol.len.value() != 0 && !ws_valid_subprotocol(required_subprotocol)) ||
         response.header_count > kMaxHeaders || response.version != HttpVersion::Http11 ||
         response.status_code != 101 || response.headers_truncated)

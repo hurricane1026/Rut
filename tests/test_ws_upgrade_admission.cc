@@ -108,6 +108,8 @@ TEST(websocket_upgrade_admission, opening_request_uses_rfc_accept_and_canonical_
                        "Sec-WebSocket-Protocol: chat\r\n\r\n",
                        &response));
     CHECK(ws_handshake_response_matches(response, storage, offers_len));
+    CHECK_FALSE(ws_handshake_response_matches(response, storage, -1));
+    CHECK_FALSE(ws_handshake_response_matches(response, storage, 1LL << 32));
     REQUIRE(
         parse_response("HTTP/1.1 101 Switching Protocols\r\n"
                        "Upgrade: websocket\r\nConnection: keep-alive, Upgrade\r\n"

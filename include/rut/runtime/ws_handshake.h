@@ -30,12 +30,12 @@ WsHandshakeRequestResult ws_prepare_handshake(const u8* request,
                                               Str required_subprotocol = {},
                                               WsDeflateAgreement* downstream_deflate = nullptr);
 
-bool ws_handshake_response_matches(const ParsedResponse& response,
-                                   const u8* storage,
-                                   u32 offers_len,
-                                   Str required_subprotocol = {},
-                                   WsDeflateAgreement* upstream_deflate = nullptr,
-                                   bool opaque_extensions = false);
+[[nodiscard]] bool ws_handshake_response_matches(const ParsedResponse& response,
+                                                 const u8* storage,
+                                                 i64 offers_len,
+                                                 Str required_subprotocol = {},
+                                                 WsDeflateAgreement* upstream_deflate = nullptr,
+                                                 bool opaque_extensions = false);
 
 // Translate a validated Extended CONNECT request to a fresh HTTP/1.1 Upgrade.
 // The generated Key and expected Accept are owned by the gateway, not the client.
@@ -52,7 +52,10 @@ WsHandshakeRequestResult ws_prepare_h2_handshake(const ParsedRequest& request,
                                                  u8* storage,
                                                  u32 capacity,
                                                  u32* offers_len);
-bool ws_h2_response_matches(const Header* headers, u32 count, const u8* storage, u32 offers_len);
+[[nodiscard]] bool ws_h2_response_matches(const Header* headers,
+                                          i64 count,
+                                          const u8* storage,
+                                          i64 offers_len);
 
 // Restrict validated request protocol fields to one required offer, without growing
 // the header or touching the coalesced WebSocket bytes. Returns the new header length.

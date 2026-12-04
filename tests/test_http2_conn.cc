@@ -608,6 +608,11 @@ TEST(http2_websocket, version_and_owned_subprotocol_selection) {
     const Header selected{{"sec-websocket-protocol", 22}, {"chat", 4}, {}};
     CHECK(ws_h2_response_matches(&selected, 1, storage, offers));
     CHECK(ws_h2_response_matches(nullptr, 0, storage, offers));
+    CHECK(!ws_h2_response_matches(nullptr, -1, storage, offers));
+    CHECK(!ws_h2_response_matches(nullptr, 1, storage, offers));
+    CHECK(!ws_h2_response_matches(&selected, 1LL << 32, storage, offers));
+    CHECK(!ws_h2_response_matches(&selected, 1, storage, -1));
+    CHECK(!ws_h2_response_matches(&selected, 1, storage, 1LL << 32));
     Header invalid = selected;
     invalid.value = {"Chat", 4};
     CHECK(!ws_h2_response_matches(&invalid, 1, storage, offers));
