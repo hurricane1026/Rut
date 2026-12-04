@@ -2970,7 +2970,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.set_value(inst.result, c.get_value(inst.operands[0]));
                 break;
             }
-            if (kJsonOp == json::Op::FormatInt) {
+            if (kJsonOp == json::Op::FormatInt || kJsonOp == json::Op::Integer) {
                 auto value = c.get_value(inst.operands[0]);
                 const auto input_kind = c.cur_fn->values[inst.operands[0].id].type->kind;
                 if (input_kind == rir::TypeKind::Int) {
@@ -2989,20 +2989,25 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     const auto has =
                         LLVMBuildCall2(c.builder, kType, helper, args, 5, "format.has");
                     const auto* result_type = c.cur_fn->values[inst.result.id].type;
-                    auto result = LLVMGetUndef(c.map_type(result_type));
-                    result = LLVMBuildInsertValue(c.builder, result, has, 0, "");
+                    auto result = LLVMGetUndef(c.str_ty);
                     result = LLVMBuildInsertValue(
                         c.builder,
                         result,
                         LLVMBuildLoad2(c.builder, c.ptr_ty, ptr, "format.data"),
-                        1,
+                        0,
                         "");
                     result = LLVMBuildInsertValue(
                         c.builder,
                         result,
                         LLVMBuildLoad2(c.builder, c.i64_ty, len, "format.size"),
-                        2,
+                        1,
                         "");
+                    if (kJsonOp == json::Op::FormatInt) {
+                        auto optional = LLVMGetUndef(c.map_type(result_type));
+                        optional = LLVMBuildInsertValue(c.builder, optional, has, 0, "");
+                        optional = LLVMBuildInsertValue(c.builder, optional, result, 1, "");
+                        result = optional;
+                    }
                     c.set_value(inst.result, result);
                     break;
                 }
