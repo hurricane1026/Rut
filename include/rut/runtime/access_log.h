@@ -33,7 +33,7 @@ enum class LogHttpMethod : u8 {
 inline constexpr u32 kAccessLogCompleteTargetMax = 128;
 inline constexpr u32 kAccessLogLegacyTargetWidth = 64;
 inline constexpr u32 kAccessLogObservedStrictH1TargetMax = 16367;
-inline constexpr u32 kAccessLogTextLineCapacity = 512;
+inline constexpr i64 kAccessLogTextLineCapacity = 512;
 inline constexpr u32 kAccessLogDownstreamRequestBytesLineCapacity = 11;
 static_assert(kAccessLogObservedStrictH1TargetMax <= static_cast<u32>(~u16{0}));
 static_assert(kAccessLogDownstreamRequestBytesLineCapacity == sizeof("4294967295\n") - 1u);

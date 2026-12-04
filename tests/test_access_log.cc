@@ -174,7 +174,7 @@ TEST(access_log_entry, exact_public_layout_and_constants) {
     CHECK_EQ(kAccessLogCompleteTargetMax, 128u);
     CHECK_EQ(kAccessLogLegacyTargetWidth, 64u);
     CHECK_EQ(kAccessLogObservedStrictH1TargetMax, 16367u);
-    CHECK_EQ(kAccessLogTextLineCapacity, 512u);
+    CHECK_EQ(kAccessLogTextLineCapacity, 512);
     CHECK_EQ(static_cast<u8>(AccessLogTargetState::LegacyNullTerminated), 0u);
     CHECK_EQ(static_cast<u8>(AccessLogTargetState::Complete), 1u);
     CHECK_EQ(static_cast<u8>(AccessLogTargetState::OverLimit), 2u);

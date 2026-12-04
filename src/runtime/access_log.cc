@@ -200,7 +200,7 @@ static u32 format_ipv4(char* buf, u32 addr) {
     static constexpr i64 kWorstCaseLine =
         24 + 1 + 7 + 1 + range_int{kAccessLogCompleteTargetMax}.template to<i64>() + 1 + 5u + 1u +
         10u + 3u + 10u + 1u + 10u + 1u + 15u + 1u + 24u + 1u + 10u + 2u + 3u + 3u + 16u + 1u;
-    static_assert(kWorstCaseLine <= range_int{kAccessLogTextLineCapacity}.template to<i64>());
+    static_assert(kWorstCaseLine <= kAccessLogTextLineCapacity);
 
     char line[kAccessLogTextLineCapacity];
     i64 w = 0;
@@ -662,7 +662,8 @@ void AccessLogFlusher::send_syslog(const AccessLogEntry& entry, const char* line
         record_syslog_failure();
         return;
     }
-    static constexpr auto kMessageCapacity = sizeof(header) + kAccessLogTextLineCapacity;
+    static constexpr i64 kMessageCapacity =
+        (range_constant<sizeof(header)>() + range_constant<kAccessLogTextLineCapacity>()).value();
     char message[kMessageCapacity];
     memcpy(message, header, header_size.to_u64());
     const auto kPayloadLength = line_length - range_constant<1>();  // strip file record delimiter
