@@ -14,7 +14,7 @@ concept RangeSource =
     __is_same(T, char) || __is_same(T, i8) || __is_same(T, u8) || __is_same(T, i16) ||
     __is_same(T, u16) || __is_same(T, i32) || __is_same(T, u32) || __is_same(T, i64);
 
-template <RangeSource T>
+template <typename T>
 inline constexpr bool kRangeSourceSigned =
     (__is_same(T, char) && (char(-1) < char(0))) || __is_same(T, i8) || __is_same(T, i16) ||
     __is_same(T, i32) || __is_same(T, i64);
@@ -29,7 +29,8 @@ inline constexpr i64 kRangeSourceBegin = kRangeSourceSigned<T> ? -kRangeSourceEn
 template <typename T>
 concept RangeSetSource =
     __is_same(T, i8) || __is_same(T, u8) || __is_same(T, i16) || __is_same(T, u16) ||
-    __is_same(T, i32) || __is_same(T, u32) || __is_same(T, i64) || __is_same(T, u64);
+    __is_same(T, i32) || __is_same(T, u32) || __is_same(T, i64) || __is_same(T, u64) ||
+    (__is_same(T, size_t) && sizeof(T) <= sizeof(u64));
 
 struct RangeProof {};
 inline constexpr RangeProof kRangeProof{};

@@ -28,6 +28,13 @@ constexpr bool unsigned_abi_conversion_checks() {
 }
 static_assert(unsigned_abi_conversion_checks());
 
+static_assert(Str{"...!", sizeof("...!") - 1}.len == size_t{4});
+static_assert([] {
+    range_int<0, 8> length;
+    if (!length.try_set(size_t{7})) return false;
+    return !length.try_set(SIZE_MAX) && length == size_t{7};
+}());
+
 static_assert(__is_same(decltype(range_constant<-7>()), range_int<-7, -6>));
 static_assert(__is_same(decltype(range_constant<0>()), range_int<0, 1>));
 static_assert(__is_same(decltype(range_constant<INT64_MAX>()),
