@@ -271,7 +271,9 @@ using RateLimitHashWord = u32;  // RUT_32BIT: ABI stable legacy rate-limit ident
 }
 
 inline u8 rate_limit_header_name_lower(u8 c) {
-    return (c >= 'A' && c <= 'Z') ? u8(range_int{c}.template to<i64>() + ('a' - 'A')) : c;
+    range_int<'A', 'Z' + 1> uppercase;
+    if (uppercase.try_set(c)) return (uppercase + range_int<'a' - 'A', 'a' - 'A' + 1>{}).to<u8>();
+    return c;
 }
 
 [[nodiscard]] inline bool rate_limit_rule_identity_equal(const RateLimitRule& lhs,
@@ -286,11 +288,11 @@ inline u8 rate_limit_header_name_lower(u8 c) {
         if (a.kind != b.kind || a.name_len != b.name_len) return false;
         for (i64 j = 0; j < a.name_len; j++) {
             const u8 lhs = a.kind == RateLimitKeyKind::Header
-                               ? rate_limit_header_name_lower(static_cast<u8>(a.name[j]))
-                               : static_cast<u8>(a.name[j]);
+                               ? rate_limit_header_name_lower(byte_value(a.name[j]))
+                               : byte_value(a.name[j]);
             const u8 rhs = b.kind == RateLimitKeyKind::Header
-                               ? rate_limit_header_name_lower(static_cast<u8>(b.name[j]))
-                               : static_cast<u8>(b.name[j]);
+                               ? rate_limit_header_name_lower(byte_value(b.name[j]))
+                               : byte_value(b.name[j]);
             if (lhs != rhs) return false;
         }
     }
@@ -355,7 +357,7 @@ inline u8 rate_limit_header_name_lower(u8 c) {
         hash = rate_limit_id_mix(hash, &component.name_len, sizeof(component.name_len));
         if (component.kind == RateLimitKeyKind::Header) {
             for (i64 j = 0; j < component.name_len; j++) {
-                const u8 c = rate_limit_header_name_lower(static_cast<u8>(component.name[j]));
+                const u8 c = rate_limit_header_name_lower(byte_value(component.name[j]));
                 hash = rate_limit_id_mix(hash, &c, sizeof(c));
             }
         } else {
@@ -1208,18 +1210,22 @@ private:
                 remap[i] = target.add_validated_strict_local_response_policy(policies[i]);
                 if (remap[i] == 0) return false;
             }
-            for (u32 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++) {
-                const u16 source_id = pre_route_ids[slot];
+            for (i64 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++) {
+                range_int<0, kStrictLocalResponseMethodSlots> bounded_slot;
+                if (!bounded_slot.try_set(slot)) return false;
+                const u16 source_id = pre_route_ids[bounded_slot.index()];
                 if (source_id != 0 &&
                     !target.set_pre_route_policy_id(
-                        u8(slot), remap[range_int{source_id}.template to<i64>() - 1]))
+                        bounded_slot.to<u8>(), remap[range_int{source_id}.template to<i64>() - 1]))
                     return false;
             }
-            for (u32 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
-                const u16 source_id = method_policy_ids[slot];
+            for (i64 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
+                range_int<0, kStrictLocalResponseMethodSlots> bounded_slot;
+                if (!bounded_slot.try_set(slot)) return false;
+                const u16 source_id = method_policy_ids[bounded_slot.index()];
                 if (source_id != 0 &&
                     !target.set_unmatched_policy_id(
-                        u8(slot), remap[range_int{source_id}.template to<i64>() - 1]))
+                        bounded_slot.to<u8>(), remap[range_int{source_id}.template to<i64>() - 1]))
                     return false;
             }
             for (i64 i = 0; i < exact_binding_count; i++) {
@@ -1305,11 +1311,13 @@ public:
                 remap[i] = target.add_validated_strict_local_response_policy(policies[i]);
                 if (remap[i] == 0) return false;
             }
-            for (u32 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
-                const u16 source_id = method_policy_ids[slot];
+            for (i64 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
+                range_int<0, kStrictLocalResponseMethodSlots> bounded_slot;
+                if (!bounded_slot.try_set(slot)) return false;
+                const u16 source_id = method_policy_ids[bounded_slot.index()];
                 if (source_id == 0) continue;
                 if (!target.set_unmatched_policy_id(
-                        u8(slot), remap[range_int{source_id}.template to<i64>() - 1]))
+                        bounded_slot.to<u8>(), remap[range_int{source_id}.template to<i64>() - 1]))
                     return false;
             }
             for (i64 i = 0; i < exact_binding_count; i++) {
