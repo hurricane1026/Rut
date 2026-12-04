@@ -17077,10 +17077,10 @@ static bool expr_reads_any_local(const HirExpr& expr, const HirLocal* locals, u3
     return false;
 }
 
-static bool hir_expr_reads_mutable_local(const HirExpr& expr,
-                                         const HirLocal* locals,
-                                         i64 local_count,
-                                         i64 depth = 0) {
+[[nodiscard]] static bool hir_expr_reads_mutable_local(const HirExpr& expr,
+                                                       const HirLocal* locals,
+                                                       i64 local_count,
+                                                       i64 depth = 0) {
     if (depth > 128) return true;
     if (expr.kind == HirExprKind::LocalRef) {
         for (i64 ri = local_count; ri > 0; ri--) {
