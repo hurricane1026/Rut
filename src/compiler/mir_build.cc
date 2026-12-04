@@ -3236,9 +3236,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 }
                                 if (value.lhs && self(self, *value.lhs)) return true;
                                 if (value.rhs && self(self, *value.rhs)) return true;
-                                for (u32 ai = 0; ai < value.args.len; ++ai)
+                                for (i64 ai = 0; ai < value.args.len; ++ai)
                                     if (value.args[ai] && self(self, *value.args[ai])) return true;
-                                for (u32 fi = 0; fi < value.field_inits.len; ++fi)
+                                for (i64 fi = 0; fi < value.field_inits.len; ++fi)
                                     if (value.field_inits[fi].value &&
                                         self(self, *value.field_inits[fi].value))
                                         return true;

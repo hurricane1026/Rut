@@ -10,12 +10,13 @@ struct WideIntegerBits {
     uint64_t low;
     uint64_t high;
     void set(__int128 value) {
-        const unsigned __int128 bits = value;
-        __builtin_memcpy(&low, &bits, sizeof(low));
-        __builtin_memcpy(&high, reinterpret_cast<const char*>(&bits) + sizeof(low), sizeof(high));
+        const __uint128_t bits = value;
+        low = bits & UINT64_MAX;
+        high = bits >> 64;
     }
     [[nodiscard]] __int128 value() const {
-        const unsigned __int128 bits = (unsigned __int128{high} << 64) | low;
+        const __uint128_t upper = high;
+        const __uint128_t bits = (upper << 64) | low;
         __int128 result{};
         __builtin_memcpy(&result, &bits, sizeof(result));
         return result;

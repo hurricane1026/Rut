@@ -4064,11 +4064,10 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
         // Normalize to the source width, including sign extension.
         const auto shift = 128 - width;
         bits <<= shift;
-        __int128 folded = static_cast<__int128>(bits);
-        if (unsigned_integer(lhs->type))
-            folded = bits >> shift;
-        else
-            folded >>= shift;
+        const __uint128_t normalized = unsigned_integer(lhs->type) ? bits >> shift : bits;
+        __int128 folded{};
+        __builtin_memcpy(&folded, &normalized, sizeof(folded));
+        if (!unsigned_integer(lhs->type)) folded >>= shift;
         HirExpr out{};
         out.kind = HirExprKind::IntLit;
         out.span = expr.span;
@@ -6736,9 +6735,9 @@ static bool uses_lexical_values(const HirRoute* route) {
         return true;
     if (value.lhs && hir_has_checked_arithmetic(*value.lhs, depth + 1)) return true;
     if (value.rhs && hir_has_checked_arithmetic(*value.rhs, depth + 1)) return true;
-    for (u32 i = 0; i < value.args.len; ++i)
+    for (i64 i = 0; i < value.args.len; ++i)
         if (value.args[i] && hir_has_checked_arithmetic(*value.args[i], depth + 1)) return true;
-    for (u32 i = 0; i < value.field_inits.len; ++i)
+    for (i64 i = 0; i < value.field_inits.len; ++i)
         if (value.field_inits[i].value &&
             hir_has_checked_arithmetic(*value.field_inits[i].value, depth + 1))
             return true;
