@@ -11895,7 +11895,6 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         loop->close_conn(conn);
         return;
     }
-    const u32 physical_send = bounded_send.to<u32>();
 
     // Proxy-over-TLS on io_uring: encrypt this body chunk straight into the owned
     // tls_out_buf (read/drain decoupled — no client_send / on_response_body_sent
@@ -11924,16 +11923,17 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                 // the unencrypted tail and pause the upstream read; the drain (and,
                 // for NeedRead, the next client recv) re-encrypt it via
                 // proxy_tls_parked_drained rather than truncating the download.
-                if (range_int{enc}.template to<i64>() > INT64_MAX - conn.resp_body_sent) {
+                decltype(conn.tls_send_len) remaining = 0;
+                if (!(bounded_send - physical).to(&remaining) ||
+                    !try_add_to(&conn.resp_body_sent, physical.value())) {
                     loop->close_conn(conn);
                     return;
                 }
-                conn.resp_body_sent += range_int{enc}.template to<i64>();
                 throttle_advance(conn, physical);
                 conn.upstream_send_len = enc;
                 consume_upstream_sent(conn);  // shift past encrypted; tail now at front
                 conn.tls_send_src = conn.upstream_recv_buf.data();
-                conn.tls_send_len = wrapping_sub(physical_send, range_int{enc}.template to<u32>());
+                conn.tls_send_len = remaining;
                 conn.tls_send_off = 0;
                 // Cancel the multishot recv; the cancel SQE can fail to queue under
                 // SQ pressure, leaving it live — fail closed rather than overflow.
@@ -11947,11 +11947,10 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                 }
                 return;
             }
-            if (range_int{enc}.template to<i64>() > INT64_MAX - conn.resp_body_sent) {
+            if (!try_add_to(&conn.resp_body_sent, physical.value())) {
                 loop->close_conn(conn);
                 return;
             }
-            conn.resp_body_sent += range_int{enc}.template to<i64>();  // enc == send_len on Done
             throttle_advance(conn, physical);
             const bool kBodyDone = proxy_body_complete(conn);
             conn.upstream_send_len = enc;
@@ -12008,17 +12007,20 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                       candidate->arm_response_splice_after_prefix(c, n);
                   }) {
         if (!body_idle_configured(loop, conn) &&
-            loop->arm_response_splice_after_prefix(conn, physical_send)) {
+            loop->arm_response_splice_after_prefix(
+                conn, bounded_send.to<decltype(conn.upstream_send_len)>())) {
             // The serialized prefix is sent by the ordinary Send owner.  The
             // splice state machine is admitted only from its completion, after
             // upstream_recv_buf and all old recv ownership are neutral.
             conn.relay_owner.admit_after_prefix = true;
         } else if (!body_idle_configured(loop, conn) &&
-                   start_upstream_body_relay<Loop>(loop, conn, physical_send)) {
+                   start_upstream_body_relay<Loop>(
+                       loop, conn, bounded_send.to<decltype(conn.upstream_send_len)>())) {
             return;
         }
     } else if (!body_idle_configured(loop, conn) &&
-               start_upstream_body_relay<Loop>(loop, conn, physical_send)) {
+               start_upstream_body_relay<Loop>(
+                   loop, conn, bounded_send.to<decltype(conn.upstream_send_len)>())) {
         return;
     }
 
@@ -12028,7 +12030,7 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
     conn.resp_body_sent = next_sent;
-    conn.upstream_send_len = physical_send;
+    conn.upstream_send_len = bounded_send.to<decltype(conn.upstream_send_len)>();
     conn.transition_to_sending(&on_response_body_sent<Loop>);
     if (!client_send(loop, conn, conn.upstream_recv_buf.data(), send_len) && conn.fd >= 0)
         loop->close_conn(conn);
