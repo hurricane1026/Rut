@@ -276,6 +276,12 @@ TEST(kqueue, send_backpressure_preserves_independent_read_filter) {
     int size = 4096;
     REQUIRE_EQ(setsockopt(pair.fd[0], SOL_SOCKET, SO_SNDBUF, &size, sizeof(size)), 0);
     static u8 bytes[256 * 1024];
+    CHECK_FALSE(b.add_send(pair.fd[0], -1, bytes, sizeof(bytes)));
+    CHECK_FALSE(b.add_send(pair.fd[0], 0, bytes, -1));
+    CHECK_FALSE(b.add_send(pair.fd[0], 0, bytes, 1LL << 31));
+    CHECK_FALSE(b.add_send_upstream(pair.fd[0], 0, bytes, sizeof(bytes), -1));
+    CHECK_FALSE(b.add_send_tls(conn, bytes, -1));
+    CHECK_EQ(b.send_state[0].remaining, 0);
     REQUIRE(b.add_send(pair.fd[0], 0, bytes, sizeof(bytes)));
     REQUIRE(b.send_state[0].remaining > 0);
     // Re-registering READ must not remove the outstanding WRITE filter.

@@ -50,9 +50,10 @@ struct KqueueBackend {
     void pause_upstream_recv(u32 conn_id, u32 episode, bool preserve_send_interest = false);
     void quiesce_recv(u32 conn_id, bool upstream, u32 episode);
     void clear_send_state(u32 conn_id);
-    bool add_send(i32 fd, u32 conn_id, const u8* buf, u32 len);
-    bool add_send_upstream(i32 fd, u32 conn_id, const u8* buf, u32 len, u32 episode);
-    bool add_send_tls(Connection& conn, const u8* buf, u32 len);
+    [[nodiscard]] bool add_send(decltype(Connection::fd) fd, i64 conn_id, const u8* buf, i64 len);
+    [[nodiscard]] bool add_send_upstream(
+        decltype(Connection::fd) fd, i64 conn_id, const u8* buf, i64 len, i64 episode);
+    [[nodiscard]] bool add_send_tls(Connection& conn, const u8* buf, i64 len);
     bool add_recv_tls(Connection& conn);
     [[nodiscard]] bool add_connect(
         decltype(Connection::fd) fd, i64 conn_id, const void* addr, i64 addr_len, i64 episode);
@@ -91,7 +92,12 @@ private:
     bool arm_send(u32 conn_id, SendState& state);
     bool queue(u32 conn_id, IoEventType type, i32 result, u32 episode = 0, u8 aux = 0);
     u32 pop_pending(IoEvent* event, Connection* conns, u32 max_conns);
-    bool start_send(i32 fd, u32 conn_id, const u8* buf, u32 len, bool upstream, u32 episode);
+    [[nodiscard]] bool start_send(decltype(Connection::fd) fd,
+                                  i64 conn_id,
+                                  const u8* buf,
+                                  i64 len,
+                                  bool upstream,
+                                  i64 episode);
     i32 flush_send(SendState& state, SSL* ssl);
     bool finish_send(u32 conn_id, SendState& state, SSL* ssl, IoEvent& event);
     bool receive(Connection& conn, bool upstream, IoEvent& event);

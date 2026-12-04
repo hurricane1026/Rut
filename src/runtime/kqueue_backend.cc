@@ -347,10 +347,22 @@ bool KqueueBackend::finish_send(u32 id, SendState& state, SSL* ssl, IoEvent& eve
     return true;
 }
 
-bool KqueueBackend::start_send(i32 fd, u32 id, const u8* buf, u32 len, bool upstream, u32 episode) {
-    if (id >= kMaxFdMap || !send_result_fits(len) || (upstream && !valid_owner(id, episode)) ||
-        (len != 0 && !buf))
+[[nodiscard]] bool KqueueBackend::start_send(decltype(Connection::fd) fd,
+                                             i64 connection,
+                                             const u8* buf,
+                                             i64 length,
+                                             bool upstream,
+                                             i64 episode_value) {
+    range_int<0, kMaxFdMap> bounded_id;
+    range_int<0, __int128_t{INT32_MAX} + 1> bounded_length;
+    range_int<0, __int128_t{kIoUserDataMaxUpstreamEpisode} + 1> bounded_episode;
+    if (!bounded_id.try_set(connection) || !bounded_length.try_set(length) ||
+        !bounded_episode.try_set(episode_value) || (length != 0 && !buf))
         return false;
+    const auto id = bounded_id.to<decltype(IoEvent::conn_id)>();
+    const auto len = bounded_length.to<decltype(SendState::remaining)>();
+    const auto episode = bounded_episode.to<decltype(IoEvent::upstream_episode)>();
+    if (upstream && !valid_owner(id, episode)) return false;
     auto& state = upstream ? upstream_send_state[id] : send_state[id];
     if (state.remaining || state.src || state.fd >= 0) return false;
     if (pending_count == kPendingCap && len == 0) return false;
@@ -372,11 +384,15 @@ bool KqueueBackend::start_send(i32 fd, u32 id, const u8* buf, u32 len, bool upst
     return true;
 }
 
-bool KqueueBackend::add_send(i32 fd, u32 id, const u8* buf, u32 len) {
+[[nodiscard]] bool KqueueBackend::add_send(decltype(Connection::fd) fd,
+                                           i64 id,
+                                           const u8* buf,
+                                           i64 len) {
     return start_send(fd, id, buf, len, false, 0);
 }
 
-bool KqueueBackend::add_send_upstream(i32 fd, u32 id, const u8* buf, u32 len, u32 episode) {
+[[nodiscard]] bool KqueueBackend::add_send_upstream(
+    decltype(Connection::fd) fd, i64 id, const u8* buf, i64 len, i64 episode) {
     return start_send(fd, id, buf, len, true, episode);
 }
 
@@ -387,11 +403,13 @@ bool KqueueBackend::add_recv_tls(Connection& conn) {
     return true;
 }
 
-bool KqueueBackend::add_send_tls(Connection& conn, const u8* buf, u32 len) {
-    const u32 id = conn.id;
-    if (id >= kMaxFdMap || !send_result_fits(len) || send_state[id].remaining ||
+[[nodiscard]] bool KqueueBackend::add_send_tls(Connection& conn, const u8* buf, i64 length) {
+    const auto id = conn.id;
+    range_int<0, __int128_t{INT32_MAX} + 1> bounded_length;
+    if (id >= kMaxFdMap || !bounded_length.try_set(length) || send_state[id].remaining ||
         send_state[id].src || send_state[id].fd >= 0)
         return false;
+    const auto len = bounded_length.to<decltype(SendState::remaining)>();
     if (pending_count == kPendingCap && len == 0) return false;
     const int previous_fd = downstream_fd_map[id];
     SSL* const previous_tls = downstream_tls_[id];
