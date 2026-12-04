@@ -1377,7 +1377,7 @@ struct Builder {
         return TRY(emit(Opcode::Uuid, optional, loc)).vid;
     }
 
-    Result<ValueId> emit_random_bytes(ValueId count, SourceLoc loc = {}) {
+    [[nodiscard]] Result<ValueId> emit_random_bytes(ValueId count, SourceLoc loc = {}) {
         if (!val_has_type(count, TypeKind::I32)) return err(RirError::InvalidState);
         auto* str = TRY(make_type(TypeKind::Str));
         auto* optional = TRY(make_type(TypeKind::Optional, str));

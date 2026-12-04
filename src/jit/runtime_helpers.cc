@@ -2241,7 +2241,11 @@ extern "C" void rut_helper_random_bytes(
         storage = &reinterpret_cast<ConnectionBase*>(conn)->json_arena;
     if (storage == nullptr || storage->backend.pool == nullptr) return;
     const i64 kStoredBytes = (kLen + 7) & ~7;
-    if (storage->space_used() > kUuidRequestBudget - kStoredBytes) return;
+    range_int<0, 4105> bounded_stored_bytes;
+    if (!bounded_stored_bytes.try_set(kStoredBytes)) return;
+    const u64 kRemainingBudget =
+        range_constant<kUuidRequestBudget>().to_u64() - bounded_stored_bytes.to_u64();
+    if (storage->space_used() > kRemainingBudget) return;
     u8 raw[kMaxRandomBytes];
     bool ok = true;
 #ifdef __linux__
