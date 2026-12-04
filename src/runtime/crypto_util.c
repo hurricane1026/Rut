@@ -4,15 +4,15 @@
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 
-uint32_t rut_crypto_digest_hex_v1(uint32_t algorithm,
-                                  const uint8_t* data,
-                                  uint32_t data_len,
-                                  const uint8_t* key,
-                                  uint32_t key_len,
-                                  uint32_t keyed,
-                                  uint8_t* output,
-                                  uint32_t capacity,
-                                  uint32_t* output_len) {
+rut_crypto_flag_v1 rut_crypto_digest_hex_v1(rut_crypto_digest_id_v1 algorithm,
+                                            const uint8_t* data,
+                                            rut_crypto_size_v1 data_len,
+                                            const uint8_t* key,
+                                            rut_crypto_size_v1 key_len,
+                                            rut_crypto_flag_v1 keyed,
+                                            uint8_t* output,
+                                            rut_crypto_size_v1 capacity,
+                                            rut_crypto_size_v1* output_len) {
     if (!output_len) return 0;
     *output_len = 0;
     uint8_t digest[64];
@@ -34,28 +34,30 @@ uint32_t rut_crypto_digest_hex_v1(uint32_t algorithm,
     return 1;
 }
 
-uint32_t rut_crypto_equal_v1(const uint8_t* a, const uint8_t* b, uint32_t length) {
+rut_crypto_flag_v1 rut_crypto_equal_v1(const uint8_t* a,
+                                       const uint8_t* b,
+                                       rut_crypto_size_v1 length) {
     if (length == 0) return 1;
     if (!a || !b) return 0;
     return CRYPTO_memcmp(a, b, length) == 0;
 }
 
-uint32_t rut_crypto_equal_bounded_v1(const uint8_t* a,
-                                     uint32_t a_len,
-                                     const uint8_t* b,
-                                     uint32_t b_len) {
+rut_crypto_flag_v1 rut_crypto_equal_bounded_v1(const uint8_t* a,
+                                               rut_crypto_size_v1 a_len,
+                                               const uint8_t* b,
+                                               rut_crypto_size_v1 b_len) {
     if (a_len != b_len || a_len > 16u * 1024u) return 0;
     return rut_crypto_equal_v1(a, b, a_len);
 }
 
-uint32_t rut_crypto_hmac_sha256_matches_v1(const uint8_t* message,
-                                           uint32_t message_len,
-                                           const uint8_t* key,
-                                           uint32_t key_len,
-                                           const uint8_t* signature,
-                                           uint32_t signature_len,
-                                           const uint8_t* prefix,
-                                           uint32_t prefix_len) {
+rut_crypto_flag_v1 rut_crypto_hmac_sha256_matches_v1(const uint8_t* message,
+                                                     rut_crypto_size_v1 message_len,
+                                                     const uint8_t* key,
+                                                     rut_crypto_size_v1 key_len,
+                                                     const uint8_t* signature,
+                                                     rut_crypto_size_v1 signature_len,
+                                                     const uint8_t* prefix,
+                                                     rut_crypto_size_v1 prefix_len) {
     const int64_t prefix_size = prefix_len;
     if ((!message && message_len) || message_len > 1024u * 1024u || !key || !key_len ||
         key_len > 4096 || !signature || prefix_size > 64 || (!prefix && prefix_size) ||
@@ -80,15 +82,15 @@ uint32_t rut_crypto_hmac_sha256_matches_v1(const uint8_t* message,
     return matches;
 }
 
-void rut_crypto_clear_v1(void* data, uint32_t length) {
+void rut_crypto_clear_v1(void* data, rut_crypto_size_v1 length) {
     if (data && length) OPENSSL_cleanse(data, length);
 }
 
-uint32_t rut_crypto_base64_encode_v1(const uint8_t* input,
-                                     uint32_t length,
-                                     uint8_t* output,
-                                     uint32_t capacity,
-                                     uint32_t* output_len) {
+rut_crypto_flag_v1 rut_crypto_base64_encode_v1(const uint8_t* input,
+                                               rut_crypto_size_v1 length,
+                                               uint8_t* output,
+                                               rut_crypto_size_v1 capacity,
+                                               rut_crypto_size_v1* output_len) {
     if (!output_len) return 0;
     *output_len = 0;
     enum { kMaxInputSize = 1024 * 1024 };

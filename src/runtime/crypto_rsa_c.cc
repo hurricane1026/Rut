@@ -8,14 +8,15 @@ bool suitable(void* storage, uint32_t capacity, uint32_t size, uint32_t alignmen
 }
 }  // namespace
 
-extern "C" uint32_t rut_crypto_rsa_key_size_v1(void) {
+extern "C" rut_crypto_size_v1 rut_crypto_rsa_key_size_v1(void) {
     return sizeof(rut::RsaPublicKey);
 }
-extern "C" uint32_t rut_crypto_rsa_key_align_v1(void) {
+extern "C" rut_crypto_size_v1 rut_crypto_rsa_key_align_v1(void) {
     return alignof(rut::RsaPublicKey);
 }
 
-extern "C" rut_crypto_rsa_key_v1* rut_crypto_rsa_key_init_v1(void* storage, uint32_t capacity) {
+extern "C" rut_crypto_rsa_key_v1* rut_crypto_rsa_key_init_v1(void* storage,
+                                                             rut_crypto_size_v1 capacity) {
     if (!suitable(storage, capacity, sizeof(rut::RsaPublicKey), alignof(rut::RsaPublicKey)))
         return nullptr;
     return reinterpret_cast<rut_crypto_rsa_key_v1*>(new (storage) rut::RsaPublicKey());
@@ -25,9 +26,9 @@ extern "C" void rut_crypto_rsa_key_destroy_v1(rut_crypto_rsa_key_v1* key) {
     if (key) reinterpret_cast<rut::RsaPublicKey*>(key)->~RsaPublicKey();
 }
 
-extern "C" uint32_t rut_crypto_rsa_key_load_der_v1(rut_crypto_rsa_key_v1* key,
-                                                   const uint8_t* der,
-                                                   uint32_t der_len) {
+extern "C" rut_crypto_flag_v1 rut_crypto_rsa_key_load_der_v1(rut_crypto_rsa_key_v1* key,
+                                                             const uint8_t* der,
+                                                             rut_crypto_size_v1 der_len) {
     if (!key || (!der && der_len)) return 0;
     return reinterpret_cast<rut::RsaPublicKey*>(key)->load(
                {reinterpret_cast<const char*>(der), der_len})
@@ -35,9 +36,9 @@ extern "C" uint32_t rut_crypto_rsa_key_load_der_v1(rut_crypto_rsa_key_v1* key,
                : 0u;
 }
 
-extern "C" uint32_t rut_crypto_rsa_key_load_jwk_v1(rut_crypto_rsa_key_v1* key,
-                                                   const uint8_t* jwk,
-                                                   uint32_t len) {
+extern "C" rut_crypto_flag_v1 rut_crypto_rsa_key_load_jwk_v1(rut_crypto_rsa_key_v1* key,
+                                                             const uint8_t* jwk,
+                                                             rut_crypto_size_v1 len) {
     if (!key || (!jwk && len)) return 0;
     return reinterpret_cast<rut::RsaPublicKey*>(key)->load_rs256_jwk(
                {reinterpret_cast<const char*>(jwk), len})
@@ -45,11 +46,11 @@ extern "C" uint32_t rut_crypto_rsa_key_load_jwk_v1(rut_crypto_rsa_key_v1* key,
                : 0u;
 }
 
-extern "C" uint32_t rut_crypto_rsa_key_load_jwks_v1(rut_crypto_rsa_key_v1* key,
-                                                    const uint8_t* jwks,
-                                                    uint32_t len,
-                                                    const uint8_t* kid,
-                                                    uint32_t kid_len) {
+extern "C" rut_crypto_flag_v1 rut_crypto_rsa_key_load_jwks_v1(rut_crypto_rsa_key_v1* key,
+                                                              const uint8_t* jwks,
+                                                              rut_crypto_size_v1 len,
+                                                              const uint8_t* kid,
+                                                              rut_crypto_size_v1 kid_len) {
     if (!key || (!jwks && len) || (!kid && kid_len)) return 0;
     return reinterpret_cast<rut::RsaPublicKey*>(key)->load_rs256_jwks(
                {reinterpret_cast<const char*>(jwks), len},
@@ -58,15 +59,15 @@ extern "C" uint32_t rut_crypto_rsa_key_load_jwks_v1(rut_crypto_rsa_key_v1* key,
                : 0u;
 }
 
-extern "C" uint32_t rut_crypto_rsa_verifier_size_v1(void) {
+extern "C" rut_crypto_size_v1 rut_crypto_rsa_verifier_size_v1(void) {
     return sizeof(rut::RsaSha256Verifier);
 }
-extern "C" uint32_t rut_crypto_rsa_verifier_align_v1(void) {
+extern "C" rut_crypto_size_v1 rut_crypto_rsa_verifier_align_v1(void) {
     return alignof(rut::RsaSha256Verifier);
 }
 
 extern "C" rut_crypto_rsa_verifier_v1* rut_crypto_rsa_verifier_init_v1(
-    void* storage, uint32_t capacity, const rut_crypto_rsa_key_v1* key) {
+    void* storage, rut_crypto_size_v1 capacity, const rut_crypto_rsa_key_v1* key) {
     if (!key ||
         !suitable(
             storage, capacity, sizeof(rut::RsaSha256Verifier), alignof(rut::RsaSha256Verifier)))
@@ -83,11 +84,11 @@ extern "C" void rut_crypto_rsa_verifier_destroy_v1(rut_crypto_rsa_verifier_v1* v
     if (verifier) reinterpret_cast<rut::RsaSha256Verifier*>(verifier)->~RsaSha256Verifier();
 }
 
-extern "C" uint32_t rut_crypto_rsa_verify_sha256_v1(rut_crypto_rsa_verifier_v1* verifier,
-                                                    const uint8_t* message,
-                                                    uint32_t message_len,
-                                                    const uint8_t* signature,
-                                                    uint32_t signature_len) {
+extern "C" rut_crypto_flag_v1 rut_crypto_rsa_verify_sha256_v1(rut_crypto_rsa_verifier_v1* verifier,
+                                                              const uint8_t* message,
+                                                              rut_crypto_size_v1 message_len,
+                                                              const uint8_t* signature,
+                                                              rut_crypto_size_v1 signature_len) {
     if (!verifier || (!message && message_len) || (!signature && signature_len)) return 0;
     return reinterpret_cast<rut::RsaSha256Verifier*>(verifier)->verify(
                {reinterpret_cast<const char*>(message), message_len},
@@ -96,14 +97,14 @@ extern "C" uint32_t rut_crypto_rsa_verify_sha256_v1(rut_crypto_rsa_verifier_v1* 
                : 0u;
 }
 
-extern "C" uint32_t rut_crypto_rsa_key_set_size_v1(void) {
+extern "C" rut_crypto_size_v1 rut_crypto_rsa_key_set_size_v1(void) {
     return sizeof(rut::Rs256KeySet);
 }
-extern "C" uint32_t rut_crypto_rsa_key_set_align_v1(void) {
+extern "C" rut_crypto_size_v1 rut_crypto_rsa_key_set_align_v1(void) {
     return alignof(rut::Rs256KeySet);
 }
 extern "C" rut_crypto_rsa_key_set_v1* rut_crypto_rsa_key_set_init_v1(void* storage,
-                                                                     uint32_t capacity) {
+                                                                     rut_crypto_size_v1 capacity) {
     if (!suitable(storage, capacity, sizeof(rut::Rs256KeySet), alignof(rut::Rs256KeySet)))
         return nullptr;
     return reinterpret_cast<rut_crypto_rsa_key_set_v1*>(new (storage) rut::Rs256KeySet());
@@ -111,11 +112,11 @@ extern "C" rut_crypto_rsa_key_set_v1* rut_crypto_rsa_key_set_init_v1(void* stora
 extern "C" void rut_crypto_rsa_key_set_destroy_v1(rut_crypto_rsa_key_set_v1* keys) {
     if (keys) reinterpret_cast<rut::Rs256KeySet*>(keys)->~Rs256KeySet();
 }
-extern "C" uint32_t rut_crypto_rsa_key_set_load_v1(rut_crypto_rsa_key_set_v1* keys,
-                                                   const uint8_t* jwks,
-                                                   uint32_t jwks_len,
-                                                   const rut_crypto_span_v1* approved_ids,
-                                                   uint32_t count) {
+extern "C" rut_crypto_flag_v1 rut_crypto_rsa_key_set_load_v1(rut_crypto_rsa_key_set_v1* keys,
+                                                             const uint8_t* jwks,
+                                                             rut_crypto_size_v1 jwks_len,
+                                                             const rut_crypto_span_v1* approved_ids,
+                                                             rut_crypto_size_v1 count) {
     if (!keys || (!jwks && jwks_len) || !approved_ids || count == 0 ||
         count > rut::Rs256KeySet::kMaxKeys)
         return 0;
@@ -129,14 +130,14 @@ extern "C" uint32_t rut_crypto_rsa_key_set_load_v1(rut_crypto_rsa_key_set_v1* ke
                ? 1u
                : 0u;
 }
-extern "C" uint32_t rut_crypto_rsa_verifier_set_size_v1(void) {
+extern "C" rut_crypto_size_v1 rut_crypto_rsa_verifier_set_size_v1(void) {
     return sizeof(rut::Rs256VerifierSet);
 }
-extern "C" uint32_t rut_crypto_rsa_verifier_set_align_v1(void) {
+extern "C" rut_crypto_size_v1 rut_crypto_rsa_verifier_set_align_v1(void) {
     return alignof(rut::Rs256VerifierSet);
 }
 extern "C" rut_crypto_rsa_verifier_set_v1* rut_crypto_rsa_verifier_set_init_v1(
-    void* storage, uint32_t capacity, const rut_crypto_rsa_key_set_v1* keys) {
+    void* storage, rut_crypto_size_v1 capacity, const rut_crypto_rsa_key_set_v1* keys) {
     if (!keys ||
         !suitable(storage, capacity, sizeof(rut::Rs256VerifierSet), alignof(rut::Rs256VerifierSet)))
         return nullptr;
@@ -151,7 +152,7 @@ extern "C" void rut_crypto_rsa_verifier_set_destroy_v1(rut_crypto_rsa_verifier_s
     if (verifiers) reinterpret_cast<rut::Rs256VerifierSet*>(verifiers)->~Rs256VerifierSet();
 }
 extern "C" rut_crypto_rsa_verifier_v1* rut_crypto_rsa_verifier_set_select_v1(
-    rut_crypto_rsa_verifier_set_v1* verifiers, const uint8_t* kid, uint32_t kid_len) {
+    rut_crypto_rsa_verifier_set_v1* verifiers, const uint8_t* kid, rut_crypto_size_v1 kid_len) {
     if (!verifiers || (!kid && kid_len)) return nullptr;
     auto selected = reinterpret_cast<rut::Rs256VerifierSet*>(verifiers)->select(
         {reinterpret_cast<const char*>(kid), kid_len});
@@ -161,9 +162,9 @@ extern "C" rut_crypto_rsa_verifier_v1* rut_crypto_rsa_verifier_set_select_v1(
 extern "C" rut_crypto_rsa_verifier_v1* rut_crypto_rsa_verifier_set_select_id_v1(
     rut_crypto_rsa_verifier_set_v1* verifiers,
     const uint8_t* kid,
-    uint32_t kid_len,
+    rut_crypto_size_v1 kid_len,
     const uint8_t** canonical_id,
-    uint32_t* canonical_id_len) {
+    rut_crypto_size_v1* canonical_id_len) {
     if (!canonical_id || !canonical_id_len) return nullptr;
     *canonical_id = nullptr;
     *canonical_id_len = 0;
