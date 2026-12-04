@@ -907,8 +907,8 @@ public:
         const i64 exact_count_signed = range_int{exact_count}.template to<i64>();
         if (!exact_strict_local_response_binding_range_is_neutral(
                 exact_strict_local_response_bindings + exact_count_signed,
-                u32(range_int{kMaxExactStrictLocalResponseBindings}.template to<i64>() -
-                    exact_count_signed)))
+                range_int{kMaxExactStrictLocalResponseBindings}.template to<i64>() -
+                    exact_count_signed))
             return false;
         bool referenced[kMaxStrictLocalResponsePolicies]{};
         for (i64 i = 0; i < strict_local_response_policy_count; i++) {
