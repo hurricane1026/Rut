@@ -2645,13 +2645,21 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             }
 
             struct RtStep {
-                enum class Kind : u8 { Guard, Assign, For };
+                enum class Kind : u8 { Bind, Guard, Assign, For };
                 Kind kind;
                 i64 index;
                 i64 order;
             };
-            RtStep steps[HirRoute::kMaxGuards + HirRoute::kMaxAssigns + HirRoute::kMaxForLoops]{};
+            RtStep steps[HirRoute::kMaxLocals + HirRoute::kMaxGuards + HirRoute::kMaxAssigns +
+                         HirRoute::kMaxForLoops]{};
             i64 step_count = 0;
+            for (i64 li = 0; li < source_route.locals.len; li++) {
+                const auto& local = source_route.locals[li];
+                bool emitted = false;
+                for (i64 mi = 0; mi < fn.locals.len; mi++)
+                    emitted |= fn.locals[mi].ref_index == local.ref_index;
+                if (emitted) steps[step_count++] = {RtStep::Kind::Bind, li, local.span.start};
+            }
             for (i64 gi = 0; gi < source_route.guards.len; gi++)
                 steps[step_count++] = {RtStep::Kind::Guard, gi, source_route.guards[gi].span.start};
             for (i64 ai = 0; ai < source_route.assigns.len; ai++)
@@ -2663,7 +2671,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             for (i64 si = 1; si < step_count; si++) {
                 RtStep key = steps[si];
                 i64 j = si;
-                while (j > 0 && steps[j - 1].order > key.order) {
+                while (j > 0 && (steps[j - 1].order > key.order ||
+                                 (steps[j - 1].order == key.order &&
+                                  steps[j - 1].kind == RtStep::Kind::Bind &&
+                                  key.kind == RtStep::Kind::Guard))) {
                     steps[j] = steps[j - 1];
                     j--;
                 }
@@ -2686,6 +2697,23 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 const i64 val_idx = fn.values.len - 1;
                 if (!fn.blocks[blk_idx].assigns.push({a.local_ref_index, val_idx, a.span}))
                     return frontend_error(FrontendError::TooManyItems, a.span);
+                i64 slot = -1;
+                for (i64 li = 0; li < fn.locals.len; li++)
+                    if (fn.locals[li].ref_index == a.local_ref_index) slot = li;
+                if (!fn.blocks[blk_idx].actions.push(
+                        {MirBlock::Action::Kind::Assign, slot, a.local_ref_index, val_idx, a.span}))
+                    return frontend_error(FrontendError::TooManyItems, a.span);
+                return {};
+            };
+
+            auto append_bind = [&](i64 blk_idx, const HirLocal& local) -> FrontendResult<void> {
+                i64 slot = -1;
+                for (i64 li = 0; li < fn.locals.len; li++)
+                    if (fn.locals[li].ref_index == local.ref_index) slot = li;
+                if (slot < 0) return {};
+                if (!fn.blocks[blk_idx].actions.push(
+                        {MirBlock::Action::Kind::Bind, slot, local.ref_index, -1, local.span}))
+                    return frontend_error(FrontendError::TooManyItems, local.span);
                 return {};
             };
 
@@ -2695,7 +2723,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
 
             for (i64 si = 0; si < step_count; si++) {
                 const RtStep& st = steps[si];
-                if (st.kind == RtStep::Kind::Assign) {
+                if (st.kind == RtStep::Kind::Bind) {
+                    auto br = append_bind(cur_idx, source_route.locals[st.index]);
+                    if (!br) return core::make_unexpected(br.error());
+                } else if (st.kind == RtStep::Kind::Assign) {
                     auto ar = append_assign(cur_idx, source_route.assigns[st.index]);
                     if (!ar) return core::make_unexpected(ar.error());
                 } else if (st.kind == RtStep::Kind::Guard) {
@@ -2760,6 +2791,15 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             const i64 val_idx = fn.values.len - 1;
                             if (!fn.blocks[body_cur].assigns.push(
                                     {bl.ref_index, val_idx, bstep.span}))
+                                return frontend_error(FrontendError::TooManyItems, bstep.span);
+                            i64 slot = -1;
+                            for (i64 li = 0; li < fn.locals.len; ++li)
+                                if (fn.locals[li].ref_index == bl.ref_index) slot = li;
+                            if (!fn.blocks[body_cur].actions.push({MirBlock::Action::Kind::Bind,
+                                                                   slot,
+                                                                   bl.ref_index,
+                                                                   val_idx,
+                                                                   bstep.span}))
                                 return frontend_error(FrontendError::TooManyItems, bstep.span);
                         } else if (bstep.kind == HirForLoopBody::Step::Kind::Break) {
                             fn.blocks[body_cur].term.kind = MirTerminatorKind::Jump;

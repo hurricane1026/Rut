@@ -35344,6 +35344,27 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             }
             if count == 3 { return 200 } else { return 400 }
         }
+        route GET "/ordered_bind" {
+            var value = 1
+            value = 2
+            let observed = value
+            if observed == 2 { return 200 } else { return 400 }
+        }
+        route GET "/bind_after_loop" {
+            var count = 0
+            for i in 0..<3 { count = count + 1 }
+            let observed = count
+            if observed == 3 { return 200 } else { return 400 }
+        }
+        route GET "/mixed_loop_bind" {
+            var count = 0
+            for i in 0..<2 {
+                let current = i
+                count = count + current
+            }
+            let observed = count
+            if observed == 1 { return 200 } else { return 400 }
+        }
     )";
 
     auto lexed = lex(lit(kSource));
@@ -35372,11 +35393,17 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         auto rules_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
         auto range_cap_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_3"));
         auto range_snapshot_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_4"));
+        auto ordered_bind_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_5"));
+        auto bind_after_loop_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_6"));
+        auto mixed_loop_bind_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_7"));
         REQUIRE(sum_fn);
         REQUIRE(closed_fn);
         REQUIRE(rules_fn);
         REQUIRE(range_cap_fn);
         REQUIRE(range_snapshot_fn);
+        REQUIRE(ordered_bind_fn);
+        REQUIRE(bind_after_loop_fn);
+        REQUIRE(mixed_loop_bind_fn);
 
         auto conn = std::make_unique<ConnectionBase>();
         SlicePool pool;
@@ -35428,6 +35455,32 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
                                                     strlen(req_range_snapshot),
                                                     nullptr));
         CHECK_EQ(range_snapshot_result.status_code, 200u);
+
+        const char* req_ordered = "GET /ordered_bind HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(ordered_bind_fn(conn.get(),
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(req_ordered),
+                                                       strlen(req_ordered),
+                                                       nullptr))
+                     .status_code,
+                 200u);
+        const char* req_after_loop = "GET /bind_after_loop HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(
+            HandlerResult::unpack(bind_after_loop_fn(conn.get(),
+                                                     nullptr,
+                                                     reinterpret_cast<const u8*>(req_after_loop),
+                                                     strlen(req_after_loop),
+                                                     nullptr))
+                .status_code,
+            200u);
+        const char* req_mixed = "GET /mixed_loop_bind HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(mixed_loop_bind_fn(conn.get(),
+                                                          nullptr,
+                                                          reinterpret_cast<const u8*>(req_mixed),
+                                                          strlen(req_mixed),
+                                                          nullptr))
+                     .status_code,
+                 200u);
 
         // Empty range 1...0: acc = 0 != 15 -> 400
         const char* req_empty = "GET /closed?n=0 HTTP/1.1\r\nHost: local\r\n\r\n";

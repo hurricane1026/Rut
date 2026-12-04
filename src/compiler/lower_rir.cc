@@ -6217,6 +6217,20 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             if (local_needs_error_prelude(mir.functions[i].locals[li])) error_local_count++;
         }
         const bool has_error_prelude = error_local_count != 0;
+        bool has_action_managed_local = false;
+        for (i64 abi = 0; abi < mir.functions[i].blocks.len && !has_action_managed_local; ++abi)
+            for (i64 xi = 0; xi < mir.functions[i].blocks[abi].actions.len; ++xi)
+                if (mir.functions[i].blocks[abi].actions[xi].kind == MirBlock::Action::Kind::Bind &&
+                    mir.functions[i].blocks[abi].actions[xi].local_slot >= 0)
+                    has_action_managed_local = true;
+        if (has_error_prelude && has_action_managed_local) {
+            out.destroy();
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                mir.functions[i].span,
+                lit_str("runtime-ordered local bindings cannot use implicit error "
+                        "prelude; bind and recover explicitly"));
+        }
         bool callout_locals = false;
         for (u32 j = 0; j < mir.functions[i].locals.len; ++j)
             callout_locals |= mir_has_http_call(mir.functions[i].locals[j].init);
@@ -6394,6 +6408,14 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         rir::ValueId local_vals[MirFunction::kMaxLocals]{};
         for (u32 li = 0; li < mir.functions[i].locals.len; li++) {
             if (lexical_locals) continue;
+            bool action_managed = false;
+            for (i64 abi = 0; abi < mir.functions[i].blocks.len && !action_managed; ++abi)
+                for (i64 xi = 0; xi < mir.functions[i].blocks[abi].actions.len; ++xi)
+                    if (mir.functions[i].blocks[abi].actions[xi].kind ==
+                            MirBlock::Action::Kind::Bind &&
+                        mir.functions[i].blocks[abi].actions[xi].local_slot == li)
+                        action_managed = true;
+            if (action_managed) continue;
             auto val = materialize_local_init(mir.functions[i].locals[li],
                                               mir,
                                               variant_infos,
@@ -6738,6 +6760,14 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             if (lexical_locals) {
                 for (u32 li = 0; li < mir.functions[i].locals.len; ++li) {
                     if (local_blocks[li] != bi) continue;
+                    bool action_managed = false;
+                    for (i64 abi = 0; abi < mir.functions[i].blocks.len && !action_managed; ++abi)
+                        for (i64 xi = 0; xi < mir.functions[i].blocks[abi].actions.len; ++xi)
+                            if (mir.functions[i].blocks[abi].actions[xi].kind ==
+                                    MirBlock::Action::Kind::Bind &&
+                                mir.functions[i].blocks[abi].actions[xi].local_slot == li)
+                                action_managed = true;
+                    if (action_managed) continue;
                     const auto& local = mir.functions[i].locals[li];
                     auto val = materialize_local_init(local,
                                                       mir,
@@ -6931,7 +6961,115 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 continue;
             }
 
-            for (i64 ai = 0; ai < mir.functions[i].blocks[bi].assigns.len; ++ai) {
+            const auto emit_assignment = [&](i64 local_ref,
+                                             const MirLocal* target,
+                                             i64 value_index,
+                                             Span span) -> FrontendResult<void> {
+                if (value_index < 0 || value_index >= mir.functions[i].values.len)
+                    return frontend_error(FrontendError::UnsupportedSyntax, span);
+                const auto& rhs = mir.functions[i].values[value_index];
+                FrontendResult<rir::ValueId> emitted = [&]() -> FrontendResult<rir::ValueId> {
+                    if (!target || !target->may_nil)
+                        return materialize_value(rhs,
+                                                 mir,
+                                                 variant_infos,
+                                                 tuple_infos,
+                                                 &tuple_info_count,
+                                                 error_scalar_infos,
+                                                 error_variant_infos,
+                                                 error_struct_infos,
+                                                 user_struct_defs,
+                                                 b,
+                                                 local_vals,
+                                                 MirFunction::kMaxLocals,
+                                                 span);
+                    MirLocal assignment_local = *target;
+                    assignment_local.init = rhs;
+                    assignment_local.span = span;
+                    return materialize_local_init(assignment_local,
+                                                  mir,
+                                                  variant_infos,
+                                                  tuple_infos,
+                                                  &tuple_info_count,
+                                                  error_scalar_infos,
+                                                  error_variant_infos,
+                                                  error_struct_infos,
+                                                  error_struct_def.value(),
+                                                  user_struct_defs,
+                                                  b,
+                                                  local_vals,
+                                                  MirFunction::kMaxLocals,
+                                                  mir.functions[i].name,
+                                                  out.module.name);
+                }();
+                if (!emitted) return core::make_unexpected(emitted.error());
+                local_vals[local_ref] = emitted.value();
+                return {};
+            };
+            for (i64 xi = 0; xi < mir.functions[i].blocks[bi].actions.len; ++xi) {
+                const auto& action = mir.functions[i].blocks[bi].actions[xi];
+                if (action.local_ref_index < 0 ||
+                    action.local_ref_index >= MirFunction::kMaxLocals || action.local_slot < -1 ||
+                    action.local_slot >= mir.functions[i].locals.len ||
+                    (action.local_slot < 0 &&
+                     (action.value_index < 0 ||
+                      action.value_index >= mir.functions[i].values.len))) {
+                    out.destroy();
+                    return frontend_error(FrontendError::UnsupportedSyntax, action.span);
+                }
+                const MirLocal* target =
+                    action.local_slot >= 0 ? &mir.functions[i].locals[action.local_slot] : nullptr;
+                if (target && target->ref_index != action.local_ref_index) {
+                    out.destroy();
+                    return frontend_error(FrontendError::UnsupportedSyntax, action.span);
+                }
+                if (action.kind == MirBlock::Action::Kind::Bind) {
+                    FrontendResult<rir::ValueId> result =
+                        target ? materialize_local_init(*target,
+                                                        mir,
+                                                        variant_infos,
+                                                        tuple_infos,
+                                                        &tuple_info_count,
+                                                        error_scalar_infos,
+                                                        error_variant_infos,
+                                                        error_struct_infos,
+                                                        error_struct_def.value(),
+                                                        user_struct_defs,
+                                                        b,
+                                                        local_vals,
+                                                        MirFunction::kMaxLocals,
+                                                        mir.functions[i].name,
+                                                        out.module.name)
+                               : materialize_value(mir.functions[i].values[action.value_index],
+                                                   mir,
+                                                   variant_infos,
+                                                   tuple_infos,
+                                                   &tuple_info_count,
+                                                   error_scalar_infos,
+                                                   error_variant_infos,
+                                                   error_struct_infos,
+                                                   user_struct_defs,
+                                                   b,
+                                                   local_vals,
+                                                   MirFunction::kMaxLocals,
+                                                   action.span);
+                    if (!result) {
+                        out.destroy();
+                        return core::make_unexpected(result.error());
+                    }
+                    local_vals[action.local_ref_index] = result.value();
+                } else {
+                    auto result = emit_assignment(
+                        action.local_ref_index, target, action.value_index, action.span);
+                    if (!result) {
+                        out.destroy();
+                        return core::make_unexpected(result.error());
+                    }
+                }
+            }
+            for (i64 ai = 0; mir.functions[i].blocks[bi].actions.len == 0 &&
+                             ai < mir.functions[i].blocks[bi].assigns.len;
+                 ++ai) {
                 const auto& assign = mir.functions[i].blocks[bi].assigns[ai];
                 if (assign.value_index >= mir.functions[i].values.len ||
                     assign.local_ref_index >= MirFunction::kMaxLocals) {

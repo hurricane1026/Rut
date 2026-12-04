@@ -422,13 +422,23 @@ struct MirBlock {
         i64 value_index = 0xffffffffu;
         Span span{};
     };
+    struct Action {
+        enum class Kind : u8 { Bind, Assign };
+        Kind kind = Kind::Bind;
+        i64 local_slot = -1;
+        i64 local_ref_index = -1;
+        i64 value_index = -1;
+        Span span{};
+    };
     Str label{};
     // Side effects materialized in this block immediately before `term`.
     // Each entry indexes the owning MirFunction::values pool.
     static constexpr u32 kMaxEffects = 2;
     static constexpr i64 kMaxAssigns = 8;
+    static constexpr i64 kMaxActions = 16 + kMaxAssigns;
     FixedVec<Effect, kMaxEffects> effects;
     FixedVec<Assign, kMaxAssigns> assigns;
+    FixedVec<Action, kMaxActions> actions;
     MirTerminator term{};
 };
 

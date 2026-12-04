@@ -1290,6 +1290,10 @@ at compile time. This prevents a buggy handler from stalling a shard.
 - **`let`** — immutable binding (default).
 - **`var`** — mutable binding, **handler-local only**. Not allowed at top level.
   Protects share-nothing: no global mutable state, no cross-shard mutation.
+- Runtime range handlers evaluate local declarations, assignments, and loop steps
+  in source order; a binding after an assignment or bounded loop observes that
+  predecessor state. Guard-success bindings are available only on the success edge.
+  Recover fallible local initializers explicitly in runtime-ordered handlers.
 - **`for ... in` only** — iterates finite collections (arrays, struct fields). No `while`, no `loop`.
 - **`break` / `continue` allowed** — Swift-identical loop control. They only
   shorten iteration, so the compile-time execution bound is unaffected.

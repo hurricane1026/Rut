@@ -189,6 +189,10 @@ let x = 42                    // immutable (default)
 var n = 0                     // mutable, route-handler-local only (reassigned with `n = expr`)
 const key = env("SECRET")     // must be compile-time evaluable
 
+// In bounded runtime-range handlers, local declarations and assignments execute
+// in source order; a later binding observes the preceding mutation or loop state.
+// Recover fallible local initializers explicitly in runtime-ordered handlers.
+
 if cond { ... } else { ... }              // bool branch — always braces
 if let v = expr { ... } else { ... }      // bind usable value in then-branch; error-capable AND
                                           // pure-optional exprs (req.query/header) both work
