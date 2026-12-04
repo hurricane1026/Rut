@@ -1015,7 +1015,7 @@ struct Builder {
         return vid;
     }
 
-    Result<ValueId> emit_fnv(Opcode op, ValueId str, SourceLoc loc = {}) {
+    [[nodiscard]] Result<ValueId> emit_fnv(Opcode op, ValueId str, SourceLoc loc = {}) {
         if (op != Opcode::Fnv32 && op != Opcode::Fnv64) return err(RirError::InvalidState);
         if (!val_has_type(str, TypeKind::Str)) return err(RirError::InvalidState);
         auto* ty = TRY(make_type(op == Opcode::Fnv64 ? TypeKind::I64 : TypeKind::I32));
@@ -1025,11 +1025,11 @@ struct Builder {
         return vid;
     }
 
-    Result<ValueId> emit_fnv32(ValueId str, SourceLoc loc = {}) {
+    [[nodiscard]] Result<ValueId> emit_fnv32(ValueId str, SourceLoc loc = {}) {
         return emit_fnv(Opcode::Fnv32, str, loc);
     }
 
-    Result<ValueId> emit_fnv64(ValueId str, SourceLoc loc = {}) {
+    [[nodiscard]] Result<ValueId> emit_fnv64(ValueId str, SourceLoc loc = {}) {
         return emit_fnv(Opcode::Fnv64, str, loc);
     }
 
