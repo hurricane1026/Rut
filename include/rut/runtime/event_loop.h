@@ -1277,14 +1277,14 @@ public:
     SlicePool
         pool;  // per-shard buffer pool (3 slices max per connection: recv + send + upstream_recv)
     MappedArray<Connection> conns;
-    MappedArray<u32> free_stack;
+    MappedArray<ConnectionSlotIndex> free_stack;
     u32 free_top = 0;
 
     // Pending-free list: slots closed during the current dispatch batch.
     // Moved to free_stack (and deferred slices returned to pool) after the
     // next wait() cycle, which submits cancel SQEs and harvests CQEs so
     // the kernel no longer references the buffers.
-    MappedArray<u32> pending_free;
+    MappedArray<ConnectionSlotIndex> pending_free;
     u32 pending_free_count = 0;
 
     // Deferred accepts: accepted fds that couldn't be allocated during
@@ -1334,8 +1334,8 @@ public:
             conns[i].reset();
             conns[i].id = i;
             conns[i].shard_id = static_cast<u8>(id);
-            free_stack[i] = i;
-            pending_free[i] = 0;
+            free_stack[i] = checked_connection_slot(i, capacity);
+            pending_free[i] = range_constant<0>();
         }
         free_top = capacity;
         pending_free_count = 0;
@@ -1558,8 +1558,10 @@ public:
         if (cid >= connection_capacity || !conns[cid].response_read_timer_owner_is_neutral())
             return;
         bool was_pending = false;
+        ConnectionSlotIndex pending_slot;
         for (u32 i = 0; i < pending_free_count; i++) {
             if (pending_free[i] == cid) {
+                pending_slot = pending_free[i];
                 pending_free[i] = pending_free[--pending_free_count];
                 was_pending = true;
                 break;
@@ -1591,7 +1593,7 @@ public:
             pool.free(conns[cid].ws_u2c_out);
             conns[cid].ws_u2c_out = nullptr;
         }
-        free_stack[free_top++] = cid;
+        free_stack[free_top++] = pending_slot;
     }
 
     // CQE-driven reclamation: only reclaim slots whose in-flight I/O has
@@ -1600,7 +1602,8 @@ public:
     void reclaim_pending() {
         u32 remaining = 0;
         for (u32 i = 0; i < pending_free_count; i++) {
-            u32 cid = pending_free[i];
+            const auto slot = pending_free[i];
+            const auto cid = slot.template to<decltype(Connection::id)>();
             if (conns[cid].pending_ops == 0 && conns[cid].response_read_timer_owner_is_neutral()) {
                 if (conns[cid].recv_slice) {
                     pool.free(conns[cid].recv_slice);
@@ -1627,9 +1630,9 @@ public:
                     pool.free(conns[cid].ws_u2c_out);
                     conns[cid].ws_u2c_out = nullptr;
                 }
-                free_stack[free_top++] = cid;
+                free_stack[free_top++] = slot;
             } else {
-                pending_free[remaining++] = cid;
+                pending_free[remaining++] = slot;
             }
         }
         pending_free_count = remaining;
@@ -1722,7 +1725,7 @@ public:
             if (ss) pool.free(ss);
             return nullptr;  // pool exhausted — back-pressure
         }
-        u32 id = free_stack[--free_top];
+        const auto id = free_stack[--free_top].template to<decltype(Connection::id)>();
         if constexpr (requires { backend.forget_fd_interest(id); }) backend.forget_fd_interest(id);
         conns[id].reset();
         conns[id].id = id;
@@ -1770,7 +1773,7 @@ public:
                 if (c.upstream_recv_slice) pool.free(c.upstream_recv_slice);
                 if (c.response_header_slice) pool.free(c.response_header_slice);
                 c.reset();
-                free_stack[free_top++] = cid;
+                free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
                 return;
             }
             // Kernel ownership remains: defer until its CQEs drain.
@@ -1790,7 +1793,7 @@ public:
             conns[cid].upstream_recv_slice = us;
             conns[cid].response_header_slice = hs;
             conns[cid].pending_ops = ops;
-            pending_free[pending_free_count++] = cid;
+            pending_free[pending_free_count++] = checked_connection_slot(cid, connection_capacity);
         } else {
             // Sync backend (epoll): kernel is done with buffers when
             // read/write returns. Return slices to pool immediately.
@@ -1801,7 +1804,7 @@ public:
             if (c.upstream_recv_slice) pool.free(c.upstream_recv_slice);
             if (c.response_header_slice) pool.free(c.response_header_slice);
             c.reset();
-            free_stack[free_top++] = cid;
+            free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
         }
     }
 

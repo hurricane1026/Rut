@@ -204,7 +204,7 @@ public:
     static constexpr u32 kH2PoolCap = 2048;
     SlabPool<Http2Conn, kH2PoolCap> h2_pool;
     MappedArray<Connection> conns;
-    MappedArray<u32> free_stack;
+    MappedArray<ConnectionSlotIndex> free_stack;
     u32 free_top = 0;
 
     u32 keepalive_timeout = kDefaultKeepaliveTimeout;
@@ -254,7 +254,7 @@ public:
             conns[i].reset();
             conns[i].id = i;
             conns[i].shard_id = static_cast<u8>(id);
-            free_stack[i] = i;
+            free_stack[i] = checked_connection_slot(i, capacity);
         }
         free_top = capacity;
         connection_capacity = capacity;
@@ -681,7 +681,7 @@ public:
             if (ss) pool.free(ss);
             return nullptr;
         }
-        u32 id = free_stack[--free_top];
+        const auto id = free_stack[--free_top].template to<decltype(Connection::id)>();
         backend.forget_fd_interest(id);
         conns[id].reset();
         conns[id].id = id;
@@ -735,7 +735,7 @@ public:
         }
         backend.quarantine_upstream_episode_on_slot_release(cid);
         c.reset();
-        free_stack[free_top++] = cid;
+        free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
     }
 
     static constexpr i64 kResponseSpliceMinimum = 65'536L;

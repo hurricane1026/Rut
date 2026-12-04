@@ -39690,8 +39690,8 @@ TEST(legacy_loop, async_reclaim_pending_reclaims_ready_slots) {
     ready->pending_ops = 0;
     busy->fd = -1;
     busy->pending_ops = 1;
-    loop->pending_free[0] = ready_id;
-    loop->pending_free[1] = busy_id;
+    loop->pending_free[0] = checked_connection_slot(ready_id, loop->connection_capacity);
+    loop->pending_free[1] = checked_connection_slot(busy_id, loop->connection_capacity);
     loop->pending_free_count = 2;
 
     loop->reclaim_pending();
@@ -39869,7 +39869,7 @@ TEST(legacy_loop, async_dispatch_stale_cqe_reclaims_slot) {
     c->fd = -1;
     c->pending_ops = 1;
     c->recv_armed = true;
-    loop->pending_free[0] = cid;
+    loop->pending_free[0] = checked_connection_slot(cid, loop->connection_capacity);
     loop->pending_free_count = 1;
 
     loop->dispatch(make_ev(cid, IoEventType::Recv, 0));
@@ -39893,7 +39893,7 @@ TEST(legacy_loop, async_dispatch_clears_send_and_upstream_armed_flags) {
     c->send_armed = true;
     c->upstream_send_armed = true;
     c->upstream_recv_armed = true;
-    loop->pending_free[0] = cid;
+    loop->pending_free[0] = checked_connection_slot(cid, loop->connection_capacity);
     loop->pending_free_count = 1;
 
     loop->dispatch(make_ev(cid, IoEventType::Send, 0));
@@ -39920,7 +39920,7 @@ TEST(legacy_loop, async_retry_deferred_accepts_reuses_reclaimed_slot) {
     u32 cid = c->id;
     c->fd = -1;
     c->pending_ops = 0;
-    loop->pending_free[0] = cid;
+    loop->pending_free[0] = checked_connection_slot(cid, loop->connection_capacity);
     loop->pending_free_count = 1;
 
     i32 fd = dup(2);

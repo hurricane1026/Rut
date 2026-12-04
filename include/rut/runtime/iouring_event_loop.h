@@ -431,7 +431,7 @@ public:
     static constexpr u32 kH2PoolCap = 2048;
     SlabPool<Http2Conn, kH2PoolCap> h2_pool;
     MappedArray<Connection> conns;
-    MappedArray<u32> free_stack;
+    MappedArray<ConnectionSlotIndex> free_stack;
     u32 free_top = 0;
     // Initialised-prefix watermark for `conns`. Slots [0, slots_initialized)
     // have each been constructed and reset() (id/shard_id set) and are valid to
@@ -450,7 +450,7 @@ public:
     u32 slots_initialized = 0;
 
     // Pending-free list: slots closed during the current dispatch batch.
-    MappedArray<u32> pending_free;
+    MappedArray<ConnectionSlotIndex> pending_free;
     u32 pending_free_count = 0;
     // Normally zero. A strict retirement cancel that could not acquire an SQE
     // is retried before the next blocking wait; the count avoids scanning the
@@ -612,10 +612,9 @@ public:
         // alloc_conn_impl constructs and resets a slot on first hand-out. Seed
         // the stack so pops ascend.
         for (u32 i = 0; i < capacity; i++) {
-            free_stack[i] =
-                wrapping_sub(wrapping_sub(range_int{capacity}.template to<u32>(), u32{1}),
-                             range_int{i}.template to<u32>());
-            pending_free[i] = 0;
+            free_stack[i] = checked_connection_slot(
+                (range_int{capacity} - range_int{i} - range_constant<1>()).value(), capacity);
+            pending_free[i] = range_constant<0>();
         }
         free_top = capacity;
         slots_initialized = 0;
@@ -956,7 +955,13 @@ public:
         // No CQE can arrive after the backend is stopped.  Release any
         // deferred config epochs now so shutdown does not leave a shard pinned
         // forever when the kernel never returned a cancelled Send.
-        for (u32 i = 0; i < pending_free_count; i++) release_deferred_epoch(conns[pending_free[i]]);
+        for (i64 i = 0; i < pending_free_count; i++) {
+            ConnectionSlotIndex index;
+            if (!index.try_set(i)) RUT_TRAP("pending connection index outside capacity");
+            release_deferred_epoch(
+                conns[pending_free[index.template to<decltype(pending_free_count)>()]
+                          .template to<decltype(Connection::id)>()]);
+        }
         h2_pool.destroy();
         if (::getenv("RUT_STUDY_BODY_POOL_LOG"))
             ::fprintf(
@@ -3287,8 +3292,10 @@ public:
             !conns[cid].response_read_timer_owner_is_neutral())
             return;
         bool was_pending = false;
+        ConnectionSlotIndex pending_slot;
         for (u32 i = 0; i < pending_free_count; i++) {
             if (pending_free[i] == cid) {
+                pending_slot = pending_free[i];
                 pending_free[i] = pending_free[--pending_free_count];
                 was_pending = true;
                 break;
@@ -3333,13 +3340,14 @@ public:
         conns[cid].response_body_tail.release();
         free_tls_in_buf(conns[cid]);
         free_tls_out_buf(conns[cid]);
-        if (!conns[cid].upstream_episode_quarantined) free_stack[free_top++] = cid;
+        if (!conns[cid].upstream_episode_quarantined) free_stack[free_top++] = pending_slot;
     }
 
     void reclaim_pending() {
         u32 remaining = 0;
         for (u32 i = 0; i < pending_free_count; i++) {
-            u32 cid = pending_free[i];
+            const auto slot = pending_free[i];
+            const auto cid = slot.template to<decltype(Connection::id)>();
             if (!response_read_batch_reuse_pinned(cid) && conns[cid].pending_ops == 0 &&
                 !strict_upstream_retirement_blocks_reclaim(conns[cid]) &&
                 !conns[cid].chain_direct_recv_owner.active && !conns[cid].relay_owner.active() &&
@@ -3386,9 +3394,9 @@ public:
                 conns[cid].response_body_tail.release();
                 free_tls_in_buf(conns[cid]);
                 free_tls_out_buf(conns[cid]);
-                if (!conns[cid].upstream_episode_quarantined) free_stack[free_top++] = cid;
+                if (!conns[cid].upstream_episode_quarantined) free_stack[free_top++] = slot;
             } else {
-                pending_free[remaining++] = cid;
+                pending_free[remaining++] = slot;
             }
         }
         pending_free_count = remaining;
@@ -3419,7 +3427,7 @@ public:
             if (ss) pool.free(ss);
             return nullptr;
         }
-        u32 id = free_stack[--free_top];
+        const auto id = free_stack[--free_top].template to<decltype(Connection::id)>();
         // Fresh ids pop in ascending order, so a never-used slot is exactly
         // the next one past the watermark; initialize_slots_to also covers any
         // gap so the prefix invariant does not depend on hand-out order.
@@ -3512,7 +3520,8 @@ public:
             free_tls_out_buf(c);
             release_deferred_epoch(c);
             c.reset();
-            if (!c.upstream_episode_quarantined) free_stack[free_top++] = cid;
+            if (!c.upstream_episode_quarantined)
+                free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
             return;
         }
         // Kernel ownership remains: defer until its CQEs drain.
@@ -3594,7 +3603,7 @@ public:
         conns[cid].response_read_deadline_send_close_cancel_owned =
             deadline_send_close_cancel_owned;
         conns[cid].epoch_leave_deferred = epoch_leave_deferred;
-        pending_free[pending_free_count++] = cid;
+        pending_free[pending_free_count++] = checked_connection_slot(cid, connection_capacity);
     }
 
     void defer_recv_rearm(const Connection& c) {

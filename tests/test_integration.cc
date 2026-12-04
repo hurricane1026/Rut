@@ -7314,7 +7314,8 @@ TEST(uring, upstream_recv_cancel_on_closed_conn_reclaims_slot) {
     conn.pending_ops = 1;  // the cancelled upstream recv is the last in-flight op
     conn.upstream_recv_armed = true;
     loop->free_top = 0;  // pretend the table is fully allocated (room for one reclaim)
-    loop->pending_free[loop->pending_free_count++] = conn.id;  // close_conn deferred this slot
+    loop->pending_free[loop->pending_free_count++] = checked_connection_slot(
+        conn.id, loop->connection_capacity);  // close_conn deferred this slot
 
     loop->dispatch(make_ev(conn.id, IoEventType::UpstreamRecv, -ECANCELED));
     CHECK_EQ(conn.pending_ops, 0u);

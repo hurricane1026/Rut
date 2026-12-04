@@ -756,7 +756,8 @@ TEST(iouring_splice, stale_episode_and_cancel_target_orders_preserve_owner) {
         owner.read_cancel_owned = true;
         c->upstream_episode = owner.upstream_episode;
         c->pending_ops = 2;
-        loop.pending_free[loop.pending_free_count++] = c->id;
+        loop.pending_free[loop.pending_free_count++] =
+            checked_connection_slot(c->id, loop.connection_capacity);
 
         const IoEvent foreign{c->id, POLLIN, 0, 0, IoEventType::RelayRead, 0, 0, 42};
         loop.dispatch_batch(&foreign, 1);
