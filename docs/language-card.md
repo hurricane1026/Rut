@@ -189,6 +189,15 @@ let x = 42                    // immutable (default)
 var n = 0                     // mutable, route-handler-local only (reassigned with `n = expr`)
 const key = env("SECRET")     // must be compile-time evaluable
 
+Named route tuple bindings cannot capture mutable locals. Snapshot a scalar into
+an immutable `let` first if it needs to appear in a tuple:
+
+```swift
+var count = 0
+let savedCount = count
+let pair = (savedCount, 2)
+```
+
 // In bounded runtime-range handlers, local declarations and assignments execute
 // in source order; a later binding observes the preceding mutation or loop state.
 // Recover fallible local initializers explicitly in runtime-ordered handlers.

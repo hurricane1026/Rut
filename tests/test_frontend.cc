@@ -50815,7 +50815,8 @@ TEST(frontend, named_tuple_rejects_mutable_capture_and_accepts_immutable_capture
     CHECK(mutable_hir.error().detail.eq(lit("named tuple binding cannot capture mutable locals")));
 
     const char* immutable_source =
-        "route GET \"/x\" { let value = 1 let pair = (value, 2) "
+        "route GET \"/x\" { var value = 1 let snapshot = value "
+        "let pair = (snapshot, 2) "
         "let (first, second) = pair guard first == 1 else { return 400 } "
         "guard second == 2 else { return 401 } return 200 }\n";
     auto immutable_tokens = lex(lit(immutable_source));

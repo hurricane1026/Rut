@@ -1290,6 +1290,8 @@ at compile time. This prevents a buggy handler from stalling a shard.
 - **`let`** — immutable binding (default).
 - **`var`** — mutable binding, **handler-local only**. Not allowed at top level.
   Protects share-nothing: no global mutable state, no cross-shard mutation.
+- Named route tuple bindings cannot capture mutable locals; copy a scalar into an
+  immutable `let` first, then use that snapshot in the tuple.
 - Runtime range handlers evaluate local declarations, assignments, and loop steps
   in source order; a binding after an assignment or bounded loop observes that
   predecessor state. Guard-success bindings are available only on the success edge.
