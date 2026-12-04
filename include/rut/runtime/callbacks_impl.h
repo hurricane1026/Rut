@@ -8018,10 +8018,12 @@ inline void strip_ws_extensions(Connection& conn) {
         if (arena.backend.pool == nullptr || (!arena.current && !arena.init(arena.backend.pool)) ||
             arena.space_used() > remaining.to_u64())
             return nullptr;
-        return static_cast<char*>(arena.alloc(requested));
+        return static_cast<char*>(arena.alloc(bytes));
     };
     Str target = request.path;
-    range_int<0, __int128_t{UINT32_MAX} + 1> request_path_len, strip_prefix_len, replace_prefix_len;
+    range_int<1, kMaxForwardTargetBytes + 1> request_path_len;
+    range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> strip_prefix_len,
+        replace_prefix_len;
     if (!request_path_len.try_set(request.path.len.value()) ||
         !strip_prefix_len.try_set(spec.strip_prefix.len.value()) ||
         !replace_prefix_len.try_set(spec.replace_prefix.len.value()))
@@ -8034,16 +8036,16 @@ inline void strip_ws_extensions(Connection& conn) {
             return false;
         target = {normalized, length};
     }
-    range_int<0, __int128_t{UINT32_MAX} + 1> target_len;
+    range_int<1, kMaxForwardTargetBytes + 1> target_len;
     if (!target_len.try_set(target.len.value())) return false;
     i64 path_length = 0;
     while (path_length < target_len.value() && target.ptr[path_length] != '?') path_length++;
     if (strip_prefix_len.value() > path_length ||
         __builtin_memcmp(target.ptr, spec.strip_prefix.ptr, strip_prefix_len.to_u64()) != 0)
         return false;
-    range_int<0, __int128_t{UINT32_MAX} + 1> tail;
+    range_int<0, kMaxForwardTargetBytes + 1> tail;
     if (!tail.try_set((target_len - strip_prefix_len).value())) return false;
-    range_int<0, 8193> size;
+    range_int<0, kMaxForwardTargetBytes + 1> size;
     if (!size.try_set((replace_prefix_len + tail).value())) return false;
     char* rewritten = allocate(size.value());
     if (rewritten == nullptr) return false;
@@ -8057,7 +8059,7 @@ inline void strip_ws_extensions(Connection& conn) {
             {rewritten, size.value()}, rewritten, size.value(), &final_length))
         return false;
     if (!forward_target_valid({rewritten, final_length})) return false;
-    range_int<0, __int128_t{UINT32_MAX} + 1> final_length_bounded;
+    range_int<1, kMaxForwardTargetBytes + 1> final_length_bounded;
     if (!final_length_bounded.try_set(final_length)) return false;
     const auto kFinalBytes =
         range_int{conn.recv_buf.len()} + final_length_bounded - request_path_len;
@@ -8142,14 +8144,15 @@ inline void strip_ws_extensions(Connection& conn) {
     range_int<0, __int128_t{UINT32_MAX} + 1> target_start;
     if (!target_start.try_set(target_start_value)) return false;
     if (target_len.value() == 0 || data[target_start.index()] != '/') return false;
+    const u8* path = data + target_start.index();
 
     for (i64 i = 0; i < target_len.value(); i++) {
-        if (data[target_start.value() + i] == '#') return false;
+        if (path[i] == '#') return false;
     }
 
     i64 path_length = target_len.value();
     for (i64 i = 0; i < target_len.value(); i++) {
-        if (data[target_start.value() + i] == '?') {
+        if (path[i] == '?') {
             path_length = i;
             break;
         }
@@ -8158,7 +8161,6 @@ inline void strip_ws_extensions(Connection& conn) {
     range_int<0, __int128_t{UINT32_MAX} + 1> path_len;
     if (!path_len.try_set(path_length)) return false;
 
-    const u8* path = data + target_start.index();
     for (i64 i = 0; i < path_len.value(); i++) {
         const u8 c = path[i];
         if (c < 0x21 || c == 0x7f || c == '%' || c == '#') return false;
@@ -8174,8 +8176,9 @@ inline void strip_ws_extensions(Connection& conn) {
         segment_start = i + 1;
     }
 
-    const auto& spec =
-        config.target_transforms[u32(range_int{conn.target_transform_id}.template to<i64>() - 1)];
+    range_int<1, __int128_t{kMaxForwardTargetTransforms} + 1> transform_id;
+    if (!transform_id.try_set(conn.target_transform_id)) return false;
+    const auto& spec = config.target_transforms[(transform_id - range_constant<1>()).index()];
     range_int<0, __int128_t{UINT32_MAX} + 1> strip_prefix_len, replace_prefix_len;
     if (!strip_prefix_len.try_set(spec.strip_prefix.len.value()) ||
         !replace_prefix_len.try_set(spec.replace_prefix.len.value()) ||
@@ -8195,34 +8198,38 @@ inline void strip_ws_extensions(Connection& conn) {
         final_total.value() > conn.recv_buf.capacity())
         return false;
 
-    const i64 target_end = (target_start + target_len).value();
-    range_int<0, __int128_t{UINT32_MAX} + 1> new_target_end, initial_send_len, buffer_len;
+    const auto target_end = target_start + target_len;
+    range_int<0, __int128_t{UINT32_MAX} + 1> new_target_end, initial_send_len, buffer_len,
+        header_end;
     range_int<0, __int128_t{UINT32_MAX} + 1> bounded_initial;
-    decltype(conn.req_header_end) header_end = 0;
     if (!bounded_initial.try_set(conn.req_initial_send_len) ||
         !new_target_end.try_set((target_start + new_target_len).value()) ||
-        !(range_int{conn.req_header_end} + length_delta).to(&header_end) ||
+        !header_end.try_set((range_int{conn.req_header_end} + length_delta).value()) ||
         !initial_send_len.try_set((bounded_initial + length_delta).value()) ||
         !buffer_len.try_set(final_total.value()))
         return false;
-    const i64 suffix_start = (target_start + strip_prefix_len).value();
-    const i64 suffix_dest = (target_start + replace_prefix_len).value();
+    const auto suffix_start = target_start + strip_prefix_len;
+    const auto suffix_dest = target_start + replace_prefix_len;
     range_int<0, __int128_t{UINT32_MAX} + 1> suffix_copy_len, trailing_len;
     if (!suffix_copy_len.try_set((suffix_len + query_len).value()) ||
-        !trailing_len.try_set(total.value() - target_end))
+        !trailing_len.try_set((total - target_end).value()))
         return false;
     conn.clear_raw_request_target_witness();
     if (delta < 0) {
-        __builtin_memmove(data + suffix_dest, data + suffix_start, suffix_copy_len.to_u64());
-        __builtin_memmove(data + new_target_end.index(), data + target_end, trailing_len.to_u64());
+        __builtin_memmove(
+            data + suffix_dest.index(), data + suffix_start.index(), suffix_copy_len.to_u64());
+        __builtin_memmove(
+            data + new_target_end.index(), data + target_end.index(), trailing_len.to_u64());
     } else {
-        __builtin_memmove(data + target_end + delta, data + target_end, trailing_len.to_u64());
-        __builtin_memmove(data + suffix_dest, data + suffix_start, suffix_copy_len.to_u64());
+        __builtin_memmove(
+            data + new_target_end.index(), data + target_end.index(), trailing_len.to_u64());
+        __builtin_memmove(
+            data + suffix_dest.index(), data + suffix_start.index(), suffix_copy_len.to_u64());
     }
     __builtin_memcpy(
         data + target_start.index(), spec.replace_prefix.ptr, replace_prefix_len.to_u64());
     conn.recv_buf.set_len(buffer_len.value());
-    conn.req_header_end = header_end;
+    conn.req_header_end = header_end.to<decltype(conn.req_header_end)>();
     conn.req_initial_send_len = initial_send_len.value();
     if (conn.response_mutations_snapshotted) conn.retry_req_snapshot_replayable = false;
     conn.target_transform_recorded = false;
