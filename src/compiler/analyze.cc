@@ -14283,6 +14283,38 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         out.span = expr.span;
         return out;
     }
+    if (expr.name.eq(lit_str("randomBytes")) &&
+        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        constexpr Str kDetail = lit_str("randomBytes expects one unwrapped i32 length");
+        if (pipe_lhs != nullptr || first_arg_override != nullptr || expr.args.len != 1 ||
+            expr.args[0] == nullptr)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
+        if (route->time_ops_blocked)
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                expr.span,
+                lit_str("randomBytes() in routes containing wait is not supported yet; "
+                        "locals re-materialize on resume"));
+        if (!route->uuid_init_ok)
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                expr.span,
+                lit_str("randomBytes() currently requires a direct route let initializer; "
+                        "bind its result before guard let"));
+        auto count = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+        if (!count) return core::make_unexpected(count.error());
+        if (count->type != HirTypeKind::I32 || count->may_nil || count->may_error)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
+        HirExpr out{};
+        out.kind = HirExprKind::RandomBytes;
+        out.type = HirTypeKind::Str;
+        out.may_nil = true;
+        out.span = expr.span;
+        if (!route->exprs.push(count.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        out.lhs = &route->exprs[route->exprs.len - 1];
+        return out;
+    }
     if (expr.name.eq(lit_str("json")) &&
         !user_bound_ident_name(mod, locals, local_count, binding, lit_str("json"))) {
         if (pipe_lhs != nullptr)
@@ -22641,6 +22673,7 @@ static bool hir_expr_uses_request(const HirExpr& e) {
     switch (e.kind) {
         case HirExprKind::HashDigest:
         case HirExprKind::Uuid:
+        case HirExprKind::RandomBytes:
         case HirExprKind::ReqHeaderAll:
         case HirExprKind::ReqQueryAll:
         case HirExprKind::StringTransform:
@@ -22933,8 +22966,9 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             fn.exprs[ei], route, mod, args.get(), fn.params.len, nullptr, 0);
         if (!effect) return core::make_unexpected(effect.error());
         const auto reads_response_time_state = [&](auto&& self, const HirExpr& expr) -> bool {
-            if (expr.kind == HirExprKind::Uuid || expr.kind == HirExprKind::TimeNowMicros ||
-                expr.kind == HirExprKind::TimeNowUnix || expr.kind == HirExprKind::CacheGet ||
+            if (expr.kind == HirExprKind::Uuid || expr.kind == HirExprKind::RandomBytes ||
+                expr.kind == HirExprKind::TimeNowMicros || expr.kind == HirExprKind::TimeNowUnix ||
+                expr.kind == HirExprKind::CacheGet ||
                 expr.kind == HirExprKind::CacheSet || expr.kind == HirExprKind::RespHeader)
                 return true;
             if (expr.lhs != nullptr && self(self, *expr.lhs)) return true;
@@ -27649,7 +27683,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 route.uuid_init_ok = !used_for_iter && !seen_for && !seen_wait && !route.is_timer &&
                                      !route.is_helper_scratch &&
                                      stmt.expr.kind == AstExprKind::Call &&
-                                     stmt.expr.name.eq(lit_str("uuid"));
+                                     (stmt.expr.name.eq(lit_str("uuid")) ||
+                                      stmt.expr.name.eq(lit_str("randomBytes")));
                 auto init =
                     stmt.expr.kind == AstExprKind::Wait
                         ? analyze_wait_result_expr(stmt.expr, mod)
@@ -28357,6 +28392,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         "hash results in wait routes are not supported yet; request-owned result "
                         "storage must survive resume without rematerialization");
                 if (e.kind == HirExprKind::Uuid) return kUuidWaitDetail;
+                if (e.kind == HirExprKind::RandomBytes)
+                    return lit_str(
+                        "randomBytes() in routes containing wait is not supported yet; locals "
+                        "re-materialize on resume");
                 if (e.kind == HirExprKind::ReqHeaderAll) return kHeaderAllWaitDetail;
                 if (e.kind == HirExprKind::ReqQueryAll) return kQueryAllWaitDetail;
                 if (e.kind == HirExprKind::StringTransform || e.kind == HirExprKind::RegexReplace)

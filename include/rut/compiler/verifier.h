@@ -235,7 +235,8 @@ inline bool valid_string_instruction(const Function& fn, const Instruction& inst
                !type->inner->struct_def;
     }
     if (inst.op != Opcode::IpParse && inst.op != Opcode::IpInCidr &&
-        inst.op != Opcode::TimeNowUnix && inst.op != Opcode::StrPredicate &&
+        inst.op != Opcode::RandomBytes && inst.op != Opcode::TimeNowUnix &&
+        inst.op != Opcode::StrPredicate &&
         inst.op != Opcode::StrInterpolate && inst.op != Opcode::StrTrimPrefix &&
         inst.op != Opcode::StrTrimSuffix && inst.op != Opcode::StrTrimAscii &&
         inst.op != Opcode::ReqSetPath && inst.op != Opcode::ReqSetBody &&
@@ -271,6 +272,15 @@ inline bool valid_string_instruction(const Function& fn, const Instruction& inst
             return kExact(inst.operand(0), TypeKind::IP) && kExact(inst.operand(1), TypeKind::Str);
         return inst.operand_count == 1 && kExact(inst.operand(0), TypeKind::IP) &&
                inst.imm.str_val.ptr != nullptr;
+    }
+    if (inst.op == Opcode::RandomBytes) {
+        if (inst.operand_count != 1 || !kExact(inst.operand(0), TypeKind::I32) ||
+            inst.result == kNoValue || inst.result.id >= fn.value_count || !fn.values)
+            return false;
+        const Type* result = fn.values[inst.result.id].type;
+        return result && result->kind == TypeKind::Optional && !result->struct_def &&
+               result->inner && result->inner->kind == TypeKind::Str && !result->inner->inner &&
+               !result->inner->struct_def;
     }
     if (inst.op == Opcode::ReqSetHash) {
         if (inst.result != kNoValue || inst.operand_count != 2 ||
