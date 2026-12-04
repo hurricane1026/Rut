@@ -1505,7 +1505,7 @@ u8 rut_helper_time_now_unix(i64* out_sec) {
     if (clock_gettime(CLOCK_REALTIME, &now) != 0 || now.tv_sec <= 0 || now.tv_nsec < 0 ||
         now.tv_nsec >= 1000000000L)
         return 0;
-    *out_sec = static_cast<i64>(now.tv_sec);
+    *out_sec = range_int{now.tv_sec}.value();
     return 1;
 }
 

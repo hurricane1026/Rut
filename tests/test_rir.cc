@@ -3342,7 +3342,7 @@ TEST(RirVerifier, TimeNowUnixRequiresOptionalI64CarrierAndZeroOperands) {
     auto* fn = V(b.create_function(lit("time_unix"), lit("/"), 'P'));
     auto entry = V(b.create_block(fn, lit("entry")));
     b.set_insert_point(fn, entry);
-    const auto ts = V(b.emit_time_now_unix());
+    V(b.emit_time_now_unix());
     const auto number = V(b.emit_const_i32(1));
     VOK(b.emit_ret_status(204));
     REQUIRE(verify_function(fn).ok);
@@ -3357,7 +3357,6 @@ TEST(RirVerifier, TimeNowUnixRequiresOptionalI64CarrierAndZeroOperands) {
     }
     inst = saved;
     CHECK(verify_function(fn).ok);
-    (void)ts;
     tc.destroy();
 }
 

@@ -312,7 +312,7 @@ route GET "/unix" {
     guard let ts = time.nowUnix() else { return 503 }
     if ts >= 1760000000 { return 200 } else { return 403 }
 })rut";
-    for (u8 opt : {0u, 2u}) {
+    for (const auto opt : {OptLevel::O0, OptLevel::O2}) {
         auto tokens = lex(lit(source));
         REQUIRE(tokens);
         auto ast = parse_file_heap(tokens.value());
@@ -327,7 +327,7 @@ route GET "/unix" {
         REQUIRE(cg.ok);
         JitEngine engine;
         REQUIRE(engine.init());
-        engine.opt_level = static_cast<OptLevel>(opt);
+        engine.opt_level = opt;
         REQUIRE(engine.compile(cg.mod, cg.ctx));
         auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
         REQUIRE(handler);
@@ -364,7 +364,7 @@ route GET "/allow" {
     let cidr = req.header("X-CIDR").or("")
     if ipInCidr(ip, cidr) { return 200 } else { return 403 }
 })rut";
-    for (u8 opt : {0u, 2u}) {
+    for (const auto opt : {OptLevel::O0, OptLevel::O2}) {
         auto tokens = lex(lit(source));
         REQUIRE(tokens);
         auto ast = parse_file_heap(tokens.value());
@@ -379,7 +379,7 @@ route GET "/allow" {
         REQUIRE(cg.ok);
         JitEngine engine;
         REQUIRE(engine.init());
-        engine.opt_level = static_cast<OptLevel>(opt);
+        engine.opt_level = opt;
         REQUIRE(engine.compile(cg.mod, cg.ctx));
         auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
         REQUIRE(handler);
