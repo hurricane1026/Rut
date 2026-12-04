@@ -1385,6 +1385,33 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         }
         return v;
     }
+    if (expr.kind == HirExprKind::RespondGuardThen) {
+        auto cond = mir_value(*expr.lhs, module, fn, ctx);
+        if (!cond) return core::make_unexpected(cond.error());
+        auto then_v = mir_value(*expr.rhs, module, fn, ctx);
+        if (!then_v) return core::make_unexpected(then_v.error());
+        if (!fn->values.push(cond.value()) || !fn->values.push(then_v.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        v.kind = MirValueKind::RespondGuardThen;
+        v.type = mir_type_kind(expr.type);
+        v.lhs = &fn->values[fn->values.len - 2];
+        v.rhs = &fn->values[fn->values.len - 1];
+        v.respond_status_code = expr.respond_status_code;
+        v.respond_response_body = expr.respond_response_body;
+        MirRespondMetadata metadata{};
+        metadata.status_code = expr.respond_status_code;
+        metadata.body = expr.respond_response_body;
+        for (i64 hi = 0; hi < expr.respond_response_header_count; ++hi) {
+            const auto& hdr = expr.respond_response_headers[hi];
+            if (!metadata.headers.push({hdr.key, hdr.value}))
+                return frontend_error(FrontendError::TooManyItems, expr.span);
+        }
+        if (!fn->respond_metadata.push(metadata))
+            return frontend_error(FrontendError::TooManyItems, expr.span);
+        v.respond_metadata = &fn->respond_metadata[fn->respond_metadata.len - 1];
+        apply_expr_shape_if_available(module, expr, &v);
+        return v;
+    }
     if (expr.kind == HirExprKind::IfElse) {
         auto cond = mir_value(*expr.lhs, module, fn, ctx);
         if (!cond) return core::make_unexpected(cond.error());

@@ -2712,6 +2712,65 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!selected) return frontend_error(FrontendError::OutOfMemory, span);
         return selected.value();
     }
+    if (value.kind == MirValueKind::RespondGuardThen) {
+        if (value.lhs == nullptr || value.rhs == nullptr)
+            return frontend_error(FrontendError::UnsupportedSyntax, span);
+        if (value.respond_metadata == nullptr)
+            return frontend_error(FrontendError::UnsupportedSyntax, span);
+        const auto& metadata = *value.respond_metadata;
+        auto cond = materialize_value(*value.lhs,
+                                      mir,
+                                      variant_infos,
+                                      tuple_infos,
+                                      tuple_info_count,
+                                      error_scalar_infos,
+                                      error_variant_infos,
+                                      error_struct_infos,
+                                      user_struct_defs,
+                                      b,
+                                      locals,
+                                      local_count,
+                                      span);
+        if (!cond) return core::make_unexpected(cond.error());
+        auto success = b.create_block(b.cur_func, {"respond.guard.success", 20});
+        auto failure = b.create_block(b.cur_func, {"respond.guard.failure", 20});
+        if (!success || !failure ||
+            !b.emit_br(cond.value(), success.value(), failure.value(), {span.line, span.col}))
+            return frontend_error(FrontendError::OutOfMemory, span);
+        b.set_insert_point(b.cur_func, failure.value());
+        u16 body_idx = 0;
+        if (metadata.body.ptr != nullptr && metadata.body.len.value() > 0) {
+            body_idx = b.intern_response_body(metadata.body);
+            if (body_idx == 0) return frontend_error(FrontendError::OutOfMemory, span);
+        }
+        u16 headers_idx = 0;
+        if (metadata.headers.len > 0) {
+            struct HeaderPair {
+                Str key{};
+                Str value{};
+            } pairs[16]{};
+            for (i64 hi = 0; hi < metadata.headers.len; ++hi)
+                pairs[hi] = {metadata.headers[hi].key, metadata.headers[hi].value};
+            headers_idx = b.intern_response_headers(pairs, metadata.headers.len);
+            if (headers_idx == 0) return frontend_error(FrontendError::OutOfMemory, span);
+        }
+        if (!b.emit_ret_status(metadata.status_code, {span.line, span.col}, body_idx, headers_idx))
+            return frontend_error(FrontendError::OutOfMemory, span);
+        b.set_insert_point(b.cur_func, success.value());
+        return materialize_value(*value.rhs,
+                                 mir,
+                                 variant_infos,
+                                 tuple_infos,
+                                 tuple_info_count,
+                                 error_scalar_infos,
+                                 error_variant_infos,
+                                 error_struct_infos,
+                                 user_struct_defs,
+                                 b,
+                                 locals,
+                                 local_count,
+                                 span);
+    }
     if (value.kind == MirValueKind::IfElse) {
         if (value.lhs == nullptr || value.rhs == nullptr || value.args.len != 1 ||
             value.args[0] == nullptr)
