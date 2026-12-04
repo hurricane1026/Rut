@@ -1382,7 +1382,7 @@ struct Builder {
         return TRY(emit(Opcode::TimeNowMicros, ty, loc)).vid;
     }
 
-    Result<ValueId> emit_time_now_unix(SourceLoc loc = {}) {
+    [[nodiscard]] Result<ValueId> emit_time_now_unix(SourceLoc loc = {}) {
         auto* inner = TRY(make_type(TypeKind::I64));
         auto* ty = TRY(make_type(TypeKind::Optional, inner));
         return TRY(emit(Opcode::TimeNowUnix, ty, loc)).vid;

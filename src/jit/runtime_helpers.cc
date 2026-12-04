@@ -1493,7 +1493,7 @@ const u64* rut_helper_time_set_virtual_clock(const u64* now_us) {
 
 static thread_local const i64* t_virtual_unix_sec = nullptr;
 
-u8 rut_helper_time_now_unix(i64* out_sec) {
+[[nodiscard]] u8 rut_helper_time_now_unix(i64* out_sec) {
     if (!out_sec) return 0;
     *out_sec = 0;
     if (t_virtual_unix_sec != nullptr) {
@@ -1509,7 +1509,7 @@ u8 rut_helper_time_now_unix(i64* out_sec) {
     return 1;
 }
 
-const i64* rut_helper_time_set_virtual_unix_sec(const i64* now_sec) {
+[[nodiscard]] const i64* rut_helper_time_set_virtual_unix_sec(const i64* now_sec) {
     const i64* previous = t_virtual_unix_sec;
     t_virtual_unix_sec = now_sec;
     return previous;

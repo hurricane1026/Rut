@@ -300,10 +300,10 @@ TEST(helpers, time_now_unix_reads_wall_clock_and_virtual_override_fails_closed) 
     CHECK_EQ(sec, kFake);
 
     const i64 kBad = 0;
-    rut_helper_time_set_virtual_unix_sec(&kBad);
+    CHECK_EQ(rut_helper_time_set_virtual_unix_sec(&kBad), &kFake);
     CHECK_EQ(rut_helper_time_now_unix(&sec), 0u);
     CHECK_EQ(sec, 0);
-    rut_helper_time_set_virtual_unix_sec(prev);
+    CHECK_EQ(rut_helper_time_set_virtual_unix_sec(prev), &kBad);
 }
 
 TEST(jit, time_now_unix_executes_with_guard_let_and_fallback) {
@@ -341,7 +341,7 @@ route GET "/unix" {
                                               reinterpret_cast<const u8*>(request.data()),
                                               request.size(),
                                               nullptr));
-            rut_helper_time_set_virtual_unix_sec(prev);
+            CHECK_EQ(rut_helper_time_set_virtual_unix_sec(prev), fake_ptr);
             return result.status_code;
         };
 
