@@ -4279,7 +4279,10 @@ extern "C" rut::JitFnv32 rut_helper_fnv32(const char* data, rut::i64 length) {
         hash ^= static_cast<u8>(data[i]);
         hash *= 16777619u;
     }
-    return __builtin_bit_cast(rut::JitFnv32, hash);
+    constexpr u64 kSignBit = u64{1} << 31;
+    const auto low = bounded_remainder<kSignBit>(hash);
+    return hash < kSignBit ? low.template to<rut::JitFnv32>()
+                           : (range_int<INT32_MIN, 0>{} + low).template to<rut::JitFnv32>();
 }
 
 extern "C" rut::i64 rut_helper_fnv64(const char* data, rut::i64 length) {
@@ -4289,7 +4292,7 @@ extern "C" rut::i64 rut_helper_fnv64(const char* data, rut::i64 length) {
         hash ^= static_cast<u8>(data[i]);
         hash *= 1099511628211ULL;
     }
-    return __builtin_bit_cast(i64, hash);
+    return signed_wrapping_value(hash);
 }
 
 [[nodiscard]] rut::u8 rut_helper_parse_int(const char* data,
