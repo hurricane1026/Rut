@@ -638,6 +638,20 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.int_value = expr.int_value;
         return v;
     }
+    if (expr.kind == HirExprKind::Fnv32 || expr.kind == HirExprKind::Fnv64) {
+        const bool is_64 = expr.kind == HirExprKind::Fnv64;
+        if (!expr.lhs || expr.lhs->type != HirTypeKind::Str || expr.lhs->may_nil ||
+            expr.lhs->may_error || expr.may_nil || expr.may_error)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+        auto text = mir_value(*expr.lhs, module, fn, ctx);
+        if (!text) return core::make_unexpected(text.error());
+        if (!fn->values.push(text.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        v.kind = is_64 ? MirValueKind::Fnv64 : MirValueKind::Fnv32;
+        v.type = is_64 ? MirTypeKind::I64 : MirTypeKind::I32;
+        v.lhs = &fn->values[fn->values.len - 1];
+        return v;
+    }
     if (expr.kind == HirExprKind::IpParse) {
         if (!expr.lhs || expr.lhs->type != HirTypeKind::Str || expr.lhs->may_nil ||
             expr.lhs->may_error || expr.type != HirTypeKind::IP || !expr.may_nil || expr.may_error)

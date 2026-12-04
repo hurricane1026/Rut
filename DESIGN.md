@@ -565,13 +565,18 @@ names are not accepted. Payload binding is single-layer.
 
 ```swift
 protocol Hashable {
-    func hash() -> u64
+    func hash() -> i64
 }
 
 impl User: Hashable {
-    func hash() -> u64 => fnv64(self.id)
+    func hash() -> i64 => fnv64(self.id)
 }
 ```
+
+The pure `fnv32(str)` and `fnv64(str)` built-ins compute FNV-1a over the
+input bytes without allocation. They return the fixed-width `i32`/`i64`
+bit pattern of the hash, including values whose high bit is set; callers must
+not treat the signed return as a range-checked numeric conversion.
 
 Conformance is always explicit via `impl Type: Protocol` — never structural or
 inferred. Duplicate `impl` for the same Type + Protocol pair is a compile
@@ -4212,7 +4217,8 @@ get /api/users/:id {
 
 // Canary release: percentage-based — a two-way bool branch uses if, not match
 get /api/** {
-    if fnv32(req.remoteAddr) % 100 < 10 {
+    // Clear the signed result's high bit before modulo bucketing.
+    if bitwise.and(fnv32(req.header("X-Canary-Key").or("anon")), 2147483647) % 100 < 10 {
         return forward(canary, load_balance: .roundRobin)
     }
     return forward(stable, load_balance: .roundRobin)
@@ -5078,8 +5084,8 @@ sha224(data)                  // str? (lowercase hex)
 sha256(data)                  // str? (lowercase hex)
 sha384(data)                  // str? (lowercase hex)
 sha512(data)                  // str? (lowercase hex)
-fnv32(data)                   // u32 (non-crypto, for load balancing)
-fnv64(data)                   // u64 (non-crypto, for hashing/sharding)
+fnv32(data)                   // i32 bit pattern (non-crypto, for load balancing)
+fnv64(data)                   // i64 bit pattern (non-crypto, for hashing/sharding)
 
 // --- Constant-time equality (implemented) ---
 constantTimeEqual(a, b)       // (str, str) -> bool; direct call or explicit-placeholder pipe

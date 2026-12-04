@@ -328,6 +328,12 @@ void print_opcode(PrintBuf& buf, Opcode op) {
         case Opcode::StrLength:
             buf.put_cstr("str.length");
             break;
+        case Opcode::Fnv32:
+            buf.put_cstr("hash.fnv32");
+            break;
+        case Opcode::Fnv64:
+            buf.put_cstr("hash.fnv64");
+            break;
         case Opcode::StrTrimPrefix:
             buf.put_cstr("str.trim_prefix");
             break;
@@ -1040,6 +1046,8 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
                 print_quoted_str(buf, inst.imm.str_val);
             break;
         case Opcode::StrTrimAscii:
+        case Opcode::Fnv32:
+        case Opcode::Fnv64:
         case Opcode::RandomBytes:
         case Opcode::OptWrap:
         case Opcode::OptIsNil:

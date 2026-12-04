@@ -551,6 +551,16 @@ TEST(RirPrinter, OpcodeNames) {
     CHECK(got1.eq(lit("cmp.eq")));
 
     buf.len = 0;
+    print_opcode(buf, Opcode::Fnv32);
+    Str got_fnv32 = {buf.data, buf.len};
+    CHECK(got_fnv32.eq(lit("hash.fnv32")));
+
+    buf.len = 0;
+    print_opcode(buf, Opcode::Fnv64);
+    Str got_fnv64 = {buf.data, buf.len};
+    CHECK(got_fnv64.eq(lit("hash.fnv64")));
+
+    buf.len = 0;
     print_opcode(buf, Opcode::ReqSetTargetTransform);
     Str got_transform = {buf.data, buf.len};
     CHECK(got_transform.eq(lit("req.set_target_transform")));
@@ -559,6 +569,29 @@ TEST(RirPrinter, OpcodeNames) {
     print_opcode(buf, Opcode::YieldHttpGet);
     Str got2 = {buf.data, buf.len};
     CHECK(got2.eq(lit("yield.http_get")));
+}
+
+TEST(RirPrinter, FnvInstructionsPrintUnaryOperand) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    auto* fn = V(b.create_function(lit("fnv_print"), lit("/"), 'G'));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    auto text = V(b.emit_const_str(lit("foobar")));
+    auto hash = V(b.emit_fnv32(text));
+    VOK(b.emit_ret_status(hash));
+    REQUIRE(verify_function(fn).ok);
+
+    char output[256];
+    PrintBuf buf{};
+    buf.init(output, sizeof(output), -1);
+    print_instruction(buf, fn->entry()->insts[1], *fn);
+    const std::string printed(output, buf.len);
+    CHECK(printed.find("hash.fnv32") != std::string::npos);
+    CHECK(printed.find("%0") != std::string::npos);
+    ctx.destroy();
 }
 
 TEST(RirPrinter, TargetTransformInstructionPrintsImmediateInFunction) {
@@ -3475,6 +3508,42 @@ TEST(RirVerifier, StringCoreRejectsForgedShapesAndModes) {
                 if (op == 1) inst.imm.i32_val = 3;
                 if (op == 2) inst.imm.str_val = {};
             }
+            CHECK_FALSE(verify_function(fn).ok);
+        }
+        inst = saved;
+        CHECK(verify_function(fn).ok);
+        tc.destroy();
+    }
+}
+
+TEST(RirVerifier, Fnv32AndFnv64VerifyOperandAndResultTypes) {
+    for (i64 op = 0; op < 2; ++op) {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn = V(b.create_function(lit("fnv"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        auto text = V(b.emit_const_str(lit("foobar")));
+        auto num = V(b.emit_const_i32(7));
+        CHECK_FALSE(b.emit_fnv32(num).has_value());
+        CHECK_FALSE(b.emit_fnv64(num).has_value());
+        if (op == 0)
+            V(b.emit_fnv32(text));
+        else
+            V(b.emit_fnv64(text));
+        VOK(b.emit_ret_status(200));
+        REQUIRE(verify_function(fn).ok);
+
+        auto& inst = fn->entry()->insts[2];
+        const auto saved = inst;
+        for (i64 forgery = 0; forgery < 4; ++forgery) {
+            inst = saved;
+            if (forgery == 0) inst.operand_count = 0;
+            if (forgery == 1) inst.operands[0] = num;
+            if (forgery == 2) inst.operands[0] = kNoValue;
+            if (forgery == 3) inst.result = text;
             CHECK_FALSE(verify_function(fn).ok);
         }
         inst = saved;
