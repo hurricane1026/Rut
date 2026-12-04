@@ -270,6 +270,9 @@ def main():
         } & tracked_parameter_files
     parameter_files = strict_parameter_files | tracked_parameter_files
     parameter_file_names = {path.name for path in parameter_files}
+    subprocess.run([args.clang, '--target=arm64-apple-darwin', '-ffreestanding',
+                    '-std=c++23', '-fsyntax-only', '-I', ROOT / 'include',
+                    ROOT / 'scripts/clang/native_size_range_cases.cc'], check=True)
     load_plugin = ['-fsyntax-only', '-Xclang', '-load', '-Xclang', str(args.plugin.resolve())]
     check = [*load_plugin, '-Xclang', '-add-plugin', '-Xclang', 'rut-u64-to-i64']
     for char_flags in ((), ('-funsigned-char',)):
