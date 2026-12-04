@@ -609,6 +609,32 @@ TEST(frontend, mutable_timer_binding_survives_predecessor_state_restore) {
     rir.destroy();
 }
 
+TEST(frontend, timer_rejects_request_reads_in_assignment_and_range_bounds) {
+    const char* sources[] = {
+        "timer tick, every: 1s { var value = \"\" value = req.path return 204 }",
+        "timer tick, every: 1s { for i in 0..<req.headerCount(\"X\") { let x = i } "
+        "return 204 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir);
+        CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+        CHECK(hir.error().detail.eq(
+            lit("timers run outside a request; req access and forward are not available "
+                "in a timer body")));
+    }
+    auto fixed_bound_tokens =
+        lex(lit("timer tick, every: 1s { for i in 0..<2 { let x = i } return 204 }"));
+    REQUIRE(fixed_bound_tokens);
+    auto fixed_bound_ast = parse_file_heap(fixed_bound_tokens.value());
+    REQUIRE(fixed_bound_ast);
+    CHECK(analyze_file_heap(fixed_bound_ast.value()));
+}
+
 TEST(frontend, static_array_loop_assignment_is_rejected_until_lowered) {
     const char* source =
         "route GET \"/\" { var acc = 0 for i in [1, 2] { acc = acc + i } return 200 }";
@@ -20239,6 +20265,19 @@ TEST(frontend, if_const_rejects_runtime_condition) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
+}
+
+TEST(frontend, if_const_does_not_fold_a_mutable_local_initializer) {
+    const char* src =
+        "route GET \"/users\" { var flag = true flag = false "
+        "if const flag { return 200 } else { return 500 } }";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE_FALSE(hir);
+    CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
 }
 TEST(frontend, match_const_selects_variant_case_without_checking_other_arms) {
     const char* src =

@@ -17316,7 +17316,10 @@ static bool const_eval_expr(
         out->case_index = expr.case_index;
         return true;
     }
-    if (expr.kind == HirExprKind::LocalRef && expr.local_index < local_count) {
+    if (expr.kind == HirExprKind::LocalRef) {
+        if (locals == nullptr || expr.local_index >= local_count ||
+            locals[expr.local_index].is_mutable)
+            return false;
         return const_eval_expr(locals[expr.local_index].init, locals, local_count, out, depth + 1);
     }
     if (expr.kind == HirExprKind::WidenI64 && expr.lhs != nullptr) {
@@ -22922,6 +22925,10 @@ static FrontendResult<void> validate_timer_route(const HirRoute& route,
         auto ok = check_expr(route.locals[i].init);
         if (!ok) return ok;
     }
+    for (i64 i = 0; i < route.assigns.len; i++) {
+        auto ok = check_expr(route.assigns[i].value);
+        if (!ok) return ok;
+    }
     for (u32 i = 0; i < route.guards.len; i++) {
         auto ok = check_guard(route.guards[i]);
         if (!ok) return ok;
@@ -22983,10 +22990,20 @@ static FrontendResult<void> validate_timer_route(const HirRoute& route,
         const auto& loop = route.for_loops[fi];
         auto iter_ok = check_expr(loop.iter_expr);
         if (!iter_ok) return iter_ok;
+        if (loop.is_range) {
+            auto start_ok = check_expr(loop.range_start);
+            if (!start_ok) return start_ok;
+            auto end_ok = check_expr(loop.range_end);
+            if (!end_ok) return end_ok;
+        }
         const auto& body = loop.body;
         for (u32 li = 0; li < body.locals.len; li++) {
             auto l_ok = check_expr(body.locals[li].init);
             if (!l_ok) return l_ok;
+        }
+        for (i64 ai = 0; ai < body.assigns.len; ai++) {
+            auto a_ok = check_expr(body.assigns[ai].value);
+            if (!a_ok) return a_ok;
         }
         for (u32 gi = 0; gi < body.guards.len; gi++) {
             auto g_ok = check_guard(body.guards[gi]);
