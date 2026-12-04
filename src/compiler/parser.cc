@@ -218,7 +218,8 @@ struct Parser {
     // fields. Keep the original token text/span for diagnostics. Check before
     // multiplying so arbitrarily long inputs cannot wrap into a valid value.
     template <typename UInt>
-    static FrontendResult<UInt> parse_integer_literal(const Token& token, UInt maximum) {
+    [[nodiscard]] static FrontendResult<UInt> parse_integer_literal(const Token& token,
+                                                                    UInt maximum) {
         const Str kText = token.text;
         u32 radix = 10;
         i64 begin = 0;
@@ -1623,20 +1624,20 @@ struct Parser {
         return true;
     }
 
-    static FrontendResult<AstExpr> integer_expression(const Token& token,
-                                                      bool negative,
-                                                      Span span) {
+    [[nodiscard]] static FrontendResult<AstExpr> integer_expression(const Token& token,
+                                                                    bool negative,
+                                                                    Span span) {
         const auto sign_bit = __uint128_t{1} << 127;
         auto magnitude = parse_integer_literal(token, negative ? sign_bit : sign_bit - 1);
         if (!magnitude) return core::make_unexpected(magnitude.error());
-        const auto value = negative && magnitude.value() != 0
-                               ? -static_cast<__int128>(magnitude.value() - 1) - 1
-                               : static_cast<__int128>(magnitude.value());
+        // Decode the magnitude modulo 2^128 so that the signed minimum is representable.
+        const __uint128_t bits = negative ? __uint128_t{0} - magnitude.value() : magnitude.value();
+        const __int128 value = bits;
         AstExpr expr{};
         expr.span = span;
         if (value >= INT64_MIN && value <= INT64_MAX) {
             expr.kind = AstExprKind::IntLit;
-            expr.int_value = static_cast<i64>(value);
+            expr.int_value = value;
         } else {
             expr.kind = AstExprKind::WideIntLit;
             expr.wide_value.set(value);

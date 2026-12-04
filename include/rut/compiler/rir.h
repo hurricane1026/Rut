@@ -78,7 +78,7 @@ enum class TypeKind : u8 {
     Array,     // element type follows
 };
 
-constexpr bool persistent_scalar_fits(i64 slot, TypeKind kind) {
+[[nodiscard]] constexpr bool persistent_scalar_fits(i64 slot, TypeKind kind) {
     return (kind == TypeKind::Bool || integer_bits(kind)) && slot >= kPersistentLocalSlotBase &&
            slot < kMaxJitHandlerSlots - (kind == TypeKind::Int ? 1u : 0u);
 }
@@ -439,8 +439,8 @@ struct Instruction {
 
     // Instruction-specific immediate data (tagged by opcode).
     union Immediate {
-        Str str_val;               // ConstStr, ReqHeader, ReqParam, ReqCookie, ReqQuery, etc.
-        i32 i32_val;               // ConstI32, ConstStatus.
+        Str str_val;  // ConstStr, ReqHeader, ReqParam, ReqCookie, ReqQuery, etc.
+        i32 i32_val;  // ConstI32, ConstStatus.
         WideIntegerBits wide_val;
         i64 i64_val;               // ConstI64, ConstDuration, ConstByteSize;
                                    // RetStatus literal form packs

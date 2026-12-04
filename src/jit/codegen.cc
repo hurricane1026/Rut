@@ -1121,7 +1121,9 @@ struct IntegerRange {
     __int128 low, high;
 };
 
-static bool integer_range(const rir::Function& fn, rir::ValueId id, IntegerRange& range) {
+[[nodiscard]] static bool integer_range(const rir::Function& fn,
+                                        rir::ValueId id,
+                                        IntegerRange& range) {
     const auto& value = fn.values[id.id];
     if (value.def_block.id >= fn.block_count ||
         value.def_inst >= fn.blocks[value.def_block.id].inst_count)
@@ -1144,11 +1146,11 @@ static bool integer_range(const rir::Function& fn, rir::ValueId id, IntegerRange
     return true;
 }
 
-static bool fits_i64(const IntegerRange& range) {
+[[nodiscard]] static bool fits_i64(const IntegerRange& range) {
     return range.low >= INT64_MIN && range.high <= INT64_MAX;
 }
 
-static bool can_compute_i64(const rir::Function& fn, const rir::Instruction& inst) {
+[[nodiscard]] static bool can_compute_i64(const rir::Function& fn, const rir::Instruction& inst) {
     if (fn.values[inst.result.id].type->kind != rir::TypeKind::Int) return false;
     IntegerRange a{}, b{};
     if (!integer_range(fn, inst.operands[0], a) || !integer_range(fn, inst.operands[1], b) ||
@@ -1234,8 +1236,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
         case rir::Opcode::ConstInteger: {
             auto ty = c.map_type(c.cur_fn->values[inst.result.id].type);
-            auto bits = static_cast<__uint128_t>(inst.imm.wide_val.value());
-            uint64_t words[] = {static_cast<uint64_t>(bits), static_cast<uint64_t>(bits >> 64)};
+            const auto& bits = inst.imm.wide_val;
+            uint64_t words[] = {bits.low, 0};
+            words[1] = bits.high;
             c.set_value(
                 inst.result,
                 LLVMConstIntOfArbitraryPrecision(ty, LLVMGetIntTypeWidth(ty) > 64 ? 2 : 1, words));
@@ -1587,7 +1590,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             const auto last = slot + (type->kind == rir::TypeKind::Int ? 1u : 0u);
             auto available = LLVMBuildICmp(
                 c.builder, LLVMIntUGT, count, LLVMConstInt(c.i32_ty, last, 0), "frame.available");
-            const auto byte_offset = sizeof(HandlerCtx) + u64{slot} * 8;
+            const auto byte_offset = sizeof(HandlerCtx) + slot * sizeof(u64);
             off = LLVMConstInt(c.i32_ty, byte_offset, 0);
             auto ptr = LLVMBuildGEP2(c.builder, c.i8_ty, c.param_ctx, &off, 1, "frame.slot.ptr");
             auto selected =

@@ -10,16 +10,19 @@ struct WideIntegerBits {
     uint64_t low;
     int64_t high;
     constexpr void set(__int128 value) {
-        low = static_cast<uint64_t>(value);
-        high = static_cast<int64_t>(value >> 64);
+        low = value & UINT64_MAX;
+        high = value >> 64;
     }
-    constexpr __int128 value() const { return (__int128{high} << 64) | low; }
+    [[nodiscard]] constexpr __int128 value() const {
+        const __int128 upper = high;
+        return (upper << 64) | low;
+    }
 };
 
 // HIR, MIR and RIR preserve the same integer domains. The execution width
 // chosen for an ordinary Int operation may be narrower than its storage.
 template <typename Kind>
-constexpr unsigned integer_bits(Kind kind) {
+[[nodiscard]] constexpr unsigned integer_bits(Kind kind) {
     switch (kind) {
         case Kind::I8:
         case Kind::U8:
@@ -41,12 +44,12 @@ constexpr unsigned integer_bits(Kind kind) {
 }
 
 template <typename Kind>
-constexpr bool unsigned_integer(Kind kind) {
+[[nodiscard]] constexpr bool unsigned_integer(Kind kind) {
     return kind == Kind::U8 || kind == Kind::U16 || kind == Kind::U32 || kind == Kind::U64;
 }
 
 template <typename Dest, typename Src>
-constexpr Dest integer_kind(Src kind) {
+[[nodiscard]] constexpr Dest integer_kind(Src kind) {
     switch (kind) {
         case Src::I8:
             return Dest::I8;
@@ -70,7 +73,7 @@ constexpr Dest integer_kind(Src kind) {
 }
 
 template <typename Kind>
-constexpr bool integer_fits(Kind kind, __int128 value) {
+[[nodiscard]] constexpr bool integer_fits(Kind kind, __int128 value) {
     const unsigned bits = integer_bits(kind);
     if (!bits) return false;
     if (bits == 128) return true;

@@ -2084,7 +2084,7 @@ static u32 find_generic_param_index(
     return type_params.len;
 }
 
-static HirTypeKind integer_type_named(Str name) {
+[[nodiscard]] static HirTypeKind integer_type_named(Str name) {
     if (name.eq(lit_str("int"))) return HirTypeKind::Int;
     if (name.eq(lit_str("i8"))) return HirTypeKind::I8;
     if (name.eq(lit_str("u8"))) return HirTypeKind::U8;
@@ -3531,9 +3531,11 @@ static bool bind_named_generic_shape(const HirModule& mod,
     return same_hir_type_shape(mod, actual, expected);
 }
 
-static FrontendResult<void> convert_integer(HirExpr& expr, HirTypeKind target, HirRoute& route);
+[[nodiscard]] static FrontendResult<void> convert_integer(HirExpr& expr,
+                                                          HirTypeKind target,
+                                                          HirRoute& route);
 template <typename Value>
-static __int128 integer_value(const Value& expr) {
+[[nodiscard]] static __int128 integer_value(const Value& expr) {
     return expr.type == HirTypeKind::Int || expr.type == HirTypeKind::U64 ? expr.wide_value.value()
                                                                           : expr.int_value;
 }
@@ -3542,15 +3544,15 @@ template <typename Value>
 static void store_integer(Value& expr, HirTypeKind type, __int128 value) {
     expr.type = type;
     expr.wide_value.set(value);
-    if (value >= INT64_MIN && value <= INT64_MAX) expr.int_value = static_cast<i64>(value);
+    if (value >= INT64_MIN && value <= INT64_MAX) expr.int_value = value;
 }
 
-static bool adopt_literal(HirExpr& expr, HirTypeKind type);
+static void adopt_literal(HirExpr& expr, HirTypeKind type);
 
-static FrontendResult<void> apply_declared_type_to_expr(HirExpr* expr,
-                                                        const HirModule& mod,
-                                                        const AstStatement& stmt,
-                                                        HirRoute& route) {
+[[nodiscard]] static FrontendResult<void> apply_declared_type_to_expr(HirExpr* expr,
+                                                                      const HirModule& mod,
+                                                                      const AstStatement& stmt,
+                                                                      HirRoute& route) {
     if (!stmt.has_type) {
         adopt_literal(*expr, HirTypeKind::Int);
         expr->bare_integer = false;
@@ -3929,13 +3931,14 @@ static bool bitwise_namespace_receiver(const AstExpr& lhs) {
 // form: `mask | bitwise.and(_, 3)`).
 static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
 
-static FrontendResult<HirExpr> analyze_bitwise_namespace_call(const AstExpr& expr,
-                                                              HirRoute* route,
-                                                              const HirModule& mod,
-                                                              const HirLocal* locals,
-                                                              u32 local_count,
-                                                              const MatchPayloadBinding* binding,
-                                                              const HirExpr* pipe_lhs) {
+[[nodiscard]] static FrontendResult<HirExpr> analyze_bitwise_namespace_call(
+    const AstExpr& expr,
+    HirRoute* route,
+    const HirModule& mod,
+    const HirLocal* locals,
+    i64 local_count,
+    const MatchPayloadBinding* binding,
+    const HirExpr* pipe_lhs) {
     auto analyze_arg = [&](const AstExpr& arg) -> FrontendResult<HirExpr> {
         if (arg.kind != AstExprKind::Placeholder)
             return analyze_expr(arg, route, mod, locals, local_count, binding);
@@ -4052,7 +4055,8 @@ static FrontendResult<HirExpr> analyze_bitwise_namespace_call(const AstExpr& exp
                 bits = a ^ n;
                 break;
             case HirExprKind::BitShl:
-                bits = n < 0 || n >= width ? 0 : __uint128_t(a) << n;
+                bits = a;
+                bits = n < 0 || n >= width ? 0 : bits << n;
                 break;
             default:
                 bits = n < 0 || n >= width ? (a < 0 ? -1 : 0) : a >> n;
@@ -4061,8 +4065,11 @@ static FrontendResult<HirExpr> analyze_bitwise_namespace_call(const AstExpr& exp
         // Normalize to the source width, including sign extension.
         const auto shift = 128 - width;
         bits <<= shift;
-        auto folded =
-            unsigned_integer(lhs->type) ? __int128(bits >> shift) : __int128(bits) >> shift;
+        __int128 folded = bits;
+        if (unsigned_integer(lhs->type))
+            folded = bits >> shift;
+        else
+            folded >>= shift;
         HirExpr out{};
         out.kind = HirExprKind::IntLit;
         out.span = expr.span;
@@ -4083,7 +4090,7 @@ static FrontendResult<HirExpr> analyze_bitwise_namespace_call(const AstExpr& exp
 
 // Use the same checked operations for literal folding and const locals.
 template <typename T>
-static bool fold_arith(HirExprKind kind, T a, T b, T* out) {
+[[nodiscard]] static bool fold_arith(HirExprKind kind, T a, T b, T* out) {
     switch (kind) {
         case HirExprKind::Add:
             return !add_overflow(a, b, out);
@@ -4106,20 +4113,21 @@ static bool fold_arith(HirExprKind kind, T a, T b, T* out) {
     }
 }
 
-static bool adopt_literal(HirExpr& expr, HirTypeKind type) {
-    if (!integer_bits(type) || expr.kind != HirExprKind::IntLit || !expr.bare_integer) return false;
-    if (expr.may_nil || expr.may_error) return false;
-    if (expr.type == type) return true;
+static void adopt_literal(HirExpr& expr, HirTypeKind type) {
+    if (!integer_bits(type) || expr.kind != HirExprKind::IntLit || !expr.bare_integer) return;
+    if (expr.may_nil || expr.may_error) return;
+    if (expr.type == type) return;
     auto value = integer_value(expr);
-    if (!integer_fits(type, value)) return false;
+    if (!integer_fits(type, value)) return;
     store_integer(expr, type, value);
     expr.shape_index = 0xffffffffu;
-    return true;
 }
 
 // A boundary converts the completed value. Its destination never changes the
 // width of an operator inside the expression being stored.
-static FrontendResult<void> convert_integer(HirExpr& expr, HirTypeKind target, HirRoute& route) {
+[[nodiscard]] static FrontendResult<void> convert_integer(HirExpr& expr,
+                                                          HirTypeKind target,
+                                                          HirRoute& route) {
     if (!integer_bits(target) || !integer_bits(expr.type) || expr.may_nil || expr.may_error)
         return {};
     if (expr.kind == HirExprKind::IntLit) {
@@ -17359,7 +17367,7 @@ static FrontendResult<void> analyze_guard_match_arms(
     return {};
 }
 
-static FrontendResult<void> record_seen_literal_match_case(
+[[nodiscard]] static FrontendResult<void> record_seen_literal_match_case(
     const HirExpr& pattern,
     FixedVec<__int128, AstStatement::kMaxMatchArms>& seen_int_cases,
     FixedVec<Str, AstStatement::kMaxMatchArms>& seen_str_cases,
