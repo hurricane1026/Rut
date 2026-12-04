@@ -641,7 +641,7 @@ struct HirExpr {
 
 // A bounded String construction can allocate/fail; preserve its selected branch
 // and call-site evaluation even when pure scalar trees can still be substituted.
-inline bool hir_requires_ordered_evaluation(const HirExpr& value, u32 depth = 0) {
+inline bool hir_requires_ordered_evaluation(const HirExpr& value, i64 depth = 0) {
     if (depth > 128) return true;
     if (value.kind == HirExprKind::Add || value.kind == HirExprKind::Sub ||
         value.kind == HirExprKind::Mul || value.kind == HirExprKind::Div ||

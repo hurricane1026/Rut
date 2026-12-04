@@ -1179,8 +1179,7 @@ inline bool valid_persistent_scalar(const Function& fn, const Instruction& inst)
     const auto* type = fn.values[value.id].type;
     if (!type || type->inner || type->struct_def) return false;
     if (count) return type->kind == TypeKind::I32;
-    return inst.imm.i32_val >= 0 &&
-           persistent_scalar_fits(static_cast<u32>(inst.imm.i32_val), type->kind);
+    return persistent_scalar_fits(inst.imm.i32_val, type->kind);
 }
 
 inline bool valid_dynamic_timer(const Function& fn, const Instruction& inst) {

@@ -78,7 +78,7 @@ enum class TypeKind : u8 {
     Array,     // element type follows
 };
 
-constexpr bool persistent_scalar_fits(u32 slot, TypeKind kind) {
+constexpr bool persistent_scalar_fits(i64 slot, TypeKind kind) {
     return (kind == TypeKind::Bool || integer_bits(kind)) && slot >= kPersistentLocalSlotBase &&
            slot < kMaxJitHandlerSlots - (kind == TypeKind::Int ? 1u : 0u);
 }
