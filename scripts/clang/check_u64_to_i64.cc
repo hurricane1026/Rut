@@ -1773,7 +1773,17 @@ public:
     bool shouldVisitTemplateInstantiations() const { return true; }
 
     bool VisitVarDecl(const VarDecl* decl) {
-        if (decl->hasInit()) record_assignment(decl, decl->getInit(), decl->getSourceRange());
+        if (!decl->hasInit()) return true;
+        const auto* init = decl->getInit()->IgnoreParenImpCasts();
+        const auto* call = dyn_cast<CXXMemberCallExpr>(init);
+        const auto* method = call ? call->getMethodDecl() : nullptr;
+        const auto* spec =
+            method ? dyn_cast<ClassTemplateSpecializationDecl>(method->getParent()) : nullptr;
+        if (is_u32(decl->getType()) && method && method->getIdentifier() &&
+            method->getName() == "write_avail" && spec &&
+            spec->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::BasicBuffer")
+            report(decl->getSourceRange());
+        record_assignment(decl, decl->getInit(), decl->getSourceRange());
         return true;
     }
 

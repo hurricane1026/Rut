@@ -157,15 +157,19 @@ bool h1_tls_recv(Loop* loop, Connection& owner) {
     };
     while (state->receiving && wants_recv() && transport.recv_buf.len() &&
            owner.upstream_recv_buf.write_avail()) {
-        const u32 available = owner.upstream_recv_buf.write_avail();
-        const u32 n = transport.recv_buf.len() < available ? transport.recv_buf.len() : available;
-        owner.upstream_recv_buf.append_up_to_capacity(transport.recv_buf.data(), n);
-        transport.recv_buf.consume(n);
-        state->receiving = false;
+        const i64 available = range_int{owner.upstream_recv_buf.write_avail()}.value();
+        const i64 buffered = range_int{transport.recv_buf.len()}.value();
+        const i64 n = buffered < available ? buffered : available;
         IoEvent received{};
         received.conn_id = owner.id;
         received.type = IoEventType::UpstreamRecv;
-        received.result = static_cast<i32>(n);
+        if (!range_int{n}.to(&received.result)) {
+            state->driving = false;
+            return false;
+        }
+        owner.upstream_recv_buf.append_up_to_capacity(transport.recv_buf.data(), n);
+        transport.recv_buf.consume(n);
+        state->receiving = false;
         h1_tls_refresh_timer(loop, owner);
         if (!h1_tls_dispatch_owner_event(loop, owner, received)) return false;
         if (transport.h1_tls_transport != state || transport.handler_gen != generation) return true;
@@ -346,7 +350,7 @@ bool h1_tls_connect(Loop* loop, Connection& owner, const void* addr, u32 addr_le
     const auto& upstream = owner.request_config->upstreams[owner.upstream_idx];
     state->tls_spec = upstream.tls;
     if (owner.is_health_probe && upstream.hc_https_sni_len) {
-        for (u32 i = 0; i <= upstream.hc_https_sni_len; ++i)
+        for (i64 i = 0; i <= upstream.hc_https_sni_len; ++i)
             state->tls_spec.server_name[i] = upstream.hc_https_sni[i];
     }
     if (!init_tls_client_context(state->context, state->tls_spec, false)) {

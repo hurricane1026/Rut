@@ -638,6 +638,19 @@ TEST(h1_tls_upstream, iouring_ssl_pending_resume_drains_plaintext_without_cipher
     CHECK_FALSE(transport->recv_armed);
     if (loop.backend.sq_tail) CHECK_EQ(*loop.backend.sq_tail, sq_tail_before);
 
+    // Delivery stops at owner capacity and leaves the remaining plaintext with
+    // the transport for a later receive; the event reports only copied bytes.
+    static constexpr u8 kBuffered[] = {'a', 'b', 'c', 'd', 'e'};
+    owner->upstream_recv_buf.bind(delivered, 3);
+    REQUIRE_EQ(transport->recv_buf.write(kBuffered, sizeof(kBuffered)), sizeof(kBuffered));
+    owner->on_upstream_recv = &h1_tls_plaintext_probe;
+    g_h1_tls_plaintext_len = 0;
+    REQUIRE(h1_tls_recv(&loop, *owner));
+    CHECK_EQ(g_h1_tls_plaintext_len, 3u);
+    CHECK_EQ(memcmp(delivered, kBuffered, 3), 0);
+    CHECK_EQ(transport->recv_buf.len(), 2u);
+    CHECK_EQ(memcmp(transport->recv_buf.data(), kBuffered + 3, 2), 0);
+
     owner->h1_tls_upstream = nullptr;
     transport->h1_tls_transport = nullptr;
     sidecar.owner = nullptr;

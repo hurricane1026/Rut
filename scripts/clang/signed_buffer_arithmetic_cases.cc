@@ -127,3 +127,10 @@ void wrapped_set_length(rut::SliceBuffer* buffer, Bytes total, Bytes removed) {
     buffer->set_len(rut::wrapping_sub(rut::range_int{total}.to<Bytes>(),  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
                                      rut::range_int{removed}.to<Bytes>()));
 }
+
+void buffer_available_storage(rut::SliceBuffer* buffer) {
+    const Bytes available = buffer->write_avail();  // expected-warning {{use i64 or range_int for buffer size and offset arithmetic}}
+    const i64 signed_available = buffer->write_avail();
+    (void)available;
+    (void)signed_available;
+}
