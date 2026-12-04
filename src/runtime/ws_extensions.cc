@@ -12,7 +12,7 @@ namespace rut {
 namespace {
 struct Value {
     bool present = false;
-    i32 number = 0;
+    range_int<0, 100> number;
     bool decimal = true;
     i64 digits = 0;
     bool leading_zero = false;
@@ -52,10 +52,16 @@ struct Cursor {
             // RFC 6455 requires the unescaped quoted value to be a token too.
             if (!is_http_tchar(byte)) return false;
             if (result.digits == 0) result.leading_zero = byte == '0';
-            if (byte < '0' || byte > '9' || result.digits >= 2)
+            if (byte < '0' || byte > '9' || result.digits >= 2) {
                 result.decimal = false;
-            else
-                result.number = result.number * 10 + (i32{byte} - '0');
+            } else {
+                range_int<0, 10> digit;
+                range_int<0, 10> prefix;
+                if (!digit.try_set((range_int{byte} - range_constant<'0'>()).value()) ||
+                    !prefix.try_set(result.number.value()))
+                    return false;
+                result.number = prefix.scaled_by<10>() + digit;
+            }
             ++result.digits;
             ++offset;
         }
@@ -65,7 +71,8 @@ struct Cursor {
 
 [[nodiscard]] u8 window_bits(const Value& value) {
     range_int<8, 16> window;
-    if (!value.present || !value.decimal || value.leading_zero || !window.try_set(value.number))
+    if (!value.present || !value.decimal || value.leading_zero ||
+        !window.try_set(value.number.value()))
         return 0;
     return window.to<u8>();
 }
