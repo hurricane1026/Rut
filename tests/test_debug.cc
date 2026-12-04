@@ -87,17 +87,18 @@ TEST(debug, format_conn_debug_snapshot_is_stable) {
     s.resp_status = 204;
     s.pending_handler = true;
     s.handler_state = 3;
-    s.recv_len = 10;
+    s.recv_len = 4'294'967'296;
     s.send_len = 20;
     s.upstream_recv_len = 30;
 
+    constexpr char kExpected[] =
+        "conn{id=7 state=Sending fd=42 upstream_fd=-1 slots=send "
+        "armed=send|yield pending_ops=2 resp=204 handler=pending:3 "
+        "recv_buf=4294967296 send_buf=20 upstream_recv_buf=30}";
     char buf[256];
-    u32 n = format_conn_debug_snapshot(s, buf, sizeof(buf));
-    CHECK_EQ(n, static_cast<u32>(__builtin_strlen(buf)));
-    CHECK_STREQ(buf,
-                "conn{id=7 state=Sending fd=42 upstream_fd=-1 slots=send "
-                "armed=send|yield pending_ops=2 resp=204 handler=pending:3 "
-                "recv_buf=10 send_buf=20 upstream_recv_buf=30}");
+    const i64 n = format_conn_debug_snapshot(s, buf, sizeof(buf));
+    CHECK_EQ(n, range_constant<sizeof(kExpected) - 1>().value());
+    CHECK_STREQ(buf, kExpected);
 }
 
 TEST(debug, format_conn_debug_truncates_and_reports_full_length) {
@@ -107,8 +108,8 @@ TEST(debug, format_conn_debug_truncates_and_reports_full_length) {
 
     char full[256];
     char small[12];
-    u32 full_len = format_conn_debug_snapshot(s, full, sizeof(full));
-    u32 small_len = format_conn_debug_snapshot(s, small, sizeof(small));
+    const i64 full_len = format_conn_debug_snapshot(s, full, sizeof(full));
+    const i64 small_len = format_conn_debug_snapshot(s, small, sizeof(small));
 
     CHECK_EQ(small_len, full_len);
     CHECK_EQ(small[sizeof(small) - 1], '\0');
