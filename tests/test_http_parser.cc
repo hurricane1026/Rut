@@ -4475,6 +4475,21 @@ TEST(http_parser, request_body_override_rejects_ambiguous_or_oversized_frames) {
                                     lit_str("sanitized")));
 }
 
+TEST(http_parser, request_header_raw_and_trimmed_spans_preserve_whitespace) {
+    HttpParser parser;
+    ParsedRequest req;
+    const char request[] = "GET / HTTP/1.1\r\nX-Test:  one \t\r\nEmpty:\r\n\r\n";
+    REQUIRE_EQ(parser.parse(reinterpret_cast<const u8*>(request), sizeof(request) - 1, &req),
+               ParseStatus::Complete);
+    REQUIRE_EQ(req.header_count, 2u);
+    CHECK(req.headers[0].name.eq(lit_str("X-Test")));
+    CHECK(req.headers[0].value.eq(lit_str("one")));
+    CHECK(req.headers[0].raw_value.eq(lit_str("  one \t")));
+    CHECK(req.headers[1].name.eq(lit_str("Empty")));
+    CHECK_EQ(req.headers[1].value.len.value(), 0);
+    CHECK_EQ(req.headers[1].raw_value.len.value(), 0);
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
