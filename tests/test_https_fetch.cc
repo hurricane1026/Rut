@@ -1249,6 +1249,23 @@ TEST(net_client, fixed_endpoint_policy_rejects_unknown_duplicate_and_unsafe_tls_
         !net_endpoint(lit_str(R"({"address":"127.0.0.1","port":1,"tls":false})"), true, endpoint));
 }
 
+TEST(net_client, endpoint_decoded_text_capacity_reserves_terminator) {
+    char path[257];
+    memset(path, 'a', sizeof(path));
+    char config[512];
+    NetEndpoint endpoint;
+    const char* format =
+        "{\"address\":\"127.0.0.1\",\"port\":1,\"tls\":true,"
+        "\"serverName\":\"localhost\",\"caFile\":\"\\u0061%.*s\"}";
+    snprintf(config, sizeof(config), format, 254, path);
+    REQUIRE(net_endpoint(text(config), false, endpoint));
+    CHECK_EQ(strlen(endpoint.tls.ca), 255u);
+    CHECK_EQ(endpoint.tls.ca[254], 'a');
+    CHECK_EQ(endpoint.tls.ca[255], 0);
+    snprintf(config, sizeof(config), format, 255, path);
+    CHECK_FALSE(net_endpoint(text(config), false, endpoint));
+}
+
 TEST(net_client, bounded_sessions_validate_owner_generation_close_and_cancel) {
     NetClientWorker worker;
     REQUIRE(worker.start().has_value());

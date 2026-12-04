@@ -34,7 +34,8 @@ bool net_endpoint(Str configuration, bool datagram, NetEndpoint& endpoint) {
         json::Writer key{doc.scratch};
         if (!doc.string(doc.nodes[n].key, key)) return false;
         const Str name{doc.scratch, key.len};
-        u32 bit = 0, cap = 0;
+        decltype(seen) bit = 0;
+        i64 cap = 0;
         char* value = nullptr;
         if (name.eq(lit_str("address"))) {
             bit = 1;
@@ -89,11 +90,12 @@ bool net_endpoint(Str configuration, bool datagram, NetEndpoint& endpoint) {
         if (seen & bit) return false;
         seen |= bit;
         if (value) {
-            u32 text_capacity;
-            if (!(range_int{cap} - range_int<1, 2>{}).to(&text_capacity)) return false;
-            json::Writer out{value, text_capacity};
+            range_int<1> capacity;
+            if (!capacity.try_set(cap)) return false;
+            const auto text_capacity = capacity - range_int<1, 2>{};
+            json::Writer out{value, text_capacity.value()};
             if (!doc.string(n, out) || !out.ok || !out.len) return false;
-            for (u32 i = 0; i < out.len; ++i)
+            for (i64 i = 0; i < out.len; ++i)
                 if (const u8 byte = byte_value(value[i]); byte < 32 || byte == 127) return false;
             value[out.len] = 0;
         }
