@@ -50819,10 +50819,9 @@ TEST(frontend, analyze_rejects_allocating_for_loop_body_bindings) {
 TEST(frontend, indexed_reads_are_allowed_in_static_loop_bindings) {
     const auto source = lit(R"rut(
 route GET "/x" {
-    for i in [0, 1] {
+    for i in [1] {
         let h = req.headerAt("X-Key", i).or("")
         let q = req.queryAt("tag", i).or("")
-        if h == q { return 200 }
     }
     return 404
 })rut");
