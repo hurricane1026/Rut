@@ -1680,7 +1680,7 @@ TEST(timer_dsl, static_loop_timer_aliases_execute_once_and_obey_break_continue) 
         "guard n != 2 else { continue } let h = tick.schedule(after: n * 10) let alias = h "
         "let cancelled = alias.cancel() guard cancelled && h.scheduled && alias.scheduled && n < 3 "
         "else { break } } return 204 }";
-    auto lexed = lex(Str{source, static_cast<i64>(strlen(source))});
+    auto lexed = lex(Str{source, strlen(source)});
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
@@ -1714,7 +1714,7 @@ TEST(timer_dsl, static_loop_timer_aliases_execute_once_and_obey_break_continue) 
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
-        p.token = 0x123456789abc + static_cast<i64>(p.scheduled) * 64;
+        p.token = 0x123456789abc + p.scheduled * 64;
         return p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
@@ -1744,7 +1744,7 @@ TEST(timer_dsl, static_loop_guard_failure_effects_execute_once_in_selected_itera
         "guard n != 2 else { let h = tick.schedule(after: n * 10) let alias = h "
         "let cancelled = alias.cancel() if cancelled && h.scheduled && alias.scheduled "
         "{ return 204 } else { return 503 } } } return 500 }";
-    auto lexed = lex(Str{source, static_cast<i64>(strlen(source))});
+    auto lexed = lex(Str{source, strlen(source)});
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
@@ -1778,7 +1778,7 @@ TEST(timer_dsl, static_loop_guard_failure_effects_execute_once_in_selected_itera
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
-        p.token = 0x123456789abc + static_cast<i64>(p.scheduled) * 64;
+        p.token = 0x123456789abc + p.scheduled * 64;
         return p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
@@ -1807,7 +1807,7 @@ TEST(timer_dsl, static_loop_if_effects_run_only_on_selected_returning_branch) {
         "if n == 2 { let h = tick.schedule(after: n * 10) let alias = h "
         "let cancelled = alias.cancel() if cancelled && h.scheduled && alias.scheduled "
         "{ return 204 } else { return 503 } } else { continue } } return 500 }";
-    auto lexed = lex(Str{source, static_cast<i64>(strlen(source))});
+    auto lexed = lex(Str{source, strlen(source)});
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
@@ -1841,7 +1841,7 @@ TEST(timer_dsl, static_loop_if_effects_run_only_on_selected_returning_branch) {
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
-        p.token = 0x123456789abc + static_cast<i64>(p.scheduled) * 64;
+        p.token = 0x123456789abc + p.scheduled * 64;
         return p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
@@ -1870,7 +1870,7 @@ TEST(timer_dsl, compound_timer_continue_and_break_preserve_effect_counts) {
         "if n == 2 { let h = tick.schedule(after: n * 10) guard h.scheduled else { return 503 } "
         "h.cancel() break } else { let h = tick.schedule(after: n * 10) h.cancel() continue } "
         "} return 204 }";
-    auto lexed = lex(Str{source, static_cast<i64>(strlen(source))});
+    auto lexed = lex(Str{source, strlen(source)});
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
@@ -1904,7 +1904,7 @@ TEST(timer_dsl, compound_timer_continue_and_break_preserve_effect_counts) {
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
-        p.token = 0x123456789abc + static_cast<i64>(p.scheduled) * 64;
+        p.token = 0x123456789abc + p.scheduled * 64;
         return p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
@@ -1933,7 +1933,7 @@ TEST(timer_dsl, compound_timer_break_targets_innermost_loop) {
         "timer tick { return 204 } route POST \"/\" { for a in [1, 2] { for b in [1, 2] { "
         "if b == 1 { let h = tick.schedule(after: a * 10 + b) h.cancel() break } "
         "else { let h = tick.schedule(after: a * 10 + b) h.cancel() continue } } } return 204 }";
-    auto lexed = lex(Str{source, static_cast<i64>(strlen(source))});
+    auto lexed = lex(Str{source, strlen(source)});
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
@@ -1967,7 +1967,7 @@ TEST(timer_dsl, compound_timer_break_targets_innermost_loop) {
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
-        p.token = 0x123456789abc + static_cast<i64>(p.scheduled) * 64;
+        p.token = 0x123456789abc + p.scheduled * 64;
         return p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
@@ -1998,7 +1998,7 @@ TEST(timer_dsl, scalar_match_timer_continue_and_break_preserve_effect_counts) {
         "} "
         "h.cancel() break } _ => { let h = tick.schedule(after: n * 10) h.cancel() continue } } "
         "} return 204 }";
-    auto lexed = lex(Str{source, static_cast<i64>(strlen(source))});
+    auto lexed = lex(Str{source, strlen(source)});
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
@@ -2032,7 +2032,7 @@ TEST(timer_dsl, scalar_match_timer_continue_and_break_preserve_effect_counts) {
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
-        p.token = 0x123456789abc + static_cast<i64>(p.scheduled) * 64;
+        p.token = 0x123456789abc + p.scheduled * 64;
         return p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
@@ -2061,7 +2061,7 @@ TEST(timer_dsl, scalar_match_timer_break_targets_innermost_loop) {
         "timer tick { return 204 } route POST \"/\" { for a in [1, 2] { for b in [1, 2] { "
         "match b { 1 => { let h = tick.schedule(after: a * 10 + b) h.cancel() break } "
         "_ => { let h = tick.schedule(after: a * 10 + b) h.cancel() continue } } } } return 204 }";
-    auto lexed = lex(Str{source, static_cast<i64>(strlen(source))});
+    auto lexed = lex(Str{source, strlen(source)});
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
@@ -2095,7 +2095,7 @@ TEST(timer_dsl, scalar_match_timer_break_targets_innermost_loop) {
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
-        p.token = 0x123456789abc + static_cast<i64>(p.scheduled) * 64;
+        p.token = 0x123456789abc + p.scheduled * 64;
         return p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
@@ -2127,7 +2127,7 @@ TEST(timer_dsl, static_loop_match_effects_respect_arm_and_prelude_guards) {
         "let h = tick.schedule(after: delay) let alias = h let cancelled = alias.cancel() "
         "if cancelled && h.scheduled && alias.scheduled { return 204 } else { return 503 } } "
         "_ => { let h = tick.schedule(after: 999) h.cancel() return 500 } } } return 500 }";
-    auto lexed = lex(Str{source, static_cast<i64>(strlen(source))});
+    auto lexed = lex(Str{source, strlen(source)});
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
@@ -2161,7 +2161,7 @@ TEST(timer_dsl, static_loop_match_effects_respect_arm_and_prelude_guards) {
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
-        p.token = 0x123456789abc + static_cast<i64>(p.scheduled) * 64;
+        p.token = 0x123456789abc + p.scheduled * 64;
         return p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {
@@ -2189,7 +2189,7 @@ TEST(timer_dsl, timer_body_guard_failure_skips_later_effects_and_success_reuses_
         "timer tick { return 204 } route POST \"/\" { for n in [1] { "
         "if n == 1 { let h = tick.schedule(after: 10) guard h.scheduled else { return 429 } "
         "let alias = h alias.cancel() return 204 } else { return 500 } } return 500 }";
-    auto lexed = lex(Str{source, static_cast<i64>(strlen(source))});
+    auto lexed = lex(Str{source, strlen(source)});
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
@@ -2224,7 +2224,7 @@ TEST(timer_dsl, timer_body_guard_failure_skips_later_effects_and_success_reuses_
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
-        p.token = 0x123456789abc + static_cast<i64>(p.scheduled) * 64;
+        p.token = 0x123456789abc + p.scheduled * 64;
         return p.fail_admission ? -6 : p.token;
     };
     control.change = [](void* context, i64 token, i64, bool cancel) {

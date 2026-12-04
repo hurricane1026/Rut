@@ -2146,6 +2146,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 value->type != MirTypeKind::Bool || value->may_nil ||
                                 value->may_error)
                                 return frontend_error(FrontendError::UnsupportedSyntax, local.span);
+                            range_int<100, 600> status;
+                            if (!status.try_set(local.timer_guard_failure_status))
+                                return frontend_error(FrontendError::UnsupportedSyntax, local.span);
                             MirBlock check{};
                             check.label = fail_label();
                             check.term.kind = MirTerminatorKind::Branch;
@@ -2159,7 +2162,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             failure.label = fail_label();
                             failure.term.kind = MirTerminatorKind::ReturnStatus;
                             failure.term.span = local.span;
-                            failure.term.status_code = local.timer_guard_failure_status;
+                            if (!status.try_to_signed(&failure.term.status_code))
+                                return frontend_error(FrontendError::UnsupportedSyntax, local.span);
                             if (!fn.blocks.push(failure))
                                 return frontend_error(FrontendError::TooManyItems, local.span);
                             continue;
