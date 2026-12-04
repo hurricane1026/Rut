@@ -420,6 +420,9 @@ jobs:
             --strict-u32-parameters-in include/rut/harness/replay_driver.h \
             --strict-u32-parameters-in include/rut/runtime/crypto_c.h \
             --strict-u32-parameters-in src/runtime/dns.cc \
+            --strict-u32-parameters-in include/rut/runtime/https_fetch.h \
+            --strict-u32-parameters-in src/runtime/https_fetch.cc \
+            --strict-u32-parameters-in include/rut/common/ebpf_handoff_bytecode.h \
             --strict-u32-parameters-in src/compiler/lower_rir.cc \
             --strict-u32-parameters-in include/rut/compiler/ebpf_plan.h \
             --strict-u32-parameters-in src/compiler/ebpf_plan.cc \
