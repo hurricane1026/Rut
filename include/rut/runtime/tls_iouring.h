@@ -41,6 +41,7 @@ void grpc_drive_upstream(Self*, Connection&);
 // definitions, so these weak calls add no per-connection storage or config /
 // struct-layout change; the real-socket test supplies atomic observers to prove
 // that a response episode actually crossed both watermark transitions.
+#ifdef __linux__
 void observe_iouring_tls_high_water_pause_for_test() __attribute__((weak));
 void observe_iouring_tls_low_water_resume_for_test() __attribute__((weak));
 
@@ -53,6 +54,11 @@ inline void observe_iouring_tls_low_water_resume() {
     if (observe_iouring_tls_low_water_resume_for_test)
         observe_iouring_tls_low_water_resume_for_test();
 }
+#else
+// Simulated io_uring tests can instantiate these paths without the Linux backend.
+inline void observe_iouring_tls_high_water_pause() {}
+inline void observe_iouring_tls_low_water_resume() {}
+#endif
 
 // Defined in callbacks_impl.h — the HTTP recv entrypoint we hand plaintext to.
 template <class Self>
