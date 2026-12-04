@@ -262,6 +262,8 @@ strictly decimal. Duration literals still require plain decimal digits plus
 Runtime decimal text parsing is unchanged. See
 [source integer literals](docs/language-card.md#source-integer-literals).
 
+The [checked integer arithmetic proposal](docs/checked-integer-arithmetic.md) describes a future replacement for the following arithmetic rules.
+
 Arithmetic is total over `i32` and `i64`: overflow wraps two's-complement, and
 `x / 0` / `x % 0` evaluate to `0` — no traps, no undefined behavior (a SIGFPE
 would take down the whole shard; totality is the eBPF-style boundary the
