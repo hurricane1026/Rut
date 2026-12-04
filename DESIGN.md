@@ -5496,9 +5496,10 @@ For the audited 140-item mapping against actual compiler/codegen/runtime evidenc
 
 | Feature Category | Current Implemented Capability |
 |---|---|
-| HTTP/1.1 & HTTP/2 ingress | Downstream HTTP/1.1 & HTTP/2, H1 upstream forwarding (`forward(up, load_balance: .roundRobin | .leastRequests | .consistentHash)`), static backend weights, upstream connection pool |
+| HTTP/1.1 & HTTP/2 ingress | Downstream HTTP/1.1 & HTTP/2; fixed-endpoint H1 HTTPS forwarding (`forward(up, load_balance: .roundRobin, .leastRequests, or .consistentHash)`); static backend weights; upstream connection pool |
 | Native gRPC proxy | Implemented over h2c or TLS/mTLS upstream (`protocol: .http2`), trailers, `grpc-timeout`, metrics & access logs |
-| WebSocket proxy | Passthrough `websocket(up)` and bounded fragmented frame inspection (`WsForward` / `WsClose` / `WsMessageField`) |
+| WebSocket proxy | Passthrough `websocket(up)`, bounded fragmented frame inspection, and message-level `message.forward(text)` / `message.forward(bytes)` payload replacement |
+| Host routing and bounded profiles | `@host("...") route` scopes, fixed-endpoint `httpCall`, and bounded Redis/OAuth/JWT-session/durable-replay `.rut` profiles |
 | Request & header mutation | `req.set` / `req.add` / `req.remove` (including request-owned dynamic header values), `ReqSetPath`, `ReqSetBody`, `ReqSetHash`, `ReqHeaderAll` / `ReqQueryAll` / `ReqUniqueCookie`, `uuid() -> str?` |
 | Static / literal auth & crypto | `auth` helpers (API Key, Basic, rotating key, multi-auth pair, anonymous fallback, static Consumer groups), `constantTimeEqual`, MD5/SHA/HMAC, GitHub & Standard Webhooks, `SignedRequestValid`, HS256/384/512, RS256 & ES256 JWKS (`jwtHasGroup`), `ReqTlsClientCertSha256`, `req.remove` credential stripping |
 | Rate limiting & state | Built-in `@rateLimit` (shard/global GCRA, up to 4 stacked rules, `Retry-After`) and Rut GCRA over lossy `Cache<IP, i64>` (`examples/ratelimit.rut`) with `CacheNotify` |
@@ -5512,12 +5513,12 @@ For the audited 140-item mapping against actual compiler/codegen/runtime evidenc
 
 | Feature | Current Boundary / Remaining Gap |
 |---|---|
-| Buffered response / body rewrite | `forward(..., buffered: true)`, `resp.body` / status mutation, and `chain after` on `wait`/`for` routes remain pending (`S2.3`) |
-| Async outbound HTTP / `fire` / dynamic `tcp` | `YieldHttpGet`/`YieldHttpPost`/`YieldForward` exist only in RIR definitions/printer; response-consuming `httpCall`, `fire`, and arbitrary runtime-address `tcp`/`udp` remain pending (`S2.1`–`S2.2`) |
+| Buffered response / body rewrite | Existing `httpCall` binds status/headers/body; generalized response handles, `forward(..., buffered: true)`, `resp.body` / status mutation, and `chain after` on `wait`/`for` routes remain pending (`S2.1`–`S2.3`) |
+| Async outbound HTTP / `fire` / dynamic `tcp` | Fixed-endpoint sequential `httpCall` exists in codegen/runtime; async response handles, `fire`, and arbitrary runtime-address `tcp`/`udp` remain pending (`S2.1`–`S2.2`) |
 | Remaining scalar / loop primitives | `IpInCidr` codegen, handler-local `var`, runtime bounded loops, wall-clock `time.nowUnix()`, `randomBytes(n)`, `aesGcm`, `jwtSign`, and configurable JSON/AST limits remain pending (`S1.2`, `S2.4`) |
-| Exact state & distributed limits | Only lossy `Cache<IP, i64>` and fixed `@rateLimit` exist today; strict `Hash`, `LRU`, `Set<CIDR>`, `Gauge`, and Redis client remain pending (`S3.1`) |
-| Upstream H1 TLS & full mTLS/SNI | HTTP/1 upstream TLS, downstream SNI multi-cert, full SAN/Issuer client-cert mapping, and programmable `forward(backend: idx)` remain pending (`S3.2`) |
-| Enterprise auth & protocols | OIDC/OAuth2, Forward Auth, OPA, Remote JWKS, JWE, LDAP, SAML/CAS, Protobuf/GraphQL, AI/MCP, L4 TCP/UDP, and Admin/Control Plane remain pending (`S2.4`–`S4.2`) |
+| Exact state & distributed limits | Lossy `Cache<IP, i64>` and fixed `@rateLimit` remain; a bounded Redis client/replay profile exists, while strict `Hash`, `LRU`, `Set<CIDR>`, `Gauge`, and gateway-cache integration remain pending (`S3.1`) |
+| Upstream H1 TLS & full mTLS/SNI | Basic HTTP/1 upstream TLS and Host scopes are implemented; SNI multi-cert, SAN/Issuer mapping, connection-reuse gaps, and programmable `forward(backend: idx)` remain pending (`S3.2`) |
+| Enterprise auth & protocols | Bounded Forward Auth/OPA/OAuth/JWT/session/replay profiles exist; OIDC discovery/refresh, runtime key/config reload beyond existing policy, Remote-JWKS stale/failover boundaries, JWE, LDAP, SAML/CAS, Protobuf/GraphQL, AI/MCP, L4 TCP/UDP, and Admin/Control Plane remain pending (`S2.4`–`S4.2`) |
 
 #### Out of Scope (permanently replaced by Rut modules)
 
