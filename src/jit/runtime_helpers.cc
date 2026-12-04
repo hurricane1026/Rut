@@ -1452,8 +1452,10 @@ void rut_helper_req_param(void* ctx,
             }
         }
         if (!match) continue;
+        JitStringLength value_len = 0;
+        if (!range_int{p.value_len}.to(&value_len)) continue;
         *out_ptr = p.value ? p.value : "";
-        *out_len = p.value ? p.value_len : 0;
+        *out_len = value_len;
         return;
     }
 }

@@ -9731,6 +9731,9 @@ TEST(helpers, req_param_from_handler_ctx) {
     frame.ctx.route_params[0] = {id_name, 2, id_value, -1};
     rut_helper_req_param(&frame.ctx, "id", 2, &ptr, &len);
     CHECK_EQ(len, 0u);
+    frame.ctx.route_params[0] = {id_name, 2, id_value, i64{UINT32_MAX} + 1};
+    rut_helper_req_param(&frame.ctx, "id", 2, &ptr, &len);
+    CHECK_EQ(len, 0u);
 }
 
 TEST(helpers, http_call_frame_reanchors_only_request_backed_route_params) {
