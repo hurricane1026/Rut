@@ -97,17 +97,22 @@ struct HuffTrie {
         if (!bounded_symbol.try_set(s)) RUT_TRAP("HPACK Huffman symbol exceeds its signed range");
         const i16 symbol = bounded_symbol.to<i16>();
         const u32 kCode = kHuff[s].code;
-        const u8 kBits = kHuff[s].bits;
+        auto remaining = range_int{kHuff[s].bits};
         i16 node = 0;
-        for (i32 b = i32{kBits} - 1; b >= 0; b--) {
-            const u32 kBit = (kCode >> b) & 1u;
-            if (t.child[node][kBit] < 0) {
-                if (t.node_count == i32{kMaxNodes})
+        while (remaining.value() > 0) {
+            remaining = (remaining - range_constant<1>()).max(range_int<0, 1>{});
+            range_int<0, 32> bit_position;
+            if (!bit_position.try_set(remaining.value()))
+                RUT_TRAP("HPACK Huffman code exceeds its bit width");
+            // RUT_INTEGER_RANGE: bit_position proves the shift is within the 32-bit code.
+            const auto kBit = bounded_remainder<2>(kCode >> bit_position.value());
+            if (t.child[node][kBit.index()] < 0) {
+                if (t.node_count == range_int{kMaxNodes}.value())
                     RUT_TRAP("HPACK Huffman tree exceeds its node capacity");
-                t.child[node][kBit] = t.node_count;
+                t.child[node][kBit.index()] = t.node_count;
                 t.node_count++;
             }
-            node = t.child[node][kBit];
+            node = t.child[node][kBit.index()];
         }
         t.sym[node] = symbol;
     }
