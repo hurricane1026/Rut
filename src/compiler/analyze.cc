@@ -4591,16 +4591,22 @@ static FrontendResult<HirExpr> analyze_json_hir_value(const HirExpr& value,
     }
     if (value.may_nil || value.may_error)
         return frontend_error(FrontendError::UnsupportedSyntax, value.span);
+    HirExpr json_value = value;
     json::Op op;
-    if (value.type == HirTypeKind::Str)
+    if (json_value.type == HirTypeKind::Str)
         op = json::Op::Quote;
-    else if (integer_bits(value.type))
+    else if (integer_bits(json_value.type)) {
+        if (json_value.type != HirTypeKind::I32 && json_value.type != HirTypeKind::I64) {
+            auto converted = convert_integer(json_value, HirTypeKind::Int, *route);
+            if (!converted) return core::make_unexpected(converted.error());
+        }
         op = json::Op::Integer;
-    else if (value.type == HirTypeKind::Bool)
+    } else if (value.type == HirTypeKind::Bool)
         op = json::Op::Boolean;
     else
         return frontend_error(FrontendError::UnsupportedSyntax, value.span);
-    return make_json_op(op, HirTypeKind::Json, false, &value, nullptr, nullptr, value.span, route);
+    return make_json_op(
+        op, HirTypeKind::Json, false, &json_value, nullptr, nullptr, json_value.span, route);
 }
 
 static FrontendResult<HirExpr> analyze_json_value(const AstExpr& ast,
@@ -4669,9 +4675,13 @@ static FrontendResult<HirExpr> analyze_json_value(const AstExpr& ast,
     json::Op op;
     if (value->type == HirTypeKind::Str)
         op = json::Op::Quote;
-    else if (integer_bits(value->type))
+    else if (integer_bits(value->type)) {
+        if (value->type != HirTypeKind::I32 && value->type != HirTypeKind::I64) {
+            auto converted = convert_integer(*value, HirTypeKind::Int, *route);
+            if (!converted) return core::make_unexpected(converted.error());
+        }
         op = json::Op::Integer;
-    else if (value->type == HirTypeKind::Bool)
+    } else if (value->type == HirTypeKind::Bool)
         op = json::Op::Boolean;
     else
         return frontend_error(FrontendError::UnsupportedSyntax,
