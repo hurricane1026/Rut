@@ -1474,8 +1474,6 @@
   "src/runtime/ws_deflate.cc:66e5d8176d06fc295dbb51185f399af6": 1,
   "src/runtime/ws_deflate.cc:b91734c66e440777cf2ddd2b44415ba9": 1,
   "src/runtime/ws_deflate.cc:f5027e37d0e376bae7cf54dfc0997ba0": 1,
-  "src/runtime/ws_terminate.cc:45e1a4b5eb6b163d194aad3bd171cc65": 1,
-  "src/runtime/ws_terminate.cc:871a64057da4ae0f3cdd1b121d92c648": 1,
   "src/serve_loader.cc:2fabb1a6ddb86438b9ddffac189a8b48": 1,
   "src/serve_loader.cc:70c3933fbab6246c6243516e03ba054c": 1,
   "src/serve_loader.cc:8498996a43fbf50021ad1f5839c194f7": 1,
