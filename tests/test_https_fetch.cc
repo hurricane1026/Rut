@@ -241,6 +241,13 @@ TEST(https_fetch, cancellation_timeout_clock_failure_and_endpoint_validation) {
     strcpy(bad.path, "/keys\r\nX: injected");
     CHECK(!bad.valid());
     bad = origin.endpoint();
+    memset(bad.path, 'a', sizeof(bad.path));
+    bad.path[0] = '/';
+    CHECK(!bad.valid());
+    bad = origin.endpoint();
+    memset(bad.address, '1', sizeof(bad.address));
+    CHECK(!bad.valid());
+    bad = origin.endpoint();
     strcpy(bad.address, "hostname");
     CHECK(!bad.valid());
     bad = origin.endpoint();

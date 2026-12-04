@@ -22,9 +22,10 @@ namespace {
 constexpr u32 kMaxStrongEtagLength = 128;
 using EtagLength = range_int<0, range_int{kMaxStrongEtagLength}.template to<i64>() + 1>;
 
-bool terminated(const char* value, u32 capacity) {
-    for (u32 i = 0; i < capacity; ++i)
-        if (!value[i]) return true;
+template <size_t N>
+[[nodiscard]] bool terminated(const char (&value)[N]) {
+    for (char byte : value)
+        if (!byte) return true;
     return false;
 }
 bool equal_ci(Str a, Str b) {
@@ -54,17 +55,16 @@ bool retry_ssl(SSL* ssl, int result) {
 
 bool HttpsEndpoint::valid() const {
     sockaddr_storage parsed{};
-    if (!port || !tls.enabled || !valid_upstream_tls(tls) ||
-        !terminated(address, sizeof(address)) ||
+    if (!port || !tls.enabled || !valid_upstream_tls(tls) || !terminated(address) ||
         !platform::ip_socket_address(address, port, parsed) ||
-        (!allow_ipv6 && parsed.ss_family == AF_INET6) || !terminated(path, sizeof(path)) ||
-        path[0] != '/')
+        (!allow_ipv6 && parsed.ss_family == AF_INET6) || path[0] != '/')
         return false;
-    for (u32 i = 0; path[i]; ++i) {
-        const u8 kByte = byte_value(path[i]);
+    for (char byte : path) {
+        if (!byte) return true;
+        const u8 kByte = byte_value(byte);
         if (kByte <= 32 || kByte >= 127 || kByte == '#' || kByte == '\\') return false;
     }
-    return true;
+    return false;
 }
 
 void BoundedJsonResponse::reset(bool authorization) {
