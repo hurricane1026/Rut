@@ -1632,12 +1632,14 @@ struct Parser {
         if (!magnitude) return core::make_unexpected(magnitude.error());
         // Decode the magnitude modulo 2^128 so that the signed minimum is representable.
         const __uint128_t bits = negative ? __uint128_t{0} - magnitude.value() : magnitude.value();
-        const __int128 value = bits;
+        __int128 value{};
+        __builtin_memcpy(&value, &bits, sizeof(value));
         AstExpr expr{};
         expr.span = span;
-        if (value >= INT64_MIN && value <= INT64_MAX) {
+        i64 narrow{};
+        if (!add_overflow(value, __int128{0}, &narrow)) {
             expr.kind = AstExprKind::IntLit;
-            expr.int_value = value;
+            expr.int_value = narrow;
         } else {
             expr.kind = AstExprKind::WideIntLit;
             expr.wide_value.set(value);

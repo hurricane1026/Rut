@@ -3222,8 +3222,32 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 local_value->kind == MirValueKind::TimerSchedule ||
                                 local_value->kind == MirValueKind::TimerHandleCancel ||
                                 local_value->kind == MirValueKind::TimerHandleReschedule;
+                            const auto checked_effect = [&](auto&& self, const MirValue& value) {
+                                switch (value.kind) {
+                                    case MirValueKind::Add:
+                                    case MirValueKind::Sub:
+                                    case MirValueKind::Mul:
+                                    case MirValueKind::Div:
+                                    case MirValueKind::Mod:
+                                    case MirValueKind::IntegerCast:
+                                        return true;
+                                    default:
+                                        break;
+                                }
+                                if (value.lhs && self(self, *value.lhs)) return true;
+                                if (value.rhs && self(self, *value.rhs)) return true;
+                                for (u32 ai = 0; ai < value.args.len; ++ai)
+                                    if (value.args[ai] && self(self, *value.args[ai])) return true;
+                                for (u32 fi = 0; fi < value.field_inits.len; ++fi)
+                                    if (value.field_inits[fi].value &&
+                                        self(self, *value.field_inits[fi].value))
+                                        return true;
+                                return false;
+                            };
+                            const bool checked_arithmetic =
+                                checked_effect(checked_effect, *local_value);
                             MirValue binding_value = local_value.value();
-                            if (timer_effect) {
+                            if (timer_effect || checked_arithmetic) {
                                 if (!fn.values.push(local_value.value()))
                                     return frontend_error(FrontendError::OutOfMemory, local.span);
                                 RouteStep step{};
