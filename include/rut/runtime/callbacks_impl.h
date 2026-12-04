@@ -1556,12 +1556,12 @@ bool format_response_with_body_and_headers(Connection& conn,
 inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, u16 policy_id);
 [[nodiscard]] inline bool materialize_request_target_transform(Connection& conn,
                                                                const RouteConfig& config);
-inline bool build_redirect_response(const Connection& conn,
-                                    const RouteConfig& config,
-                                    u16 policy_id,
-                                    u8* out,
-                                    i64 out_cap,
-                                    i64* out_len);
+[[nodiscard]] inline bool build_redirect_response(const Connection& conn,
+                                                  const RouteConfig& config,
+                                                  u16 policy_id,
+                                                  u8* out,
+                                                  i64 out_cap,
+                                                  i64* out_len);
 inline bool stage_redirect_response(Connection& conn, const RouteConfig& config, u16 policy_id);
 enum class RequestPolicyBodyState : u8 { Invalid, Complete, Waiting };
 RequestPolicyBodyState inspect_request_policy_body(const Connection& conn, u16 policy_id);
@@ -15643,12 +15643,12 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
     return true;
 }
 
-inline bool build_redirect_response(const Connection& conn,
-                                    const RouteConfig& config,
-                                    u16 policy_id,
-                                    u8* out,
-                                    i64 out_cap,
-                                    i64* out_len) {
+[[nodiscard]] inline bool build_redirect_response(const Connection& conn,
+                                                  const RouteConfig& config,
+                                                  u16 policy_id,
+                                                  u8* out,
+                                                  i64 out_cap,
+                                                  i64* out_len) {
     if (out_len == nullptr) return false;
     *out_len = 0;
     if (out == nullptr || out_cap < 0 || conn.tls_active || !conn.listener_context.valid() ||
