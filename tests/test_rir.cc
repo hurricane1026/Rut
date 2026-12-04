@@ -551,6 +551,16 @@ TEST(RirPrinter, OpcodeNames) {
     CHECK(got1.eq(lit("cmp.eq")));
 
     buf.len = 0;
+    print_opcode(buf, Opcode::Fnv32);
+    Str got_fnv32 = {buf.data, buf.len};
+    CHECK(got_fnv32.eq(lit("hash.fnv32")));
+
+    buf.len = 0;
+    print_opcode(buf, Opcode::Fnv64);
+    Str got_fnv64 = {buf.data, buf.len};
+    CHECK(got_fnv64.eq(lit("hash.fnv64")));
+
+    buf.len = 0;
     print_opcode(buf, Opcode::ReqSetTargetTransform);
     Str got_transform = {buf.data, buf.len};
     CHECK(got_transform.eq(lit("req.set_target_transform")));
@@ -559,6 +569,29 @@ TEST(RirPrinter, OpcodeNames) {
     print_opcode(buf, Opcode::YieldHttpGet);
     Str got2 = {buf.data, buf.len};
     CHECK(got2.eq(lit("yield.http_get")));
+}
+
+TEST(RirPrinter, FnvInstructionsPrintUnaryOperand) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    auto* fn = V(b.create_function(lit("fnv_print"), lit("/"), 'G'));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    auto text = V(b.emit_const_str(lit("foobar")));
+    auto hash = V(b.emit_fnv32(text));
+    VOK(b.emit_ret_status(hash));
+    REQUIRE(verify_function(fn).ok);
+
+    char output[256];
+    PrintBuf buf{};
+    buf.init(output, sizeof(output), -1);
+    print_instruction(buf, fn->entry()->insts[1], *fn);
+    const std::string printed(output, buf.len);
+    CHECK(printed.find("hash.fnv32") != std::string::npos);
+    CHECK(printed.find("%0") != std::string::npos);
+    ctx.destroy();
 }
 
 TEST(RirPrinter, TargetTransformInstructionPrintsImmediateInFunction) {
