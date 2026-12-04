@@ -37316,6 +37316,8 @@ TEST(route, response_policy_request_connection_preserves_client_intent) {
         CHECK_EQ(length, static_cast<u32>(expected_len));
         CHECK(memcmp(normalized, expected, static_cast<size_t>(expected_len)) == 0);
     };
+    // Reuse one large configuration after each proxy has shut down.
+    RouteConfig cfg{};
 
     // Keep-alive intent must survive request-policy rewriting and permit a
     // second request on the same downstream socket. The upstream request
@@ -37323,7 +37325,6 @@ TEST(route, response_policy_request_connection_preserves_client_intent) {
     {
         RecordingUpstream backend;
         REQUIRE(backend.setup());
-        RouteConfig cfg{};
         REQUIRE(cfg.add_upstream("backend", 0x7F000001, backend.port).has_value());
         REQUIRE_EQ(cfg.add_response_policy(test_response_policy_request_spec()), 1u);
         REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_request_and_response_policy_handler));
@@ -37366,7 +37367,8 @@ TEST(route, response_policy_request_connection_preserves_client_intent) {
     {
         RecordingUpstream backend;
         REQUIRE(backend.setup());
-        RouteConfig cfg{};
+        cfg.~RouteConfig();
+        ::new (&cfg) RouteConfig{};
         REQUIRE(cfg.add_upstream("backend", 0x7F000001, backend.port).has_value());
         REQUIRE_EQ(cfg.add_response_policy(test_response_policy_request_spec()), 1u);
         REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_request_and_response_policy_handler));
@@ -37397,7 +37399,8 @@ TEST(route, response_policy_request_connection_preserves_client_intent) {
             SKIP("io_uring async socket ops unavailable for the drain lifecycle subcase");
         RecordingUpstream backend;
         REQUIRE(backend.setup());
-        RouteConfig cfg{};
+        cfg.~RouteConfig();
+        ::new (&cfg) RouteConfig{};
         REQUIRE(cfg.add_static("/warm", 'G', 200));
         REQUIRE(cfg.add_upstream("backend", 0x7F000001, backend.port).has_value());
         REQUIRE_EQ(cfg.add_response_policy(test_response_policy_request_spec()), 1u);
