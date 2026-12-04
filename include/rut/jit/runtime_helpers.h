@@ -872,3 +872,5 @@ extern "C" [[nodiscard]] const char* rut_helper_bytes_concat(void* conn,
 
 extern "C" [[nodiscard]] rut::u8 rut_helper_format_int(
     void* conn, void* arena, rut::i64 value, const char** out_ptr, rut::i64* out_size);
+extern "C" [[nodiscard]] rut::u8 rut_helper_format_wide_int(
+    void* conn, void* arena, __int128 value, const char** out_ptr, rut::i64* out_size);

@@ -54,6 +54,7 @@
     X(rut_helper_req_remote_addr)                     \
     X(rut_helper_req_content_length)                  \
     X(rut_helper_format_int)                          \
+    X(rut_helper_format_wide_int)                     \
     X(rut_helper_ip_parse)                            \
     X(rut_helper_ip_in_cidr)                          \
     X(rut_helper_parse_int)                           \

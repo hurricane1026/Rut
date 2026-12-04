@@ -2956,7 +2956,41 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             }
             if (kJsonOp == json::Op::FormatInt) {
                 auto value = c.get_value(inst.operands[0]);
-                if (c.cur_fn->values[inst.operands[0].id].type->kind == rir::TypeKind::I32)
+                const auto input_kind = c.cur_fn->values[inst.operands[0].id].type->kind;
+                if (input_kind == rir::TypeKind::Int) {
+                    LLVMTypeRef params[] = {c.ptr_ty,
+                                            c.ptr_ty,
+                                            LLVMInt128TypeInContext(c.llvm_ctx),
+                                            c.ptr_ty,
+                                            c.ptr_ty};
+                    const auto kType = LLVMFunctionType(c.i8_ty, params, 5, 0);
+                    auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_format_wide_int");
+                    if (!helper)
+                        helper = LLVMAddFunction(c.llvm_mod, "rut_helper_format_wide_int", kType);
+                    const auto ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "format.ptr");
+                    const auto len = LLVMBuildAlloca(c.builder, c.i64_ty, "format.len");
+                    LLVMValueRef args[] = {c.param_conn, c.param_arena, value, ptr, len};
+                    const auto has =
+                        LLVMBuildCall2(c.builder, kType, helper, args, 5, "format.has");
+                    const auto* result_type = c.cur_fn->values[inst.result.id].type;
+                    auto result = LLVMGetUndef(c.map_type(result_type));
+                    result = LLVMBuildInsertValue(c.builder, result, has, 0, "");
+                    result = LLVMBuildInsertValue(
+                        c.builder,
+                        result,
+                        LLVMBuildLoad2(c.builder, c.ptr_ty, ptr, "format.data"),
+                        1,
+                        "");
+                    result = LLVMBuildInsertValue(
+                        c.builder,
+                        result,
+                        LLVMBuildLoad2(c.builder, c.i64_ty, len, "format.size"),
+                        2,
+                        "");
+                    c.set_value(inst.result, result);
+                    break;
+                }
+                if (input_kind == rir::TypeKind::I32)
                     value = LLVMBuildSExt(c.builder, value, c.i64_ty, "format.i64");
                 LLVMTypeRef params[] = {c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.ptr_ty};
                 const auto kType = LLVMFunctionType(c.i8_ty, params, 5, 0);

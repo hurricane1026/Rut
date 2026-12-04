@@ -437,8 +437,9 @@ struct Instruction {
 
     // Instruction-specific immediate data (tagged by opcode).
     union Immediate {
-        Str str_val;  // ConstStr, ReqHeader, ReqParam, ReqCookie, ReqQuery, etc.
-        i32 i32_val;  // ConstI32, ConstStatus.
+        Str str_val;                  // ConstStr, ReqHeader, ReqParam, ReqCookie, ReqQuery, etc.
+        using RirImmediateI32 = i32;  // RUT_32BIT: ABI RIR immediate encoding.
+        RirImmediateI32 i32_val;      // ConstI32, ConstStatus.
         WideIntegerBits wide_val;
         i64 i64_val;               // ConstI64, ConstDuration, ConstByteSize;
                                    // RetStatus literal form packs
