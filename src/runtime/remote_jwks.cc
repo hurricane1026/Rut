@@ -318,6 +318,8 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
         bool has_ipv6 = false;
         for (u32 i = 0; i < next.allowed_count; ++i) {
             auto& address = next.allowed_addresses[i];
+            // Scope IDs are unsupported throughout endpoint and allowlist parsing.
+            if (strchr(address, '%')) return false;
             if (next.dns_aaaa || (next.dns_dual_stack && strchr(address, ':'))) {
                 in6_addr ipv6{};
                 if (inet_pton(AF_INET6, address, &ipv6) != 1 || IN6_IS_ADDR_V4MAPPED(&ipv6) ||

@@ -1006,7 +1006,14 @@ TEST(remote_jwks_metadata, ipv6_configuration_is_bounded_to_one_family) {
     CHECK(load("::1", "", configuration));
     CHECK(!load("[::1]", "", configuration));
     CHECK(!load("fe80::1%eth0", "", configuration));
+    CHECK(!load("fe80::1%2", "", configuration));
+    CHECK(!load("192.0.2.1",
+                R"(,"dnsRecordType":"AAAA","dnsAddress":"fe80::1%2","allowedAddresses":["::1"])",
+                configuration));
     CHECK(!load("::ffff:192.0.2.1", "", configuration));
+    CHECK(!load("192.0.2.1",
+                R"(,"dnsRecordType":"AAAA","dnsAddress":"::1","allowedAddresses":["fe80::1%2"])",
+                configuration));
     CHECK(
         load("192.0.2.1",
              R"(,"dnsRecordType":"AAAA","dnsAddress":"::1","allowedAddresses":["0:0:0:0:0:0:0:1"])",

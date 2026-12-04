@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -67,8 +68,9 @@ inline int datagram_socket(int family = AF_INET) {
 #endif
 }
 
-// Parse a trusted bare address literal without resolving names.
+// Parse a bare address literal without resolving names or accepting IPv6 scope IDs.
 inline socklen_t ip_socket_address(const char* literal, in_port_t port, sockaddr_storage& result) {
+    if (!literal || strchr(literal, '%')) return 0;
     sockaddr_in ipv4{};
     if (inet_pton(AF_INET, literal, &ipv4.sin_addr) == 1) {
         ipv4.sin_family = AF_INET;
