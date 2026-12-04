@@ -119,10 +119,11 @@ bool dns_hostname(char* name) {
     // Ambiguous numeric spellings must not become DNS names.
     return alphabetic;
 }
-u32 dns_question(const char* name, u16 id, u8* p, u32 capacity) {
-    if (!name || !p || capacity < 18) return 0;
+[[nodiscard]] i64 dns_question(const char* name, u16 id, u8* p, i64 capacity) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_capacity;
+    if (!name || !p || !bounded_capacity.try_set(capacity) || capacity < 18) return 0;
     range_int<0, UINT32_MAX + 1LL> name_length;
-    if (!name_length.try_set(strnlen(name, capacity)) ||
+    if (!name_length.try_set(strnlen(name, bounded_capacity.to_u64())) ||
         (name_length + range_int<18, 19>{}).value() > capacity)
         return 0;
     const u32 kLen = name_length.to<u32>();
@@ -130,7 +131,7 @@ u32 dns_question(const char* name, u16 id, u8* p, u32 capacity) {
     put(p, id);
     put(p + 2, 0x0100);
     put(p + 4, 1);
-    const auto limit = range_int{capacity};
+    const auto limit = bounded_capacity;
     u32 at = 12, start = 0;
     for (u32 i = 0; i <= kLen; ++i) {
         if (name[i] && name[i] != '.') continue;
@@ -155,10 +156,14 @@ u32 dns_question(const char* name, u16 id, u8* p, u32 capacity) {
     trailer[0] = 0;
     put(trailer + 1, 1);
     put(trailer + 3, 1);
-    return end.to<u32>();
+    return end.value();
 }
-DnsAnswer dns_answer(const u8* p, u32 len, const char* name, u16 id, DnsResult& result) {
+[[nodiscard]] DnsAnswer dns_answer(
+    const u8* p, i64 length, const char* name, u16 id, DnsResult& result) {
     result = {};
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_length;
+    if (!p || !bounded_length.try_set(length)) return DnsAnswer::Invalid;
+    const auto len = bounded_length.to<decltype(DnsQuery::size)>();
     if (len < 12 || word(p) != id || (word(p + 2) & 0xf840) != 0x8000 || word(p + 4) != 1)
         return DnsAnswer::Invalid;
     u32 at = 12;
@@ -310,10 +315,11 @@ int DnsResolver::resolve(
 #else
         if (getentropy(&q.id, sizeof(q.id))) return -1;
 #endif
-        q.question_size = dns_question(q.name, q.id, q.question + 2, sizeof(q.question) - 2);
-        if (!q.question_size) return -1;
+        q.question_size = 0;
         range_int<1, sizeof(q.question) - 1> length;
-        if (!length.try_set(q.question_size)) return -1;
+        if (!length.try_set(dns_question(q.name, q.id, q.question + 2, sizeof(q.question) - 2)))
+            return -1;
+        q.question_size = length.to<decltype(q.question_size)>();
         put(q.question, length.to<u16>());
         q.fd = platform::datagram_socket();
         if (q.fd < 0) return -1;

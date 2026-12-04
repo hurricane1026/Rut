@@ -13,8 +13,9 @@ struct DnsResult {
     char canonical[254]{};
 };
 enum class DnsAnswer : u8 { Invalid, Truncated, Failure, Alias, Addresses };
-u32 dns_question(const char* name, u16 id, u8* packet, u32 capacity);
-DnsAnswer dns_answer(const u8* packet, u32 length, const char* name, u16 id, DnsResult& result);
+[[nodiscard]] i64 dns_question(const char* name, u16 id, u8* packet, i64 capacity);
+[[nodiscard]] DnsAnswer dns_answer(
+    const u8* packet, i64 length, const char* name, u16 id, DnsResult& result);
 struct DnsQuery {
     int fd = -1;
     u8 phase = 0, server = 0, aliases = 0;

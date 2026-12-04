@@ -184,6 +184,11 @@ TEST(dns, maximum_hostname_and_exact_question_capacity) {
     CHECK(dns_hostname(host));
     CHECK_EQ(strlen(host), 253u);
     u8 question[271]{};
+    CHECK_EQ(dns_question(host, 123, question, -1), 0);
+    CHECK_EQ(dns_question(host, 123, question, 1LL << 32), 0);
+    DnsResult invalid;
+    CHECK(dns_answer(question, -1, host, 123, invalid) == DnsAnswer::Invalid);
+    CHECK(dns_answer(question, 1LL << 32, host, 123, invalid) == DnsAnswer::Invalid);
     CHECK_EQ(dns_question(host, 123, question, sizeof(question) - 1), 0u);
     CHECK_EQ(dns_question(host, 123, question, sizeof(question)), sizeof(question));
 
@@ -220,7 +225,9 @@ TEST(dns, hostname_policy_normalizes_and_rejects_ambiguous_or_dynamic_targets) {
 }
 TEST(dns, parser_binds_id_question_and_owner_and_rejects_bad_compression) {
     u8 packet[512]{};
-    const u32 n = dns_question("cache.example", 123, packet, sizeof(packet));
+    range_int<0, sizeof(packet) + 1> question_size;
+    REQUIRE(question_size.try_set(dns_question("cache.example", 123, packet, sizeof(packet))));
+    const auto n = question_size.to<decltype(DnsQuery::question_size)>();
     REQUIRE(n > 12);
     const u32 len = response(packet, n);
     DnsResult result;
@@ -239,7 +246,9 @@ TEST(dns, parser_binds_id_question_and_owner_and_rejects_bad_compression) {
 }
 TEST(dns, parser_cname_reordering_ttl_and_unrelated_glue) {
     u8 packet[512]{};
-    const u32 n = dns_question("cache.example", 9, packet, sizeof(packet));
+    range_int<0, sizeof(packet) + 1> question_size;
+    REQUIRE(question_size.try_set(dns_question("cache.example", 9, packet, sizeof(packet))));
+    const auto n = question_size.to<decltype(DnsQuery::question_size)>();
     // A for alias.example precedes CNAME cache.example -> alias.example.
     put(packet + 2, 0x8180);
     put(packet + 6, 2);
@@ -410,7 +419,9 @@ int main(int argc, char** argv) {
 
 TEST(dns, distinct_address_overflow_is_reported_without_counting_duplicates) {
     u8 packet[512]{};
-    const u32 question = dns_question("cache.example", 7, packet, sizeof(packet));
+    range_int<0, sizeof(packet) + 1> question_size;
+    REQUIRE(question_size.try_set(dns_question("cache.example", 7, packet, sizeof(packet))));
+    const auto question = question_size.to<decltype(DnsQuery::question_size)>();
     REQUIRE(question > 0);
     u32 end = question;
     const u8 record[] = {0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 127, 0, 0, 1};
