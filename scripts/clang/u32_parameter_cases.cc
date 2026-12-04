@@ -1,4 +1,5 @@
 #include "rut/common/range_int.h"
+#include <atomic>
 
 using namespace rut;
 
@@ -132,6 +133,29 @@ ParameterizedStorage<WireField> protocol_storage;
 // expected-warning@+1 2 {{32-bit integer field requires a named ABI or protocol type}}
 ParameterizedStorage<unsigned> narrow_storage;
 ParameterizedStorage<i64> signed_storage;
+
+// expected-warning@+1 {{type source introduces an unmarked 32-bit integer field}}
+using AtomicCount = unsigned;
+struct AtomicStorage {
+    // expected-warning@+1 {{32-bit integer field requires a named ABI or protocol type}}
+    std::atomic<AtomicCount> count;
+    // expected-warning@+1 {{32-bit integer field requires a named ABI or protocol type}}
+    std::atomic<int> errors[2];
+    // expected-warning@+1 {{32-bit integer field requires a named ABI or protocol type}}
+    inline static std::atomic inferred{1u};
+    std::atomic<PlatformField> os_result;
+    std::atomic<WireField> wire_value;
+    std::atomic<i64> length;
+    std::atomic<bool> ready;
+};
+
+template <typename T>
+struct AtomicOwner {
+    std::atomic<T> value;
+};
+AtomicOwner<WireField> protocol_atomic;
+// expected-warning@+1 {{32-bit integer field requires a named ABI or protocol type}}
+AtomicOwner<unsigned> narrow_atomic;
 
 // expected-warning@+1 {{type source introduces an unmarked 32-bit unsigned parameter}}
 using OsCount = unsigned;  // RUT_32BIT: ABI

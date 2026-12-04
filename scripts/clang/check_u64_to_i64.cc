@@ -2123,6 +2123,26 @@ class IntegerWidthVisitor : public RecursiveASTVisitor<IntegerWidthVisitor> {
                !suffix.drop_front(category.size()).trim().empty();
     }
 
+    static QualType atomic_value_type(QualType type) {
+        // The standard library may implement integral atomics with explicit specializations.
+        // Prefer written arguments so an ABI or protocol alias survives that implementation.
+        if (const auto* written = dyn_cast<TemplateSpecializationType>(type.getTypePtr());
+            written && !written->isTypeAlias()) {
+            const auto* declaration = written->getTemplateName().getAsTemplateDecl();
+            if (declaration && declaration->getIdentifier() && declaration->getName() == "atomic" &&
+                declaration->isInStdNamespace())
+                return written->template_arguments().front().getAsType();
+        }
+        if (const auto* record = dyn_cast<RecordType>(type.getTypePtr())) {
+            const auto* specialization =
+                dyn_cast<ClassTemplateSpecializationDecl>(record->getDecl());
+            if (specialization && specialization->getName() == "atomic" &&
+                specialization->isInStdNamespace())
+                return specialization->getTemplateArgs().get(0).getAsType();
+        }
+        return {};
+    }
+
     bool has_unmarked_width(QualType type,
                             Aliases& aliases,
                             Site site,
@@ -2151,6 +2171,12 @@ class IntegerWidthVisitor : public RecursiveASTVisitor<IntegerWidthVisitor> {
             if (const auto* alias = dyn_cast<TypedefType>(type.getTypePtr())) {
                 if (narrow_integer(type) && abi_or_protocol_alias(*alias->getDecl())) return false;
                 aliases.push_back(alias->getDecl());
+            }
+            if (site == Site::Field) {
+                if (const auto value = atomic_value_type(type); !value.isNull()) {
+                    type = value;
+                    continue;
+                }
             }
             const auto inner = type.getSingleStepDesugaredType(context);
             if (inner != type) {

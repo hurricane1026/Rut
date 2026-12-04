@@ -93,6 +93,12 @@ def check_native_parameter_coverage(root, clang, plugin):
     field = run(native_driver, root)
     if field.returncode != 1 or FIELD_MESSAGE not in field.stdout:
         raise RuntimeError('native changed field was accepted:\n' + field.stdout + field.stderr)
+    event_loop.write_text('#include <atomic>\n' + baseline.replace(
+        'long long capacity', 'std::atomic<unsigned> capacity'))
+    atomic_field = run(native_driver, root)
+    if atomic_field.returncode != 1 or FIELD_MESSAGE not in atomic_field.stdout:
+        raise RuntimeError('native changed atomic field was accepted:\n' +
+                           atomic_field.stdout + atomic_field.stderr)
     sources[1].write_text('')
     missing = run(native_driver, root)
     if missing.returncode != 1 or 'missing native kqueue parameter coverage' not in missing.stdout:
