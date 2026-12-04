@@ -8038,9 +8038,11 @@ inline void strip_ws_extensions(Connection& conn) {
     }
     range_int<1, kMaxForwardTargetBytes + 1> target_len;
     if (!target_len.try_set(target.len.value())) return false;
-    i64 path_length = 0;
-    while (path_length < target_len.value() && target.ptr[path_length] != '?') path_length++;
-    if (strip_prefix_len.value() > path_length ||
+    range_int<0, kMaxForwardTargetBytes + 1> path_length;
+    while (path_length.value() < target_len.value() && target.ptr[path_length.index()] != '?') {
+        if (!path_length.try_set((path_length + range_constant<1>()).value())) return false;
+    }
+    if (strip_prefix_len.value() > path_length.value() ||
         __builtin_memcmp(target.ptr, spec.strip_prefix.ptr, strip_prefix_len.to_u64()) != 0)
         return false;
     range_int<0, kMaxForwardTargetBytes + 1> tail;
@@ -8146,34 +8148,45 @@ inline void strip_ws_extensions(Connection& conn) {
     if (target_len.value() == 0 || data[target_start.index()] != '/') return false;
     const u8* path = data + target_start.index();
 
-    for (i64 i = 0; i < target_len.value(); i++) {
-        if (path[i] == '#') return false;
-    }
-
+    range_int<0, __int128_t{UINT32_MAX} + 1> position;
     i64 path_length = target_len.value();
-    for (i64 i = 0; i < target_len.value(); i++) {
-        if (path[i] == '?') {
-            path_length = i;
-            break;
+    bool found_query = false;
+    while (position.value() < target_len.value()) {
+        const u8 c = path[position.index()];
+        if (c == '#') return false;
+        if (!found_query && c == '?') {
+            path_length = position.value();
+            found_query = true;
         }
+        if (!position.try_set((position + range_constant<1>()).value())) return false;
     }
     if (path_length == 0) return false;
     range_int<0, __int128_t{UINT32_MAX} + 1> path_len;
     if (!path_len.try_set(path_length)) return false;
 
-    for (i64 i = 0; i < path_len.value(); i++) {
-        const u8 c = path[i];
+    position = {};
+    while (position.value() < path_len.value()) {
+        const u8 c = path[position.index()];
         if (c < 0x21 || c == 0x7f || c == '%' || c == '#') return false;
-        if (i > 0 && c == '/' && path[i - 1] == '/') return false;
-    }
-    i64 segment_start = 1;
-    for (i64 i = 1; i <= path_len.value(); i++) {
-        if (i != path_len.value() && path[i] != '/') continue;
-        const i64 segment_len = i - segment_start;
-        if ((segment_len == 1 && path[segment_start] == '.') ||
-            (segment_len == 2 && path[segment_start] == '.' && path[segment_start + 1] == '.'))
+        if (position.value() > 0 && c == '/' &&
+            path[(position - range_constant<1>()).max(range_int<0, 1>{}).index()] == '/')
             return false;
-        segment_start = i + 1;
+        if (!position.try_set((position + range_constant<1>()).value())) return false;
+    }
+    range_int<1, __int128_t{UINT32_MAX} + 2> segment_start = range_constant<1>();
+    range_int<1, __int128_t{UINT32_MAX} + 2> segment_position = range_constant<1>();
+    while (segment_position.value() <= path_len.value()) {
+        if (segment_position.value() == path_len.value() || path[segment_position.index()] == '/') {
+            const i64 segment_len = (segment_position - segment_start).value();
+            if ((segment_len == 1 && path[segment_start.index()] == '.') ||
+                (segment_len == 2 && path[segment_start.index()] == '.' &&
+                 path[(segment_start + range_constant<1>()).index()] == '.'))
+                return false;
+            if (!segment_start.try_set((segment_position + range_constant<1>()).value()))
+                return false;
+        }
+        if (!segment_position.try_set((segment_position + range_constant<1>()).value()))
+            return false;
     }
 
     range_int<1, __int128_t{kMaxForwardTargetTransforms} + 1> transform_id;
