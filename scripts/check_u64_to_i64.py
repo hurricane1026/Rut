@@ -201,6 +201,10 @@ def main():
                         help='require checked-in legacy counts to stay at or below this Git revision')
     parser.add_argument('--require-u32-parameter-baseline-coverage', action='store_true',
                         help='require production compilation of each remaining legacy source file')
+    parser.add_argument('--require-u32-parameter-source-coverage', action='store_true',
+                        help='require production compilation of all tracked src/include sources')
+    parser.add_argument('--u32-parameter-other-platform', type=Path, action='append', default=[],
+                        help='exclude a tracked source that cannot be compiled on this platform')
     parser.add_argument('--write-u32-parameter-baseline', type=Path,
                         help='write the current unsigned parameter identity counts for review')
     parser.add_argument('--overflow-base',
@@ -259,13 +263,19 @@ def main():
         if not first_party(path) or not path.is_file():
             parser.error(f'invalid strict u32 parameter file {path}')
     tracked_parameter_files = set()
-    if args.u32_parameter_coverage or args.require_u32_parameter_baseline_coverage:
+    if (args.u32_parameter_coverage or args.require_u32_parameter_baseline_coverage or
+            args.require_u32_parameter_source_coverage):
         tracked = subprocess.check_output(['git', 'ls-files', '-z', '--', 'src', 'include'],
                                           cwd=ROOT)
         tracked_parameter_files = {
             ROOT / name for name in tracked.decode().split('\0')
             if Path(name).suffix in SOURCE_EXTENSIONS
         }
+    if args.u32_parameter_other_platform and not args.require_u32_parameter_source_coverage:
+        parser.error('other-platform paths require source coverage enforcement')
+    other_platform_files = {(ROOT / path).resolve() for path in args.u32_parameter_other_platform}
+    for path in sorted(other_platform_files - tracked_parameter_files):
+        parser.error(f'invalid other-platform parameter source {path}')
     legacy_parameter_files = set()
     if args.require_u32_parameter_baseline_coverage:
         legacy_parameter_files = {
@@ -494,6 +504,11 @@ def main():
     uncovered_legacy = legacy_parameter_files - covered
     for path in sorted(uncovered_legacy):
         print(f'{path.relative_to(ROOT)}: missing production compile coverage for parameter baseline')
+    uncovered_sources = set()
+    if args.require_u32_parameter_source_coverage:
+        uncovered_sources = tracked_parameter_files - covered - other_platform_files
+        for path in sorted(uncovered_sources - uncovered - uncovered_legacy):
+            print(f'{path.relative_to(ROOT)}: missing production compile coverage for parameter scan')
     if args.u32_parameter_coverage:
         args.u32_parameter_coverage.write_text(json.dumps({
             'production_compile_commands': production_count,
@@ -530,7 +545,7 @@ def main():
                  SIGNED_BUFFER_MESSAGE, *PARAMETER_MESSAGES)]
     parameters = [site for site in sites if site[-1] in PARAMETER_MESSAGES]
     current_parameter_counts = sum(parameter_keys.values(), Counter())
-    if args.write_u32_parameter_baseline and not (uncovered or uncovered_legacy):
+    if args.write_u32_parameter_baseline and not (uncovered or uncovered_legacy or uncovered_sources):
         args.write_u32_parameter_baseline.write_text(
             json.dumps(current_parameter_counts, sort_keys=True, indent=2) + '\n')
     parameter_rows = []
@@ -678,7 +693,7 @@ def main():
     direct = check_builtin_locations()
     for location in direct:
         print(location)
-    return bool(failures or direct or uncovered or uncovered_legacy)
+    return bool(failures or direct or uncovered or uncovered_legacy or uncovered_sources)
 
 
 if __name__ == '__main__':

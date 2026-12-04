@@ -380,10 +380,16 @@ jobs:
             --u32-parameter-coverage unsigned-32-parameter-coverage.json \
             --u32-parameter-baseline scripts/clang/u32-parameter-baseline.json \
             --require-u32-parameter-baseline-coverage \
+            --require-u32-parameter-source-coverage \
+            --u32-parameter-other-platform include/rut/runtime/kqueue_backend.h \
+            --u32-parameter-other-platform include/rut/runtime/kqueue_event_loop.h \
+            --u32-parameter-other-platform src/runtime/kqueue_backend.cc \
             --write-u32-parameter-baseline unsigned-32-parameter-identities.json \
             --scan-http-simd-variants \
             --scan-ebpf-plan \
             --scan-header include/rut/runtime/debug.h \
+            --scan-header include/rut/runtime/ebpf_handoff.h \
+            --scan-header include/rut/harness/replay_driver.h \
             --strict-u32-parameters-in src/runtime/http_cache.cc \
             --strict-u32-parameters-in include/rut/runtime/http_cache.h \
             --strict-u32-parameters-in include/rut/runtime/cache_table.h \
@@ -410,6 +416,8 @@ jobs:
             --strict-u32-parameters-in include/rut/runtime/http_parser.h \
             --strict-u32-parameters-in src/runtime/http_parser.cc \
             --strict-u32-parameters-in include/rut/runtime/debug.h \
+            --strict-u32-parameters-in include/rut/runtime/ebpf_handoff.h \
+            --strict-u32-parameters-in include/rut/harness/replay_driver.h \
             --strict-u32-parameters-in src/compiler/lower_rir.cc \
             --strict-u32-parameters-in include/rut/compiler/ebpf_plan.h \
             --strict-u32-parameters-in src/compiler/ebpf_plan.cc \

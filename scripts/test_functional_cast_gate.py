@@ -196,6 +196,18 @@ def main():
                 coverage['seen'] != ['src/contract.h', 'src/probe.cc'] or
                 coverage['unseen'] != ['src/uncompiled.h']):
             raise RuntimeError(f'production parameter coverage report disagrees: {coverage}')
+        complete_driver = [*scoped_driver, '--require-u32-parameter-source-coverage']
+        incomplete = run(complete_driver, root)
+        if (incomplete.returncode != 1 or
+                'src/uncompiled.h: missing production compile coverage for parameter scan'
+                not in incomplete.stdout):
+            raise RuntimeError('uncompiled production source was accepted:\n' +
+                               incomplete.stdout + incomplete.stderr)
+        other_platform = run([*complete_driver, '--u32-parameter-other-platform',
+                              'src/uncompiled.h'], root)
+        if other_platform.returncode:
+            raise RuntimeError('declared other-platform source failed coverage:\n' +
+                               other_platform.stdout + other_platform.stderr)
         contract.write_text('void checked_contract(unsigned extent);\n')
         rejected = run(scoped_driver, root)
         if rejected.returncode != 1 or not any(
