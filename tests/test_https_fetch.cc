@@ -1618,6 +1618,16 @@ TEST(https_fetch, jwks_stage_deadlines_preserve_total_timeout_and_cancel) {
 
     JwksFetch fetch;
     REQUIRE(fetch.init(configuration));
+    const auto reach_discovery = [&](u64 now) {
+        // Keep the stage clock fixed until the DNS response actually opens a TLS connection.
+        for (i64 attempt = 0; attempt < 1000; ++attempt) {
+            fetch.advance(now);
+            if (fetch.state() != JwksFetch::State::Busy) return false;
+            if (!stalled_tls.no_connect()) return stalled_tls.accept_one() >= 0;
+            usleep(1000);
+        }
+        return false;
+    };
     REQUIRE(fetch.start(1000, 6000));
     fetch.advance(1999);
     CHECK_EQ(fetch.state(), JwksFetch::State::Busy);
@@ -1628,7 +1638,7 @@ TEST(https_fetch, jwks_stage_deadlines_preserve_total_timeout_and_cancel) {
 
     REQUIRE(fetch.start(3000, 6000));
     REQUIRE(dns.reply(1, 0));
-    fetch.advance(3500);
+    REQUIRE(reach_discovery(3500));
     fetch.advance(4499);
     REQUIRE_EQ(fetch.state(), JwksFetch::State::Busy);
     fetch.advance(4500);
@@ -1636,7 +1646,7 @@ TEST(https_fetch, jwks_stage_deadlines_preserve_total_timeout_and_cancel) {
 
     REQUIRE(fetch.start(5000, 800));
     REQUIRE(dns.reply(1, 0));
-    fetch.advance(5600);
+    REQUIRE(reach_discovery(5600));
     fetch.advance(5799);
     REQUIRE_EQ(fetch.state(), JwksFetch::State::Busy);
     fetch.advance(5800);
@@ -1644,7 +1654,7 @@ TEST(https_fetch, jwks_stage_deadlines_preserve_total_timeout_and_cancel) {
 
     REQUIRE(fetch.start(6000, 6000));
     REQUIRE(dns.reply(1, 0));
-    fetch.advance(6500);
+    REQUIRE(reach_discovery(6500));
     fetch.cancel();
     fetch.advance(7500);
     CHECK_EQ(fetch.state(), JwksFetch::State::Cancelled);
