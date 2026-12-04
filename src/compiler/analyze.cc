@@ -21176,6 +21176,8 @@ static bool static_for_init_repeatable(const HirExpr& expr) {
         case HirExprKind::StringTrim:
         case HirExprKind::IpParse:
         case HirExprKind::IpInCidr:
+        case HirExprKind::Fnv32:
+        case HirExprKind::Fnv64:
         case HirExprKind::RegexMatch:
         case HirExprKind::Tuple:
         case HirExprKind::StructInit:

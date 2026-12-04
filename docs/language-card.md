@@ -326,8 +326,8 @@ match e {
     .dns(host) => log.warn("dns", host: host)
     _          => log.warn("other")
 }
-protocol Hashable { func hash() -> u64 }
-User impl Hashable { func hash() -> u64 => fnv64(self.id) }  // Type impl Protocol (NOT impl T: P)
+protocol Hashable { func hash() -> i64 }
+User impl Hashable { func hash() -> i64 => fnv64(self.id) }  // Type impl Protocol (NOT impl T: P)
 
 parseInt("42")             // i32? — strict decimal, str or Bytes
 parseInt64(b"9223372036854775807")  // i64? — inferred wide result
