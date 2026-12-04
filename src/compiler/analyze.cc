@@ -3962,7 +3962,8 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
                                   arg.span,
                                   lit_str("placeholder slot exceeds tuple arity"));
         const u32 slot_index = static_cast<u32>(arg.int_value - 1);
-        if (pipe_lhs->args.len == pipe_lhs->tuple_len && pipe_lhs->args[slot_index] != nullptr)
+        if (pipe_lhs->args.len == pipe_lhs->tuple_len && pipe_lhs->args[slot_index] != nullptr &&
+            !hir_requires_ordered_evaluation(*pipe_lhs))
             return *pipe_lhs->args[slot_index];
         HirExpr slot{};
         slot.kind = HirExprKind::TupleSlot;
@@ -4873,6 +4874,10 @@ static FrontendResult<HirExpr> analyze_json_call(const AstExpr& expr,
         for (u32 i = 0; i < entry.arity; ++i) {
             auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
             if (!value) return value;
+            if (entry.op == json::Op::At && i == 1 && value->type == HirTypeKind::Int) {
+                auto converted = convert_integer(value.value(), HirTypeKind::I64, *route);
+                if (!converted) return core::make_unexpected(converted.error());
+            }
             HirTypeKind expected = HirTypeKind::Json;
             if (i == 0 && (entry.op == json::Op::Parse || entry.op == json::Op::Number))
                 expected = HirTypeKind::Str;
@@ -5438,6 +5443,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
             auto first = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
             if (!first) return core::make_unexpected(first.error());
+            if (kSlicing && first->type == HirTypeKind::Int) {
+                auto converted = convert_integer(first.value(), HirTypeKind::I32, *route);
+                if (!converted) return core::make_unexpected(converted.error());
+            }
             if (first->may_nil || first->may_error ||
                 first->type != (kSlicing ? HirTypeKind::I32 : receiver->type))
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
@@ -5449,6 +5458,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 auto value = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
                 if (!value) return core::make_unexpected(value.error());
                 last = value.value();
+                if (kSlicing && last.type == HirTypeKind::Int) {
+                    auto converted = convert_integer(last, HirTypeKind::I32, *route);
+                    if (!converted) return core::make_unexpected(converted.error());
+                }
             }
             if (last.type != HirTypeKind::I32 || last.may_nil || last.may_error)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
@@ -7273,7 +7286,8 @@ static FrontendResult<HirExpr> instantiate_function_expr(const HirExpr& expr,
         const u32 slot = static_cast<u32>(expr.int_value);
         if (slot >= lhs->tuple_len)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
-        if (lhs->args.len == lhs->tuple_len && lhs->args[slot] != nullptr) {
+        if (lhs->args.len == lhs->tuple_len && lhs->args[slot] != nullptr &&
+            !hir_requires_ordered_evaluation(*lhs)) {
             HirExpr out_elem = *lhs->args[slot];
             out_elem.span = expr.span;
             return out_elem;
@@ -7694,7 +7708,8 @@ static FrontendResult<HirExpr> normalize_expr(const HirExpr& expr,
         const u32 slot = static_cast<u32>(expr.int_value);
         if (slot >= lhs->tuple_len)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
-        if (lhs->args.len == lhs->tuple_len && lhs->args[slot] != nullptr) {
+        if (lhs->args.len == lhs->tuple_len && lhs->args[slot] != nullptr &&
+            !hir_requires_ordered_evaluation(*lhs)) {
             HirExpr out_elem = *lhs->args[slot];
             out_elem.span = expr.span;
             return out_elem;
@@ -12547,7 +12562,8 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                   lit_str("tuple element index is out of range"));
         // A literal tuple exposes its elements directly, so `(a, b).1` folds
         // without materializing the tuple.
-        if (tuple->args.len == tuple->tuple_len && tuple->args[slot_index] != nullptr)
+        if (tuple->args.len == tuple->tuple_len && tuple->args[slot_index] != nullptr &&
+            !hir_requires_ordered_evaluation(*tuple))
             return *tuple->args[slot_index];
         u32 elem_shape_index = 0xffffffffu;
         if (tuple_shape != nullptr && tuple_shape->type == HirTypeKind::Tuple)
@@ -14771,7 +14787,8 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                                   arg.span,
                                   lit_str("placeholder slot exceeds tuple arity"));
         const u32 slot_index = static_cast<u32>(arg.int_value - 1);
-        if (source->args.len == source->tuple_len && source->args[slot_index] != nullptr)
+        if (source->args.len == source->tuple_len && source->args[slot_index] != nullptr &&
+            !hir_requires_ordered_evaluation(*source))
             return *source->args[slot_index];
         HirExpr out{};
         out.kind = HirExprKind::TupleSlot;
@@ -16196,7 +16213,8 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         if (slot > static_cast<i32>(source.tuple_len))
             return fail_call(span, "placeholder slot exceeds tuple arity", nullptr);
         const u32 slot_index = static_cast<u32>(slot - 1);
-        if (source.args.len == source.tuple_len && source.args[slot_index] != nullptr)
+        if (source.args.len == source.tuple_len && source.args[slot_index] != nullptr &&
+            !hir_requires_ordered_evaluation(source))
             return *source.args[slot_index];
         HirExpr out{};
         out.kind = HirExprKind::TupleSlot;
