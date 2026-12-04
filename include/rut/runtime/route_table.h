@@ -620,7 +620,7 @@ struct RouteConfig {
     CacheInstanceEntry cache_instances[kMaxCacheInstances];
     NativeMetadataSize cache_instance_count = 0;
 
-    bool add_cache_instance(const char* name, u32 name_len, u32 capacity);
+    [[nodiscard]] bool add_cache_instance(const char* name, i64 name_len, i64 capacity);
 
     // Firewall rules support source IPv4 exact, CIDR, inclusive range, and
     // source-port checks. IP values are packed host-order u32:

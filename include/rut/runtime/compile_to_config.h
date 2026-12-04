@@ -850,10 +850,7 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     for (u32 i = 0; i < mod.cache_instance_count; i++) {
         const auto& ci = mod.cache_instances[i];
         if (ci.name.len.value() > 0 && ci.name.ptr == nullptr) return false;
-        u32 physical_name_len = 0;
-        if (!ci.name.len.to(&physical_name_len) ||
-            !cfg.add_cache_instance(ci.name.ptr, physical_name_len, ci.capacity))
-            return false;
+        if (!cfg.add_cache_instance(ci.name.ptr, ci.name.len.value(), ci.capacity)) return false;
     }
 
     // Target-transform metadata is copied last.  Every operation above can

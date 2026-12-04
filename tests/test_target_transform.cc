@@ -13,6 +13,25 @@ ForwardTargetTransformSpec transform(Str strip, Str replace) {
     return {strip, replace};
 }
 
+TEST(target_transform, cache_descriptor_bounds_are_transactional) {
+    RouteConfig config{};
+    const char name[] = "1234567890123456789012345678901";
+    CHECK_FALSE(config.add_cache_instance(name, -1, 1));
+    CHECK_FALSE(config.add_cache_instance(name, 32, 1));
+    CHECK_FALSE(config.add_cache_instance(name, 1, -1));
+    CHECK_FALSE(config.add_cache_instance(name, 1, 0));
+    CHECK_FALSE(config.add_cache_instance(name, 1, (1LL << 22) + 1));
+    CHECK_FALSE(config.add_cache_instance(nullptr, 1, 1));
+    CHECK_EQ(config.cache_instance_count, 0u);
+    REQUIRE(config.add_cache_instance(name, 31, 1LL << 22));
+    CHECK_EQ(config.cache_instances[0].name_len, 31u);
+    CHECK_EQ(config.cache_instances[0].capacity, 1u << 22);
+    CHECK_FALSE(config.add_cache_instance(name, 31, 1));
+    CHECK_EQ(config.cache_instance_count, 1u);
+    REQUIRE(config.add_cache_instance(nullptr, 0, 1));
+    CHECK_FALSE(config.add_cache_instance(nullptr, 0, 1));
+}
+
 TEST(target_transform, retained_body_bridge_supports_workload_fixture_sizes) {
     static char body_64k[64 * 1024];
     static char body_1m[1024 * 1024];

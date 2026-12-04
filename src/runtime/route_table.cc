@@ -86,33 +86,31 @@ bool RouteConfig::refresh_timer_generation() {
     return allocate_timer_generation(timer_generation);
 }
 
-bool RouteConfig::add_cache_instance(const char* name, u32 name_len, u32 capacity) {
-    if (cache_instance_count >= kMaxCacheInstances || capacity == 0 || capacity > kMaxCacheCapacity)
+[[nodiscard]] bool RouteConfig::add_cache_instance(const char* name, i64 name_len, i64 capacity) {
+    // These limits are the physical name storage and configured cache policy.
+    range_int<0, sizeof(CacheInstanceEntry::name)> length;
+    range_int<1, __int128_t{kMaxCacheCapacity} + 1> slots;
+    if (cache_instance_count >= kMaxCacheInstances || !length.try_set(name_len) ||
+        !slots.try_set(capacity) || (!name && length.value() != 0))
         return false;
-    // The stored name is the hot-reload identity (hashed by
-    // cache_registry_publish_config) — reject rather than truncate, or
-    // two names sharing the first 31 bytes would silently share state.
-    // The frontend enforces the same bound; this guards direct callers.
-    if (name_len >= sizeof(CacheInstanceEntry{}.name)) return false;
     for (u32 i = 0; i < cache_instance_count; i++) {
         const CacheInstanceEntry& e = cache_instances[i];
-        if (e.name_len == name_len) {
+        if (range_int{e.name_len}.value() == length.value()) {
             bool same = true;
-            for (u32 c = 0; c < name_len; c++) {
+            for (i64 c = 0; c < length.value(); c++) {
                 if (e.name[c] != name[c]) {
                     same = false;
                     break;
                 }
             }
-            if (same) return false;  // duplicate name
+            if (same) return false;
         }
     }
     CacheInstanceEntry& e = cache_instances[cache_instance_count];
-    const u32 kN = name_len < sizeof(e.name) - 1 ? name_len : sizeof(e.name) - 1;
-    for (u32 i = 0; i < kN; i++) e.name[i] = name[i];
-    e.name[kN] = '\0';
-    e.name_len = kN;
-    e.capacity = capacity;
+    for (i64 i = 0; i < length.value(); i++) e.name[i] = name[i];
+    e.name[length.index()] = '\0';
+    e.name_len = length.to<NativeMetadataSize>();
+    e.capacity = slots.to<NativeMetadataSize>();
     cache_instance_count++;
     return true;
 }
