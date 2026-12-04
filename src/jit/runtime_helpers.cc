@@ -3826,6 +3826,7 @@ extern "C" void rut_helper_json(void* conn,
         out_cap = limits.max_bytes;
     } else {
         document.configure(limits, nullptr, nullptr, nullptr);
+        out_cap = limits.max_bytes;
     }
     json::Writer writer{out_ptr_buf, out_cap};
     Str view{};

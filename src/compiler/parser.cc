@@ -6999,6 +6999,9 @@ struct Parser {
 
 [[nodiscard]] FrontendResult<AstFile*> parse_file(const LexedTokens& tokens, AstLimits limits) {
     auto file = std::make_unique<AstFile>();
+    if (limits.max_upstream_backends == 0 ||
+        limits.max_upstream_backends > AstUpstreamDecl::kMaxBackends)
+        limits.max_upstream_backends = AstUpstreamDecl::kMaxBackends;
     if (limits.max_items == 0 || limits.max_items > AstFile::kMaxItemsCap)
         limits.max_items = AstFile::kMaxItemsCap;
     if (limits.max_expr_pool == 0 || limits.max_expr_pool > AstFile::kMaxExprPoolCap)

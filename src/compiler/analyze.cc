@@ -17198,7 +17198,8 @@ static KnownValueState known_value_state(const HirExpr& expr,
     if (expr.kind == HirExprKind::Nil) return KnownValueState::Nil;
     if (expr.kind == HirExprKind::Error) return KnownValueState::Error;
     if (!expr.may_nil && !expr.may_error) return KnownValueState::Available;
-    if (expr.kind == HirExprKind::LocalRef && expr.local_index < local_count) {
+    if (expr.kind == HirExprKind::LocalRef && expr.local_index < local_count &&
+        !locals[expr.local_index].is_mutable) {
         return known_value_state(locals[expr.local_index].init, locals, local_count, depth + 1);
     }
     return KnownValueState::Unknown;
@@ -21220,7 +21221,9 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             if (rhs->kind == HirExprKind::IntLit && target->type == HirTypeKind::I64 &&
                 !rhs->may_nil && !rhs->may_error)
                 rhs->type = HirTypeKind::I64;
-            if (rhs->may_error || rhs->type != target->type || (rhs->may_nil && !target->may_nil))
+            if (rhs->may_error || rhs->type != target->type ||
+                !same_hir_type_shape(mod, target->init, rhs.value()) ||
+                (rhs->may_nil && !target->may_nil))
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       bstmt.expr.span,
                                       lit_str("assignment value type does not match var"));
@@ -21571,6 +21574,11 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             continue;
         }
         if (is_ast_hir_terminator(bstmt)) {
+            if (is_range_loop)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    bstmt.span,
+                    lit_str("range-loop bodies do not support route terminators"));
             if (loop.body.has_term)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
@@ -21694,6 +21702,12 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             auto else_branch = analyze_branch(
                 *bstmt.else_stmt, body_if.else_kind, &body_if.else_term, &body_if.else_body_index);
             if (!else_branch) return core::make_unexpected(else_branch.error());
+            if (loop.is_range &&
+                (body_if.then_body_index != 0xffffffffu || body_if.else_body_index != 0xffffffffu))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    bstmt.span,
+                    lit_str("range-loop if branches do not support compound timer bodies"));
             auto analyze_branch_assign = [&](const AstStatement& branch,
                                              i64* out_index) -> FrontendResult<void> {
                 const HirLocal* target = nullptr;
@@ -21718,6 +21732,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     !rhs->may_nil && !rhs->may_error)
                     rhs->type = HirTypeKind::I64;
                 if (rhs->may_error || rhs->type != target->type ||
+                    !same_hir_type_shape(mod, target->init, rhs.value()) ||
                     (rhs->may_nil && !target->may_nil))
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           branch.expr.span,
@@ -21746,6 +21761,11 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             // both branches ends this iteration; Assign branches fall through.
             if (body_if.then_kind == HirForLoopIf::BranchKind::Term &&
                 body_if.else_kind == HirForLoopIf::BranchKind::Term) {
+                if (is_range_loop)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        bstmt.span,
+                        lit_str("range-loop if branches do not support route terminators"));
                 loop.body.has_term = true;
             } else if (body_if.then_kind != HirForLoopIf::BranchKind::Assign &&
                        body_if.else_kind != HirForLoopIf::BranchKind::Assign) {
@@ -21765,6 +21785,10 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     FrontendError::UnsupportedSyntax,
                     bstmt.span,
                     lit_str("static for-loop body cannot continue after a route terminator"));
+            if (loop.is_range)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      bstmt.span,
+                                      lit_str("range-loop bodies do not support match statements"));
             HirForLoopMatch body_match{};
             body_match.span = bstmt.span;
             auto subject = analyze_expr(
@@ -27858,11 +27882,13 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 local.is_mutable = stmt.is_mutable;
                 if (stmt.is_mutable &&
                     (init->kind == HirExprKind::WaitResult || init->type == HirTypeKind::Array ||
-                     init->type == HirTypeKind::Response))
+                     init->type == HirTypeKind::Response || init->type == HirTypeKind::Tuple ||
+                     init->type == HirTypeKind::Struct || init->type == HirTypeKind::Collected))
                     return frontend_error(
                         FrontendError::UnsupportedSyntax,
                         stmt.expr.span,
-                        lit_str("var binding does not support wait, array, or Response values"));
+                        lit_str("var binding does not support wait, array, tuple, struct, "
+                                "collection, or Response values"));
                 local.is_wait_result = init->is_wait_result;
                 local.wait_event_kind = init->wait_event_kind;
                 local.wait_payload = init->wait_payload;
@@ -27917,6 +27943,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     !rhs->may_nil && !rhs->may_error)
                     rhs->type = HirTypeKind::I64;
                 if (rhs->may_error || rhs->type != target->type ||
+                    !same_hir_type_shape(mod, target->init, rhs.value()) ||
                     (rhs->may_nil && !target->may_nil))
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           stmt.expr.span,
