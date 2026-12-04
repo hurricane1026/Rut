@@ -160,7 +160,7 @@ inline bool valid_bytes_construction(const Function& fn, const Instruction& inst
            !result->inner->struct_def;
 }
 
-inline bool valid_integer_operation(const Function& fn, const Instruction& inst) {
+[[nodiscard]] inline bool valid_integer_operation(const Function& fn, const Instruction& inst) {
     const bool constant = inst.op == Opcode::ConstInteger;
     const bool cast = inst.op == Opcode::IntegerCast;
     if (!constant && !cast && !(inst.op >= Opcode::Add && inst.op <= Opcode::MinInt)) return true;

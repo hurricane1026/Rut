@@ -843,11 +843,12 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             buf.put(' ');
             auto value = inst.imm.wide_val.value();
             if (value < 0) buf.put('-');
-            auto magnitude = value < 0 ? __uint128_t(-(value + 1)) + 1 : __uint128_t(value);
+            __uint128_t magnitude = value;
+            if (value < 0) magnitude = __uint128_t{0} - magnitude;
             char digits[39];
-            unsigned count = 0;
+            i64 count = 0;
             do {
-                digits[count++] = static_cast<char>('0' + magnitude % 10);
+                digits[count++] = "0123456789"[magnitude % 10];
                 magnitude /= 10;
             } while (magnitude);
             while (count) buf.put(digits[--count]);

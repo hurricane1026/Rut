@@ -14,8 +14,8 @@ func identity<T>(_ value: T) -> T => value
 func same<T: Eq>(_ lhs: T, _ rhs: T) -> bool => lhs == rhs
 func within<T: Ord>(_ ceiling: T, _ amount: T) -> bool => ceiling >= amount
 func limit() -> i32 => 2
-func largeBound() => 9223372036854775807
-func largeFloor() => -2147483649
+func largeBound() -> i64 => 9223372036854775807
+func largeFloor() -> i64 => -2147483649
 func expectedNumber() -> str => "1.2300e+9"
 func boolPolicy(_ flag: bool, _ client: bool) -> bool => same(flag, !client)
 func textPolicy(_ text: str, _ client: bool) -> bool {

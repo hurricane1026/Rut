@@ -355,6 +355,10 @@ ends the HTTP handler with 500 or closes the current WebSocket message
 callback. Division and remainder by zero fail. A signed minimum divided by
 −1 fails at the operation's width and its remainder is zero.
 
+Direct integer variant payloads and integer bindings for generic type parameters
+currently require `i32`. To carry another width in a variant, put it in a
+concrete struct field and use that struct as the payload.
+
 The same decoder and field-specific bounds apply to integer configuration
 arguments, status codes, match patterns and bare integer `wait` milliseconds.
 

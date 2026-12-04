@@ -438,7 +438,7 @@ struct Builder {
         return vid;
     }
 
-    Result<ValueId> emit_integer(TypeKind kind, __int128 val, SourceLoc loc) {
+    [[nodiscard]] Result<ValueId> emit_integer(TypeKind kind, __int128 val, SourceLoc loc) {
         if (!integer_fits(kind, val)) return err(RirError::InvalidState);
         auto* ty = TRY(make_type(kind));
         auto [inst, vid] = TRY(emit(Opcode::ConstInteger, ty, loc));
@@ -446,7 +446,7 @@ struct Builder {
         return vid;
     }
 
-    Result<ValueId> emit_integer_cast(TypeKind kind, ValueId input, SourceLoc loc) {
+    [[nodiscard]] Result<ValueId> emit_integer_cast(TypeKind kind, ValueId input, SourceLoc loc) {
         if (!valid_val(input) || !integer_bits(kind) ||
             !integer_bits(cur_func->values[input.id].type->kind))
             return err(RirError::InvalidState);

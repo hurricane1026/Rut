@@ -75,12 +75,21 @@
 
 using namespace rut;
 
-extern "C" u8 rut_helper_checked_wide(u8 op, const __int128* a, const __int128* b, __int128* out) {
+extern "C" [[nodiscard]] u8 rut_helper_checked_wide(u8 op,
+                                                    const __int128* a,
+                                                    const __int128* b,
+                                                    __int128* out) {
     if (!a || !b || !out) return 0;
-    if (op == 0) return !mul_overflow(*a, *b, out);
+    if (op == 0) {
+        if (mul_overflow(*a, *b, out)) return 0;
+        return 1;
+    }
     if (op > 2 || *b == 0) return 0;
     if (*b == -1) {
-        if (op == 1) return !sub_overflow(__int128{0}, *a, out);
+        if (op == 1) {
+            if (sub_overflow(__int128{0}, *a, out)) return 0;
+            return 1;
+        }
         *out = 0;
     } else {
         *out = op == 1 ? *a / *b : *a % *b;
