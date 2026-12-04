@@ -52437,3 +52437,24 @@ TEST(frontend, request_indexed_header_and_query_reads_lower_and_validate) {
         CHECK_FALSE(analyze_file_heap(ba.value()));
     }
 }
+
+TEST(frontend, default_int_bindings_convert_at_index_builtins) {
+    for (
+        const char* source : {
+            R"rut(route GET "/" { let start = 0 let end = 2 let value = "abc".slice(start, end) return 200 })rut",
+            R"rut(route GET "/" { guard let doc = json.parse("[1]") else { return 400 } let index = 0 guard let value = json.at(doc, index) else { return 500 } return 200 })rut",
+        }) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        CHECK(analyze_file_heap(ast.value()));
+    }
+    const char* out_of_range =
+        R"rut(route GET "/" { let start = 170141183460469231731687303715884105727 let value = "abc".slice(start, 2) return 200 })rut";
+    auto tokens = lex(lit(out_of_range));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    CHECK(analyze_file_heap(ast.value()));
+}

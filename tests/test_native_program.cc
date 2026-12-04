@@ -2567,7 +2567,7 @@ func identity<T>(_ value: T) -> T => value
 func same<T: Eq>(_ left: T, _ right: T) -> bool => left == right
 func payloadSize(_ bytes: Bytes) -> i32 => bytes.count
 route GET "/bytes" {
-    let required = 2
+    let required: i32 = 2
     return websocket(backend) { msg in
         let alias: WebSocketMessage = identity(msg)
         let bytes: Bytes = alias.payload
