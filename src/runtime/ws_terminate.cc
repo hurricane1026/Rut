@@ -15,6 +15,8 @@
 namespace rut {
 
 namespace {
+using WsControlLength = range_int<0, __int128_t{kWsMaxControlPayload} + 1>;
+
 [[nodiscard]] bool ws_buffered_length(Str value, WsBufferedBytes* out) {
     return out->try_set(value.len.value());
 }
@@ -511,17 +513,19 @@ namespace {
 }
 #endif
 
-bool decode_close_payload(const u8* payload, u32 len, u16& code, Str& reason) {
-    if (len > kWsMaxControlPayload || len == 1 || (!payload && len)) return false;
-    code = 1005;
+[[nodiscard]] bool decode_close_payload(const u8* payload,
+                                        WsControlLength len,
+                                        u16* code,
+                                        Str& reason) {
+    if (len.value() == 1 || (!payload && len.value())) return false;
+    *code = 1005;
     reason = {};
-    if (len == 0) return true;
+    if (len.value() == 0) return true;
     constexpr auto kCodeLength = range_int<2, 3>{};
-    u32 reason_length;
-    if (!(range_int{len} - kCodeLength).to(&reason_length)) return false;
-    code = (range_int{payload[0]}.scaled_by<256>() + range_int{payload[1]}).to<u16>();
-    reason = {reinterpret_cast<const char*>(payload + kCodeLength.index()), reason_length};
-    return ws_valid_close_code(code) && ws_valid_close_reason(reason);
+    const auto reason_length = (len - kCodeLength).max(range_constant<0>());
+    *code = (range_int{payload[0]}.scaled_by<256>() + range_int{payload[1]}).to<u16>();
+    reason = {reinterpret_cast<const char*>(payload + kCodeLength.index()), reason_length.value()};
+    return ws_valid_close_code(*code) && ws_valid_close_reason(reason);
 }
 
 [[nodiscard]] bool emit_json_string_frame(u8* out,
@@ -724,7 +728,7 @@ namespace {
 [[nodiscard]] bool ws_encode_close_body(u8 (&body)[kWsMaxControlPayload],
                                         u16 code,
                                         Str reason,
-                                        u32* size) {
+                                        WsControlLength* size) {
     using ReasonLength = range_int<0, range_int{kWsMaxCloseReasonBytes}.template to<i64>() + 1>;
     ReasonLength length;
     if (!ws_valid_close_code(code) || !length.try_set(reason.len.value()) ||
@@ -733,9 +737,8 @@ namespace {
     constexpr auto kCodeSize = range_int<2, 3>{};
     body[0] = range_int{code}.divided_by<256>().to<u8>();
     body[1] = bounded_remainder<256>(code).to<u8>();
-    for (u32 i = 0; i < length.to<u32>(); ++i)
-        body[(kCodeSize + range_int{i}).index()] = byte_value(reason.ptr[i]);
-    *size = (kCodeSize + length).to<u32>();
+    if (length.value()) memcpy(body + kCodeSize.index(), reason.ptr, length.to_u64());
+    *size = kCodeSize + length;
     return true;
 }
 }  // namespace
@@ -807,8 +810,9 @@ WsInspectStatus ws_inspect(WsInspector& st,
         WsBufferedBytes frame_payload;
         if (!frame_payload.try_set(h.payload_len)) return WsInspectStatus::Error;
         WsBufferedBytes message_total;
+        WsControlLength control_length;
         if (control) {
-            if (st.partial_data_frame || frame_payload.to_u64() > kWsMaxControlPayload)
+            if (st.partial_data_frame || !control_length.try_set(frame_payload.value()))
                 return WsInspectStatus::Error;
         } else {
             // The header alone proves an invalid fragment sequence. Reject it
@@ -894,16 +898,15 @@ WsInspectStatus ws_inspect(WsInspector& st,
             // re-serialize it with our own framing — terminate mode owns the outbound
             // side, so it must not leak the client's mask key or relay a malformed body.
             u8 cbuf[kWsMaxControlPayload];
-            for (u32 i = 0; i < frame_payload.to<u32>(); i++) cbuf[i] = payload[i];
-            if (st.masked) ws_unmask(cbuf, frame_payload.to_u64(), h.mask_key);
+            for (i64 i = 0; i < control_length.value(); i++) cbuf[i] = payload[i];
+            if (st.masked) ws_unmask(cbuf, control_length.to_u64(), h.mask_key);
 
             // §7.4/§5.5.1: a Close body, if present, is a 2-byte status code (which must be
             // a valid wire code) followed by a UTF-8 reason. Fail the tunnel otherwise.
             u16 received_code = 1005;
             Str received_reason{};
             if (h.opcode == WsOpcode::Close &&
-                !decode_close_payload(
-                    cbuf, frame_payload.to<u32>(), received_code, received_reason))
+                !decode_close_payload(cbuf, control_length, &received_code, received_reason))
                 return WsInspectStatus::Error;
 
             if (h.opcode == WsOpcode::Close) {
@@ -1154,18 +1157,24 @@ WsInspectStatus ws_inspect(WsInspector& st,
                 : policy_close ? st.close_policies[close_index.index()]
                                : WsClosePolicy{st.close_code, st.close_reason};
             u8 cc[kWsMaxControlPayload];
-            u32 body;
+            WsControlLength body;
             if (!ws_encode_close_body(cc, kSelected.code, kSelected.reason, &body))
                 return WsInspectStatus::Error;
             const u8 header_size = st.masked ? 6 : 2;
             // Preserve the legacy empty-status fallback only for code-only closes.
             // A configured reason must fit whole; never truncate UTF-8 or silently discard it.
-            if (range_int{header_size}.value() + range_int{body}.value() > out_cap - *produced) {
+            if ((range_int{header_size} + body).value() > out_cap - *produced) {
                 if (kSelected.reason.len.value() != 0) return WsInspectStatus::Error;
-                body = 0;
+                body = {};
             }
-            if (!emit_frame(
-                    out, out_cap, produced, WsOpcode::Close, cc, body, st.masked, st.mask_rng))
+            if (!emit_frame(out,
+                            out_cap,
+                            produced,
+                            WsOpcode::Close,
+                            cc,
+                            body.to_u64(),
+                            st.masked,
+                            st.mask_rng))
                 return WsInspectStatus::Error;
             if (!st.set_echo_close_reason(kSelected.reason)) return WsInspectStatus::Error;
             st.echo_close_code = kSelected.code;
@@ -1190,10 +1199,11 @@ WsInspectStatus ws_inspect(WsInspector& st,
 [[nodiscard]] i64 ws_emit_close_frame(
     u8* out, i64 out_cap, bool masked, const u64& mask_rng, u16 code, Str reason) {
     u8 body[kWsMaxControlPayload];
-    u32 size;
+    WsControlLength size;
     if (!ws_encode_close_body(body, code, reason, &size)) return 0;
     i64 produced = 0;
-    if (!emit_frame(out, out_cap, &produced, WsOpcode::Close, body, size, masked, mask_rng))
+    if (!emit_frame(
+            out, out_cap, &produced, WsOpcode::Close, body, size.to_u64(), masked, mask_rng))
         return 0;
     return produced;
 }
@@ -1220,26 +1230,20 @@ WsClosingRead ws_read_closing(
             if (kStatus == ParseStatus::Error) return WsClosingRead::Error;
         }
         if (ws_opcode_is_control(header.opcode)) {
-            using ControlPayload =
-                range_int<0,
-                          range_int<kWsMaxControlPayload, __int128_t{kWsMaxControlPayload} + 1>{}
-                                  .template to<i64>() +
-                              1>;
-            ControlPayload count;
+            WsControlLength count;
             if (st.partial_data_frame || !count.try_set(header.payload_len))
                 return WsClosingRead::Error;
-            const u32 kPayloadLen = count.to<u32>();
             const auto header_size = range_int{header.header_len};
             const auto total = header_size + count;
             if (kAvailable < total.value()) return WsClosingRead::NeedMore;
             const i64 next = *consumed + total.value();
             u8 body[kWsMaxControlPayload];
-            memcpy(body, p + header_size.index(), kPayloadLen);
-            if (header.masked) ws_unmask(body, kPayloadLen, header.mask_key);
+            memcpy(body, p + header_size.index(), count.to_u64());
+            if (header.masked) ws_unmask(body, count.to_u64(), header.mask_key);
             if (header.opcode == WsOpcode::Close) {
                 u16 code = 1005;
                 Str reason{};
-                if (!decode_close_payload(body, kPayloadLen, code, reason) ||
+                if (!decode_close_payload(body, count, &code, reason) ||
                     !st.set_echo_close_reason(reason))
                     return WsClosingRead::Error;
                 *consumed = next;
@@ -1249,8 +1253,8 @@ WsClosingRead ws_read_closing(
             }
             *consumed = next;
             if (header.opcode == WsOpcode::Ping) {
-                memcpy(ping_payload, body, kPayloadLen);
-                *ping_len = kPayloadLen;
+                memcpy(ping_payload, body, count.to_u64());
+                *ping_len = count.value();
                 return WsClosingRead::Ping;
             }
             continue;  // unsolicited Pong has no reply
