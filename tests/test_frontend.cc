@@ -332,6 +332,17 @@ route GET "/unix" {
         REQUIRE(bad_ast);
         CHECK_FALSE(analyze_file_heap(bad_ast.value()));
     }
+
+    auto loop_tokens = lex(
+        lit("route GET \"/\" { for i in [1, 2] { let ts = time.nowUnix().or(0) } return 200 }"));
+    REQUIRE(loop_tokens);
+    auto loop_ast = parse_file_heap(loop_tokens.value());
+    REQUIRE(loop_ast);
+    auto loop_hir = analyze_file_heap(loop_ast.value());
+    REQUIRE_FALSE(loop_hir);
+    CHECK_EQ(loop_hir.error().code, FrontendError::UnsupportedSyntax);
+    CHECK(loop_hir.error().detail.eq(lit(
+        "static for-loop body bindings must be non-allocating; bind the value before the loop")));
 }
 static HeapFrontendResult<MirModule> build_mir_heap_for_internal_propagation(
     const HirModule& module) {

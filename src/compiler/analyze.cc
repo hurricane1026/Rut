@@ -20957,7 +20957,6 @@ static bool static_for_init_repeatable(const HirExpr& expr) {
         case HirExprKind::ConstMethod:
         case HirExprKind::ConstWsCase:
         case HirExprKind::TimeNowMicros:
-        case HirExprKind::TimeNowUnix:
         case HirExprKind::BytesCount:
         case HirExprKind::TupleSlot:
         case HirExprKind::VariantTag:
