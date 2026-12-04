@@ -189,6 +189,8 @@ def main():
                         help='write all unmarked 32-bit unsigned parameter declarations as JSONL')
     parser.add_argument('--u32-parameter-coverage', type=Path,
                         help='report tracked production files seen and missed by this build')
+    parser.add_argument('--scan-header', type=Path, action='append', default=[],
+                        help='audit a self-contained first-party C++ header')
     parser.add_argument('--scan-http-simd-variants', action='store_true',
                         help='audit every HTTP scanner implementation, regardless of the build ISA')
     parser.add_argument('--scan-ebpf-plan', action='store_true',
@@ -365,6 +367,14 @@ def main():
                       path.is_relative_to(ROOT / 'src')))
         if path == (ROOT / 'src/runtime/parse_integer.cc').resolve():
             has_integer_parser = True
+    for candidate in args.scan_header:
+        path = (ROOT / candidate).resolve()
+        if (not first_party(path) or not path.is_file() or
+                path.suffix not in SOURCE_EXTENSIONS - TU_EXTENSIONS):
+            parser.error(f'invalid standalone C++ header {path}')
+        flags = ('-x', 'c++-header', '-std=c++23', f'-I{ROOT / "include"}',
+                 f'-I{ROOT / "src"}', str(path))
+        commands.add((ROOT, path, flags, True))
     if has_integer_parser:
         # The ordinary database selects only one parser kernel. Compile every
         # ISA branch without executing target code or requiring a target sysroot.

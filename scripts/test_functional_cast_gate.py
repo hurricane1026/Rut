@@ -173,6 +173,20 @@ def main():
         missing = run(scoped_driver, root)
         if missing.returncode != 1 or 'src/contract.h: missing production compile coverage' not in missing.stdout:
             raise RuntimeError('uncompiled strict header was accepted:\n' + missing.stdout + missing.stderr)
+        standalone_driver = [*scoped_driver, '--scan-header', 'src/contract.h']
+        standalone = run(standalone_driver, root)
+        if standalone.returncode:
+            raise RuntimeError('standalone strict header was not covered:\n' +
+                               standalone.stdout + standalone.stderr)
+        contract.write_text('void checked_contract(unsigned extent);\n')
+        standalone_bad = run(standalone_driver, root)
+        if standalone_bad.returncode != 1 or not any(
+            row.startswith('src/contract.h:1:') and row.endswith(PARAMETER_MESSAGE)
+            for row in standalone_bad.stdout.splitlines()
+        ):
+            raise RuntimeError('standalone strict header violation was accepted:\n' +
+                               standalone_bad.stdout + standalone_bad.stderr)
+        contract.write_text('void checked_contract(long long extent);\n')
         source.write_text(original_source + '#include "contract.h"\n')
         covered = run(scoped_driver, root)
         if covered.returncode:

@@ -383,6 +383,7 @@ jobs:
             --write-u32-parameter-baseline unsigned-32-parameter-identities.json \
             --scan-http-simd-variants \
             --scan-ebpf-plan \
+            --scan-header include/rut/runtime/debug.h \
             --strict-u32-parameters-in src/runtime/http_cache.cc \
             --strict-u32-parameters-in include/rut/runtime/http_cache.h \
             --strict-u32-parameters-in include/rut/runtime/cache_table.h \
@@ -408,6 +409,7 @@ jobs:
             --strict-u32-parameters-in src/runtime/ws_h2.cc \
             --strict-u32-parameters-in include/rut/runtime/http_parser.h \
             --strict-u32-parameters-in src/runtime/http_parser.cc \
+            --strict-u32-parameters-in include/rut/runtime/debug.h \
             --strict-u32-parameters-in src/compiler/lower_rir.cc \
             --strict-u32-parameters-in include/rut/compiler/ebpf_plan.h \
             --strict-u32-parameters-in src/compiler/ebpf_plan.cc \
