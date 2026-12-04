@@ -9720,6 +9720,17 @@ TEST(helpers, req_param_from_handler_ctx) {
     rut_helper_req_param(&frame.ctx, "missing", 7, &ptr, &len);
     CHECK(ptr != nullptr);
     CHECK_EQ(len, 0u);
+
+    frame.ctx.route_param_count = 1;
+    frame.ctx.route_params[0] = {nullptr, 2, id_value, 2};
+    rut_helper_req_param(&frame.ctx, "id", 2, &ptr, &len);
+    CHECK_EQ(len, 0u);
+    frame.ctx.route_params[0] = {id_name, 2, nullptr, 2};
+    rut_helper_req_param(&frame.ctx, "id", 2, &ptr, &len);
+    CHECK_EQ(len, 0u);
+    frame.ctx.route_params[0] = {id_name, 2, id_value, -1};
+    rut_helper_req_param(&frame.ctx, "id", 2, &ptr, &len);
+    CHECK_EQ(len, 0u);
 }
 
 TEST(helpers, http_call_frame_reanchors_only_request_backed_route_params) {

@@ -3852,6 +3852,12 @@ TEST(h2_serving, reanchor_route_params_caps_and_skips_invalid_values) {
     input[1].value_len = 2;
     CHECK_EQ(h2_reanchor_route_params(headers, 2, input, 3, synth, output), 2);
     CHECK_EQ(output[1].value, reinterpret_cast<const char*>(synth) + 5);
+    input[1].value = path + 1;
+    input[1].value_len = INT64_MAX;
+    input[2].value = nullptr;
+    CHECK_EQ(h2_reanchor_route_params(headers, 2, input, 3, synth, output), 1);
+    input[1].value_len = -1;
+    CHECK_EQ(h2_reanchor_route_params(headers, 2, input, 3, synth, output), 1);
 }
 
 TEST(h2_serving, deferred_route_params_copied_to_stable_storage) {
