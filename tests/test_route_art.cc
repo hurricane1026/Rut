@@ -1408,3 +1408,50 @@ TEST(route_art, segment_prefix_promoted_nodes) {
         CHECK_EQ(t.match(S("/a@child"), 'G'), 0u);
     }
 }
+
+TEST(route_config, jwt_configuration_pools_bound_signed_lengths_and_preserve_deduplication) {
+    static_assert(Rs256Policy::kMaxText == Es256Policy::kMaxText);
+    static_assert(Rs256Policies::kMaxPolicies == Es256Policies::kMaxPolicies);
+    auto cfg = std::make_unique<RouteConfig>();
+    std::string text(Rs256Policy::kMaxText + 1, 'x');
+    static constexpr char kNames[] = "abcdefgh";
+    for (i64 i = 0; i < Rs256Policies::kMaxPolicies; ++i) {
+        range_int<0, Rs256Policies::kMaxPolicies> slot;
+        REQUIRE(slot.try_set(i));
+        text[slot.index()] = kNames[slot.index()];
+        const Str value{text.data(), range_constant<Rs256Policy::kMaxText>().value()};
+        REQUIRE(cfg->add_rs256_configuration(value));
+        REQUIRE(cfg->add_es256_configuration(value));
+        CHECK(cfg->rs256_configurations[slot.index()].eq(value));
+        CHECK(cfg->es256_configurations[slot.index()].eq(value));
+    }
+    CHECK_EQ(cfg->rs256_configuration_bytes_used, sizeof(cfg->rs256_configuration_bytes));
+    CHECK_EQ(cfg->es256_configuration_bytes_used, sizeof(cfg->es256_configuration_bytes));
+    text[0] = 'z';
+    const Str new_value{text.data(), range_constant<Rs256Policy::kMaxText>().value()};
+    CHECK_FALSE(cfg->add_rs256_configuration(new_value));
+    CHECK_FALSE(cfg->add_es256_configuration(new_value));
+    text[0] = 'a';
+    CHECK(cfg->add_rs256_configuration(new_value));
+    CHECK(cfg->add_es256_configuration(new_value));
+    CHECK_EQ(cfg->rs256_configuration_count, Rs256Policies::kMaxPolicies);
+    CHECK_EQ(cfg->es256_configuration_count, Es256Policies::kMaxPolicies);
+
+    auto partial = std::make_unique<RouteConfig>();
+    partial->rs256_configuration_bytes_used = sizeof(partial->rs256_configuration_bytes) - 1;
+    partial->es256_configuration_bytes_used = sizeof(partial->es256_configuration_bytes) - 1;
+    const Str two = lit_str("ab");
+    CHECK_FALSE(partial->add_rs256_configuration(two));
+    CHECK_FALSE(partial->add_es256_configuration(two));
+    CHECK_EQ(partial->rs256_configuration_count, 0u);
+    CHECK_EQ(partial->es256_configuration_count, 0u);
+    CHECK_EQ(partial->rs256_configuration_bytes_used,
+             sizeof(partial->rs256_configuration_bytes) - 1);
+    CHECK_EQ(partial->es256_configuration_bytes_used,
+             sizeof(partial->es256_configuration_bytes) - 1);
+    CHECK_FALSE(partial->add_rs256_configuration(Str{text.data(), 0}));
+    CHECK_FALSE(partial->add_es256_configuration(Str{text.data(), 0}));
+    const Str oversize{text.data(), range_constant<Rs256Policy::kMaxText + 1>().value()};
+    CHECK_FALSE(partial->add_rs256_configuration(oversize));
+    CHECK_FALSE(partial->add_es256_configuration(oversize));
+}
