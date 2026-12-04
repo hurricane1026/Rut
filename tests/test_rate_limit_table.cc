@@ -86,6 +86,26 @@ TEST(rate_limit_table, negative_rule_append_is_rejected_without_mutation) {
     CHECK(rate_limit_rule_identity_equal(before, rules.rules[0]));
 }
 
+TEST(rate_limit_table, header_name_identity_folds_only_ascii_uppercase) {
+    for (i64 value = 0; value < 256; ++value) {
+        range_int<0, 256> byte;
+        REQUIRE(byte.try_set(value));
+        const i64 expected = value >= 'A' && value <= 'Z' ? value + ('a' - 'A') : value;
+        CHECK_EQ(rate_limit_header_name_lower(byte.to<u8>()), expected);
+    }
+
+    RateLimitRule upper{};
+    RateLimitRule lower{};
+    REQUIRE(upper.key.add(RateLimitKeyKind::Header, "X-\x80", 3));
+    REQUIRE(lower.key.add(RateLimitKeyKind::Header, "x-\x80", 3));
+    CHECK(rate_limit_rule_identity_equal(upper, lower));
+    CHECK_EQ(rate_limit_rule_id(123, upper, 0), rate_limit_rule_id(123, lower, 0));
+    upper.key.comps[0].kind = RateLimitKeyKind::Query;
+    lower.key.comps[0].kind = RateLimitKeyKind::Query;
+    CHECK_FALSE(rate_limit_rule_identity_equal(upper, lower));
+    CHECK(rate_limit_rule_id(123, upper, 0) != rate_limit_rule_id(123, lower, 0));
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
