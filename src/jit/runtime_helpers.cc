@@ -459,7 +459,7 @@ void rut_helper_req_header_at(const u8* req_data,
     *out_len = 0;
     if (!req_data || !name || name_len == 0 || index < 0) return;
     for (i64 i = 0; i < name_len; ++i)
-        if (!is_http_tchar(static_cast<u8>(name[i]))) return;
+        if (!is_http_tchar(byte_value(name[i]))) return;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return;
     i64 seen = 0;

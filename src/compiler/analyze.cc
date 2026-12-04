@@ -5532,7 +5532,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
         if (!is_query) {
             for (i64 i = 0; i < name.len.value(); ++i)
-                if (!is_http_tchar(static_cast<u8>(name.ptr[i])))
+                if (!is_http_tchar(byte_value(name.ptr[i])))
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
         }
         auto idx = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);

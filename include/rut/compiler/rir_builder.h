@@ -531,7 +531,7 @@ struct Builder {
     Result<ValueId> emit_req_header_at(Str name, ValueId index, SourceLoc loc = {}) {
         if (!name.ptr || name.len == 0) return err(RirError::InvalidState);
         for (i64 i = 0; i < name.len.value(); ++i)
-            if (!is_http_tchar(static_cast<u8>(name.ptr[i]))) return err(RirError::InvalidState);
+            if (!is_http_tchar(byte_value(name.ptr[i]))) return err(RirError::InvalidState);
         if (!val_has_type(index, TypeKind::I32) && !val_has_type(index, TypeKind::I64))
             return err(RirError::InvalidState);
         auto* inner = TRY(make_type(TypeKind::Str));
