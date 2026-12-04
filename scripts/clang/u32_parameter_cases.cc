@@ -102,6 +102,34 @@ struct VariadicCallbackOwner {
 using OneNarrowPackMember = VariadicCallbackOwner<WireField, unsigned, i64>::Fn;
 using ProtocolPackMember = VariadicCallbackOwner<WireField, PduField, i64>::Fn;
 
+// expected-warning@+1 {{type source introduces an unmarked 32-bit integer field}}
+using HiddenCounter = unsigned;
+using PlatformField = int;  // RUT_32BIT: ABI sample native structure.
+struct Storage {
+    // expected-warning@+1 {{32-bit integer field requires a named ABI or protocol type}}
+    HiddenCounter counter;
+    // expected-warning@+1 {{32-bit integer field requires a named ABI or protocol type}}
+    int capacity;
+    // expected-warning@+1 {{32-bit integer field requires a named ABI or protocol type}}
+    unsigned* offsets;
+    // expected-warning@+1 {{32-bit integer field requires a named ABI or protocol type}}
+    unsigned lengths[2];
+    // expected-warning@+1 {{32-bit integer field requires a named ABI or protocol type}}
+    static constexpr HiddenCounter max_entries = 4;
+    PlatformField socket;
+    PduField wire_code;
+    i64 length;
+    Tag status;
+    bool valid;
+};
+
+template <typename T>
+struct ParameterizedStorage {
+    T capacity;
+    static constexpr T max_entries{};
+};
+ParameterizedStorage<WireField> protocol_storage;
+
 // expected-warning@+1 {{type source introduces an unmarked 32-bit unsigned parameter}}
 using OsCount = unsigned;  // RUT_32BIT: ABI
 // expected-warning@+1 {{32-bit unsigned parameter requires a named ABI or protocol type}}

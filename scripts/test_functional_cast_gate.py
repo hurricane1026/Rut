@@ -14,6 +14,8 @@ MESSAGE = 'narrowing numeric functional casts are prohibited'
 ARITHMETIC_MESSAGE = 'integer arithmetic result may not fit the destination'
 PARAMETER_MESSAGE = '32-bit unsigned parameter requires a named ABI or protocol type'
 PARAMETER_ORIGIN_MESSAGE = 'type source introduces an unmarked 32-bit unsigned parameter'
+FIELD_MESSAGE = '32-bit integer field requires a named ABI or protocol type'
+FIELD_ORIGIN_MESSAGE = 'type source introduces an unmarked 32-bit integer field'
 
 
 def run(command, cwd):
@@ -56,7 +58,8 @@ def check_native_parameter_coverage(root, clang, plugin):
     backend = headers / 'kqueue_backend.h'
     event_loop = headers / 'kqueue_event_loop.h'
     backend.write_text('void legacy(unsigned count);\n')
-    event_loop.write_text('void widened(long long extent);\n')
+    event_loop.write_text('void widened(long long extent);\n'
+                          'struct NativeBuffer { long long capacity; };\n')
     runtime = root / 'src/runtime'
     runtime.mkdir(parents=True)
     sources = [runtime / 'kqueue_backend.cc', runtime / 'callbacks.cc']
@@ -75,15 +78,21 @@ def check_native_parameter_coverage(root, clang, plugin):
         if result.returncode:
             raise RuntimeError(result.stderr)
     native_driver = [sys.executable, str(script), str(root / 'build'), str(plugin), '--clang', clang,
-                     '--audit-kqueue-parameters', '--u32-parameter-base', 'HEAD']
+                     '--audit-kqueue-parameters', '--u32-parameter-base', 'HEAD',
+                     '--32bit-field-base', 'HEAD']
     covered = run(native_driver, root)
     if covered.returncode or '3/3 native kqueue sources covered, 1 unmarked' not in covered.stdout:
         raise RuntimeError('native parameter coverage failed:\n' + covered.stdout + covered.stderr)
-    event_loop.write_text('void widened(unsigned extent);\n')
+    baseline = event_loop.read_text()
+    event_loop.write_text(baseline.replace('long long extent', 'unsigned extent'))
     rejected = run(native_driver, root)
     if rejected.returncode != 1 or PARAMETER_MESSAGE not in rejected.stdout:
         raise RuntimeError('native changed parameter was accepted:\n' +
                            rejected.stdout + rejected.stderr)
+    event_loop.write_text(baseline.replace('long long capacity', 'unsigned capacity'))
+    field = run(native_driver, root)
+    if field.returncode != 1 or FIELD_MESSAGE not in field.stdout:
+        raise RuntimeError('native changed field was accepted:\n' + field.stdout + field.stderr)
     sources[1].write_text('')
     missing = run(native_driver, root)
     if missing.returncode != 1 or 'missing native kqueue parameter coverage' not in missing.stdout:
@@ -125,7 +134,9 @@ def main():
                           '#define SAFE_EXTENT I\n'
                           'void macro_parameter(SAFE_EXTENT value);\n'
                           'I declared_size();\n'
-                          'void declared_parameter(decltype(declared_size()) value);\n')
+                          'void declared_parameter(decltype(declared_size()) value);\n'
+                          'using FieldWidth = I;\n'
+                          'struct Buffer { FieldWidth capacity; };\n')
         bench = root / 'bench' / 'probe.cc'
         bench.write_text("using U = unsigned; constexpr U zero = U{'0'};\n")
         commands = [{'directory': str(root), 'file': str(source),
@@ -142,7 +153,7 @@ def main():
                   str(root / 'build'), str(args.plugin.resolve()), '--clang', args.clang,
                   '--jobs', '1', '--cast-base', 'HEAD', '--functional-cast-base', 'HEAD',
                   '--arithmetic-narrowing-base', 'HEAD', '--strict-bench-casts',
-                  '--u32-parameter-base', 'HEAD']
+                  '--u32-parameter-base', 'HEAD', '--32bit-field-base', 'HEAD']
         original_source = source.read_text()
         baseline = run(driver, root)
         if baseline.returncode or f'0 prohibited casts (1 found): {MESSAGE}' not in baseline.stdout:
@@ -195,6 +206,15 @@ def main():
             ):
                 raise RuntimeError('changed parameter type source did not fail:\n' +
                                    indirect.stdout + indirect.stderr)
+        source.write_text(original_source.replace('using FieldWidth = I;', 'using FieldWidth = U;'))
+        field_source = run(driver, root)
+        if field_source.returncode != 1 or FIELD_ORIGIN_MESSAGE not in field_source.stdout:
+            raise RuntimeError('changed field type source did not fail:\n' +
+                               field_source.stdout + field_source.stderr)
+        source.write_text(original_source.replace('FieldWidth capacity', 'int capacity'))
+        field = run(driver, root)
+        if field.returncode != 1 or FIELD_MESSAGE not in field.stdout:
+            raise RuntimeError('changed signed field did not fail:\n' + field.stdout + field.stderr)
         source.write_text(original_source)
         inventory = root / 'parameters.jsonl'
         all_parameters = run([*driver, '--strict-u32-parameters',
@@ -385,7 +405,7 @@ def main():
                                missed_baseline.stdout + missed_baseline.stderr)
         check_native_parameter_coverage(root / 'native-parameter-coverage', args.clang,
                                         args.plugin.resolve())
-    print('Numeric gate selftest passed: changed casts, arithmetic, parameters, and strict coverage')
+    print('Numeric gate selftest passed: changed casts, arithmetic, parameters, fields, and strict coverage')
 
 
 if __name__ == '__main__':

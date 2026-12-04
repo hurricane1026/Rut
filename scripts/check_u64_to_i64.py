@@ -31,6 +31,9 @@ FUNCTIONAL_CAST_MESSAGE = 'narrowing numeric functional casts are prohibited'
 UNSIGNED_PARAMETER_MESSAGE = '32-bit unsigned parameter requires a named ABI or protocol type'
 PARAMETER_ORIGIN_MESSAGE = 'type source introduces an unmarked 32-bit unsigned parameter'
 PARAMETER_MESSAGES = (UNSIGNED_PARAMETER_MESSAGE, PARAMETER_ORIGIN_MESSAGE)
+FIELD_MESSAGE = '32-bit integer field requires a named ABI or protocol type'
+FIELD_ORIGIN_MESSAGE = 'type source introduces an unmarked 32-bit integer field'
+FIELD_MESSAGES = (FIELD_MESSAGE, FIELD_ORIGIN_MESSAGE)
 CAST_MESSAGES = ('static_cast is prohibited', 'C-style casts are prohibited',
                  FUNCTIONAL_CAST_MESSAGE)
 TU_EXTENSIONS = {'.cc', '.cpp', '.cxx', '.c++', '.c'}
@@ -43,7 +46,7 @@ MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, SIGNED_BUFFER_MESSAGE, STR_BOU
             STR_NARROW_MESSAGE, EXPLICIT_I64_MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE,
             INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
             ADDRESS_MESSAGE, BIT_CAST_MESSAGE, VOID_DISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
-            *PARAMETER_MESSAGES,
+            *PARAMETER_MESSAGES, *FIELD_MESSAGES,
             *CAST_MESSAGES, *ARITHMETIC_MESSAGES)
 DIAGNOSTIC = re.compile(
     r'^(.+?):(\d+):(\d+):(?:\{(\d+):(\d+)-(\d+):(\d+)\}:)?'
@@ -194,6 +197,7 @@ def audit_kqueue_parameters(args, plugin_args):
     names = {path.name for path in paths}
     sources = {ROOT / 'src/runtime/kqueue_backend.cc', ROOT / 'src/runtime/callbacks.cc'}
     changes = changed_source_lines(args.u32_parameter_base)
+    field_changes = changed_source_lines(args.integer_field_base) if args.integer_field_base else {}
     commands = set()
     for entry in json.loads((args.build / 'compile_commands.json').read_text()):
         cwd = Path(entry['directory'])
@@ -216,9 +220,9 @@ def audit_kqueue_parameters(args, plugin_args):
             raise RuntimeError(f'native kqueue parameter audit failed\n{run.stderr}')
         covered.update(included_parameter_files(cwd, path, run.stderr, paths, names))
         diagnostics = [item for item in DIAGNOSTIC.findall(run.stderr)
-                       if item[-2] in PARAMETER_MESSAGES]
+                       if item[-2] in (*PARAMETER_MESSAGES, *FIELD_MESSAGES)]
         if len(diagnostics) != sum(run.stderr.count(f'warning: {message}')
-                                   for message in PARAMETER_MESSAGES):
+                                   for message in (*PARAMETER_MESSAGES, *FIELD_MESSAGES)):
             raise RuntimeError(f'could not read native kqueue parameter diagnostics\n{run.stderr}')
         for filename, line, column, first, start, last, end, message, identity in diagnostics:
             reported = (cwd / filename).resolve()
@@ -230,11 +234,13 @@ def audit_kqueue_parameters(args, plugin_args):
     for path in sorted(uncovered):
         print(f'{path.relative_to(ROOT)}: missing native kqueue parameter coverage')
     inventory = []
+    field_inventory = []
     rejected = 0
     for path, line, column, span, message, identity in sorted(findings):
         first, last = (span[0], span[2]) if span else (line, line)
+        comparison = field_changes if message in FIELD_MESSAGES else changes
         changed = any(interval and interval.start <= last and first < interval.stop
-                      for interval in changes.get(path, ()))
+                      for interval in comparison.get(path, ()))
         if changed:
             print(f'{path.relative_to(ROOT)}:{line}:{column}: {message}')
             rejected += 1
@@ -246,9 +252,15 @@ def audit_kqueue_parameters(args, plugin_args):
             inventory.append(dict(path=str(path.relative_to(ROOT)), line=line, column=column,
                                   identity=identity, declaration=declaration.decode(errors='replace'),
                                   rejected=changed))
+        if message in FIELD_MESSAGES and args.integer_field_inventory:
+            field_inventory.append(dict(path=str(path.relative_to(ROOT)), line=line, column=column,
+                                        message=message, rejected=changed))
     if args.u32_parameter_inventory:
         args.u32_parameter_inventory.write_text(
             ''.join(json.dumps(row) + '\n' for row in inventory))
+    if args.integer_field_inventory:
+        args.integer_field_inventory.write_text(
+            ''.join(json.dumps(row) + '\n' for row in field_inventory))
     print(f'{len(covered)}/{len(paths)} native kqueue sources covered, '
           f'{len(inventory)} unmarked parameters, {rejected} changed sites rejected')
     return bool(uncovered or rejected)
@@ -297,6 +309,10 @@ def main():
                         help='audit unsigned parameter types in the native macOS kqueue sources')
     parser.add_argument('--write-u32-parameter-baseline', type=Path,
                         help='write the current unsigned parameter identity counts for review')
+    parser.add_argument('--32bit-field-base', dest='integer_field_base',
+                        help='reject unmarked 32-bit fields and type sources changed since this commit')
+    parser.add_argument('--32bit-field-inventory', dest='integer_field_inventory', type=Path,
+                        help='write 32-bit integer fields found by Clang as JSONL')
     parser.add_argument('--overflow-base',
                         help='audit checked arithmetic and mutable scalar references since the merge base')
     parser.add_argument('--signed-buffer-base',
@@ -444,6 +460,7 @@ def main():
                          if args.arithmetic_narrowing_base else {})
     parameter_changed = (changed_source_lines(args.u32_parameter_base)
                          if args.u32_parameter_base else {})
+    field_changed = (changed_source_lines(args.integer_field_base) if args.integer_field_base else {})
     nodiscard_changed = (changed_source_lines(args.nodiscard_base, check_deleted_attributes=True)
                          if args.nodiscard_base else {})
     base = (subprocess.check_output(['git', 'merge-base', args.overflow_base, 'HEAD'],
@@ -623,7 +640,7 @@ def main():
     mutable_references = [site for site in sites if site[-1] == MUTABLE_REFERENCE_MESSAGE]
     failures = [site for site in sites if site[-1] not in
                 (*ARITHMETIC_MESSAGES, *CAST_MESSAGES, NODISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
-                 SIGNED_BUFFER_MESSAGE, *PARAMETER_MESSAGES)]
+                 SIGNED_BUFFER_MESSAGE, *PARAMETER_MESSAGES, *FIELD_MESSAGES)]
     parameters = [site for site in sites if site[-1] in PARAMETER_MESSAGES]
     current_parameter_counts = sum(parameter_keys.values(), Counter())
     if args.write_u32_parameter_baseline and not (uncovered or uncovered_legacy or uncovered_sources):
@@ -667,6 +684,21 @@ def main():
     print(f'{sum(current_parameter_counts.values())} '
           'unmarked unsigned 32-bit parameter declarations, '
           f'{rejected_parameters} rejected and {rejected_origins} changed type sources rejected')
+    fields = [site for site in sites if site[-1] in FIELD_MESSAGES]
+    field_rows = []
+    for path, line, column, span, message in fields:
+        first, last = (span[0], span[2]) if span else (line, line)
+        rejected = any(interval and interval.start <= last and first < interval.stop
+                       for interval in field_changed.get(path, ()))
+        if rejected:
+            failures.append((path, line, column, span, message))
+        if args.integer_field_inventory:
+            field_rows.append(json.dumps(dict(path=str(path.relative_to(ROOT)), line=line,
+                                             column=column, message=message, rejected=rejected)))
+    if args.integer_field_inventory:
+        args.integer_field_inventory.write_text(''.join(row + '\n' for row in field_rows))
+    print(f'{sum(site[-1] == FIELD_MESSAGE for site in fields)} unmarked 32-bit integer fields, '
+          f'{sum(site[-1] in FIELD_MESSAGES for site in failures)} changed fields or sources rejected')
     unsigned_buffer_sites = [site for site in sites if site[-1] == SIGNED_BUFFER_MESSAGE]
     if args.signed_buffer_inventory:
         args.signed_buffer_inventory.write_text(''.join(

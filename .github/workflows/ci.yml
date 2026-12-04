@@ -310,6 +310,8 @@ jobs:
           ARITHMETIC_NARROWING_MIGRATION_BASE: 89bffd947396acb31cec9f3b406426619ee8f91d
           # Scan all compiled signatures and enforce declarations changed since this snapshot.
           U32_PARAMETER_MIGRATION_BASE: 89bffd947396acb31cec9f3b406426619ee8f91d
+          # Inventory existing fields and enforce the AST policy on subsequent changes.
+          INTEGER_FIELD_MIGRATION_BASE: 3eb65b180fe5131ec1ad9f952f77993aeb098e77
         run: |
           clang++-22 $(llvm-config-22 --cxxflags) -std=c++17 -fPIC -shared scripts/clang/check_u64_to_i64.cc \
             -lclang-cpp $(llvm-config-22 --ldflags --libs --system-libs) -o build/check_u64_to_i64.so
@@ -329,6 +331,12 @@ jobs:
             cast_base=$(git merge-base HEAD "$OVERFLOW_BASE")
             nodiscard_base=$cast_base
             signed_buffer_base=$cast_base
+            field_base=$cast_base
+            if git merge-base --is-ancestor "$field_base" "$INTEGER_FIELD_MIGRATION_BASE" 2>/dev/null &&
+               git merge-base --is-ancestor "$INTEGER_FIELD_MIGRATION_BASE" HEAD; then
+              field_base=$INTEGER_FIELD_MIGRATION_BASE
+            fi
+            audit_args+=(--32bit-field-base "$field_base")
             if git merge-base --is-ancestor "$cast_base" "$CAST_MIGRATION_BASE" 2>/dev/null &&
                git merge-base --is-ancestor "$CAST_MIGRATION_BASE" HEAD; then
               cast_base=$CAST_MIGRATION_BASE
@@ -377,6 +385,7 @@ jobs:
             --diagnostic-inventory integer-policy-diagnostics.txt \
             --signed-buffer-inventory unsigned-buffer-arithmetic.jsonl \
             --u32-parameter-inventory unsigned-32-parameters.jsonl \
+            --32bit-field-inventory 32bit-fields.jsonl \
             --u32-parameter-coverage unsigned-32-parameter-coverage.json \
             --u32-parameter-baseline scripts/clang/u32-parameter-baseline.json \
             --require-u32-parameter-baseline-coverage \
@@ -454,6 +463,7 @@ jobs:
             integer-policy-diagnostics.txt
             unsigned-buffer-arithmetic.jsonl
             unsigned-32-parameters.jsonl
+            32bit-fields.jsonl
             unsigned-32-parameter-coverage.json
             unsigned-32-parameter-identities.json
             nodiscard.txt

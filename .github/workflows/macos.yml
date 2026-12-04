@@ -22,9 +22,10 @@ jobs:
         env:
           CMAKE_EXPORT_COMPILE_COMMANDS: "ON"
         run: ./dev.sh test
-      - name: Audit native kqueue parameter types
+      - name: Audit native kqueue parameter and field types
         env:
           EVENT_BASE: ${{ github.event.before }}
+          INTEGER_FIELD_MIGRATION_BASE: 3eb65b180fe5131ec1ad9f952f77993aeb098e77
         run: |
           llvm_prefix="$(brew --prefix llvm@20)"
           llvm_config="$llvm_prefix/bin/llvm-config"
@@ -33,18 +34,30 @@ jobs:
           "$llvm_prefix/bin/clang++" $("$llvm_config" --cxxflags) -std=c++17 -fPIC -bundle \
             -Wl,-undefined,dynamic_lookup scripts/clang/check_u64_to_i64.cc \
             -o build/check_u64_to_i64.so
+          "$llvm_prefix/bin/clang++" -std=c++23 -fsyntax-only -isystem include \
+            -Xclang -load -Xclang "$PWD/build/check_u64_to_i64.so" \
+            -Xclang -add-plugin -Xclang rut-u32-parameters -Xclang -verify \
+            scripts/clang/u32_parameter_cases.cc
           base="$(git merge-base HEAD origin/main)"
           if [[ "$base" == "$(git rev-parse HEAD)" ]]; then
             base="${EVENT_BASE:-HEAD^}"
           fi
+          field_base="$base"
+          if git merge-base --is-ancestor "$field_base" "$INTEGER_FIELD_MIGRATION_BASE" 2>/dev/null &&
+             git merge-base --is-ancestor "$INTEGER_FIELD_MIGRATION_BASE" HEAD; then
+            field_base="$INTEGER_FIELD_MIGRATION_BASE"
+          fi
           python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so \
             --clang "$llvm_prefix/bin/clang" --audit-kqueue-parameters \
-            --u32-parameter-base "$base" --u32-parameter-inventory kqueue-parameters.jsonl
+            --u32-parameter-base "$base" --u32-parameter-inventory kqueue-parameters.jsonl \
+            --32bit-field-base "$field_base" --32bit-field-inventory kqueue-fields.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: kqueue-parameters
-          path: kqueue-parameters.jsonl
+          path: |
+            kqueue-parameters.jsonl
+            kqueue-fields.jsonl
           if-no-files-found: ignore
       - name: Build and test without JIT
         run: |

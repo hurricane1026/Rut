@@ -2019,14 +2019,16 @@ private:
     }
 };
 
-class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParameterWidthVisitor> {
+class IntegerWidthVisitor : public RecursiveASTVisitor<IntegerWidthVisitor> {
     ASTContext& context;
     ParameterIdentityPaths identity_paths;
     llvm::DenseSet<const ParmVarDecl*> reported;
     llvm::DenseSet<unsigned> reported_origins;
+    llvm::DenseSet<unsigned> reported_field_origins;
     llvm::DenseSet<unsigned> checked_callable_types;
     const TypedefNameDecl* enclosing_alias = nullptr;
     using Aliases = llvm::SmallVector<const TypedefNameDecl*, 4>;
+    enum class Site { Parameter, Field };
 
     struct MemberTemplate {
         const ClassTemplateSpecializationDecl* owner;
@@ -2113,9 +2115,16 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
                !suffix.drop_front(category.size()).trim().empty();
     }
 
-    bool has_unmarked_u32(QualType type,
-                          Aliases& aliases,
-                          const MemberTemplate* member = nullptr) const {
+    bool has_unmarked_width(QualType type,
+                            Aliases& aliases,
+                            Site site,
+                            const MemberTemplate* member = nullptr) const {
+        const auto narrow_integer = [&](QualType candidate) {
+            return (candidate->isUnsignedIntegerType() ||
+                    (site == Site::Field && candidate->isSignedIntegerType())) &&
+                   !candidate->isBooleanType() && !candidate->isAnyCharacterType() &&
+                   context.getIntWidth(candidate) == 32;
+        };
         bool substituted = !member;
         while (!type.isNull() && !type->isDependentType()) {
             type = type.getLocalUnqualifiedType();
@@ -2132,9 +2141,7 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
                 }
             }
             if (const auto* alias = dyn_cast<TypedefType>(type.getTypePtr())) {
-                if (type->isUnsignedIntegerType() && context.getIntWidth(type) == 32 &&
-                    abi_or_protocol_alias(*alias->getDecl()))
-                    return false;
+                if (narrow_integer(type) && abi_or_protocol_alias(*alias->getDecl())) return false;
                 aliases.push_back(alias->getDecl());
             }
             const auto inner = type.getSingleStepDesugaredType(context);
@@ -2147,8 +2154,7 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
             } else if (const auto* array = dyn_cast<ArrayType>(type.getTypePtr())) {
                 type = array->getElementType();
             } else {
-                return substituted && type->isUnsignedIntegerType() && !type->isBooleanType() &&
-                       !type->isAnyCharacterType() && context.getIntWidth(type) == 32;
+                return substituted && narrow_integer(type);
             }
         }
         return false;
@@ -2168,20 +2174,36 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
         return nullptr;
     }
 
-    void report_origin(SourceLocation loc, CharSourceRange range) {
-        if (!audit_location(loc) || !reported_origins.insert(loc.getRawEncoding()).second) return;
+    void report_origin(SourceLocation loc, CharSourceRange range, Site site) {
+        auto& seen = site == Site::Field ? reported_field_origins : reported_origins;
+        if (!audit_location(loc) || !seen.insert(loc.getRawEncoding()).second) return;
         auto& diagnostics = context.getDiagnostics();
-        const auto id = diagnostics.getCustomDiagID(
-            DiagnosticsEngine::Warning,
-            "type source introduces an unmarked 32-bit unsigned parameter");
+        const auto id = site == Site::Field
+                            ? diagnostics.getCustomDiagID(
+                                  DiagnosticsEngine::Warning,
+                                  "type source introduces an unmarked 32-bit integer field")
+                            : diagnostics.getCustomDiagID(
+                                  DiagnosticsEngine::Warning,
+                                  "type source introduces an unmarked 32-bit unsigned parameter");
         diagnostics.Report(loc, id) << range;
     }
 
-    void report_type_macro(SourceLocation loc) {
+    void report_type_macro(SourceLocation loc, Site site) {
         if (!loc.isMacroID()) return;
         const auto& source = context.getSourceManager();
         const auto spelling = source.getSpellingLoc(loc);
-        report_origin(spelling, CharSourceRange::getTokenRange(spelling));
+        report_origin(spelling, CharSourceRange::getTokenRange(spelling), site);
+    }
+
+    void report_aliases(const Aliases& aliases, Site site) {
+        const auto& source = context.getSourceManager();
+        for (const auto* alias : aliases) {
+            report_origin(source.getExpansionLoc(alias->getLocation()),
+                          source.getExpansionRange(alias->getSourceRange()),
+                          site);
+            if (const auto* info = alias->getTypeSourceInfo())
+                report_type_macro(info->getTypeLoc().getBeginLoc(), site);
+        }
     }
 
     void report_parameter(SourceLocation location,
@@ -2195,12 +2217,7 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
             "32-bit unsigned parameter requires a named ABI or protocol type [%0]");
         diagnostics.Report(source.getExpansionLoc(location), id)
             << identity << source.getExpansionRange(range);
-        for (const auto* alias : aliases) {
-            report_origin(source.getExpansionLoc(alias->getLocation()),
-                          source.getExpansionRange(alias->getSourceRange()));
-            if (const auto* info = alias->getTypeSourceInfo())
-                report_type_macro(info->getTypeLoc().getBeginLoc());
-        }
+        report_aliases(aliases, Site::Parameter);
     }
 
     void inspect_callable(const FunctionProtoType& prototype,
@@ -2219,7 +2236,7 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
                 continue;
             }
             Aliases aliases;
-            if (!has_unmarked_u32(param, aliases, member)) continue;
+            if (!has_unmarked_width(param, aliases, Site::Parameter, member)) continue;
 
             auto policy = context.getPrintingPolicy();
             policy.Callbacks = &identity_paths;
@@ -2229,7 +2246,7 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
             hash.update(slot);
             const auto identity = hash.final().digest();
             report_parameter(written.getBeginLoc(), written.getSourceRange(), identity, aliases);
-            report_type_macro(written.getBeginLoc());
+            report_type_macro(written.getBeginLoc(), Site::Parameter);
         }
     }
 
@@ -2267,7 +2284,7 @@ class UnsignedParameterWidthVisitor : public RecursiveASTVisitor<UnsignedParamet
     }
 
 public:
-    UnsignedParameterWidthVisitor(ASTContext& context, llvm::StringRef checkout)
+    IntegerWidthVisitor(ASTContext& context, llvm::StringRef checkout)
         : context(context), identity_paths(checkout) {}
 
     bool TraverseTypeAliasDecl(TypeAliasDecl* alias) {
@@ -2314,13 +2331,41 @@ public:
         if (parameter->isImplicit() || !audit_location(loc) ||
             (function && (function->isDeleted() || function->getTemplateSpecializationKind() ==
                                                        TSK_ImplicitInstantiation)) ||
-            !has_unmarked_u32(parameter->getOriginalType(), aliases) ||
+            !has_unmarked_width(parameter->getOriginalType(), aliases, Site::Parameter) ||
             !reported.insert(parameter).second)
             return true;
         const auto identity = parameter_identity(*parameter);
         report_parameter(parameter->getLocation(), parameter->getSourceRange(), identity, aliases);
         if (const auto* info = parameter->getTypeSourceInfo())
-            report_type_macro(info->getTypeLoc().getBeginLoc());
+            report_type_macro(info->getTypeLoc().getBeginLoc(), Site::Parameter);
+        return true;
+    }
+
+    void audit_field(const DeclaratorDecl& field) {
+        const auto& source = context.getSourceManager();
+        const auto loc = source.getExpansionLoc(field.getLocation());
+        Aliases aliases;
+        if (field.isImplicit() || !audit_location(loc) ||
+            !has_unmarked_width(field.getType(), aliases, Site::Field))
+            return;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(
+            DiagnosticsEngine::Warning,
+            "32-bit integer field requires a named ABI or protocol type");
+        diagnostics.Report(loc, id)
+            << source.getExpansionRange(SourceRange(field.getBeginLoc(), field.getLocation()));
+        report_aliases(aliases, Site::Field);
+        if (const auto* info = field.getTypeSourceInfo())
+            report_type_macro(info->getTypeLoc().getBeginLoc(), Site::Field);
+    }
+
+    bool VisitFieldDecl(const FieldDecl* field) {
+        audit_field(*field);
+        return true;
+    }
+
+    bool VisitVarDecl(const VarDecl* declaration) {
+        if (declaration->isStaticDataMember()) audit_field(*declaration);
         return true;
     }
 };
@@ -2332,8 +2377,7 @@ public:
     explicit UnsignedParameterWidthConsumer(std::string checkout) : checkout(std::move(checkout)) {}
 
     void HandleTranslationUnit(ASTContext& context) override {
-        UnsignedParameterWidthVisitor(context, checkout)
-            .TraverseDecl(context.getTranslationUnitDecl());
+        IntegerWidthVisitor(context, checkout).TraverseDecl(context.getTranslationUnitDecl());
     }
 };
 
@@ -2381,4 +2425,4 @@ static FrontendPluginRegistry::Add<SignedBufferArithmeticAction> signed_buffer_r
     "rut-signed-buffer-arithmetic", "Use signed bounded buffer lengths and offsets");
 
 static FrontendPluginRegistry::Add<UnsignedParameterWidthAction> parameter_width_registration(
-    "rut-u32-parameters", "Audit unsigned 32-bit function parameter types");
+    "rut-u32-parameters", "Audit unsigned 32-bit parameters and 32-bit aggregate fields");
