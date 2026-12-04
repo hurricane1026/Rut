@@ -352,7 +352,7 @@ struct Ctx {
         return fn_req_header;
     }
 
-    [[nodiscard]] LLVMValueRef get_req_header_count() {
+    LLVMValueRef get_req_header_count() {
         if (!fn_req_header_count) {
             LLVMTypeRef params[] = {ptr_ty, i32_ty, ptr_ty, i32_ty};
             LLVMTypeRef ft = LLVMFunctionType(i32_ty, params, 4, 0);

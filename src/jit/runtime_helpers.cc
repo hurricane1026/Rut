@@ -1343,16 +1343,17 @@ void rut_helper_req_query_at(const u8* req_data,
     *out_len = 0;
     if (index < 0) return;
     i64 seen = 0;
-    scan_matching_query_params(req_data, req_len, name, name_len, [&](Str val) {
-        if (seen == index) {
-            if (!val.len.to(out_len)) return false;
-            *out_has_value = 1;
-            *out_ptr = val.ptr;
-            return false;
-        }
-        ++seen;
-        return true;
-    });
+    if (!scan_matching_query_params(req_data, req_len, name, name_len, [&](Str val) {
+            if (seen == index) {
+                if (!val.len.to(out_len)) return false;
+                *out_has_value = 1;
+                *out_ptr = val.ptr;
+                return false;
+            }
+            ++seen;
+            return true;
+        }))
+        return;
 }
 
 void rut_helper_req_query(const u8* req_data,
