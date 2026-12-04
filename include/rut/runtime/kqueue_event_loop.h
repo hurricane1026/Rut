@@ -77,7 +77,7 @@ struct YieldHeap {
         return true;
     }
 
-    [[nodiscard]] i64 remove_by_conn(decltype(Entry::conn_id) conn_id) {
+    [[nodiscard]] i64 remove_by_conn(i64 conn_id) {
         return yield_heap::remove_by_conn(entries, &size, conn_id);
     }
 

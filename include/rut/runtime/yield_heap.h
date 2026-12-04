@@ -34,9 +34,7 @@ constexpr void sift_down(Entry* entries, i64 size, i64 i) {
 // Remove every entry with this conn_id in O(n). Compact before rebuilding
 // the heap: sifting during the scan can move another matching tail entry
 // into an already-scanned prefix and leave a stale timer behind.
-[[nodiscard]] constexpr i64 remove_by_conn(Entry* entries,
-                                           i64* size,
-                                           decltype(Entry::conn_id) conn_id) {
+[[nodiscard]] constexpr i64 remove_by_conn(Entry* entries, i64* size, i64 conn_id) {
     i64 kept = 0;
     i64 removed = 0;
     for (i64 i = 0; i < *size; ++i) {

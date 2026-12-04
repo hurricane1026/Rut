@@ -93,6 +93,17 @@ TEST(timer_model, empty_heap_filter_accepts_null_storage) {
     CHECK_EQ(size, 0u);
 }
 
+TEST(timer_model, heap_filter_keeps_entries_for_out_of_range_owners) {
+    epoll_yield::YieldHeap heap;
+    REQUIRE(heap.init(1).has_value());
+    REQUIRE(heap.push(10, 1, 0));
+    CHECK_EQ(heap.remove_by_conn(-1), 0);
+    CHECK_EQ(heap.remove_by_conn(0x1'0000'0000LL), 0);
+    REQUIRE_FALSE(heap.empty());
+    CHECK_EQ(heap.top().conn_id, 0u);
+    CHECK_EQ(heap.remove_by_conn(0), 1);
+}
+
 TEST(timer_model, heap_matches_deadline_oracle) {
     epoll_yield::YieldHeap heap;
     REQUIRE(heap.init(64).has_value());
