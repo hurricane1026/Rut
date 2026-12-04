@@ -313,6 +313,48 @@ route GET "/unix" {
     if ts >= 1760000000 { return 200 } else { return 403 }
 })rut";
     for (const auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+
+        const std::string request = "GET /unix HTTP/1.1\r\nHost: local\r\n\r\n";
+        auto run_with_clock = [&](const i64* fake_ptr) -> u16 {
+            const i64* prev = rut_helper_time_set_virtual_unix_sec(fake_ptr);
+            const auto result =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(request.data()),
+                                              request.size(),
+                                              nullptr));
+            CHECK_EQ(rut_helper_time_set_virtual_unix_sec(prev), fake_ptr);
+            return result.status_code;
+        };
+        const i64 kOk = 1760000500LL;
+        const i64 kOld = 1700000000LL;
+        const i64 kInvalid = -1;
+        CHECK_EQ(run_with_clock(&kOk), 200);
+        CHECK_EQ(run_with_clock(&kOld), 403);
+        CHECK_EQ(run_with_clock(&kInvalid), 503);
+        engine.shutdown();
+        rir.destroy();
+    }
+}
+
 TEST(helpers, random_bytes_enforces_bounds_arena_budget_and_csprng_output) {
     u8 has = 1;
     const char* ptr = nullptr;
@@ -353,7 +395,7 @@ route GET "/rand" {
     guard let token = pending else { return 503 }
     if token.len == 32 { return 200 } else { return 500 }
 })rut";
-    for (u8 opt : {0u, 2u}) {
+    for (const auto opt : {OptLevel::O0, OptLevel::O2}) {
         auto tokens = lex(lit(source));
         REQUIRE(tokens);
         auto ast = parse_file_heap(tokens.value());
@@ -373,30 +415,6 @@ route GET "/rand" {
         auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
         REQUIRE(handler);
 
-        const std::string request = "GET /unix HTTP/1.1\r\nHost: local\r\n\r\n";
-        auto run_with_clock = [&](const i64* fake_ptr) -> u16 {
-            const i64* prev = rut_helper_time_set_virtual_unix_sec(fake_ptr);
-            const auto result =
-                HandlerResult::unpack(handler(nullptr,
-                                              nullptr,
-                                              reinterpret_cast<const u8*>(request.data()),
-                                              request.size(),
-                                              nullptr));
-            CHECK_EQ(rut_helper_time_set_virtual_unix_sec(prev), fake_ptr);
-            return result.status_code;
-        };
-
-        const i64 kOk = 1760000500LL;
-        const i64 kOld = 1700000000LL;
-        const i64 kInvalid = -1;
-        CHECK_EQ(run_with_clock(&kOk), 200);
-        CHECK_EQ(run_with_clock(&kOld), 403);
-        CHECK_EQ(run_with_clock(&kInvalid), 503);
-
-        engine.opt_level = static_cast<OptLevel>(opt);
-        REQUIRE(engine.compile(cg.mod, cg.ctx));
-        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
-        REQUIRE(handler);
         const std::string request = "GET /rand HTTP/1.1\r\nHost: local\r\n\r\n";
         auto no_arena = HandlerResult::unpack(handler(nullptr,
                                                       nullptr,
@@ -426,7 +444,6 @@ route GET "/allow" {
     if ipInCidr(ip, cidr) { return 200 } else { return 403 }
 })rut";
     for (const auto opt : {OptLevel::O0, OptLevel::O2}) {
-    for (u8 opt : {0u, 2u}) {
         auto tokens = lex(lit(source));
         REQUIRE(tokens);
         auto ast = parse_file_heap(tokens.value());
@@ -442,7 +459,6 @@ route GET "/allow" {
         JitEngine engine;
         REQUIRE(engine.init());
         engine.opt_level = opt;
-        engine.opt_level = static_cast<OptLevel>(opt);
         REQUIRE(engine.compile(cg.mod, cg.ctx));
         auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
         REQUIRE(handler);
