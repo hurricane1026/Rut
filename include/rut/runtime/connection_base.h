@@ -690,6 +690,12 @@ struct ConnectionBase {
     // so raced recv completions can leave later bytes buffered for the next send.
     bool ws_client_send_pending;
     bool ws_upstream_send_pending;
+    // Preserve pre-tunnel closure and drain each half-closed leg before teardown.
+    bool ws_pre_tunnel_upstream_closed;
+    bool ws_client_eof;
+    bool ws_upstream_eof;
+    // Graceful shutdown gets one bounded drain window.
+    bool ws_shutdown_deadline_armed;
     // Bytes submitted for the current tunnel send. A best-effort recv pause can
     // still race with already-harvested CQEs, so completion must consume only
     // the submitted prefix and preserve later buffered bytes.
@@ -699,23 +705,9 @@ struct ConnectionBase {
     // consumed from upstream_recv_buf after the (possibly rewritten) response
     // reaches the client.
     u32 ws_upgrade_response_len;
-    // Bytes actually sent for the 101 header block after response mutations.
-    // Access logging and capture account this length, not the upstream prefix.
-    i64 ws_upgrade_sent_len;
     u32 ws_client_header_len = 0;  // before gateway subprotocol/extension rewrites
-    // Upstream closed during pre-tunnel 101 handling and should be closed once
-    // tunnel mode is fully entered (after preserving buffered early bytes).
-    bool ws_pre_tunnel_upstream_closed;
-    // A tunnel peer half-closed (FIN/EOF) while its paired send was still
-    // draining. Tear down only after the in-flight frame finishes flushing so
-    // the last frame is not truncated: ws_client_eof gates the client→upstream
-    // drain (on_ws_client_to_upstream_sent), ws_upstream_eof the upstream→client
-    // drain (on_ws_upstream_to_client_sent).
-    bool ws_client_eof;
-    bool ws_upstream_eof;
-    // A WebSocket that has started graceful shutdown gets one bounded drain
-    // window. Ordinary tunnel traffic must not move this deadline.
-    bool ws_shutdown_deadline_armed;
+    // Sent 101 header bytes after mutations, used by access logs and capture.
+    i64 ws_upgrade_sent_len;
     // TimerWheel cursor at the first shutdown transition. Unsigned subtraction
     // keeps elapsed-tick checks correct across cursor wraparound.
     TimerWheel::Tick ws_shutdown_started_tick;
