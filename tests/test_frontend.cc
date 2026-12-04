@@ -10873,6 +10873,45 @@ route GET "/" {
     REQUIRE(analyze_file_heap(ast.value()));
 }
 
+TEST(frontend, default_ints_convert_at_bytes_boundaries) {
+    const char* source = R"rut(
+route POST "/" {
+    let offset = 0
+    let cap = 8
+    let byte = b"abc"[offset]
+    let word = b"\x01\x2c".readU16BE(offset)
+    guard let joined = concatBytes(b"a", b"b", cap) else { return 413 }
+    guard byte.or(0) == 97 && word.or(0) == 300 && joined.count == 2 else { return 500 }
+    return 204
+}
+)rut";
+    auto lexed = lex(lit(source));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+
+    const char* invalid = R"rut(
+route GET "/" {
+    let offset = true
+    let value = b"abc"[offset]
+    return 204
+}
+)rut";
+    auto bad_lexed = lex(lit(invalid));
+    REQUIRE(bad_lexed);
+    auto bad_ast = parse_file_heap(bad_lexed.value());
+    REQUIRE(bad_ast);
+    CHECK_FALSE(analyze_file_heap(bad_ast.value()));
+}
+
 TEST(frontend, payload_bytes_literals_outlive_the_decoded_ast_pool) {
     const char* source = R"rut(func marker() -> Bytes => b"\x00\xff\x80"
 route GET "/" { guard marker().count == 3 else { return 403 } return 200 })rut";

@@ -5519,6 +5519,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
             auto offset = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
             if (!offset) return core::make_unexpected(offset.error());
+            if (offset->type == HirTypeKind::Int) {
+                auto converted = convert_integer(offset.value(), HirTypeKind::I32, *route);
+                if (!converted) return core::make_unexpected(converted.error());
+            }
             if (offset->type != HirTypeKind::I32 || offset->may_nil || offset->may_error)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
             const auto spec = json::bytes_read_spec(reader.operation);
@@ -12262,6 +12266,10 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                   lit_str("subscript requires an unwrapped Bytes value"));
         auto index = analyze_expr(*expr.rhs, route, mod, locals, local_count, binding);
         if (!index) return core::make_unexpected(index.error());
+        if (index->type == HirTypeKind::Int) {
+            auto converted = convert_integer(index.value(), HirTypeKind::I32, *route);
+            if (!converted) return core::make_unexpected(converted.error());
+        }
         if (index->type != HirTypeKind::I32 || index->may_nil || index->may_error)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.rhs->span,
@@ -15862,6 +15870,10 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
             auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
             if (!value) return core::make_unexpected(value.error());
+            if (i == 2 && value->type == HirTypeKind::Int) {
+                auto converted = convert_integer(value.value(), HirTypeKind::I32, *route);
+                if (!converted) return core::make_unexpected(converted.error());
+            }
             if (value->may_nil || value->may_error ||
                 value->type != (i == 2 ? HirTypeKind::I32 : HirTypeKind::Bytes))
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
