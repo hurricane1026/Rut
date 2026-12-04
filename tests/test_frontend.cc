@@ -32262,6 +32262,29 @@ TEST(frontend, analyze_for_static_array_uses_compiler_unroll_path) {
     CHECK(hir->routes[0].for_loops[0].loop_var_name.eq(lit("item")));
 }
 
+TEST(frontend, static_for_accepts_lossless_integer_cast_initializer) {
+    const char* src = R"rut(
+route GET "/x" {
+    for item in [1] {
+        let wide = i64(item)
+        guard wide == 1 else { return 400 }
+    }
+    return 200
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    rir.destroy();
+}
+
 TEST(frontend, mir_unrolls_plain_for_from_static_array_alias) {
     const char* src =
         "route GET \"/x\" { let xs = [1, 2] let ys = xs for item in ys { guard item > 0 else { "
