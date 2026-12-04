@@ -29,6 +29,24 @@ constexpr Str S(const char* s) {
 // Basic byte-prefix semantics — parity with byte_radix
 // ============================================================================
 
+TEST(route_art, response_body_signed_lengths_are_bounded_and_failure_atomic) {
+    auto cfg = std::make_unique<RouteConfig>();
+    static const char data[1 << 20]{};
+    CHECK_EQ(cfg->add_response_body(data, -1), 0);
+    CHECK_EQ(cfg->add_response_body(data, 1LL << 32), 0);
+    CHECK_EQ(cfg->response_body_count, 0);
+    CHECK_EQ(cfg->body_pool_used, 0);
+    REQUIRE_EQ(cfg->add_response_body(data, RouteConfig::kResponseBodyPoolBytes), 1);
+    CHECK_EQ(cfg->add_response_body(data, 1), 0);
+    CHECK_EQ(cfg->body_pool_used, RouteConfig::kResponseBodyPoolBytes);
+    CHECK_EQ(cfg->add_response_body_view(data, -1), 0);
+    CHECK_EQ(cfg->add_response_body_view(data, (1LL << 20) + 1), 0);
+    CHECK_EQ(cfg->add_response_body_view(nullptr, 1), 0);
+    CHECK_EQ(cfg->response_body_count, 1);
+    REQUIRE_EQ(cfg->add_response_body_view(data, 1LL << 20), 2);
+    CHECK_EQ(cfg->response_bodies[1].len, 1LL << 20);
+}
+
 TEST(route_art, exact_match_single_route) {
     ArtTrie t;
     REQUIRE(t.insert(S("/api"), 0, 7));

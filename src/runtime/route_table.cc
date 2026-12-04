@@ -913,30 +913,28 @@ bool RouteConfig::add_jit_handler(const char* path,
         path, method, fn, needs_req_body, mode, preflight_forward_policy_bundle_id);
 }
 
-u16 RouteConfig::add_response_body(const char* data, u32 len) {
-    if (response_body_count >= kMaxResponseBodies) return 0;
-    if (len > 0 && data == nullptr) return 0;
-    // Subtraction-based capacity check: `body_pool_used + len`
-    // would wrap on a large u32 `len` and silently pass, leading
-    // to an out-of-bounds write into body_pool.
-    if (range_int{len}.template to<i64>() > range_int{kResponseBodyPoolBytes}.template to<i64>() -
-                                                range_int{body_pool_used}.template to<i64>())
+[[nodiscard]] u16 RouteConfig::add_response_body(const char* data, i64 len) {
+    using PoolBytes = range_int<0, __int128_t{kResponseBodyPoolBytes} + 1>;
+    PoolBytes used, length, end;
+    if (response_body_count >= kMaxResponseBodies || !used.try_set(body_pool_used) ||
+        !length.try_set(len) || (len != 0 && data == nullptr) ||
+        !end.try_set((used + length).value()))
         return 0;
-    char* dst = body_pool + range_int{body_pool_used}.template to<i64>();
-    for (u32 i = 0; i < len; i++) dst[i] = data[i];
-    body_pool_used =
-        u32(range_int{body_pool_used}.template to<i64>() + range_int{len}.template to<i64>());
+    char* dst = body_pool + used.index();
+    for (i64 i = 0; i < length.value(); i++) dst[i] = data[i];
+    body_pool_used = end.to<NativeMetadataSize>();
     const u32 idx = response_body_count++;
-    response_bodies[idx] = {dst, len};
+    response_bodies[idx] = {dst, length.to<NativeMetadataSize>()};
     return u16(range_int{idx}.template to<i64>() + 1);  // 1-based; 0 reserved
 }
 
-u16 RouteConfig::add_response_body_view(const char* data, u32 len) {
-    if (response_body_count >= kMaxResponseBodies || len > (1u << 20) ||
+[[nodiscard]] u16 RouteConfig::add_response_body_view(const char* data, i64 len) {
+    range_int<0, (1LL << 20) + 1> length;
+    if (response_body_count >= kMaxResponseBodies || !length.try_set(len) ||
         (len != 0 && data == nullptr))
         return 0;
     const u32 idx = response_body_count++;
-    response_bodies[idx] = {data, len};
+    response_bodies[idx] = {data, length.to<NativeMetadataSize>()};
     return u16(range_int{idx}.template to<i64>() + 1);
 }
 

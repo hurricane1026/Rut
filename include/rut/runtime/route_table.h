@@ -1615,14 +1615,14 @@ public:
     // in the HandlerResult upstream_id slot for ReturnStatus.
     // Returns 0 if the body table or pool is full, or if the arguments
     // are nonsensical (null data with non-zero len).
-    u16 add_response_body(const char* data, u32 len);
+    [[nodiscard]] u16 add_response_body(const char* data, i64 len);
 
     // For loaders that retain the source/RIR for the entire config lifetime.
     // No copy or allocation; ordinary callers continue to use add_response_body.
     // Bodies at least this large get a sealed memfd (attach_response_body_files).
     static constexpr u32 kFileBodyMinLen = 64 * 1024;
 
-    u16 add_response_body_view(const char* data, u32 len);
+    [[nodiscard]] u16 add_response_body_view(const char* data, i64 len);
 
     // Register a response header set. `keys[i]` / `key_lens[i]` and
     // `values[i]` / `value_lens[i]` describe the i-th pair (i in
