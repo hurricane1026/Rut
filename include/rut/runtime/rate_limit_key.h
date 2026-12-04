@@ -33,14 +33,6 @@ struct RateLimitKeyInput {
 
 namespace rl_detail {
 
-[[nodiscard]] inline bool try_u32_length(i64 value, u32* out) {
-    if (out == nullptr) return false;
-    range_int<0, __int128_t{UINT32_MAX} + 1> checked;
-    if (!checked.try_set(value)) return false;
-    *out = checked.to<u32>();
-    return true;
-}
-
 inline u8 lower(u8 c) {
     return (c >= 'A' && c <= 'Z') ? u8(range_int{c}.template to<i64>() + 32) : c;
 }
@@ -96,8 +88,7 @@ inline u8 lower(u8 c) {
         i64 line_end = colon;
         while (line_end + 1 < end && (p[line_end] != '\r' || p[line_end + 1] != '\n')) line_end++;
         if (colon < end && p[colon] == ':') {
-            u32 nlen = 0;
-            if (!try_u32_length(colon - line_start, &nlen)) return {nullptr, 0};
+            const i64 nlen = colon - line_start;
             if (ci_eq(p + line_start, nlen, name, name_len)) {
                 i64 vs = colon + 1;
                 if (vs > line_end) {
@@ -107,8 +98,7 @@ inline u8 lower(u8 c) {
                 while (vs < line_end && (p[vs] == ' ' || p[vs] == '\t')) vs++;
                 i64 ve = line_end;
                 while (ve > vs && (p[ve - 1] == ' ' || p[ve - 1] == '\t')) ve--;
-                u32 value_len = 0;
-                if (!try_u32_length(ve - vs, &value_len)) return {nullptr, 0};
+                const i64 value_len = ve - vs;
                 if (!unique) return {p + vs, value_len};
                 if (first.ptr != nullptr) return {nullptr, 0};
                 first = {p + vs, value_len};
@@ -130,11 +120,10 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
     if (out == nullptr) return RequestTargetStatus::Invalid;
     *out = {nullptr, 0};
     const auto trusted_fallback = [&in, out]() -> RequestTargetStatus {
-        u32 path_len = 0;
         if (!in.path_is_trusted) return RequestTargetStatus::Missing;
-        if (!try_u32_length(in.path_len, &path_len) || (path_len != 0 && in.path == nullptr))
+        if (in.path_len < 0 || in.path_len > UINT32_MAX || (in.path_len != 0 && in.path == nullptr))
             return RequestTargetStatus::Invalid;
-        *out = {in.path, path_len};
+        *out = {in.path, in.path_len};
         return RequestTargetStatus::Present;
     };
     if (!in.req_buf || in.req_header_end == 0) {
@@ -150,9 +139,7 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
     const i64 ts = ++i;
     while (i < end && p[i] != ' ' && p[i] != '\r' && p[i] != '\n') i++;  // request-target
     if (i >= end || p[i] != ' ') return trusted_fallback();
-    u32 target_len = 0;
-    if (!try_u32_length(i - ts, &target_len)) return RequestTargetStatus::Invalid;
-    *out = {p + ts, target_len};
+    *out = {p + ts, i - ts};
     return RequestTargetStatus::Present;
 }
 
@@ -166,8 +153,6 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
 [[nodiscard]] inline Str query_value(const RateLimitKeyInput& in, const char* name, i64 name_len) {
     if (name_len < 0 || name_len > UINT32_MAX) return {nullptr, 0};
     if (!name || name_len == 0) return {nullptr, 0};
-    u32 key_name_len = 0;
-    if (!try_u32_length(name_len, &key_name_len)) return {nullptr, 0};
     Str kTarget{nullptr, 0};
     const RequestTargetStatus target_status = try_request_target(in, &kTarget);
     if (target_status == RequestTargetStatus::Invalid) return {nullptr, 0};
@@ -181,18 +166,17 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
     while (i < plen && p[i] != '#') {
         const i64 ks = i;
         while (i < plen && p[i] != '=' && p[i] != '&' && p[i] != '#') i++;
-        u32 klen = 0;
-        if (!try_u32_length(i - ks, &klen)) return {nullptr, 0};
+        const i64 klen = i - ks;
         const char* vp = nullptr;
-        u32 vlen = 0;
+        i64 vlen = 0;
         if (i < plen && p[i] == '=') {
             i++;
             const i64 vs = i;
             while (i < plen && p[i] != '&' && p[i] != '#') i++;
             vp = p + vs;
-            if (!try_u32_length(i - vs, &vlen)) return {nullptr, 0};
+            vlen = i - vs;
         }
-        if (Str{p + ks, klen}.eq(Str{name, key_name_len})) return {vp ? vp : p + ks, vp ? vlen : 0};
+        if (Str{p + ks, klen}.eq(Str{name, name_len})) return {vp ? vp : p + ks, vp ? vlen : 0};
         if (i < plen && p[i] == '&') i++;
     }
     return {nullptr, 0};
@@ -204,8 +188,6 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
 [[nodiscard]] inline Str cookie_value(const RateLimitKeyInput& in, const char* name, i64 name_len) {
     if (name_len < 0 || name_len > UINT32_MAX) return {nullptr, 0};
     if (!name || name_len == 0) return {nullptr, 0};
-    u32 key_name_len = 0;
-    if (!try_u32_length(name_len, &key_name_len)) return {nullptr, 0};
     if (!in.req_buf || in.req_header_end <= 0 || in.req_header_end > UINT32_MAX)
         return {nullptr, 0};
     const char* p = reinterpret_cast<const char*>(in.req_buf);
@@ -247,12 +229,9 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
                 while (cookie_value_end > value_start &&
                        (p[cookie_value_end - 1] == ' ' || p[cookie_value_end - 1] == '\t'))
                     cookie_value_end--;
-                u32 key_len = 0;
-                u32 value_len = 0;
-                if (!try_u32_length(key_end - key_start, &key_len) ||
-                    !try_u32_length(cookie_value_end - value_start, &value_len))
-                    return {nullptr, 0};
-                if (Str{p + key_start, key_len}.eq(Str{name, key_name_len}))
+                const i64 key_len = key_end - key_start;
+                const i64 value_len = cookie_value_end - value_start;
+                if (Str{p + key_start, key_len}.eq(Str{name, name_len}))
                     return {p + value_start, value_len};
             }
         }
@@ -264,8 +243,6 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
 // Find a route parameter value by name.
 [[nodiscard]] inline Str param_value(const RateLimitKeyInput& in, const char* name, i64 name_len) {
     if (name_len < 0 || name_len > UINT32_MAX) return {nullptr, 0};
-    u32 key_name_len = 0;
-    if (!try_u32_length(name_len, &key_name_len)) return {nullptr, 0};
     if (in.param_count < 0 || in.param_count > kMaxRouteParams ||
         (in.param_count != 0 && in.params == nullptr))
         return {nullptr, 0};
@@ -273,7 +250,7 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
     if (!checked_count.try_set(in.param_count)) return {nullptr, 0};
     for (i64 i = 0; i < checked_count.index(); i++) {
         const RouteParam& rp = in.params[i];
-        if (Str{rp.name, rp.name_len}.eq(Str{name, key_name_len})) return {rp.value, rp.value_len};
+        if (Str{rp.name, rp.name_len}.eq(Str{name, name_len})) return {rp.value, rp.value_len};
     }
     return {nullptr, 0};
 }

@@ -87,6 +87,39 @@ TEST(rate_limit_enforce, malformed_key_metadata_fails_closed_without_writing_out
     CHECK_EQ(output, missing_param_key);
 }
 
+TEST(rate_limit_enforce, signed_extractor_spans_preserve_values_and_guards) {
+    using namespace rl_detail;
+    static constexpr char request[] =
+        "GET /p?uid=42&empty=#fragment HTTP/1.1\r\n"
+        "X-Key:  abc  \r\nCookie: sid=xyz; uid=42\r\n\r\n";
+    RateLimitKeyInput in{};
+    in.req_buf = reinterpret_cast<const u8*>(request);
+    in.req_header_end = sizeof(request) - 1;
+    CHECK(request_target(in).eq(Str{"/p?uid=42&empty=#fragment", 25}));
+    CHECK(header_value(in, "x-key", 5).eq(Str{"abc", 3}));
+    CHECK(query_value(in, "uid", 3).eq(Str{"42", 2}));
+    CHECK(query_value(in, "empty", 5).empty());
+    CHECK(cookie_value(in, "sid", 3).eq(Str{"xyz", 3}));
+    RateLimitKeyInput fallback{};
+    fallback.path = "/p?uid=42";
+    fallback.path_len = 9;
+    CHECK(query_value(fallback, "uid", 3).empty());
+    fallback.path_is_trusted = true;
+    CHECK(query_value(fallback, "uid", 3).eq(Str{"42", 2}));
+    RateLimitKeyComponent query{};
+    query.kind = RateLimitKeyKind::Query;
+    REQUIRE(query.set_name("uid", 3));
+    u64 raw_key = 0;
+    u64 fallback_key = 0;
+    REQUIRE(try_rate_limit_key(9, &query, 1, in, &raw_key));
+    REQUIRE(try_rate_limit_key(9, &query, 1, fallback, &fallback_key));
+    CHECK_EQ(raw_key, fallback_key);
+    fallback.path_len = i64{UINT32_MAX} + 1;
+    CHECK_FALSE(try_rate_limit_key(9, &query, 1, fallback, &fallback_key));
+    in.req_header_end = i64{UINT32_MAX} + 1;
+    CHECK_FALSE(try_rate_limit_key(9, &query, 1, in, &raw_key));
+}
+
 TEST(rate_limit_enforce, key_hash_boundaries_fail_closed_and_exact_four_succeeds) {
     u64 out = 0xabcdef;
     CHECK_FALSE(rl_detail::try_mix(1, nullptr, 1, &out));
