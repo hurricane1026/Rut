@@ -44,7 +44,7 @@ struct Header {
     u32 config_size;
     u64 size;
     u32 metadata_size;
-    u32 route_count;
+    u32 route_count;  // Version 47 artifact field; loaders validate before using as a count.
     u32 relocation_count;
     u32 symbol_count;
     u32 regex_count;

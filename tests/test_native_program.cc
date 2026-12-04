@@ -59,6 +59,8 @@
 using namespace rut;
 TEST(native_program, combined_timer_and_rate_layout_uses_version_47) {
     CHECK_EQ(native::kVersion, 47u);
+    CHECK_EQ(__builtin_offsetof(native::Header, route_count), 28u);
+    CHECK_EQ(sizeof(native::Header::route_count), 4u);
     CHECK_NE(43u, native::kVersion);
     CHECK_NE(44u, native::kVersion);
     CHECK_NE(45u, native::kVersion);

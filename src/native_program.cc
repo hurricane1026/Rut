@@ -520,9 +520,10 @@ bool load_native_program(const char* source,
         return fail("missing native configuration");
     const auto& h = *reinterpret_cast<const native::Header*>(bytes);
     auto& c = out.config;
+    range_int<0, RouteConfig::kMaxRoutes + 1> route_count;
     if (h.magic != native::kMagic || h.version != native::kVersion || h.config_size != sizeof(c) ||
         h.size != *size || h.metadata_size != native::metadata_size(c) ||
-        h.route_count > c.kMaxRoutes ||
+        !route_count.try_set(h.route_count) ||
         (h.dispatch != RouteConfig::DispatchKind::ArtJit &&
          h.dispatch != RouteConfig::DispatchKind::SegmentTrie))
         return fail("native configuration ABI mismatch");
@@ -535,7 +536,8 @@ bool load_native_program(const char* source,
         pos += n;
         return result;
     };
-    const u8* routes = take(sizeof(RouteEntry) * h.route_count);
+    const u64 routes_size = (range_constant<sizeof(RouteEntry)>() * route_count).to_u64();
+    const u8* routes = take(routes_size);
     const u8* metadata = take((h.metadata_size + 7u) & ~7u);
     const u8* reloc_data = take(sizeof(native::Relocation) * h.relocation_count);
     const u8* symbol_data = take(sizeof(native::Symbol) * h.symbol_count);
@@ -546,9 +548,8 @@ bool load_native_program(const char* source,
     // Validate raw signed lengths before copying bytes into live Str objects.
     // Every serialized slot is checked, including unused fixed-capacity slots;
     // pointer relocation and ownership remain validated by the normal loader.
-    const u64 routes_size = sizeof(RouteEntry) * h.route_count;
     const auto visit_route_slots = [&](auto visit) {
-        for (u32 i = 0; i < h.route_count; ++i)
+        for (i64 i = 0; i < route_count.value(); ++i)
             if (!native::visit_all_route_string_slots(c.routes[i], visit)) return false;
         return true;
     };
@@ -559,10 +560,9 @@ bool load_native_program(const char* source,
             metadata,
             [&](auto visit) { return native::visit_all_metadata_string_slots(c, visit); }))
         return fail("invalid native string length");
-    memcpy(static_cast<void*>(c.routes),
-           static_cast<const void*>(routes),
-           sizeof(RouteEntry) * h.route_count);
-    for (u32 i = 0; i < h.route_count; i++) {
+    void* const route_destination = c.routes;
+    memcpy(route_destination, routes, routes_size);
+    for (i64 i = 0; i < route_count.value(); i++) {
         const auto& route = c.routes[i];
         if (route.ws_terminate && !ws_valid_message_capacity(route.ws_max_message_size))
             return fail("invalid native WebSocket message limit");
@@ -665,7 +665,7 @@ bool load_native_program(const char* source,
     const auto* symbols = reinterpret_cast<const native::Symbol*>(symbol_data);
     auto field_valid = [&](u32 field) {
         return field <= sizeof(c) - sizeof(void*) &&
-               (field + sizeof(void*) <= sizeof(RouteEntry) * h.route_count ||
+               (field + sizeof(void*) <= routes_size ||
                 (field >= native::metadata_offset(c) &&
                  field + sizeof(void*) <= native::metadata_offset(c) + h.metadata_size));
     };
@@ -687,7 +687,7 @@ bool load_native_program(const char* source,
         if (!fn) return fail("missing native handler symbol");
         memcpy(reinterpret_cast<u8*>(&c) + s.field, reinterpret_cast<const void*>(&fn), sizeof(fn));
     }
-    for (u32 i = 0; i < h.route_count; i++) {
+    for (i64 i = 0; i < route_count.value(); i++) {
         const auto& route = c.routes[i];
         if (!route.ws_terminate) {
             if (route.ws_open_handler || route.ws_close_handler)
@@ -721,7 +721,7 @@ bool load_native_program(const char* source,
         *slot = handle;
     }
     if (h.dispatch == RouteConfig::DispatchKind::SegmentTrie) c.use_segment_trie();
-    for (u32 i = 0; i < h.route_count; i++) {
+    for (i64 i = 0; i < route_count.value(); i++) {
         const auto& r = c.routes[i];
         if (r.http_cache_ttl) ++c.http_cache_route_count;
         if (r.http_cache_ttl > HttpCache::kMaxTtl ||
