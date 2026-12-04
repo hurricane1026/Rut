@@ -171,3 +171,72 @@ void generic(T value) {}
 void use_generic() {
     generic(unsigned{0});
 }
+
+template <typename T, bool>
+struct PartialStorage;
+template <typename T>
+struct PartialStorage<T*, true> {
+    T value;
+    using Callback = void (*)(T);
+};
+// expected-warning@+2 {{type source introduces an unmarked 32-bit integer field}}
+// expected-warning@+1 {{type source introduces an unmarked 32-bit unsigned parameter}}
+using PartialRaw = unsigned;
+// expected-warning@+1 {{32-bit integer field requires a named ABI or protocol type}}
+PartialStorage<PartialRaw*, true> partial_raw;
+PartialStorage<PduField*, true> partial_wire;
+PartialStorage<WireField*, true> partial_wire_alias;
+using WirePointer = WireField*;
+PartialStorage<WirePointer, true> partial_wire_pointer;
+using MisleadingPointer = unsigned*;  // RUT_32BIT: ABI pointer is not a width alias.
+// expected-warning@+1 {{32-bit integer field requires a named ABI or protocol type}}
+PartialStorage<MisleadingPointer, true> partial_raw_pointer;
+PartialStorage<i64*, true> partial_signed;
+// expected-warning@+2 {{32-bit integer field requires a named ABI or protocol type}}
+// expected-warning@+1 {{32-bit unsigned parameter requires a named ABI or protocol type}}
+using PartialRawCallback = PartialStorage<PartialRaw*, true>::Callback;
+using PartialWireCallback = PartialStorage<WireField*, true>::Callback;
+
+template <typename T, bool>
+struct NestedPointerPartial;
+template <typename T>
+struct NestedPointerPartial<T**, true> {
+    T value;
+    using Callback = void (*)(T);
+};
+// expected-warning@+1 {{32-bit integer field requires a named ABI or protocol type}}
+NestedPointerPartial<unsigned**, true> nested_raw;
+NestedPointerPartial<WireField**, true> nested_wire;
+using WirePointerPointer = WireField**;
+NestedPointerPartial<WirePointerPointer, true> nested_wire_alias;
+// expected-warning@+2 {{32-bit integer field requires a named ABI or protocol type}}
+// expected-warning@+1 {{32-bit unsigned parameter requires a named ABI or protocol type}}
+using NestedRawCallback = NestedPointerPartial<unsigned**, true>::Callback;
+using NestedWireCallback = NestedPointerPartial<WireField**, true>::Callback;
+
+template <typename T, bool>
+struct DirectPartial;
+template <typename T>
+struct DirectPartial<T, true> {
+    T value;
+};
+// expected-warning@+1 {{32-bit integer field requires a named ABI or protocol type}}
+DirectPartial<unsigned, true> direct_raw;
+DirectPartial<WireField, true> direct_wire;
+
+template <typename T, bool>
+struct QualifiedPartial;
+template <typename T>
+struct QualifiedPartial<const T*, true> {
+    T value;
+};
+QualifiedPartial<const WireField*, true> qualified_wire;
+QualifiedPartial<const unsigned*, true> qualified_raw;
+
+template <typename T, typename U>
+struct AmbiguousPartial;
+template <typename T>
+struct AmbiguousPartial<T*, T*> {
+    T value;
+};
+AmbiguousPartial<WireField*, unsigned*> ambiguous_aliases;

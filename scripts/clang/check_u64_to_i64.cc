@@ -2043,6 +2043,42 @@ class IntegerWidthVisitor : public RecursiveASTVisitor<IntegerWidthVisitor> {
         TemplateSpecializationTypeLoc qualifier;
 
         QualType written_type(const SubstTemplateTypeParmType& parameter) const {
+            if (const auto* partial = owner->getSpecializedTemplateOrPartial()
+                                          .dyn_cast<ClassTemplatePartialSpecializationDecl*>()) {
+                // Recover an unambiguous direct parameter with plain pointer
+                // layers. Qualifier deduction and nested types need a different
+                // provenance mapping, so leave those patterns unaudited.
+                QualType result;
+                const auto& patterns = partial->getTemplateArgs();
+                for (unsigned i = 0; i < patterns.size(); ++i) {
+                    const auto& pattern = patterns.get(i);
+                    if (pattern.getKind() != TemplateArgument::Type) continue;
+                    QualType type = pattern.getAsType();
+                    if (!type->isDependentType()) continue;
+                    if (i >= qualifier.getNumArgs() || !result.isNull()) return {};
+                    const auto argument = qualifier.getArgLoc(i).getArgument();
+                    if (argument.getKind() != TemplateArgument::Type) return {};
+                    QualType written = argument.getAsType();
+                    while (const auto* pointer = dyn_cast<PointerType>(type.getTypePtr())) {
+                        if (type.hasLocalQualifiers() || written.isConstQualified() ||
+                            written.isVolatileQualified() || written.isRestrictQualified())
+                            return {};
+                        const auto* written_pointer = written->getAs<PointerType>();
+                        if (!written_pointer) return {};
+                        type = pointer->getPointeeType();
+                        written = written_pointer->getPointeeType();
+                    }
+                    const auto* parm = dyn_cast<TemplateTypeParmType>(type.getTypePtr());
+                    const auto* replaced = parameter.getReplacedParameter();
+                    if (type.hasLocalQualifiers() || !parm || !replaced ||
+                        replaced->isParameterPack() || parameter.getPackIndex() ||
+                        parm->getIndex() != parameter.getIndex() ||
+                        parm->getDepth() != replaced->getDepth())
+                        return {};
+                    result = written;
+                }
+                return result;
+            }
             unsigned index = parameter.getIndex();
             if (const auto pack_index = parameter.getPackIndex()) {
                 const auto& args = owner->getTemplateArgs();
@@ -2159,10 +2195,12 @@ class IntegerWidthVisitor : public RecursiveASTVisitor<IntegerWidthVisitor> {
             if (member) {
                 const auto* arg = dyn_cast<SubstTemplateTypeParmType>(type.getTypePtr());
                 if (arg && arg->getAssociatedDecl() == member->owner) {
-                    substituted = true;
+                    substituted = !isa<ClassTemplatePartialSpecializationDecl*>(
+                        member->owner->getSpecializedTemplateOrPartial());
                     const auto written = member->written_type(*arg);
                     if (!written.isNull() && !written->isDependentType() &&
                         context.hasSameType(written, arg->getReplacementType())) {
+                        substituted = true;
                         type = written;
                         continue;
                     }
@@ -2294,12 +2332,22 @@ class IntegerWidthVisitor : public RecursiveASTVisitor<IntegerWidthVisitor> {
             inspect_callable(*prototype, callable_type(original), written, "", member);
     }
 
+    bool first_party_definition(const ClassTemplateSpecializationDecl& owner) const {
+        const auto& source = context.getSourceManager();
+        const auto definition = source.getExpansionLoc(owner.getLocation());
+        const auto file = source.getFileEntryRefForID(source.getFileID(definition));
+        return source.isWrittenInMainFile(definition) ||
+               (file && identity_paths.is_first_party(file->getFileEntry().tryGetRealPathName()));
+    }
+
     void audit_member_callable(TypeLoc written,
                                NestedNameSpecifierLoc qualifier,
                                const TypedefNameDecl& alias) {
         const auto* owner = dyn_cast<ClassTemplateSpecializationDecl>(alias.getDeclContext());
-        if (!owner || !qualifier ||
-            isa<ClassTemplatePartialSpecializationDecl*>(owner->getSpecializedTemplateOrPartial()))
+        if (!owner || !qualifier) return;
+        if (isa<ClassTemplatePartialSpecializationDecl*>(
+                owner->getSpecializedTemplateOrPartial()) &&
+            !first_party_definition(*owner))
             return;
 #if LLVM_VERSION_MAJOR >= 22
         const auto type = qualifier.getAsTypeLoc();
@@ -2324,15 +2372,9 @@ class IntegerWidthVisitor : public RecursiveASTVisitor<IntegerWidthVisitor> {
         const auto* record = written.getType()->getAsCXXRecordDecl();
         const auto* owner = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
             record ? record->getDefinition() : nullptr);
-        if (!owner ||
-            isa<ClassTemplatePartialSpecializationDecl*>(owner->getSpecializedTemplateOrPartial()))
-            return;
+        if (!owner) return;
 
-        const auto definition = source.getExpansionLoc(owner->getLocation());
-        const auto file = source.getFileEntryRefForID(source.getFileID(definition));
-        if (!source.isWrittenInMainFile(definition) &&
-            (!file || !identity_paths.is_first_party(file->getFileEntry().tryGetRealPathName())))
-            return;
+        if (!first_party_definition(*owner)) return;
 
         // Inspect only the substituted members. Their written type arguments retain width aliases.
         const MemberTemplate member{owner, written};
