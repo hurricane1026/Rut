@@ -7740,99 +7740,95 @@ inline bool rewrite_request_line_path(Connection& conn) {
 // no-op or full success.
 [[nodiscard]] inline bool request_header_override_line_length(i64 name_len,
                                                               i64 value_len,
-                                                              u32* out) {
-    range_int<0, __int128_t{UINT32_MAX} + 1> name, value;
-    if (!out || !name.try_set(name_len) || !value.try_set(value_len)) return false;
-    return (name + value + range_int<4, 5>{}).to(out);
+                                                              i64* out) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> name, value, length;
+    if (!out || !name.try_set(name_len) || !value.try_set(value_len) ||
+        !length.try_set((name + value + range_constant<4>()).value()))
+        return false;
+    *out = length.value();
+    return true;
 }
 
 inline bool apply_request_header_overrides(Connection& conn) {
     if (conn.req_body_override_failed) return false;
     if (conn.req_header_override_count == 0 && !conn.req_header_override_overflow) return true;
-    // More overrides were requested than the table holds (direct-RIR only): a
-    // dropped override must not be forwarded as a silent no-op — fail closed.
     if (conn.req_header_override_overflow) return false;
     u8* buf = conn.recv_slice;
-    if (buf == nullptr) return false;  // overrides recorded but no buffer → fail closed
+    if (buf == nullptr) return false;
 
-    // In-place splice: replace buf[pos, pos+old_span) with "Name: Value\r\n"
-    // (write_line) or with nothing (deletion of a duplicate). Adjusts the buffer
-    // length, req_header_end and req_initial_send_len by the delta. Returns false
-    // — leaving the buffer untouched — only when a grow would exceed capacity.
+    // Validate every resulting extent before moving any bytes. The buffer may
+    // include pipelined bytes beyond the header; the splice preserves them.
     auto splice =
-        [&](u32 pos, u32 old_span, const Str& name, const Str& val, bool write_line) -> bool {
-        const u32 total = conn.recv_buf.len();
-        range_int<0, __int128_t{UINT32_MAX} + 1> bounded_initial;
-        if (!bounded_initial.try_set(conn.req_initial_send_len) || bounded_initial.value() > total)
+        [&](i64 pos, i64 old_span, const Str& name, const Str& val, bool write_line) -> bool {
+        using Extent = range_int<0, __int128_t{UINT32_MAX} + 1>;
+        Extent total, capacity, start, removed, initial, header_end, inserted;
+        i64 line_len = 0;
+        if (!total.try_set(conn.recv_buf.len()) || !capacity.try_set(conn.recv_buf.capacity()) ||
+            !start.try_set(pos) || !removed.try_set(old_span) ||
+            !initial.try_set(conn.req_initial_send_len) ||
+            !header_end.try_set(conn.req_header_end) || initial.value() > total.value() ||
+            header_end.value() > total.value() ||
+            !request_header_override_line_length(name.len.value(), val.len.value(), &line_len) ||
+            !inserted.try_set(write_line ? line_len : 0))
             return false;
-        u32 checked_line_len = 0;
-        if (!request_header_override_line_length(
-                name.len.value(), val.len.value(), &checked_line_len))
+        Extent tail_src, tail_destination, tail_length, new_total, new_header, new_initial;
+        if (!tail_src.try_set((start + removed).value()) || tail_src.value() > total.value() ||
+            tail_src.value() > header_end.value() ||
+            !tail_length.try_set((total - tail_src).value()) ||
+            !tail_destination.try_set((start + inserted).value()) ||
+            !new_total.try_set((total - removed + inserted).value()) ||
+            new_total.value() > capacity.value() ||
+            !new_header.try_set((header_end - removed + inserted).value()) ||
+            new_header.value() > new_total.value())
             return false;
-        const u32 ins_len = write_line ? checked_line_len : 0;  // ": " + CRLF
-        const i64 delta =
-            range_int{ins_len}.template to<i64>() - range_int{old_span}.template to<i64>();
-        if (delta > 0 && range_int{total}.template to<i64>() + delta > (conn.recv_buf.capacity()))
+        const auto initial_after = initial - removed + inserted;
+        if (initial.value() > start.value()) {
+            if (!new_initial.try_set(initial_after.value() > 0 ? initial_after.value() : 0))
+                return false;
+        } else if (!new_initial.try_set(initial.value())) {
             return false;
-        u32 tail_src = 0, tail_length = 0, new_total = 0, tail_destination = 0;
-        if (!(range_int{pos} + range_int{old_span}).to(&tail_src) ||
-            !(range_int{total} - range_int{tail_src}).to(&tail_length) ||
-            !range_int{range_int{total}.template to<i64>() + delta}.to(&new_total) ||
-            !range_int{range_int{tail_src}.template to<i64>() + delta}.to(&tail_destination) ||
-            new_total > conn.recv_buf.capacity() || tail_destination > new_total)
-            return false;
-        if (delta != 0)
-            __builtin_memmove(buf + range_int{tail_destination}.template to<i64>(),
-                              buf + range_int{tail_src}.template to<i64>(),
-                              tail_length);
+        }
+        if (new_initial.value() > new_total.value()) return false;
+        if (tail_destination.value() != tail_src.value())
+            __builtin_memmove(
+                buf + tail_destination.index(), buf + tail_src.index(), tail_length.to_u64());
         if (write_line) {
-            u32 p = pos;
-            for (i64 i = 0; i < name.len.value(); i++)
-                buf[range_int{p++}.template to<i64>()] = byte_value(name.ptr[i]);
+            i64 p = start.value();
+            for (i64 i = 0; i < name.len.value(); i++) buf[p++] = byte_value(name.ptr[i]);
             buf[p++] = ':';
             buf[p++] = ' ';
-            for (i64 i = 0; i < val.len.value(); i++)
-                buf[range_int{p++}.template to<i64>()] = byte_value(val.ptr[i]);
+            for (i64 i = 0; i < val.len.value(); i++) buf[p++] = byte_value(val.ptr[i]);
             buf[p++] = '\r';
             buf[p++] = '\n';
         }
-        conn.recv_buf.set_len(new_total);
-        if (delta != 0) {
-            const i64 he = range_int{conn.req_header_end}.template to<i64>() + delta;
-            conn.req_header_end = he > 0 ? static_cast<u32>(he) : 0;
-            if (conn.req_initial_send_len > pos) {
-                const i64 adj = bounded_initial.value() + delta;
-                conn.req_initial_send_len = adj > 0 ? adj : 0;
-            }
-        }
+        conn.recv_buf.set_len(new_total.value());
+        conn.req_header_end = new_header.to<decltype(conn.req_header_end)>();
+        conn.req_initial_send_len = new_initial.value();
         return true;
     };
 
-    // Find the first header field named `name` (case-insensitive) at or after `from`
-    // within the live header block; on success sets [*fs,*fe) (fe just past its LF).
-    auto find_field = [&](const Str& name, u32 from, u32* fs, u32* fe) -> bool {
-        const u32 total = conn.recv_buf.len();
-        const u32 hend = conn.req_header_end;
-        if (hend < 4 || hend > total) return false;
-        u32 hstart = 0;
-        while (hstart < hend && buf[hstart] != '\n') hstart++;  // past the request line
+    // Search only within the parsed header, preserving duplicate order.
+    auto find_field = [&](const Str& name, i64 from, i64* fs, i64* fe) -> bool {
+        const i64 total = conn.recv_buf.len();
+        const i64 hend = conn.req_header_end;
+        if (hend < 4 || hend > total || from < 0) return false;
+        i64 hstart = 0;
+        while (hstart < hend && buf[hstart] != '\n') hstart++;
         if (hstart >= hend) return false;
         hstart++;
-        const u32 hbody = wrapping_sub(range_int{hend}.template to<u32>(), u32{2});
-        for (u32 i = from < hstart ? hstart : from; i < hbody;) {
-            const u32 ls = i;
-            u32 colon = ls;
+        const i64 hbody = hend - 2;
+        for (i64 i = from < hstart ? hstart : from; i < hbody;) {
+            const i64 ls = i;
+            i64 colon = ls;
             while (colon < hbody && buf[colon] != ':' && buf[colon] != '\n') colon++;
-            u32 le = ls;
+            i64 le = ls;
             while (le < hbody && buf[le] != '\n') le++;
-            le = le < hbody ? wrapping_add(range_int{le}.template to<u32>(), u32{1}) : hbody;
+            if (le < hbody) le++;
             if (colon < hbody && buf[colon] == ':' &&
-                http_header_name_eq_ci(
-                    reinterpret_cast<const char*>(buf + range_int{ls}.template to<i64>()),
-                    wrapping_sub(range_int{colon}.template to<u32>(),
-                                 range_int{ls}.template to<u32>()),
-                    name.ptr,
-                    name.len.value())) {
+                http_header_name_eq_ci(reinterpret_cast<const char*>(buf + ls),
+                                       colon - ls,
+                                       name.ptr,
+                                       name.len.value())) {
                 *fs = ls;
                 *fe = le;
                 return true;
@@ -7877,62 +7873,40 @@ inline bool apply_request_header_overrides(Connection& conn) {
             return false;
         if (aliases_recv_buf(name) || aliases_recv_buf(val)) return false;
 
-        const u32 total = conn.recv_buf.len();
-        const u32 hend = conn.req_header_end;
+        const i64 total = conn.recv_buf.len();
+        const i64 hend = conn.req_header_end;
         // A configured override must be applied; if the request has no usable parsed
         // header block (e.g. a lenient request line that set no req_header_end) we
         // can't place it, so fail closed instead of forwarding without it.
         if (hend < 4 || hend > total) return false;
 
-        u32 line_len = 0;
+        i64 line_len = 0;
         if (!request_header_override_line_length(name.len.value(), val.len.value(), &line_len))
             return false;
-        u32 fs = 0, fe = 0, search_from = 0;
+        i64 fs = 0, fe = 0, search_from = 0;
         if (remove) {
-            // Search again at the deletion point after every splice so adjacent
-            // duplicates (including mixed case) cannot survive a removal.
             while (find_field(name, search_from, &fs, &fe)) {
-                if (!splice(fs,
-                            wrapping_sub(range_int{fe}.template to<u32>(),
-                                         range_int{fs}.template to<u32>()),
-                            name,
-                            val,
-                            /*write_line=*/false))
-                    return false;
+                if (!splice(fs, fe - fs, name, val, false)) return false;
                 search_from = fs;
             }
             continue;
         }
         if (append) {
-            const u32 hbody =
-                wrapping_sub(range_int{conn.req_header_end}.template to<u32>(), u32{2});
-            if (!splice(hbody, 0, name, val, /*write_line=*/true)) return false;
+            const i64 hbody = range_int{conn.req_header_end}.value() - 2;
+            if (!splice(hbody, 0, name, val, true)) return false;
             continue;
         }
         if (find_field(name, 0, &fs, &fe)) {
-            if (!splice(fs,
-                        wrapping_sub(range_int{fe}.template to<u32>(),
-                                     range_int{fs}.template to<u32>()),
-                        name,
-                        val,
-                        /*write_line=*/true))
-                return false;
-            search_from = wrapping_add(range_int{fs}.template to<u32>(),
-                                       range_int{line_len}.template to<u32>());
+            if (!splice(fs, fe - fs, name, val, true)) return false;
+            search_from = fs + line_len;
         } else {
-            const u32 hbody =
-                wrapping_sub(range_int{conn.req_header_end}.template to<u32>(), u32{2});
-            if (!splice(hbody, 0, name, val, /*write_line=*/true)) return false;
-            search_from = wrapping_add(range_int{hbody}.template to<u32>(),
-                                       range_int{line_len}.template to<u32>());
+            const i64 hbody = range_int{conn.req_header_end}.value() - 2;
+            if (!splice(hbody, 0, name, val, true)) return false;
+            search_from = hbody + line_len;
         }
-        // Drop any remaining same-named fields (deletion never grows → never fails).
-        while (find_field(name, search_from, &fs, &fe))
-            splice(fs,
-                   wrapping_sub(range_int{fe}.template to<u32>(), range_int{fs}.template to<u32>()),
-                   name,
-                   val,
-                   false);
+        while (find_field(name, search_from, &fs, &fe)) {
+            if (!splice(fs, fe - fs, name, val, false)) return false;
+        }
     }
     return true;
 }

@@ -104,7 +104,7 @@ TEST(remove_header, invalid_or_conflicting_direct_ir_effects_fail_closed) {
 }
 
 TEST(remove_header, override_line_length_rejects_wide_sum_without_allocating) {
-    u32 line_len = 0;
+    i64 line_len = 0;
     CHECK(request_header_override_line_length(100u, 200u, &line_len));
     CHECK_EQ(line_len, 304u);
     CHECK(!request_header_override_line_length(UINT32_MAX, 0u, &line_len));
