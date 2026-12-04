@@ -179,8 +179,8 @@ static void rearm_recv_interest(EpollBackend::FdInterest* interest,
                                 i32 epoll_fd,
                                 u32 conn_id,
                                 IoEventType type,
-                                const i32* downstream_fd_map,
-                                const i32* upstream_fd_map,
+                                const EpollBackend::SocketFd* downstream_fd_map,
+                                const EpollBackend::SocketFd* upstream_fd_map,
                                 u32 capacity,
                                 u32 upstream_episode) {
     if (conn_id >= capacity) return;
@@ -629,7 +629,7 @@ bool EpollBackend::detach_upstream(Connection& conn, i32* detached_fd) {
 
 void EpollBackend::quarantine_upstream_episode_on_slot_release(u32 conn_id) {
     if (conn_id >= connection_capacity) return;
-    const u32 owner = active_upstream_episode[conn_id];
+    const IoUpstreamEpisode owner = active_upstream_episode[conn_id];
     if (owner != 0 && owner != kUpstreamEpisodeExhausted)
         active_upstream_episode[conn_id] = kUpstreamEpisodeExhausted;
 }

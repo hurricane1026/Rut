@@ -45,9 +45,10 @@ struct EpollBackend {
 
     // conn_id → fd mappings. Separate maps for client and upstream so that
     // proxy connections with both fds registered don't overwrite each other.
+    using SocketFd = int;  // RUT_32BIT: ABI POSIX socket descriptors are int.
     static constexpr u32 kMaxFdMap = kDefaultConnectionCapacity;
-    MappedArray<i32> downstream_fd_map;  // downstream (client) fd per conn_id
-    MappedArray<i32> upstream_fd_map;    // upstream (origin) fd per conn_id
+    MappedArray<SocketFd> downstream_fd_map;  // downstream (client) fd per conn_id
+    MappedArray<SocketFd> upstream_fd_map;    // upstream (origin) fd per conn_id
 
     // The registration set_fd_interest() last installed, per conn_id and side
     // (downstream, upstream), so an identical re-install skips epoll_ctl. A
@@ -84,8 +85,8 @@ struct EpollBackend {
     // so the lifecycle foundation can be introduced before production owners
     // start calling it. kUpstreamEpisodeExhausted is outside the 24-bit token
     // domain and is never passed to an epoll registration.
-    static constexpr u32 kUpstreamEpisodeExhausted = kInvalidUpstreamEventEpisode;
-    MappedArray<u32> active_upstream_episode;
+    static constexpr IoUpstreamEpisode kUpstreamEpisodeExhausted = kInvalidUpstreamEventEpisode;
+    MappedArray<IoUpstreamEpisode> active_upstream_episode;
 
     // Pending synthetic completion events (from immediate sends). FIXED LIFO
     // stack. Scoped producers preflight this capacity before their synchronous

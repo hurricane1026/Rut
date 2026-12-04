@@ -81,10 +81,12 @@ inline constexpr bool io_event_uses_upstream_episode(IoEventType type) {
 }
 #pragma GCC diagnostic pop
 
+using IoUpstreamEpisode = u32;  // RUT_32BIT: PROTOCOL 24-bit I/O token plus invalid sentinel.
+
 struct UpstreamEventToken {
     u32 conn_id = 0;
     IoEventType type = IoEventType::Count;
-    u32 episode = 0;
+    IoUpstreamEpisode episode = 0;
     u8 aux = 0;
 };
 
@@ -113,7 +115,7 @@ inline constexpr bool valid_upstream_event_token(const UpstreamEventToken& token
            token.episode != 0 && token.episode <= kIoUserDataMaxUpstreamEpisode;
 }
 
-inline constexpr bool valid_upstream_episode(u32 episode) {
+[[nodiscard]] inline constexpr bool valid_upstream_episode(IoUpstreamEpisode episode) {
     return episode != 0 && episode <= kIoUserDataMaxUpstreamEpisode;
 }
 
