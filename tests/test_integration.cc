@@ -118,6 +118,8 @@ void observe_send_pause(void* /*lp*/, Connection& conn, IoEvent ev) {
     g_send_pause_observed = (ev.type == IoEventType::Send && conn.recv_paused_for_send);
 }
 
+using TestSslInt = i32;  // RUT_32BIT: ABI OpenSSL SSL_write uses int arguments and results.
+
 struct ScriptedTlsState {
     i32 shutdown_calls = 0;
     i32 shutdown_first_rc = -1;
@@ -140,6 +142,11 @@ struct ScriptedTlsState {
     i32 write_second_rc = -1;
     i32 write_first_error = SSL_ERROR_WANT_READ;
     i32 write_second_error = SSL_ERROR_NONE;
+    bool write_use_third = false;
+    TestSslInt write_third_rc = -1;
+    TestSslInt write_third_error = SSL_ERROR_NONE;
+    const void* write_buffers[3]{};
+    i64 write_lengths[3]{};
 };
 
 ScriptedTlsState* g_scripted_tls = nullptr;
@@ -172,12 +179,20 @@ i32 scripted_ssl_read(SSL* /*ssl*/, void* buf, i32 len) {
     return rc;
 }
 
-i32 scripted_ssl_write(SSL* /*ssl*/, const void* /*buf*/, i32 /*len*/) {
+TestSslInt scripted_ssl_write(SSL* /*ssl*/, const void* buf, TestSslInt len) {
     if (!g_scripted_tls) return -1;
-    g_scripted_tls->write_calls++;
-    if (g_scripted_tls->write_calls == 1) {
+    const i64 index = g_scripted_tls->write_calls++;
+    if (index < 3) {
+        g_scripted_tls->write_buffers[index] = buf;
+        g_scripted_tls->write_lengths[index] = len;
+    }
+    if (index == 0) {
         g_scripted_tls->last_error = g_scripted_tls->write_first_error;
         return g_scripted_tls->write_first_rc;
+    }
+    if (index >= 2 && g_scripted_tls->write_use_third) {
+        g_scripted_tls->last_error = g_scripted_tls->write_third_error;
+        return g_scripted_tls->write_third_rc;
     }
     g_scripted_tls->last_error = g_scripted_tls->write_second_error;
     return g_scripted_tls->write_second_rc;
@@ -5269,6 +5284,75 @@ TEST(tls_state_machine, send_retry_matrix) {
     for (const auto& tc : kTlsSendRetryCases) {
         run_tls_send_retry_case(_tc, tc);
     }
+}
+
+TEST(tls_state_machine, partial_write_then_want_preserves_retry_span) {
+    int fds[2];
+    REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, fds), 0);
+    EpollBackend backend;
+    REQUIRE(backend.init(0, -1).has_value());
+    backend.downstream_fd_map[0] = fds[0];
+    TestConn tc;
+    tc.init(0, fds[0]);
+    Connection& conn = tc.conn;
+    conn.tls_active = conn.tls_handshake_complete = true;
+    conn.tls = reinterpret_cast<SSL*>(0x1);
+    ScriptedTlsState state;
+    state.write_first_rc = 2;
+    state.write_second_rc = -1;
+    state.write_second_error = SSL_ERROR_WANT_WRITE;
+    state.write_use_third = true;
+    state.write_third_rc = 2;
+    ScopedTlsHooks hooks(state);
+    static constexpr u8 kPayload[] = {'p', 'i', 'n', 'g'};
+    REQUIRE(backend.add_send_tls(conn, kPayload, sizeof(kPayload)));
+    CHECK_EQ(state.write_calls, 2);
+    CHECK_EQ(state.write_buffers[0], kPayload);
+    CHECK_EQ(state.write_lengths[0], 4);
+    CHECK_EQ(state.write_buffers[1], kPayload + 2);
+    CHECK_EQ(state.write_lengths[1], 2);
+    CHECK_EQ(backend.send_state[0].offset, 2u);
+    CHECK_EQ(backend.send_state[0].remaining, 2u);
+    IoEvent events[8];
+    REQUIRE_EQ(backend.wait(events, 8, &conn, 1), 1u);
+    CHECK_EQ(state.write_calls, 3);
+    CHECK_EQ(state.write_buffers[2], kPayload + 2);
+    CHECK_EQ(state.write_lengths[2], 2);
+    CHECK_EQ(events[0].type, IoEventType::Send);
+    CHECK_EQ(events[0].result, 4);
+    CHECK_EQ(backend.send_state[0].remaining, 0u);
+    close(fds[0]);
+    close(fds[1]);
+    backend.shutdown();
+}
+
+TEST(tls_state_machine, tls_send_rejects_unrepresentable_lengths_and_overreported_write) {
+    int fds[2];
+    REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, fds), 0);
+    EpollBackend backend;
+    REQUIRE(backend.init(0, -1).has_value());
+    TestConn tc;
+    tc.init(0, fds[0]);
+    Connection& conn = tc.conn;
+    conn.tls_active = conn.tls_handshake_complete = true;
+    conn.tls = reinterpret_cast<SSL*>(0x1);
+    ScriptedTlsState state;
+    state.write_first_rc = 5;
+    ScopedTlsHooks hooks(state);
+    static constexpr u8 kPayload[] = {'p', 'i', 'n', 'g'};
+    CHECK_FALSE(backend.add_send_tls(conn, kPayload, -1));
+    CHECK_FALSE(backend.add_send_tls(conn, kPayload, i64{INT32_MAX} + 1));
+    CHECK_EQ(state.write_calls, 0);
+    REQUIRE(backend.add_send_tls(conn, kPayload, sizeof(kPayload)));
+    CHECK_EQ(state.write_calls, 1);
+    IoEvent events[8];
+    REQUIRE_EQ(backend.wait(events, 8, &conn, 1), 1u);
+    CHECK_EQ(events[0].type, IoEventType::Send);
+    CHECK_EQ(events[0].result, -EOVERFLOW);
+    CHECK_EQ(backend.send_state[0].remaining, 0u);
+    close(fds[0]);
+    close(fds[1]);
+    backend.shutdown();
 }
 
 TEST(tls_state_machine, send_want_write_readable_wakeup_buffers_recv) {

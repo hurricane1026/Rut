@@ -31,6 +31,8 @@ const EpollTlsHooks* get_epoll_tls_hooks_for_test() __attribute__((weak));
 
 namespace {
 
+using SslWriteLength = i32;  // RUT_32BIT: ABI OpenSSL SSL_write takes an int byte count.
+
 i32 default_ssl_accept(SSL* ssl) {
     ERR_clear_error();
     return SSL_do_handshake(ssl);
@@ -928,7 +930,7 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
 
     range_int<0, __int128_t{INT32_MAX} + 1> bytes;
     if (!bytes.try_set(length)) return false;
-    const auto len = bytes.to<decltype(SendState::remaining)>();
+    const i64 len = bytes.value();
 
     auto& state = send_state[c.id];
     if (state.remaining || state.src || state.fd >= 0) return false;
@@ -936,7 +938,16 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
         if (len == 0 || buf == nullptr) return false;
         const i32 previous_fd = downstream_fd_map[c.id];
         downstream_fd_map[c.id] = c.fd;
-        state = {buf, c.fd, 0, len, IoEventType::Send, true, EPOLLOUT, 0, 0, false};
+        state = {buf,
+                 c.fd,
+                 0,
+                 bytes.to<decltype(SendState::remaining)>(),
+                 IoEventType::Send,
+                 true,
+                 EPOLLOUT,
+                 0,
+                 0,
+                 false};
         const i32 rc = set_fd_interest(fd_interest.data(),
                                        connection_capacity,
                                        epoll_fd,
@@ -960,20 +971,21 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
     // reserve the one possible completion before the first SSL_write.
     SSL* ssl = c.tls;
     const EpollTlsHooks* tls_hooks = get_tls_hooks();
-    u32 sent = 0;
-    while (sent < len) {
-        u32 remaining = 0;
-        i32 write_len = 0;
-        if (!(range_int{len} - range_int{sent}).to(&remaining) ||
-            !range_int{remaining}.to(&write_len))
+    range_int<0, __int128_t{INT32_MAX} + 1> sent;
+    while (sent.value() < len) {
+        const i64 remaining = (bytes - sent).value();
+        // SSL_write's length is an int. The logical send and completion were
+        // admitted above, so this checked conversion is at the OpenSSL ABI.
+        SslWriteLength ssl_write_length = 0;
+        if (!range_int{remaining}.to(&ssl_write_length))
             return queue_pending_completion(
                 pending_completions, pending_count, c.id, IoEventType::Send, -EOVERFLOW);
         errno = 0;
-        i32 nw = tls_hooks->ssl_write(ssl, buf + range_int{sent}.template to<i64>(), write_len);
+        const auto nw = tls_hooks->ssl_write(ssl, buf + sent.index(), ssl_write_length);
         if (nw > 0) {
             range_int<1, __int128_t{INT32_MAX} + 1> completed;
-            if (!completed.try_set(nw) ||
-                !advance_send_bytes(&sent, &remaining, completed.to<u32>()))
+            if (nw > remaining || !completed.try_set(nw) ||
+                !sent.try_set((sent + completed).value()))
                 return queue_pending_completion(
                     pending_completions, pending_count, c.id, IoEventType::Send, -EOVERFLOW);
             continue;
@@ -981,15 +993,12 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
 
         i32 ssl_err = tls_hooks->ssl_get_error(ssl, nw);
         if (ssl_err == SSL_ERROR_WANT_READ || ssl_err == SSL_ERROR_WANT_WRITE) {
-            send_state[c.id] = {
-                buf,
-                c.fd,
-                sent,
-                wrapping_sub(range_int{len}.template to<u32>(), range_int{sent}.template to<u32>()),
-                IoEventType::Send,
-                true,
-                tls_interest_for_error(ssl_err),
-                0};
+            SendState pending = {
+                buf, c.fd, 0, 0, IoEventType::Send, true, tls_interest_for_error(ssl_err), 0};
+            if (!sent.to(&pending.offset) || !range_int{remaining}.to(&pending.remaining))
+                return queue_pending_completion(
+                    pending_completions, pending_count, c.id, IoEventType::Send, -EOVERFLOW);
+            send_state[c.id] = pending;
             i32 rc = set_fd_interest(fd_interest.data(),
                                      connection_capacity,
                                      epoll_fd,
