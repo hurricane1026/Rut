@@ -4493,42 +4493,31 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
 template <typename Loop>
 void on_jit_wait_send_sent(void* lp, Connection& conn, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
-    const u32 kSendLen = conn.send_buf.len();
-    const u32 kResult = ev.result < 0 ? 0u : static_cast<u32>(ev.result);
-
-    if (ev.result < 0) {
+    const i64 kSendLen = range_int{conn.send_buf.len()}.value();
+    const i64 kResult = ev.result;
+    const i64 kProgress = range_int{conn.send_progress}.value();
+    if (kResult < 0 || kProgress > kSendLen || kResult > kSendLen - kProgress) {
         loop->close_conn(conn);
         return;
     }
-
-    if (conn.send_progress > kSendLen) {
+    const i64 kNext = kProgress + kResult;
+    if (!range_int{kNext}.to(&conn.send_progress)) {
         loop->close_conn(conn);
         return;
     }
-    if (range_int{kResult}.template to<i64>() >
-        (range_int{kSendLen}.template to<i64>() -
-         range_int{conn.send_progress}.template to<i64>())) {
-        loop->close_conn(conn);
-        return;
-    }
-    conn.send_progress = wrapping_add(range_int{conn.send_progress}.template to<u32>(),
-                                      range_int{kResult}.template to<u32>());
-
-    if (conn.send_progress < kSendLen) {
-        if (kResult == 0u) {
+    if (kNext < kSendLen) {
+        if (kResult == 0) {
             loop->close_conn(conn);
             return;
         }
-
-        const u32 kRemaining = wrapping_sub(range_int{kSendLen}.template to<u32>(),
-                                            range_int{conn.send_progress}.template to<u32>());
         conn.transition_to_sending(&on_jit_wait_send_sent<Loop>);
-        if (!client_send(loop,
-                         conn,
-                         conn.send_buf.data() + range_int{conn.send_progress}.template to<i64>(),
-                         kRemaining) &&
+        if (!client_send(loop, conn, conn.send_buf.data() + kNext, kSendLen - kNext) &&
             conn.fd >= 0)
             loop->close_conn(conn);
+        return;
+    }
+    if (!range_int{kSendLen}.to(&conn.resume_event_result)) {
+        loop->close_conn(conn);
         return;
     }
 
@@ -4537,7 +4526,6 @@ void on_jit_wait_send_sent(void* lp, Connection& conn, IoEvent ev) {
     conn.transition_to_exec_handler_wait();
     conn.recv_paused_for_send = false;
     conn.resume_event_kind = jit::YieldKind::Send;
-    conn.resume_event_result = static_cast<i32>(kSendLen);
     resume_jit_handler<Loop>(loop, conn);
 }
 
@@ -17922,7 +17910,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         body_complete = chunked_done;
     }
 
-    u32 actual_body = kInitialBodyLen;
+    i64 actual_body = range_int{kInitialBodyLen}.value();
     if (conn.resp_body_mode == BodyMode::None)
         actual_body = 0;
     else if (conn.resp_body_mode == BodyMode::ContentLength &&
@@ -17930,11 +17918,18 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         actual_body = resp.content_length;
     else if (conn.resp_body_mode == BodyMode::Chunked)
         actual_body = chunked_consumed;
-    u32 initial_send_len = wrapping_add(range_int{kHeaderLen}.template to<u32>(),
-                                        range_int{actual_body}.template to<u32>());
-
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_body;
+    if (!bounded_body.try_set(actual_body)) {
+        loop->close_conn(conn);
+        return;
+    }
+    const auto total_send = range_int{kHeaderLen} + bounded_body;
+    if (!total_send.to(&conn.upstream_send_len)) {
+        loop->close_conn(conn);
+        return;
+    }
+    const i64 initial_send_len = total_send.value();
     conn.resp_body_sent = initial_send_len;
-    conn.upstream_send_len = initial_send_len;
 
     // Response bytes are now headed to the client — past this point a timeout
     // cannot inject a 504 (the tick will close instead).
