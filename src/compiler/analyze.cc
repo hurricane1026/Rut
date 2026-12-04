@@ -13996,7 +13996,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 out.generic_protocol_indices[cpi] = locals[i].generic_protocol_indices[cpi];
             out.may_nil = locals[i].may_nil;
             out.may_error = locals[i].may_error;
-            out.is_json_encoded = locals[i].init.is_json_encoded;
+            out.is_json_encoded = !locals[i].is_mutable && locals[i].init.is_json_encoded;
             out.local_index = locals[i].ref_index;
             out.variant_index = locals[i].variant_index;
             out.shape_index = locals[i].shape_index;
@@ -19230,7 +19230,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                 stmt.span,
                 lit_str("dynamic response bodies cannot cross wait/for boundaries yet"));
         term->response_body_local_index = body->ref_index;
-        if (body->type == HirTypeKind::Json || body->init.is_json_encoded) {
+        if (body->type == HirTypeKind::Json || (!body->is_mutable && body->init.is_json_encoded)) {
             bool has_type = false;
             for (u32 i = 0; i < term->response_headers.len; ++i)
                 if (http_header_name_eq_ci(term->response_headers[i].key.ptr,

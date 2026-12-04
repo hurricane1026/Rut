@@ -39550,6 +39550,11 @@ TEST(frontend, serialized_json_body_provenance_survives_local_alias) {
     CHECK(hir->routes[0].control.direct_term.response_headers[0].key.eq(lit_str("Content-Type")));
     CHECK(hir->routes[0].control.direct_term.response_headers[0].value.eq(
         lit_str("application/json")));
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    rir.destroy();
 }
 
 TEST(frontend, serialized_json_body_explicit_content_type_wins) {
@@ -39568,6 +39573,36 @@ TEST(frontend, serialized_json_body_explicit_content_type_wins) {
     REQUIRE_EQ(term.response_headers.len, 1u);
     CHECK(term.response_headers[0].key.eq(lit_str("Content-Type")));
     CHECK(term.response_headers[0].value.eq(lit_str("text/custom")));
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    rir.destroy();
+}
+
+TEST(frontend, mutable_string_response_body_does_not_infer_json_content_type) {
+    const char* sources[] = {
+        "route GET \"/x\" { guard let encoded = json({ name: \"Ada\" }) else { return 500 } "
+        "var body = encoded body = \"plain\" return response(200, body: body) }\n",
+        "route GET \"/x\" { guard let encoded = json({ name: \"Ada\" }) else { return 500 } "
+        "var body = encoded body = \"plain\" let alias = body "
+        "return response(200, body: alias) }\n",
+    };
+    for (const char* source : sources) {
+        auto lexed = lex(lit(source));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        const auto& term = hir->routes[0].control.direct_term;
+        CHECK_EQ(term.response_headers.len, 0u);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        rir.destroy();
+    }
 }
 
 TEST(frontend, parse_empty_object_literal_as_method_call_argument) {

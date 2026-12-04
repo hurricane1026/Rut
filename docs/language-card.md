@@ -657,6 +657,10 @@ retirement. A runtime `str` body such as `req.body` is limited to one 16 KiB
 the usable body limit can be lower. HTTP/2 copies a dynamic body into
 stream-owned storage so it survives flow-control stalls. JSON construction
 keeps its separate 8 KiB limit. Dynamic `resp.body` mutation remains ⏳.
+For dynamic response headers, JSON content type is inferred from a typed `Json`
+body or an immutable encoded-string alias. Mutable `str` locals do not preserve
+JSON provenance through reassignment; add an explicit
+`Content-Type: application/json` header when a mutable string contains JSON.
 
 For HTTP/2, the current bounded `HEAD` support applies to ordinary local JIT
 `ReturnStatus` responses with a configured representation body, including

@@ -767,6 +767,10 @@ buffer, so its effective body limit can be lower. HTTP/2 copies dynamic bodies
 into stream-owned storage so they survive flow-control stalls. JSON construction
 keeps its separate 8 KiB limit; dynamic `resp.body` mutation remains a separate,
 resumable runtime feature.
+Automatic `application/json` response headers follow typed `Json` bodies and
+immutable encoded-string aliases. Mutable `str` locals do not carry that
+provenance through assignment; set `Content-Type` explicitly when a mutable
+string contains JSON.
 
 Statuses that cannot carry a representation body — `1xx`, `204`, `205`, and
 `304` — always serialize with no representation body on both the HTTP/1 and
