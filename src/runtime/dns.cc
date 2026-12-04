@@ -37,19 +37,20 @@ void put(u8* p, u16 v) {
     return (upper + range_int<'a' - 'A', 'a' - 'A' + 1>{}).to<u8>();
 }
 // Compression pointers must move backwards. Both jumps and expanded names are bounded.
-[[nodiscard]] bool name_at(const u8* p, u32 len, u32* offset, char (&out)[254]) {
-    u32 at = *offset, used = 0, jumps = 0;
-    u32 compressed_end = 0;
+[[nodiscard]] bool name_at(const u8* p, i64 len, i64* offset, char (&out)[254]) {
+    i64 at = *offset, used = 0, jumps = 0;
+    i64 compressed_end = 0;
     auto* output = reinterpret_cast<u8*>(out);
-    const auto wire_size = range_int{len};
-    for (u32 labels = 0; labels < 128; ++labels) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> wire_size;
+    if (!wire_size.try_set(len) || at < 0 || at > len) return false;
+    for (i64 labels = 0; labels < 128; ++labels) {
         if (at >= len) return false;
-        const u32 kStart = at;
+        const i64 kStart = at;
         const u8 kN = p[at++];
         if ((kN & 0xc0) == 0xc0) {
             if (at >= len || ++jumps > 16) return false;
             const auto high = bounded_remainder<64>(kN).scaled_by<256>();
-            const u32 kTarget = (high + range_int{p[at++]}).to<u32>();
+            const i64 kTarget = (high + range_int{p[at++]}).value();
             if (kTarget < 12 || kTarget >= kStart) return false;
             if (compressed_end == 0) compressed_end = at;
             at = kTarget;
@@ -62,14 +63,15 @@ void put(u8* p, u16 v) {
             return true;
         }
         const auto label = range_int{kN};
-        const auto cursor = range_int{at};
-        const auto destination = range_int{used};
+        range_int<0, __int128_t{UINT32_MAX} + 1> cursor;
+        range_int<0, sizeof(out)> destination;
+        if (!cursor.try_set(at) || !destination.try_set(used)) return false;
         const auto separator = range_int{u8{used != 0}};
         if ((cursor + label).value() > wire_size.value() ||
             (destination + label + separator).value() >= sizeof(out))
             return false;
         if (used) output[used++] = '.';
-        for (u32 i = 0; i < kN; ++i) {
+        for (i64 i = 0; i < kN; ++i) {
             const u8 kC = lower(p[at++]);
             if ((kC < 'a' || kC > 'z') && (kC < '0' || kC > '9') && kC != '-') return false;
             output[used++] = kC;
@@ -163,35 +165,40 @@ bool dns_hostname(char* name) {
     result = {};
     range_int<0, __int128_t{UINT32_MAX} + 1> bounded_length;
     if (!p || !bounded_length.try_set(length)) return DnsAnswer::Invalid;
-    const auto len = bounded_length.to<decltype(DnsQuery::size)>();
+    const auto len = bounded_length.value();
     if (len < 12 || word(p) != id || (word(p + 2) & 0xf840) != 0x8000 || word(p + 4) != 1)
         return DnsAnswer::Invalid;
-    u32 at = 12;
+    i64 at = 12;
     char question[254]{};
-    if (!name_at(p, len, &at, question) || strcmp(question, name) != 0 ||
-        (range_int{at} + range_int<4, 5>{}).value() > len || word(p + range_int{at}.index()) != 1 ||
-        word(p + (range_int{at} + range_int<2, 3>{}).index()) != 1)
+    if (!name_at(p, len, &at, question) || strcmp(question, name) != 0) return DnsAnswer::Invalid;
+    range_int<0, __int128_t{UINT32_MAX} + 1> question_at;
+    if (!question_at.try_set(at) || (question_at + range_int<4, 5>{}).value() > len ||
+        word(p + question_at.index()) != 1 ||
+        word(p + (question_at + range_int<2, 3>{}).index()) != 1)
         return DnsAnswer::Invalid;
-    at = (range_int(at) + range_int<4, 5>{}).min(range_int(len)).to<u32>();
+    at = (question_at + range_int<4, 5>{}).value();
     if (word(p + 2) & 0x0200) return DnsAnswer::Truncated;
     if (word(p + 2) & 15) return DnsAnswer::Failure;
     const u16 kAnswers = word(p + 6);
     const auto kCount = range_int(kAnswers) + range_int(word(p + 8)) + range_int(word(p + 10));
     const u32 kTotal = kCount.to<u32>();
     if (kTotal > 64) return DnsAnswer::Invalid;
+    using DnsTtlWire = u32;  // RUT_32BIT: PROTOCOL DNS resource record TTL
     struct Record {
         char owner[254]{};
-        u32 ttl = 0, data = 0;
+        DnsTtlWire ttl = 0;
+        i64 data = 0;
         u16 type = 0, size = 0;
     };
     Record records[64]{};
     for (u32 i = 0; i < kTotal; ++i) {
         auto& r = records[i];
         if (!name_at(p, len, &at, r.owner)) return DnsAnswer::Invalid;
-        const auto cursor = range_int{at};
+        range_int<0, __int128_t{UINT32_MAX} + 1> cursor;
+        if (!cursor.try_set(at)) return DnsAnswer::Invalid;
         const auto data = cursor + range_int<10, 11>{};
         if (data.value() > len) return DnsAnswer::Invalid;
-        r.data = data.min(range_int(len)).to<u32>();
+        r.data = data.value();
         const u8* const fields = p + cursor.index();
         r.type = word(fields + 2) == 1 ? word(fields) : 0;
         r.ttl = number(fields + 4);
@@ -199,7 +206,7 @@ bool dns_hostname(char* name) {
         r.size = word(fields + 8);
         const auto end = data + range_int(r.size);
         if (end.value() > len) return DnsAnswer::Invalid;
-        at = end.min(range_int(len)).to<u32>();
+        at = end.value();
     }
     if (at != len) return DnsAnswer::Invalid;
     if (!copy_dns_name(result.canonical, name)) return DnsAnswer::Invalid;
@@ -212,7 +219,7 @@ bool dns_hostname(char* name) {
             if (r.type == 1) {
                 if (r.size != 4) return DnsAnswer::Invalid;
                 u32 address = 0;
-                memcpy(&address, p + range_int{r.data}.index(), 4);
+                memcpy(&address, p + r.data, 4);
                 bool duplicate = false;
                 for (u32 j = 0; j < result.count; ++j) duplicate |= result.addresses[j] == address;
                 if (!duplicate) {
@@ -227,9 +234,11 @@ bool dns_hostname(char* name) {
                 }
                 if (r.ttl < result.ttl) result.ttl = r.ttl;
             } else if (r.type == 5) {
-                u32 pos = r.data;
+                i64 pos = r.data;
                 char candidate[254]{};
-                const auto end = range_int{r.data} + range_int{r.size};
+                range_int<0, __int128_t{UINT32_MAX} + 1> record_data;
+                if (!record_data.try_set(r.data)) return DnsAnswer::Invalid;
+                const auto end = record_data + range_int{r.size};
                 if (!name_at(p, len, &pos, candidate) || pos != end.value() ||
                     !dns_hostname(candidate) || (alias && strcmp(candidate, target) != 0))
                     return DnsAnswer::Invalid;
