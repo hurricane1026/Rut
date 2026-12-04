@@ -1560,8 +1560,8 @@ inline bool build_redirect_response(const Connection& conn,
                                     const RouteConfig& config,
                                     u16 policy_id,
                                     u8* out,
-                                    u32 out_cap,
-                                    u32* out_len);
+                                    i64 out_cap,
+                                    i64* out_len);
 inline bool stage_redirect_response(Connection& conn, const RouteConfig& config, u16 policy_id);
 enum class RequestPolicyBodyState : u8 { Invalid, Complete, Waiting };
 RequestPolicyBodyState inspect_request_policy_body(const Connection& conn, u16 policy_id);
@@ -15568,9 +15568,9 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
 [[nodiscard]] inline bool redirect_origin_request_valid(const Connection& conn,
                                                         bool require_listener_port_match,
                                                         ParsedRequest* out_req,
-                                                        u32* out_target_start,
-                                                        u32* out_path_len,
-                                                        u32* out_query_len,
+                                                        i64* out_target_start,
+                                                        i64* out_path_len,
+                                                        i64* out_query_len,
                                                         RedirectAuthorityView* out_authority) {
     if (out_req == nullptr || out_target_start == nullptr || out_path_len == nullptr ||
         out_query_len == nullptr || out_authority == nullptr || conn.recv_slice == nullptr ||
@@ -15586,7 +15586,7 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
         out_req->chunked || out_req->upgrade || out_req->has_upgrade_header)
         return false;
     const i64 target_len = out_req->path.len.value();
-    u32 target_start;
+    i64 target_start;
     if (!byte_span_offset_within(conn.recv_buf.data(),
                                  conn.recv_buf.len(),
                                  out_req->path.ptr,
@@ -15635,13 +15635,11 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
         if (c == '#' || c < 0x21 || c == 0x7f) return false;
     }
     if (path_len == 0) return false;
-    u32 physical_path_len, physical_query_len;
-    if (!range_int{path_len}.to(&physical_path_len) ||
-        !range_int{target_len - path_len}.to(&physical_query_len))
-        return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_target, bounded_path;
+    if (!bounded_target.try_set(target_len) || !bounded_path.try_set(path_len)) return false;
     *out_target_start = target_start;
-    *out_path_len = physical_path_len;
-    *out_query_len = physical_query_len;
+    *out_path_len = bounded_path.value();
+    *out_query_len = (bounded_target - bounded_path).value();
     return true;
 }
 
@@ -15649,21 +15647,23 @@ inline bool build_redirect_response(const Connection& conn,
                                     const RouteConfig& config,
                                     u16 policy_id,
                                     u8* out,
-                                    u32 out_cap,
-                                    u32* out_len) {
+                                    i64 out_cap,
+                                    i64* out_len) {
     if (out_len == nullptr) return false;
     *out_len = 0;
-    if (out == nullptr || conn.tls_active || !conn.listener_context.valid() ||
+    if (out == nullptr || out_cap < 0 || conn.tls_active || !conn.listener_context.valid() ||
         conn.listener_context.transport != ListenerTransport::Cleartext ||
         !config.redirect_policy_id_is_valid(policy_id))
         return false;
+    range_int<1, __int128_t{kMaxRedirectPolicies} + 1> checked_policy_id;
+    if (!checked_policy_id.try_set(policy_id)) return false;
     const auto& policy =
-        config.redirect_policies[wrapping_sub(range_int{policy_id}.template to<u32>(), u32{1})];
+        config.redirect_policies[(checked_policy_id - range_constant<1>()).index()];
     if (!redirect_policy_spec_valid(policy)) return false;
     const bool legacy_profile = policy.authority == RedirectPolicyAuthority::RequestHost;
 
     ParsedRequest req{};
-    u32 target_start = 0, path_len = 0, query_len = 0;
+    i64 target_start = 0, path_len = 0, query_len = 0;
     RedirectAuthorityView authority{};
     if (!redirect_origin_request_valid(
             conn, legacy_profile, &req, &target_start, &path_len, &query_len, &authority))
@@ -15673,95 +15673,99 @@ inline bool build_redirect_response(const Connection& conn,
                       static_cast<char>('0' + (policy.status_code / 10) % 10),
                       static_cast<char>('0' + policy.status_code % 10)};
     char date[32];
-    char body_len[10];
-    char actual_port[10];
-    u32 reason_len = 0;
-    u32 server_len = 0;
-    u32 content_type_len = 0;
-    u32 target_path_len = 0;
-    u32 body_bytes = 0;
-    if (!range_int(policy.reason.len.value()).to(&reason_len) ||
-        !range_int(policy.server.len.value()).to(&server_len) ||
-        !range_int(policy.content_type.len.value()).to(&content_type_len) ||
-        !range_int(policy.target_path.len.value()).to(&target_path_len) ||
-        !range_int(policy.body.len.value()).to(&body_bytes))
-        return false;
-    const u32 date_len = strict_response_date(date, realtime_us());
-    const u32 body_len_digits = strict_response_dec(body_len, body_bytes);
-    const u32 actual_port_digits =
-        legacy_profile ? strict_response_dec(actual_port, conn.listener_context.port) : 0;
-    if (date_len == 0 || (legacy_profile && actual_port_digits == 0)) return false;
+    char body_scratch[kFormatIntegerBufferSize];
+    char port_scratch[kFormatIntegerBufferSize];
+    const Str body_digits = format_integer(policy.body.len.value(), body_scratch);
+    const Str port_digits = format_integer(conn.listener_context.port, port_scratch);
+    const i64 date_len = strict_response_date(date, realtime_us());
+    if (date_len == 0) return false;
 
     const Str location_authority = legacy_profile ? authority.value : policy.static_authority;
-    u32 location_authority_len = 0;
-    if (!range_int(location_authority.len.value()).to(&location_authority_len)) return false;
     const bool append_listener_port = legacy_profile && !authority.has_port;
-    const u32 location_query_len = legacy_profile ? query_len : 0;
+    const i64 location_query_len = legacy_profile ? query_len : 0;
     static constexpr char kLocationPrefix[] = "\r\nLocation: http://";
     static constexpr char kLegacyTail[] = "\r\nConnection: close\r\n\r\n";
     static constexpr char kFixedLocationPrefix[] = "\r\nConnection: close\r\nLocation: http://";
     static constexpr char kFixedTail[] = "\r\n\r\n";
     constexpr i64 kCommonBytes =
-        sizeof("HTTP/1.1 000 \r\nServer: \r\nDate: \r\nContent-Type: \r\nContent-Length: ") - 1;
-    constexpr u32 kLegacyBytes =
-        kCommonBytes +
-        range_int<(sizeof(kLocationPrefix) + sizeof(kLegacyTail)),
-                  __int128_t{(sizeof(kLocationPrefix) + sizeof(kLegacyTail))} + 1>{}
-            .template to<i64>() -
-        2;
-    constexpr u32 kFixedBytes =
-        kCommonBytes +
-        range_int<(sizeof(kFixedLocationPrefix) + sizeof(kFixedTail)),
-                  __int128_t{(sizeof(kFixedLocationPrefix) + sizeof(kFixedTail))} + 1>{}
-            .template to<i64>() -
-        2;
-    const u32 kFixedLength = legacy_profile ? kLegacyBytes : kFixedBytes;
-    const u32 kPortDigits = append_listener_port ? actual_port_digits : 0;
-    const u8 kPortColon = append_listener_port ? 1 : 0;
-    const auto required =
-        range_int(kFixedLength) + range_int(reason_len) + range_int(server_len) +
-        range_int(date_len) + range_int(content_type_len) + range_int(body_len_digits) +
-        range_int(location_authority_len) + range_int(kPortColon) + range_int(kPortDigits) +
-        range_int(target_path_len) + range_int(location_query_len) + range_int(body_bytes);
+        range_constant<
+            sizeof("HTTP/1.1 000 \r\nServer: \r\nDate: \r\nContent-Type: \r\nContent-Length: ") -
+            1>()
+            .value();
+    constexpr i64 kLegacyBytes = kCommonBytes +
+                                 range_constant<sizeof(kLocationPrefix) - 1>().value() +
+                                 range_constant<sizeof(kLegacyTail) - 1>().value();
+    constexpr i64 kFixedBytes = kCommonBytes +
+                                range_constant<sizeof(kFixedLocationPrefix) - 1>().value() +
+                                range_constant<sizeof(kFixedTail) - 1>().value();
+    range_int<0, __int128_t{kMaxRedirectReasonLen} + 1> reason_len;
+    range_int<0, __int128_t{kMaxRedirectServerLen} + 1> server_len;
+    range_int<0, __int128_t{kMaxRedirectContentTypeLen} + 1> content_type_len;
+    range_int<0, __int128_t{kMaxRedirectTargetPathLen} + 1> target_path_len;
+    range_int<0, __int128_t{kMaxRedirectBodyLen} + 1> body_bytes;
+    range_int<0, 256> authority_len;
+    range_int<0, __int128_t{UINT32_MAX} + 1> query_bytes;
+    range_int<0, 30> date_bytes;
+    range_int<0, __int128_t{kFormatIntegerBufferSize} + 1> body_digit_count;
+    range_int<0, __int128_t{kFormatIntegerBufferSize} + 1> port_digit_count;
+    if (!reason_len.try_set(policy.reason.len.value()) ||
+        !server_len.try_set(policy.server.len.value()) ||
+        !content_type_len.try_set(policy.content_type.len.value()) ||
+        !target_path_len.try_set(policy.target_path.len.value()) ||
+        !body_bytes.try_set(policy.body.len.value()) ||
+        !authority_len.try_set(location_authority.len.value()) ||
+        !query_bytes.try_set(location_query_len) || !date_bytes.try_set(date_len) ||
+        !body_digit_count.try_set(body_digits.len.value()) ||
+        !port_digit_count.try_set(append_listener_port ? port_digits.len.value() : 0))
+        return false;
+    range_int<0, kLegacyBytes + kFixedBytes + 1> fixed_bytes;
+    range_int<0, 2> port_colon;
+    if (!fixed_bytes.try_set(legacy_profile ? kLegacyBytes : kFixedBytes) ||
+        !port_colon.try_set(append_listener_port ? 1 : 0))
+        return false;
+    auto required = fixed_bytes + reason_len + server_len + date_bytes + content_type_len +
+                    body_digit_count + authority_len + port_colon + port_digit_count +
+                    target_path_len + query_bytes + body_bytes;
     if (required.value() > out_cap) return false;
 
-    u32 pos = 0;
-    auto put = [&](const void* data, u32 len) {
-        if (range_int{len}.template to<i64>() >
-            range_int{out_cap}.template to<i64>() - range_int{pos}.template to<i64>())
+    decltype(required) pos{};
+    auto put = [&](const void* data, auto count) {
+        auto next = pos;
+        if (!next.try_set((pos + count).value()) || next.value() > required.value() ||
+            (count.value() != 0 && data == nullptr))
             return false;
-        if (len != 0) __builtin_memcpy(out + range_int{pos}.template to<i64>(), data, len);
-        pos = wrapping_add(range_int{pos}.template to<u32>(), range_int{len}.template to<u32>());
+        if (count.value() != 0) __builtin_memcpy(out + pos.index(), data, count.to_u64());
+        pos = next;
         return true;
     };
-    auto put_lit = [&](const char* value) {
-        return put(value, static_cast<u32>(__builtin_strlen(value)));
+    auto put_lit = [&]<size_t N>(const char (&value)[N]) {
+        return put(value, range_constant<N - 1>());
     };
-    if (!put_lit("HTTP/1.1 ") || !put(status, 3) || !put_lit(" ") ||
+    range_int<0, __int128_t{UINT32_MAX} + 1> target_offset, path_offset;
+    if (!target_offset.try_set(target_start) || !path_offset.try_set(path_len)) return false;
+    if (!put_lit("HTTP/1.1 ") || !put(status, range_constant<3>()) || !put_lit(" ") ||
         !put(policy.reason.ptr, reason_len) || !put_lit("\r\nServer: ") ||
-        !put(policy.server.ptr, server_len) || !put_lit("\r\nDate: ") || !put(date, date_len) ||
+        !put(policy.server.ptr, server_len) || !put_lit("\r\nDate: ") || !put(date, date_bytes) ||
         !put_lit("\r\nContent-Type: ") || !put(policy.content_type.ptr, content_type_len) ||
-        !put_lit("\r\nContent-Length: ") || !put(body_len, body_len_digits) ||
-        !(legacy_profile ? put(kLocationPrefix, sizeof(kLocationPrefix) - 1)
-                         : put(kFixedLocationPrefix, sizeof(kFixedLocationPrefix) - 1)) ||
-        !put(location_authority.ptr, location_authority_len) ||
-        (append_listener_port && (!put_lit(":") || !put(actual_port, actual_port_digits))) ||
+        !put_lit("\r\nContent-Length: ") || !put(body_digits.ptr, body_digit_count) ||
+        !(legacy_profile ? put_lit(kLocationPrefix) : put_lit(kFixedLocationPrefix)) ||
+        !put(location_authority.ptr, authority_len) ||
+        (append_listener_port && (!put_lit(":") || !put(port_digits.ptr, port_digit_count))) ||
         !put(policy.target_path.ptr, target_path_len) ||
-        !put(conn.recv_buf.data() + (range_int{target_start} + range_int{path_len}).index(),
-             location_query_len) ||
-        !(legacy_profile ? put(kLegacyTail, sizeof(kLegacyTail) - 1)
-                         : put(kFixedTail, sizeof(kFixedTail) - 1)) ||
+        !put(conn.recv_buf.data() + (target_offset + path_offset).index(), query_bytes) ||
+        !(legacy_profile ? put_lit(kLegacyTail) : put_lit(kFixedTail)) ||
         !put(policy.body.ptr, body_bytes))
         return false;
-    *out_len = pos;
+    *out_len = pos.value();
     return true;
 }
 
 inline bool stage_redirect_response(Connection& conn, const RouteConfig& config, u16 policy_id) {
     u8 scratch[SlicePool::kSliceSize];
-    const u32 cap =
-        conn.send_buf.capacity() < sizeof(scratch) ? conn.send_buf.capacity() : sizeof(scratch);
-    u32 len = 0;
+    const i64 cap = conn.send_buf.capacity() < range_constant<sizeof(scratch)>().value()
+                        ? conn.send_buf.capacity()
+                        : range_constant<sizeof(scratch)>().value();
+    i64 len = 0;
     if (!build_redirect_response(conn, config, policy_id, scratch, cap, &len)) return false;
     conn.send_buf.reset();
     return conn.send_buf.write(scratch, len) == len;

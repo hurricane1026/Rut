@@ -980,7 +980,7 @@ static bool configure_deferred_preflight_test_route(RouteConfig& config) {
 
 // Date is the sole dynamic field in the pinned redirect wire vector. Keep the
 // comparison byte-exact everywhere else, including framing and body bytes.
-static bool normalize_redirect_date(u8* data, u32 len) {
+static bool normalize_redirect_date(u8* data, i64 len) {
     static constexpr char kDatePrefix[] = "\r\nDate: ";
     constexpr u32 kDatePrefixLen = sizeof(kDatePrefix) - 1;
     constexpr u32 kDateLen = 29;  // IMF-fixdate
@@ -7320,7 +7320,7 @@ TEST(redirect, h1_serializer_preserves_query_and_actual_authority) {
                    request_len);
         capture_request_metadata(*conn);
         u8 output[4096]{};
-        u32 output_len = 0;
+        i64 output_len = 0;
         CHECK(build_redirect_response(*conn, cfg, 1, output, sizeof(output), &output_len));
         CHECK(normalize_redirect_date(output, output_len));
         const std::string expected = expected_redirect_wire(locations[i]);
@@ -7358,7 +7358,7 @@ TEST(redirect, h1_fixed_serializer_owns_authority_discards_query_and_orders_head
             conn->send_buf.write(reinterpret_cast<const u8*>(sentinel), sizeof(sentinel) - 1),
             sizeof(sentinel) - 1);
         u8 output[4096]{};
-        u32 output_len = 0;
+        i64 output_len = 0;
         REQUIRE(build_redirect_response(*conn, cfg, 1, output, sizeof(output), &output_len));
         REQUIRE(normalize_redirect_date(output, output_len));
         CHECK_EQ(output_len, static_cast<u32>(expected.size()));
@@ -7366,7 +7366,7 @@ TEST(redirect, h1_fixed_serializer_owns_authority_discards_query_and_orders_head
         CHECK_FALSE(buf_has(output, output_len, "redirect.example:8080"));
         CHECK_FALSE(buf_has(output, output_len, "?x=1"));
 
-        u32 short_len = 999;
+        i64 short_len = 999;
         CHECK_FALSE(build_redirect_response(*conn, cfg, 1, output, output_len - 1, &short_len));
         CHECK_EQ(short_len, 0u);
         CHECK_EQ(conn->send_buf.len(), static_cast<u32>(sizeof(sentinel) - 1));
@@ -7405,7 +7405,7 @@ TEST(redirect, h1_fixed_302_wire_dispatch_errors_and_h2_rejection_are_bounded) {
                 conn->send_buf.write(reinterpret_cast<const u8*>(sentinel), sizeof(sentinel) - 1),
                 sizeof(sentinel) - 1);
             u8 output[4096]{};
-            u32 output_len = 0;
+            i64 output_len = 0;
             REQUIRE(build_redirect_response(*conn, cfg, 1, output, sizeof(output), &output_len));
             REQUIRE(normalize_redirect_date(output, output_len));
             CHECK_EQ(output_len, 342u);
@@ -7418,7 +7418,7 @@ TEST(redirect, h1_fixed_302_wire_dispatch_errors_and_h2_rejection_are_bounded) {
                           output_len,
                           "Connection: close\r\nLocation: http://redirect.example/new\r\n"));
 
-            u32 short_len = 999;
+            i64 short_len = 999;
             CHECK_FALSE(build_redirect_response(*conn, cfg, 1, output, output_len - 1, &short_len));
             CHECK_EQ(short_len, 0u);
             CHECK_EQ(conn->send_buf.len(), static_cast<u32>(sizeof(sentinel) - 1));
@@ -7540,7 +7540,7 @@ TEST(redirect, h1_serializer_rejects_ambiguous_input_atomically) {
                    sizeof(request) - 1);
         capture_request_metadata(*conn);
         u8 output[4096]{};
-        u32 output_len = 123;
+        i64 output_len = 123;
         CHECK_FALSE(build_redirect_response(*conn, cfg, 1, output, sizeof(output), &output_len));
         CHECK_EQ(output_len, 0u);
         loop.free_conn(*conn);
@@ -7574,7 +7574,7 @@ TEST(redirect, h1_serializer_rejects_ambiguous_input_atomically) {
                        request_len);
             capture_request_metadata(*conn);
             u8 output[4096]{};
-            u32 output_len = 123;
+            i64 output_len = 123;
             CHECK_FALSE(build_redirect_response(
                 *conn, cfg, policy_id, output, sizeof(output), &output_len));
             CHECK_EQ(output_len, 0u);
@@ -7604,12 +7604,19 @@ TEST(redirect, h1_serializer_capacity_and_policy_fail_closed) {
                sizeof(sentinel) - 1);
 
     u8 output[4096]{};
-    u32 output_len = 0;
+    i64 output_len = 0;
     REQUIRE(build_redirect_response(*conn, cfg, 1, output, sizeof(output), &output_len));
     CHECK_GT(output_len, 0u);
-    u32 short_len = 999;
+    i64 exact_len = 0;
+    CHECK(build_redirect_response(*conn, cfg, 1, output, output_len, &exact_len));
+    CHECK_EQ(exact_len, output_len);
+    i64 short_len = 999;
+    CHECK_FALSE(build_redirect_response(*conn, cfg, 1, output, -1, &short_len));
+    CHECK_EQ(short_len, 0);
+    __builtin_memset(output, 0xa5, sizeof(output));
     CHECK_FALSE(build_redirect_response(*conn, cfg, 1, output, output_len - 1, &short_len));
     CHECK_EQ(short_len, 0u);
+    for (u8 byte : output) CHECK_EQ(byte, 0xa5);
     CHECK_EQ(conn->send_buf.len(), static_cast<u32>(sizeof(sentinel) - 1));
     CHECK_EQ(__builtin_memcmp(conn->send_buf.data(), sentinel, sizeof(sentinel) - 1), 0);
     CHECK_FALSE(build_redirect_response(*conn, cfg, 0, output, sizeof(output), &short_len));
