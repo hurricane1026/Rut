@@ -18047,22 +18047,9 @@ static FrontendResult<HirExpr> build_guard_cond_from_analyzed(const HirExpr& ana
         const auto state = known_value_state(analyzed, locals, local_count, 0);
         const auto fold_known_state = [&](bool available) -> FrontendResult<HirExpr> {
             cond.bool_value = available;
-            // A cached known-available source is represented by BoundValue:
-            // retain its producer once before the constant condition, while
-            // the narrowed local reads that same carrier. This also keeps an
-            // unused binding from dropping a checked initializer entirely.
-            if (available && analyzed.kind == HirExprKind::BoundValue && analyzed.lhs != nullptr) {
-                if (!route->exprs.push(cond))
-                    return frontend_error(FrontendError::OutOfMemory, span);
-                HirExpr* body = &route->exprs[route->exprs.len - 1];
-                HirExpr ordered = cond;
-                ordered.kind = HirExprKind::LetIn;
-                ordered.lhs = analyzed.lhs;
-                ordered.rhs = body;
-                ordered.args.len = 0;
-                ordered.field_inits.len = 0;
-                return ordered;
-            }
+            // A cached BoundValue is owned by finish_message_initializer in
+            // the function-body path; do not wrap its producer again here.
+            if (analyzed.kind == HirExprKind::BoundValue) return cond;
             // The narrowed local owns an ordinary available initializer. Do not
             // replay it in the condition. A known missing value has no success
             // local, so retain its ordered initializer on the failure path.
