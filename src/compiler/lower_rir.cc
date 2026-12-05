@@ -3988,6 +3988,10 @@ static FrontendResult<rir::ValueId> materialize_local_init(
                                          mir.structs[local.init.error_struct_index].fields.len,
                                          {local.span.line, local.span.col});
                 if (!custom_error) return frontend_error(FrontendError::OutOfMemory, local.span);
+                auto custom_payload =
+                    b.emit_opt_wrap(custom_error.value(), {local.span.line, local.span.col});
+                if (!custom_payload) return frontend_error(FrontendError::OutOfMemory, local.span);
+                payload = custom_payload.value();
                 auto extracted_err = b.emit_struct_field(custom_error.value(),
                                                          error_field_name(),
                                                          err_info->error_type,
