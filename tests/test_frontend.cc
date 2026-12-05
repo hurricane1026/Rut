@@ -12620,6 +12620,29 @@ route GET "/users" {
     CHECK(hir->imports[0].same_package);
 }
 
+TEST(frontend, namespace_alias_import_for_integer_struct_fields_is_supported) {
+    const std::string dir = "/tmp/rut_import_integer_struct_frontend";
+    std::filesystem::create_directories(dir);
+    {
+        std::ofstream out(dir + "/types.rut", std::ios::binary);
+        out << "struct Budget { retries: u8 total: u64 }\n";
+    }
+    const auto src = R"rut(
+import * as types from "types.rut"
+route GET "/" {
+    let b = types.Budget(retries: 1, total: 18446744073709551615)
+    if b.retries == 1 { return 200 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap_with_path(ast.value(), dir + "/main.rut");
+    REQUIRE(hir);
+    std::filesystem::remove_all(dir);
+}
+
 TEST(frontend, parse_return_response_with_headers) {
     // Headers dict carries through parser → HIR → MIR → RIR:
     // intern_response_headers writes one set into rir::Module's flat

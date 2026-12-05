@@ -3075,19 +3075,6 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 };
                 return resolve_array(resolve_array, fl.iter_expr, 0);
             };
-            auto iter_array_order_start = [&](const HirForLoop& fl) {
-                auto resolve_start = [&](auto&& self, const HirExpr& expr, i64 depth) -> i64 {
-                    if (depth > source_route.locals.len + HirRoute::kMaxLocals)
-                        return expr.span.start;
-                    if (expr.kind != HirExprKind::LocalRef) return expr.span.start;
-                    for (i64 li = 0; li < source_route.locals.len; li++) {
-                        const auto& local = source_route.locals[li];
-                        if (local.ref_index == expr.local_index) return local.span.start;
-                    }
-                    return expr.span.start;
-                };
-                return resolve_start(resolve_start, fl.iter_expr, 0);
-            };
             struct RouteStep {
                 enum class Kind : u8 {
                     Guard,
@@ -3144,7 +3131,6 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             FixedVec<IterSlot, kMaxLoopIterSlots> iter_slots{};
             u32 route_step_seq = 0;
             MirValue array_local_values[HirRoute::kMaxLocals][HirExpr::kMaxArgs]{};
-            i64 array_local_lengths[HirRoute::kMaxLocals]{};
             bool array_local_ready[HirRoute::kMaxLocals]{};
             auto set_step_ctx = [&](RouteStep* step,
                                     const ForLoopCtx& ctx) -> FrontendResult<void> {
@@ -3469,7 +3455,6 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 const auto& local = source_route.locals[li];
                 if (local.type != HirTypeKind::Array || local.init.kind != HirExprKind::ArrayLit)
                     continue;
-                array_local_lengths[li] = local.init.args.len;
                 array_local_ready[li] = true;
                 for (i64 ai = 0; ai < local.init.args.len; ai++) {
                     auto elem = mir_value(*local.init.args[ai], module, &fn);
