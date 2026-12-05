@@ -21353,12 +21353,14 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 }
                 carrier.shape_index = init->shape_index;
                 carrier.init = init.value();
-                const i64 carrier_index = loop.body.locals.len;
+                range_int<0, range_constant<HirForLoopBody::kMaxLocals>().value()> carrier_index;
+                if (!carrier_index.try_set(loop.body.locals.len))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
                 if (!route->locals.push(carrier) || !loop.body.locals.push(carrier))
                     return frontend_error(FrontendError::TooManyItems, bstmt.span);
                 HirForLoopBody::Step carrier_step{};
                 carrier_step.kind = HirForLoopBody::Step::Kind::Let;
-                carrier_step.index = static_cast<decltype(carrier_step.index)>(carrier_index);
+                carrier_step.index = carrier_index.to<decltype(carrier_step.index)>();
                 carrier_step.span = bstmt.span;
                 if (!loop.body.steps.push(carrier_step))
                     return frontend_error(FrontendError::TooManyItems, bstmt.span);
@@ -21562,12 +21564,14 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 carrier.error_variant_index = bound_expr.error_variant_index;
                 carrier.shape_index = bound_expr.shape_index;
                 carrier.init = bound_expr;
-                const i64 carrier_index = loop.body.locals.len;
+                range_int<0, range_constant<HirForLoopBody::kMaxLocals>().value()> carrier_index;
+                if (!carrier_index.try_set(loop.body.locals.len))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
                 if (!route->locals.push(carrier) || !loop.body.locals.push(carrier))
                     return frontend_error(FrontendError::TooManyItems, bstmt.span);
                 HirForLoopBody::Step carrier_step{};
                 carrier_step.kind = HirForLoopBody::Step::Kind::Let;
-                carrier_step.index = static_cast<decltype(carrier_step.index)>(carrier_index);
+                carrier_step.index = carrier_index.to<decltype(carrier_step.index)>();
                 carrier_step.span = bstmt.span;
                 if (!loop.body.steps.push(carrier_step))
                     return frontend_error(FrontendError::TooManyItems, bstmt.span);
