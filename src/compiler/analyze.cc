@@ -21460,6 +21460,57 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             route->timer_loop_stmt_ok = false;
             route->timer_operation_expr = nullptr;
             if (!init) return core::make_unexpected(init.error());
+            if (is_range_loop && init->type == HirTypeKind::Tuple) {
+                const HirExpr original_init = init.value();
+                HirLocal carrier{};
+                carrier.span = bstmt.span;
+                carrier.ref_index =
+                    next_local_ref_index(route, route->locals.data, route->locals.len);
+                carrier.type = original_init.type;
+                carrier.generic_index = original_init.generic_index;
+                carrier.associated_name = original_init.associated_name;
+                carrier.generic_has_error_constraint = original_init.generic_has_error_constraint;
+                carrier.generic_has_eq_constraint = original_init.generic_has_eq_constraint;
+                carrier.generic_has_ord_constraint = original_init.generic_has_ord_constraint;
+                carrier.generic_protocol_index = original_init.generic_protocol_index;
+                carrier.generic_protocol_count = original_init.generic_protocol_count;
+                for (i64 cpi = 0; cpi < carrier.generic_protocol_count; cpi++)
+                    carrier.generic_protocol_indices[cpi] =
+                        original_init.generic_protocol_indices[cpi];
+                carrier.may_nil = original_init.may_nil;
+                carrier.may_error = original_init.may_error;
+                carrier.variant_index = original_init.variant_index;
+                carrier.struct_index = original_init.struct_index;
+                carrier.tuple_len = original_init.tuple_len;
+                for (i64 ti = 0; ti < carrier.tuple_len; ti++) {
+                    carrier.tuple_types[ti] = original_init.tuple_types[ti];
+                    carrier.tuple_variant_indices[ti] = original_init.tuple_variant_indices[ti];
+                    carrier.tuple_struct_indices[ti] = original_init.tuple_struct_indices[ti];
+                }
+                carrier.error_struct_index = original_init.error_struct_index;
+                carrier.error_variant_index = original_init.error_variant_index;
+                carrier.shape_index = original_init.shape_index;
+                carrier.init = original_init;
+                range_int<0, range_constant<HirForLoopBody::kMaxLocals>().value()> carrier_index;
+                if (!carrier_index.try_set(loop.body.locals.len))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                if (!route->locals.push(carrier) || !loop.body.locals.push(carrier))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                HirForLoopBody::Step carrier_step{};
+                carrier_step.kind = HirForLoopBody::Step::Kind::Let;
+                carrier_step.index = carrier_index.to<decltype(carrier_step.index)>();
+                carrier_step.span = bstmt.span;
+                if (!loop.body.steps.push(carrier_step))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                HirExpr carrier_ref = original_init;
+                carrier_ref.kind = HirExprKind::LocalRef;
+                carrier_ref.local_index = carrier.ref_index;
+                carrier_ref.lhs = nullptr;
+                carrier_ref.rhs = nullptr;
+                carrier_ref.args.len = 0;
+                carrier_ref.field_inits.len = 0;
+                init.value() = carrier_ref;
+            }
             const bool timer_effect = init->kind == HirExprKind::TimerSchedule ||
                                       init->kind == HirExprKind::TimerHandleCancel ||
                                       init->kind == HirExprKind::TimerHandleReschedule;

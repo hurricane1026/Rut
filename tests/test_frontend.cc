@@ -778,6 +778,48 @@ TEST(frontend, range_guard_allocating_initializer_materializes_once) {
     rir.destroy();
 }
 
+TEST(frontend, range_named_tuple_reads_use_iteration_snapshot) {
+    const auto source =
+        lit("route GET \"/\" { var n = 0 for i in 0..<1 { let pair = (n, 2) n = 1 "
+            "n = pair.0 } if n == 0 { return 200 } else { return 401 } }\n");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, range_named_tuple_projection_materializes_clock_once) {
+    const auto source =
+        lit("route GET \"/\" { for i in 0..<1 { let pair = (time.nowMicros(), 2) "
+            "guard pair.0 > 0 else { continue } } return 200 }\n");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    i64 clock_reads = 0;
+    const auto& fn = rir.module.functions[0];
+    for (i64 bi = 0; bi < fn.block_count; bi++)
+        for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ii++)
+            if (fn.blocks[bi].insts[ii].op == rir::Opcode::TimeNowMicros) ++clock_reads;
+    CHECK_EQ(clock_reads, 1);
+    rir.destroy();
+}
+
 TEST(frontend, assignment_resolves_the_nearest_guard_let_binding) {
     const char* source =
         "route GET \"/\" { var x = req.header(\"X\") "

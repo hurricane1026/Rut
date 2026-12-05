@@ -35550,6 +35550,15 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             let observed = count
             if observed == 1 { return 200 } else { return 400 }
         }
+        route GET "/named_tuple_snapshot" {
+            var n = 0
+            for i in 0..<1 {
+                let pair = (n, 2)
+                n = 1
+                n = pair.0
+            }
+            if n == 0 { return 200 } else { return 400 }
+        }
     )";
 
     auto lexed = lex(lit(kSource));
@@ -35581,6 +35590,8 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         auto ordered_bind_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_5"));
         auto bind_after_loop_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_6"));
         auto mixed_loop_bind_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_7"));
+        auto named_tuple_snapshot_fn =
+            reinterpret_cast<HandlerFn>(engine.lookup("handler_route_8"));
         REQUIRE(sum_fn);
         REQUIRE(closed_fn);
         REQUIRE(rules_fn);
@@ -35589,6 +35600,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         REQUIRE(ordered_bind_fn);
         REQUIRE(bind_after_loop_fn);
         REQUIRE(mixed_loop_bind_fn);
+        REQUIRE(named_tuple_snapshot_fn);
 
         auto conn = std::make_unique<ConnectionBase>();
         SlicePool pool;
@@ -35664,6 +35676,15 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
                                                           reinterpret_cast<const u8*>(req_mixed),
                                                           strlen(req_mixed),
                                                           nullptr))
+                     .status_code,
+                 200u);
+        const char* req_named_tuple = "GET /named_tuple_snapshot HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(
+                     named_tuple_snapshot_fn(conn.get(),
+                                             nullptr,
+                                             reinterpret_cast<const u8*>(req_named_tuple),
+                                             strlen(req_named_tuple),
+                                             nullptr))
                      .status_code,
                  200u);
 
