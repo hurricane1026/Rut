@@ -15241,8 +15241,8 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         out.error_struct_index = rhs->error_struct_index;
         out.error_variant_index = rhs->error_variant_index;
         out.is_eager_fallback = true;
-        if (integer_bits(out.type) && out.type != HirTypeKind::I32 && out.type != HirTypeKind::Int &&
-            out.may_error)
+        if (integer_bits(out.type) && out.type != HirTypeKind::I32 &&
+            out.type != HirTypeKind::Int && out.may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
         return out;
     }
