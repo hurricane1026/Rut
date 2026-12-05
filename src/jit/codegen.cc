@@ -4524,9 +4524,10 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         fields[0] = c.i32_ty;
         fields[1] = c.ptr_ty;
         fields[2] = c.i32_ty;
-        fields[3] = c.i32_ty;
-        fields[4] = c.i32_ty;
-        u32 field_count = 5;
+        fields[3] = c.i64_ty;
+        fields[4] = c.i64_ty;
+        using CallFrameFieldIndex = u32;  // RUT_32BIT: ABI generated frame-field index.
+        CallFrameFieldIndex field_count = 5;
         for (u32 vi = 0; vi < fn.value_count; ++vi) {
             if (c.call_frame_fields[vi] == 0) continue;
             if (field_count == 1027) return false;

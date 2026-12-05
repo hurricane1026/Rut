@@ -334,7 +334,7 @@ route POST "/param/:id" {
                 assert len(received) == before + 2, received
                 assert received[-2][2] != received[-1][2], received[-2:]
                 assert received[-2][2] == b'input', received[-2]
-                assert b'accepted:' in received[-1][2], received[-1]
+                assert received[-1][2] == b'accepted:input', received[-1]
                 before = len(received)
                 assert request('/budget')[0] == 204
                 assert len(received) == before + 16, received

@@ -10022,7 +10022,7 @@ TEST(helpers, http_call_budget_caps_semantic_invocations_per_request) {
     u8 present = 0;
     const char* output = nullptr;
     i64 length = 0;
-    for (u32 i = 0; i < 16; ++i) {
+    for (i64 i = 0; i < 16; ++i) {
         CHECK_EQ(rut_helper_http_call(&conn,
                                       "invalid",
                                       7,

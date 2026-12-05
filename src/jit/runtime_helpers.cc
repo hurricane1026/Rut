@@ -655,7 +655,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(void* connection,
                 (!arena.current && !arena.init(arena.backend.pool)) ||
                 arena.space_used() > (range_int<262144, 262145>{} - result_size).to_u64())
                 return 0;
-            void* raw_storage = arena.alloc(result_size.to<u32>());
+            void* raw_storage = arena.alloc(result_size);
             if (!raw_storage) return 0;
             __builtin_memcpy(raw_storage, result.ptr, result_size.to_u64());
             *has = 1;
