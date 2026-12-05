@@ -104,6 +104,7 @@ enum class AstStmtKind : u8 {
     // of the current iteration (`continue`). Neither exits the route.
     Break,
     Continue,
+    Assign,
 };
 
 enum class WaitEventKind : u8 {
@@ -221,6 +222,8 @@ enum class AstExprKind : u8 {
     BytesLit,
     // Read-only Bytes subscript: lhs is the receiver, rhs is the index.
     Subscript,
+    // Integer range `start..<end` (bool_value == false) or `start...end` (bool_value == true).
+    Range,
 };
 
 struct AstTypeRef {
@@ -292,6 +295,7 @@ struct AstStatement {
     Str ws_subprotocol{};  // raw literal; null means omitted
     Span ws_subprotocol_span{};
     bool is_const = false;
+    bool is_mutable = false;
     bool has_type = false;
     AstTypeRef type{};
     AstExpr expr{};
@@ -370,7 +374,8 @@ struct AstStatement {
     AstStatement* then_stmt = nullptr;
     AstStatement* else_stmt = nullptr;
     static constexpr u32 kMaxBlockStatements = 8;
-    FixedVec<AstStatement*, kMaxBlockStatements> block_stmts;
+    static constexpr i64 kMaxBlockStatementsCap = 32;
+    FixedVec<AstStatement*, kMaxBlockStatementsCap> block_stmts;
     static constexpr u32 kMaxMatchArms = 8;
     struct MatchArm {
         Span span{};
@@ -416,10 +421,11 @@ struct AstUpstreamDecl {
     //      so existing single-address readers are unchanged. Mutually
     //      exclusive with host_lit/port_lit (the parser rejects mixing).
     static constexpr u32 kMaxBackends = 8;
+    static constexpr i64 kMaxBackendsCap = 32;
     u32 failover_count = 0;
-    Str failover_lits[kMaxBackends]{};
+    Str failover_lits[kMaxBackendsCap]{};
     u32 backend_count = 0;  // 0 → single-address form via host_lit/port_lit
-    Str backend_lits[kMaxBackends]{};
+    Str backend_lits[kMaxBackendsCap]{};
     u8 minimum_healthy_weight_percent = 0;
     u8 connect_attempts = 3;
     u8 connect_timeout_seconds = 0;  // 0 retains the global timeout.
@@ -427,7 +433,7 @@ struct AstUpstreamDecl {
     u8 response_body_idle_timeout_seconds = 0;
     u8 write_timeout_seconds = 0;
     u32 weight_count = 0;
-    u16 backend_weights[kMaxBackends]{};
+    u16 backend_weights[kMaxBackendsCap]{};
 
     //   D. `{ ..., health_check: { path: "/healthz", interval: 5s, status: 200 } }`
     //      → hc_enabled = true. path/interval are required when the block is
@@ -494,7 +500,8 @@ struct AstStructDecl {
     Str name{};
     FixedVec<Str, kMaxTypeParams> type_params;
     static constexpr u32 kMaxFields = 8;
-    FixedVec<FieldDecl, kMaxFields> fields;
+    static constexpr i64 kMaxFieldsCap = 32;
+    FixedVec<FieldDecl, kMaxFieldsCap> fields;
 };
 
 struct AstVariantDecl {
@@ -662,12 +669,13 @@ struct AstRouteDecl {
     // its final return. Keep a little headroom above that established header
     // limit so statement capacity does not become the accidental lower cap.
     static constexpr u32 kMaxStatements = 20;
+    static constexpr i64 kMaxStatementsCap = 64;
     // Statements live in AstFile::stmt_pool (alloc_stmt) — storing them
     // inline made sizeof(AstItem) ~485KB (AstStatement is ~23KB) and the
     // recursive-descent parser's by-value AstItem frames overflowed the 8MB
     // stack under gcc 16 Debug. Same treatment the AstTimerDecl comment
     // already prescribed for large inline statement storage.
-    FixedVec<AstStatement*, kMaxStatements> statements;
+    FixedVec<AstStatement*, kMaxStatementsCap> statements;
     static constexpr u32 kMaxDecorators = 8;
     FixedVec<AstDecorator, kMaxDecorators> decorators;
     static constexpr u32 kMaxChains = 4;
@@ -708,7 +716,7 @@ struct AstTimerDecl {
     // Body statements live in AstFile::stmt_pool (alloc_stmt), same as
     // AstRouteDecl — storing AstStatement inline here overflowed the parser's
     // per-item stack frames on the recursive-import path (see AstRouteDecl).
-    FixedVec<AstStatement*, AstRouteDecl::kMaxStatements> statements;
+    FixedVec<AstStatement*, AstRouteDecl::kMaxStatementsCap> statements;
     // `shard: N` restricts automatic dispatch and manual admission to shard N.
     // -1 permits every shard; manual callbacks still require explicit scheduling.
     i32 shard = -1;
@@ -743,20 +751,57 @@ struct AstItem {
     AstTimerDecl timer{};
 };
 
+struct AstLimits {
+    i64 max_items = 256;
+    i64 max_expr_pool = 4096;
+    i64 max_stmt_pool = 4096;
+    i64 max_type_pool = 256;
+    i64 max_route_statements = 20;
+    i64 max_block_statements = 8;
+    i64 max_upstream_backends = 8;
+    i64 max_struct_fields = 8;
+};
+
+[[nodiscard]] inline AstLimits& mutable_global_ast_limits() {
+    static AstLimits limits{};
+    return limits;
+}
+
+[[nodiscard]] inline AstLimits global_ast_limits() {
+    return mutable_global_ast_limits();
+}
+
+inline void set_global_ast_limits(AstLimits limits) {
+    if (limits.max_items == 0) limits.max_items = 256;
+    if (limits.max_expr_pool == 0) limits.max_expr_pool = 4096;
+    if (limits.max_stmt_pool == 0) limits.max_stmt_pool = 4096;
+    if (limits.max_type_pool == 0) limits.max_type_pool = 256;
+    if (limits.max_route_statements == 0) limits.max_route_statements = 20;
+    if (limits.max_block_statements == 0) limits.max_block_statements = 8;
+    if (limits.max_upstream_backends == 0) limits.max_upstream_backends = 8;
+    if (limits.max_struct_fields == 0) limits.max_struct_fields = 8;
+    mutable_global_ast_limits() = limits;
+}
+
 struct AstFile {
     // Imported client modules are merged into one AST; Redis pipeline helpers
     // plus online-session helpers now exceed the old 128-item ceiling.
     static constexpr u32 kMaxItems = 256;
+    static constexpr i64 kMaxItemsCap = 512;
     // Match-arm patterns moved into this pool alongside sub-expressions; sized
     // so pooled patterns cannot regress capacity for files that previously
     // stored them inline (512 fully-loaded match statements at kMaxMatchArms).
     static constexpr u32 kMaxExprPool = 4096;
+    static constexpr i64 kMaxExprPoolCap = 8192;
     // Route statements moved out of AstRouteDecl into this pool; sized to keep
     // the pre-pool capacity of kMaxItems routes at kMaxStatements each (2560)
     // plus nested block bodies. AstFile is heap-only (parse_file_heap), so the
     // pools cost heap, not stack.
     static constexpr u32 kMaxStmtPool = 4096;
+    static constexpr i64 kMaxStmtPoolCap = 8192;
     static constexpr u32 kMaxTypePool = 256;
+    static constexpr i64 kMaxTypePoolCap = 512;
+    AstLimits limits{};
     static constexpr u32 kFailurePolicyBodyPoolBytes =
         kMaxForwardFailurePolicies * kMaxFailurePolicyBodyLen;
     static constexpr u32 kStrictLocalResponseBodyPoolBytes = kMaxStrictLocalResponsePolicyBytes;
@@ -764,10 +809,10 @@ struct AstFile {
     // Each literal has the existing 4 KiB bound; identical byte sequences share entries.
     static constexpr u32 kResponseBodyPoolBytes = kMaxItems * kMaxStrictLocalResponseBodyLen;
     static constexpr u32 kRedirectPolicyBodyPoolBytes = kMaxRedirectPolicies * kMaxRedirectBodyLen;
-    FixedVec<AstItem, kMaxItems> items;
-    FixedVec<AstExpr, kMaxExprPool> expr_pool;
-    FixedVec<AstStatement, kMaxStmtPool> stmt_pool;
-    FixedVec<AstTypeRef, kMaxTypePool> type_pool;
+    FixedVec<AstItem, kMaxItemsCap> items;
+    FixedVec<AstExpr, kMaxExprPoolCap> expr_pool;
+    FixedVec<AstStatement, kMaxStmtPoolCap> stmt_pool;
+    FixedVec<AstTypeRef, kMaxTypePoolCap> type_pool;
     FixedVec<ForwardResponsePolicySpec, kMaxResponsePolicies> response_policies;
     FixedVec<ForwardFailurePolicySpec, kMaxForwardFailurePolicies> failure_policies;
     FixedVec<u8, kFailurePolicyBodyPoolBytes> failure_policy_body_pool;
@@ -786,7 +831,7 @@ struct AstFile {
     // Bounded index of distinct decoded response bodies so repeated identical
     // byte literals (e.g. the same body in many if/match branches) share one
     // pool entry instead of exhausting the pool.
-    FixedVec<ResponseBodyEntry, kMaxStmtPool> response_body_entries;
+    FixedVec<ResponseBodyEntry, kMaxStmtPoolCap> response_body_entries;
     FixedVec<RedirectPolicySpec, kMaxRedirectPolicies> redirect_policies;
     FixedVec<u8, kRedirectPolicyBodyPoolBytes> redirect_policy_body_pool;
     bool has_package_decl = false;
@@ -795,7 +840,8 @@ struct AstFile {
 
     AstFile() = default;
     AstFile(const AstFile& other)
-        : items(other.items),
+        : limits(other.limits),
+          items(other.items),
           expr_pool(other.expr_pool),
           stmt_pool(other.stmt_pool),
           type_pool(other.type_pool),
@@ -817,6 +863,7 @@ struct AstFile {
     }
     AstFile& operator=(const AstFile& other) {
         if (this == &other) return *this;
+        limits = other.limits;
         items = other.items;
         expr_pool = other.expr_pool;
         stmt_pool = other.stmt_pool;

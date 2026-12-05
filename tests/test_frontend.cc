@@ -668,6 +668,251 @@ TEST(frontend, dynamic_timer_control_flow_and_admission_fields_verify) {
     }
 }
 
+TEST(frontend, mutable_timer_binding_survives_predecessor_state_restore) {
+    const char* source =
+        "timer tick, after: 60s { return 204 } route POST \"/\" { var n = 0 "
+        "guard req.header(\"X-Allow\") == \"yes\" else { return 403 } "
+        "let h = tick.schedule(after: 25ms) let done = h.cancel() "
+        "if done { return 200 } else { return 400 } }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, timer_rejects_request_reads_in_assignment_and_range_bounds) {
+    const char* sources[] = {
+        "timer tick, every: 1s { var value = \"\" value = req.path return 204 }",
+        "timer tick, every: 1s { for i in 0..<req.headerCount(\"X\") { let x = i } "
+        "return 204 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir);
+        CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+        CHECK(hir.error().detail.eq(
+            lit("timers run outside a request; req access and forward are not available "
+                "in a timer body")));
+    }
+    auto fixed_bound_tokens =
+        lex(lit("timer tick, every: 1s { for i in 0..<2 { let x = i } return 204 }"));
+    REQUIRE(fixed_bound_tokens);
+    auto fixed_bound_ast = parse_file_heap(fixed_bound_tokens.value());
+    REQUIRE(fixed_bound_ast);
+    CHECK(analyze_file_heap(fixed_bound_ast.value()));
+}
+
+TEST(frontend, static_array_loop_assignment_is_rejected_until_lowered) {
+    const char* source =
+        "route GET \"/\" { var acc = 0 for i in [1, 2] { acc = acc + i } return 200 }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE_FALSE(hir);
+    CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+    CHECK(
+        hir.error().detail.eq(lit("static array for-loop bodies do not support var assignments")));
+}
+
+TEST(frontend, range_loop_without_reachable_backedge_is_rejected) {
+    const char* sources[] = {
+        "route GET \"/\" { for i in 0..<1 { if i == 0 { return 403 } else { break } } "
+        "return 200 }",
+        "route GET \"/\" { for i in 0..<1 { if i == 0 { break } else { break } } return 200 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE_FALSE(mir);
+        CHECK_EQ(mir.error().code, FrontendError::UnsupportedSyntax);
+        CHECK(mir.error().detail.eq(lit("range-loop body must have a reachable backedge")));
+    }
+}
+
+TEST(frontend, bounded_loop_reuses_unchanged_mutable_local_phi_input) {
+    const char* source =
+        "route GET \"/\" { var n = 3 var acc = 0 "
+        "for i in 0..<n { acc = acc + 1 } "
+        "var later = acc "
+        "if later == 3 { return 200 } else { return 400 } }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, bounded_loop_uses_actual_rir_preheader_after_expression_split) {
+    const char* source =
+        "func prefix(s: str) -> str => \"hi\" + s\n"
+        "route GET \"/\" { var x = req.header(\"X\") "
+        "x = req.header(\"X\") | prefix(_) "
+        "for i in 0..<2 { x = req.header(\"X\") } return 200 }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, optional_mutable_assignment_is_wrapped_before_rir_lowering) {
+    const char* source =
+        "route GET \"/\" { var header = req.header(\"X\") header = \"yes\" "
+        "if header == \"yes\" { return 200 } else { return 400 } }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, error_carrier_assignment_preserves_guarded_value) {
+    const char* sources[] = {
+        "func maybe(ok: bool) -> i32 { if ok { 1 } else { error(.timeout) } } "
+        "route GET \"/\" { var x = maybe(req.http11) x = 3 guard let y = x else { return 400 } "
+        "if y == 3 { return 200 } else { return 401 } }",
+        "func maybe(ok: bool) -> i32 { if ok { 1 } else { error(.timeout) } } "
+        "route GET \"/\" { var x = maybe(req.http11) for i in 0..<1 { x = 3 } "
+        "guard let y = x else { return 400 } if y == 3 { return 200 } else { return 401 } }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+}
+
+TEST(frontend, range_guard_allocating_initializer_materializes_once) {
+    const auto source =
+        lit("route GET \"/\" { for i in 0..<2 { guard let encoded = json({ n: i }) else { "
+            "continue } } return 200 }\n");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    i64 json_ops = 0;
+    const auto& fn = rir.module.functions[0];
+    for (i64 bi = 0; bi < fn.block_count; bi++)
+        for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ii++)
+            if (fn.blocks[bi].insts[ii].op == rir::Opcode::JsonOp) ++json_ops;
+    // One JSON construction sequence has four bounded JsonOp instructions;
+    // the guard condition and successful ValueOf must share it.
+    CHECK_EQ(json_ops, 4);
+    rir.destroy();
+}
+
+TEST(frontend, range_named_tuple_reads_use_iteration_snapshot) {
+    const auto source =
+        lit("route GET \"/\" { var n = 0 for i in 0..<1 { let pair = (n, 2) n = 1 "
+            "n = pair.0 } if n == 0 { return 200 } else { return 401 } }\n");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, range_named_tuple_projection_materializes_clock_once) {
+    const auto source =
+        lit("route GET \"/\" { for i in 0..<1 { let pair = (time.nowMicros(), 2) "
+            "guard pair.0 > 0 else { continue } } return 200 }\n");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    i64 clock_reads = 0;
+    const auto& fn = rir.module.functions[0];
+    for (i64 bi = 0; bi < fn.block_count; bi++)
+        for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ii++)
+            if (fn.blocks[bi].insts[ii].op == rir::Opcode::TimeNowMicros) ++clock_reads;
+    CHECK_EQ(clock_reads, 1);
+    rir.destroy();
+}
+
+TEST(frontend, assignment_resolves_the_nearest_guard_let_binding) {
+    const char* source =
+        "route GET \"/\" { var x = req.header(\"X\") "
+        "guard let x else { return 400 } x = \"new\" return 200 }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE_FALSE(hir);
+    CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+    CHECK(hir.error().detail.eq(lit("cannot assign to immutable 'let' binding")));
+}
+
 TEST(frontend, dynamic_timer_wait_preserves_scalar_locals_and_separate_slots) {
     const char* sources[] = {
         "timer tick, after: 60s { return 204 } route POST \"/\" { "
@@ -12638,6 +12883,21 @@ TEST(frontend, analyze_records_wait_in_hir_route) {
     CHECK_EQ(hir->routes[0].waits[0].ms, 1000);
 }
 
+TEST(frontend, wait_route_rejects_var_assignment_before_wait) {
+    const char* source =
+        "route GET \"/sleep\" { var value = \"before\" value = \"after\" "
+        "wait(1) if value == \"after\" { return 200 } else { return 400 } }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE_FALSE(mir);
+    CHECK_EQ(mir.error().code, FrontendError::UnsupportedSyntax);
+}
+
 TEST(frontend, analyze_wait_any_statement_lowers_to_any_wait_and_if_control) {
     const char* src =
         "route GET \"/x\" { wait any { downstream.recv() => { return 204 } timer(250) => { "
@@ -14309,6 +14569,32 @@ TEST(frontend, websocket_http_guard_binding_cannot_be_captured_by_message_handle
     auto ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     CHECK_FALSE(analyze_file_heap(ast.value()));
+}
+
+TEST(frontend, websocket_message_handler_rejects_mutable_capture) {
+    const char* src =
+        "upstream ws\nroute GET \"/ws\" { var allowed = true allowed = false "
+        "return websocket(ws) { message in if allowed { message.forward() } else { message.drop() "
+        "} } }\n";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE_FALSE(hir);
+    CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+}
+
+TEST(frontend, websocket_message_handler_ignores_unrelated_mutable_local) {
+    const char* src =
+        "upstream ws\nroute GET \"/ws\" { var unused = true "
+        "return websocket(ws) { message in message.forward() } }\n";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
 }
 
 TEST(frontend, websocket_http_guard_limit_remains_eight) {
@@ -20246,6 +20532,19 @@ TEST(frontend, if_const_rejects_runtime_condition) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
+}
+
+TEST(frontend, if_const_does_not_fold_a_mutable_local_initializer) {
+    const char* src =
+        "route GET \"/users\" { var flag = true flag = false "
+        "if const flag { return 200 } else { return 500 } }";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE_FALSE(hir);
+    CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
 }
 TEST(frontend, match_const_selects_variant_case_without_checking_other_arms) {
     const char* src =
@@ -39449,6 +39748,11 @@ TEST(frontend, serialized_json_body_provenance_survives_local_alias) {
     CHECK(hir->routes[0].control.direct_term.response_headers[0].key.eq(lit_str("Content-Type")));
     CHECK(hir->routes[0].control.direct_term.response_headers[0].value.eq(
         lit_str("application/json")));
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    rir.destroy();
 }
 
 TEST(frontend, serialized_json_body_explicit_content_type_wins) {
@@ -39467,6 +39771,36 @@ TEST(frontend, serialized_json_body_explicit_content_type_wins) {
     REQUIRE_EQ(term.response_headers.len, 1u);
     CHECK(term.response_headers[0].key.eq(lit_str("Content-Type")));
     CHECK(term.response_headers[0].value.eq(lit_str("text/custom")));
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    rir.destroy();
+}
+
+TEST(frontend, mutable_string_response_body_does_not_infer_json_content_type) {
+    const char* sources[] = {
+        "route GET \"/x\" { guard let encoded = json({ name: \"Ada\" }) else { return 500 } "
+        "var body = encoded body = \"plain\" return response(200, body: body) }\n",
+        "route GET \"/x\" { guard let encoded = json({ name: \"Ada\" }) else { return 500 } "
+        "var body = encoded body = \"plain\" let alias = body "
+        "return response(200, body: alias) }\n",
+    };
+    for (const char* source : sources) {
+        auto lexed = lex(lit(source));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        const auto& term = hir->routes[0].control.direct_term;
+        CHECK_EQ(term.response_headers.len, 0u);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        rir.destroy();
+    }
 }
 
 TEST(frontend, parse_empty_object_literal_as_method_call_argument) {
@@ -49247,6 +49581,31 @@ route GET "/" {
     CHECK(analyze_file_heap(ast.value()));
 }
 
+TEST(frontend, static_auth_configuration_rejects_mutable_aliases) {
+    const char* sources[] = {
+        R"rut(route GET "/" { var registry = "{\"version\":1,\"consumers\":[],\"credentials\":[]}" let identity = consumerAuthenticate(req.authorization.or(""), registry, "bearer") return 204 })rut",
+        R"rut(route GET "/" { var method = "bearer" let identity = consumerAuthenticate(req.authorization.or(""), "{\"version\":1,\"consumers\":[],\"credentials\":[]}", method) return 204 })rut",
+        R"rut(route GET "/" { var policy = "{}" let claims = jwtVerifyRs256("t", policy) return 200 })rut",
+        R"rut(route GET "/" { var policy = "{}" let claims = jwtVerifyEs256("t", policy) return 200 })rut",
+    };
+    const Str details[] = {
+        lit("Consumer registry must be compile-time configuration"),
+        lit("Consumer method must be compile-time configuration"),
+        lit("RS256 policy must be compile-time configuration"),
+        lit("ES256 policy must be compile-time configuration"),
+    };
+    for (i64 i = 0; i < range_constant<4>(); ++i) {
+        auto tokens = lex(lit(sources[i]));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir);
+        CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+        CHECK(hir.error().detail.eq(details[i]));
+    }
+}
+
 TEST(frontend, consumer_query_configuration_and_name_resolve_through_helpers) {
     const char* source = R"rut(func check(_ registry: str, _ field: str) {
     let snapshot = registry
@@ -50604,6 +50963,8 @@ TEST(frontend, analyze_tuple_destructuring_in_for_loop) {
         "return 200 }\n",
         "route GET \"/x\" { for n in [1] { let (code, tag) = (200, \"ok\") "
         "guard code == 200 else { return 403 } } return 200 }\n",
+        "route GET \"/x\" { for i in 0..<1 { let (stamp, n) = (time.nowMicros(), 0) "
+        "guard n == 0 else { return 403 } guard stamp > 0 else { return 404 } } return 200 }\n",
     };
     for (const char* src : sources) {
         auto lexed = lex(lit(src));
@@ -50676,33 +51037,68 @@ TEST(frontend, analyze_tuple_destructuring_let) {
     }
 }
 
+TEST(frontend, named_tuple_rejects_mutable_capture_and_accepts_immutable_capture) {
+    const char* mutable_source =
+        "route GET \"/x\" { var value = 1 let pair = (value, 2) return 200 }\n";
+    auto mutable_tokens = lex(lit(mutable_source));
+    REQUIRE(mutable_tokens);
+    auto mutable_ast = parse_file_heap(mutable_tokens.value());
+    REQUIRE(mutable_ast);
+    auto mutable_hir = analyze_file_heap(mutable_ast.value());
+    REQUIRE_FALSE(mutable_hir);
+    CHECK_EQ(mutable_hir.error().code, FrontendError::UnsupportedSyntax);
+    CHECK(mutable_hir.error().detail.eq(lit("named tuple binding cannot capture mutable locals")));
+
+    const char* immutable_source =
+        "route GET \"/x\" { var value = 1 let snapshot = value "
+        "let pair = (snapshot, 2) "
+        "let (first, second) = pair guard first == 1 else { return 400 } "
+        "guard second == 2 else { return 401 } return 200 }\n";
+    auto immutable_tokens = lex(lit(immutable_source));
+    REQUIRE(immutable_tokens);
+    auto immutable_ast = parse_file_heap(immutable_tokens.value());
+    REQUIRE(immutable_ast);
+    auto immutable_hir = analyze_file_heap(immutable_ast.value());
+    REQUIRE(immutable_hir);
+    auto mir = build_mir_heap(immutable_hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    rir.destroy();
+}
+
 TEST(frontend, mir_materializes_tuple_destructuring_carrier_once) {
     // The carrier local must be materialized once and read per slot; a
     // duplicated lowering would sample the clock twice.
-    const auto source =
-        lit("route GET \"/x\" { let (stamp, n) = (time.nowMicros(), 0) "
-            "guard n == 0 else { return 400 } guard stamp > 0 else { return 401 } "
-            "return 200 }\n");
-    auto tokens = lex(source);
-    REQUIRE(tokens);
-    auto ast = parse_file_heap(tokens.value());
-    REQUIRE(ast);
-    auto hir = analyze_file_heap(ast.value());
-    REQUIRE(hir);
-    auto mir = build_mir_heap(hir.value());
-    REQUIRE(mir);
-    FrontendRirModule rir{};
-    auto lowered = lower_to_rir(mir.value(), rir);
-    REQUIRE(lowered);
-    u32 clock_reads = 0;
-    const auto& fn = rir.module.functions[0];
-    for (u32 bi = 0; bi < fn.block_count; bi++) {
-        for (u32 ii = 0; ii < fn.blocks[bi].inst_count; ii++) {
-            if (fn.blocks[bi].insts[ii].op == rir::Opcode::TimeNowMicros) clock_reads++;
+    const char* sources[] = {
+        "route GET \"/x\" { let (stamp, n) = (time.nowMicros(), 0) "
+        "guard n == 0 else { return 400 } guard stamp > 0 else { return 401 } "
+        "return 200 }\n",
+        "route GET \"/x\" { for i in 0..<1 { let (stamp, n) = (time.nowMicros(), 0) "
+        "guard n == 0 else { return 400 } guard stamp > 0 else { return 401 } } "
+        "return 200 }\n",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        i64 clock_reads = 0;
+        const auto& fn = rir.module.functions[0];
+        for (i64 bi = 0; bi < fn.block_count; bi++) {
+            for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ii++) {
+                if (fn.blocks[bi].insts[ii].op == rir::Opcode::TimeNowMicros) clock_reads++;
+            }
         }
+        CHECK_EQ(clock_reads, 1u);
+        rir.destroy();
     }
-    CHECK_EQ(clock_reads, 1u);
-    rir.destroy();
 }
 
 TEST(frontend, analyze_rejects_invalid_tuple_destructuring) {
@@ -51845,4 +52241,100 @@ TEST(frontend, upstream_health_probe_tls_identity) {
         REQUIRE(parsed);
         CHECK_FALSE(analyze_file_heap(parsed.value()));
     }
+}
+
+TEST(frontend, configurable_ast_limits_and_var_range_loops) {
+    // Route with 25 statements fails under default AstLimits (20) and succeeds at 32.
+    std::string many_stmts = "route GET \"/many\" {\n";
+    for (int i = 0; i < 24; ++i) {
+        many_stmts += "    let v" + std::to_string(i) + " = " + std::to_string(i) + "\n";
+    }
+    many_stmts += "    return 200\n}\n";
+    auto many_lexed = lex(lit(many_stmts.c_str()));
+    REQUIRE(many_lexed);
+    auto default_parsed = parse_file(many_lexed.value());
+    CHECK_FALSE(default_parsed);
+    AstLimits custom_limits{};
+    custom_limits.max_route_statements = 32;
+    auto custom_parsed = parse_file(many_lexed.value(), custom_limits);
+    REQUIRE(custom_parsed);
+    delete custom_parsed.value();
+
+    // Top-level var is rejected.
+    auto top_var = lex(lit("var g = 0\nroute GET \"/\" { return 200 }\n"));
+    REQUIRE(top_var);
+    CHECK_FALSE(parse_file(top_var.value()));
+
+    // Assigning to immutable let is rejected.
+    auto assign_let = lex(lit("route GET \"/\" { let x = 1\nx = 2\nreturn 200 }\n"));
+    REQUIRE(assign_let);
+    auto assign_let_ast = parse_file_heap(assign_let.value());
+    REQUIRE(assign_let_ast);
+    CHECK_FALSE(analyze_file_heap(assign_let_ast.value()));
+
+    // Nested range loop is rejected.
+    auto nested =
+        lex(lit("route GET \"/\" {\n"
+                "    for i in 0..<3 {\n"
+                "        for j in 0..<2 { return 200 }\n"
+                "    }\n"
+                "    return 200\n"
+                "}\n"));
+    REQUIRE(nested);
+    auto nested_ast = parse_file_heap(nested.value());
+    REQUIRE(nested_ast);
+    CHECK_FALSE(analyze_file_heap(nested_ast.value()));
+
+    // Valid var + bounded range loop compiles and verifies.
+    auto valid =
+        lex(lit("route GET \"/\" {\n"
+                "    var total = 0\n"
+                "    for i in 0..<5 {\n"
+                "        total = total + i\n"
+                "    }\n"
+                "    if total == 10 { return 200 } else { return 400 }\n"
+                "}\n"));
+    REQUIRE(valid);
+    auto valid_ast = parse_file_heap(valid.value());
+    REQUIRE(valid_ast);
+    auto hir = analyze_file_heap(valid_ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto verification = rir::verify_module(rir.module);
+    CHECK(verification.ok);
+    rir.destroy();
+}
+
+TEST(frontend, configured_upstream_backend_limit_cannot_exceed_ast_storage) {
+    std::string source = "upstream api { backends: [";
+    for (int i = 0; i < 9; ++i) {
+        if (i != 0) source += ", ";
+        source += "\"127.0.0.1:" + std::to_string(9001 + i) + "\"";
+    }
+    source += "] }\nroute GET \"/\" { return 200 }\n";
+
+    auto tokens = lex(lit(source.c_str()));
+    REQUIRE(tokens);
+    AstLimits limits{};
+    limits.max_upstream_backends = 64;
+    auto parsed = parse_file(tokens.value(), limits);
+    REQUIRE_FALSE(parsed);
+    CHECK_EQ(parsed.error().code, FrontendError::TooManyItems);
+}
+
+TEST(frontend, range_loop_match_is_rejected_instead_of_dropped) {
+    const char* source =
+        "route GET \"/\" { for i in 0..<3 { match i { 0 => return 200 _ => return 400 } } "
+        "return 500 }\n";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE_FALSE(hir);
+    CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+    CHECK(hir.error().detail.eq(lit("range-loop bodies do not support match statements")));
 }

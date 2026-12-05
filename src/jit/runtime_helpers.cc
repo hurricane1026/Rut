@@ -34,6 +34,7 @@
 #include "rut/runtime/http_tokens.h"
 #include "rut/runtime/jwt_claims.h"
 #include "rut/runtime/jwt_hs256.h"
+#include "rut/runtime/mapped_array.h"
 #include "rut/runtime/net_client.h"
 #include "rut/runtime/oauth_introspection.h"
 #include "rut/runtime/parse_integer.h"
@@ -3881,9 +3882,31 @@ extern "C" void rut_helper_json(void* conn,
         op != static_cast<u32>(json::Op::ConsumerAuthenticateForm) &&
         op != static_cast<u32>(json::Op::ConsumerAuthenticateMtls))
         return;
+    const json::Limits limits = json::global_limits();
     thread_local json::Document document;
-    char bytes[json::kMaxBytes];
-    json::Writer writer{bytes};
+    MappedArray<json::Node> custom_nodes;
+    MappedArray<char> custom_scratch;
+    MappedArray<char> custom_other;
+    MappedArray<char> custom_out;
+    char default_bytes[json::kMaxBytes];
+    char* out_ptr_buf = default_bytes;
+    i64 out_cap = json::kMaxBytes;
+    if (limits.max_bytes > json::kMaxBytes || limits.max_nodes > json::kMaxNodes ||
+        limits.max_depth > json::kMaxDepth) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> node_count, byte_count;
+        if (!node_count.try_set(limits.max_nodes) || !byte_count.try_set(limits.max_bytes)) return;
+        if (!custom_nodes.init(node_count.to<decltype(custom_nodes.size())>())) return;
+        if (!custom_scratch.init(byte_count.to<decltype(custom_scratch.size())>())) return;
+        if (!custom_other.init(byte_count.to<decltype(custom_other.size())>())) return;
+        if (!custom_out.init(byte_count.to<decltype(custom_out.size())>())) return;
+        document.configure(limits, custom_nodes.data(), custom_scratch.data(), custom_other.data());
+        out_ptr_buf = custom_out.data();
+        out_cap = limits.max_bytes;
+    } else {
+        document.configure(limits, nullptr, nullptr, nullptr);
+        out_cap = limits.max_bytes;
+    }
+    json::Writer writer{out_ptr_buf, out_cap};
     Str view{};
     i64 scalar = 0;
     const auto operation = static_cast<json::Op>(op);
@@ -4025,7 +4048,7 @@ extern "C" void rut_helper_json(void* conn,
     // Edits must not publish a document that exceeds the parser's depth/node
     // budget after inserting an independently valid subtree.
     if (view.ptr == nullptr && operation != json::Op::AsString &&
-        !document.parse({bytes, writer.len}))
+        !document.parse({out_ptr_buf, writer.len}))
         return;
     if (view.ptr == nullptr) {
         if (arena == nullptr && conn != nullptr) {
@@ -4036,15 +4059,23 @@ extern "C" void rut_helper_json(void* conn,
         }
         if (arena == nullptr) return;
         // A request cannot retain unbounded intermediate JSON results.
-        range_int<0, 262145> writer_size;
-        if (!writer_size.try_set(writer.len) || arena->space_used() > 262144 - writer_size.to_u64())
-            return;
+        constexpr i64 kMaxJsonResultBytes =
+            SlicePool::kBulkSliceSize - SliceArena::Block::kHeaderSize;
+        range_int<0, __int128_t{kMaxJsonResultBytes} + 1> writer_size;
+        if (!writer_size.try_set(writer.len)) return;
+        range_int<1, __int128_t{kMaxJsonResultBytes} + 1> requested_bytes;
+        if (!requested_bytes.try_set(writer.len ? writer.len : 1)) return;
+        const u64 charged_bytes = align_up<8>(requested_bytes).to_u64();
+        const u64 arena_used = arena->space_used();
+        if (arena_used > 262144 || charged_bytes > 262144 - arena_used) return;
+        // Large retained JSON values can use one request-owned bulk pool block.
+        // Keep the per-result bound below its usable payload after the Arena header.
         // Allocate a byte even for empty strings so nullptr remains failure.
         const u32 allocation_size = writer.len ? writer_size.to<u32>() : 1;
-        void* raw_storage = arena->alloc(allocation_size);
+        void* raw_storage = arena->alloc_bulk(allocation_size);
         if (raw_storage == nullptr) return;
         auto* storage = ::new (raw_storage) char[allocation_size];
-        if (writer.len) __builtin_memcpy(storage, bytes, writer_size.to_u64());
+        if (writer.len) __builtin_memcpy(storage, out_ptr_buf, writer_size.to_u64());
         view = {storage, writer.len};
     }
     *has_value = 1;

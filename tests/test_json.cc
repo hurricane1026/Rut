@@ -1,5 +1,6 @@
 #include "core/placement_new.h"
 #include "rut/runtime/json.h"
+#include "rut/runtime/mapped_array.h"
 #include "test.h"
 
 #if defined(__linux__)
@@ -453,6 +454,53 @@ TEST(json, exact_byte_node_and_depth_budgets) {
         CHECK_EQ(document.parse({input, len}), depth == json::kMaxDepth);
     }
     REQUIRE(document.parse(lit_str("null")));
+}
+
+TEST(json, configurable_limits_exceed_default_8kb_and_fail_closed_at_new_cap) {
+    constexpr i64 kCustomBytes = 32768;
+    constexpr i64 kCustomNodes = 4096;
+    constexpr i64 kCustomDepth = 96;
+
+    rut::MappedArray<json::Node> nodes;
+    rut::MappedArray<char> scratch;
+    rut::MappedArray<char> other;
+    range_int<1, __int128_t{UINT32_MAX} + 1> node_count, byte_count;
+    REQUIRE(node_count.try_set(kCustomNodes));
+    REQUIRE(byte_count.try_set(kCustomBytes));
+    REQUIRE(nodes.init(node_count.to<decltype(nodes.size())>()));
+    REQUIRE(scratch.init(byte_count.to<decltype(scratch.size())>()));
+    REQUIRE(other.init(byte_count.to<decltype(other.size())>()));
+
+    json::Document document;
+    document.configure(json::Limits{kCustomBytes, kCustomNodes, kCustomDepth},
+                       nodes.data(),
+                       scratch.data(),
+                       other.data());
+
+    // 16 KB JSON string: exceeds default 8192B but succeeds under configured 32768B.
+    char large[16384];
+    large[0] = '"';
+    for (i64 i = 1; i < sizeof(large) - 1; ++i) large[i] = 'x';
+    large[sizeof(large) - 1] = '"';
+    REQUIRE(document.parse({large, sizeof(large)}));
+
+    // Depth 80 (> default 64, <= configured 96) succeeds.
+    char deep[256]{};
+    i64 dlen = 0;
+    for (i64 i = 0; i < 80; ++i) deep[dlen++] = '[';
+    deep[dlen++] = '1';
+    for (i64 i = 0; i < 80; ++i) deep[dlen++] = ']';
+    REQUIRE(document.parse({deep, dlen}));
+
+    // Exceeding configured max_bytes fails closed.
+    rut::MappedArray<char> over;
+    range_int<1, __int128_t{UINT32_MAX} + 1> over_capacity;
+    REQUIRE(over_capacity.try_set(kCustomBytes + 1));
+    REQUIRE(over.init(over_capacity.to<decltype(over.size())>()));
+    over.data()[0] = '"';
+    for (i64 i = 1; i < kCustomBytes; ++i) over.data()[i] = 'y';
+    over.data()[kCustomBytes] = '"';
+    CHECK(!document.parse({over.data(), kCustomBytes + 1}));
 }
 
 int main(int argc, char** argv) {

@@ -4256,6 +4256,7 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
         const HirExpr* next = nullptr;
         for (u32 i = 0; i < local_count; ++i) {
             if (locals[i].ref_index == value->local_index) {
+                if (locals[i].is_mutable) break;
                 next = &locals[i].init;
                 break;
             }
@@ -4292,6 +4293,7 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
         const HirExpr* next = nullptr;
         for (u32 i = 0; i < local_count; ++i)
             if (locals[i].ref_index == method->local_index) {
+                if (locals[i].is_mutable) break;
                 next = &locals[i].init;
                 break;
             }
@@ -4352,6 +4354,7 @@ static FrontendResult<void> normalize_rs256_policy(HirExpr& expression,
         const HirExpr* next = nullptr;
         for (u32 i = 0; i < local_count; ++i) {
             if (locals[i].ref_index == value->local_index) {
+                if (locals[i].is_mutable) break;
                 next = &locals[i].init;
                 break;
             }
@@ -4399,6 +4402,7 @@ static FrontendResult<void> normalize_es256_policy(HirExpr& expression,
         const HirExpr* next = nullptr;
         for (u32 i = 0; i < local_count; ++i) {
             if (locals[i].ref_index == value->local_index) {
+                if (locals[i].is_mutable) break;
                 next = &locals[i].init;
                 break;
             }
@@ -13995,7 +13999,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 out.generic_protocol_indices[cpi] = locals[i].generic_protocol_indices[cpi];
             out.may_nil = locals[i].may_nil;
             out.may_error = locals[i].may_error;
-            out.is_json_encoded = locals[i].init.is_json_encoded;
+            out.is_json_encoded = !locals[i].is_mutable && locals[i].init.is_json_encoded;
             out.local_index = locals[i].ref_index;
             out.variant_index = locals[i].variant_index;
             out.shape_index = locals[i].shape_index;
@@ -17108,6 +17112,37 @@ static bool expr_reads_any_local(const HirExpr& expr, const HirLocal* locals, u3
     return false;
 }
 
+[[nodiscard]] static bool hir_expr_reads_mutable_local(const HirExpr& expr,
+                                                       const HirLocal* locals,
+                                                       i64 local_count,
+                                                       i64 depth = 0) {
+    if (depth > 128) return true;
+    if (expr.kind == HirExprKind::LocalRef) {
+        for (i64 ri = local_count; ri > 0; ri--) {
+            const HirLocal& local = locals[ri - 1];
+            if (local.ref_index == expr.local_index) return local.is_mutable;
+        }
+    }
+    if (expr.lhs != nullptr &&
+        hir_expr_reads_mutable_local(*expr.lhs, locals, local_count, depth + 1))
+        return true;
+    if (expr.rhs != nullptr &&
+        hir_expr_reads_mutable_local(*expr.rhs, locals, local_count, depth + 1))
+        return true;
+    for (i64 ai = 0; ai < expr.args.len; ai++) {
+        if (expr.args[ai] != nullptr &&
+            hir_expr_reads_mutable_local(*expr.args[ai], locals, local_count, depth + 1))
+            return true;
+    }
+    for (i64 fi = 0; fi < expr.field_inits.len; fi++) {
+        if (expr.field_inits[fi].value != nullptr &&
+            hir_expr_reads_mutable_local(
+                *expr.field_inits[fi].value, locals, local_count, depth + 1))
+            return true;
+    }
+    return false;
+}
+
 static bool guard_reads_any_local(const HirGuard& guard,
                                   const HirModule& mod,
                                   const HirLocal* locals,
@@ -17233,7 +17268,8 @@ static KnownValueState known_value_state(const HirExpr& expr,
     if (expr.kind == HirExprKind::Nil) return KnownValueState::Nil;
     if (expr.kind == HirExprKind::Error) return KnownValueState::Error;
     if (!expr.may_nil && !expr.may_error) return KnownValueState::Available;
-    if (expr.kind == HirExprKind::LocalRef && expr.local_index < local_count) {
+    if (expr.kind == HirExprKind::LocalRef && expr.local_index < local_count &&
+        !locals[expr.local_index].is_mutable) {
         return known_value_state(locals[expr.local_index].init, locals, local_count, depth + 1);
     }
     return KnownValueState::Unknown;
@@ -17350,7 +17386,10 @@ static bool const_eval_expr(
         out->case_index = expr.case_index;
         return true;
     }
-    if (expr.kind == HirExprKind::LocalRef && expr.local_index < local_count) {
+    if (expr.kind == HirExprKind::LocalRef) {
+        if (locals == nullptr || expr.local_index >= local_count ||
+            locals[expr.local_index].is_mutable)
+            return false;
         return const_eval_expr(locals[expr.local_index].init, locals, local_count, out, depth + 1);
     }
     if (expr.kind == HirExprKind::WidenI64 && expr.lhs != nullptr) {
@@ -18964,6 +19003,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
         for (u32 i = 0; i < route->locals.len; ++i) {
             const auto& outer = route->locals[i];
             if (outer.name.eq(parameter.name)) continue;
+            if (outer.is_mutable) continue;
             ConstValue known{};
             if (!const_eval_expr(outer.init, route->locals.data, route->locals.len, &known, 0))
                 continue;
@@ -19226,7 +19266,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                 stmt.span,
                 lit_str("dynamic response bodies cannot cross wait/for boundaries yet"));
         term->response_body_local_index = body->ref_index;
-        if (body->type == HirTypeKind::Json || body->init.is_json_encoded) {
+        if (body->type == HirTypeKind::Json || (!body->is_mutable && body->init.is_json_encoded)) {
             bool has_type = false;
             for (u32 i = 0; i < term->response_headers.len; ++i)
                 if (http_header_name_eq_ci(term->response_headers[i].key.ptr,
@@ -21081,24 +21121,70 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
     } timer_scope(*route);
     const bool saved_allow_respond_effects = route->allow_respond_effects;
     route->allow_respond_effects = false;
-    auto iter =
-        analyze_array_iter_expr(stmt.expr, route, mod, route->locals.data, route->locals.len);
-    route->allow_respond_effects = saved_allow_respond_effects;
-    if (!iter) return core::make_unexpected(iter.error());
-    if (iter->type != HirTypeKind::Array || iter->shape_index >= mod.type_shapes.len)
-        return frontend_error(FrontendError::UnsupportedSyntax,
-                              stmt.expr.span,
-                              lit_str("static for-loop iterator must be an array"));
-    if (!is_static_for_iter_expr(iter.value(), route->locals.data, route->locals.len, 0))
-        return frontend_error(
-            FrontendError::UnsupportedSyntax,
-            stmt.expr.span,
-            lit_str("static for-loop iterator must be a compile-time array literal or alias"));
+    const bool is_range_loop = stmt.expr.kind == AstExprKind::Range;
+    HirForLoop fl{};
+    fl.span = stmt.span;
+    fl.loop_var_name = stmt.name;
+    HirTypeShape elem_shape_storage{};
+    const HirTypeShape* elem_shape_ptr = &elem_shape_storage;
 
-    const auto& iter_shape = mod.type_shapes[iter->shape_index];
-    if (iter_shape.array_elem_shape_index >= mod.type_shapes.len)
-        return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
-    const auto& elem_shape = mod.type_shapes[iter_shape.array_elem_shape_index];
+    if (is_range_loop) {
+        if (stmt.expr.lhs == nullptr || stmt.expr.rhs == nullptr)
+            return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
+        auto start_expr = analyze_expr(
+            *stmt.expr.lhs, route, mod, route->locals.data, route->locals.len, nullptr);
+        if (!start_expr) return core::make_unexpected(start_expr.error());
+        auto end_expr = analyze_expr(
+            *stmt.expr.rhs, route, mod, route->locals.data, route->locals.len, nullptr);
+        if (!end_expr) return core::make_unexpected(end_expr.error());
+        if (start_expr->may_nil || start_expr->may_error || end_expr->may_nil ||
+            end_expr->may_error)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  stmt.expr.span,
+                                  lit_str("range bounds must be non-fallible integers"));
+        if (start_expr->kind == HirExprKind::IntLit && end_expr->type == HirTypeKind::I64)
+            start_expr->type = HirTypeKind::I64;
+        if (end_expr->kind == HirExprKind::IntLit && start_expr->type == HirTypeKind::I64)
+            end_expr->type = HirTypeKind::I64;
+        if ((start_expr->type != HirTypeKind::I32 && start_expr->type != HirTypeKind::I64) ||
+            start_expr->type != end_expr->type)
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                stmt.expr.span,
+                lit_str("range bounds must have matching integer types (i32 or i64)"));
+        fl.is_range = true;
+        fl.range_inclusive = stmt.expr.bool_value;
+        fl.range_start = start_expr.value();
+        fl.range_end = end_expr.value();
+        fl.loop_var_type = start_expr->type;
+        elem_shape_storage.type = start_expr->type;
+    } else {
+        auto iter =
+            analyze_array_iter_expr(stmt.expr, route, mod, route->locals.data, route->locals.len);
+        route->allow_respond_effects = saved_allow_respond_effects;
+        if (!iter) return core::make_unexpected(iter.error());
+        if (iter->type != HirTypeKind::Array || iter->shape_index >= mod.type_shapes.len)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  stmt.expr.span,
+                                  lit_str("static for-loop iterator must be an array"));
+        if (!is_static_for_iter_expr(iter.value(), route->locals.data, route->locals.len, 0))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                stmt.expr.span,
+                lit_str("static for-loop iterator must be a compile-time array literal or alias"));
+
+        const auto& iter_shape = mod.type_shapes[iter->shape_index];
+        if (iter_shape.array_elem_shape_index >= mod.type_shapes.len)
+            return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
+        elem_shape_ptr = &mod.type_shapes[iter_shape.array_elem_shape_index];
+        fl.iter_expr = iter.value();
+        fl.loop_var_type = elem_shape_ptr->type;
+        fl.loop_var_variant_index = elem_shape_ptr->variant_index;
+        fl.loop_var_struct_index = elem_shape_ptr->struct_index;
+        fl.loop_var_shape_index = iter_shape.array_elem_shape_index;
+    }
+    route->allow_respond_effects = saved_allow_respond_effects;
+    const auto& elem_shape = *elem_shape_ptr;
 
     for (u32 li = 0; li < route->locals.len; li++) {
         if (route->locals[li].name.len.value() != 0 && route->locals[li].name.eq(stmt.name))
@@ -21108,15 +21194,6 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
     }
 
     const u32 locals_saved = route->locals.len;
-
-    HirForLoop fl{};
-    fl.span = stmt.span;
-    fl.iter_expr = iter.value();
-    fl.loop_var_name = stmt.name;
-    fl.loop_var_type = elem_shape.type;
-    fl.loop_var_variant_index = elem_shape.variant_index;
-    fl.loop_var_struct_index = elem_shape.struct_index;
-    fl.loop_var_shape_index = iter_shape.array_elem_shape_index;
 
     HirLocal loop_var{};
     loop_var.span = stmt.span;
@@ -21191,6 +21268,60 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             body_uses_loop_control = true;
             continue;
         }
+        if (bstmt.kind == AstStmtKind::Assign) {
+            if (!is_range_loop)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    bstmt.span,
+                    lit_str("static array for-loop bodies do not support var assignments"));
+            if (loop.body.has_term)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    bstmt.span,
+                    lit_str("static for-loop body cannot continue after a route terminator"));
+            const HirLocal* target = nullptr;
+            for (i64 li = route->locals.len; li > 0; li--) {
+                const auto& local = route->locals[li - 1];
+                if (local.name.len != 0 && local.name.eq(bstmt.name)) {
+                    target = &local;
+                    break;
+                }
+            }
+            if (target == nullptr)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      bstmt.span,
+                                      lit_str("undefined variable in assignment"));
+            if (!target->is_mutable)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      bstmt.span,
+                                      lit_str("cannot assign to immutable 'let' binding"));
+            auto rhs = analyze_expr(
+                bstmt.expr, route, mod, route->locals.data, route->locals.len, nullptr);
+            if (!rhs) return core::make_unexpected(rhs.error());
+            if (rhs->kind == HirExprKind::IntLit && target->type == HirTypeKind::I64 &&
+                !rhs->may_nil && !rhs->may_error)
+                rhs->type = HirTypeKind::I64;
+            if (rhs->may_error || rhs->type != target->type ||
+                !same_hir_type_shape(mod, target->init, rhs.value()) ||
+                (rhs->may_nil && !target->may_nil))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      bstmt.expr.span,
+                                      lit_str("assignment value type does not match var"));
+            const i64 assign_index = loop.body.assigns.len;
+            HirAssign assign{};
+            assign.span = bstmt.span;
+            assign.local_ref_index = target->ref_index;
+            assign.value = rhs.value();
+            if (!loop.body.assigns.push(assign))
+                return frontend_error(FrontendError::TooManyItems, bstmt.span);
+            HirForLoopBody::Step step{};
+            step.kind = HirForLoopBody::Step::Kind::Assign;
+            step.index = assign_index;
+            step.span = bstmt.span;
+            if (!loop.body.steps.push(step))
+                return frontend_error(FrontendError::TooManyItems, bstmt.span);
+            continue;
+        }
         if (bstmt.kind == AstStmtKind::Let || bstmt.kind == AstStmtKind::Expr) {
             if (loop.body.has_term)
                 return frontend_error(
@@ -21224,7 +21355,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                         FrontendError::UnsupportedSyntax,
                         bstmt.span,
                         lit_str("tuple destructuring arity does not match the tuple value"));
-                if (!static_for_init_repeatable(init.value()))
+                if (!is_range_loop && !static_for_init_repeatable(init.value()))
                     return frontend_error(
                         FrontendError::UnsupportedSyntax,
                         bstmt.expr.span,
@@ -21244,7 +21375,43 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                             return frontend_error(FrontendError::UnsupportedSyntax, bstmt.span);
                     }
                 }
-                if (!route->exprs.push(init.value()))
+                HirLocal carrier{};
+                carrier.span = bstmt.span;
+                carrier.ref_index =
+                    next_local_ref_index(route, route->locals.data, route->locals.len);
+                carrier.type = HirTypeKind::Tuple;
+                carrier.tuple_len = init->tuple_len;
+                for (i64 ti = 0; ti < init->tuple_len; ti++) {
+                    carrier.tuple_types[ti] = init->tuple_types[ti];
+                    carrier.tuple_variant_indices[ti] = init->tuple_variant_indices[ti];
+                    carrier.tuple_struct_indices[ti] = init->tuple_struct_indices[ti];
+                }
+                carrier.shape_index = init->shape_index;
+                carrier.init = init.value();
+                range_int<0, range_constant<HirForLoopBody::kMaxLocals>().value()> carrier_index;
+                if (!carrier_index.try_set(loop.body.locals.len))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                if (!route->locals.push(carrier) || !loop.body.locals.push(carrier))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                HirForLoopBody::Step carrier_step{};
+                carrier_step.kind = HirForLoopBody::Step::Kind::Let;
+                carrier_step.index = carrier_index.to<decltype(carrier_step.index)>();
+                carrier_step.span = bstmt.span;
+                if (!loop.body.steps.push(carrier_step))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                HirExpr carrier_ref{};
+                carrier_ref.kind = HirExprKind::LocalRef;
+                carrier_ref.type = HirTypeKind::Tuple;
+                carrier_ref.local_index = carrier.ref_index;
+                carrier_ref.shape_index = carrier.shape_index;
+                carrier_ref.tuple_len = carrier.tuple_len;
+                for (i64 ti = 0; ti < carrier.tuple_len; ti++) {
+                    carrier_ref.tuple_types[ti] = carrier.tuple_types[ti];
+                    carrier_ref.tuple_variant_indices[ti] = carrier.tuple_variant_indices[ti];
+                    carrier_ref.tuple_struct_indices[ti] = carrier.tuple_struct_indices[ti];
+                }
+                carrier_ref.span = bstmt.span;
+                if (!route->exprs.push(carrier_ref))
                     return frontend_error(FrontendError::OutOfMemory, bstmt.span);
                 const HirExpr* tuple_value = &route->exprs[route->exprs.len - 1];
                 const HirTypeShape* tuple_shape = init->shape_index < mod.type_shapes.len
@@ -21319,7 +21486,6 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             HirLocal local{};
             local.span = bstmt.span;
             local.name = bstmt.name;
-            local.ref_index = next_local_ref_index(route, route->locals.data, route->locals.len);
             route->timer_operation_expr =
                 bstmt.expr.kind == AstExprKind::MethodCall ? &bstmt.expr : nullptr;
             route->timer_loop_stmt_ok = true;
@@ -21328,6 +21494,58 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             route->timer_loop_stmt_ok = false;
             route->timer_operation_expr = nullptr;
             if (!init) return core::make_unexpected(init.error());
+            if (is_range_loop && init->type == HirTypeKind::Tuple) {
+                const HirExpr original_init = init.value();
+                HirLocal carrier{};
+                carrier.span = bstmt.span;
+                carrier.ref_index =
+                    next_local_ref_index(route, route->locals.data, route->locals.len);
+                carrier.type = original_init.type;
+                carrier.generic_index = original_init.generic_index;
+                carrier.associated_name = original_init.associated_name;
+                carrier.generic_has_error_constraint = original_init.generic_has_error_constraint;
+                carrier.generic_has_eq_constraint = original_init.generic_has_eq_constraint;
+                carrier.generic_has_ord_constraint = original_init.generic_has_ord_constraint;
+                carrier.generic_protocol_index = original_init.generic_protocol_index;
+                carrier.generic_protocol_count = original_init.generic_protocol_count;
+                for (i64 cpi = 0; cpi < carrier.generic_protocol_count; cpi++)
+                    carrier.generic_protocol_indices[cpi] =
+                        original_init.generic_protocol_indices[cpi];
+                carrier.may_nil = original_init.may_nil;
+                carrier.may_error = original_init.may_error;
+                carrier.variant_index = original_init.variant_index;
+                carrier.struct_index = original_init.struct_index;
+                carrier.tuple_len = original_init.tuple_len;
+                for (i64 ti = 0; ti < carrier.tuple_len; ti++) {
+                    carrier.tuple_types[ti] = original_init.tuple_types[ti];
+                    carrier.tuple_variant_indices[ti] = original_init.tuple_variant_indices[ti];
+                    carrier.tuple_struct_indices[ti] = original_init.tuple_struct_indices[ti];
+                }
+                carrier.error_struct_index = original_init.error_struct_index;
+                carrier.error_variant_index = original_init.error_variant_index;
+                carrier.shape_index = original_init.shape_index;
+                carrier.init = original_init;
+                range_int<0, range_constant<HirForLoopBody::kMaxLocals>().value()> carrier_index;
+                if (!carrier_index.try_set(loop.body.locals.len))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                if (!route->locals.push(carrier) || !loop.body.locals.push(carrier))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                HirForLoopBody::Step carrier_step{};
+                carrier_step.kind = HirForLoopBody::Step::Kind::Let;
+                carrier_step.index = carrier_index.to<decltype(carrier_step.index)>();
+                carrier_step.span = bstmt.span;
+                if (!loop.body.steps.push(carrier_step))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                HirExpr carrier_ref = original_init;
+                carrier_ref.kind = HirExprKind::LocalRef;
+                carrier_ref.local_index = carrier.ref_index;
+                carrier_ref.lhs = nullptr;
+                carrier_ref.rhs = nullptr;
+                carrier_ref.args.len = 0;
+                carrier_ref.field_inits.len = 0;
+                init.value() = carrier_ref;
+            }
+            local.ref_index = next_local_ref_index(route, route->locals.data, route->locals.len);
             const bool timer_effect = init->kind == HirExprKind::TimerSchedule ||
                                       init->kind == HirExprKind::TimerHandleCancel ||
                                       init->kind == HirExprKind::TimerHandleReschedule;
@@ -21335,7 +21553,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 return frontend_error(FrontendError::UnsupportedSyntax, bstmt.span);
             auto typed = apply_declared_type_to_expr(&init.value(), mod, bstmt);
             if (!typed) return core::make_unexpected(typed.error());
-            if (!timer_effect && !static_for_init_repeatable(init.value()))
+            if (!is_range_loop && !timer_effect && !static_for_init_repeatable(init.value()))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
                     bstmt.expr.span,
@@ -21395,13 +21613,62 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             auto bound = analyze_expr(
                 bstmt.expr, route, mod, route->locals.data, route->locals.len, nullptr);
             if (!bound) return core::make_unexpected(bound.error());
-            if (bstmt.bind_value && !static_for_init_repeatable(bound.value()))
+            if (!is_range_loop && bstmt.bind_value && !static_for_init_repeatable(bound.value()))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
                     bstmt.expr.span,
                     lit_str("static for-loop body bindings must be non-allocating; bind the "
                             "value before the loop"));
-            auto cond = build_guard_cond_from_analyzed(bound.value(),
+            HirExpr bound_expr = bound.value();
+            if (is_range_loop && bstmt.bind_value && !static_for_init_repeatable(bound_expr)) {
+                HirLocal carrier{};
+                carrier.span = bstmt.span;
+                carrier.ref_index =
+                    next_local_ref_index(route, route->locals.data, route->locals.len);
+                carrier.type = bound_expr.type;
+                carrier.generic_index = bound_expr.generic_index;
+                carrier.associated_name = bound_expr.associated_name;
+                carrier.generic_has_error_constraint = bound_expr.generic_has_error_constraint;
+                carrier.generic_has_eq_constraint = bound_expr.generic_has_eq_constraint;
+                carrier.generic_has_ord_constraint = bound_expr.generic_has_ord_constraint;
+                carrier.generic_protocol_index = bound_expr.generic_protocol_index;
+                carrier.generic_protocol_count = bound_expr.generic_protocol_count;
+                for (i64 cpi = 0; cpi < carrier.generic_protocol_count; cpi++)
+                    carrier.generic_protocol_indices[cpi] =
+                        bound_expr.generic_protocol_indices[cpi];
+                carrier.may_nil = bound_expr.may_nil;
+                carrier.may_error = bound_expr.may_error;
+                carrier.variant_index = bound_expr.variant_index;
+                carrier.struct_index = bound_expr.struct_index;
+                carrier.tuple_len = bound_expr.tuple_len;
+                for (i64 ti = 0; ti < carrier.tuple_len; ti++) {
+                    carrier.tuple_types[ti] = bound_expr.tuple_types[ti];
+                    carrier.tuple_variant_indices[ti] = bound_expr.tuple_variant_indices[ti];
+                    carrier.tuple_struct_indices[ti] = bound_expr.tuple_struct_indices[ti];
+                }
+                carrier.error_struct_index = bound_expr.error_struct_index;
+                carrier.error_variant_index = bound_expr.error_variant_index;
+                carrier.shape_index = bound_expr.shape_index;
+                carrier.init = bound_expr;
+                range_int<0, range_constant<HirForLoopBody::kMaxLocals>().value()> carrier_index;
+                if (!carrier_index.try_set(loop.body.locals.len))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                if (!route->locals.push(carrier) || !loop.body.locals.push(carrier))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                HirForLoopBody::Step carrier_step{};
+                carrier_step.kind = HirForLoopBody::Step::Kind::Let;
+                carrier_step.index = carrier_index.to<decltype(carrier_step.index)>();
+                carrier_step.span = bstmt.span;
+                if (!loop.body.steps.push(carrier_step))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                bound_expr.kind = HirExprKind::LocalRef;
+                bound_expr.local_index = carrier.ref_index;
+                bound_expr.lhs = nullptr;
+                bound_expr.rhs = nullptr;
+                bound_expr.args.len = 0;
+                bound_expr.field_inits.len = 0;
+            }
+            auto cond = build_guard_cond_from_analyzed(bound_expr,
                                                        bstmt.expr.span,
                                                        route,
                                                        route->locals.data,
@@ -21414,9 +21681,9 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             if (bstmt.match_arms.len != 0) {
                 if (bound->may_error) {
                     guard.fail_kind = HirGuard::FailKind::Match;
-                    guard.fail_match_expr = bound.value();
+                    guard.fail_match_expr = bound_expr;
                     auto fail_match = analyze_guard_match_arms(bstmt.match_arms,
-                                                               bound.value(),
+                                                               bound_expr,
                                                                route,
                                                                mod,
                                                                route->locals.data,
@@ -21468,7 +21735,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             // success path (and with it the binding) is unreachable — skip it,
             // matching the route/function/match-arm guard-let paths.
             if (bstmt.bind_value &&
-                known_value_state(bound.value(), route->locals.data, route->locals.len, 0) !=
+                known_value_state(bound_expr, route->locals.data, route->locals.len, 0) !=
                     KnownValueState::Error) {
                 for (u32 li = 0; li < route->locals.len; li++) {
                     if (route->locals[li].name.len.value() != 0 &&
@@ -21480,32 +21747,32 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 local.name = bstmt.name;
                 local.ref_index =
                     next_local_ref_index(route, route->locals.data, route->locals.len);
-                local.type = bound->type;
-                local.generic_index = bound->generic_index;
-                local.associated_name = bound->associated_name;
-                local.generic_has_error_constraint = bound->generic_has_error_constraint;
-                local.generic_has_eq_constraint = bound->generic_has_eq_constraint;
-                local.generic_has_ord_constraint = bound->generic_has_ord_constraint;
-                local.generic_protocol_index = bound->generic_protocol_index;
-                local.generic_protocol_count = bound->generic_protocol_count;
+                local.type = bound_expr.type;
+                local.generic_index = bound_expr.generic_index;
+                local.associated_name = bound_expr.associated_name;
+                local.generic_has_error_constraint = bound_expr.generic_has_error_constraint;
+                local.generic_has_eq_constraint = bound_expr.generic_has_eq_constraint;
+                local.generic_has_ord_constraint = bound_expr.generic_has_ord_constraint;
+                local.generic_protocol_index = bound_expr.generic_protocol_index;
+                local.generic_protocol_count = bound_expr.generic_protocol_count;
                 for (u32 cpi = 0; cpi < local.generic_protocol_count; cpi++)
-                    local.generic_protocol_indices[cpi] = bound->generic_protocol_indices[cpi];
+                    local.generic_protocol_indices[cpi] = bound_expr.generic_protocol_indices[cpi];
                 // Success path: HasValue conds rule out both missing channels,
                 // so the bound value is usable regardless of the source kind.
                 local.may_nil = false;
                 local.may_error = false;
-                local.variant_index = bound->variant_index;
-                local.struct_index = bound->struct_index;
-                local.tuple_len = bound->tuple_len;
-                for (u32 ti = 0; ti < bound->tuple_len; ti++) {
-                    local.tuple_types[ti] = bound->tuple_types[ti];
-                    local.tuple_variant_indices[ti] = bound->tuple_variant_indices[ti];
-                    local.tuple_struct_indices[ti] = bound->tuple_struct_indices[ti];
+                local.variant_index = bound_expr.variant_index;
+                local.struct_index = bound_expr.struct_index;
+                local.tuple_len = bound_expr.tuple_len;
+                for (i64 ti = 0; ti < bound_expr.tuple_len; ti++) {
+                    local.tuple_types[ti] = bound_expr.tuple_types[ti];
+                    local.tuple_variant_indices[ti] = bound_expr.tuple_variant_indices[ti];
+                    local.tuple_struct_indices[ti] = bound_expr.tuple_struct_indices[ti];
                 }
-                local.error_struct_index = bound->error_struct_index;
+                local.error_struct_index = bound_expr.error_struct_index;
                 local.error_variant_index = 0xffffffffu;
-                local.shape_index = bound->shape_index;
-                auto init = make_guard_bound_init(route, bound.value(), bstmt.span);
+                local.shape_index = bound_expr.shape_index;
+                auto init = make_guard_bound_init(route, bound_expr, bstmt.span);
                 if (!init) return core::make_unexpected(init.error());
                 local.init = init.value();
                 const u32 local_index = loop.body.locals.len;
@@ -21523,6 +21790,11 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             continue;
         }
         if (is_ast_hir_terminator(bstmt)) {
+            if (is_range_loop)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    bstmt.span,
+                    lit_str("range-loop bodies do not support route terminators"));
             if (loop.body.has_term)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
@@ -21578,6 +21850,10 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 }
                 if (branch.kind == AstStmtKind::Continue) {
                     *kind = HirForLoopIf::BranchKind::Continue;
+                    return true;
+                }
+                if (branch.kind == AstStmtKind::Assign) {
+                    *kind = HirForLoopIf::BranchKind::Assign;
                     return true;
                 }
                 return false;
@@ -21642,15 +21918,80 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             auto else_branch = analyze_branch(
                 *bstmt.else_stmt, body_if.else_kind, &body_if.else_term, &body_if.else_body_index);
             if (!else_branch) return core::make_unexpected(else_branch.error());
+            if (!is_range_loop && (body_if.then_kind == HirForLoopIf::BranchKind::Assign ||
+                                   body_if.else_kind == HirForLoopIf::BranchKind::Assign))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    bstmt.span,
+                    lit_str("static array for-loop if branches do not support var assignments"));
+            if (loop.is_range &&
+                (body_if.then_body_index != 0xffffffffu || body_if.else_body_index != 0xffffffffu))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    bstmt.span,
+                    lit_str("range-loop if branches do not support compound timer bodies"));
+            auto analyze_branch_assign = [&](const AstStatement& branch,
+                                             i64* out_index) -> FrontendResult<void> {
+                const HirLocal* target = nullptr;
+                for (i64 li = route->locals.len; li > 0; li--) {
+                    const auto& local = route->locals[li - 1];
+                    if (local.name.len != 0 && local.name.eq(branch.name)) {
+                        target = &local;
+                        break;
+                    }
+                }
+                if (target == nullptr)
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          branch.span,
+                                          lit_str("undefined variable in assignment"));
+                if (!target->is_mutable)
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          branch.span,
+                                          lit_str("cannot assign to immutable 'let' binding"));
+                auto rhs = analyze_expr(
+                    branch.expr, route, mod, route->locals.data, route->locals.len, nullptr);
+                if (!rhs) return core::make_unexpected(rhs.error());
+                if (rhs->kind == HirExprKind::IntLit && target->type == HirTypeKind::I64 &&
+                    !rhs->may_nil && !rhs->may_error)
+                    rhs->type = HirTypeKind::I64;
+                if (rhs->may_error || rhs->type != target->type ||
+                    !same_hir_type_shape(mod, target->init, rhs.value()) ||
+                    (rhs->may_nil && !target->may_nil))
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          branch.expr.span,
+                                          lit_str("assignment value type does not match var"));
+                *out_index = loop.body.assigns.len;
+                HirAssign assign{};
+                assign.span = branch.span;
+                assign.local_ref_index = target->ref_index;
+                assign.value = rhs.value();
+                if (!loop.body.assigns.push(assign))
+                    return frontend_error(FrontendError::TooManyItems, branch.span);
+                return {};
+            };
+            if (body_if.then_kind == HirForLoopIf::BranchKind::Assign) {
+                auto r = analyze_branch_assign(*bstmt.then_stmt, &body_if.then_assign_index);
+                if (!r) return core::make_unexpected(r.error());
+            }
+            if (body_if.else_kind == HirForLoopIf::BranchKind::Assign) {
+                auto r = analyze_branch_assign(*bstmt.else_stmt, &body_if.else_assign_index);
+                if (!r) return core::make_unexpected(r.error());
+            }
             const u32 if_index = loop.body.ifs.len;
             if (!loop.body.ifs.push(body_if))
                 return frontend_error(FrontendError::TooManyItems, bstmt.span);
             // Only an all-terminator branch pair ends the route; loop control in
-            // either branch still ends this iteration, so nothing may follow it.
+            // both branches ends this iteration; Assign branches fall through.
             if (body_if.then_kind == HirForLoopIf::BranchKind::Term &&
                 body_if.else_kind == HirForLoopIf::BranchKind::Term) {
+                if (is_range_loop)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        bstmt.span,
+                        lit_str("range-loop if branches do not support route terminators"));
                 loop.body.has_term = true;
-            } else {
+            } else if (body_if.then_kind != HirForLoopIf::BranchKind::Assign &&
+                       body_if.else_kind != HirForLoopIf::BranchKind::Assign) {
                 body_exited = true;
             }
             HirForLoopBody::Step step{};
@@ -21667,6 +22008,10 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     FrontendError::UnsupportedSyntax,
                     bstmt.span,
                     lit_str("static for-loop body cannot continue after a route terminator"));
+            if (loop.is_range)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      bstmt.span,
+                                      lit_str("range-loop bodies do not support match statements"));
             HirForLoopMatch body_match{};
             body_match.span = bstmt.span;
             auto subject = analyze_expr(
@@ -22148,7 +22493,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                             }
                             auto typed = apply_declared_type_to_expr(&init.value(), mod, inner);
                             if (!typed) return core::make_unexpected(typed.error());
-                            if (!static_for_init_repeatable(init.value()))
+                            if (!is_range_loop && !static_for_init_repeatable(init.value()))
                                 return frontend_error(
                                     FrontendError::UnsupportedSyntax,
                                     inner.expr.span,
@@ -22603,6 +22948,11 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             continue;
         }
         if (bstmt.kind == AstStmtKind::For) {
+            if (is_range_loop || bstmt.expr.kind == AstExprKind::Range)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    bstmt.span,
+                    lit_str("nested for loops are supported only for static array loops"));
             if (loop.body.has_term)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
@@ -22785,6 +23135,10 @@ static FrontendResult<void> validate_timer_route(const HirRoute& route,
         auto ok = check_expr(route.locals[i].init);
         if (!ok) return ok;
     }
+    for (i64 i = 0; i < route.assigns.len; i++) {
+        auto ok = check_expr(route.assigns[i].value);
+        if (!ok) return ok;
+    }
     for (u32 i = 0; i < route.guards.len; i++) {
         auto ok = check_guard(route.guards[i]);
         if (!ok) return ok;
@@ -22846,10 +23200,20 @@ static FrontendResult<void> validate_timer_route(const HirRoute& route,
         const auto& loop = route.for_loops[fi];
         auto iter_ok = check_expr(loop.iter_expr);
         if (!iter_ok) return iter_ok;
+        if (loop.is_range) {
+            auto start_ok = check_expr(loop.range_start);
+            if (!start_ok) return start_ok;
+            auto end_ok = check_expr(loop.range_end);
+            if (!end_ok) return end_ok;
+        }
         const auto& body = loop.body;
         for (u32 li = 0; li < body.locals.len; li++) {
             auto l_ok = check_expr(body.locals[li].init);
             if (!l_ok) return l_ok;
+        }
+        for (i64 ai = 0; ai < body.assigns.len; ai++) {
+            auto a_ok = check_expr(body.assigns[ai].value);
+            if (!a_ok) return a_ok;
         }
         for (u32 gi = 0; gi < body.guards.len; gi++) {
             auto g_ok = check_guard(body.guards[gi]);
@@ -27711,6 +28075,12 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 route.password_init_ok = false;
                 route.allow_respond_effects = saved_allow_respond_effects;
                 if (!init) return core::make_unexpected(init.error());
+                if (init->type == HirTypeKind::Tuple &&
+                    hir_expr_reads_mutable_local(init.value(), route.locals.data, route.locals.len))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        stmt.span,
+                        lit_str("named tuple binding cannot capture mutable locals"));
                 if (init.value().type == HirTypeKind::Array) {
                     if (!used_for_iter || !is_static_for_iter_expr(
                                               init.value(), route.locals.data, route.locals.len, 0))
@@ -27755,6 +28125,16 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     }
                 }
                 local.type = init->type;
+                local.is_mutable = stmt.is_mutable;
+                if (stmt.is_mutable &&
+                    (init->kind == HirExprKind::WaitResult || init->type == HirTypeKind::Array ||
+                     init->type == HirTypeKind::Response || init->type == HirTypeKind::Tuple ||
+                     init->type == HirTypeKind::Struct || init->type == HirTypeKind::Collected))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        stmt.expr.span,
+                        lit_str("var binding does not support wait, array, tuple, struct, "
+                                "collection, or Response values"));
                 local.is_wait_result = init->is_wait_result;
                 local.wait_event_kind = init->wait_event_kind;
                 local.wait_payload = init->wait_payload;
@@ -27783,6 +28163,43 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 local.shape_index = init->shape_index;
                 local.init = init.value();
                 if (!route.locals.push(local))
+                    return frontend_error(FrontendError::TooManyItems, stmt.span);
+                continue;
+            }
+            if (stmt.kind == AstStmtKind::Assign) {
+                const HirLocal* target = nullptr;
+                for (i64 li = route.locals.len; li > 0; li--) {
+                    const auto& local = route.locals[li - 1];
+                    if (local.name.len != 0 && local.name.eq(stmt.name)) {
+                        target = &local;
+                        break;
+                    }
+                }
+                if (target == nullptr)
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          stmt.span,
+                                          lit_str("undefined variable in assignment"));
+                if (!target->is_mutable)
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          stmt.span,
+                                          lit_str("cannot assign to immutable 'let' binding"));
+                auto rhs = analyze_expr(
+                    stmt.expr, &route, mod, route.locals.data, route.locals.len, nullptr);
+                if (!rhs) return core::make_unexpected(rhs.error());
+                if (rhs->kind == HirExprKind::IntLit && target->type == HirTypeKind::I64 &&
+                    !rhs->may_nil && !rhs->may_error)
+                    rhs->type = HirTypeKind::I64;
+                if (rhs->may_error || rhs->type != target->type ||
+                    !same_hir_type_shape(mod, target->init, rhs.value()) ||
+                    (rhs->may_nil && !target->may_nil))
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          stmt.expr.span,
+                                          lit_str("assignment value type does not match var"));
+                HirAssign assign{};
+                assign.span = stmt.span;
+                assign.local_ref_index = target->ref_index;
+                assign.value = rhs.value();
+                if (!route.assigns.push(assign))
                     return frontend_error(FrontendError::TooManyItems, stmt.span);
                 continue;
             }

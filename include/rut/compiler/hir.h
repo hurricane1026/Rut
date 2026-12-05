@@ -929,6 +929,7 @@ struct HirLocal {
     u32 error_struct_index = 0xffffffffu;
     u32 error_variant_index = 0xffffffffu;
     bool is_wait_result = false;
+    bool is_mutable = false;
     bool is_magic_request_proxy = false;
     bool is_runtime_synthetic = false;
     bool run_at_route_return = false;
@@ -1118,6 +1119,12 @@ struct HirControl {
     HirTerminator direct_term{};
 };
 
+struct HirAssign {
+    Span span{};
+    i64 local_ref_index = 0xffffffffu;
+    HirExpr value{};
+};
+
 struct HirForLoopIf {
     // How a branch leaves the loop body: a route terminator, or static loop
     // control (`break` / `continue`). Every branch must be one of these, so the
@@ -1128,6 +1135,7 @@ struct HirForLoopIf {
         Term,
         Break,
         Continue,
+        Assign,
     };
 
     Span span{};
@@ -1136,6 +1144,8 @@ struct HirForLoopIf {
     BranchKind else_kind = BranchKind::Term;
     HirTerminator then_term{};
     HirTerminator else_term{};
+    i64 then_assign_index = 0xffffffffu;
+    i64 else_assign_index = 0xffffffffu;
     // Compound returning timer branches reuse the owning loop's bounded
     // guard-body storage; these entries have no Guard step of their own.
     u32 then_body_index = 0xffffffffu;
@@ -1209,6 +1219,7 @@ struct HirForLoopBody {
             // of them can appear (see kMaxSteps).
             Break,
             Continue,
+            Assign,
         };
         Kind kind = Kind::Let;
         u32 index = 0;
@@ -1225,20 +1236,27 @@ struct HirForLoopBody {
     static constexpr u32 kMaxGuards = 2;
     static constexpr u32 kMaxIfs = 1;
     static constexpr u32 kMaxMatches = 1;
+    static constexpr i64 kMaxAssigns = 8;
     // +3 covers the nested-loop step, the route-terminator step, and one of
     // break/continue (they end the body, so at most one appears per body).
-    static constexpr u32 kMaxSteps = kMaxLocals + kMaxGuards + kMaxIfs + kMaxMatches + 3;
+    static constexpr i64 kMaxSteps =
+        kMaxLocals + kMaxGuards + kMaxIfs + kMaxMatches + kMaxAssigns + 3;
     FixedVec<Step, kMaxSteps> steps;
     FixedVec<HirLocal, kMaxLocals> locals;
     FixedVec<HirGuard, kMaxGuards> guards;
     FixedVec<HirForLoopIf, kMaxIfs> ifs;
     FixedVec<HirForLoopMatch, kMaxMatches> matches;
+    FixedVec<HirAssign, kMaxAssigns> assigns;
     HirTerminator term{};
     bool has_term = false;
 };
 
 struct HirForLoop {
     Span span{};
+    bool is_range = false;
+    bool range_inclusive = false;
+    HirExpr range_start{};
+    HirExpr range_end{};
     // Iteration source. Must type-check as Array<T>; the element type T
     // binds the loop variable's HirTypeKind below. iter_expr's HirExpr*
     // subfields point into HirRoute::exprs, so they need rebase too.
@@ -1482,9 +1500,11 @@ struct HirRoute {
     // stack budget. Each HirForLoop is ~10 KB even at kMaxGuards=2; a
     // larger cap would push HirRoute past the recursive-analyze budget.
     static constexpr u32 kMaxForLoops = 2;
+    static constexpr i64 kMaxAssigns = 16;
     NodePool<HirExpr> exprs;
     FixedVec<HirLocal, kMaxLocals> locals;
     FixedVec<HirGuard, kMaxGuards> guards;
+    FixedVec<HirAssign, kMaxAssigns> assigns;
     FixedVec<DecoratorRef, kMaxDecorators> decorators;
     u32 decorator_guard_count = 0;
     FixedVec<Wait, kMaxWaits> waits;
@@ -1533,6 +1553,7 @@ struct HirRoute {
           exprs(other.exprs),
           locals(other.locals),
           guards(other.guards),
+          assigns(other.assigns),
           decorators(other.decorators),
           decorator_guard_count(other.decorator_guard_count),
           waits(other.waits),
@@ -1566,6 +1587,7 @@ struct HirRoute {
         exprs = other.exprs;
         locals = other.locals;
         guards = other.guards;
+        assigns = other.assigns;
         decorators = other.decorators;
         decorator_guard_count = other.decorator_guard_count;
         waits = other.waits;
@@ -1599,6 +1621,7 @@ struct HirRoute {
           exprs(other.exprs),
           locals(other.locals),
           guards(other.guards),
+          assigns(other.assigns),
           decorators(other.decorators),
           decorator_guard_count(other.decorator_guard_count),
           waits(other.waits),
@@ -1632,6 +1655,7 @@ struct HirRoute {
         exprs = other.exprs;
         locals = other.locals;
         guards = other.guards;
+        assigns = other.assigns;
         decorators = other.decorators;
         decorator_guard_count = other.decorator_guard_count;
         waits = other.waits;
@@ -1692,10 +1716,18 @@ private:
         for (u32 i = 0; i < guards.len; i++) {
             rebase_guard(guards[i], other);
         }
+        for (i64 i = 0; i < assigns.len; i++) {
+            rebase_expr(assigns[i].value, other);
+        }
         // For-loops: iter_expr and the body's guard conds all point into
         // `exprs`, so rebase them the same way as top-level guards.
         for (u32 i = 0; i < for_loops.len; i++) {
+            rebase_expr(for_loops[i].range_start, other);
+            rebase_expr(for_loops[i].range_end, other);
             rebase_expr(for_loops[i].iter_expr, other);
+            for (i64 ai = 0; ai < for_loops[i].body.assigns.len; ai++) {
+                rebase_expr(for_loops[i].body.assigns[ai].value, other);
+            }
             for (u32 li = 0; li < for_loops[i].body.locals.len; li++) {
                 rebase_expr(for_loops[i].body.locals[li].init, other);
             }

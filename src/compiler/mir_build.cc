@@ -1900,6 +1900,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             local.error_struct_index = source_route.locals[li].error_struct_index;
             local.error_variant_index = source_route.locals[li].error_variant_index;
             local.is_wait_result = source_route.locals[li].is_wait_result;
+            local.is_mutable = source_route.locals[li].is_mutable;
             local.wait_event_kind = source_route.locals[li].wait_event_kind;
             local.wait_payload = source_route.locals[li].wait_payload;
             local.wait_arm_mask = source_route.locals[li].wait_arm_mask;
@@ -2273,6 +2274,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             return {};
         };
 
+        if (fn.waits.len != 0 && source_route.assigns.len != 0)
+            return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
         if (fn.waits.len != 0 && source_route.for_loops.len == 0) {
             if (source_route.control.kind != HirControlKind::Direct &&
                 source_route.control.kind != HirControlKind::If &&
@@ -2645,6 +2648,367 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
         // Match and every for-loop body has at least one body step. Rejected
         // shapes (runtime iterables, empty bodies) get
         // FrontendError::UnsupportedSyntax pointing at the relevant span.
+        bool has_range_loop = false;
+        for (i64 fi = 0; fi < source_route.for_loops.len; fi++) {
+            if (source_route.for_loops[fi].is_range) has_range_loop = true;
+        }
+        if (has_range_loop || source_route.assigns.len != 0) {
+            if (fn.waits.len != 0) return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
+            if (source_route.control.kind != HirControlKind::Direct &&
+                source_route.control.kind != HirControlKind::If)
+                return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
+            for (i64 fi = 0; fi < source_route.for_loops.len; fi++) {
+                if (!source_route.for_loops[fi].is_range)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        source_route.for_loops[fi].span,
+                        lit_str("static array for-loops cannot be combined with var/range loops"));
+            }
+
+            struct RtStep {
+                enum class Kind : u8 { Bind, Guard, Assign, For };
+                Kind kind;
+                i64 index;
+                i64 order;
+            };
+            RtStep steps[HirRoute::kMaxLocals + HirRoute::kMaxGuards + HirRoute::kMaxAssigns +
+                         HirRoute::kMaxForLoops]{};
+            i64 step_count = 0;
+            for (i64 li = 0; li < source_route.locals.len; li++) {
+                const auto& local = source_route.locals[li];
+                bool emitted = false;
+                for (i64 mi = 0; mi < fn.locals.len; mi++)
+                    emitted |= fn.locals[mi].ref_index == local.ref_index;
+                if (emitted) steps[step_count++] = {RtStep::Kind::Bind, li, local.span.start};
+            }
+            for (i64 gi = 0; gi < source_route.guards.len; gi++)
+                steps[step_count++] = {RtStep::Kind::Guard, gi, source_route.guards[gi].span.start};
+            for (i64 ai = 0; ai < source_route.assigns.len; ai++)
+                steps[step_count++] = {
+                    RtStep::Kind::Assign, ai, source_route.assigns[ai].span.start};
+            for (i64 fi = 0; fi < source_route.for_loops.len; fi++)
+                steps[step_count++] = {
+                    RtStep::Kind::For, fi, source_route.for_loops[fi].span.start};
+            for (i64 si = 1; si < step_count; si++) {
+                RtStep key = steps[si];
+                i64 j = si;
+                while (j > 0 && (steps[j - 1].order > key.order ||
+                                 (steps[j - 1].order == key.order &&
+                                  steps[j - 1].kind == RtStep::Kind::Bind &&
+                                  key.kind == RtStep::Kind::Guard))) {
+                    steps[j] = steps[j - 1];
+                    j--;
+                }
+                steps[j] = key;
+            }
+
+            auto push_block = [&](Str label) -> FrontendResult<i64> {
+                MirBlock blk{};
+                blk.label = label;
+                const i64 idx = fn.blocks.len;
+                if (!fn.blocks.push(blk))
+                    return frontend_error(FrontendError::TooManyItems, fn.span);
+                return idx;
+            };
+            auto append_assign = [&](i64 blk_idx, const HirAssign& a) -> FrontendResult<void> {
+                auto v = mir_value(a.value, module, &fn);
+                if (!v) return core::make_unexpected(v.error());
+                if (!fn.values.push(v.value()))
+                    return frontend_error(FrontendError::OutOfMemory, a.span);
+                const i64 val_idx = fn.values.len - 1;
+                if (!fn.blocks[blk_idx].assigns.push({a.local_ref_index, val_idx, a.span}))
+                    return frontend_error(FrontendError::TooManyItems, a.span);
+                i64 slot = -1;
+                for (i64 li = 0; li < fn.locals.len; li++)
+                    if (fn.locals[li].ref_index == a.local_ref_index) slot = li;
+                if (!fn.blocks[blk_idx].actions.push(
+                        {MirBlock::Action::Kind::Assign, slot, a.local_ref_index, val_idx, a.span}))
+                    return frontend_error(FrontendError::TooManyItems, a.span);
+                return {};
+            };
+
+            auto append_bind = [&](i64 blk_idx, const HirLocal& local) -> FrontendResult<void> {
+                i64 slot = -1;
+                for (i64 li = 0; li < fn.locals.len; li++)
+                    if (fn.locals[li].ref_index == local.ref_index) slot = li;
+                if (slot < 0) return {};
+                if (!fn.blocks[blk_idx].actions.push(
+                        {MirBlock::Action::Kind::Bind, slot, local.ref_index, -1, local.span}))
+                    return frontend_error(FrontendError::TooManyItems, local.span);
+                return {};
+            };
+
+            auto entry_res = push_block(entry_label());
+            if (!entry_res) return core::make_unexpected(entry_res.error());
+            i64 cur_idx = entry_res.value();
+
+            for (i64 si = 0; si < step_count; si++) {
+                const RtStep& st = steps[si];
+                if (st.kind == RtStep::Kind::Bind) {
+                    auto br = append_bind(cur_idx, source_route.locals[st.index]);
+                    if (!br) return core::make_unexpected(br.error());
+                } else if (st.kind == RtStep::Kind::Assign) {
+                    auto ar = append_assign(cur_idx, source_route.assigns[st.index]);
+                    if (!ar) return core::make_unexpected(ar.error());
+                } else if (st.kind == RtStep::Kind::Guard) {
+                    const HirGuard& guard = source_route.guards[st.index];
+                    auto cond = mir_value(guard.cond, module, &fn);
+                    if (!cond) return core::make_unexpected(cond.error());
+                    auto next_res = push_block(cont_label());
+                    if (!next_res) return core::make_unexpected(next_res.error());
+                    const i64 fail_idx = fn.blocks.len;
+                    auto emitted = emit_guard_fail(guard);
+                    if (!emitted) return core::make_unexpected(emitted.error());
+                    fn.blocks[cur_idx].term.kind = MirTerminatorKind::Branch;
+                    fn.blocks[cur_idx].term.span = guard.span;
+                    fn.blocks[cur_idx].term.cond = cond.value();
+                    fn.blocks[cur_idx].term.then_block = next_res.value();
+                    fn.blocks[cur_idx].term.else_block = fail_idx;
+                    cur_idx = next_res.value();
+                } else {
+                    const HirForLoop& fl = source_route.for_loops[st.index];
+                    auto start_v = mir_value(fl.range_start, module, &fn);
+                    if (!start_v) return core::make_unexpected(start_v.error());
+                    auto end_v = mir_value(fl.range_end, module, &fn);
+                    if (!end_v) return core::make_unexpected(end_v.error());
+                    auto header_res = push_block(cont_label());
+                    auto body_res = push_block(cont_label());
+                    if (!header_res || !body_res)
+                        return frontend_error(FrontendError::TooManyItems, fl.span);
+                    const i64 header_idx = header_res.value();
+                    const i64 body_idx = body_res.value();
+                    constexpr i64 kExitPlaceholder = 0xffffffffu;
+                    FixedVec<i64, MirFunction::kMaxBlocks> break_blocks;
+                    FixedVec<i64, MirFunction::kMaxBlocks> continue_blocks;
+
+                    fn.blocks[cur_idx].term.kind = MirTerminatorKind::Jump;
+                    fn.blocks[cur_idx].term.span = fl.span;
+                    fn.blocks[cur_idx].term.then_block = header_idx;
+
+                    fn.blocks[header_idx].term.kind = MirTerminatorKind::LoopHeader;
+                    fn.blocks[header_idx].term.span = fl.span;
+                    fn.blocks[header_idx].term.lhs = start_v.value();
+                    fn.blocks[header_idx].term.rhs = end_v.value();
+                    fn.blocks[header_idx].term.use_cmp = fl.range_inclusive;
+                    fn.blocks[header_idx].term.local_ref_index = fl.loop_var_ref_index;
+                    fn.blocks[header_idx].term.then_block = body_idx;
+                    fn.blocks[header_idx].term.else_block = kExitPlaceholder;
+                    fn.blocks[header_idx].term.latch_block = kExitPlaceholder;
+
+                    i64 body_cur = body_idx;
+                    bool body_terminated = false;
+                    for (i64 bi = 0; bi < fl.body.steps.len; bi++) {
+                        const auto& bstep = fl.body.steps[bi];
+                        if (body_terminated) break;
+                        if (bstep.kind == HirForLoopBody::Step::Kind::Assign) {
+                            auto ar = append_assign(body_cur, fl.body.assigns[bstep.index]);
+                            if (!ar) return core::make_unexpected(ar.error());
+                        } else if (bstep.kind == HirForLoopBody::Step::Kind::Let) {
+                            const HirLocal& bl = fl.body.locals[bstep.index];
+                            auto lv = mir_value(bl.init, module, &fn);
+                            if (!lv) return core::make_unexpected(lv.error());
+                            if (!fn.values.push(lv.value()))
+                                return frontend_error(FrontendError::OutOfMemory, bstep.span);
+                            const i64 val_idx = fn.values.len - 1;
+                            if (!fn.blocks[body_cur].assigns.push(
+                                    {bl.ref_index, val_idx, bstep.span}))
+                                return frontend_error(FrontendError::TooManyItems, bstep.span);
+                            i64 slot = -1;
+                            for (i64 li = 0; li < fn.locals.len; ++li)
+                                if (fn.locals[li].ref_index == bl.ref_index) slot = li;
+                            if (!fn.blocks[body_cur].actions.push({MirBlock::Action::Kind::Bind,
+                                                                   slot,
+                                                                   bl.ref_index,
+                                                                   val_idx,
+                                                                   bstep.span}))
+                                return frontend_error(FrontendError::TooManyItems, bstep.span);
+                        } else if (bstep.kind == HirForLoopBody::Step::Kind::Break) {
+                            fn.blocks[body_cur].term.kind = MirTerminatorKind::Jump;
+                            fn.blocks[body_cur].term.span = bstep.span;
+                            fn.blocks[body_cur].term.then_block = kExitPlaceholder;
+                            if (!break_blocks.push(body_cur))
+                                return frontend_error(FrontendError::TooManyItems, bstep.span);
+                            body_terminated = true;
+                        } else if (bstep.kind == HirForLoopBody::Step::Kind::Continue) {
+                            fn.blocks[body_cur].term.kind = MirTerminatorKind::Jump;
+                            fn.blocks[body_cur].term.span = bstep.span;
+                            fn.blocks[body_cur].term.then_block = kExitPlaceholder;
+                            if (!continue_blocks.push(body_cur))
+                                return frontend_error(FrontendError::TooManyItems, bstep.span);
+                            body_terminated = true;
+                        } else if (bstep.kind == HirForLoopBody::Step::Kind::Term) {
+                            set_term_from_hir(&fn.blocks[body_cur].term, fl.body.term);
+                            body_terminated = true;
+                        } else if (bstep.kind == HirForLoopBody::Step::Kind::Guard) {
+                            const HirGuard& g = fl.body.guards[bstep.index];
+                            auto cond = mir_value(g.cond, module, &fn);
+                            if (!cond) return core::make_unexpected(cond.error());
+                            auto next_b = push_block(cont_label());
+                            if (!next_b) return core::make_unexpected(next_b.error());
+                            i64 fail_target = kExitPlaceholder;
+                            if (g.fail_kind == HirGuard::FailKind::LoopContinue) {
+                                if (!continue_blocks.push(body_cur))
+                                    return frontend_error(FrontendError::TooManyItems, g.span);
+                            } else if (g.fail_kind == HirGuard::FailKind::LoopBreak) {
+                                if (!break_blocks.push(body_cur))
+                                    return frontend_error(FrontendError::TooManyItems, g.span);
+                            } else {
+                                fail_target = fn.blocks.len;
+                                auto emitted = emit_guard_fail(g);
+                                if (!emitted) return core::make_unexpected(emitted.error());
+                            }
+                            fn.blocks[body_cur].term.kind = MirTerminatorKind::Branch;
+                            fn.blocks[body_cur].term.span = g.span;
+                            fn.blocks[body_cur].term.cond = cond.value();
+                            fn.blocks[body_cur].term.then_block = next_b.value();
+                            fn.blocks[body_cur].term.else_block = fail_target;
+                            body_cur = next_b.value();
+                        } else if (bstep.kind == HirForLoopBody::Step::Kind::If) {
+                            const HirForLoopIf& bif = fl.body.ifs[bstep.index];
+                            auto cond = mir_value(bif.cond, module, &fn);
+                            if (!cond) return core::make_unexpected(cond.error());
+                            auto then_b = push_block(cont_label());
+                            auto else_b = push_block(cont_label());
+                            if (!then_b || !else_b)
+                                return frontend_error(FrontendError::TooManyItems, bif.span);
+                            const bool need_merge =
+                                bif.then_kind == HirForLoopIf::BranchKind::Assign ||
+                                bif.else_kind == HirForLoopIf::BranchKind::Assign;
+                            i64 merge_idx = 0;
+                            if (need_merge) {
+                                auto merge_b = push_block(cont_label());
+                                if (!merge_b)
+                                    return frontend_error(FrontendError::TooManyItems, bif.span);
+                                merge_idx = merge_b.value();
+                            }
+                            fn.blocks[body_cur].term.kind = MirTerminatorKind::Branch;
+                            fn.blocks[body_cur].term.span = bif.span;
+                            fn.blocks[body_cur].term.cond = cond.value();
+                            fn.blocks[body_cur].term.then_block = then_b.value();
+                            fn.blocks[body_cur].term.else_block = else_b.value();
+
+                            auto emit_if_branch = [&](i64 blk_idx,
+                                                      HirForLoopIf::BranchKind kind,
+                                                      const HirTerminator& term,
+                                                      i64 assign_idx) -> FrontendResult<void> {
+                                if (kind == HirForLoopIf::BranchKind::Term) {
+                                    set_term_from_hir(&fn.blocks[blk_idx].term, term);
+                                } else if (kind == HirForLoopIf::BranchKind::Break) {
+                                    fn.blocks[blk_idx].term.kind = MirTerminatorKind::Jump;
+                                    fn.blocks[blk_idx].term.span = bif.span;
+                                    fn.blocks[blk_idx].term.then_block = kExitPlaceholder;
+                                    if (!break_blocks.push(blk_idx))
+                                        return frontend_error(FrontendError::TooManyItems,
+                                                              bif.span);
+                                } else if (kind == HirForLoopIf::BranchKind::Continue) {
+                                    fn.blocks[blk_idx].term.kind = MirTerminatorKind::Jump;
+                                    fn.blocks[blk_idx].term.span = bif.span;
+                                    fn.blocks[blk_idx].term.then_block = kExitPlaceholder;
+                                    if (!continue_blocks.push(blk_idx))
+                                        return frontend_error(FrontendError::TooManyItems,
+                                                              bif.span);
+                                } else {
+                                    if (assign_idx < 0 || assign_idx >= fl.body.assigns.len)
+                                        return frontend_error(FrontendError::UnsupportedSyntax,
+                                                              bif.span);
+                                    auto ar = append_assign(blk_idx, fl.body.assigns[assign_idx]);
+                                    if (!ar) return core::make_unexpected(ar.error());
+                                    fn.blocks[blk_idx].term.kind = MirTerminatorKind::Jump;
+                                    fn.blocks[blk_idx].term.span = bif.span;
+                                    fn.blocks[blk_idx].term.then_block = merge_idx;
+                                }
+                                return {};
+                            };
+                            auto tr = emit_if_branch(then_b.value(),
+                                                     bif.then_kind,
+                                                     bif.then_term,
+                                                     bif.then_assign_index);
+                            if (!tr) return core::make_unexpected(tr.error());
+                            auto er = emit_if_branch(else_b.value(),
+                                                     bif.else_kind,
+                                                     bif.else_term,
+                                                     bif.else_assign_index);
+                            if (!er) return core::make_unexpected(er.error());
+                            if (need_merge) {
+                                body_cur = merge_idx;
+                            } else {
+                                body_terminated = true;
+                            }
+                        }
+                    }
+                    if (!body_terminated) {
+                        fn.blocks[body_cur].term.kind = MirTerminatorKind::Jump;
+                        fn.blocks[body_cur].term.span = fl.span;
+                        fn.blocks[body_cur].term.then_block = kExitPlaceholder;
+                        if (!continue_blocks.push(body_cur))
+                            return frontend_error(FrontendError::TooManyItems, fl.span);
+                    }
+                    if (continue_blocks.len == 0)
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            fl.span,
+                            lit_str("range-loop body must have a reachable backedge"));
+                    auto latch_res = push_block(cont_label());
+                    if (!latch_res) return frontend_error(FrontendError::TooManyItems, fl.span);
+                    const i64 latch_idx = latch_res.value();
+                    fn.blocks[header_idx].term.latch_block = latch_idx;
+                    for (i64 cki = 0; cki < continue_blocks.len; cki++) {
+                        auto& ct = fn.blocks[continue_blocks[cki]].term;
+                        if (ct.kind == MirTerminatorKind::Jump && ct.then_block == kExitPlaceholder)
+                            ct.then_block = latch_idx;
+                        else if (ct.kind == MirTerminatorKind::Branch &&
+                                 ct.else_block == kExitPlaceholder)
+                            ct.else_block = latch_idx;
+                    }
+                    fn.blocks[latch_idx].term.kind = MirTerminatorKind::Jump;
+                    fn.blocks[latch_idx].term.span = fl.span;
+                    fn.blocks[latch_idx].term.then_block = header_idx;
+                    auto exit_res = push_block(cont_label());
+                    if (!exit_res) return frontend_error(FrontendError::TooManyItems, fl.span);
+                    const i64 exit_idx = exit_res.value();
+                    fn.blocks[header_idx].term.else_block = exit_idx;
+                    for (i64 bki = 0; bki < break_blocks.len; bki++) {
+                        auto& bt = fn.blocks[break_blocks[bki]].term;
+                        if (bt.kind == MirTerminatorKind::Jump && bt.then_block == kExitPlaceholder)
+                            bt.then_block = exit_idx;
+                        else if (bt.kind == MirTerminatorKind::Branch &&
+                                 bt.else_block == kExitPlaceholder)
+                            bt.else_block = exit_idx;
+                    }
+                    cur_idx = exit_idx;
+                }
+            }
+
+            if (source_route.control.kind == HirControlKind::Direct) {
+                set_term_from_hir(&fn.blocks[cur_idx].term, source_route.control.direct_term);
+                auto effects = set_route_return_effects(fn.blocks[cur_idx]);
+                if (!effects) return core::make_unexpected(effects.error());
+            } else {
+                auto cond = mir_value(source_route.control.cond, module, &fn);
+                if (!cond) return core::make_unexpected(cond.error());
+                auto then_b = push_block(cont_label());
+                auto else_b = push_block(cont_label());
+                if (!then_b || !else_b) return frontend_error(FrontendError::TooManyItems, fn.span);
+                fn.blocks[cur_idx].term.kind = MirTerminatorKind::Branch;
+                fn.blocks[cur_idx].term.span = source_route.span;
+                fn.blocks[cur_idx].term.cond = cond.value();
+                fn.blocks[cur_idx].term.then_block = then_b.value();
+                fn.blocks[cur_idx].term.else_block = else_b.value();
+                set_term_from_hir(&fn.blocks[then_b.value()].term, source_route.control.then_term);
+                set_term_from_hir(&fn.blocks[else_b.value()].term, source_route.control.else_term);
+            }
+
+            if (invalid_forward_path) return core::make_unexpected(forward_path_error);
+            if (!forward_preflight_metadata_valid(*mir, fn)) {
+                return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
+            }
+            if (!mir->functions.push(fn))
+                return frontend_error(FrontendError::TooManyItems, fn.span);
+            if (!mir->functions[mir->functions.len - 1].values.ok())
+                return frontend_error(FrontendError::OutOfMemory);
+            continue;
+        }
+
         if (source_route.for_loops.len != 0) {
             auto iter_array_for = [&](const HirForLoop& fl) -> const HirExpr* {
                 auto resolve_array =

@@ -186,8 +186,12 @@ Runnable example: [string-core.rut](../examples/string-core.rut).
 
 ```swift
 let x = 42                    // immutable (default)
-var n = 0                     // ⏳ mutable, handler-local only
+var n = 0                     // mutable, route-handler-local only (reassigned with `n = expr`)
 const key = env("SECRET")     // must be compile-time evaluable
+
+// In bounded runtime-range handlers, local declarations and assignments execute
+// in source order; a later binding observes the preceding mutation or loop state.
+// Recover fallible local initializers explicitly in runtime-ordered handlers.
 
 if cond { ... } else { ... }              // bool branch — always braces
 if let v = expr { ... } else { ... }      // bind usable value in then-branch; error-capable AND
@@ -206,10 +210,28 @@ match status {                            // general dispatch — no `case` keyw
 for item in [1, 2, 3] {                   // static array literal or route-local alias,
                                           // unrolled at compile time; no runtime iterables
     guard item > 0 else { return 400 }    // break/continue: body stmt, guard else,
-                                          // single-stmt if branch; still no while
+                                          // single-stmt if branch; outer-var assignment is
+                                          // unsupported; still no while
 }
 
+for i in 0..<n {                          // bounded runtime integer range (`..<` or `...`,
+                                          // verifier-proven bound <= 1024 iterations)
+    n = n + 1                             // supports `var` reassignment, `break`, `continue`,
+}                                         // `guard`, and `if` branches; still no `while`
+                                          // a reachable next iteration is required; loops whose
+                                          // body only returns/breaks, `match`, and compound
+                                          // timer-if branches are unsupported
+
 defer conn.close()                        // ⏳ runs on every exit path, LIFO (no defer in parser yet)
+```
+
+Named route tuple bindings cannot capture mutable locals. Snapshot a scalar into
+an immutable `let` first if it needs to appear in a tuple:
+
+```swift
+var count = 0
+let savedCount = count
+let pair = (savedCount, 2)
 ```
 
 Nil/error handling — pick by situation, nothing else exists:
@@ -635,6 +657,10 @@ retirement. A runtime `str` body such as `req.body` is limited to one 16 KiB
 the usable body limit can be lower. HTTP/2 copies a dynamic body into
 stream-owned storage so it survives flow-control stalls. JSON construction
 keeps its separate 8 KiB limit. Dynamic `resp.body` mutation remains ⏳.
+For dynamic response headers, JSON content type is inferred from a typed `Json`
+body or an immutable encoded-string alias. Mutable `str` locals do not preserve
+JSON provenance through reassignment; add an explicit
+`Content-Type: application/json` header when a mutable string contains JSON.
 
 For HTTP/2, the current bounded `HEAD` support applies to ordinary local JIT
 `ReturnStatus` responses with a configured representation body, including
@@ -1759,8 +1785,13 @@ route GET "/ws" {
 // Ordinary optional JSON APIs include parse/get/at, scalar/kind/count/keys,
 // exact numberText, stringify, member/set/remove/append, value construction and
 // concrete struct decoding. Runtime RFC 6901 pointers and independent Json values
-// are supported. JSON keeps its 8192-byte / 2048-node / depth-64 parser limits.
+// are supported. Default parser limits are 8192 bytes / 2048 nodes / depth 64;
+// configured input/parser limits remain separate from retained output storage.
 // Locals preserve decoded/edited values across later JSON operations in the callback.
+// Copied results share a 256 KiB request budget. One copied result is limited to
+// 262,112 bytes (one 256 KiB pool block minus the 32-byte arena header, already
+// 8-byte aligned).
+// Exceeding either output bound returns nil.
 func messageLabel(_ message: WebSocketMessage) -> str {
     guard let document = json.parse(message.text) else { nil }
     guard let name = json.string(document) else { nil }

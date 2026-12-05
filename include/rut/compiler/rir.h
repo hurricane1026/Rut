@@ -18,6 +18,8 @@
 namespace rut {
 namespace rir {
 
+inline constexpr i64 kMaxVerifiedLoopBound = 1024;
+
 // ── Builder Error ───────────────────────────────────────────────────
 // Returned by builder operations that can fail.
 

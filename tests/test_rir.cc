@@ -1501,6 +1501,82 @@ TEST(RirVerifier, HandlerAutomatonRejectsNonYieldingControlCycle) {
     ctx.destroy();
 }
 
+TEST(RirVerifier, AcceptsVerifiedBoundedLoopAndRejectsUnboundedOrOverCap) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+
+    // Valid bounded loop: iter = Phi(0, Add(iter, 1)), CmpLt(iter, 1024).
+    {
+        Builder b;
+        b.init(&ctx.mod);
+        auto* fn = V(b.create_function(lit("bounded_loop"), lit("/loop"), 0));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        auto header = V(b.create_block(fn, lit("header")));
+        auto latch = V(b.create_block(fn, lit("latch")));
+        auto exit_blk = V(b.create_block(fn, lit("exit")));
+
+        b.set_insert_point(fn, entry);
+        auto zero = V(b.emit_const_i32(0));
+        auto one = V(b.emit_const_i32(1));
+        auto bound = V(b.emit_const_i32(range_constant<kMaxVerifiedLoopBound>()
+                                            .to<decltype(Instruction::Immediate{}.i32_val)>()));
+        VOK(b.emit_jmp(header));
+
+        b.set_insert_point(fn, header);
+        auto iter = V(b.emit_phi(zero, entry, zero, latch));
+        auto cond = V(b.emit_cmp(Opcode::CmpLt, iter, bound));
+        VOK(b.emit_br(cond, latch, exit_blk));
+
+        b.set_insert_point(fn, latch);
+        auto next = V(b.emit_arith(Opcode::Add, iter, one));
+        fn->blocks[header.id].insts[0].operands[1] = next;
+        VOK(b.emit_jmp(header));
+
+        b.set_insert_point(fn, exit_blk);
+        VOK(b.emit_ret_status(200));
+
+        auto result = verify_function(fn);
+        CHECK(result.ok);
+    }
+
+    // Bound > kMaxVerifiedLoopBound must be rejected as NonYieldingControlCycle.
+    {
+        Builder b;
+        b.init(&ctx.mod);
+        auto* fn = V(b.create_function(lit("overcap_loop"), lit("/over"), 0));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        auto header = V(b.create_block(fn, lit("header")));
+        auto latch = V(b.create_block(fn, lit("latch")));
+        auto exit_blk = V(b.create_block(fn, lit("exit")));
+
+        b.set_insert_point(fn, entry);
+        auto zero = V(b.emit_const_i32(0));
+        auto one = V(b.emit_const_i32(1));
+        auto bound = V(b.emit_const_i32(range_constant<kMaxVerifiedLoopBound + 1>()
+                                            .to<decltype(Instruction::Immediate{}.i32_val)>()));
+        VOK(b.emit_jmp(header));
+
+        b.set_insert_point(fn, header);
+        auto iter = V(b.emit_phi(zero, entry, zero, latch));
+        auto cond = V(b.emit_cmp(Opcode::CmpLt, iter, bound));
+        VOK(b.emit_br(cond, latch, exit_blk));
+
+        b.set_insert_point(fn, latch);
+        auto next = V(b.emit_arith(Opcode::Add, iter, one));
+        fn->blocks[header.id].insts[0].operands[1] = next;
+        VOK(b.emit_jmp(header));
+
+        b.set_insert_point(fn, exit_blk);
+        VOK(b.emit_ret_status(200));
+
+        auto result = verify_function(fn);
+        REQUIRE(!result.ok);
+        CHECK_EQ(result.issue.code, VerifyIssueCode::NonYieldingControlCycle);
+    }
+
+    ctx.destroy();
+}
+
 TEST(RirVerifier, RejectsYieldingCycleEvenWithOptionalTerminalExit) {
     TestContext ctx;
     REQUIRE(ctx.init());

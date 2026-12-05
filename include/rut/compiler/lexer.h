@@ -88,6 +88,8 @@ enum class TokenType : u8 {
     Colon,
     Comma,
     Dot,
+    DotDotLt,   // ..<
+    DotDotDot,  // ...
     Arrow,      // => (single expression, implicit return)
     ThinArrow,  // ->
     Eq,

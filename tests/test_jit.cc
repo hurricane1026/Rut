@@ -25090,9 +25090,194 @@ TEST(jit, json_helper_owned_strings_survive_workspace_reuse) {
     pool.destroy();
 }
 
+TEST(jit, json_helper_retains_large_outputs_in_request_bulk_storage) {
+    struct LimitsRestore {
+        json::Limits previous;
+        ~LimitsRestore() { json::set_global_limits(previous); }
+    } restore{json::global_limits()};
+
+    constexpr i64 kMaxResultBytes = SlicePool::kBulkSliceSize - SliceArena::Block::kHeaderSize;
+    char input[kMaxResultBytes + 2];
+    constexpr i64 kLargeResultBytes = 20000;
+    char large_input[kLargeResultBytes];
+    large_input[0] = '"';
+    __builtin_memset(large_input + 1, 'x', kLargeResultBytes - 2);
+    large_input[kLargeResultBytes - 1] = '"';
+
+    SlicePool pool;
+    REQUIRE(pool.init(8, 0, SlicePool::kMaxCachedSlices, 1));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
+    u8 has = 0;
+    const char* ptr = nullptr;
+    i64 len = 0;
+    i64 number = 0;
+    json::set_global_limits(json::Limits{32768, json::kMaxNodes, json::kMaxDepth});
+    rut_helper_json(nullptr,
+                    &arena,
+                    std::to_underlying(json::Op::Stringify),
+                    large_input,
+                    kLargeResultBytes,
+                    nullptr,
+                    0,
+                    nullptr,
+                    0,
+                    0,
+                    &has,
+                    &ptr,
+                    &len,
+                    &number);
+    REQUIRE(has);
+    CHECK_EQ(len, kLargeResultBytes);
+    CHECK((Str{ptr, len}.eq({large_input, kLargeResultBytes})));
+    REQUIRE(arena.current != nullptr);
+    CHECK(pool.is_bulk(reinterpret_cast<const u8*>(arena.current)));
+    CHECK_EQ(pool.study_bulk_borrowed, 1u);
+    arena.reset();
+    CHECK_EQ(pool.study_bulk_borrowed, 0u);
+
+    json::set_global_limits(json::Limits{kMaxResultBytes + 1, json::kMaxNodes, json::kMaxDepth});
+    input[0] = '"';
+    __builtin_memset(input + 1, 'x', kMaxResultBytes - 2);
+    input[kMaxResultBytes - 1] = '"';
+    rut_helper_json(nullptr,
+                    &arena,
+                    std::to_underlying(json::Op::Stringify),
+                    input,
+                    kMaxResultBytes,
+                    nullptr,
+                    0,
+                    nullptr,
+                    0,
+                    0,
+                    &has,
+                    &ptr,
+                    &len,
+                    &number);
+    REQUIRE(has);
+    CHECK_EQ(len, kMaxResultBytes);
+    CHECK((Str{ptr, len}.eq({input, kMaxResultBytes})));
+    REQUIRE(arena.current != nullptr);
+    CHECK(pool.is_bulk(reinterpret_cast<const u8*>(arena.current)));
+    CHECK_EQ(pool.study_bulk_borrowed, 1u);
+
+    arena.reset();
+    CHECK_EQ(pool.study_bulk_borrowed, 0u);
+    REQUIRE(arena.current != nullptr);
+    CHECK(arena.current->prev == nullptr);
+
+    REQUIRE(arena.alloc(32) != nullptr);
+    REQUIRE(arena.alloc_bulk(kMaxResultBytes) != nullptr);
+    CHECK_EQ(arena.space_used(), 262144u);
+    rut_helper_json(nullptr,
+                    &arena,
+                    std::to_underlying(json::Op::AsString),
+                    "\"\"",
+                    2,
+                    nullptr,
+                    0,
+                    nullptr,
+                    0,
+                    0,
+                    &has,
+                    &ptr,
+                    &len,
+                    &number);
+    CHECK_EQ(has, 0u);
+    CHECK(ptr == nullptr);
+    CHECK_EQ(len, 0);
+    CHECK_EQ(arena.space_used(), 262144u);
+    arena.reset();
+    CHECK_EQ(pool.study_bulk_borrowed, 0u);
+
+    __builtin_memset(input + 1, 'x', kMaxResultBytes - 1);
+    input[kMaxResultBytes] = '"';
+    rut_helper_json(nullptr,
+                    &arena,
+                    std::to_underlying(json::Op::Parse),
+                    input,
+                    kMaxResultBytes + 1,
+                    nullptr,
+                    0,
+                    nullptr,
+                    0,
+                    0,
+                    &has,
+                    &ptr,
+                    &len,
+                    &number);
+    REQUIRE(has);
+    CHECK_EQ(len, kMaxResultBytes + 1);
+    rut_helper_json(nullptr,
+                    &arena,
+                    std::to_underlying(json::Op::Stringify),
+                    input,
+                    kMaxResultBytes + 1,
+                    nullptr,
+                    0,
+                    nullptr,
+                    0,
+                    0,
+                    &has,
+                    &ptr,
+                    &len,
+                    &number);
+    CHECK_EQ(has, 0u);
+    CHECK(ptr == nullptr);
+    CHECK_EQ(len, 0);
+
+    SlicePool no_bulk_pool;
+    REQUIRE(no_bulk_pool.init(4));
+    SliceArena no_bulk_arena;
+    REQUIRE(no_bulk_arena.init(&no_bulk_pool));
+    rut_helper_json(nullptr,
+                    &no_bulk_arena,
+                    std::to_underlying(json::Op::Stringify),
+                    large_input,
+                    kLargeResultBytes,
+                    nullptr,
+                    0,
+                    nullptr,
+                    0,
+                    0,
+                    &has,
+                    &ptr,
+                    &len,
+                    &number);
+    CHECK_EQ(has, 0u);
+    CHECK(ptr == nullptr);
+    CHECK_EQ(no_bulk_pool.study_bulk_borrowed, 0u);
+    CHECK_EQ(no_bulk_arena.space_used(), 0u);
+    CHECK(no_bulk_arena.alloc(kLargeResultBytes) == nullptr);
+    no_bulk_arena.destroy();
+    no_bulk_pool.destroy();
+
+    __builtin_memset(input + 1, 'x', kMaxResultBytes - 2);
+    input[kMaxResultBytes - 1] = '"';
+    rut_helper_json(nullptr,
+                    &arena,
+                    std::to_underlying(json::Op::Stringify),
+                    input,
+                    kMaxResultBytes,
+                    nullptr,
+                    0,
+                    nullptr,
+                    0,
+                    0,
+                    &has,
+                    &ptr,
+                    &len,
+                    &number);
+    REQUIRE(has);
+    CHECK_EQ(pool.study_bulk_borrowed, 1u);
+    arena.destroy();
+    CHECK_EQ(pool.study_bulk_borrowed, 0u);
+    pool.destroy();
+}
+
 TEST(jit, json_helper_rejects_combined_depth_and_request_budget_overflow) {
     SlicePool pool;
-    REQUIRE(pool.init(128));
+    REQUIRE(pool.init(128, 0, SlicePool::kMaxCachedSlices, 1));
     SliceArena arena;
     REQUIRE(arena.init(&pool));
     u8 has = 1;
@@ -35441,3 +35626,271 @@ TEST(jit, string_length_i32_boundary_traps_invalid_carriers) {
     engine.shutdown();
 }
 #endif
+
+TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels) {
+    static constexpr const char* kSource = R"(
+        route GET "/sum" {
+            let n = parseInt(req.query("n").or("0")).or(0)
+            var acc = 0
+            for i in 0..<n {
+                guard i != 2 else { continue }
+                acc = acc + i
+                guard acc <= 20 else { break }
+            }
+            if acc == 13 { return 200 } else { return 400 }
+        }
+        route GET "/closed" {
+            let n = parseInt(req.query("n").or("0")).or(0)
+            var acc = 0
+            for i in 1...n {
+                acc = acc + i
+            }
+            if acc == 15 { return 200 } else { return 400 }
+        }
+        route GET "/rules" {
+            let raw = req.header("X-Rules").or("[]")
+            guard let doc = json.parse(raw) else { return 400 }
+            let count = json.count(doc).or(0)
+            var blocked = 0
+            for i in 0..<count {
+                guard let elem = json.at(doc, i) else { continue }
+                let text = json.string(elem).or("")
+                if text == "deny" { blocked = blocked + 1 } else { blocked = blocked }
+            }
+            if blocked > 0 { return 403 } else { return 200 }
+        }
+        route GET "/range_cap" {
+            var count = 0
+            for i in -9000000000000000000..<9000000000000000000 {
+                count = count + 1
+            }
+            if count == 1024 { return 200 } else { return 400 }
+        }
+        route GET "/range_snapshot" {
+            var low = 0
+            var high = 3
+            var count = 0
+            for i in low..<high {
+                low = 2
+                high = 1
+                count = count + 1
+            }
+            if count == 3 { return 200 } else { return 400 }
+        }
+        route GET "/ordered_bind" {
+            var value = 1
+            value = 2
+            let observed = value
+            if observed == 2 { return 200 } else { return 400 }
+        }
+        route GET "/bind_after_loop" {
+            var count = 0
+            for i in 0..<3 { count = count + 1 }
+            var observed = count
+            if observed == 3 { return 200 } else { return 400 }
+        }
+        route GET "/mixed_loop_bind" {
+            var count = 0
+            for i in 0..<2 {
+                let current = i
+                count = count + current
+            }
+            let observed = count
+            if observed == 1 { return 200 } else { return 400 }
+        }
+        route GET "/named_tuple_snapshot" {
+            var n = 0
+            for i in 0..<1 {
+                let pair = (n, 2)
+                n = 1
+                n = pair.0
+            }
+            if n == 0 { return 200 } else { return 400 }
+        }
+        route GET "/named_tuple_optional_guard" {
+            for i in 0..<1 { let pair = (i, 2) }
+            let header = req.header("X")
+            guard let found = header else { return 400 }
+            return 200
+        }
+    )";
+
+    auto lexed = lex(lit(kSource));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto verification = rir::verify_module(rir.module);
+    REQUIRE(verification.ok);
+
+    for (int opt = 0; opt <= 1; ++opt) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt == 0 ? OptLevel::O0 : OptLevel::O2;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+        auto sum_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        auto closed_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+        auto rules_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
+        auto range_cap_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_3"));
+        auto range_snapshot_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_4"));
+        auto ordered_bind_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_5"));
+        auto bind_after_loop_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_6"));
+        auto mixed_loop_bind_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_7"));
+        auto named_tuple_snapshot_fn =
+            reinterpret_cast<HandlerFn>(engine.lookup("handler_route_8"));
+        auto named_tuple_optional_guard_fn =
+            reinterpret_cast<HandlerFn>(engine.lookup("handler_route_9"));
+        REQUIRE(sum_fn);
+        REQUIRE(closed_fn);
+        REQUIRE(rules_fn);
+        REQUIRE(range_cap_fn);
+        REQUIRE(range_snapshot_fn);
+        REQUIRE(ordered_bind_fn);
+        REQUIRE(bind_after_loop_fn);
+        REQUIRE(mixed_loop_bind_fn);
+        REQUIRE(named_tuple_snapshot_fn);
+        REQUIRE(named_tuple_optional_guard_fn);
+
+        auto conn = std::make_unique<ConnectionBase>();
+        SlicePool pool;
+        REQUIRE(pool.init(64));
+        conn->json_arena.backend.pool = &pool;
+
+        // 0..<6 skipping 2: 0 + 1 + 3 + 4 + 5 = 13 -> 200
+        const char* req_sum_ok = "GET /sum?n=6 HTTP/1.1\r\nHost: local\r\n\r\n";
+        auto r1 = HandlerResult::unpack(sum_fn(conn.get(),
+                                               nullptr,
+                                               reinterpret_cast<const u8*>(req_sum_ok),
+                                               strlen(req_sum_ok),
+                                               nullptr));
+        CHECK_EQ(r1.status_code, 200u);
+
+        // 0..<4 skipping 2: 0 + 1 + 3 = 4 != 13 -> 400
+        const char* req_sum_other = "GET /sum?n=4 HTTP/1.1\r\nHost: local\r\n\r\n";
+        auto r2 = HandlerResult::unpack(sum_fn(conn.get(),
+                                               nullptr,
+                                               reinterpret_cast<const u8*>(req_sum_other),
+                                               strlen(req_sum_other),
+                                               nullptr));
+        CHECK_EQ(r2.status_code, 400u);
+
+        // 1...5: 1 + 2 + 3 + 4 + 5 = 15 -> 200
+        const char* req_closed = "GET /closed?n=5 HTTP/1.1\r\nHost: local\r\n\r\n";
+        auto r3 = HandlerResult::unpack(closed_fn(conn.get(),
+                                                  nullptr,
+                                                  reinterpret_cast<const u8*>(req_closed),
+                                                  strlen(req_closed),
+                                                  nullptr));
+        CHECK_EQ(r3.status_code, 200u);
+
+        // A mathematically valid span larger than i64 saturates at the verified loop cap.
+        const char* req_range_cap = "GET /range_cap HTTP/1.1\r\nHost: local\r\n\r\n";
+        auto range_cap_result =
+            HandlerResult::unpack(range_cap_fn(conn.get(),
+                                               nullptr,
+                                               reinterpret_cast<const u8*>(req_range_cap),
+                                               strlen(req_range_cap),
+                                               nullptr));
+        CHECK_EQ(range_cap_result.status_code, 200u);
+
+        const char* req_range_snapshot = "GET /range_snapshot HTTP/1.1\r\nHost: local\r\n\r\n";
+        auto range_snapshot_result =
+            HandlerResult::unpack(range_snapshot_fn(conn.get(),
+                                                    nullptr,
+                                                    reinterpret_cast<const u8*>(req_range_snapshot),
+                                                    strlen(req_range_snapshot),
+                                                    nullptr));
+        CHECK_EQ(range_snapshot_result.status_code, 200u);
+
+        const char* req_ordered = "GET /ordered_bind HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(ordered_bind_fn(conn.get(),
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(req_ordered),
+                                                       strlen(req_ordered),
+                                                       nullptr))
+                     .status_code,
+                 200u);
+        const char* req_after_loop = "GET /bind_after_loop HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(
+            HandlerResult::unpack(bind_after_loop_fn(conn.get(),
+                                                     nullptr,
+                                                     reinterpret_cast<const u8*>(req_after_loop),
+                                                     strlen(req_after_loop),
+                                                     nullptr))
+                .status_code,
+            200u);
+        const char* req_mixed = "GET /mixed_loop_bind HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(mixed_loop_bind_fn(conn.get(),
+                                                          nullptr,
+                                                          reinterpret_cast<const u8*>(req_mixed),
+                                                          strlen(req_mixed),
+                                                          nullptr))
+                     .status_code,
+                 200u);
+        const char* req_named_tuple = "GET /named_tuple_snapshot HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(
+                     named_tuple_snapshot_fn(conn.get(),
+                                             nullptr,
+                                             reinterpret_cast<const u8*>(req_named_tuple),
+                                             strlen(req_named_tuple),
+                                             nullptr))
+                     .status_code,
+                 200u);
+        const char* req_optional_missing =
+            "GET /named_tuple_optional_guard HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(named_tuple_optional_guard_fn(
+                                           conn.get(),
+                                           nullptr,
+                                           reinterpret_cast<const u8*>(req_optional_missing),
+                                           strlen(req_optional_missing),
+                                           nullptr))
+                     .status_code,
+                 400u);
+        const char* req_optional_present =
+            "GET /named_tuple_optional_guard HTTP/1.1\r\nHost: local\r\nX: present\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(named_tuple_optional_guard_fn(
+                                           conn.get(),
+                                           nullptr,
+                                           reinterpret_cast<const u8*>(req_optional_present),
+                                           strlen(req_optional_present),
+                                           nullptr))
+                     .status_code,
+                 200u);
+
+        // Empty range 1...0: acc = 0 != 15 -> 400
+        const char* req_empty = "GET /closed?n=0 HTTP/1.1\r\nHost: local\r\n\r\n";
+        auto r4 = HandlerResult::unpack(closed_fn(conn.get(),
+                                                  nullptr,
+                                                  reinterpret_cast<const u8*>(req_empty),
+                                                  strlen(req_empty),
+                                                  nullptr));
+        CHECK_EQ(r4.status_code, 400u);
+
+        // Dynamic rule list validation in pure .rut: ["allow","deny","allow"] -> 403
+        const char* req_deny =
+            "GET /rules HTTP/1.1\r\nHost: local\r\nX-Rules: [\"allow\",\"deny\",\"allow\"]\r\n\r\n";
+        auto r5 = HandlerResult::unpack(rules_fn(
+            conn.get(), nullptr, reinterpret_cast<const u8*>(req_deny), strlen(req_deny), nullptr));
+        CHECK_EQ(r5.status_code, 403u);
+
+        const char* req_allow =
+            "GET /rules HTTP/1.1\r\nHost: local\r\nX-Rules: [\"allow\",\"ok\"]\r\n\r\n";
+        auto r6 = HandlerResult::unpack(rules_fn(conn.get(),
+                                                 nullptr,
+                                                 reinterpret_cast<const u8*>(req_allow),
+                                                 strlen(req_allow),
+                                                 nullptr));
+        CHECK_EQ(r6.status_code, 200u);
+
+        engine.shutdown();
+    }
+    rir.destroy();
+}

@@ -58,6 +58,8 @@ inline constexpr u32 kMaxMirTupleSlots = 10;
 
 enum class MirTerminatorKind : u8 {
     Branch,
+    Jump,
+    LoopHeader,
     ReturnStatus,
     ForwardUpstream,
     Redirect,
@@ -302,6 +304,7 @@ struct MirValue {
     // arm. Eager fallback operators retain their separate evaluation contract.
     bool is_branch_conditional = false;
     bool is_wait_result = false;
+    bool is_mutable = false;
     WaitEventKind wait_event_kind = WaitEventKind::Timer;
     u32 wait_payload = 0;
     u8 wait_arm_mask = kWaitEventArmTimer;
@@ -329,6 +332,7 @@ struct MirLocal {
     u32 error_struct_index = 0xffffffffu;
     u32 error_variant_index = 0xffffffffu;
     bool is_wait_result = false;
+    bool is_mutable = false;
     WaitEventKind wait_event_kind = WaitEventKind::Timer;
     u32 wait_payload = 0;
     u8 wait_arm_mask = kWaitEventArmTimer;
@@ -360,6 +364,7 @@ struct MirTerminator {
     MirValue rhs{};
     u32 then_block = 0;
     u32 else_block = 0;
+    i64 latch_block = 0;
     WaitEventKind yield_event_kind = WaitEventKind::Timer;
     u32 yield_ms = 0;
     u8 yield_arm_mask = kWaitEventArmTimer;
@@ -414,11 +419,28 @@ struct MirBlock {
         // following blocks (used by effectful static-loop bindings).
         bool binds_value = false;
     };
+    struct Assign {
+        i64 local_ref_index = 0xffffffffu;
+        i64 value_index = 0xffffffffu;
+        Span span{};
+    };
+    struct Action {
+        enum class Kind : u8 { Bind, Assign };
+        Kind kind = Kind::Bind;
+        i64 local_slot = -1;
+        i64 local_ref_index = -1;
+        i64 value_index = -1;
+        Span span{};
+    };
     Str label{};
     // Side effects materialized in this block immediately before `term`.
     // Each entry indexes the owning MirFunction::values pool.
     static constexpr u32 kMaxEffects = 2;
+    static constexpr i64 kMaxAssigns = 8;
+    static constexpr i64 kMaxActions = 16 + kMaxAssigns;
     FixedVec<Effect, kMaxEffects> effects;
+    FixedVec<Assign, kMaxAssigns> assigns;
+    FixedVec<Action, kMaxActions> actions;
     MirTerminator term{};
 };
 

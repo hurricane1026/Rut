@@ -777,6 +777,10 @@ buffer, so its effective body limit can be lower. HTTP/2 copies dynamic bodies
 into stream-owned storage so they survive flow-control stalls. JSON construction
 keeps its separate 8 KiB limit; dynamic `resp.body` mutation remains a separate,
 resumable runtime feature.
+Automatic `application/json` response headers follow typed `Json` bodies and
+immutable encoded-string aliases. Mutable `str` locals do not carry that
+provenance through assignment; set `Content-Type` explicitly when a mutable
+string contains JSON.
 
 Statuses that cannot carry a representation body — `1xx`, `204`, `205`, and
 `304` — always serialize with no representation body on both the HTTP/1 and
@@ -1300,16 +1304,26 @@ at compile time. This prevents a buggy handler from stalling a shard.
 - **`let`** — immutable binding (default).
 - **`var`** — mutable binding, **handler-local only**. Not allowed at top level.
   Protects share-nothing: no global mutable state, no cross-shard mutation.
+- Named route tuple bindings cannot capture mutable locals; copy a scalar into an
+  immutable `let` first, then use that snapshot in the tuple.
+- Runtime range handlers evaluate local declarations, assignments, and loop steps
+  in source order; a binding after an assignment or bounded loop observes that
+  predecessor state. Guard-success bindings are available only on the success edge.
+  Recover fallible local initializers explicitly in runtime-ordered handlers.
 - **`for ... in` only** — iterates finite collections (arrays, struct fields). No `while`, no `loop`.
 - **`break` / `continue` allowed** — Swift-identical loop control. They only
   shorten iteration, so the compile-time execution bound is unaffected.
+- Static-array loop bodies currently reject assignments to outer `var` bindings.
+  Runtime range bodies must retain a reachable loop backedge; bodies whose paths
+  all return or break, range-loop `match`, and compound timer-if branches are
+  rejected until those control-flow paths are lowered explicitly.
 - **No recursion** — all functions inline at compile time. A function calling itself is a compile error.
 - **No closures** — no first-class functions, no callbacks. Keyword-specific trailing blocks (e.g., `websocket { message in }`) borrow Swift's trailing-closure surface but are compile-time constructs, not runtime closures.
 
 ```swift
 // var — handler-local mutable variable
 get /api/data {
-    var score = 0                          // ✅ local, any type
+    var score = 0                          // ✅ local, supported scalar/value types
     var msg = "violations:"
     if input.matches(re"(?i)UNION\s+SELECT") {
         score += 5
@@ -5128,7 +5142,9 @@ uuid()                        // implemented: str? — RFC 9562 UUID v4
 // A failure or short read publishes no result; no time/PID/counter fallback.
 // Results are 36 lowercase ASCII bytes with 122 random bits, stored in the
 // existing request SliceArena. UUID and JSON share a 256 KiB used-byte budget;
-// UUID charges 40 bytes including 8-byte alignment, and fails if the pool is full.
+// UUID charges 40 bytes including 8-byte alignment. A copied JSON result can
+// use a bulk pool block up to 262,112 bytes (256 KiB minus the 32-byte arena
+// header); configured JSON input/parser limits remain independent of this bound.
 // Views survive until request retirement/reset; no thread-local output buffer.
 // Each direct route-let call is fresh; references retain that local's value.
 // No constant folding. User bindings/functions named uuid shadow the builtin.

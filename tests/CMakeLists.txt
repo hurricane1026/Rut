@@ -4775,7 +4775,7 @@ if(RUT_ENABLE_JIT)
     )
     target_compile_definitions(test_serve_loader PRIVATE ${RUT_LLVM_DEFINITIONS} RUT_ENABLE_JIT=1)
     add_test(NAME test_serve_loader COMMAND test_serve_loader)
-    set_tests_properties(test_serve_loader PROPERTIES LABELS "unit;jit")
+    set_tests_properties(test_serve_loader PROPERTIES LABELS "unit;jit" TIMEOUT 240)
 endif()
 
 add_executable(test_traffic_capture

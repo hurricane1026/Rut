@@ -25,6 +25,7 @@ static bool is_ident_continue(char c) {
 static TokenType keyword_type(Str text) {
     if (text.eq({"func", 4})) return TokenType::KwFunc;
     if (text.eq({"let", 3})) return TokenType::KwLet;
+    if (text.eq({"var", 3})) return TokenType::KwVar;
     if (text.eq({"const", 5})) return TokenType::KwConst;
     if (text.eq({"guard", 5})) return TokenType::KwGuard;
     // `case` is recognized CONTEXTUALLY by the parser (only at match-arm position,
@@ -356,6 +357,17 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
             tok.end = pos;
             tok.text = source.slice(tok.start, tok.end);
             tok.type = TokenType::ThinArrow;
+            if (!out.tokens.push(tok))
+                return frontend_error(FrontendError::TooManyTokens, token_span(tok));
+            continue;
+        }
+        // Three-char range operators (`..<` and `...`).
+        if (c == '.' && after(kOne) < source_len && source.ptr[pos] == '.' &&
+            (source.ptr[after(kOne)] == '<' || source.ptr[after(kOne)] == '.')) {
+            tok.type = source.ptr[after(kOne)] == '<' ? TokenType::DotDotLt : TokenType::DotDotDot;
+            advance(kTwo);
+            tok.end = pos;
+            tok.text = source.slice(tok.start, tok.end);
             if (!out.tokens.push(tok))
                 return frontend_error(FrontendError::TooManyTokens, token_span(tok));
             continue;

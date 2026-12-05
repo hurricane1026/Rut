@@ -5,6 +5,7 @@
 
 namespace rut {
 
-FrontendResult<AstFile*> parse_file(const LexedTokens& tokens);
+[[nodiscard]] FrontendResult<AstFile*> parse_file(const LexedTokens& tokens,
+                                                  AstLimits limits = global_ast_limits());
 
 }

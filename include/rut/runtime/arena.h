@@ -99,8 +99,10 @@ struct SlicePoolBackend {
         return {};
     }
 
-    // Acquire a 16KB slice from the pool. `needed` must fit in one slice.
+    // Acquire a pool slice. Bulk blocks are opt-in for request-owned retained
+    // outputs; ordinary runtime arenas keep their existing 16KB behavior.
     [[nodiscard]] u8* acquire(i64 needed, i64* out_size);
+    [[nodiscard]] u8* acquire_bulk(i64 needed, i64* out_size);
     template <typename Size>
         requires(__is_same(Size, u64))
     [[nodiscard]] u8* acquire(Size needed, i64* out_size) {
@@ -229,6 +231,16 @@ public:
         return alloc_aligned(size);
     }
 
+    // Allocate request-owned retained storage, permitting one bulk pool block
+    // when the ordinary slice cannot satisfy the request.
+    [[nodiscard]] void* alloc_bulk(i64 requested_size)
+        requires(__is_same(Backend, SlicePoolBackend))
+    {
+        AllocationSize size;
+        if (!current || !size.try_set(requested_size)) return nullptr;
+        return alloc_aligned(size, true);
+    }
+
     template <typename Size>
         requires(__is_same(Size, unsigned long) || __is_same(Size, unsigned long long))
     [[nodiscard]] void* alloc(Size requested_size) {
@@ -273,7 +285,8 @@ public:
         return alloc_array_aligned<T>(admitted);
     }
 
-    // Free all blocks except first, reset pointer. O(blocks).
+    // Free all blocks except first, reset pointer. O(blocks); releases both
+    // ordinary and bulk pool blocks as appropriate.
     void reset() {
         if (!current) return;
         while (current->prev) {
@@ -342,7 +355,7 @@ private:
         return a;
     }
 
-    [[nodiscard]] void* alloc_aligned(AllocationSize request) {
+    [[nodiscard]] void* alloc_aligned(AllocationSize request, bool bulk = false) {
         const auto kAlignedSize = align_up<kAllocationAlignment>(request);
         constexpr auto kHeader = range_constant<Block::kHeaderSize>();
         const auto capacity = current->size - kHeader;
@@ -356,16 +369,24 @@ private:
         const auto block_bytes = kHeader + kAlignedSize;
         // alloc_block releases undersized blocks before returning, so any returned block
         // has at least kAlignedSize bytes of payload.
-        Block* b = alloc_block(block_bytes, current);
+        Block* b = alloc_block(block_bytes, current, bulk);
         if (!b) return nullptr;
         b->used = kAlignedSize;
         current = b;
         return b->data();
     }
 
-    [[nodiscard]] Block* alloc_block(range_int<Block::kHeaderSize> needed, Block* prev) {
+    [[nodiscard]] Block* alloc_block(range_int<Block::kHeaderSize> needed,
+                                     Block* prev,
+                                     bool bulk = false) {
         i64 actual_size = 0;
-        u8* mem = backend.acquire(needed.value(), &actual_size);
+        u8* mem = nullptr;
+        if constexpr (__is_same(Backend, SlicePoolBackend)) {
+            mem = bulk ? backend.acquire_bulk(needed.value(), &actual_size)
+                       : backend.acquire(needed.value(), &actual_size);
+        } else {
+            mem = backend.acquire(needed.value(), &actual_size);
+        }
         if (!mem) return nullptr;
         // Every block embeds its header before the payload. A backend that
         // reports a short block or a size outside the Arena limit
@@ -379,7 +400,8 @@ private:
         if constexpr (kBoundedBacking) {
             // Live mmap blocks occupy disjoint VA on supported targets (at most
             // 2^56 bytes); a SlicePool has at most UINT32_MAX unique 16 KiB
-            // loans. This requires exclusive ownership: callers must not
+            // loans plus kMaxBulkSlices bulk loans. This requires exclusive
+            // ownership: callers must not
             // copy an active Arena, modify block links/sizes, or release its
             // backing blocks independently while they are live.
             const auto next_total = accounting_.value_ + block_size;
@@ -403,7 +425,7 @@ private:
 
 // ── Type Aliases ───────────────────────────────────────────────────
 // MmapArena  — compiler/offline use (mmap-backed, variable-size blocks)
-// SliceArena — runtime hot path (SlicePool-backed, 16KB fixed blocks)
+// SliceArena — runtime hot path (SlicePool-backed, 16KB blocks and opt-in bulk blocks)
 
 using MmapArena = Arena<MmapBackend>;
 using SliceArena = Arena<SlicePoolBackend>;
