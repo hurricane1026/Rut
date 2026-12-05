@@ -5576,6 +5576,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                     route);
             auto value = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
             auto timeout = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+            if (value && !sending && value->type == HirTypeKind::Int) {
+                auto converted = convert_integer(value.value(), HirTypeKind::I32, *route);
+                if (!converted) return core::make_unexpected(converted.error());
+            }
             if (!value || !timeout || value->may_nil || value->may_error ||
                 timeout->kind != HirExprKind::IntLit || timeout->int_value < 1 ||
                 timeout->int_value > 60000 ||
@@ -14240,7 +14244,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
     for (u32 ri = local_count; ri > 0; ri--) {
         const u32 i = ri - 1;
         if (locals[i].name.eq(expr.name)) {
-            if (locals[i].type == HirTypeKind::Tuple) {
+            if (locals[i].type == HirTypeKind::Tuple && !locals[i].is_runtime_synthetic) {
                 HirExpr tuple = locals[i].init;
                 tuple.span = expr.span;
                 return tuple;
@@ -14752,6 +14756,10 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
             auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
             if (!value) return value;
+            if (i == 4 && value->type == HirTypeKind::Int) {
+                auto converted = convert_integer(value.value(), HirTypeKind::I32, *route);
+                if (!converted) return core::make_unexpected(converted.error());
+            }
             const HirTypeKind kExpected = i == 4 ? HirTypeKind::I32 : HirTypeKind::Str;
             if (value->type != kExpected || value->may_nil || value->may_error)
                 return frontend_error(
@@ -14785,6 +14793,10 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
             auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
             if (!value) return value;
+            if (i == 5 && value->type == HirTypeKind::Int) {
+                auto converted = convert_integer(value.value(), HirTypeKind::I32, *route);
+                if (!converted) return core::make_unexpected(converted.error());
+            }
             const HirTypeKind kExpected = i == 5 ? HirTypeKind::I32 : HirTypeKind::Str;
             if (value->type != kExpected || value->may_nil || value->may_error)
                 return frontend_error(
@@ -14819,6 +14831,10 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
             auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
             if (!value) return value;
+            if (i == 6 && value->type == HirTypeKind::Int) {
+                auto converted = convert_integer(value.value(), HirTypeKind::I32, *route);
+                if (!converted) return core::make_unexpected(converted.error());
+            }
             const HirTypeKind kExpected = i == 6 ? HirTypeKind::I32 : HirTypeKind::Str;
             if (value->type != kExpected || value->may_nil || value->may_error)
                 return frontend_error(
@@ -18048,6 +18064,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 auto typed = apply_declared_type_to_expr(&init.value(), mod, inner, *route);
                 if (!typed) return core::make_unexpected(typed.error());
                 local.type = init->type;
+                local.is_runtime_synthetic = init->type == HirTypeKind::Tuple;
                 local.generic_index = init->generic_index;
                 local.generic_has_error_constraint = init->generic_has_error_constraint;
                 local.generic_has_eq_constraint = init->generic_has_eq_constraint;
