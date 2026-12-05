@@ -15089,8 +15089,8 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         return out;
     };
     auto wrap_fallback_guards =
-        [&](HirExpr value, u32 guard_begin, u32 guard_end) -> FrontendResult<HirExpr> {
-        for (u32 gi = guard_end; gi > guard_begin; --gi) {
+        [&](HirExpr value, i64 guard_begin, i64 guard_end) -> FrontendResult<HirExpr> {
+        for (i64 gi = guard_end; gi > guard_begin; --gi) {
             const HirGuard& guard = route->guards[gi - 1];
             if (guard.fail_kind != HirGuard::FailKind::Term)
                 return frontend_error(FrontendError::UnsupportedSyntax,
@@ -15136,10 +15136,10 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
     };
     auto analyze_fallback_builtin_args = [&](HirExpr* out_lhs,
                                              HirExpr* out_rhs) -> FrontendResult<void> {
-        const u32 guard_base = route->guards.len;
-        u32 pipe_placeholder_count = 0;
+        const i64 guard_base = route->guards.len;
+        i64 pipe_placeholder_count = 0;
         if (pipe_lhs != nullptr) {
-            for (u32 i = 0; i < expr.args.len; i++) {
+            for (i64 i = 0; i < expr.args.len; i++) {
                 if (expr.args[i] != nullptr && expr.args[i]->kind == AstExprKind::Placeholder)
                     pipe_placeholder_count++;
             }
@@ -15166,10 +15166,10 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         }
         auto lhs = analyze_builtin_arg(*expr.args[0]);
         if (!lhs) return core::make_unexpected(lhs.error());
-        const u32 lhs_guard_end = route->guards.len;
+        const i64 lhs_guard_end = route->guards.len;
         auto rhs = analyze_builtin_arg(*expr.args[1]);
         if (!rhs) return core::make_unexpected(rhs.error());
-        const u32 rhs_guard_end = route->guards.len;
+        const i64 rhs_guard_end = route->guards.len;
         if (hir_has_checked_arithmetic(lhs.value()) || hir_has_checked_arithmetic(rhs.value())) {
             auto lhs_wrapped = wrap_fallback_guards(lhs.value(), guard_base, lhs_guard_end);
             if (!lhs_wrapped) return core::make_unexpected(lhs_wrapped.error());
@@ -15177,7 +15177,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             if (!rhs_wrapped) return core::make_unexpected(rhs_wrapped.error());
             *out_lhs = lhs_wrapped.value();
             *out_rhs = rhs_wrapped.value();
-            route->guards.len = guard_base;
+            while (route->guards.len > guard_base) route->guards.len--;
         } else {
             *out_lhs = lhs.value();
             *out_rhs = rhs.value();
