@@ -2928,6 +2928,13 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMBuildCondBr(c.builder, has, load, merge);
             LLVMPositionBuilderAtEnd(c.builder, load);
             const auto loaded = LLVMBuildLoad2(c.builder, element_type, pointer, "collect.value");
+            // CollectedValues stores records in the arena's byte-aligned
+            // payload.  In particular, the arena guarantees only 8-byte
+            // bump alignment while an inferred Int maps to LLVM i128, whose
+            // natural alignment is 16.  Keep the load conservative rather
+            // than letting LLVM assume an alignment the runtime does not
+            // provide.
+            LLVMSetAlignment(loaded, 1);
             LLVMBuildBr(c.builder, merge);
             LLVMPositionBuilderAtEnd(c.builder, merge);
             const auto payload = LLVMBuildPhi(c.builder, element_type, "collect.result");

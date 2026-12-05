@@ -644,6 +644,11 @@ func step(_ bytes: Bytes, _ position: i32) {
     guard let value = bytes[position] else { nil }
     (position + 1, i64(value), position + 1 == bytes.count)
 }
+func inferred_step(_ bytes: Bytes, _ position: i32) {
+    let item = 7
+    guard let value = bytes[position] else { nil }
+    (position + 1, item, position + 1 == bytes.count)
+}
 route GET "/find" {
     let start = 2
     guard let at = b"xyxy".find(b"y", start) else { return 400 }
@@ -653,6 +658,11 @@ route GET "/collect" {
     guard let values = collectBytes(b"x", 0, 8, step) else { return 400 }
     guard let value = values.get(0) else { return 404 }
     if value == 120 { return 204 } else { return 422 }
+}
+route GET "/collect-int" {
+    guard let values = collectBytes(b"x", 0, 8, inferred_step) else { return 400 }
+    guard let value = values.get(0) else { return 404 }
+    if value == 7 { return 204 } else { return 422 }
 }
 )rut";
     auto tokens = lex(lit(source));
@@ -675,7 +685,7 @@ route GET "/collect" {
     SlicePool pool;
     REQUIRE(pool.init(16));
     connection.json_arena.backend.pool = &pool;
-    for (i64 route = 0; route < 2; ++route) {
+    for (i64 route = 0; route < 3; ++route) {
         auto handler = reinterpret_cast<HandlerFn>(
             engine.lookup((std::string("handler_route_") + std::to_string(route)).c_str()));
         REQUIRE(handler);

@@ -15951,7 +15951,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             [&](auto&& self, HirTypeKind type, u32 struct_index, u32 depth) -> bool {
             if (depth > 8) return false;
             if (type == HirTypeKind::Bool || type == HirTypeKind::I32 || type == HirTypeKind::I64 ||
-                type == HirTypeKind::Bytes || type == HirTypeKind::Str)
+                type == HirTypeKind::Int || type == HirTypeKind::Bytes || type == HirTypeKind::Str)
                 return true;
             if (type != HirTypeKind::Struct || struct_index >= mod.structs.len ||
                 mod.structs[struct_index].conforms_error ||
