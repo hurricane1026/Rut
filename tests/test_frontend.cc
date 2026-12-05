@@ -19318,6 +19318,50 @@ route GET "/users" {
     CHECK(rir::verify_module(rir.module).ok);
     rir.destroy();
 }
+TEST(frontend, any_preserves_checked_named_error_fields) {
+    const char* src = R"rut(
+struct AuthError { err: Error, retry: i32 }
+route GET "/users" {
+    let zero: i32 = 0
+    let failed = error(AuthError, .timeout, "timed out", retry: 10 / zero)
+    let result = any(failed, 7)
+    return 200
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+TEST(frontend, static_array_contextualizes_bare_integer_elements) {
+    const char* src = R"rut(
+route GET "/users" {
+    let n = 1
+    for first in [n, 2, 3] { return 204 }
+    return 404
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
 TEST(frontend, analyze_rejects_user_declared_struct_error) {
     const char* src =
         "struct Error { code: i32 }\n"
