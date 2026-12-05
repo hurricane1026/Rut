@@ -36673,3 +36673,63 @@ route GET "/loop-fail" {
     }
     rir.destroy();
 }
+
+TEST(jit, chain_after_checked_initializer_keeps_headers_and_failure) {
+    const auto src = R"rut(
+func decorate(_ req: i32, _ resp: Response) -> i32 {
+    let divisor: i32 = 1
+    let unused = 10 / divisor
+    resp.add("X-Test", "v")
+    0
+}
+func reject(_ req: i32, _ resp: Response) -> i32 {
+    let divisor: i32 = 0
+    let unused = 10 / divisor
+    resp.add("X-Test", "should-not-commit")
+    0
+}
+chain safe { after decorate(req, resp) }
+chain failed { after reject(req, resp) }
+route GET "/safe" use chain safe { return 204 }
+route GET "/failed" use chain failed { return 204 }
+)rut";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto safe = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto failed = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(safe != nullptr);
+    REQUIRE(failed != nullptr);
+    Connection conn;
+    conn.reset();
+    const char* safe_request = "GET /safe HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    auto safe_result = HandlerResult::unpack(safe(
+        &conn, nullptr, reinterpret_cast<const u8*>(safe_request), strlen(safe_request), nullptr));
+    CHECK_EQ(safe_result.status_code, 204u);
+    REQUIRE_EQ(conn.resp_header_mutation_count, 1u);
+    CHECK(conn.resp_header_mutations[0].name.eq(lit("X-Test")));
+    CHECK(conn.resp_header_mutations[0].value.eq(lit("v")));
+    conn.reset();
+    const char* failed_request = "GET /failed HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    auto failed_result = HandlerResult::unpack(failed(&conn,
+                                                      nullptr,
+                                                      reinterpret_cast<const u8*>(failed_request),
+                                                      strlen(failed_request),
+                                                      nullptr));
+    CHECK_EQ(failed_result.status_code, 500u);
+    CHECK_EQ(conn.resp_header_mutation_count, 0u);
+    engine.shutdown();
+    rir.destroy();
+}
