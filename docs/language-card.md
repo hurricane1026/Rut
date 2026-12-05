@@ -353,7 +353,8 @@ At 255 retries, `budget.retries + 1` fails and `int(budget.retries) + 1`
 produces 256. Converting 256 to `u8` fails. A dynamic arithmetic failure
 ends the HTTP handler with 500 or closes the current WebSocket message
 callback. Division and remainder by zero fail. A signed minimum divided by
-−1 fails at the operation's width and its remainder is zero.
+−1 fails at the operation's width, as does its remainder (the invalid operation
+never publishes a value).
 
 Direct integer variant payloads and integer bindings for generic type parameters
 currently require `i32`. To carry another width in a variant, put it in a

@@ -51,6 +51,16 @@ u32 format_handler_symbol(Str name, char* out, u32 out_size) {
 // Per-compilation state. Holds LLVM context, module, builder, and
 // mapping tables from RIR IDs to LLVM values/blocks.
 
+// Every non-proven arithmetic operation is lowered to this pair before its
+// value is published to the RIR value map.  Keeping the failure bit beside
+// the value makes the checked contract explicit at the lowering boundary:
+// consumers must discharge the bit (or use a proven-safe fast path) before
+// the value can affect subsequent code.
+struct CheckedArithmeticResult {
+    LLVMValueRef value = nullptr;
+    LLVMValueRef failed = nullptr;
+};
+
 struct Ctx {
     LLVMContextRef llvm_ctx;
     LLVMModuleRef llvm_mod;
@@ -1201,7 +1211,7 @@ static void emit_proven_i64(Ctx& c, const rir::Instruction& inst) {
 
 // Wide multiply/divide can lower to target-specific compiler runtime symbols.
 // Use the shared native helper registry so ORC and precompiled handlers agree.
-static void emit_wide_helper(Ctx& c, const rir::Instruction& inst) {
+static CheckedArithmeticResult emit_wide_helper(Ctx& c, const rir::Instruction& inst) {
     LLVMTypeRef params[] = {c.i8_ty, c.ptr_ty, c.ptr_ty, c.ptr_ty};
     auto type = LLVMFunctionType(c.i8_ty, params, 4, 0);
     auto fn = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_checked_wide");
@@ -1216,9 +1226,11 @@ static void emit_wide_helper(Ctx& c, const rir::Instruction& inst) {
     unsigned op = inst.op == rir::Opcode::Mul ? 0 : inst.op == rir::Opcode::Div ? 1 : 2;
     LLVMValueRef args[] = {LLVMConstInt(c.i8_ty, op, 0), lhs, rhs, out};
     auto valid = LLVMBuildCall2(c.builder, type, fn, args, 4, "wide.valid");
-    c.fail_on_arithmetic_error(
-        LLVMBuildICmp(c.builder, LLVMIntEQ, valid, LLVMConstNull(c.i8_ty), "wide.failed"));
-    c.set_value(inst.result, LLVMBuildLoad2(c.builder, ty, out, "wide.value"));
+    CheckedArithmeticResult result{};
+    result.failed =
+        LLVMBuildICmp(c.builder, LLVMIntEQ, valid, LLVMConstNull(c.i8_ty), "wide.failed");
+    result.value = LLVMBuildLoad2(c.builder, ty, out, "wide.value");
+    return result;
 }
 
 static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
@@ -2763,7 +2775,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             }
             if (c.cur_fn->values[inst.result.id].type->kind == rir::TypeKind::Int &&
                 inst.op == rir::Opcode::Mul) {
-                emit_wide_helper(c, inst);
+                auto checked = emit_wide_helper(c, inst);
+                c.fail_on_arithmetic_error(checked.failed);
+                c.set_value(inst.result, checked.value);
                 break;
             }
             LLVMValueRef args[] = {c.get_value(inst.operands[0]), c.get_value(inst.operands[1])};
@@ -2779,9 +2793,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             auto fn = LLVMGetIntrinsicDeclaration(c.llvm_mod, id, &ty, 1);
             auto checked =
                 LLVMBuildCall2(c.builder, LLVMGlobalGetValueType(fn), fn, args, 2, "arith.checked");
-            c.fail_on_arithmetic_error(
-                LLVMBuildExtractValue(c.builder, checked, 1, "arith.overflow"));
-            c.set_value(inst.result, LLVMBuildExtractValue(c.builder, checked, 0, "arith.value"));
+            CheckedArithmeticResult result{
+                LLVMBuildExtractValue(c.builder, checked, 0, "arith.value"),
+                LLVMBuildExtractValue(c.builder, checked, 1, "arith.overflow")};
+            c.fail_on_arithmetic_error(result.failed);
+            c.set_value(inst.result, result.value);
             break;
         }
         case rir::Opcode::Div:
@@ -2791,7 +2807,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 break;
             }
             if (c.cur_fn->values[inst.result.id].type->kind == rir::TypeKind::Int) {
-                emit_wide_helper(c, inst);
+                auto checked = emit_wide_helper(c, inst);
+                c.fail_on_arithmetic_error(checked.failed);
+                c.set_value(inst.result, checked.value);
                 break;
             }
             auto a = c.get_value(inst.operands[0]);
@@ -2803,26 +2821,27 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.builder, one, LLVMConstInt(ty, LLVMGetIntTypeWidth(ty) - 1, 0), "arith.minimum");
             auto is_zero = LLVMBuildICmp(c.builder, LLVMIntEQ, b, zero, "arith.zero");
             if (c.is_unsigned_operand(inst.operands[0])) {
-                c.fail_on_arithmetic_error(is_zero);
-                c.set_value(inst.result,
-                            inst.op == rir::Opcode::Div
-                                ? LLVMBuildUDiv(c.builder, a, b, "arith.div")
-                                : LLVMBuildURem(c.builder, a, b, "arith.mod"));
+                auto safe_b = LLVMBuildSelect(c.builder, is_zero, one, b, "arith.safe.divisor");
+                CheckedArithmeticResult result{
+                    inst.op == rir::Opcode::Div ? LLVMBuildUDiv(c.builder, a, safe_b, "arith.div")
+                                                : LLVMBuildURem(c.builder, a, safe_b, "arith.mod"),
+                    is_zero};
+                c.fail_on_arithmetic_error(result.failed);
+                c.set_value(inst.result, result.value);
                 break;
             }
             auto is_min = LLVMBuildICmp(c.builder, LLVMIntEQ, a, min, "arith.min");
             auto is_neg_one =
                 LLVMBuildICmp(c.builder, LLVMIntEQ, b, LLVMConstAllOnes(ty), "arith.neg.one");
             auto overflow = LLVMBuildAnd(c.builder, is_min, is_neg_one, "arith.overflow");
-            if (inst.op == rir::Opcode::Div) {
-                c.fail_on_arithmetic_error(
-                    LLVMBuildOr(c.builder, is_zero, overflow, "arith.invalid"));
-                c.set_value(inst.result, LLVMBuildSDiv(c.builder, a, b, "arith.div"));
-            } else {
-                c.fail_on_arithmetic_error(is_zero);
-                auto divisor = LLVMBuildSelect(c.builder, overflow, one, b, "arith.divisor");
-                c.set_value(inst.result, LLVMBuildSRem(c.builder, a, divisor, "arith.mod"));
-            }
+            auto invalid = LLVMBuildOr(c.builder, is_zero, overflow, "arith.invalid");
+            auto divisor = LLVMBuildSelect(c.builder, invalid, one, b, "arith.divisor");
+            CheckedArithmeticResult result{inst.op == rir::Opcode::Div
+                                               ? LLVMBuildSDiv(c.builder, a, divisor, "arith.div")
+                                               : LLVMBuildSRem(c.builder, a, divisor, "arith.mod"),
+                                           invalid};
+            c.fail_on_arithmetic_error(result.failed);
+            c.set_value(inst.result, result.value);
             break;
         }
 
