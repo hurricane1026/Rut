@@ -6944,7 +6944,7 @@ struct LexicalCallArguments {
     HirRoute* route;
     FixedVec<HirExpr*, AstExpr::kMaxArgs + 1> initializers;
 
-    FrontendResult<void> bind(HirExpr& value) {
+    FrontendResult<void> bind(HirExpr& value, bool force = false) {
         // Resumable operations need a lexical initializer in ordinary routes
         // too, so helper substitution cannot discard or duplicate their effects.
         // netError is a state observation rather than a resumable operation,
@@ -6956,11 +6956,12 @@ struct LexicalCallArguments {
             value.type == HirTypeKind::Struct || value.type == HirTypeKind::Tuple ||
             value.type == HirTypeKind::Variant || value.type == HirTypeKind::Bool ||
             value.type == HirTypeKind::Bytes || value.type == HirTypeKind::Collected;
-        if (route == nullptr || (!uses_lexical_values(route) && !kValueArgument &&
-                                 !hir_requires_ordered_evaluation(value) &&
-                                 !hir_has_resumable_call(value) && !hir_has_net_error_query(value)))
+        if (!force && (route == nullptr ||
+                       (!uses_lexical_values(route) && !kValueArgument &&
+                        !hir_requires_ordered_evaluation(value) && !hir_has_resumable_call(value) &&
+                        !hir_has_net_error_query(value))))
             return {};
-        const bool kEvaluated = call_argument_needs_evaluation(value);
+        const bool kEvaluated = force || call_argument_needs_evaluation(value);
         if (is_ws_borrowed_type(value.type) && kEvaluated)
             return frontend_error(
                 FrontendError::UnsupportedSyntax,
@@ -14054,6 +14055,11 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             }
         }
         if (expr.kind == AstExprKind::Eq && (lhs_maybe_missing || rhs_maybe_missing)) {
+            LexicalCallArguments evaluated{route, {}};
+            auto bound_lhs = evaluated.bind(lhs.value(), true);
+            if (!bound_lhs) return core::make_unexpected(bound_lhs.error());
+            auto bound_rhs = evaluated.bind(rhs.value(), true);
+            if (!bound_rhs) return core::make_unexpected(bound_rhs.error());
             struct CmpOperand {
                 HirExpr* base;
                 HirExpr* value;
@@ -14147,6 +14153,9 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             if (!out.args.push(false_ptr))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
             out.span = expr.span;
+            // Optional equality evaluates both operands before testing
+            // availability, so checked work on the absent side is retained.
+            out.is_eager_fallback = true;
             if (!route->exprs.push(out))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             HirExpr* result_ptr = &route->exprs[route->exprs.len - 1];
@@ -14193,6 +14202,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 if (!wrapped.args.push(missing_ptr))
                     return frontend_error(FrontendError::TooManyItems, expr.span);
                 wrapped.may_error = true;
+                wrapped.is_eager_fallback = true;
                 wrapped.error_struct_index = source->error_struct_index;
                 wrapped.error_variant_index = source->error_variant_index;
                 if (!route->exprs.push(wrapped))
@@ -14219,7 +14229,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 result_ptr = wrapped.value();
             }
             out = *result_ptr;
-            return out;
+            return evaluated.finish(out);
         }
         if (!route->exprs.push(lhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
@@ -15934,6 +15944,11 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             initial->may_nil || initial->may_error || function_index >= mod.functions.len)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         const auto& step = mod.functions[function_index];
+        if (step.params.len == 2 && initial->type == HirTypeKind::Int &&
+            integer_bits(step.params[1].type)) {
+            auto converted = convert_integer(initial.value(), step.params[1].type, *route);
+            if (!converted) return core::make_unexpected(converted.error());
+        }
         if (step.type_params.len || step.params.len != 2 ||
             step.params[0].type != HirTypeKind::Bytes || step.params[1].type != initial->type ||
             (initial->type == HirTypeKind::Struct &&
