@@ -88,7 +88,7 @@ S1.3 的相关 PR 已合并；本表只记录当前 main 已验证的边界，�
 | K045 | Consumer 访问限制与 ACL | 部分支持 | 静态 Consumer/Group 与 `jwtHasGroup` | 同 K034，需动态注册表（`P4`） | S3.1 |
 | K046 | CSRF | 缺失 | `randomBytes(n)` 已合并（[#1383](https://github.com/hurricane1026/Rut/pull/1383)），`hmac` 与 `constantTimeEqual` 已支持 | 缺 `P4`（精确状态）+ `.rut` CSRF 模块 | S3.1 |
 | K047 | 请求体大小限制 | 部分支持 | `req.contentLength` 比较与固定 body 缓冲限制 | 缺按**实际接收字节**限流（含 chunked/H2 DATA，`P2`） | S2.3 |
-| K048 | 请求字段与结构校验 | 部分支持 | `JsonOp`、`StrRegexMatch`、有界循环与可配置 JSON/AST limits | 缺完整 `.rut` schema/结构校验模块及 XML 边界（`P3`） | S2.3 |
+| K048 | 请求字段与结构校验 | 部分支持 | `JsonOp`、`StrRegexMatch`、有界循环与可配置 JSON parser byte/node/depth limits | 缺完整 `.rut` schema/结构校验模块及 XML 边界（`P3`） | S2.3 |
 | K049 | OpenAPI 请求校验 | 缺失 | 无 OpenAPI schema validator；底座 JSON/循环原语已存在 | `P3` `.rut` validator 模块与负面/容量测试 | S2.3 |
 | K050 | OpenAPI 响应校验 | 缺失 | 无 OpenAPI response validator；固定 `httpCall` 可消费 bounded response | `P2` stream-owned Response 与 `P3` `.rut` validator 模块 | S2.3 |
 | K051 | JSON/XML 结构、深度与大小防护 | 部分支持 | JSON 解析有可配置的字节/节点/深度边界与失败语义 | XML 有界解析（`P3`）及各协议独立 envelope/body 边界 | S3.3 |
