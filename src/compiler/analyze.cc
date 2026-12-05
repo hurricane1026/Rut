@@ -3839,6 +3839,7 @@ static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
                                                          Str field_name,
                                                          Span span,
                                                          const HirModule& mod,
+                                                         HirRoute* route,
                                                          const HirLocal* locals,
                                                          u32 local_count,
                                                          u32 depth);
@@ -6509,6 +6510,7 @@ static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
                                                          Str field_name,
                                                          Span span,
                                                          const HirModule& mod,
+                                                         HirRoute* route,
                                                          const HirLocal* locals,
                                                          u32 local_count,
                                                          u32 depth) {
@@ -6516,11 +6518,46 @@ static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
     if (base.kind == HirExprKind::LocalRef) {
         if (base.local_index >= local_count)
             return frontend_error(FrontendError::UnsupportedSyntax, span);
-        return analyze_known_error_field(
-            locals[base.local_index].init, field_name, span, mod, locals, local_count, depth + 1);
+        return analyze_known_error_field(locals[base.local_index].init,
+                                         field_name,
+                                         span,
+                                         mod,
+                                         route,
+                                         locals,
+                                         local_count,
+                                         depth + 1);
     }
     if (base.kind != HirExprKind::Error)
         return frontend_error(FrontendError::UnsupportedSyntax, span);
+
+    // A known error projection used to return the selected literal/field
+    // directly. That silently discarded checked initializers in the error
+    // constructor. Keep the complete constructor as a lexical carrier, then
+    // project from that carrier so each field is evaluated exactly once.
+    auto retain_constructor = [&](HirExpr body) -> FrontendResult<HirExpr> {
+        if (route == nullptr || !route->exprs.push(base))
+            return frontend_error(FrontendError::OutOfMemory, span);
+        HirExpr* initializer = &route->exprs[route->exprs.len - 1];
+        HirExpr bound = base;
+        bound.kind = HirExprKind::BoundValue;
+        bound.lhs = initializer;
+        bound.rhs = nullptr;
+        bound.args.len = 0;
+        bound.field_inits.len = 0;
+        if (!route->exprs.push(bound)) return frontend_error(FrontendError::OutOfMemory, span);
+        HirExpr* carrier = &route->exprs[route->exprs.len - 1];
+        if (body.kind == HirExprKind::Field) body.lhs = carrier;
+        if (!route->exprs.push(body)) return frontend_error(FrontendError::OutOfMemory, span);
+        HirExpr* result_body = &route->exprs[route->exprs.len - 1];
+        HirExpr result = body;
+        result.kind = HirExprKind::LetIn;
+        result.span = span;
+        result.lhs = initializer;
+        result.rhs = result_body;
+        result.args.len = 0;
+        result.field_inits.len = 0;
+        return result;
+    };
 
     if (field_name.eq({"code", 4})) {
         HirExpr out{};
@@ -6528,7 +6565,7 @@ static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
         out.type = HirTypeKind::I32;
         out.int_value = base.int_value;
         out.span = span;
-        return out;
+        return retain_constructor(out);
     }
     if (field_name.eq({"msg", 3})) {
         HirExpr out{};
@@ -6536,7 +6573,7 @@ static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
         out.type = HirTypeKind::Str;
         out.str_value = base.msg;
         out.span = span;
-        return out;
+        return retain_constructor(out);
     }
     if (field_name.eq({"line", 4})) {
         HirExpr out{};
@@ -6544,7 +6581,7 @@ static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
         out.type = HirTypeKind::I32;
         out.int_value = static_cast<i32>(base.span.line);
         out.span = span;
-        return out;
+        return retain_constructor(out);
     }
     if (field_name.eq({"file", 4}) || field_name.eq({"func", 4}))
         return frontend_error(FrontendError::UnsupportedSyntax, span);
@@ -6554,8 +6591,10 @@ static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
     const HirExpr* field_init = find_error_field_init(base, field_name);
     if (!field_init) return frontend_error(FrontendError::UnsupportedSyntax, span, field_name);
     HirExpr out = *field_init;
+    out.kind = HirExprKind::Field;
     out.span = span;
-    return out;
+    out.str_value = field_name;
+    return retain_constructor(out);
 }
 
 static bool is_standard_error_field(Str field_name) {
@@ -12985,7 +13024,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         if (known_state == KnownValueState::Error && !expr.name.eq({"file", 4}) &&
             !expr.name.eq({"func", 4}))
             return analyze_known_error_field(
-                base.value(), expr.name, expr.span, mod, locals, local_count, 0);
+                base.value(), expr.name, expr.span, mod, route, locals, local_count, 0);
         if (base->type == HirTypeKind::Struct && !base->may_error) {
             if (base->struct_index >= mod.structs.len)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
@@ -15048,7 +15087,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         }
         const auto lhs_state = known_value_state(*lhs, locals, local_count, 0);
         if ((lhs_state == KnownValueState::Nil || lhs_state == KnownValueState::Error) &&
-            !hir_requires_ordered_evaluation(*lhs)) {
+            !hir_requires_ordered_evaluation(*lhs) && !hir_requires_ordered_evaluation(*rhs)) {
             HirExpr folded = *rhs;
             folded.span = expr.span;
             return folded;
@@ -15189,7 +15228,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
 
         const auto lhs_state = known_value_state(*lhs, locals, local_count, 0);
         if ((lhs_state == KnownValueState::Nil || lhs_state == KnownValueState::Error) &&
-            !hir_requires_ordered_evaluation(*lhs)) {
+            !hir_requires_ordered_evaluation(*lhs) && !hir_requires_ordered_evaluation(*rhs)) {
             HirExpr folded = *lhs;
             if (lhs_state == KnownValueState::Error) {
                 if (const HirExpr* err = known_error_expr(*lhs, locals, local_count, 0))
@@ -15197,6 +15236,35 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             }
             folded.span = expr.span;
             return folded;
+        }
+        if ((lhs_state == KnownValueState::Nil || lhs_state == KnownValueState::Error) &&
+            !hir_requires_ordered_evaluation(*lhs) && hir_requires_ordered_evaluation(*rhs)) {
+            // `all` still returns the known missing/error lhs, but both
+            // operands are eager. Preserve the rhs as a lexical initializer
+            // before yielding the known result.
+            HirExpr folded = *lhs;
+            if (lhs_state == KnownValueState::Error) {
+                if (const HirExpr* err = known_error_expr(*lhs, locals, local_count, 0))
+                    folded = *err;
+            } else {
+                copy_hir_shape(&folded, *rhs);
+                folded.may_nil = true;
+                folded.may_error = false;
+            }
+            if (!route->exprs.push(*rhs))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            HirExpr* initializer = &route->exprs[route->exprs.len - 1];
+            if (!route->exprs.push(folded))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            HirExpr* body = &route->exprs[route->exprs.len - 1];
+            HirExpr result = folded;
+            result.kind = HirExprKind::LetIn;
+            result.span = expr.span;
+            result.lhs = initializer;
+            result.rhs = body;
+            result.args.len = 0;
+            result.field_inits.len = 0;
+            return result;
         }
         // Same eager-evaluation rule as any(): dropping the never-missing
         // lhs must not discard a presence test it contains.
