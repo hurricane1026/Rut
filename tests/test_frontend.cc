@@ -52500,6 +52500,93 @@ TEST(frontend, request_indexed_header_and_query_reads_lower_and_validate) {
     }
 }
 
+TEST(frontend, named_tuple_checked_initializer_is_eager_and_reused) {
+    // Keep the tuple in one carrier: both projections must observe the same
+    // initializer, and the checked initializer must remain before the guards.
+    const auto source = lit(R"rut(
+route GET "/" {
+    let divisor = parseInt(req.header("X-Divisor").or("1")).or(1)
+    let pair = (10 / divisor, 7)
+    guard pair.1 == 7 else { return 403 }
+    guard pair.1 == 7 else { return 409 }
+    return 204
+}
+)rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, default_int_network_read_sizes_lower) {
+    const auto source = lit(R"rut(
+func readLineWithDefaultInt(_ connection: TcpConnection) -> Bytes {
+    let size = 128
+    let pending = connection.readLine(size, 100)
+    guard let value = pending else { nil }
+    value
+}
+route GET "/" {
+    let pending = tcp("{\"address\":\"127.0.0.1\",\"port\":1234}", 100)
+    guard let connection = pending else { return 503 }
+    let result = readLineWithDefaultInt(connection)
+    guard let value = result else { return 503 }
+    let closed = connection.close()
+    return response(200, body: value)
+}
+)rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, default_int_jwt_ttl_lowers) {
+    const auto source = lit(R"rut(
+import Crypto
+route GET "/" {
+    let ttl = 60
+    let issued = jwtIssueHs256("alice", "issuer", "orders",
+                               "01234567890123456789012345678901", ttl)
+    let issuedWithId = jwtIssueHs256WithId(
+        "alice", "issuer", "orders", "request-1", "01234567890123456789012345678901", ttl)
+    let issuedWithScope = jwtIssueHs256WithIdAndScope(
+        "alice", "issuer", "orders", "request-1", "orders:read",
+        "01234567890123456789012345678901", ttl)
+    guard let token = issued else { return 500 }
+    return response(200, body: token)
+}
+)rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
 TEST(frontend, default_int_bindings_convert_at_index_builtins) {
     for (
         const char* source : {
