@@ -93,7 +93,6 @@ struct MmapBackend {
 
 struct SlicePoolBackend {
     SlicePool* pool = nullptr;
-    bool allow_bulk = false;
 
     core::Expected<void, Error> init(SlicePool* p) {
         pool = p;
@@ -103,6 +102,7 @@ struct SlicePoolBackend {
     // Acquire a pool slice. Bulk blocks are opt-in for request-owned retained
     // outputs; ordinary runtime arenas keep their existing 16KB behavior.
     [[nodiscard]] u8* acquire(i64 needed, i64* out_size);
+    [[nodiscard]] u8* acquire_bulk(i64 needed, i64* out_size);
     template <typename Size>
         requires(__is_same(Size, u64))
     [[nodiscard]] u8* acquire(Size needed, i64* out_size) {
@@ -203,7 +203,6 @@ public:
     core::Expected<void, Error> init(Args&&... args) {
         accounting_.value_ = {};
         current = nullptr;
-        if constexpr (__is_same(Backend, SlicePoolBackend)) backend.allow_bulk = false;
         auto r = backend.init(std::forward<Args>(args)...);
         if (!r) return r;
         constexpr auto kHeader = range_constant<Block::kHeaderSize>();
@@ -230,6 +229,16 @@ public:
         AllocationSize size;
         if (!current || !size.try_set(requested_size)) return nullptr;
         return alloc_aligned(size);
+    }
+
+    // Allocate request-owned retained storage, permitting one bulk pool block
+    // when the ordinary slice cannot satisfy the request.
+    [[nodiscard]] void* alloc_bulk(i64 requested_size)
+        requires(__is_same(Backend, SlicePoolBackend))
+    {
+        AllocationSize size;
+        if (!current || !size.try_set(requested_size)) return nullptr;
+        return alloc_aligned(size, true);
     }
 
     template <typename Size>
@@ -299,7 +308,6 @@ public:
         }
         current = nullptr;
         accounting_.value_ = {};
-        if constexpr (__is_same(Backend, SlicePoolBackend)) backend.allow_bulk = false;
     }
 
     // Valid usage is below the allocated total because each block includes a header.
@@ -347,7 +355,7 @@ private:
         return a;
     }
 
-    [[nodiscard]] void* alloc_aligned(AllocationSize request) {
+    [[nodiscard]] void* alloc_aligned(AllocationSize request, bool bulk = false) {
         const auto kAlignedSize = align_up<kAllocationAlignment>(request);
         constexpr auto kHeader = range_constant<Block::kHeaderSize>();
         const auto capacity = current->size - kHeader;
@@ -361,16 +369,24 @@ private:
         const auto block_bytes = kHeader + kAlignedSize;
         // alloc_block releases undersized blocks before returning, so any returned block
         // has at least kAlignedSize bytes of payload.
-        Block* b = alloc_block(block_bytes, current);
+        Block* b = alloc_block(block_bytes, current, bulk);
         if (!b) return nullptr;
         b->used = kAlignedSize;
         current = b;
         return b->data();
     }
 
-    [[nodiscard]] Block* alloc_block(range_int<Block::kHeaderSize> needed, Block* prev) {
+    [[nodiscard]] Block* alloc_block(range_int<Block::kHeaderSize> needed,
+                                     Block* prev,
+                                     bool bulk = false) {
         i64 actual_size = 0;
-        u8* mem = backend.acquire(needed.value(), &actual_size);
+        u8* mem = nullptr;
+        if constexpr (__is_same(Backend, SlicePoolBackend)) {
+            mem = bulk ? backend.acquire_bulk(needed.value(), &actual_size)
+                       : backend.acquire(needed.value(), &actual_size);
+        } else {
+            mem = backend.acquire(needed.value(), &actual_size);
+        }
         if (!mem) return nullptr;
         // Every block embeds its header before the payload. A backend that
         // reports a short block or a size outside the Arena limit

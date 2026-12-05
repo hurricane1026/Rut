@@ -12,16 +12,21 @@ static_assert(__int128_t{UINT32_MAX} * SlicePool::kSliceSize +
 u8* SlicePoolBackend::acquire(i64 needed, i64* out_size) {
     if (!pool || needed < 0) return nullptr;
     if (needed > SlicePool::kSliceSize) {
-        if (!allow_bulk || needed > SlicePool::kBulkSliceSize) return nullptr;
-        u8* bulk = pool->alloc_bulk();
-        if (!bulk) return nullptr;
-        *out_size = SlicePool::kBulkSliceSize;
-        return bulk;
+        return nullptr;
     }
     u8* slice = pool->alloc();
     if (!slice) return nullptr;
     *out_size = SlicePool::kSliceSize;
     return slice;
+}
+
+u8* SlicePoolBackend::acquire_bulk(i64 needed, i64* out_size) {
+    if (!pool || needed < 0 || needed > SlicePool::kBulkSliceSize) return nullptr;
+    if (needed <= SlicePool::kSliceSize) return acquire(needed, out_size);
+    u8* bulk = pool->alloc_bulk();
+    if (!bulk) return nullptr;
+    *out_size = SlicePool::kBulkSliceSize;
+    return bulk;
 }
 
 void SlicePoolBackend::release(u8* ptr, i64 size) {

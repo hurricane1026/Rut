@@ -3992,12 +3992,9 @@ extern "C" void rut_helper_json(void* conn,
         if (arena_used > 262144 || charged_bytes > 262144 - arena_used) return;
         // Large retained JSON values can use one request-owned bulk pool block.
         // Keep the per-result bound below its usable payload after the Arena header.
-        const bool previous_allow_bulk = arena->backend.allow_bulk;
-        arena->backend.allow_bulk = true;
         // Allocate a byte even for empty strings so nullptr remains failure.
         const u32 allocation_size = writer.len ? writer_size.to<u32>() : 1;
-        void* raw_storage = arena->alloc(allocation_size);
-        arena->backend.allow_bulk = previous_allow_bulk;
+        void* raw_storage = arena->alloc_bulk(allocation_size);
         if (raw_storage == nullptr) return;
         auto* storage = ::new (raw_storage) char[allocation_size];
         if (writer.len) __builtin_memcpy(storage, out_ptr_buf, writer_size.to_u64());

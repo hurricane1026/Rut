@@ -25018,10 +25018,8 @@ TEST(jit, json_helper_retains_large_outputs_in_request_bulk_storage) {
     REQUIRE(arena.current != nullptr);
     CHECK(arena.current->prev == nullptr);
 
-    arena.backend.allow_bulk = true;
     REQUIRE(arena.alloc(32) != nullptr);
-    REQUIRE(arena.alloc(kMaxResultBytes) != nullptr);
-    arena.backend.allow_bulk = false;
+    REQUIRE(arena.alloc_bulk(kMaxResultBytes) != nullptr);
     CHECK_EQ(arena.space_used(), 262144u);
     rut_helper_json(nullptr,
                     &arena,
@@ -25041,7 +25039,6 @@ TEST(jit, json_helper_retains_large_outputs_in_request_bulk_storage) {
     CHECK(ptr == nullptr);
     CHECK_EQ(len, 0);
     CHECK_EQ(arena.space_used(), 262144u);
-    CHECK_FALSE(arena.backend.allow_bulk);
     arena.reset();
     CHECK_EQ(pool.study_bulk_borrowed, 0u);
 
@@ -25103,7 +25100,7 @@ TEST(jit, json_helper_retains_large_outputs_in_request_bulk_storage) {
     CHECK(ptr == nullptr);
     CHECK_EQ(no_bulk_pool.study_bulk_borrowed, 0u);
     CHECK_EQ(no_bulk_arena.space_used(), 0u);
-    CHECK_FALSE(no_bulk_arena.backend.allow_bulk);
+    CHECK(no_bulk_arena.alloc(kLargeResultBytes) == nullptr);
     no_bulk_arena.destroy();
     no_bulk_pool.destroy();
 
@@ -25127,7 +25124,6 @@ TEST(jit, json_helper_retains_large_outputs_in_request_bulk_storage) {
     CHECK_EQ(pool.study_bulk_borrowed, 1u);
     arena.destroy();
     CHECK_EQ(pool.study_bulk_borrowed, 0u);
-    CHECK_FALSE(arena.backend.allow_bulk);
     pool.destroy();
 }
 
