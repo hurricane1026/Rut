@@ -3835,7 +3835,7 @@ static void patch_named_error_variant(
     HirExpr* expr,
     u32 variant_index,
     const FixedVec<RouteNamedErrorCase, HirVariant::kMaxCases>& cases);
-static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
+[[nodiscard]] static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
                                                          Str field_name,
                                                          Span span,
                                                          const HirModule& mod,
@@ -6507,15 +6507,15 @@ static const HirExpr* find_error_field_init(const HirExpr& expr, Str field_name)
     return nullptr;
 }
 
-static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
-                                                         Str field_name,
-                                                         Span span,
-                                                         const HirModule& mod,
-                                                         HirRoute* route,
-                                                         const HirLocal* locals,
-                                                         i64 local_count,
-                                                         i64 depth,
-                                                         bool keep_constructor) {
+[[nodiscard]] static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
+                                                                       Str field_name,
+                                                                       Span span,
+                                                                       const HirModule& mod,
+                                                                       HirRoute* route,
+                                                                       const HirLocal* locals,
+                                                                       i64 local_count,
+                                                                       i64 depth,
+                                                                       bool keep_constructor) {
     if (depth > 8) return frontend_error(FrontendError::UnsupportedSyntax, span);
     if (base.kind == HirExprKind::LocalRef) {
         if (base.local_index >= local_count)
