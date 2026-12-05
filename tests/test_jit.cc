@@ -36475,3 +36475,88 @@ TEST(jit, request_indexed_header_and_query_reads_execute_at_both_opt_levels) {
         rir.destroy();
     }
 }
+
+TEST(jit, guard_tuple_inferred_int_and_static_loop_checks) {
+    const char* source = R"rut(
+func take(_ value: i32) -> i32 { value }
+func code(_ ok: bool) {
+    let n = 18446744073709551617
+    guard ok else { error(.timeout) }
+    n
+}
+route GET "/tuple" {
+    let zero: i32 = 0
+    guard let value = (10 / zero, 5) else { return 422 }
+    return 204
+}
+route GET "/wide" {
+    if let value = code(true) {
+        if value == 18446744073709551617 { return 204 } else { return 422 }
+    } else { return 400 }
+}
+route GET "/failure" {
+    if let value = code(false) { return 204 } else { return 422 }
+}
+route GET "/loop" {
+    for item in [1] {
+        let n = 1
+        let x: i32 = n
+        let y = take(x)
+        guard y == 1 else { return 422 }
+    }
+    return 204
+}
+route GET "/loop-fail" {
+    for item in [1] {
+        let n = 2147483648
+        let x: i32 = n
+        let y = take(x)
+        guard y == 1 else { return 422 }
+    }
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    i64 divisions = 0;
+    for (i64 fi = 0; fi < rir.module.func_count; ++fi)
+        for (i64 bi = 0; bi < rir.module.functions[fi].block_count; ++bi)
+            for (i64 ii = 0; ii < rir.module.functions[fi].blocks[bi].inst_count; ++ii)
+                if (rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::Div)
+                    ++divisions;
+    CHECK_EQ(divisions, 1);
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        const u16 expected[] = {500, 204, 422, 204, 500};
+        for (i64 route = 0; route < 5; ++route) {
+            const char* symbol = route == 0   ? "handler_route_0"
+                                 : route == 1 ? "handler_route_1"
+                                 : route == 2 ? "handler_route_2"
+                                 : route == 3 ? "handler_route_3"
+                                              : "handler_route_4";
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(symbol));
+            REQUIRE(handler);
+            auto result = HandlerResult::unpack(handler(nullptr,
+                                                        nullptr,
+                                                        reinterpret_cast<const u8*>(kGetRootRequest),
+                                                        sizeof(kGetRootRequest) - 1,
+                                                        nullptr));
+            CHECK_EQ(result.status_code, expected[route]);
+        }
+        engine.shutdown();
+    }
+    rir.destroy();
+}
