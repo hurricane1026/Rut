@@ -3215,7 +3215,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         effect.span = iter_array->args[ai]->span;
                         effect.order_start = iter_array_order_start(fl);
                         effect.order_seq = route_step_seq++;
-                        effect.top_loop = top_loop;
+                        // The initializer belongs to the array declaration, not
+                        // to any particular loop iteration. Keep it as a
+                        // route-level effect so guards between declaration and
+                        // loop cannot move ahead of its checked elements.
+                        effect.top_loop = 0xffffffffu;
                         if (!steps.push(effect))
                             return frontend_error(FrontendError::TooManyItems, fl.span);
                         iterable_values[ai] = MirValue{};
