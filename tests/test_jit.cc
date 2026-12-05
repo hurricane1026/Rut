@@ -37331,3 +37331,88 @@ route GET "/failed" use chain failed { return 204 }
     engine.shutdown();
     rir.destroy();
 }
+
+TEST(jit, eager_all_and_guard_failure_iflet_preserve_checked_order) {
+    const char* source = R"rut(
+func deny(n: i32) -> i32 {
+    guard n != 0 else { respond 403 }
+    n + 1
+}
+route GET "/" {
+    let zero: i32 = 0
+    let value = all(10 / zero, deny(0))
+    return 204
+}
+route GET "/if" {
+    let zero: i32 = 0
+    guard false else {
+        if let value = 10 / zero { return 204 } else { return 422 }
+    }
+    return 200
+}
+route GET "/reverse" {
+    let zero: i32 = 0
+    let value = all(deny(0), 10 / zero)
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto all_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        auto if_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+        auto reverse_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
+        REQUIRE(all_fn);
+        REQUIRE(if_fn);
+        REQUIRE(reverse_fn);
+        Connection connection;
+        connection.reset();
+        SlicePool pool;
+        REQUIRE(pool.init(16));
+        connection.json_arena.backend.pool = &pool;
+        const char* all_request = "GET / HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(all_fn(&connection,
+                                              connection.reset_jit_ctx(),
+                                              reinterpret_cast<const u8*>(all_request),
+                                              strlen(all_request),
+                                              nullptr))
+                     .status_code,
+                 500u);
+        connection.reset();
+        connection.json_arena.backend.pool = &pool;
+        const char* reverse_request = "GET /reverse HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(reverse_fn(&connection,
+                                                  connection.reset_jit_ctx(),
+                                                  reinterpret_cast<const u8*>(reverse_request),
+                                                  strlen(reverse_request),
+                                                  nullptr))
+                     .status_code,
+                 403u);
+        connection.reset();
+        connection.json_arena.backend.pool = &pool;
+        const char* if_request = "GET /if HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(if_fn(&connection,
+                                             connection.reset_jit_ctx(),
+                                             reinterpret_cast<const u8*>(if_request),
+                                             strlen(if_request),
+                                             nullptr))
+                     .status_code,
+                 500u);
+        engine.shutdown();
+    }
+    rir.destroy();
+}
