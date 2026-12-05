@@ -392,6 +392,8 @@ enum class Opcode : u8 {
     JwtClaimsValidWithLifetime,
     // Length of the pointer/i64-length carrier as a guarded i32 result; no payload read.
     StrLength,
+    Fnv32,  // %r = fnv32 %s → i32
+    Fnv64,  // %r = fnv64 %s → i64
     // Two-edge SSA merge. operands are values; block_targets are their
     // predecessor blocks. Phi instructions precede ordinary merge-block work.
     Phi,

@@ -1051,6 +1051,24 @@ struct Builder {
         return vid;
     }
 
+    [[nodiscard]] Result<ValueId> emit_fnv(Opcode op, ValueId str, SourceLoc loc = {}) {
+        if (op != Opcode::Fnv32 && op != Opcode::Fnv64) return err(RirError::InvalidState);
+        if (!val_has_type(str, TypeKind::Str)) return err(RirError::InvalidState);
+        auto* ty = TRY(make_type(op == Opcode::Fnv64 ? TypeKind::I64 : TypeKind::I32));
+        auto [inst, vid] = TRY(emit(op, ty, loc));
+        inst->operands[0] = str;
+        inst->operand_count = 1;
+        return vid;
+    }
+
+    [[nodiscard]] Result<ValueId> emit_fnv32(ValueId str, SourceLoc loc = {}) {
+        return emit_fnv(Opcode::Fnv32, str, loc);
+    }
+
+    [[nodiscard]] Result<ValueId> emit_fnv64(ValueId str, SourceLoc loc = {}) {
+        return emit_fnv(Opcode::Fnv64, str, loc);
+    }
+
     Result<ValueId> emit_str_has_prefix(ValueId str, ValueId prefix, SourceLoc loc = {}) {
         if (!val_has_type(str, TypeKind::Str) || !val_has_type(prefix, TypeKind::Str))
             return err(RirError::InvalidState);

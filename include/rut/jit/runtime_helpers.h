@@ -22,6 +22,7 @@ using JitJwtTtlSeconds = i32;      // RUT_32BIT: ABI generated JWT TTL i32 argum
 using JitHeaderCount = i32;        // RUT_32BIT: ABI generated header-count i32 return.
 using JitHeaderNameLength = u32;   // RUT_32BIT: ABI generated header-name i32 argument.
 using JitLookupNameLength = u32;   // RUT_32BIT: ABI generated lookup-name i32 argument.
+using JitFnv32 = i32;              // RUT_32BIT: ABI generated FNV-32 hash return.
 using JitStringLength = u32;       // RUT_32BIT: ABI generated helper i32 string-length output slot.
 struct CacheLocalState;
 struct CacheNotifyMessage;
@@ -47,6 +48,9 @@ extern "C" {
 [[nodiscard]] rut::u8 rut_helper_ip_in_cidr(rut::JitIpv4Address ip_net,
                                             const char* cidr,
                                             rut::i64 cidr_len);
+// FNV-1a 32-bit and 64-bit hashes over arbitrary byte strings.
+[[nodiscard]] rut::JitFnv32 rut_helper_fnv32(const char* data, rut::i64 length);
+[[nodiscard]] rut::i64 rut_helper_fnv64(const char* data, rut::i64 length);
 // Strict signed decimal parsing. Always initializes output, including on failure.
 [[nodiscard]] rut::u8 rut_helper_parse_int(const char* data,
                                            rut::i64 length,

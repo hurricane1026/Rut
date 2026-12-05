@@ -52640,6 +52640,70 @@ TEST(frontend, request_indexed_header_and_query_reads_lower_and_validate) {
         CHECK_FALSE(analyze_file_heap(ba.value()));
     }
 }
+TEST(frontend, fnv32_and_fnv64_builtins_lower_and_validate) {
+    static constexpr const char* kSource = R"(
+        route GET "/canary" {
+            let key = req.header("X-Key").or("anon")
+            let h32 = fnv32(key)
+            let h64 = fnv64(key)
+            if h32 != 0 && bitwise.and(h64, 9223372036854775807) >= 0 {
+                return 200
+            } else {
+                return 202
+            }
+        }
+    )";
+    auto lexed = lex(lit(kSource));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+
+    for (const char* bad : {
+             R"(route GET "/bad" { let x = fnv32() return 200 })",
+             R"(route GET "/bad" { let x = fnv64("a", "b") return 200 })",
+             R"(route GET "/bad" { let x = fnv32(42) return 200 })",
+             R"(route GET "/bad" { let x = fnv64(req.header("X-Key")) return 200 })",
+         }) {
+        auto bl = lex(lit(bad));
+        REQUIRE(bl);
+        auto ba = parse_file_heap(bl.value());
+        REQUIRE(ba);
+        CHECK_FALSE(analyze_file_heap(ba.value()));
+    }
+
+    const auto loop_source = lit(R"(
+        route GET "/loop" {
+            for key in ["a", "b"] {
+                let hash32 = fnv32(key)
+                let hash64 = fnv64(key)
+                guard hash32 != 0 && hash64 != 0 else { return 500 }
+            }
+            return 200
+        }
+    )");
+    auto loop_lexed = lex(loop_source);
+    REQUIRE(loop_lexed);
+    auto loop_ast = parse_file_heap(loop_lexed.value());
+    REQUIRE(loop_ast);
+    auto loop_hir = analyze_file_heap(loop_ast.value());
+    REQUIRE(loop_hir);
+    auto loop_mir = build_mir_heap(loop_hir.value());
+    REQUIRE(loop_mir);
+    FrontendRirModule loop_rir{};
+    REQUIRE(lower_to_rir(loop_mir.value(), loop_rir));
+    CHECK(rir::verify_module(loop_rir.module).ok);
+    CHECK(function_has_op(loop_rir.module.functions[0], rir::Opcode::Fnv32));
+    CHECK(function_has_op(loop_rir.module.functions[0], rir::Opcode::Fnv64));
+    loop_rir.destroy();
+}
 
 TEST(frontend, range_loop_if_direct_assignments_lower_and_verify) {
     const char* source =

@@ -166,6 +166,8 @@ enum class HirExprKind : u8 {
     StringTrim,       // byte-exact prefix/suffix removal; borrowed result
     IpParse,          // strict IPv4 text -> optional IP
     IpInCidr,         // IP + CIDR str -> bool
+    Fnv32,            // FNV-1a 32-bit hash -> i32
+    Fnv64,            // FNV-1a 64-bit hash -> i64
     StringSplit,      // request-owned bounded string fields
     StringTransform,  // owned upper/lower/literal replacement, optional str
     RegexReplace,     // owned bounded RE2 replacement, optional str

@@ -15477,6 +15477,26 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                             route);
     }
 
+    if ((expr.name.eq({"fnv32", 5}) || expr.name.eq({"fnv64", 5})) &&
+        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        constexpr Str kDetail = lit_str("fnv32/fnv64 expects one unwrapped str");
+        if (expr.args.len != 1 || expr.args[0] == nullptr)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
+        auto arg = analyze_builtin_arg(*expr.args[0]);
+        if (!arg) return core::make_unexpected(arg.error());
+        if (arg->type != HirTypeKind::Str || arg->may_nil || arg->may_error)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.args[0]->span, kDetail);
+        const bool is_64 = expr.name.eq({"fnv64", 5});
+        HirExpr out{};
+        out.kind = is_64 ? HirExprKind::Fnv64 : HirExprKind::Fnv32;
+        out.type = is_64 ? HirTypeKind::I64 : HirTypeKind::I32;
+        out.span = expr.span;
+        if (!route->exprs.push(arg.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        out.lhs = &route->exprs[route->exprs.len - 1];
+        return out;
+    }
+
     if (expr.name.eq({"ipInCidr", 8}) &&
         !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
         constexpr Str kDetail = lit_str("ipInCidr expects an unwrapped IP and an unwrapped str");
@@ -15744,6 +15764,8 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 case HirExprKind::StringTrim:
                 case HirExprKind::IpParse:
                 case HirExprKind::IpInCidr:
+                case HirExprKind::Fnv32:
+                case HirExprKind::Fnv64:
                 case HirExprKind::HashDigest:
                 case HirExprKind::ConstantTimeEqual:
                 case HirExprKind::JsonDecode:
@@ -17016,6 +17038,8 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
                 case HirExprKind::StringTrim:
                 case HirExprKind::IpParse:
                 case HirExprKind::IpInCidr:
+                case HirExprKind::Fnv32:
+                case HirExprKind::Fnv64:
                 case HirExprKind::BytesCount:
                     break;
                 case HirExprKind::JsonOp:
@@ -21152,6 +21176,8 @@ static bool static_for_init_repeatable(const HirExpr& expr) {
         case HirExprKind::StringTrim:
         case HirExprKind::IpParse:
         case HirExprKind::IpInCidr:
+        case HirExprKind::Fnv32:
+        case HirExprKind::Fnv64:
         case HirExprKind::RegexMatch:
         case HirExprKind::Tuple:
         case HirExprKind::StructInit:
