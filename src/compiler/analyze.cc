@@ -15287,6 +15287,9 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         if (!args) return core::make_unexpected(args.error());
         HirExpr* lhs = &lhs_value;
         HirExpr* rhs = &rhs_value;
+        LexicalCallArguments eager_args{route, {}};
+        const bool eager_operands =
+            hir_has_checked_arithmetic(*lhs) || hir_has_checked_arithmetic(*rhs);
         if (rhs->may_nil) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
 
         // A bare int-literal fallback adopts an i64 carrier's width, so
@@ -15354,6 +15357,14 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             return folded;
         }
 
+        if (eager_operands) {
+            auto bound_lhs = eager_args.bind(*lhs);
+            if (!bound_lhs) return core::make_unexpected(bound_lhs.error());
+            if (hir_has_checked_arithmetic(*rhs)) {
+                auto bound_rhs = eager_args.bind(*rhs);
+                if (!bound_rhs) return core::make_unexpected(bound_rhs.error());
+            }
+        }
         if (!route->exprs.push(*lhs)) return frontend_error(FrontendError::OutOfMemory, expr.span);
         HirExpr* lhs_ptr = &route->exprs[route->exprs.len - 1];
 
@@ -15390,6 +15401,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 out.type != HirTypeKind::Int && out.may_error)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
+            if (eager_operands) return eager_args.finish(out);
             return out;
         }
 
@@ -15441,6 +15453,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         if (integer_bits(out.type) && out.type != HirTypeKind::I32 &&
             out.type != HirTypeKind::Int && out.may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
+        if (eager_operands) return eager_args.finish(out);
         return out;
     }
 
@@ -18653,6 +18666,40 @@ static FrontendResult<void> analyze_guard_fail_body(const AstStatement& stmt,
                                            /*is_match_guard=*/false);
             if (!cond) return core::make_unexpected(cond.error());
             cond_expr = cond.value();
+            if (cond_expr.kind == HirExprKind::HasValue || cond_expr.kind == HirExprKind::BoolLit) {
+                HirExpr bound_value{};
+                if (cond_expr.kind == HirExprKind::HasValue && cond_expr.lhs != nullptr) {
+                    bound_value = *cond_expr.lhs;
+                } else {
+                    auto bound = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
+                    if (!bound) return core::make_unexpected(bound.error());
+                    bound_value = bound.value();
+                }
+                if (hir_requires_ordered_evaluation(bound_value)) {
+                    if (!route->exprs.push(bound_value))
+                        return frontend_error(FrontendError::OutOfMemory, stmt.span);
+                    HirExpr* initializer = &route->exprs[route->exprs.len - 1];
+                    HirExpr reference = bound_value;
+                    reference.kind = HirExprKind::BoundValue;
+                    reference.lhs = initializer;
+                    reference.rhs = nullptr;
+                    reference.args.len = 0;
+                    reference.field_inits.len = 0;
+                    if (!route->exprs.push(reference))
+                        return frontend_error(FrontendError::OutOfMemory, stmt.span);
+                    HirExpr* reference_ptr = &route->exprs[route->exprs.len - 1];
+                    HirExpr body_expr = cond_expr;
+                    if (cond_expr.kind == HirExprKind::HasValue) body_expr.lhs = reference_ptr;
+                    if (!route->exprs.push(body_expr))
+                        return frontend_error(FrontendError::OutOfMemory, stmt.span);
+                    HirExpr* body_ptr = &route->exprs[route->exprs.len - 1];
+                    cond_expr.kind = HirExprKind::LetIn;
+                    cond_expr.lhs = initializer;
+                    cond_expr.rhs = body_ptr;
+                    cond_expr.args.len = 0;
+                    cond_expr.field_inits.len = 0;
+                }
+            }
         } else {
             auto cond = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
             if (!cond) return core::make_unexpected(cond.error());
