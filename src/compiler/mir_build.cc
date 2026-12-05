@@ -2104,8 +2104,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 guard.fail_kind == HirGuard::FailKind::LoopContinue)
                 return 0;
             if (guard.fail_kind == HirGuard::FailKind::Body) {
-                const u32 local_blocks =
-                    guard.fail_body.iteration_timer_locals ? guard.fail_body.locals.len : 0;
+                const i64 local_blocks = (guard.fail_body.iteration_timer_locals ||
+                                          guard.fail_body.lexical_checked_locals)
+                                             ? guard.fail_body.locals.len
+                                             : 0;
                 return local_blocks +
                        (guard.fail_body.body_kind == HirGuardBody::BodyKind::If ? 3u : 1u);
             }
@@ -2140,7 +2142,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             if (guard.fail_kind == HirGuard::FailKind::Body) {
                 ForLoopCtx scoped_ctx{};
                 const ForLoopCtx* body_ctx = ctx;
-                if (guard.fail_body.locals.len != 0 && !guard.fail_body.lexical_timer_locals) {
+                if (guard.fail_body.locals.len != 0 && !guard.fail_body.lexical_timer_locals &&
+                    !guard.fail_body.lexical_checked_locals) {
                     if (ctx != nullptr) scoped_ctx = *ctx;
                     body_ctx = &scoped_ctx;
                     for (u32 li = 0; li < guard.fail_body.locals.len; li++) {
@@ -2156,7 +2159,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             return frontend_error(FrontendError::TooManyItems, local.span);
                     }
                 }
-                if (guard.fail_body.iteration_timer_locals) {
+                if (guard.fail_body.iteration_timer_locals ||
+                    guard.fail_body.lexical_checked_locals) {
                     if (ctx != nullptr) scoped_ctx = *ctx;
                     body_ctx = &scoped_ctx;
                     // Each iteration owns fresh initializer identities. Emit every

@@ -1057,6 +1057,7 @@ struct HirGuardBody {
     static constexpr u32 kMaxLocals = 4;
     BodyKind body_kind = BodyKind::Direct;
     bool lexical_timer_locals = false;
+    bool lexical_checked_locals = false;
     bool iteration_timer_locals = false;
     FixedVec<HirLocal, kMaxLocals> locals;
     HirExpr cond{};

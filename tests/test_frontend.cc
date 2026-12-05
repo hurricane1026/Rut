@@ -1169,6 +1169,11 @@ TEST(frontend, timer_loop_guard_failure_effects_verify) {
         "guard n != 2 else { let h = tick.schedule(after: n * 10) let alias = h "
         "let ok = alias.cancel() if ok && h.scheduled { return 204 } else { return 503 } } "
         "} return 204 }",
+        // A timer and a checked initializer in the same failure body must share
+        // one failure block; neither initializer may be emitted globally too.
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "guard n != 2 else { let h = tick.schedule(after: 10) "
+        "let unused = 10 / (n - 2) h.cancel() return 204 } } return 204 }",
         "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
         "for m in [1, 2] { guard n * m != 4 else { "
         "let h = tick.schedule(after: n * m * 10) "
@@ -3953,6 +3958,30 @@ route GET "/x" {
     REQUIRE(lowered);
     CHECK_EQ(rir.module.cache_instance_count, 1u);
     CHECK_EQ(rir.module.cache_instances[0].capacity, 1024u);
+    rir.destroy();
+}
+
+TEST(frontend, cache_notify_accepts_default_int_shard) {
+    const auto src = R"rut(
+let c = Cache<IP, i64>(capacity: 64)
+route GET "/x" {
+    let shard = 0
+    notify(shard) c.set(req.remoteAddr, 1)
+    return 204
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::CacheNotify));
     rir.destroy();
 }
 

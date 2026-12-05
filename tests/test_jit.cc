@@ -9094,6 +9094,68 @@ TEST(jit, frontend_guard_else_block_with_let) {
     rir.destroy();
 }
 
+TEST(jit, guard_failure_checked_initializer_executes_before_return) {
+    const char* src = R"rut(
+route GET "/fail" {
+    let zero = 0
+    guard false else { let unused = 10 / zero return 422 }
+    return 204
+}
+route GET "/pass" {
+    let zero = 0
+    guard true else { let unused = 10 / zero return 422 }
+    return 204
+}
+route GET "/narrow" {
+    let source = parseInt(req.header("X-Value").or("256")).or(256)
+    guard false else { let unused: u8 = source return 422 }
+    return 204
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto fail_handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto pass_handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    auto narrow_handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
+    REQUIRE(fail_handler);
+    REQUIRE(pass_handler);
+    REQUIRE(narrow_handler);
+    auto failed = HandlerResult::unpack(fail_handler(nullptr,
+                                                     nullptr,
+                                                     reinterpret_cast<const u8*>(kGetApiRequest),
+                                                     sizeof(kGetApiRequest) - 1,
+                                                     nullptr));
+    auto passed = HandlerResult::unpack(pass_handler(nullptr,
+                                                     nullptr,
+                                                     reinterpret_cast<const u8*>(kGetApiRequest),
+                                                     sizeof(kGetApiRequest) - 1,
+                                                     nullptr));
+    auto narrowed =
+        HandlerResult::unpack(narrow_handler(nullptr,
+                                             nullptr,
+                                             reinterpret_cast<const u8*>(kGetApiRequest),
+                                             sizeof(kGetApiRequest) - 1,
+                                             nullptr));
+    CHECK_EQ(failed.status_code, 500);
+    CHECK_EQ(passed.status_code, 204);
+    CHECK_EQ(narrowed.status_code, 500);
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, frontend_guard_match_routes_fail_and_success_paths) {
     {
         const char* src =
