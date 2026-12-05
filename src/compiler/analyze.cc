@@ -15242,7 +15242,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         out.error_struct_index = rhs->error_struct_index;
         out.error_variant_index = rhs->error_variant_index;
         out.is_eager_fallback = true;
-        if (integer_bits(out.type) && out.type != HirTypeKind::I32 && out.may_error)
+        if (out.type == HirTypeKind::I64 && out.may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
         return out;
     }
@@ -16934,7 +16934,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
     // Same rule as the any/all gates: a fallible i64 has no error carrier
     // yet, and an annotation-less helper body like
     // `if ok { 2147483648 } else { error(500) }` infers exactly that.
-    if (integer_bits(inlined->type) && inlined->type != HirTypeKind::I32 && inlined->may_error)
+    if (inlined->type == HirTypeKind::I64 && inlined->may_error)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
     return pipe_input.finish(inlined.value());
 }
@@ -21679,12 +21679,13 @@ static bool static_for_init_repeatable(const HirExpr& expr) {
         case HirExprKind::IfElse:
         case HirExprKind::LetIn:
         case HirExprKind::BoundValue:
+        case HirExprKind::Call:
             break;
         default:
             return false;
     }
     if (expr.kind == HirExprKind::IntegerCast) {
-        if (!expr.lhs || !integer_bits(expr.lhs->type) || !integer_bits(expr.type)) return false;
+        if (!integer_bits(expr.type)) return false;
         // IntegerCast is a checked boundary. Static-loop substitution may
         // repeat it, but must retain the cast so narrowing failures still
         // take the request error path rather than being rejected as an
@@ -29059,6 +29060,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     local.error_struct_index = bound->error_struct_index;
                     local.error_variant_index = 0xffffffffu;
                     local.shape_index = bound->shape_index;
+                    local.is_runtime_synthetic = bound->type == HirTypeKind::Tuple;
                     auto init = make_guard_bound_init(&route, bound.value(), stmt.span);
                     if (!init) return core::make_unexpected(init.error());
                     local.init = init.value();
