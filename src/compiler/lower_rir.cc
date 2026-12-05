@@ -7233,9 +7233,19 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                             ? b.emit_select(
                                   neg_start.value(), pos_end.value(), false_v.value(), loc)
                             : rir::Result<rir::ValueId>{};
-                    auto neg_limit = is_int   ? b.emit_integer(rir::TypeKind::Int, -max_span, loc)
-                                     : is_i64 ? b.emit_const_i64(-max_span, loc)
-                                              : b.emit_const_i32(-max_span, loc);
+                    auto neg_limit =
+                        is_int ? b.emit_integer(rir::TypeKind::Int, -max_span, loc)
+                        : is_i64
+                            ? b.emit_const_i64(-max_span, loc)
+                            : (term.use_cmp
+                                   ? b.emit_const_i32(
+                                         range_constant<-(rir::kMaxVerifiedLoopBound - 1)>()
+                                             .to<decltype(rir::Instruction::Immediate{}.i32_val)>(),
+                                         loc)
+                                   : b.emit_const_i32(
+                                         range_constant<-rir::kMaxVerifiedLoopBound>()
+                                             .to<decltype(rir::Instruction::Immediate{}.i32_val)>(),
+                                         loc));
                     auto too_negative =
                         neg_limit ? b.emit_cmp(rir::Opcode::CmpLt, start_v, neg_limit.value(), loc)
                                   : rir::Result<rir::ValueId>{};

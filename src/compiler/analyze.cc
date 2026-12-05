@@ -14727,6 +14727,10 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                         "bind its result before guard let"));
         auto count = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
         if (!count) return core::make_unexpected(count.error());
+        if (integer_bits(count->type) && count->type != HirTypeKind::I32) {
+            auto converted = convert_integer(count.value(), HirTypeKind::I32, *route);
+            if (!converted) return core::make_unexpected(converted.error());
+        }
         if (count->type != HirTypeKind::I32 || count->may_nil || count->may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         HirExpr out{};
@@ -15021,6 +15025,8 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             dst->tuple_struct_indices[i] = src.tuple_struct_indices[i];
         }
     };
+    const HirExpr* cached_pipe_source = nullptr;
+    bool pipe_prebound = false;
     auto analyze_builtin_arg = [&](const AstExpr& arg) -> FrontendResult<HirExpr> {
         if (arg.kind != AstExprKind::Placeholder)
             return analyze_expr(arg, route, mod, locals, local_count, binding);
@@ -15031,9 +15037,14 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   arg.span,
                                   lit_str("placeholder slot out of range"));
-        if (!route->exprs.push(*pipe_lhs))
-            return frontend_error(FrontendError::OutOfMemory, arg.span);
-        HirExpr* source = &route->exprs[route->exprs.len - 1];
+        HirExpr* source = nullptr;
+        if (cached_pipe_source != nullptr) {
+            source = const_cast<HirExpr*>(cached_pipe_source);
+        } else {
+            if (!route->exprs.push(*pipe_lhs))
+                return frontend_error(FrontendError::OutOfMemory, arg.span);
+            source = &route->exprs[route->exprs.len - 1];
+        }
         if ((source->may_nil || source->may_error) && arg.int_value != 1)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   arg.span,
@@ -15954,6 +15965,8 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         return out;
     }
 
+    LexicalCallArguments pipe_input{route, {}};
+    HirExpr pipe_value{};
     // `max(a, b)` / `min(a, b)` — same-width integer builtins (signed).
     // Real opcodes, not an IfElse desugar: the operands are evaluated once.
     // A user binding or function named max/min shadows the builtin.
@@ -15977,6 +15990,18 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             }
             if (expr.args.len != 2 || expr.args[0] == nullptr || expr.args[1] == nullptr)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kMinMaxDetail);
+            if (pipe_lhs != nullptr &&
+                (pipe_lhs->type == HirTypeKind::Tuple || uses_lexical_values(route) ||
+                 hir_requires_ordered_evaluation(*pipe_lhs))) {
+                pipe_value = *pipe_lhs;
+                auto bound = pipe_input.bind(pipe_value);
+                if (!bound) return core::make_unexpected(bound.error());
+                pipe_lhs = &pipe_value;
+                if (!route->exprs.push(pipe_value))
+                    return frontend_error(FrontendError::OutOfMemory, expr.span);
+                cached_pipe_source = &route->exprs[route->exprs.len - 1];
+                pipe_prebound = true;
+            }
             auto lhs = analyze_builtin_arg(*expr.args[0]);
             if (!lhs) return core::make_unexpected(lhs.error());
             auto rhs = analyze_builtin_arg(*expr.args[1]);
@@ -15993,7 +16018,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 out.span = expr.span;
                 const auto a = integer_value(*lhs), b = integer_value(*rhs);
                 store_integer(out, lhs->type, is_max ? (a > b ? a : b) : (a < b ? a : b));
-                return out;
+                return pipe_input.finish(out);
             }
             HirExpr out{};
             out.kind = is_max ? HirExprKind::MaxInt : HirExprKind::MinInt;
@@ -16005,7 +16030,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             if (!route->exprs.push(rhs.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             out.rhs = &route->exprs[route->exprs.len - 1];
-            return out;
+            return pipe_input.finish(out);
         }
     }
 
@@ -16608,14 +16633,15 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         }
         return {};
     };
-    LexicalCallArguments pipe_input{route, {}};
-    HirExpr pipe_value{};
-    if (pipe_lhs != nullptr &&
+    if (!pipe_prebound && pipe_lhs != nullptr &&
         (uses_lexical_values(route) || hir_requires_ordered_evaluation(*pipe_lhs))) {
         pipe_value = *pipe_lhs;
         auto bound = pipe_input.bind(pipe_value);
         if (!bound) return core::make_unexpected(bound.error());
         pipe_lhs = &pipe_value;
+        if (!route->exprs.push(pipe_value))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        cached_pipe_source = &route->exprs[route->exprs.len - 1];
     }
     if (pipe_lhs != nullptr) {
         const auto lhs_state = known_value_state(*pipe_lhs, locals, local_count, 0);

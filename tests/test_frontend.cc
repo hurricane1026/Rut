@@ -364,6 +364,20 @@ route GET "/rand" {
     CHECK(rir::verify_module(rir.module).ok);
     CHECK(function_has_op(rir.module.functions[0], rir::Opcode::RandomBytes));
     rir.destroy();
+    auto valid_tokens =
+        lex(lit("route GET \"/\" { let n = 32 let r = randomBytes(n) return 200 }"));
+    REQUIRE(valid_tokens);
+    auto valid_ast = parse_file_heap(valid_tokens.value());
+    REQUIRE(valid_ast);
+    auto valid_hir = analyze_file_heap(valid_ast.value());
+    REQUIRE(valid_hir);
+    auto valid_mir = build_mir_heap(valid_hir.value());
+    REQUIRE(valid_mir);
+    FrontendRirModule valid_rir{};
+    REQUIRE(lower_to_rir(valid_mir.value(), valid_rir));
+    CHECK(rir::verify_module(valid_rir.module).ok);
+    CHECK(function_has_op(valid_rir.module.functions[0], rir::Opcode::RandomBytes));
+    valid_rir.destroy();
     for (const auto* bad :
          {"route GET \"/\" { let r = randomBytes() return 200 }",
           "route GET \"/\" { let r = randomBytes(\"32\") return 200 }",
@@ -52798,7 +52812,7 @@ route GET "/" {
 
     const char* bitwise_source = R"rut(
 route GET "/" {
-    let divisor: i32 = 1
+    let divisor = parseInt(req.query("d").or("1")).or(1)
     let value = (10 / divisor, 1) | bitwise.and(_1, _2)
     return 204
 }
@@ -52821,6 +52835,33 @@ route GET "/" {
                     ++divisions;
     CHECK_EQ(divisions, 1);
     bitwise_rir.destroy();
+
+    const char* tuple_max_source = R"rut(
+route GET "/" {
+    let divisor = parseInt(req.query("d").or("1")).or(1)
+    let value = (10 / divisor, 2) | max(_1, _2)
+    return 204
+}
+)rut";
+    auto tuple_max_tokens = lex(lit(tuple_max_source));
+    REQUIRE(tuple_max_tokens);
+    auto tuple_max_ast = parse_file_heap(tuple_max_tokens.value());
+    REQUIRE(tuple_max_ast);
+    auto tuple_max_hir = analyze_file_heap(tuple_max_ast.value());
+    REQUIRE(tuple_max_hir);
+    auto tuple_max_mir = build_mir_heap(tuple_max_hir.value());
+    REQUIRE(tuple_max_mir);
+    FrontendRirModule tuple_max_rir{};
+    REQUIRE(lower_to_rir(tuple_max_mir.value(), tuple_max_rir));
+    CHECK(rir::verify_module(tuple_max_rir.module).ok);
+    i64 tuple_max_divisions = 0;
+    for (i64 fi = 0; fi < tuple_max_rir.module.func_count; ++fi)
+        for (i64 bi = 0; bi < tuple_max_rir.module.functions[fi].block_count; ++bi)
+            for (i64 ii = 0; ii < tuple_max_rir.module.functions[fi].blocks[bi].inst_count; ++ii)
+                if (tuple_max_rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::Div)
+                    ++tuple_max_divisions;
+    CHECK_EQ(tuple_max_divisions, 1);
+    tuple_max_rir.destroy();
 
     const char* chain_source = R"rut(
 func decorate(_ req: i32, _ resp: Response) -> i32 {
