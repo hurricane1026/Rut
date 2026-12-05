@@ -790,6 +790,17 @@ TEST(jit, static_match_arm_checked_local_respects_guard_order) {
         {R"rut(route GET "/" {
     let zero: i32 = 0
     for item in [1] {
+        match 10 / zero {
+            _ => { return 204 }
+        }
+    }
+    return 204
+}
+)rut",
+         500},
+        {R"rut(route GET "/" {
+    let zero: i32 = 0
+    for item in [1] {
         match item {
             1 => {
                 guard false else { return 403 }
