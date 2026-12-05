@@ -53096,3 +53096,86 @@ TEST(frontend, default_int_bindings_convert_at_index_builtins) {
     REQUIRE(ast);
     CHECK(analyze_file_heap(ast.value()));
 }
+
+TEST(frontend, checked_int_fallbacks_and_after_chain_keep_ordered_work) {
+    const char* fallback_source = R"rut(
+func code(_ ok: bool) {
+    let n = 7
+    guard ok else { error(.timeout) }
+    n
+}
+route GET "/" {
+    let first = any(1, code(req.http11))
+    let second = all(1, code(req.http11))
+    return 204
+}
+)rut";
+    auto fallback_tokens = lex(lit(fallback_source));
+    REQUIRE(fallback_tokens);
+    auto fallback_ast = parse_file_heap(fallback_tokens.value());
+    REQUIRE(fallback_ast);
+    auto fallback_hir = analyze_file_heap(fallback_ast.value());
+    REQUIRE(fallback_hir);
+    auto fallback_mir = build_mir_heap(fallback_hir.value());
+    REQUIRE(fallback_mir);
+    FrontendRirModule fallback_rir{};
+    REQUIRE(lower_to_rir(fallback_mir.value(), fallback_rir));
+    CHECK(rir::verify_module(fallback_rir.module).ok);
+    fallback_rir.destroy();
+
+    const char* bitwise_source = R"rut(
+route GET "/" {
+    let divisor: i32 = 1
+    let value = (10 / divisor, 1) | bitwise.and(_1, _2)
+    return 204
+}
+)rut";
+    auto bitwise_tokens = lex(lit(bitwise_source));
+    REQUIRE(bitwise_tokens);
+    auto bitwise_ast = parse_file_heap(bitwise_tokens.value());
+    REQUIRE(bitwise_ast);
+    auto bitwise_hir = analyze_file_heap(bitwise_ast.value());
+    REQUIRE(bitwise_hir);
+    auto bitwise_mir = build_mir_heap(bitwise_hir.value());
+    REQUIRE(bitwise_mir);
+    FrontendRirModule bitwise_rir{};
+    REQUIRE(lower_to_rir(bitwise_mir.value(), bitwise_rir));
+    i64 divisions = 0;
+    for (i64 fi = 0; fi < bitwise_rir.module.func_count; ++fi)
+        for (i64 bi = 0; bi < bitwise_rir.module.functions[fi].block_count; ++bi)
+            for (i64 ii = 0; ii < bitwise_rir.module.functions[fi].blocks[bi].inst_count; ++ii)
+                if (bitwise_rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::Div)
+                    ++divisions;
+    CHECK_EQ(divisions, 1);
+    bitwise_rir.destroy();
+
+    const char* chain_source = R"rut(
+func decorate(_ req: i32, _ resp: Response) -> i32 {
+    let zero: i32 = 0
+    let unused = 10 / zero
+    resp.add("X-Test", "v")
+    0
+}
+chain headers { after decorate(req, resp) }
+route GET "/" use chain headers { return 204 }
+)rut";
+    auto chain_tokens = lex(lit(chain_source));
+    REQUIRE(chain_tokens);
+    auto chain_ast = parse_file_heap(chain_tokens.value());
+    REQUIRE(chain_ast);
+    auto chain_hir = analyze_file_heap(chain_ast.value());
+    REQUIRE(chain_hir);
+    auto chain_mir = build_mir_heap(chain_hir.value());
+    REQUIRE(chain_mir);
+    FrontendRirModule chain_rir{};
+    REQUIRE(lower_to_rir(chain_mir.value(), chain_rir));
+    CHECK(rir::verify_module(chain_rir.module).ok);
+    i64 chain_divisions = 0;
+    for (i64 fi = 0; fi < chain_rir.module.func_count; ++fi)
+        for (i64 bi = 0; bi < chain_rir.module.functions[fi].block_count; ++bi)
+            for (i64 ii = 0; ii < chain_rir.module.functions[fi].blocks[bi].inst_count; ++ii)
+                if (chain_rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::Div)
+                    ++chain_divisions;
+    CHECK_EQ(chain_divisions, 1);
+    chain_rir.destroy();
+}
