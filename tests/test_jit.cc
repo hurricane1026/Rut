@@ -36696,7 +36696,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
     static constexpr const char* kSource = R"(
         route GET "/sum" {
             let n = parseInt(req.query("n").or("0")).or(0)
-            var acc = 0
+            var acc: i32 = 0
             for i in 0..<n {
                 guard i != 2 else { continue }
                 acc = acc + i
@@ -36706,7 +36706,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         }
         route GET "/closed" {
             let n = parseInt(req.query("n").or("0")).or(0)
-            var acc = 0
+            var acc: i32 = 0
             for i in 1...n {
                 acc = acc + i
             }
@@ -36716,7 +36716,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             let raw = req.header("X-Rules").or("[]")
             guard let doc = json.parse(raw) else { return 400 }
             let count = json.count(doc).or(0)
-            var blocked = 0
+            var blocked: i32 = 0
             for i in 0..<count {
                 guard let elem = json.at(doc, i) else { continue }
                 let text = json.string(elem).or("")
@@ -36725,7 +36725,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             if blocked > 0 { return 403 } else { return 200 }
         }
         route GET "/range_cap" {
-            var count = 0
+            var count: i32 = 0
             for i in -9000000000000000000..<9000000000000000000 {
                 count = count + 1
             }
@@ -36734,7 +36734,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         route GET "/range_snapshot" {
             var low = 0
             var high = 3
-            var count = 0
+            var count: i32 = 0
             for i in low..<high {
                 low = 2
                 high = 1
@@ -36749,7 +36749,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             if observed == 2 { return 200 } else { return 400 }
         }
         route GET "/bind_after_loop" {
-            var count = 0
+            var count: i32 = 0
             for i in 0..<3 { count = count + 1 }
             var observed = count
             if observed == 3 { return 200 } else { return 400 }
@@ -36777,6 +36777,19 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             let header = req.header("X")
             guard let found = header else { return 400 }
             return 200
+        }
+        route GET "/typed_wide_range" {
+            let lo: i64 = -9000000000000000000
+            let hi: i64 = 9000000000000000000
+            var count: i32 = 0
+            for i in lo..<hi { count = count + 1 }
+            if count == 1024 { return 200 } else { return 400 }
+        }
+        route GET "/closed_max_range" {
+            let max: i64 = 9223372036854775807
+            var count: i32 = 0
+            for i in max...max { count = count + 1 }
+            if count == 1 { return 200 } else { return 400 }
         }
     )";
 
@@ -36813,6 +36826,8 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             reinterpret_cast<HandlerFn>(engine.lookup("handler_route_8"));
         auto named_tuple_optional_guard_fn =
             reinterpret_cast<HandlerFn>(engine.lookup("handler_route_9"));
+        auto typed_wide_range_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_10"));
+        auto closed_max_range_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_11"));
         REQUIRE(sum_fn);
         REQUIRE(closed_fn);
         REQUIRE(rules_fn);
@@ -36823,6 +36838,8 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         REQUIRE(mixed_loop_bind_fn);
         REQUIRE(named_tuple_snapshot_fn);
         REQUIRE(named_tuple_optional_guard_fn);
+        REQUIRE(typed_wide_range_fn);
+        REQUIRE(closed_max_range_fn);
 
         auto conn = std::make_unique<ConnectionBase>();
         SlicePool pool;
@@ -36929,6 +36946,24 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
                                            nullptr))
                      .status_code,
                  200u);
+        const char* req_typed_wide = "GET /typed_wide_range HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(
+            HandlerResult::unpack(typed_wide_range_fn(conn.get(),
+                                                      nullptr,
+                                                      reinterpret_cast<const u8*>(req_typed_wide),
+                                                      strlen(req_typed_wide),
+                                                      nullptr))
+                .status_code,
+            200u);
+        const char* req_closed_max = "GET /closed_max_range HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(
+            HandlerResult::unpack(closed_max_range_fn(conn.get(),
+                                                      nullptr,
+                                                      reinterpret_cast<const u8*>(req_closed_max),
+                                                      strlen(req_closed_max),
+                                                      nullptr))
+                .status_code,
+            200u);
 
         // Empty range 1...0: acc = 0 != 15 -> 400
         const char* req_empty = "GET /closed?n=0 HTTP/1.1\r\nHost: local\r\n\r\n";
@@ -37159,12 +37194,13 @@ route GET "/loop-fail" {
     rir.destroy();
 }
 
-TEST(jit, chain_after_checked_initializer_keeps_headers_and_failure) {
+TEST(jit, chain_after_checked_initializer_is_rejected_and_literal_headers_work) {
     const auto src = R"rut(
 func decorate(_ req: i32, _ resp: Response) -> i32 {
     let divisor: i32 = 1
-    let unused = 10 / divisor
-    resp.add("X-Test", "v")
+    let value = 10 / divisor
+    let text = formatInt(value).or("bad")
+    resp.add("X-Test", text)
     0
 }
 func reject(_ req: i32, _ resp: Response) -> i32 {
@@ -37183,40 +37219,24 @@ route GET "/failed" use chain failed { return 204 }
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
-    REQUIRE(hir);
-    auto mir = build_mir_heap(hir.value());
-    REQUIRE(mir);
-    FrontendRirModule rir{};
-    REQUIRE(lower_to_rir(mir.value(), rir));
-    auto cg = codegen(rir.module);
-    REQUIRE(cg.ok);
-    JitEngine engine;
-    REQUIRE(engine.init());
-    REQUIRE(engine.compile(cg.mod, cg.ctx));
-    auto safe = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
-    auto failed = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
-    REQUIRE(safe != nullptr);
-    REQUIRE(failed != nullptr);
-    Connection conn;
-    conn.reset();
-    const char* safe_request = "GET /safe HTTP/1.1\r\nHost: localhost\r\n\r\n";
-    auto safe_result = HandlerResult::unpack(safe(
-        &conn, nullptr, reinterpret_cast<const u8*>(safe_request), strlen(safe_request), nullptr));
-    CHECK_EQ(safe_result.status_code, 204u);
-    REQUIRE_EQ(conn.resp_header_mutation_count, 1u);
-    CHECK(conn.resp_header_mutations[0].name.eq(lit("X-Test")));
-    CHECK(conn.resp_header_mutations[0].value.eq(lit("v")));
-    conn.reset();
-    const char* failed_request = "GET /failed HTTP/1.1\r\nHost: localhost\r\n\r\n";
-    auto failed_result = HandlerResult::unpack(failed(&conn,
-                                                      nullptr,
-                                                      reinterpret_cast<const u8*>(failed_request),
-                                                      strlen(failed_request),
-                                                      nullptr));
-    CHECK_EQ(failed_result.status_code, 500u);
-    CHECK_EQ(conn.resp_header_mutation_count, 0u);
-    engine.shutdown();
-    rir.destroy();
+    CHECK_FALSE(hir);
+    if (hir) return;
+    CHECK(hir.error().detail.eq(
+        lit("chain after helpers with checked lexical initializers are not supported")));
+
+    const auto ordinary = R"rut(
+func headers(_ req: i32, _ resp: Response) -> i32 {
+    resp.add("X-Test", "ok")
+    0
+}
+chain ordinary { after headers(req, resp) }
+route GET "/" use chain ordinary { return 204 }
+)rut";
+    auto ordinary_tokens = lex(lit(ordinary));
+    REQUIRE(ordinary_tokens);
+    auto ordinary_ast = parse_file_heap(ordinary_tokens.value());
+    REQUIRE(ordinary_ast);
+    CHECK(analyze_file_heap(ordinary_ast.value()));
 }
 
 TEST(jit, eager_all_and_guard_failure_iflet_preserve_checked_order) {
@@ -37324,4 +37344,139 @@ route GET "/pure-reverse" {
         engine.shutdown();
     }
     rir.destroy();
+}
+TEST(helpers, request_header_at_and_query_count_at_borrow_and_bounds_check) {
+    static constexpr const char kReq[] =
+        "GET /items?tag=first&other=1&tag=&tag=third#frag HTTP/1.1\r\n"
+        "Host: example.com\r\n"
+        "X-Tag: alpha\r\n"
+        "x-tag: \r\n"
+        "X-TAG: gamma\r\n\r\n";
+    const u8* data = reinterpret_cast<const u8*>(kReq);
+    const JitRequestLength len = sizeof(kReq) - 1;
+
+    CHECK_EQ(rut_helper_req_header_count(data, len, "X-Tag", 5), 3);
+    CHECK_EQ(rut_helper_req_query_count(data, len, "tag", 3), 3);
+    CHECK_EQ(rut_helper_req_query_count(data, len, "missing", 7), 0);
+    CHECK_EQ(rut_helper_req_query_count(data, len, "", 0), -1);
+    CHECK_EQ(rut_helper_req_query_count(nullptr, 0, "tag", 3), -1);
+
+    u8 has = 0;
+    const char* ptr = nullptr;
+    JitStringLength out_len = 0;
+
+    rut_helper_req_header_at(data, len, "X-Tag", 5, 0, &has, &ptr, &out_len);
+    CHECK_EQ(has, 1);
+    CHECK(Str(ptr, out_len).eq(lit("alpha")));
+
+    rut_helper_req_header_at(data, len, "X-Tag", 5, 1, &has, &ptr, &out_len);
+    CHECK_EQ(has, 1);
+    CHECK_EQ(out_len, 0u);
+
+    rut_helper_req_header_at(data, len, "X-Tag", 5, 2, &has, &ptr, &out_len);
+    CHECK_EQ(has, 1);
+    CHECK(Str(ptr, out_len).eq(lit("gamma")));
+
+    rut_helper_req_header_at(data, len, "X-Tag", 5, 3, &has, &ptr, &out_len);
+    CHECK_EQ(has, 0);
+    rut_helper_req_header_at(data, len, "X-Tag", 5, -1, &has, &ptr, &out_len);
+    CHECK_EQ(has, 0);
+
+    rut_helper_req_query_at(data, len, "tag", 3, 0, &has, &ptr, &out_len);
+    CHECK_EQ(has, 1);
+    CHECK(Str(ptr, out_len).eq(lit("first")));
+
+    rut_helper_req_query_at(data, len, "tag", 3, 1, &has, &ptr, &out_len);
+    CHECK_EQ(has, 1);
+    CHECK_EQ(out_len, 0u);
+
+    rut_helper_req_query_at(data, len, "tag", 3, 2, &has, &ptr, &out_len);
+    CHECK_EQ(has, 1);
+    CHECK(Str(ptr, out_len).eq(lit("third")));
+
+    rut_helper_req_query_at(data, len, "tag", 3, 3, &has, &ptr, &out_len);
+    CHECK_EQ(has, 0);
+    rut_helper_req_query_at(data, len, "tag", 3, -1, &has, &ptr, &out_len);
+    CHECK_EQ(has, 0);
+
+    static constexpr const char kBadReq[] = "INVALID\r\n\r\n";
+    CHECK_EQ(rut_helper_req_query_count(
+                 reinterpret_cast<const u8*>(kBadReq), sizeof(kBadReq) - 1, "tag", 3),
+             -1);
+    rut_helper_req_query_at(reinterpret_cast<const u8*>(kBadReq),
+                            sizeof(kBadReq) - 1,
+                            "tag",
+                            3,
+                            0,
+                            &has,
+                            &ptr,
+                            &out_len);
+    CHECK_EQ(has, 0);
+}
+
+TEST(jit, request_indexed_header_and_query_reads_execute_at_both_opt_levels) {
+    static constexpr const char* kSource = R"(
+        route GET "/check" {
+            let hc = req.headerCount("X-Tag")
+            let qc = req.queryCount("tag")
+            let h0 = req.headerAt("X-Tag", 0).or("missing")
+            let h1 = req.headerAt("X-Tag", 1).or("missing")
+            let h_oob = req.headerAt("X-Tag", 2).or("oob")
+            let idx = parseInt(req.query("idx").or("0")).or(0)
+            let qv = req.queryAt("tag", idx).or("oob")
+            if hc == 2 && qc == 2 && h0 == "one" && h1 == "two" && h_oob == "oob" && qv == "b" {
+                return 200
+            } else {
+                return 403
+            }
+        }
+    )";
+    auto lexed = lex(lit(kSource));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    for (int opt = 0; opt <= 1; ++opt) {
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt == 0 ? OptLevel::O0 : OptLevel::O2;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+        auto connection = std::make_unique<ConnectionBase>();
+
+        static constexpr const char kOkReq[] =
+            "GET /check?tag=a&idx=1&tag=b HTTP/1.1\r\n"
+            "Host: local\r\n"
+            "X-Tag: one\r\n"
+            "x-tag: two\r\n\r\n";
+        auto ok_res = HandlerResult::unpack(handler(connection.get(),
+                                                    nullptr,
+                                                    reinterpret_cast<const u8*>(kOkReq),
+                                                    sizeof(kOkReq) - 1,
+                                                    nullptr));
+        CHECK_EQ(ok_res.status_code, 200);
+
+        static constexpr const char kOobReq[] =
+            "GET /check?tag=a&idx=5&tag=b HTTP/1.1\r\n"
+            "Host: local\r\n"
+            "X-Tag: one\r\n"
+            "x-tag: two\r\n\r\n";
+        auto oob_res = HandlerResult::unpack(handler(connection.get(),
+                                                     nullptr,
+                                                     reinterpret_cast<const u8*>(kOobReq),
+                                                     sizeof(kOobReq) - 1,
+                                                     nullptr));
+        CHECK_EQ(oob_res.status_code, 403);
+
+        engine.shutdown();
+        rir.destroy();
+    }
 }
