@@ -14076,6 +14076,19 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         if (state != KnownValueState::Unknown) {
             out.kind = HirExprKind::BoolLit;
             out.bool_value = state != KnownValueState::Available;
+            if (hir_requires_ordered_evaluation(carrier.value())) {
+                if (!route->exprs.push(carrier.value()))
+                    return frontend_error(FrontendError::OutOfMemory, expr.span);
+                HirExpr* initializer = &route->exprs[route->exprs.len - 1];
+                if (!route->exprs.push(out))
+                    return frontend_error(FrontendError::OutOfMemory, expr.span);
+                HirExpr* body = &route->exprs[route->exprs.len - 1];
+                out.kind = HirExprKind::LetIn;
+                out.lhs = initializer;
+                out.rhs = body;
+                out.args.len = 0;
+                out.field_inits.len = 0;
+            }
             return out;
         }
         if (!route->exprs.push(carrier.value()))
