@@ -4867,8 +4867,25 @@ branches retain one block. Compound branches reserve their full initializer
 and return-block count before control targets are assigned, including when the
 opposite branch is a direct break/continue. Only the selected branch runs its
 timer operations. Guards and compound timer-if branches share the two existing
-body slots, preserving the compiler's inline memory bound. Compound branches
-ending in break/continue and loop/wait combinations remain rejected.
+body slots, preserving the compiler's inline memory bound. Compound timer-if
+branches may instead end with direct break/continue. Analysis enables these
+endings for loop-if bodies and the normalized scalar match profile below.
+Guard failure bodies keep their returning contract. Their initializer blocks execute
+before a jump to the existing innermost-loop exit/next-iteration target. These
+branches own their reserved block sequence even though their exit kind is
+loop control; bare break/continue still jump directly. Continue paths retain
+later iterations during unrolling, and break skips the remaining inner
+iterations. Loop/wait combinations remain rejected.
+A loop match containing loop control is normalized to the same iteration-ending
+if representation when it has one Bool/i32/Str pattern and a wildcard. At least
+one arm contains timer operations. Guards, payloads, prefix locals/body guards
+and additional arms are rejected in this profile. The selector compares the
+existing repeatable subject with the stored scalar pattern. Arm bodies move to
+the loop's existing guard-body slots; break/continue kinds retain their original
+meaning. The ordinary if unroller then supplies per-iteration identities,
+source-ordered effects, checked block reservations and innermost-loop targets.
+Returning matches keep their existing richer path.
+
 Loop-match arms store their terminal timer sequence in the final existing
 arm guard slot. The prelude guard count excludes this storage-only entry;
 pattern/arm guards and real prelude guards run before the sequence. The case
@@ -4876,8 +4893,18 @@ entry reserves the complete sequence's initializer and return blocks and uses
 the same scoped binding lowering, including prefix locals and payload bindings.
 Unselected arms and failed prelude guards do not enter it. Prefix and timer
 locals share the arm's four-local cap, and one prelude guard plus one terminal
-timer body fits its two existing guard slots. Guards after effects and nested
-matches within that sequence remain rejected. Instances remain local to the calling shard and reuse
+timer body fits its two existing guard slots. Boolean guards after timer
+effects are represented as status-check entries in the existing bounded local
+sequence. Each contains a boolean initializer
+and a validated bare failure status, without a local reference binding.
+Lowering emits a conditional branch, a status-return block, then the next
+sequence entry. Initializer identities remain unchanged, so a check cannot
+replay earlier timer calls and a failing edge cannot run later operations.
+Bindings, method statements and checks share the existing four-entry capacity;
+checks add two blocks each to the reserved unroll budget. This applies to loop
+failure bodies and returning if/match timer bodies. Guard-let/match conditions,
+effectful conditions, richer failure bodies and nested matches in that sequence
+remain rejected. Instances remain local to the calling shard and reuse
 its configured callback without capturing request data. A timer's automatic
 declaration schedule is independent of dynamically created instances.
 
