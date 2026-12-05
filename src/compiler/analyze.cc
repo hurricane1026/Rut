@@ -13843,15 +13843,15 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             };
             auto is_lowerable_missing_result = [](const HirExpr& value) {
                 return value.type == HirTypeKind::Bool || value.type == HirTypeKind::I32 ||
-                       value.type == HirTypeKind::Str || value.type == HirTypeKind::Variant ||
-                       value.type == HirTypeKind::Struct;
+                       value.type == HirTypeKind::Int || value.type == HirTypeKind::Str ||
+                       value.type == HirTypeKind::Variant || value.type == HirTypeKind::Struct;
             };
             auto unsupported_missing_result = [&]() -> FrontendResult<HirExpr> {
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
                     method_stage.span,
                     lit_str("pipe method stage with nil/error propagation must return bool, i32, "
-                            "str, variant, or struct"));
+                            "int, str, variant, or struct"));
             };
             const auto analyze_conditional_method_stage_expr =
                 [&](const AstExpr& stage_expr) -> FrontendResult<HirExpr> {
