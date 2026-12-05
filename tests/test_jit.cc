@@ -901,6 +901,64 @@ TEST(jit, static_match_arm_checked_local_respects_guard_order) {
     }
 }
 
+TEST(jit, round10_static_iterable_and_struct_field_order) {
+    const struct {
+        const char* source;
+        u16 status;
+    } cases[] = {
+        {R"rut(route GET "/" {
+    let zero: i32 = 0
+    for item in [10 / zero] { return 204 }
+    return 204
+}
+)rut",
+         500},
+        {R"rut(route GET "/" {
+    let zero: i32 = 0
+    for item in [1, 10 / zero] { return 204 }
+    return 204
+}
+)rut",
+         500},
+        {R"rut(struct Pair { first: i32 second: u8 }
+func deny(n: i32) -> i32 { guard n != 0 else { respond 403 } n + 1 }
+route GET "/" {
+    let n: i32 = 256
+    let pair = Pair(second: n, first: deny(0))
+    return 204
+}
+)rut",
+         500},
+    };
+    for (const auto& test_case : cases) {
+        auto tokens = lex(lit(test_case.source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+        auto result = HandlerResult::unpack(handler(nullptr,
+                                                    nullptr,
+                                                    reinterpret_cast<const u8*>(kGetApiRequest),
+                                                    sizeof(kGetApiRequest) - 1,
+                                                    nullptr));
+        CHECK_EQ(result.status_code, test_case.status);
+        engine.shutdown();
+        rir.destroy();
+    }
+}
+
 TEST(jit, checked_respond_helper_preserves_unused_arithmetic) {
     const char* source = R"rut(
 func checked(n: i32) -> i32 {

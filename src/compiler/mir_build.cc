@@ -3248,6 +3248,30 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         fl.span,
                         lit_str("static for-loop body must contain at least one supported step"));
                 }
+                MirValue iterable_values[HirExpr::kMaxArgs]{};
+                for (i64 ai = 0; ai < iter_array->args.len; ai++) {
+                    auto elem = mir_value(*iter_array->args[ai], module, &fn, parent_ctx);
+                    if (!elem) return core::make_unexpected(elem.error());
+                    iterable_values[ai] = elem.value();
+                    if (hir_requires_ordered_evaluation(*iter_array->args[ai])) {
+                        if (!fn.values.push(elem.value()))
+                            return frontend_error(FrontendError::OutOfMemory, fl.span);
+                        RouteStep effect{};
+                        effect.kind = RouteStep::Kind::Effect;
+                        effect.effect_value_index = fn.values.len - 1;
+                        effect.span = iter_array->args[ai]->span;
+                        effect.order_start = order_start;
+                        effect.order_seq = route_step_seq++;
+                        effect.top_loop = top_loop;
+                        if (!steps.push(effect))
+                            return frontend_error(FrontendError::TooManyItems, fl.span);
+                        iterable_values[ai] = MirValue{};
+                        iterable_values[ai].kind = MirValueKind::BoundValue;
+                        iterable_values[ai].type = elem->type;
+                        iterable_values[ai].shape_index = elem->shape_index;
+                        iterable_values[ai].lhs = &fn.values[fn.values.len - 1];
+                    }
+                }
                 const u32 iter_count =
                     fl.body.has_term && iter_array->args.len != 0 ? 1u : iter_array->args.len;
                 // One slot per iteration of this loop instance, so a `continue`
@@ -3264,11 +3288,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         iter_slots[slot_base + ai].next_slot = slot_base + ai + 1;
                 }
                 for (u32 ai = 0; ai < iter_count; ai++) {
-                    auto elem = mir_value(*iter_array->args[ai], module, &fn, parent_ctx);
-                    if (!elem) return core::make_unexpected(elem.error());
                     ForLoopCtx ctx = parent_ctx ? *parent_ctx : ForLoopCtx{};
                     auto loop_binding =
-                        push_ctx_binding(&ctx, fl.loop_var_ref_index, elem.value(), fl.span);
+                        push_ctx_binding(&ctx, fl.loop_var_ref_index, iterable_values[ai], fl.span);
                     if (!loop_binding) return core::make_unexpected(loop_binding.error());
                     iter_slots[slot_base + ai].first_rel = u32{steps.len - top_base};
                     const auto stamp = [&](RouteStep* step) {

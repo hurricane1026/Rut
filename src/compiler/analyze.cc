@@ -6944,7 +6944,7 @@ struct LexicalCallArguments {
     HirRoute* route;
     FixedVec<HirExpr*, AstExpr::kMaxArgs + 1> initializers;
 
-    FrontendResult<void> bind(HirExpr& value, bool force = false) {
+    [[nodiscard]] FrontendResult<void> bind(HirExpr& value, bool force = false) {
         // Resumable operations need a lexical initializer in ordinary routes
         // too, so helper substitution cannot discard or duplicate their effects.
         // netError is a state observation rather than a resumable operation,
@@ -8202,6 +8202,10 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                     return frontend_error(FrontendError::UnsupportedSyntax, call.span);
                 auto value = analyze_function_expr(*call.args[i], locals, local_count, binding);
                 if (!value) return core::make_unexpected(value.error());
+                if (kClose && i == 0 && value->type == HirTypeKind::Int) {
+                    auto converted = convert_integer(*value, HirTypeKind::I32, *scratch);
+                    if (!converted) return core::make_unexpected(converted.error());
+                }
                 if (value->may_nil || value->may_error ||
                     (kForward ? value->type != HirTypeKind::Str && value->type != HirTypeKind::Bytes
                               : (i == 0 ? (value->type != HirTypeKind::I32 &&
@@ -9609,6 +9613,10 @@ static FrontendResult<HirWsClosePolicy> analyze_message_close_policy(const AstEx
         if (!call.args[0]) return frontend_error(FrontendError::UnsupportedSyntax, call.span);
         auto code = analyze_ws_value(*call.args[0], scope, mod);
         if (!code) return core::make_unexpected(code.error());
+        if (code->type == HirTypeKind::Int) {
+            auto converted = convert_integer(code.value(), HirTypeKind::I32, *scope.route);
+            if (!converted) return core::make_unexpected(converted.error());
+        }
         ConstValue cv{};
         if (code->type != HirTypeKind::I32 || !const_eval_expr(code.value(), nullptr, 0, &cv, 0) ||
             cv.type != HirTypeKind::I32)

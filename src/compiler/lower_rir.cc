@@ -1827,18 +1827,11 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (struct_index >= mir.structs.len || user_struct_defs[struct_index] == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
         rir::ValueId field_vals[MirStruct::kMaxFields]{};
-        for (u32 fi = 0; fi < mir.structs[struct_index].fields.len; fi++) {
-            const auto& field = mir.structs[struct_index].fields[fi];
-            u32 init_index = value.field_inits.len;
-            for (u32 ii = 0; ii < value.field_inits.len; ii++) {
-                if (value.field_inits[ii].name.eq(field.name)) {
-                    init_index = ii;
-                    break;
-                }
-            }
-            if (init_index == value.field_inits.len)
-                return frontend_error(FrontendError::UnsupportedSyntax, span, field.name);
-            auto field_value = materialize_value(*value.field_inits[init_index].value,
+        rir::ValueId field_init_vals[MirStruct::kMaxFields]{};
+        if (value.field_inits.len > MirStruct::kMaxFields)
+            return frontend_error(FrontendError::TooManyItems, span);
+        for (i64 ii = 0; ii < value.field_inits.len; ii++) {
+            auto field_value = materialize_value(*value.field_inits[ii].value,
                                                  mir,
                                                  variant_infos,
                                                  tuple_infos,
@@ -1852,16 +1845,29 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                  local_count,
                                                  span);
             if (!field_value) return core::make_unexpected(field_value.error());
-            field_vals[fi] = field_value.value();
+            field_init_vals[ii] = field_value.value();
+        }
+        for (i64 fi = 0; fi < mir.structs[struct_index].fields.len; fi++) {
+            const auto& field = mir.structs[struct_index].fields[fi];
+            i64 init_index = value.field_inits.len;
+            for (i64 ii = 0; ii < value.field_inits.len; ii++) {
+                if (value.field_inits[ii].name.eq(field.name)) {
+                    init_index = ii;
+                    break;
+                }
+            }
+            if (init_index == value.field_inits.len)
+                return frontend_error(FrontendError::UnsupportedSyntax, span, field.name);
+            field_vals[fi] = field_init_vals[init_index];
             if (decoding) {
-                auto absent = b.emit_opt_is_nil(field_value.value(), {span.line, span.col});
+                auto absent = b.emit_opt_is_nil(field_vals[fi], {span.line, span.col});
                 auto yes = b.emit_const_bool(true, {span.line, span.col});
                 if (!absent || !yes) return frontend_error(FrontendError::OutOfMemory, span);
                 auto any_missing =
                     b.emit_select(absent.value(), yes.value(), missing, {span.line, span.col});
                 if (!any_missing) return frontend_error(FrontendError::OutOfMemory, span);
                 missing = any_missing.value();
-                auto payload = b.emit_opt_unwrap(field_value.value(),
+                auto payload = b.emit_opt_unwrap(field_vals[fi],
                                                  user_struct_defs[struct_index]->fields()[fi].type,
                                                  {span.line, span.col});
                 if (!payload) return frontend_error(FrontendError::OutOfMemory, span);
