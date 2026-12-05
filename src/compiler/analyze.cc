@@ -8151,9 +8151,13 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                                         Span span) -> FrontendResult<HirExpr*> {
         // Presence tests and narrowed reads must share a reached producer. Keep
         // known nil/error handling on its existing dead-branch typing path.
-        if (!uses_lexical_values(scratch) ||
-            (scratch->is_lexical_helper && !call_argument_needs_evaluation(value)) ||
-            known_value_state(value, scope, count, 0) != KnownValueState::Unknown)
+        const auto state = known_value_state(value, scope, count, 0);
+        const bool cache_known_available =
+            state == KnownValueState::Available && hir_requires_ordered_evaluation(value);
+        if ((!uses_lexical_values(scratch) && !cache_known_available) ||
+            (scratch->is_lexical_helper && !cache_known_available &&
+             !call_argument_needs_evaluation(value)) ||
+            (state != KnownValueState::Unknown && !cache_known_available))
             return static_cast<HirExpr*>(nullptr);
         if (!scratch->exprs.push(value)) return frontend_error(FrontendError::OutOfMemory, span);
         HirExpr* initializer = &scratch->exprs[scratch->exprs.len - 1];
@@ -18043,7 +18047,26 @@ static FrontendResult<HirExpr> build_guard_cond_from_analyzed(const HirExpr& ana
         const auto state = known_value_state(analyzed, locals, local_count, 0);
         const auto fold_known_state = [&](bool available) -> FrontendResult<HirExpr> {
             cond.bool_value = available;
-            if (!hir_requires_ordered_evaluation(analyzed)) return cond;
+            // A cached known-available source is represented by BoundValue:
+            // retain its producer once before the constant condition, while
+            // the narrowed local reads that same carrier. This also keeps an
+            // unused binding from dropping a checked initializer entirely.
+            if (available && analyzed.kind == HirExprKind::BoundValue && analyzed.lhs != nullptr) {
+                if (!route->exprs.push(cond))
+                    return frontend_error(FrontendError::OutOfMemory, span);
+                HirExpr* body = &route->exprs[route->exprs.len - 1];
+                HirExpr ordered = cond;
+                ordered.kind = HirExprKind::LetIn;
+                ordered.lhs = analyzed.lhs;
+                ordered.rhs = body;
+                ordered.args.len = 0;
+                ordered.field_inits.len = 0;
+                return ordered;
+            }
+            // The narrowed local owns an ordinary available initializer. Do not
+            // replay it in the condition. A known missing value has no success
+            // local, so retain its ordered initializer on the failure path.
+            if (available || !hir_requires_ordered_evaluation(analyzed)) return cond;
             if (!route->exprs.push(analyzed))
                 return frontend_error(FrontendError::OutOfMemory, span);
             HirExpr* initializer = &route->exprs[route->exprs.len - 1];
@@ -18820,7 +18843,28 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
         };
         if (simple_branch(*stmt.then_stmt) && simple_branch(*stmt.else_stmt)) {
             // Terminator branches take no locals, so an `if let` binding here is
-            // never referenceable — no local is injected.
+            // never referenceable — retain an ordered known-available producer
+            // directly in the condition so an unused checked initializer is
+            // still evaluated exactly once.
+            if (stmt.bind_value && cond_expr.kind == HirExprKind::BoolLit && cond_expr.bool_value) {
+                auto bound = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
+                if (!bound) return core::make_unexpected(bound.error());
+                if (known_value_state(bound.value(), locals, local_count, 0) ==
+                        KnownValueState::Available &&
+                    hir_requires_ordered_evaluation(bound.value())) {
+                    if (!route->exprs.push(bound.value()))
+                        return frontend_error(FrontendError::OutOfMemory, stmt.span);
+                    HirExpr* initializer = &route->exprs[route->exprs.len - 1];
+                    if (!route->exprs.push(cond_expr))
+                        return frontend_error(FrontendError::OutOfMemory, stmt.span);
+                    HirExpr* body = &route->exprs[route->exprs.len - 1];
+                    cond_expr.kind = HirExprKind::LetIn;
+                    cond_expr.lhs = initializer;
+                    cond_expr.rhs = body;
+                    cond_expr.args.len = 0;
+                    cond_expr.field_inits.len = 0;
+                }
+            }
             route->control.kind = HirControlKind::If;
             route->control.cond = cond_expr;
             auto then_term =
@@ -18867,8 +18911,6 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             // then branch (and lets it reference the binding), so we must
             // analyze it for well-formedness rather than reject it.
             const u32 saved_locals = route->locals.len;
-            auto bound = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
-            if (!bound) return core::make_unexpected(bound.error());
             // A post-wait if-let whose bound SOURCE reads wait-result state
             // (`if let r = ev.result` after `let ev = wait(...)`) would
             // materialize its binding in state 0 — before the wait's resume
@@ -18878,6 +18920,8 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             // specifically, mirroring the post-wait `let` rejection. A binding
             // off a pre-wait local (persisted across the yield in its own
             // context slot) reads no wait-result state and is unaffected.
+            auto bound = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
+            if (!bound) return core::make_unexpected(bound.error());
             if (route->waits.len != 0 && hir_expr_reads_wait_result(bound.value()))
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       stmt.span,
@@ -18885,6 +18929,10 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             const u32 ref_index = next_local_ref_index(route, locals, local_count);
             auto local = make_if_let_local(route, bound.value(), stmt.name, ref_index, stmt.span);
             if (!local) return core::make_unexpected(local.error());
+            if (known_value_state(bound.value(), locals, local_count, 0) ==
+                    KnownValueState::Available &&
+                hir_requires_ordered_evaluation(bound.value()))
+                local->is_runtime_synthetic = true;
             if (!route->locals.push(local.value()))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
             auto inserted = insert_scoped_local(
