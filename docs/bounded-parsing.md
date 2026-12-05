@@ -31,8 +31,8 @@ func lines(_ input: Bytes) -> Collected<Bytes> {
 
 State and item shapes must be concrete primitive values or nonempty plain structs, with
 no optional/error leaves, arrays, collected values or recursive shapes. Existing
-bool, i32, str and Bytes source types work; an item may also be an inferred i64
-result, for example from `parseInt64`. Record storage is capped at 512 bytes,
+bool, i32, i64, Int, str and Bytes source types work; an item may also be an
+inferred Int result from a default-integer expression. Record storage is capped at 512 bytes,
 16 str/Bytes leaves and eight structural nesting levels. These bounds are
 checked again for direct RIR consumers. General-purpose Array mutation and
 iteration are not added by this API.
