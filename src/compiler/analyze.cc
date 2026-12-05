@@ -5117,6 +5117,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                     lit_str("Collected.get expects an unwrapped collection and i32 index"));
             auto index = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
             if (!index) return core::make_unexpected(index.error());
+            if (index->type == HirTypeKind::Int) {
+                auto converted = convert_integer(index.value(), HirTypeKind::I32, *route);
+                if (!converted) return core::make_unexpected(converted.error());
+            }
             if (index->type != HirTypeKind::I32 || index->may_nil || index->may_error)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
             const u32 element = mod.type_shapes[receiver->shape_index].array_elem_shape_index;

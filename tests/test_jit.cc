@@ -5238,7 +5238,8 @@ route GET "/" {
     let value = expand(1)
     guard scopedValue == 9 || scopedValue == 7 else { return 500 }
     guard let values = collect(b"ab") else { return 500 }
-    guard value == 256 && values.count == 2 && values.get(0).or(-1) == 97 && values.get(1).or(-1) == 98 else { return 500 }
+    let idx = 0
+    guard value == 256 && values.count == 2 && values.get(idx).or(-1) == 97 && values.get(1).or(-1) == 98 else { return 500 }
     if scopedValue == 9 { return 200 } else { return 201 }
 }
 )rut";
