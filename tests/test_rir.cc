@@ -21,42 +21,6 @@ TEST(RirRateLimit, WideRuleFieldsRemainSigned64ThroughRuleSet) {
     CHECK_EQ(rules.rules[0].burst, 4294967296);
     CHECK_EQ(rules.rules[0].emit_interval_us, 1000000u);
 }
-TEST(RirVerifier, Fnv32AndFnv64VerifyOperandAndResultTypes) {
-    for (i64 op = 0; op < 2; ++op) {
-        TestContext tc;
-        REQUIRE(tc.init());
-        Builder b;
-        b.init(&tc.mod);
-        auto* fn = V(b.create_function(lit("fnv"), lit("/"), 'G'));
-        auto entry = V(b.create_block(fn, lit("entry")));
-        b.set_insert_point(fn, entry);
-        auto text = V(b.emit_const_str(lit("foobar")));
-        auto num = V(b.emit_const_i32(7));
-        CHECK_FALSE(b.emit_fnv32(num).has_value());
-        CHECK_FALSE(b.emit_fnv64(num).has_value());
-        if (op == 0)
-            V(b.emit_fnv32(text));
-        else
-            V(b.emit_fnv64(text));
-        VOK(b.emit_ret_status(200));
-        REQUIRE(verify_function(fn).ok);
-
-        auto& inst = fn->entry()->insts[2];
-        const auto saved = inst;
-        for (i64 forgery = 0; forgery < 4; ++forgery) {
-            inst = saved;
-            if (forgery == 0) inst.operand_count = 0;
-            if (forgery == 1) inst.operands[0] = num;
-            if (forgery == 2) inst.operands[0] = kNoValue;
-            if (forgery == 3) inst.result = text;
-            CHECK_FALSE(verify_function(fn).ok);
-        }
-        inst = saved;
-        CHECK(verify_function(fn).ok);
-        tc.destroy();
-    }
-}
-
 // ── Helpers ─────────────────────────────────────────────────────────
 
 static Str lit(const char* s) {
@@ -108,6 +72,42 @@ struct TestContext {
 
     void destroy() { arena.destroy(); }
 };
+
+TEST(RirVerifier, Fnv32AndFnv64VerifyOperandAndResultTypes) {
+    for (i64 op = 0; op < 2; ++op) {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn = V(b.create_function(lit("fnv"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        auto text = V(b.emit_const_str(lit("foobar")));
+        auto num = V(b.emit_const_i32(7));
+        CHECK_FALSE(b.emit_fnv32(num).has_value());
+        CHECK_FALSE(b.emit_fnv64(num).has_value());
+        if (op == 0)
+            V(b.emit_fnv32(text));
+        else
+            V(b.emit_fnv64(text));
+        VOK(b.emit_ret_status(200));
+        REQUIRE(verify_function(fn).ok);
+
+        auto& inst = fn->entry()->insts[2];
+        const auto saved = inst;
+        for (i64 forgery = 0; forgery < 4; ++forgery) {
+            inst = saved;
+            if (forgery == 0) inst.operand_count = 0;
+            if (forgery == 1) inst.operands[0] = num;
+            if (forgery == 2) inst.operands[0] = kNoValue;
+            if (forgery == 3) inst.result = text;
+            CHECK_FALSE(verify_function(fn).ok);
+        }
+        inst = saved;
+        CHECK(verify_function(fn).ok);
+        tc.destroy();
+    }
+}
 
 TEST(RirLiveness, CompactWordBoundaries) {
     for (u32 candidate_count : {63u, 64u, 65u}) {
