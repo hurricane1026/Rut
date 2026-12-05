@@ -15240,7 +15240,8 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         out.error_struct_index = rhs->error_struct_index;
         out.error_variant_index = rhs->error_variant_index;
         out.is_eager_fallback = true;
-        if (out.type == HirTypeKind::I64 && out.may_error)
+        if (integer_bits(out.type) && out.type != HirTypeKind::I32 && out.type != HirTypeKind::Int &&
+            out.may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
         return out;
     }
@@ -16910,7 +16911,8 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
     // Same rule as the any/all gates: a fallible i64 has no error carrier
     // yet, and an annotation-less helper body like
     // `if ok { 2147483648 } else { error(500) }` infers exactly that.
-    if (inlined->type == HirTypeKind::I64 && inlined->may_error)
+    if (integer_bits(inlined->type) && inlined->type != HirTypeKind::I32 &&
+        inlined->type != HirTypeKind::Int && inlined->may_error)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
     return pipe_input.finish(inlined.value());
 }
@@ -27474,14 +27476,6 @@ static FrontendResult<HirModule*> analyze_file_internal(
         if (fn.return_type == HirTypeKind::Unknown) {
             if (body->type == HirTypeKind::Unknown)
                 return frontend_error(FrontendError::UnsupportedSyntax, item.func.body->span);
-            if (body->kind == HirExprKind::LocalRef && body->local_index < scratch.locals.len) {
-                // Inferred functions commonly finish with a local literal
-                // after a fallible guard. Adopt that literal to the default
-                // Int domain before publishing the function's error carrier.
-                adopt_literal(scratch.locals[body->local_index].init, HirTypeKind::Int);
-                body->type = scratch.locals[body->local_index].init.type;
-                body->generic_index = scratch.locals[body->local_index].init.generic_index;
-            }
             adopt_literal(body.value(), HirTypeKind::Int);
             fn.return_type = body->type;
             fn.return_generic_index = body->generic_index;
