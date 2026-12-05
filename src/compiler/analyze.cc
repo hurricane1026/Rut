@@ -18968,6 +18968,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
         for (u32 i = 0; i < route->locals.len; ++i) {
             const auto& outer = route->locals[i];
             if (outer.name.eq(parameter.name)) continue;
+            if (outer.is_mutable) continue;
             ConstValue known{};
             if (!const_eval_expr(outer.init, route->locals.data, route->locals.len, &known, 0))
                 continue;
@@ -21339,7 +21340,41 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                             return frontend_error(FrontendError::UnsupportedSyntax, bstmt.span);
                     }
                 }
-                if (!route->exprs.push(init.value()))
+                HirLocal carrier{};
+                carrier.span = bstmt.span;
+                carrier.ref_index =
+                    next_local_ref_index(route, route->locals.data, route->locals.len);
+                carrier.type = HirTypeKind::Tuple;
+                carrier.tuple_len = init->tuple_len;
+                for (u32 ti = 0; ti < init->tuple_len; ti++) {
+                    carrier.tuple_types[ti] = init->tuple_types[ti];
+                    carrier.tuple_variant_indices[ti] = init->tuple_variant_indices[ti];
+                    carrier.tuple_struct_indices[ti] = init->tuple_struct_indices[ti];
+                }
+                carrier.shape_index = init->shape_index;
+                carrier.init = init.value();
+                const u32 carrier_index = loop.body.locals.len;
+                if (!route->locals.push(carrier) || !loop.body.locals.push(carrier))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                HirForLoopBody::Step carrier_step{};
+                carrier_step.kind = HirForLoopBody::Step::Kind::Let;
+                carrier_step.index = carrier_index;
+                carrier_step.span = bstmt.span;
+                if (!loop.body.steps.push(carrier_step))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                HirExpr carrier_ref{};
+                carrier_ref.kind = HirExprKind::LocalRef;
+                carrier_ref.type = HirTypeKind::Tuple;
+                carrier_ref.local_index = carrier.ref_index;
+                carrier_ref.shape_index = carrier.shape_index;
+                carrier_ref.tuple_len = carrier.tuple_len;
+                for (u32 ti = 0; ti < carrier.tuple_len; ti++) {
+                    carrier_ref.tuple_types[ti] = carrier.tuple_types[ti];
+                    carrier_ref.tuple_variant_indices[ti] = carrier.tuple_variant_indices[ti];
+                    carrier_ref.tuple_struct_indices[ti] = carrier.tuple_struct_indices[ti];
+                }
+                carrier_ref.span = bstmt.span;
+                if (!route->exprs.push(carrier_ref))
                     return frontend_error(FrontendError::OutOfMemory, bstmt.span);
                 const HirExpr* tuple_value = &route->exprs[route->exprs.len - 1];
                 const HirTypeShape* tuple_shape = init->shape_index < mod.type_shapes.len

@@ -7011,7 +7011,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     return frontend_error(FrontendError::UnsupportedSyntax, span);
                 const auto& rhs = mir.functions[i].values[value_index];
                 FrontendResult<rir::ValueId> emitted = [&]() -> FrontendResult<rir::ValueId> {
-                    if (!target || !target->may_nil)
+                    if (!target || (!target->may_nil && !target->may_error))
                         return materialize_value(rhs,
                                                  mir,
                                                  variant_infos,

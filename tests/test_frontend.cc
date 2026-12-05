@@ -727,6 +727,31 @@ TEST(frontend, optional_mutable_assignment_is_wrapped_before_rir_lowering) {
     rir.destroy();
 }
 
+TEST(frontend, error_carrier_assignment_preserves_guarded_value) {
+    const char* sources[] = {
+        "func maybe(ok: bool) -> i32 { if ok { 1 } else { error(.timeout) } } "
+        "route GET \"/\" { var x = maybe(req.http11) x = 3 guard let y = x else { return 400 } "
+        "if y == 3 { return 200 } else { return 401 } }",
+        "func maybe(ok: bool) -> i32 { if ok { 1 } else { error(.timeout) } } "
+        "route GET \"/\" { var x = maybe(req.http11) for i in 0..<1 { x = 3 } "
+        "guard let y = x else { return 400 } if y == 3 { return 200 } else { return 401 } }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+}
+
 TEST(frontend, assignment_resolves_the_nearest_guard_let_binding) {
     const char* source =
         "route GET \"/\" { var x = req.header(\"X\") "
@@ -14397,6 +14422,32 @@ TEST(frontend, websocket_http_guard_binding_cannot_be_captured_by_message_handle
     auto ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     CHECK_FALSE(analyze_file_heap(ast.value()));
+}
+
+TEST(frontend, websocket_message_handler_rejects_mutable_capture) {
+    const char* src =
+        "upstream ws\nroute GET \"/ws\" { var allowed = true allowed = false "
+        "return websocket(ws) { message in if allowed { message.forward() } else { message.drop() "
+        "} } }\n";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE_FALSE(hir);
+    CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+}
+
+TEST(frontend, websocket_message_handler_ignores_unrelated_mutable_local) {
+    const char* src =
+        "upstream ws\nroute GET \"/ws\" { var unused = true "
+        "return websocket(ws) { message in message.forward() } }\n";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
 }
 
 TEST(frontend, websocket_http_guard_limit_remains_eight) {
@@ -50765,6 +50816,8 @@ TEST(frontend, analyze_tuple_destructuring_in_for_loop) {
         "return 200 }\n",
         "route GET \"/x\" { for n in [1] { let (code, tag) = (200, \"ok\") "
         "guard code == 200 else { return 403 } } return 200 }\n",
+        "route GET \"/x\" { for i in 0..<1 { let (stamp, n) = (time.nowMicros(), 0) "
+        "guard n == 0 else { return 403 } guard stamp > 0 else { return 404 } } return 200 }\n",
     };
     for (const char* src : sources) {
         auto lexed = lex(lit(src));
@@ -50870,30 +50923,35 @@ TEST(frontend, named_tuple_rejects_mutable_capture_and_accepts_immutable_capture
 TEST(frontend, mir_materializes_tuple_destructuring_carrier_once) {
     // The carrier local must be materialized once and read per slot; a
     // duplicated lowering would sample the clock twice.
-    const auto source =
-        lit("route GET \"/x\" { let (stamp, n) = (time.nowMicros(), 0) "
-            "guard n == 0 else { return 400 } guard stamp > 0 else { return 401 } "
-            "return 200 }\n");
-    auto tokens = lex(source);
-    REQUIRE(tokens);
-    auto ast = parse_file_heap(tokens.value());
-    REQUIRE(ast);
-    auto hir = analyze_file_heap(ast.value());
-    REQUIRE(hir);
-    auto mir = build_mir_heap(hir.value());
-    REQUIRE(mir);
-    FrontendRirModule rir{};
-    auto lowered = lower_to_rir(mir.value(), rir);
-    REQUIRE(lowered);
-    u32 clock_reads = 0;
-    const auto& fn = rir.module.functions[0];
-    for (u32 bi = 0; bi < fn.block_count; bi++) {
-        for (u32 ii = 0; ii < fn.blocks[bi].inst_count; ii++) {
-            if (fn.blocks[bi].insts[ii].op == rir::Opcode::TimeNowMicros) clock_reads++;
+    const char* sources[] = {
+        "route GET \"/x\" { let (stamp, n) = (time.nowMicros(), 0) "
+        "guard n == 0 else { return 400 } guard stamp > 0 else { return 401 } "
+        "return 200 }\n",
+        "route GET \"/x\" { for i in 0..<1 { let (stamp, n) = (time.nowMicros(), 0) "
+        "guard n == 0 else { return 400 } guard stamp > 0 else { return 401 } } "
+        "return 200 }\n",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        u32 clock_reads = 0;
+        const auto& fn = rir.module.functions[0];
+        for (u32 bi = 0; bi < fn.block_count; bi++) {
+            for (u32 ii = 0; ii < fn.blocks[bi].inst_count; ii++) {
+                if (fn.blocks[bi].insts[ii].op == rir::Opcode::TimeNowMicros) clock_reads++;
+            }
         }
+        CHECK_EQ(clock_reads, 1u);
+        rir.destroy();
     }
-    CHECK_EQ(clock_reads, 1u);
-    rir.destroy();
 }
 
 TEST(frontend, analyze_rejects_invalid_tuple_destructuring) {
