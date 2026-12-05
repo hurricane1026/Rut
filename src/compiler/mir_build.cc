@@ -3140,7 +3140,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     if (depth > source_route.locals.len + HirRoute::kMaxLocals)
                         return expr.span.start;
                     if (expr.kind != HirExprKind::LocalRef) return expr.span.start;
-                    for (u32 li = 0; li < source_route.locals.len; li++) {
+                    for (i64 li = 0; li < source_route.locals.len; li++) {
                         const auto& local = source_route.locals[li];
                         if (local.ref_index == expr.local_index) return local.span.start;
                     }
