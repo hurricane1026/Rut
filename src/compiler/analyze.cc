@@ -18041,13 +18041,27 @@ static FrontendResult<HirExpr> build_guard_cond_from_analyzed(const HirExpr& ana
         // `guard let x = expr` — usable-value test. nil and error alike take
         // the else branch (DESIGN.md §3.3.7: one binding idiom, two channels).
         const auto state = known_value_state(analyzed, locals, local_count, 0);
+        const auto fold_known_state = [&](bool available) -> FrontendResult<HirExpr> {
+            cond.bool_value = available;
+            if (!hir_requires_ordered_evaluation(analyzed)) return cond;
+            if (!route->exprs.push(analyzed))
+                return frontend_error(FrontendError::OutOfMemory, span);
+            HirExpr* initializer = &route->exprs[route->exprs.len - 1];
+            if (!route->exprs.push(cond)) return frontend_error(FrontendError::OutOfMemory, span);
+            HirExpr* body = &route->exprs[route->exprs.len - 1];
+            HirExpr ordered = cond;
+            ordered.kind = HirExprKind::LetIn;
+            ordered.lhs = initializer;
+            ordered.rhs = body;
+            ordered.args.len = 0;
+            ordered.field_inits.len = 0;
+            return ordered;
+        };
         if (state == KnownValueState::Error || state == KnownValueState::Nil) {
-            cond.bool_value = false;
-            return cond;
+            return fold_known_state(false);
         }
         if (state == KnownValueState::Available || (!analyzed.may_nil && !analyzed.may_error)) {
-            cond.bool_value = true;
-            return cond;
+            return fold_known_state(true);
         }
         // Error-capable AND pure-optional (may_nil-only) sources both lower
         // through HasValue: the error-capable carrier reads its {error,
@@ -18597,13 +18611,13 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                     const auto& local = body->locals[li];
                     if (local.may_nil || local.may_error ||
                         (local.type != HirTypeKind::Bool && local.type != HirTypeKind::I32 &&
-                         local.type != HirTypeKind::I64 && local.type != HirTypeKind::Str &&
-                         local.type != HirTypeKind::TimerHandle))
+                         local.type != HirTypeKind::I64 && local.type != HirTypeKind::Int &&
+                         local.type != HirTypeKind::Str && local.type != HirTypeKind::TimerHandle))
                         return frontend_error(
                             FrontendError::UnsupportedSyntax,
                             local.span,
                             lit_str("loop timer failure bodies require nonoptional "
-                                    "Bool/i32/i64/Str or timer-handle locals"));
+                                    "Bool/i32/i64/Int/Str or timer-handle locals"));
                 }
             }
             if (result && body->lexical_timer_locals && !body->lexical_checked_locals &&

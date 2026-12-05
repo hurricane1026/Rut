@@ -1400,6 +1400,12 @@ TEST(frontend, timer_loop_guard_failure_effects_verify) {
         "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
         "guard n != 2 else { let h = tick.schedule(after: 10) "
         "let unused = 10 / (n - 2) h.cancel() return 204 } } return 204 }",
+        // The default Int type is also a valid timer-failure local.  It must
+        // remain in the failure block rather than being rejected by the
+        // timer-local validator.
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "guard n != 2 else { let h = tick.schedule(after: 10) "
+        "let unused = 7 h.cancel() return 204 } } return 204 }",
         "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
         "for m in [1, 2] { guard n * m != 4 else { "
         "let h = tick.schedule(after: n * m * 10) "
@@ -31562,7 +31568,7 @@ route GET "/users" {
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
     CHECK(
         hir.error().detail.eq(lit("pipe method stage with nil/error propagation must return bool, "
-                                  "i32, str, variant, or struct")));
+                                  "i32, int, str, variant, or struct")));
 }
 TEST(frontend, analyze_rejects_pipe_method_stage_known_nil_tuple_return) {
     const auto src = R"(
@@ -31586,7 +31592,7 @@ route GET "/users" {
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
     CHECK(
         hir.error().detail.eq(lit("pipe method stage with nil/error propagation must return bool, "
-                                  "i32, str, variant, or struct")));
+                                  "i32, int, str, variant, or struct")));
 }
 TEST(frontend, analyze_rejects_pipe_method_stage_known_error_tuple_return) {
     const auto src = R"(
@@ -31610,7 +31616,7 @@ route GET "/users" {
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
     CHECK(
         hir.error().detail.eq(lit("pipe method stage with nil/error propagation must return bool, "
-                                  "i32, str, variant, or struct")));
+                                  "i32, int, str, variant, or struct")));
 }
 TEST(frontend, analyze_rejects_pipe_method_stage_known_nil_typed_cmp_mismatch) {
     const auto src = R"(
