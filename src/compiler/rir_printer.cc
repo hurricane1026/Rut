@@ -151,6 +151,15 @@ void print_opcode(PrintBuf& buf, Opcode op) {
         case Opcode::ReqHeaderCount:
             buf.put_cstr("req.header_count");
             break;
+        case Opcode::ReqHeaderAt:
+            buf.put_cstr("req.header_at");
+            break;
+        case Opcode::ReqQueryCount:
+            buf.put_cstr("req.query_count");
+            break;
+        case Opcode::ReqQueryAt:
+            buf.put_cstr("req.query_at");
+            break;
         case Opcode::ReqUniqueHeader:
             buf.put_cstr("req.unique_header");
             break;
@@ -826,6 +835,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
         case Opcode::ReqHeaderAll:
         case Opcode::ReqQueryAll:
         case Opcode::ReqHeaderCount:
+        case Opcode::ReqQueryCount:
         case Opcode::ReqUniqueHeader:
         case Opcode::ReqHeader:
         case Opcode::ReqParam:
@@ -834,6 +844,13 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
         case Opcode::ReqUniqueCookie:
             buf.put(' ');
             print_quoted_str(buf, inst.imm.str_val);
+            break;
+        case Opcode::ReqHeaderAt:
+        case Opcode::ReqQueryAt:
+            buf.put(' ');
+            print_quoted_str(buf, inst.imm.str_val);
+            buf.put_cstr(", ");
+            print_value_ref(buf, inst.operands[0]);
             break;
         case Opcode::WsForward:
             buf.put(' ');

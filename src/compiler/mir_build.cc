@@ -833,10 +833,25 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.shape_index = expr.shape_index;
         return v;
     }
-    if (expr.kind == HirExprKind::ReqHeaderCount) {
-        v.kind = MirValueKind::ReqHeaderCount;
+    if (expr.kind == HirExprKind::ReqHeaderCount || expr.kind == HirExprKind::ReqQueryCount) {
+        v.kind = expr.kind == HirExprKind::ReqQueryCount ? MirValueKind::ReqQueryCount
+                                                         : MirValueKind::ReqHeaderCount;
         v.type = MirTypeKind::I32;
         v.str_value = expr.str_value;
+        return v;
+    }
+    if (expr.kind == HirExprKind::ReqHeaderAt || expr.kind == HirExprKind::ReqQueryAt) {
+        if (expr.lhs == nullptr) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+        auto index = mir_value(*expr.lhs, module, fn, ctx);
+        if (!index) return core::make_unexpected(index.error());
+        if (!fn->values.push(index.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        v.kind = expr.kind == HirExprKind::ReqQueryAt ? MirValueKind::ReqQueryAt
+                                                      : MirValueKind::ReqHeaderAt;
+        v.type = MirTypeKind::Str;
+        v.may_nil = true;
+        v.str_value = expr.str_value;
+        v.lhs = &fn->values[fn->values.len - 1];
         return v;
     }
     if (expr.kind == HirExprKind::ReqHeader || expr.kind == HirExprKind::ReqUniqueHeader) {

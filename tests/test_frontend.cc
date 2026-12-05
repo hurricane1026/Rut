@@ -47933,6 +47933,9 @@ TEST(frontend, header_count_requires_literal_token_name_and_request_context) {
         R"rut(route GET "/" { let n = req.headerCount("X", "Y") return 200 })rut",
         R"rut(route GET "/" { if req.headerCount("X") { return 200 } else { return 401 } })rut",
         R"rut(timer t, every: 1s { let n = req.headerCount("Authorization") })rut",
+        R"rut(timer t, every: 1s { let n = req.headerAt("Authorization", 0) })rut",
+        R"rut(timer t, every: 1s { let n = req.queryAt("tag", 0) })rut",
+        R"rut(timer t, every: 1s { let n = req.queryCount("tag") })rut",
         R"rut(func count() -> i32 { req.headerCount("Authorization") }
                timer t, every: 1s { let n = count() })rut",
     };
@@ -50814,6 +50817,32 @@ TEST(frontend, analyze_rejects_allocating_for_loop_body_bindings) {
     }
 }
 
+TEST(frontend, indexed_reads_are_allowed_in_static_loop_bindings) {
+    const auto source = lit(R"rut(
+route GET "/x" {
+    for i in [1] {
+        let h = req.headerAt("X-Key", i).or("")
+        let q = req.queryAt("tag", i).or("")
+        guard h != "blocked" && q != "blocked" else { return 403 }
+    }
+    return 404
+})rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::ReqHeaderAt));
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::ReqQueryAt));
+    rir.destroy();
+}
+
 TEST(frontend, parse_tuple_slot_projection) {
     const auto source =
         lit("route GET \"/x\" { let pair = (200, 1) let code = pair.0 return 200 }\n");
@@ -52337,4 +52366,51 @@ TEST(frontend, range_loop_match_is_rejected_instead_of_dropped) {
     REQUIRE_FALSE(hir);
     CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
     CHECK(hir.error().detail.eq(lit("range-loop bodies do not support match statements")));
+}
+TEST(frontend, request_indexed_header_and_query_reads_lower_and_validate) {
+    static constexpr const char* kSource = R"(
+        route GET "/indexed" {
+            let hc = req.headerCount("X-Tag")
+            let qc = req.queryCount("tag")
+            let h0 = req.headerAt("X-Tag", 0).or("none")
+            let idx = parseInt("1").or(0)
+            let q1 = req.queryAt("tag", idx).or("none")
+            if hc == 2 && qc == 2 && h0 == "alpha" && q1 == "beta" {
+                return 200
+            } else {
+                return 400
+            }
+        }
+    )";
+    auto lexed = lex(lit(kSource));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto verification = rir::verify_module(rir.module);
+    CHECK(verification.ok);
+    rir.destroy();
+
+    for (
+        const char* bad : {
+            R"(route GET "/bad" { let x = req.headerAt("", 0).or("") return 200 })",
+            R"(route GET "/bad" { let x = req.headerAt("Bad Name", 0).or("") return 200 })",
+            R"(route GET "/bad" { let x = req.headerAt("X-Tag", true).or("") return 200 })",
+            R"(route GET "/bad" { let x = req.headerAt("X-Tag", req.query("i")).or("") return 200 })",
+            R"(route GET "/bad" { let x = req.queryCount("") return 200 })",
+            R"(route GET "/bad" { let x = req.queryCount("a=b") return 200 })",
+            R"(route GET "/bad" { let x = req.queryAt("", 0).or("") return 200 })",
+            R"(route GET "/bad" { let x = req.queryAt("tag", "0").or("") return 200 })",
+        }) {
+        auto bl = lex(lit(bad));
+        REQUIRE(bl);
+        auto ba = parse_file_heap(bl.value());
+        REQUIRE(ba);
+        CHECK_FALSE(analyze_file_heap(ba.value()));
+    }
 }

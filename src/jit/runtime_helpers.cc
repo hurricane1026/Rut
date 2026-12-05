@@ -446,6 +446,35 @@ void rut_helper_req_header(const u8* req_data,
                           http_header_name_eq_ci(name, name_len, "Authorization", 13));
 }
 
+void rut_helper_req_header_at(const u8* req_data,
+                              JitRequestLength req_len,
+                              const char* name,
+                              JitLookupNameLength name_len,
+                              i64 index,
+                              u8* out_has_value,
+                              const char** out_ptr,
+                              JitStringLength* out_len) {
+    *out_has_value = 0;
+    *out_ptr = nullptr;
+    *out_len = 0;
+    if (!req_data || !name || name_len == 0 || index < 0) return;
+    for (i64 i = 0; i < name_len; ++i)
+        if (!is_http_tchar(byte_value(name[i]))) return;
+    const ParseCache& pc = parse_cached(req_data, req_len);
+    if (!pc.ok) return;
+    i64 seen = 0;
+    for (i64 i = 0; i < pc.req.header_count; ++i) {
+        const auto& header = pc.req.headers[i];
+        if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), name, name_len))
+            continue;
+        if (seen++ != index) continue;
+        if (!header.value.len.to(out_len)) return;
+        *out_has_value = 1;
+        *out_ptr = header.value.ptr;
+        return;
+    }
+}
+
 [[nodiscard]] JitHeaderCount rut_helper_req_header_count(const u8* req_data,
                                                          JitRequestLength req_len,
                                                          const char* name,
@@ -1242,6 +1271,89 @@ void rut_helper_req_unique_cookie(const u8* req_data,
                                   const char** out_ptr,
                                   JitStringLength* out_len) {
     req_cookie_impl(true, req_data, req_len, name, name_len, out_has_value, out_ptr, out_len);
+}
+
+namespace {
+
+template <typename Fn>
+[[nodiscard]] bool scan_matching_query_params(const u8* req_data,
+                                              JitRequestLength req_len,
+                                              const char* name,
+                                              JitLookupNameLength name_len,
+                                              Fn&& on_match) {
+    if (!req_data || !http_query_name_valid({name, name_len})) return false;
+    const ParseCache& pc = parse_cached(req_data, req_len);
+    if (!pc.ok) return false;
+    const Str kTarget = pc.req.path;
+    i64 pos = 0;
+    while (pos < kTarget.len && kTarget.ptr[pos] != '?' && kTarget.ptr[pos] != '#') ++pos;
+    i64 end = pos;
+    if (pos < kTarget.len && kTarget.ptr[pos] == '?') {
+        ++pos;
+        end = pos;
+        while (end < kTarget.len && kTarget.ptr[end] != '#') ++end;
+    }
+    while (pos < end) {
+        if (kTarget.ptr[pos] == '&') {
+            ++pos;
+            continue;
+        }
+        const i64 kKeyStart = pos;
+        while (pos < end && kTarget.ptr[pos] != '&' && kTarget.ptr[pos] != '=') ++pos;
+        const i64 kKeyEnd = pos;
+        i64 value_start = pos;
+        if (pos < end && kTarget.ptr[pos] == '=') {
+            value_start = ++pos;
+            while (pos < end && kTarget.ptr[pos] != '&') ++pos;
+        }
+        if (kKeyEnd - kKeyStart == name_len &&
+            __builtin_memcmp(kTarget.ptr + kKeyStart, name, name_len) == 0) {
+            if (!on_match(Str{kTarget.ptr + value_start, pos - value_start})) break;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+[[nodiscard]] JitHeaderCount rut_helper_req_query_count(const u8* req_data,
+                                                        JitRequestLength req_len,
+                                                        const char* name,
+                                                        JitLookupNameLength name_len) {
+    JitHeaderCount count = 0;
+    if (!scan_matching_query_params(req_data, req_len, name, name_len, [&](Str) {
+            ++count;
+            return true;
+        })) {
+        return -1;
+    }
+    return count;
+}
+
+void rut_helper_req_query_at(const u8* req_data,
+                             JitRequestLength req_len,
+                             const char* name,
+                             JitLookupNameLength name_len,
+                             i64 index,
+                             u8* out_has_value,
+                             const char** out_ptr,
+                             JitStringLength* out_len) {
+    *out_has_value = 0;
+    *out_ptr = nullptr;
+    *out_len = 0;
+    if (index < 0) return;
+    i64 seen = 0;
+    if (!scan_matching_query_params(req_data, req_len, name, name_len, [&](Str val) {
+            if (seen == index) {
+                if (!val.len.to(out_len)) return false;
+                *out_has_value = 1;
+                *out_ptr = val.ptr;
+                return false;
+            }
+            ++seen;
+            return true;
+        }))
+        return;
 }
 
 void rut_helper_req_query(const u8* req_data,

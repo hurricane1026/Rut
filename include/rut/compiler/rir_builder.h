@@ -528,6 +528,42 @@ struct Builder {
         return vid;
     }
 
+    [[nodiscard]] Result<ValueId> emit_req_header_at(Str name, ValueId index, SourceLoc loc = {}) {
+        if (!name.ptr || name.len == 0) return err(RirError::InvalidState);
+        for (i64 i = 0; i < name.len.value(); ++i)
+            if (!is_http_tchar(byte_value(name.ptr[i]))) return err(RirError::InvalidState);
+        if (!val_has_type(index, TypeKind::I32) && !val_has_type(index, TypeKind::I64))
+            return err(RirError::InvalidState);
+        auto* inner = TRY(make_type(TypeKind::Str));
+        auto* ty = TRY(make_type(TypeKind::Optional, inner));
+        auto [inst, vid] = TRY(emit(Opcode::ReqHeaderAt, ty, loc));
+        inst->operands[0] = index;
+        inst->operand_count = 1;
+        inst->imm.str_val = name;
+        return vid;
+    }
+
+    [[nodiscard]] Result<ValueId> emit_req_query_count(Str name, SourceLoc loc = {}) {
+        if (!http_query_name_valid(name)) return err(RirError::InvalidState);
+        auto* ty = TRY(make_type(TypeKind::I32));
+        auto [inst, vid] = TRY(emit(Opcode::ReqQueryCount, ty, loc));
+        inst->imm.str_val = name;
+        return vid;
+    }
+
+    [[nodiscard]] Result<ValueId> emit_req_query_at(Str name, ValueId index, SourceLoc loc = {}) {
+        if (!http_query_name_valid(name)) return err(RirError::InvalidState);
+        if (!val_has_type(index, TypeKind::I32) && !val_has_type(index, TypeKind::I64))
+            return err(RirError::InvalidState);
+        auto* inner = TRY(make_type(TypeKind::Str));
+        auto* ty = TRY(make_type(TypeKind::Optional, inner));
+        auto [inst, vid] = TRY(emit(Opcode::ReqQueryAt, ty, loc));
+        inst->operands[0] = index;
+        inst->operand_count = 1;
+        inst->imm.str_val = name;
+        return vid;
+    }
+
     Result<ValueId> emit_req_unique_header(Str name, SourceLoc loc = {}) {
         auto* inner = TRY(make_type(TypeKind::Str));
         auto* ty = TRY(make_type(TypeKind::Optional, inner));

@@ -206,9 +206,12 @@ enum class Opcode : u8 {
     ReqHeaderAll,
     ReqQueryAll,     // ordered, owned raw values -> Collected<str>?
     ReqHeaderCount,  // original case-insensitive field count; -1 on parse failure
+    ReqHeaderAt,     // %r = req.header_at "Name", %idx → Optional(str)
     ReqUniqueHeader,
     ReqHeader,               // %r = req.header "Name"        → Optional(str)
     ReqParam,                // %r = req.param "id"           → str
+    ReqQueryCount,           // %r = req.query_count "name"   → i32
+    ReqQueryAt,              // %r = req.query_at "name", %idx → Optional(str)
     ReqQuery,                // %r = req.query "name"         → Optional(str)
     ReqQueryString,          // %r = req.queryString          → Optional(str)
     ReqRoutingString,        // selector: normalizedPath/normalizedTarget/SNI -> Optional(str)

@@ -501,6 +501,8 @@ req.authorization (str?)   req.host  req.userAgent  req.origin (str?)
 // Raw headers — function access ONLY (never req.X-Foo property syntax)
 req.header("X-Request-ID")   // str?
 req.uniqueHeader("X-API-Key") // str?; missing or duplicate fields yield nil
+req.headerCount("X-Tag")     // i32; count of matching fields (-1 on parse/name error)
+req.headerAt("X-Tag", i)     // str?; 0-based borrowed field value (nil if out of range)
 req.set("X-User-ID", "123")  // ✅ replace/dedupe; statement-only; string values may be dynamic
 req.add("X-Tag", "a")        // ✅ preserve existing fields and append; string values may be dynamic
 req.remove("Authorization")  // ✅ delete every matching field before forwarding
@@ -516,6 +518,8 @@ req.getAll("Accept")         // Collected<str>?
 // Route captures / query / cookies / body
 req.params.id                // from :id — captures NEVER shadow built-ins
 req.query("page")            // str? (first value)
+req.queryCount("tags")       // i32; count of matching query params (-1 on parse/name error)
+req.queryAt("tags", i)       // str?; 0-based borrowed query value (nil if out of range)
 req.queryAll("tags")         // Collected<str>? — all raw matching values, in order
 req.cookie("session")        // str? (first match)
 req.uniqueCookie("session")  // str? (exactly one matching pair)
