@@ -9147,6 +9147,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                     local.error_struct_index = bound->error_struct_index;
                     local.error_variant_index = 0xffffffffu;
                     local.shape_index = bound->shape_index;
+                    local.is_runtime_synthetic = true;
                     auto init = make_guard_bound_init(scratch, bound.value(), inner.span);
                     if (!init) return core::make_unexpected(init.error());
                     local.init = init.value();
@@ -18027,7 +18028,9 @@ static FrontendResult<HirExpr> build_guard_cond_from_analyzed(const HirExpr& ana
             // The narrowed local owns an ordinary available initializer. Do not
             // replay it in the condition. A known missing value has no success
             // local, so retain its ordered initializer on the failure path.
-            if (available || !hir_requires_ordered_evaluation(analyzed)) return cond;
+            if (available ||
+                (!hir_requires_ordered_evaluation(analyzed) && analyzed.type != HirTypeKind::Tuple))
+                return cond;
             if (!route->exprs.push(analyzed))
                 return frontend_error(FrontendError::OutOfMemory, span);
             HirExpr* initializer = &route->exprs[route->exprs.len - 1];
@@ -18349,6 +18352,8 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                     local.error_struct_index = bound->error_struct_index;
                     local.error_variant_index = 0xffffffffu;
                     local.shape_index = bound->shape_index;
+                    local.is_runtime_synthetic =
+                        local.type == HirTypeKind::Tuple || hir_requires_ordered_evaluation(*bound);
                     auto init = make_guard_bound_init(route, bound.value(), inner.span);
                     if (!init) return core::make_unexpected(init.error());
                     local.init = init.value();
@@ -21602,18 +21607,16 @@ static bool static_for_init_repeatable(const HirExpr& expr) {
         case HirExprKind::IfElse:
         case HirExprKind::LetIn:
         case HirExprKind::BoundValue:
-        case HirExprKind::Call:
             break;
         default:
             return false;
     }
     if (expr.kind == HirExprKind::IntegerCast) {
         if (!expr.lhs || !integer_bits(expr.lhs->type) || !integer_bits(expr.type)) return false;
-        const bool lossless = (unsigned_integer(expr.lhs->type) == unsigned_integer(expr.type) &&
-                               integer_bits(expr.lhs->type) <= integer_bits(expr.type)) ||
-                              (!unsigned_integer(expr.type) &&
-                               integer_bits(expr.lhs->type) < integer_bits(expr.type));
-        if (!lossless) return false;
+        // IntegerCast is a checked boundary. Static-loop substitution may
+        // repeat it, but must retain the cast so narrowing failures still
+        // take the request error path rather than being rejected as an
+        // allocating initializer.
     }
     if (expr.lhs != nullptr && !static_for_init_repeatable(*expr.lhs)) return false;
     if (expr.rhs != nullptr && !static_for_init_repeatable(*expr.rhs)) return false;
@@ -27470,6 +27473,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
         if (fn.return_type == HirTypeKind::Unknown) {
             if (body->type == HirTypeKind::Unknown)
                 return frontend_error(FrontendError::UnsupportedSyntax, item.func.body->span);
+            if (body->kind == HirExprKind::LocalRef && body->local_index < scratch.locals.len) {
+                // Inferred functions commonly finish with a local literal
+                // after a fallible guard. Adopt that literal to the default
+                // Int domain before publishing the function's error carrier.
+                adopt_literal(scratch.locals[body->local_index].init, HirTypeKind::Int);
+                body->type = scratch.locals[body->local_index].init.type;
+                body->generic_index = scratch.locals[body->local_index].init.generic_index;
+            }
             adopt_literal(body.value(), HirTypeKind::Int);
             fn.return_type = body->type;
             fn.return_generic_index = body->generic_index;
