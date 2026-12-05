@@ -13436,6 +13436,8 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 auto field_value = analyze_expr(
                     *expr.field_inits[fi].value, route, mod, locals, local_count, binding);
                 if (!field_value) return core::make_unexpected(field_value.error());
+                auto conversion = convert_integer(*field_value, field_decl.type, *route);
+                if (!conversion) return core::make_unexpected(conversion.error());
                 if (field_value->may_nil || field_value->may_error)
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           expr.field_inits[fi].value->span);

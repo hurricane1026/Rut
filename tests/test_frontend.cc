@@ -19522,6 +19522,28 @@ TEST(frontend, analyze_rejects_custom_error_constructor_wrong_extra_field_type) 
     REQUIRE_FALSE(hir.has_value());
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
 }
+TEST(frontend, custom_error_constructor_converts_default_int_fields) {
+    const char* src = R"rut(
+struct AuthError { err: Error, retry: i32 }
+route GET "/users" {
+    let retry = 3
+    let failed = error(AuthError, .timeout, "timed out", retry: retry)
+    return 200
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
 TEST(frontend, analyze_rejects_user_declared_struct_error) {
     const char* src =
         "struct Error { code: i32 }\n"
