@@ -359,6 +359,11 @@ Direct integer variant payloads and integer bindings for generic type parameters
 currently require `i32`. To carry another width in a variant, put it in a
 concrete struct field and use that struct as the payload.
 
+An unannotated `int` may cross a fallible helper boundary and be recovered with
+`guard let`, `if let` or `.or(...)`. Its error carrier preserves the full
+128-bit payload. Fixed-width fallible `i64` results remain unsupported unless
+they are explicitly recovered before the helper boundary.
+
 The same decoder and field-specific bounds apply to integer configuration
 arguments, status codes, match patterns and bare integer `wait` milliseconds.
 

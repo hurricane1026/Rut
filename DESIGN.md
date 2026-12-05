@@ -3428,6 +3428,9 @@ error carrier through lexical local storage, `guard let`, `if let` and
 and errors stay distinct. A stored error does not implicitly throw. Named
 error domains survive successful helper branches; incompatible domains are
 rejected. `guard match` uses the same final-wildcard requirement as HTTP.
+The inferred `Int` carrier is also valid across these fallible boundaries and
+preserves its full 128-bit payload; fixed-width fallible `i64` remains rejected
+until explicitly recovered.
 Response/effect/yield helper integration remains pending, and unsupported
 bodies are diagnosed instead of silently dropping work.
 
