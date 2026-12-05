@@ -138,6 +138,40 @@ route POST "/budget" {
     guard let request = json.parse(req.body) else { return 400 }
     for i in 0..<17 {
         let result = httpCall(env("CALLOUT_FIRST"), request, 300)
+        guard result != nil else { return 503 }
+    }
+    return 204
+}
+route POST "/zero" {
+    guard let request = json.parse(req.body) else { return 400 }
+    for i in 0..<0 {
+        let result = httpCall(env("CALLOUT_FIRST"), request, 300)
+        guard let reply = result else { return 503 }
+    }
+    return 204
+}
+route POST "/control" {
+    guard let request = json.parse(req.body) else { return 400 }
+    for i in 0..<3 {
+        let result = httpCall(env("CALLOUT_FIRST"), request, 300)
+        guard result != nil else { return 503 }
+        guard i != 0 else { continue }
+    }
+    return 204
+}
+route POST "/failure" {
+    guard let request = json.parse(req.body) else { return 400 }
+    let result = httpCall(env("CALLOUT_FIRST"), request, 300)
+    guard let reply = result else { return 503 }
+    guard accepted(reply) else { return 403 }
+    return 204
+}
+route POST "/two-sites" {
+    guard let request = json.parse(req.body) else { return 400 }
+    let first = httpCall(env("CALLOUT_FIRST"), request, 300)
+    guard let firstReply = first else { return 503 }
+    for i in 0..<16 {
+        let result = httpCall(env("CALLOUT_SECOND"), request, 300)
         guard let reply = result else { return 503 }
     }
     return 204
@@ -351,6 +385,19 @@ route POST "/param/:id" {
                     h2_send(sock, 3, path='/budget', end_stream=False)
                     assert h2_body(sock, 3) == b''
                 assert len(received) == before + 32, received
+                before = len(received)
+                assert request('/zero')[0] == 204
+                assert len(received) == before, received
+                before = len(received)
+                assert request('/control')[0] == 204
+                assert len(received) == before + 3, received
+                before = len(received)
+                assert request('/failure', mode='deny')[0] == 403
+                assert len(received) == before + 1, received
+                before = len(received)
+                assert request('/two-sites')[0] == 204
+                assert len(received) == before + 16, received
+                assert [entry[0] for entry in received[before:]] == ['/first'] + ['/second'] * 15
                 for choice, path in [('first', '/first'), ('second', '/second')]:
                     before = len(received)
                     status, _, data = request('/choose', choice=choice)
