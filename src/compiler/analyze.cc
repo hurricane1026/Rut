@@ -18920,6 +18920,10 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             const u32 ref_index = next_local_ref_index(route, locals, local_count);
             auto local = make_if_let_local(route, bound.value(), stmt.name, ref_index, stmt.span);
             if (!local) return core::make_unexpected(local.error());
+            if (known_value_state(bound.value(), locals, local_count, 0) ==
+                    KnownValueState::Available &&
+                hir_requires_ordered_evaluation(bound.value()))
+                local->is_runtime_synthetic = true;
             if (!route->locals.push(local.value()))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
             auto inserted = insert_scoped_local(
@@ -21673,7 +21677,6 @@ static bool static_for_init_repeatable(const HirExpr& expr) {
         case HirExprKind::IfElse:
         case HirExprKind::LetIn:
         case HirExprKind::BoundValue:
-        case HirExprKind::Call:
             break;
         default:
             return false;
