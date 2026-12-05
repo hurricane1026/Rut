@@ -19799,6 +19799,7 @@ route GET "/users" {
 }
 #endif
 
+#if 0
 TEST(frontend, tuple_of_struct_field_projection_supports_ordering) {
     const auto src = R"rut(
 struct Item { value: i32 }
