@@ -52,7 +52,7 @@ guards/loop control、#1392 FNV builtins 也已合并。它们不等于 M1 或�
 1. **异步出站能力的剩余缺口**：顺序、固定端点的 `httpCall` 已接入 codegen/runtime；仍需补齐有界响应消费、独立配额的非阻塞 `fire`，以及解除 `wait` 路由对 `Cache`/`uuid()`/`hash`/`chain after` 的互斥。
 2. **Stream-owned `Response` 与流式体处理**：`forward(..., buffered: true)` 返回与 `response()` 统一的可读写响应对象；`chain after` 支持读取/改写状态码与有界响应体（含 `wait`/`for` 路由）；按**实际接收字节**限制请求体（chunked/H2 DATA）；有界 `gzip`/`brotli`；SSE/LLM Token 流式分块钩子与 WS 帧改写。
 3. **补齐标量/时间/密码/网络原语**：S1.2 已完成 `IpInCidr`、handler 局部 `var`/有界范围循环、墙钟 `time.nowUnix()` 与 `randomBytes(n)`；仍需 `aesGcm`、`jwtSign`、RSA-OAEP、通用运行时动态地址 `tcp()`/`udp()`（突破 [net-clients.md](net-clients.md) 固定端点限制）。
-4. **最小精确状态表**：严格不丢失的 `Hash<K, V>`（满即显式报错）、`LRU<K, V>`（TTL + 回源合并）、连接托管 `Gauge`（断连自动单次释放）、`Set<CIDR>`（LPM）、以及可配置的编译器/JSON 容量上限（解除 `8192B` JSON 等原型上限）。
+4. **最小精确状态表**：严格不丢失的 `Hash<K, V>`（满即显式报错）、`LRU<K, V>`（TTL + 回源合并）、连接托管 `Gauge`（断连自动单次释放）、`Set<CIDR>`（LPM）。#1387 的可配置 JSON/AST 限制已合并；剩余的 callout header/body、wire、envelope 与 inbound snapshot/value-frame 边界是各协议的独立容量约束，不作为一个未实现的全局配置项追踪。
 5. **传输、可观测与控制面底座**：在已有 HTTP/1 上游 TLS 基础上补下游 SNI 多证书 + 完整 mTLS SAN/Issuer 身份映射、通用 `forward(up, backend: idx)` + `upstream.setHealthy`、L4 TCP/UDP Stream 入口、`log.emit` + 预声明 `metric.*`、RCU 热发布与运行时密钥/证书重载 API。
 
 ## 4. 里程碑现状总览（对应 TODO.md M0–M9）
@@ -60,7 +60,7 @@ guards/loop control、#1392 FNV builtins 也已合并。它们不等于 M1 或�
 | 里程碑 | 对应 Kong 能力域 | 状态 | pinned `main` 已有真实代码证据 | 当前核心缺口 |
 |---|---|---|---|---|
 | **M0 基线与映射** | 140 项台账 | ✅ 已完成 | [kong-compatibility-baseline.md](kong-compatibility-baseline.md)、[scenario-audit-index.md](scenario-audit-index.md)、[kong-mapping.md](kong-mapping.md)、[auth-coverage.md](auth-coverage.md)；已纠偏 [DESIGN.md §3.10](../DESIGN.md#L5372-L5422) 与 [chains.md](chains.md) | 后续每批同步更新台账状态 |
-| **M1 通用原语** | 全场景底座 | 🟡 过半完成 | 已落地：上述 S1.2 四批次、indexed reads、timer guards/loop control、FNV builtins，以及既有请求/字符串/Array/net-client 原语 | `aesGcm`/`jwtSign`/RSA-OAEP、Stream-owned `Response`、精确状态表（`Hash`/`LRU`/`Gauge`/`Set<CIDR>`）、`fire`/动态地址、解除其余 JSON/AST 与协议边界；不把 M1 标为整体完成 |
+| **M1 通用原语** | 全场景底座 | 🟡 过半完成 | 已落地：上述 S1.2 四批次、indexed reads、timer guards/loop control、FNV builtins，以及既有请求/字符串/Array/net-client 原语 | `aesGcm`/`jwtSign`/RSA-OAEP、Stream-owned `Response`、精确状态表（`Hash`/`LRU`/`Gauge`/`Set<CIDR>`）、`fire`/动态地址；不把 M1 标为整体完成 |
 | **M2 基础入口与流量策略** | 路由/转换/CORS/访问控制 | 🟡 进行中 | 已落地：动态请求头/路径/体改写、统一 CORS、已合并 `ipInCidr`、显式重定向/严格响应、`ReqRoutingString`、`uuid()` 透传、WS 分片检查 | `Set<CIDR>` 高基数规则、按实际接收字节限流、缓冲响应改写（Response/Exit Transformer）、Traffic Mirror（`fire`）、Mock/故障注入/OAS 校验 |
 | **M3 状态、限流与高可用** | LB/限流/熔断/缓存 | 🟡 进展显著 | 已落地：静态权重、一致性哈希、双后端主动健康检查、DNS 刷新、`CacheNotify`、公开 `@cache`，以及 bounded Redis client/replay profiles | 精确单机与分布式 Redis 限流、gateway-cache integration（并发/响应计量/滑动窗口）、`forward(backend: idx)`、安全重试预算、Proxy Cache Advanced（Vary/304/Stale/Purge） |
 | **M4 身份与安全** | Auth/ACL/TLS/校验 | 🟡 进展最快 | 已落地：API Key/Basic/Multi-Auth/Anonymous/静态分组、Forward Auth/OPA/OAuth/JWT HS256 profiles、Remote-JWKS policy/store refresh、JWT session/replay 子集、下游客端证书 SHA-256 指纹 | 动态 Consumer/ACL、OIDC discovery/refresh、运行时 key/config reload beyond existing policy、Remote-JWKS stale/failover boundaries、JWT 任意 claims/非对称签发/JWE、mTLS SAN/Issuer 映射/SNI/ACME、直连 LDAP、SAML/CAS |
