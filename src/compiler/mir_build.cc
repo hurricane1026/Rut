@@ -4130,6 +4130,15 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                                           body_match.arms.len - 1);
                     };
                     if (body_match_non_wildcard_count == 0) {
+                        if (hir_requires_ordered_evaluation(body_match.match_expr)) {
+                            if (!fn.values.push(subject.value()))
+                                return frontend_error(FrontendError::OutOfMemory,
+                                                      body_match.match_expr.span);
+                            if (!block.effects.push(
+                                    {fn.values.len - 1, body_match.match_expr.span, false}))
+                                return frontend_error(FrontendError::TooManyItems,
+                                                      body_match.match_expr.span);
+                        }
                         block.term.kind = MirTerminatorKind::Branch;
                         block.term.cond.kind = MirValueKind::BoolConst;
                         block.term.cond.type = MirTypeKind::Bool;
