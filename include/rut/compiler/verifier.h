@@ -797,6 +797,9 @@ inline u16 verify_yield_timer_next_state(const Instruction& inst) {
         bound_num = bound_inst.imm.i32_val;
     } else if (bound_inst.op == Opcode::ConstI64) {
         bound_num = bound_inst.imm.i64_val;
+    } else if (bound_inst.op == Opcode::ConstInteger) {
+        const __int128 wide = bound_inst.imm.wide_val.value();
+        if (!try_narrow_integer(wide, &bound_num)) return false;
     } else {
         return false;
     }
@@ -817,7 +820,8 @@ inline u16 verify_yield_timer_next_state(const Instruction& inst) {
             return false;
         const Instruction& inst = fn.blocks[v.def_block.id].insts[v.def_inst];
         return (inst.op == Opcode::ConstI32 && inst.imm.i32_val == 0) ||
-               (inst.op == Opcode::ConstI64 && inst.imm.i64_val == 0);
+               (inst.op == Opcode::ConstI64 && inst.imm.i64_val == 0) ||
+               (inst.op == Opcode::ConstInteger && inst.imm.wide_val.value() == 0);
     };
     auto is_unit_const = [&](ValueId vid) -> bool {
         if (vid == kNoValue || vid.id >= fn.value_count) return false;
@@ -827,7 +831,8 @@ inline u16 verify_yield_timer_next_state(const Instruction& inst) {
             return false;
         const Instruction& inst = fn.blocks[v.def_block.id].insts[v.def_inst];
         return (inst.op == Opcode::ConstI32 && inst.imm.i32_val == 1) ||
-               (inst.op == Opcode::ConstI64 && inst.imm.i64_val == 1);
+               (inst.op == Opcode::ConstI64 && inst.imm.i64_val == 1) ||
+               (inst.op == Opcode::ConstInteger && inst.imm.wide_val.value() == 1);
     };
     auto is_step_add = [&](ValueId vid, i64* add_block) -> bool {
         if (vid == kNoValue || vid.id >= fn.value_count) return false;

@@ -3953,6 +3953,20 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
     i64 local_count,
     const MatchPayloadBinding* binding,
     const HirExpr* pipe_lhs) {
+    HirExpr bound_pipe{};
+    HirExpr* pipe_initializer = nullptr;
+    if (pipe_lhs != nullptr && hir_requires_ordered_evaluation(*pipe_lhs)) {
+        if (!route->exprs.push(*pipe_lhs))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        pipe_initializer = &route->exprs[route->exprs.len - 1];
+        bound_pipe = *pipe_lhs;
+        bound_pipe.kind = HirExprKind::BoundValue;
+        bound_pipe.lhs = pipe_initializer;
+        bound_pipe.rhs = nullptr;
+        bound_pipe.args.len = 0;
+        bound_pipe.field_inits.len = 0;
+        pipe_lhs = &bound_pipe;
+    }
     auto analyze_arg = [&](const AstExpr& arg) -> FrontendResult<HirExpr> {
         if (arg.kind != AstExprKind::Placeholder)
             return analyze_expr(arg, route, mod, locals, local_count, binding);
@@ -4099,6 +4113,15 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
     out.lhs = &route->exprs[route->exprs.len - 1];
     if (!route->exprs.push(rhs_expr)) return frontend_error(FrontendError::OutOfMemory, expr.span);
     out.rhs = &route->exprs[route->exprs.len - 1];
+    if (pipe_initializer != nullptr) {
+        if (!route->exprs.push(out)) return frontend_error(FrontendError::OutOfMemory, expr.span);
+        HirExpr* body = &route->exprs[route->exprs.len - 1];
+        out.kind = HirExprKind::LetIn;
+        out.lhs = pipe_initializer;
+        out.rhs = body;
+        out.args.len = 0;
+        out.field_inits.len = 0;
+    }
     return out;
 }
 
@@ -15197,7 +15220,8 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             out.error_struct_index = rhs->error_struct_index;
             out.error_variant_index = rhs->error_variant_index;
             out.is_eager_fallback = true;
-            if (integer_bits(out.type) && out.type != HirTypeKind::I32 && out.may_error)
+            if (integer_bits(out.type) && out.type != HirTypeKind::I32 &&
+                out.type != HirTypeKind::Int && out.may_error)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
             return out;
@@ -15353,7 +15377,8 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             out.error_struct_index = rhs->error_struct_index;
             out.error_variant_index = rhs->error_variant_index;
             out.is_eager_fallback = true;
-            if (integer_bits(out.type) && out.type != HirTypeKind::I32 && out.may_error)
+            if (integer_bits(out.type) && out.type != HirTypeKind::I32 &&
+                out.type != HirTypeKind::Int && out.may_error)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
             return out;
@@ -15404,7 +15429,8 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         // The scalar error carrier's payload is Optional<i32>; a fallible
         // i64 result would fail deep in lowering (mis-reported as OOM).
         // Reject here until the i64 error carrier exists.
-        if (integer_bits(out.type) && out.type != HirTypeKind::I32 && out.may_error)
+        if (integer_bits(out.type) && out.type != HirTypeKind::I32 &&
+            out.type != HirTypeKind::Int && out.may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
         return out;
     }
@@ -21760,16 +21786,23 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   stmt.expr.span,
                                   lit_str("range bounds must be non-fallible integers"));
-        if (start_expr->kind == HirExprKind::IntLit && end_expr->type == HirTypeKind::I64)
-            start_expr->type = HirTypeKind::I64;
-        if (end_expr->kind == HirExprKind::IntLit && start_expr->type == HirTypeKind::I64)
-            end_expr->type = HirTypeKind::I64;
-        if ((start_expr->type != HirTypeKind::I32 && start_expr->type != HirTypeKind::I64) ||
-            start_expr->type != end_expr->type)
-            return frontend_error(
-                FrontendError::UnsupportedSyntax,
-                stmt.expr.span,
-                lit_str("range bounds must have matching integer types (i32 or i64)"));
+        if (start_expr->kind == HirExprKind::IntLit && integer_bits(end_expr->type))
+            adopt_literal(start_expr.value(), end_expr->type);
+        if (end_expr->kind == HirExprKind::IntLit && integer_bits(start_expr->type))
+            adopt_literal(end_expr.value(), start_expr->type);
+        if (start_expr->kind == HirExprKind::IntLit && end_expr->kind == HirExprKind::IntLit &&
+            start_expr->bare_integer && end_expr->bare_integer && integer_bits(start_expr->type) &&
+            integer_bits(end_expr->type)) {
+            adopt_literal(start_expr.value(), HirTypeKind::Int);
+            adopt_literal(end_expr.value(), HirTypeKind::Int);
+        }
+        const bool supported_range_type = start_expr->type == HirTypeKind::I32 ||
+                                          start_expr->type == HirTypeKind::I64 ||
+                                          start_expr->type == HirTypeKind::Int;
+        if (!supported_range_type || start_expr->type != end_expr->type)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  stmt.expr.span,
+                                  lit_str("range bounds must have matching integer types"));
         fl.is_range = true;
         fl.range_inclusive = stmt.expr.bool_value;
         fl.range_start = start_expr.value();
@@ -21916,9 +21949,10 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             auto rhs = analyze_expr(
                 bstmt.expr, route, mod, route->locals.data, route->locals.len, nullptr);
             if (!rhs) return core::make_unexpected(rhs.error());
-            if (rhs->kind == HirExprKind::IntLit && target->type == HirTypeKind::I64 &&
+            if (rhs->kind == HirExprKind::IntLit &&
+                (target->type == HirTypeKind::I64 || target->type == HirTypeKind::Int) &&
                 !rhs->may_nil && !rhs->may_error)
-                rhs->type = HirTypeKind::I64;
+                adopt_literal(rhs.value(), target->type);
             if (rhs->may_error || rhs->type != target->type ||
                 !same_hir_type_shape(mod, target->init, rhs.value()) ||
                 (rhs->may_nil && !target->may_nil))
@@ -22585,9 +22619,9 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 auto rhs = analyze_expr(
                     branch.expr, route, mod, route->locals.data, route->locals.len, nullptr);
                 if (!rhs) return core::make_unexpected(rhs.error());
-                if (rhs->kind == HirExprKind::IntLit && target->type == HirTypeKind::I64 &&
+                if (rhs->kind == HirExprKind::IntLit && integer_bits(target->type) &&
                     !rhs->may_nil && !rhs->may_error)
-                    rhs->type = HirTypeKind::I64;
+                    adopt_literal(rhs.value(), target->type);
                 if (rhs->may_error || rhs->type != target->type ||
                     !same_hir_type_shape(mod, target->init, rhs.value()) ||
                     (rhs->may_nil && !target->may_nil))
@@ -24055,26 +24089,64 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             use_span,
             lit_str("chain after Response effects cannot be combined with wait/for yet"));
 
+    const auto reads_response_time_state = [&](auto&& self, const HirExpr& expr) -> bool {
+        if (expr.kind == HirExprKind::Uuid || expr.kind == HirExprKind::RandomBytes ||
+            expr.kind == HirExprKind::TimeNowMicros || expr.kind == HirExprKind::TimeNowUnix ||
+            expr.kind == HirExprKind::CacheGet || expr.kind == HirExprKind::CacheSet ||
+            expr.kind == HirExprKind::RespHeader)
+            return true;
+        if (expr.lhs != nullptr && self(self, *expr.lhs)) return true;
+        if (expr.rhs != nullptr && self(self, *expr.rhs)) return true;
+        for (i64 i = 0; i < expr.args.len; i++)
+            if (expr.args[i] != nullptr && self(self, *expr.args[i])) return true;
+        for (i64 i = 0; i < expr.field_inits.len; i++)
+            if (expr.field_inits[i].value != nullptr && self(self, *expr.field_inits[i].value))
+                return true;
+        return false;
+    };
+    const auto contains_checked_initializer = [&](auto&& self, const HirExpr& expr) -> bool {
+        if (expr.kind == HirExprKind::Add || expr.kind == HirExprKind::Sub ||
+            expr.kind == HirExprKind::Mul || expr.kind == HirExprKind::Div ||
+            expr.kind == HirExprKind::Mod || expr.kind == HirExprKind::IntegerCast)
+            return true;
+        if (expr.lhs != nullptr && self(self, *expr.lhs)) return true;
+        if (expr.rhs != nullptr && self(self, *expr.rhs)) return true;
+        for (i64 i = 0; i < expr.args.len; i++)
+            if (expr.args[i] != nullptr && self(self, *expr.args[i])) return true;
+        for (i64 i = 0; i < expr.field_inits.len; i++)
+            if (expr.field_inits[i].value != nullptr && self(self, *expr.field_inits[i].value))
+                return true;
+        return false;
+    };
+    if (fn.lexical_body_index < fn.exprs.len &&
+        hir_requires_ordered_evaluation(fn.exprs[fn.lexical_body_index])) {
+        if (contains_checked_initializer(contains_checked_initializer,
+                                         fn.exprs[fn.lexical_body_index]))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                fn.exprs[fn.lexical_body_index].span,
+                lit_str("chain after helpers with checked lexical initializers are not supported"));
+        auto initializer = instantiate_function_expr(
+            fn.exprs[fn.lexical_body_index], route, mod, args.get(), fn.params.len, nullptr, 0);
+        if (!initializer) return core::make_unexpected(initializer.error());
+        if (contains_checked_initializer(contains_checked_initializer, initializer.value()))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                initializer->span,
+                lit_str("chain after helpers with checked lexical initializers are not supported"));
+        if (reads_response_time_state(reads_response_time_state, initializer.value()))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                use_span,
+                lit_str("chain after Response header values cannot read time, randomness, cache, "
+                        "or response state until effects execute at response time"));
+    }
+
     for (u32 ei = 0; ei < fn.exprs.len; ei++) {
         if (!is_response_effect(fn.exprs[ei].kind)) continue;
         auto effect = instantiate_function_expr(
             fn.exprs[ei], route, mod, args.get(), fn.params.len, nullptr, 0);
         if (!effect) return core::make_unexpected(effect.error());
-        const auto reads_response_time_state = [&](auto&& self, const HirExpr& expr) -> bool {
-            if (expr.kind == HirExprKind::Uuid || expr.kind == HirExprKind::RandomBytes ||
-                expr.kind == HirExprKind::TimeNowMicros || expr.kind == HirExprKind::TimeNowUnix ||
-                expr.kind == HirExprKind::CacheGet || expr.kind == HirExprKind::CacheSet ||
-                expr.kind == HirExprKind::RespHeader)
-                return true;
-            if (expr.lhs != nullptr && self(self, *expr.lhs)) return true;
-            if (expr.rhs != nullptr && self(self, *expr.rhs)) return true;
-            for (u32 i = 0; i < expr.args.len; i++)
-                if (expr.args[i] != nullptr && self(self, *expr.args[i])) return true;
-            for (u32 i = 0; i < expr.field_inits.len; i++)
-                if (expr.field_inits[i].value != nullptr && self(self, *expr.field_inits[i].value))
-                    return true;
-            return false;
-        };
         if (effect->lhs != nullptr &&
             reads_response_time_state(reads_response_time_state, *effect->lhs))
             return frontend_error(FrontendError::UnsupportedSyntax,
@@ -28932,9 +29004,9 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 auto rhs = analyze_expr(
                     stmt.expr, &route, mod, route.locals.data, route.locals.len, nullptr);
                 if (!rhs) return core::make_unexpected(rhs.error());
-                if (rhs->kind == HirExprKind::IntLit && target->type == HirTypeKind::I64 &&
+                if (rhs->kind == HirExprKind::IntLit && integer_bits(target->type) &&
                     !rhs->may_nil && !rhs->may_error)
-                    rhs->type = HirTypeKind::I64;
+                    adopt_literal(rhs.value(), target->type);
                 if (rhs->may_error || rhs->type != target->type ||
                     !same_hir_type_shape(mod, target->init, rhs.value()) ||
                     (rhs->may_nil && !target->may_nil))
