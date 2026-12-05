@@ -9149,7 +9149,6 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                     local.error_struct_index = bound->error_struct_index;
                     local.error_variant_index = 0xffffffffu;
                     local.shape_index = bound->shape_index;
-                    local.is_runtime_synthetic = true;
                     auto init = make_guard_bound_init(scratch, bound.value(), inner.span);
                     if (!init) return core::make_unexpected(init.error());
                     local.init = init.value();
@@ -18380,8 +18379,6 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                     local.error_struct_index = bound->error_struct_index;
                     local.error_variant_index = 0xffffffffu;
                     local.shape_index = bound->shape_index;
-                    local.is_runtime_synthetic =
-                        local.type == HirTypeKind::Tuple || hir_requires_ordered_evaluation(*bound);
                     auto init = make_guard_bound_init(route, bound.value(), inner.span);
                     if (!init) return core::make_unexpected(init.error());
                     local.init = init.value();
@@ -18923,11 +18920,6 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             const u32 ref_index = next_local_ref_index(route, locals, local_count);
             auto local = make_if_let_local(route, bound.value(), stmt.name, ref_index, stmt.span);
             if (!local) return core::make_unexpected(local.error());
-            if (local->type == HirTypeKind::Tuple ||
-                (known_value_state(bound.value(), locals, local_count, 0) ==
-                     KnownValueState::Available &&
-                 hir_requires_ordered_evaluation(bound.value())))
-                local->is_runtime_synthetic = true;
             if (!route->locals.push(local.value()))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
             auto inserted = insert_scoped_local(
