@@ -170,9 +170,11 @@ route POST "/break" {
 }
 route POST "/failure" {
     guard let request = json.parse(req.body) else { return 400 }
-    let result = httpCall(env("CALLOUT_FIRST"), request, 300)
-    guard let reply = result else { return 503 }
-    guard accepted(reply) else { return 403 }
+    for i in 0..<3 {
+        let result = httpCall(env("CALLOUT_FIRST"), request, 300)
+        guard let reply = result else { return 503 }
+        guard accepted(reply) else { return 403 }
+    }
     return 204
 }
 route POST "/two-sites" {
