@@ -2488,6 +2488,15 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     MirBlock case_block{};
                     const auto& arm = source_route.control.match_arms[0];
                     case_block.label = arm.is_wildcard ? match_default_label() : match_case_label();
+                    if (hir_requires_ordered_evaluation(source_route.control.match_expr)) {
+                        if (!fn.values.push(subject.value()))
+                            return frontend_error(FrontendError::OutOfMemory,
+                                                  source_route.control.match_expr.span);
+                        if (!case_block.effects.push(
+                                {fn.values.len - 1, source_route.control.match_expr.span, false}))
+                            return frontend_error(FrontendError::TooManyItems,
+                                                  source_route.control.match_expr.span);
+                    }
                     if (arm.has_arm_guard) {
                         auto guarded =
                             set_match_arm_guard_branch(case_block,
@@ -4273,6 +4282,16 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         const auto& arm = source_route.control.match_arms[0];
                         body_block.label =
                             arm.is_wildcard ? match_default_label() : match_case_label();
+                        if (hir_requires_ordered_evaluation(source_route.control.match_expr)) {
+                            if (!fn.values.push(subject.value()))
+                                return frontend_error(FrontendError::OutOfMemory,
+                                                      source_route.control.match_expr.span);
+                            if (!body_block.effects.push({fn.values.len - 1,
+                                                          source_route.control.match_expr.span,
+                                                          false}))
+                                return frontend_error(FrontendError::TooManyItems,
+                                                      source_route.control.match_expr.span);
+                        }
                         if (arm.has_arm_guard) {
                             auto guarded = set_match_arm_guard_branch(
                                 body_block,
@@ -4766,6 +4785,16 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     MirBlock case_block{};
                     const auto& arm = source_route.control.match_arms[ai];
                     case_block.label = arm.is_wildcard ? match_default_label() : match_case_label();
+                    if (kTestCount == 0 &&
+                        hir_requires_ordered_evaluation(source_route.control.match_expr)) {
+                        if (!fn.values.push(subject.value()))
+                            return frontend_error(FrontendError::OutOfMemory,
+                                                  source_route.control.match_expr.span);
+                        if (!case_block.effects.push(
+                                {fn.values.len - 1, source_route.control.match_expr.span, false}))
+                            return frontend_error(FrontendError::TooManyItems,
+                                                  source_route.control.match_expr.span);
+                    }
                     if (arm.has_arm_guard) {
                         auto guarded = set_match_arm_guard_branch(
                             case_block, arm, arm_guard_index[ai][0], arm_body_index[ai], [&] {
@@ -4910,6 +4939,15 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 MirBlock case_block{};
                 const auto& arm = source_route.control.match_arms[0];
                 case_block.label = arm.is_wildcard ? match_default_label() : match_case_label();
+                if (hir_requires_ordered_evaluation(source_route.control.match_expr)) {
+                    if (!fn.values.push(subject.value()))
+                        return frontend_error(FrontendError::OutOfMemory,
+                                              source_route.control.match_expr.span);
+                    if (!case_block.effects.push(
+                            {fn.values.len - 1, source_route.control.match_expr.span, false}))
+                        return frontend_error(FrontendError::TooManyItems,
+                                              source_route.control.match_expr.span);
+                }
                 if (arm.has_arm_guard) {
                     auto guarded = set_match_arm_guard_branch(
                         case_block, arm, arm_guard_index[0][0], arm_body_index[0], [&] {

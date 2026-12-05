@@ -746,6 +746,42 @@ route GET "/right" {
     rir.destroy();
 }
 
+TEST(jit, wildcard_only_match_evaluates_checked_subject) {
+    const char* source = R"rut(
+route GET "/" {
+    let zero = req.remotePort
+    match 10 / zero {
+        _ => return 204
+    }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    REQUIRE(handler);
+    auto result = HandlerResult::unpack(handler(nullptr,
+                                                nullptr,
+                                                reinterpret_cast<const u8*>(kGetApiRequest),
+                                                sizeof(kGetApiRequest) - 1,
+                                                nullptr));
+    CHECK_EQ(result.status_code, 500u);
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, static_match_arm_checked_local_respects_guard_order) {
     const struct {
         const char* source;
