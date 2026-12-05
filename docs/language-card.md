@@ -4283,7 +4283,8 @@ budget or storage failure returns nil for the whole result.
 `Collected<T>` is an immutable, invocation-owned result type. Unwrap it before
 using `.count -> i32` or `.get(i32) -> T?`. Negative/out-of-range indices return
 nil. Typed helper parameters/returns and local annotations preserve the exact
-element type. str/Bytes leaves in collected records are copied into the existing
+element type, including the default `int` type (up to 128 bits). str/Bytes
+leaves in collected records are copied into the existing
 bounded arena. This does not add general Array mutation, source `for` loops,
 function values, recursion or streaming network reads.
 

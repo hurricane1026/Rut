@@ -11576,7 +11576,8 @@ when user state makes no progress. Nil, work exhaustion and storage failure
 produce no result, never a partial collection.
 
 `Collected<T>` preserves its concrete element shape through helper signatures,
-imports, HIR/MIR/RIR and native code. `.count` and checked `.get(i32)` are the only
+imports, HIR/MIR/RIR and native code, including the default `int` element domain.
+`.count` and checked `.get(i32)` are the only
 read surface. Published collections are immutable. Before committing an item,
 the existing SliceArena owns every string/byte leaf, including nested record
 leaves; source and scratch views cannot escape into a returned record. Existing
