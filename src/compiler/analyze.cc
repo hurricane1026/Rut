@@ -15234,6 +15234,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         out.may_error = rhs->may_error;
         out.error_struct_index = rhs->error_struct_index;
         out.error_variant_index = rhs->error_variant_index;
+        out.is_eager_fallback = true;
         if (integer_bits(out.type) && out.type != HirTypeKind::I32 && out.may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
         return out;
@@ -15392,6 +15393,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         out.error_struct_index = rhs->may_error ? rhs->error_struct_index : lhs->error_struct_index;
         out.error_variant_index =
             rhs->may_error ? rhs->error_variant_index : lhs->error_variant_index;
+        out.is_eager_fallback = true;
         // The scalar error carrier's payload is Optional<i32>; a fallible
         // i64 result would fail deep in lowering (mis-reported as OOM).
         // Reject here until the i64 error carrier exists.
