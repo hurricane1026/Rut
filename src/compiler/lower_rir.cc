@@ -253,6 +253,7 @@ static const rir::Type* payload_opt_type(const VariantLoweringInfo& info, MirTyp
     if (kind == MirTypeKind::Bool) return &scalar_infos[0];
     if (kind == MirTypeKind::I32) return &scalar_infos[1];
     if (kind == MirTypeKind::Str) return &scalar_infos[2];
+    if (kind == MirTypeKind::Int) return &scalar_infos[4];
     if (kind == MirTypeKind::Variant) {
         range_int<0, range_constant<MirModule::kMaxVariants>().value()> index;
         if (!index.try_set(variant_index)) return nullptr;
@@ -3861,6 +3862,7 @@ static FrontendResult<rir::ValueId> materialize_local_init(
         // I64 back alongside it. (may_nil I64 IS supported — the Optional
         // carrier is width-generic.)
         if (local_shape.type != MirTypeKind::Bool && local_shape.type != MirTypeKind::I32 &&
+            local_shape.type != MirTypeKind::Int &&
             local_shape.type != MirTypeKind::Str && local_shape.type != MirTypeKind::Variant &&
             local_shape.type != MirTypeKind::Struct && local_shape.type != MirTypeKind::Unknown)
             return frontend_error(FrontendError::UnsupportedSyntax, local.span);
@@ -5188,7 +5190,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
     VariantLoweringInfo variant_infos[MirModule::kMaxVariants]{};
     TupleLoweringInfo tuple_infos[64]{};
     i64 tuple_info_count = 0;
-    ErrorLoweringInfo error_scalar_infos[4]{};
+    ErrorLoweringInfo error_scalar_infos[5]{};
     ErrorLoweringInfo error_variant_infos[MirModule::kMaxVariants]{};
     ErrorLoweringInfo error_struct_infos[MirModule::kMaxStructs]{};
     const rir::StructDef* user_struct_defs[MirModule::kMaxStructs]{};
@@ -5587,6 +5589,11 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         auto err_unknown = make_error_info(lit("__error_unknown"), i32_ty.value());
         if (!err_unknown) return core::make_unexpected(err_unknown.error());
         error_scalar_infos[3] = err_unknown.value();
+        auto int_ty = b.make_type(rir::TypeKind::Int);
+        if (!int_ty) return frontend_error(FrontendError::OutOfMemory);
+        auto err_int = make_error_info(lit("__error_int"), int_ty.value());
+        if (!err_int) return core::make_unexpected(err_int.error());
+        error_scalar_infos[4] = err_int.value();
     }
     for (u32 vi = 0; vi < mir.variants.len; vi++) {
         const rir::Type* payload_inner = variant_infos[vi].struct_type;
