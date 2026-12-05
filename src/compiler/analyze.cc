@@ -13021,8 +13021,8 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             return out;
         }
         const auto known_state = known_value_state(base.value(), locals, local_count, 0);
-        if (known_state == KnownValueState::Error && !expr.name.eq({"file", 4}) &&
-            !expr.name.eq({"func", 4}))
+        if (known_state == KnownValueState::Error && base->kind != HirExprKind::LocalRef &&
+            !expr.name.eq({"file", 4}) && !expr.name.eq({"func", 4}))
             return analyze_known_error_field(
                 base.value(), expr.name, expr.span, mod, route, locals, local_count, 0);
         if (base->type == HirTypeKind::Struct && !base->may_error) {
