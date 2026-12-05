@@ -2045,25 +2045,45 @@ before a direct return or a final `if` with returning branches. Its bindings
 execute once, in order, only on the failing iteration; aliases and admission
 fields reuse the evaluated handle. These timer failure bodies accept
 nonoptional Bool/i32/i64/Str and timer-handle locals; recover optional/fallible
-initializers before binding. The existing four-local failure-body and
+initializers before binding. The existing four-entry failure-body and
 unrolled-block limits apply. This includes guards inside nested static loops.
 Loop `if` branches also support direct timer bindings and method statements
 when the compound branch ends with a return, or a final `if` whose branches
-return. The same local types and four-local limit apply. A selected branch
+return. The same local types and four-entry limit apply. A selected branch
 executes its bindings once and then ends the request; the other branch has no
 timer effects. The opposite branch may use a direct `break` or `continue`.
-Compound branches ending with `break`/`continue` remain unsupported. Loop guards and compound timer-if branches
+Loop-if branches may also end a timer sequence with a direct `break` or
+`continue`. Operations run once in the selected branch before leaving the
+innermost loop or advancing its iteration. Earlier boolean timer-body guards
+may return a failure status. The same bounds apply, and no statements may
+follow the loop-control statement. Loop guards and compound timer-if branches
 share two body slots per loop; each compound branch uses one slot. Their
 initializer and return blocks count toward the existing unroll budget.
-Loop `match` arms support a terminal sequence of direct timer bindings and
+Returning loop `match` arms support a terminal sequence of direct timer bindings and
 method statements, followed by a return or a final returning `if`. Patterns,
 arm guards and preceding body guards must pass before timer operations run.
-Pure prefix locals and timer-sequence locals share the four-local arm limit;
+Pure prefix locals and timer-sequence entries share the four-entry arm limit;
 timer-sequence locals use the same nonoptional scalar/string/handle profile
 as loop-if branches. The timer sequence occupies one of the arm's two guard/body
 slots, leaving room for one preceding body guard. Its blocks count toward the
-existing unroll budget. A body guard after timer effects, a nested `match` in
-the timer sequence, or loop control ending that sequence remains unsupported.
+existing unroll budget. After a timer operation, loop failure bodies, returning loop-if branches and
+loop-match timer sequences may use boolean `guard` checks with a bare HTTP
+status return on failure, for example `guard h.scheduled else { return 503 }`.
+The condition runs once at its source position. Failure skips later operations;
+earlier admitted instances remain scheduled unless explicitly canceled.
+Bindings, method statements and these checks share the four-entry body/arm
+budget. Each check also uses two blocks from the existing unroll budget.
+Guard-let/match conditions, timer calls inside the condition, and richer failure
+bodies remain unsupported in this profile. A nested `match` in the timer
+sequence or loop control ending a guard-failure sequence remains unsupported.
+A loop match with exactly one Bool/i32/Str pattern followed by `_` may also
+end a timer sequence in direct `break`/`continue`. At least one arm must contain
+timer operations; the other arm may return or use direct loop control. This
+profile excludes arm guards, payload bindings, prefix locals/body guards and
+additional arms. Boolean guards after timer operations remain supported.
+The selector uses the same iteration-ending conditional path as loop-if,
+including its two shared guard/body slots and checked unroll budget. Each
+selected arm executes its operations once before the innermost-loop target.
 Loops cannot be combined with wait in the same route.
 
 ```swift
@@ -2100,6 +2120,7 @@ for delay in [100, 200] {
         100 => {
             guard req.header("X-Allow") == "yes" else { return 403 }
             let h = refresh.schedule(after: delay)
+            guard h.scheduled else { return 503 }
             let cancelled = h.cancel()
             if cancelled { return 204 } else { return 503 }
         }
@@ -2107,6 +2128,31 @@ for delay in [100, 200] {
     }
 }
 return 404
+```
+
+```swift
+for delay in [100, 200, 300] {
+    if delay == 200 {
+        let h = refresh.schedule(after: delay)
+        h.cancel()
+        break
+    } else {
+        let h = refresh.schedule(after: delay)
+        h.cancel()
+        continue
+    }
+}
+return 204
+```
+
+```swift
+for delay in [100, 200, 300] {
+    match delay {
+        200 => { let h = refresh.schedule(after: delay) h.cancel() break }
+        _ => { let h = refresh.schedule(after: delay) h.cancel() continue }
+    }
+}
+return 204
 ```
 
 Operations nested inside other expressions and WebSocket callbacks remain rejected. Any fallible locals must be explicitly recovered. Handles cannot

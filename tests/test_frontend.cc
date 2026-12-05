@@ -492,6 +492,22 @@ route GET "/selected" {
     rir.destroy();
 }
 
+TEST(frontend, static_array_loop_if_assignments_remain_rejected) {
+    const char* source =
+        "route GET \"/\" { var total = 0 "
+        "for i in [0, 1] { if i == 1 { total = total + 10 } "
+        "else { total = total + 1 } } return 200 }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE_FALSE(hir);
+    CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+    CHECK(hir.error().detail.eq(
+        lit("static array for-loop if branches do not support var assignments")));
+}
+
 TEST(frontend, listen_declaration_preserves_span_and_bounds) {
     for (const char* source : {"listen :0\n", "listen : 0\n", "listen :00000\n"}) {
         auto lexed = lex(lit(source));
@@ -1004,6 +1020,221 @@ TEST(frontend, timer_loop_effects_are_bound_once_per_unrolled_iteration) {
     }
 }
 
+TEST(frontend, timer_scalar_match_can_end_in_break_and_continue) {
+    const char* sources[] = {
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2, 3] { match n { "
+        "2 => { let h = tick.schedule(after: n * 10) guard h.scheduled else { return 503 } "
+        "h.cancel() break } _ => { let h = tick.schedule(after: n * 10) h.cancel() continue } "
+        "} } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for a in [1, 2] { for b in [1, 2] { "
+        "match b { 1 => { let h = tick.schedule(after: a * 10 + b) h.cancel() break } "
+        "_ => { let h = tick.schedule(after: a * 10 + b) h.cancel() continue } } } } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [false, true] { match n { "
+        "false => { let h = tick.schedule(after: 100) h.cancel() continue } _ => return 204 } "
+        "} return 500 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "match req.header(\"X\").or(\"\") { \"yes\" => { let h = tick.schedule(after: 100) "
+        "h.cancel() continue } _ => { let h = tick.schedule(after: 100) h.cancel() break } } "
+        "} return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [0, 1, 2] { "
+        "guard n > 0 else { continue } match n { 1 => { let h = tick.schedule(after: 100) "
+        "h.cancel() break } _ => break } } return 204 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+}
+
+TEST(frontend, timer_match_loop_control_rejects_unimplemented_selector_shapes) {
+    const char* sources[] = {
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { "
+        "1 => { let h = tick.schedule(after: 100) h.cancel() break } 2 => continue "
+        "_ => return 500 } } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { "
+        "1 if true => { let h = tick.schedule(after: 100) h.cancel() break } "
+        "_ => continue } } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { "
+        "1 => { let delay = n * 100 let h = tick.schedule(after: delay) h.cancel() break } "
+        "_ => continue } } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { "
+        "1 => { guard n > 0 else { return 500 } let h = tick.schedule(after: 100) "
+        "h.cancel() break } _ => continue } } return 204 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        CHECK_FALSE(analyze_file_heap(ast.value()));
+    }
+}
+
+TEST(frontend, timer_match_loop_control_keeps_the_unroll_budget) {
+    const char* source =
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2, 3, 4, 5, 6, 7, 8] { "
+        "match n { 2 => { let h = tick.schedule(after: 100) h.cancel() break } "
+        "_ => { let h = tick.schedule(after: 100) h.cancel() continue } } } return 204 }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(!mir);
+    CHECK(mir.error().detail.eq(lit("static for-loop block budget exceeded")));
+}
+
+TEST(frontend, timer_loop_if_effects_can_end_in_break_and_continue) {
+    const char* sources[] = {
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2, 3] { "
+        "if n == 2 { let h = tick.schedule(after: n * 10) guard h.scheduled else { return 503 } "
+        "h.cancel() break } else { let h = tick.schedule(after: n * 10) h.cancel() continue } "
+        "} return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for a in [1, 2] { for b in [1, 2] { "
+        "if b == 1 { let h = tick.schedule(after: a * 10 + b) h.cancel() break } "
+        "else { let h = tick.schedule(after: a * 10 + b) h.cancel() continue } } } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { let h = tick.schedule(after: 1000) "
+        "for n in [1, 2, 3] { if n == 1 { let ok = h.reschedule(after: n * 10) "
+        "guard ok else { return 503 } continue } else { h.cancel() break } } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "if n == 1 { let h = tick.schedule(after: 100) h.cancel() continue } "
+        "else { return 204 } } return 500 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+}
+
+TEST(frontend, timer_compound_loop_control_rejects_guard_failure_and_unreachable_effects) {
+    const char* sources[] = {
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { guard n > 0 else { "
+        "let h = tick.schedule(after: 100) h.cancel() continue } } return 204 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { if n == 1 { "
+        "let h = tick.schedule(after: 100) h.cancel() break h.cancel() "
+        "} else { continue } } return 204 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        CHECK_FALSE(analyze_file_heap(ast.value()));
+    }
+}
+
+TEST(frontend, timer_loop_control_bodies_respect_unroll_block_budget) {
+    const char* source =
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2, 3, 4, 5, 6, 7, 8] { "
+        "if n == 2 { let h = tick.schedule(after: 100) h.cancel() break } "
+        "else { let h = tick.schedule(after: 100) h.cancel() continue } } return 204 }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(!mir);
+    CHECK(mir.error().detail.eq(lit("static for-loop block budget exceeded")));
+}
+
+TEST(frontend, timer_body_guards_preserve_order_in_loop_branches_and_failure_bodies) {
+    const char* sources[] = {
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { "
+        "1 => { let h = tick.schedule(after: 100) guard h.scheduled else { return 503 } "
+        "h.cancel() return 204 } _ => return 500 } } return 500 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "if n == 2 { let h = tick.schedule(after: n * 10) guard h.scheduled else { return 503 } "
+        "let ok = h.cancel() guard ok else { return 502 } return 204 } else { continue } "
+        "} return 500 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "guard n != 2 else { let h = tick.schedule(after: 100) "
+        "guard h.scheduled else { return 503 } let ok = h.cancel() "
+        "guard ok else { return 502 } return 204 } } return 500 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+}
+
+TEST(frontend, timer_body_guard_failure_blocks_are_reserved_before_lowering) {
+    std::string source = "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { ";
+    for (const char* pattern : {"1", "2", "_"}) {
+        source += pattern;
+        source +=
+            " => { guard n > 0 else { if n == 0 { return 501 } else { return 502 } } "
+            "let h = tick.schedule(after: 100) guard h.scheduled else { return 503 } "
+            "let ok = h.cancel() guard ok else { return 504 } return 204 } ";
+    }
+    source += "} } return 500 }";
+    auto tokens = lex(lit(source.c_str()));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(!mir);
+    CHECK(mir.error().code == FrontendError::TooManyItems);
+    CHECK(mir.error().detail.eq(lit("static for-loop block budget exceeded")));
+}
+
+TEST(frontend, timer_body_guards_reject_effectful_conditions_responses_and_slot_overflow) {
+    const char* sources[] = {
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { if n == 1 { "
+        "let h = tick.schedule(after: 100) guard h.cancel() else { return 503 } return 204 "
+        "} else { return 500 } } return 500 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { if n == 1 { "
+        "let h = tick.schedule(after: 100) guard h.scheduled else { "
+        "return response(503, body: \"busy\") } return 204 } else { return 500 } } return 500 }",
+        "timer tick { return 204 } route POST \"/\" { for n in [1] { if n == 1 { "
+        "let h = tick.schedule(after: 100) guard h.scheduled else { return 503 } "
+        "guard n > 0 else { return 502 } guard n < 2 else { return 501 } h.cancel() return 204 "
+        "} else { return 500 } } return 500 }",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        CHECK_FALSE(analyze_file_heap(ast.value()));
+    }
+}
+
 TEST(frontend, timer_loop_match_arms_preserve_effect_order_and_bindings) {
     const char* sources[] = {
         "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { match n { "
@@ -1061,11 +1292,8 @@ TEST(frontend, timer_loop_match_timer_blocks_count_toward_unroll_budget) {
     CHECK(mir.error().code == FrontendError::TooManyItems);
 }
 
-TEST(frontend, timer_loop_match_rejects_post_effect_guards_and_capacity_overflow) {
+TEST(frontend, timer_loop_match_rejects_capacity_overflow_and_waits) {
     const char* sources[] = {
-        "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { "
-        "1 => { let h = tick.schedule(after: 100) guard h.scheduled else { return 503 } "
-        "h.cancel() return 204 } _ => return 500 } } return 500 }",
         "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { "
         "1 => { guard n > 0 else { return 500 } guard n < 2 else { return 500 } "
         "let h = tick.schedule(after: 100) h.cancel() return 204 } _ => return 500 } } return 500 "
@@ -1141,8 +1369,6 @@ TEST(frontend, timer_loop_if_binding_blocks_count_toward_unroll_budget) {
 
 TEST(frontend, timer_loop_if_rejects_unsupported_bindings_control_and_shared_capacity) {
     const char* sources[] = {
-        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
-        "if n == 2 { let h = tick.schedule(after: 100) break } else { continue } } return 204 }",
         "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
         "if n == 2 { let h = tick.schedule(after: 100) let p = parseInt(\"1\") "
         "h.cancel() return 204 } else { return 403 } } }",
@@ -52413,4 +52639,24 @@ TEST(frontend, request_indexed_header_and_query_reads_lower_and_validate) {
         REQUIRE(ba);
         CHECK_FALSE(analyze_file_heap(ba.value()));
     }
+}
+
+TEST(frontend, range_loop_if_direct_assignments_lower_and_verify) {
+    const char* source =
+        "route GET \"/\" { var total = 0 "
+        "for i in 0..<3 { if i == 1 { total = total + 10 } "
+        "else { total = total + 1 } } "
+        "if total == 12 { return 200 } else { return 400 } }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
 }

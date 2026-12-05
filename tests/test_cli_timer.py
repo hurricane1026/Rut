@@ -150,6 +150,47 @@ def main():
             'for n in [1, 2] { match plan { '
             '.delay(ms) => { let h = callback.schedule(after: ms + n) let ok = h.cancel() '
             'if ok { return 204 } else { return 503 } } _ => return 500 } } return 500 }\n'
+            'route POST "/loop_body_guard" { for n in [1, 2] { match n { '
+            '1 => { let h = callback.schedule(after: n * 100) guard h.scheduled else { return 503 } '
+            'let ok = h.cancel() guard ok else { return 502 } return 204 } '
+            '_ => return 500 } } return 500 }\n'
+            'route POST "/loop_body_guard_invalid" { for n in [1] { if n == 1 { '
+            'let h = callback.schedule(after: -1) guard h.scheduled else { return 422 } '
+            'h.cancel() return 500 } else { return 500 } } return 500 }\n'
+            'route POST "/loop_body_guard_fail" { for n in [1, 2] { '
+            'guard n != 2 else { let h = callback.schedule(after: 100) '
+            'guard h.scheduled else { return 503 } let ok = h.cancel() '
+            'guard ok else { return 502 } return 204 } } return 500 }\n'
+            'route POST "/loop_guard_fire" { for n in [1, 2] { match n { '
+            '1 => { let h = callback.schedule(after: 100) guard n == 2 else { return 403 } '
+            'h.cancel() return 500 } _ => return 500 } } return 500 }\n'
+            'route POST "/loop_effect_control" { for n in [1, 2, 3] { '
+            'if n == 2 { let h = callback.schedule(after: n * 100) guard h.scheduled else { return 503 } '
+            'h.cancel() break } else { let h = callback.schedule(after: n * 100) h.cancel() continue } '
+            '} return 204 }\n'
+            'route POST "/loop_effect_nested" { for a in [1, 2] { for b in [1, 2] { '
+            'if b == 1 { let h = callback.schedule(after: a * 100 + b) h.cancel() break } '
+            'else { let h = callback.schedule(after: a * 100 + b) h.cancel() continue } } } return 204 }\n'
+            'route POST "/loop_effect_outer" { let h = callback.schedule(after: 1000) '
+            'for n in [1, 2, 3] { if n == 1 { let ok = h.reschedule(after: n * 100) '
+            'guard ok else { return 503 } continue } else { h.cancel() break } } return 204 }\n'
+            'route POST "/loop_match_effect_control" { for n in [1, 2, 3] { match n { '
+            '2 => { let h = callback.schedule(after: n * 100) guard h.scheduled else { return 503 } '
+            'h.cancel() break } _ => { let h = callback.schedule(after: n * 100) h.cancel() continue } '
+            '} } return 204 }\n'
+            'route POST "/loop_match_effect_nested" { for a in [1, 2] { for b in [1, 2] { '
+            'match b { 1 => { let h = callback.schedule(after: a * 100 + b) h.cancel() break } '
+            '_ => { let h = callback.schedule(after: a * 100 + b) h.cancel() continue } } } } return 204 }\n'
+            'route POST "/loop_match_effect_headers" { for n in [1, 2, 3] { '
+            'match req.header("X-Allow").or("") { "yes" => { let h = callback.schedule(after: 100) '
+            'h.cancel() continue } _ => { let h = callback.schedule(after: 100) h.cancel() break } } '
+            '} if req.header("X-Allow") == "yes" { return 204 } else { return 403 } }\n'
+            'route POST "/loop_match_effect_bool" { for flag in [false, true] { match flag { '
+            'false => { let h = callback.schedule(after: 100) h.cancel() continue } '
+            '_ => { let h = callback.schedule(after: 100) h.cancel() break } } } return 204 }\n'
+            'route POST "/loop_match_effect_outer" { let h = callback.schedule(after: 1000) '
+            'for n in [1, 2, 3] { match n { 1 => { let ok = h.reschedule(after: n * 100) '
+            'guard ok else { return 503 } continue } _ => { h.cancel() break } } } return 204 }\n'
             'route POST "/loop_fire" { for n in [1, 2, 3] { '
             'let h = callback.schedule(after: 20) guard h.scheduled && h.error == "" '
             'else { return 503 } } return 204 }\n'
@@ -202,7 +243,7 @@ def main():
                         response.read()
                         assert response.status == 204, (route, response.status, log_path.read_text())
                     for route in ("/guarded", "/branch", "/guard_else", "/match", "/wait_branch", "/loop_if", "/loop_if_break",
-                                  "/loop_match", "/loop_match_guard"):
+                                  "/loop_match", "/loop_match_guard", "/loop_match_effect_headers"):
                         for headers, expected in (({}, 403), ({"X-Allow": "yes"}, 204)):
                             connection.request("POST", route, headers=headers)
                             response = connection.getresponse()
@@ -266,7 +307,9 @@ def main():
                     assert starts() == stopped
                     for route in ("/loop_cancel", "/loop_control", "/loop_outer", "/loop_nested",
                                   "/loop_fail", "/loop_fail_skip", "/loop_fail_nested", "/loop_fail_outer",
-                                  "/loop_if_continue", "/loop_if_nested", "/loop_match_outer", "/loop_match_payload"):
+                                  "/loop_if_continue", "/loop_if_nested", "/loop_match_outer", "/loop_match_payload", "/loop_body_guard", "/loop_body_guard_fail",
+                                  "/loop_effect_control", "/loop_effect_nested", "/loop_effect_outer",
+                                  "/loop_match_effect_control", "/loop_match_effect_nested", "/loop_match_effect_bool", "/loop_match_effect_outer"):
                         connection.request("POST", route)
                         response = connection.getresponse()
                         response.read()
@@ -277,15 +320,27 @@ def main():
                     assert response.status == 204
                     time.sleep(0.3)
                     assert starts() == stopped
+                    connection.request("POST", "/loop_body_guard_invalid")
+                    response = connection.getresponse()
+                    response.read()
+                    assert response.status == 422
+                    connection.request("POST", "/loop_guard_fire")
+                    response = connection.getresponse()
+                    response.read()
+                    assert response.status == 403
+                    deadline = time.monotonic() + 2
+                    while starts() < stopped + 1 and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    assert starts() == stopped + 1
                     connection.request("POST", "/loop_fire")
                     response = connection.getresponse()
                     response.read()
                     assert response.status == 204
                     deadline = time.monotonic() + 2
-                    while starts() < stopped + 3 and time.monotonic() < deadline:
+                    while starts() < stopped + 4 and time.monotonic() < deadline:
                         time.sleep(0.02)
                     time.sleep(0.1)
-                    assert starts() == stopped + 3
+                    assert starts() == stopped + 4
                     for index in range(65):
                         connection.request("POST", "/admit")
                         response = connection.getresponse()
