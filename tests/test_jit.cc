@@ -37540,10 +37540,11 @@ TEST(jit, request_indexed_header_and_query_reads_execute_at_both_opt_levels) {
             let idx = parseInt(req.query("idx").or("0")).or(0)
             let qv = req.queryAt("tag", idx).or("oob")
             let q_inferred = req.queryAt("tag", inferred).or("oob")
-            let q_wide = req.queryAt("tag", 2147483648).or("wide-oob")
+            let q_wide = req.queryAt("tag", 18446744073709551617).or("wide-oob")
+            let q_negative = req.queryAt("tag", -1).or("negative-oob")
             if hc == 2 && qc == 2 && h0 == "one" && h1 == "two" && h_oob == "oob" &&
                 h_inferred == "two" && qv == "b" && q_inferred == "b" &&
-                q_wide == "wide-oob" {
+                q_wide == "wide-oob" && q_negative == "negative-oob" {
                 return 200
             } else {
                 return 403

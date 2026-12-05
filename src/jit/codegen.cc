@@ -1738,15 +1738,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             if (index_kind == rir::TypeKind::Int) {
                 auto wide_ty = LLVMInt128TypeInContext(c.llvm_ctx);
                 auto max_i64 = LLVMConstInt(wide_ty, 9223372036854775807ULL, 0);
-                auto zero = LLVMConstNull(wide_ty);
                 auto wide = idx;
-                auto nonnegative =
-                    LLVMBuildICmp(c.builder, LLVMIntSGE, wide, zero, "idx.nonnegative");
-                auto within_i64 = LLVMBuildICmp(c.builder, LLVMIntSLE, wide, max_i64, "idx.i64");
-                auto valid = LLVMBuildAnd(c.builder, nonnegative, within_i64, "idx.valid");
-                auto narrowed = LLVMBuildIntCast2(c.builder, wide, c.i64_ty, 1, "idx.narrow");
-                auto invalid = LLVMConstInt(c.i64_ty, 18446744073709551615ULL, 1);
-                idx = LLVMBuildSelect(c.builder, valid, narrowed, invalid, "idx.safe");
+                auto valid = LLVMBuildICmp(c.builder, LLVMIntULE, wide, max_i64, "idx.i64");
+                auto invalid = LLVMConstAllOnes(wide_ty);
+                auto bounded = LLVMBuildSelect(c.builder, valid, wide, invalid, "idx.safe");
+                idx = LLVMBuildIntCast2(c.builder, bounded, c.i64_ty, 1, "idx.narrow");
             } else if (index_kind == rir::TypeKind::I32)
                 idx = LLVMBuildSExt(c.builder, idx, c.i64_ty, "idx.i64");
             LLVMValueRef out_has = LLVMBuildAlloca(c.builder, c.i8_ty, "at.has");
