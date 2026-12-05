@@ -2569,6 +2569,26 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         return v.value();
     }
     if (value.kind == MirValueKind::Error) {
+        // The error tag is the carrier value, but named error fields are
+        // ordinary eager initializers.  Materialize them even when the
+        // caller only observes the fallback/error state; otherwise checked
+        // arithmetic hidden in an unused field disappears.
+        for (i64 i = 0; i < value.field_inits.len; ++i) {
+            auto field = materialize_value(*value.field_inits[i].value,
+                                           mir,
+                                           variant_infos,
+                                           tuple_infos,
+                                           tuple_info_count,
+                                           error_scalar_infos,
+                                           error_variant_infos,
+                                           error_struct_infos,
+                                           user_struct_defs,
+                                           b,
+                                           locals,
+                                           local_count,
+                                           span);
+            if (!field) return core::make_unexpected(field.error());
+        }
         auto v = b.emit_const_i32(static_cast<i32>(value.int_value), {span.line, span.col});
         if (!v) return frontend_error(FrontendError::OutOfMemory, span);
         return v.value();

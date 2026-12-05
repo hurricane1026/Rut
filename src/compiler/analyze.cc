@@ -13253,10 +13253,9 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         out.kind = HirExprKind::ArrayLit;
         out.type = HirTypeKind::Array;
         out.array_len = expr.args.len;
-        // Analyze each element and push into the route's expr pool. Keep the
-        // first element's metadata around so we can (a) enforce element-type
-        // uniformity across the array and (b) intern the element shape.
-        HirExpr first_elem_snapshot{};
+        // Analyze each element and push into the route's expr pool. Integer
+        // literals are adopted only after all elements are known, since a
+        // later non-literal supplies context for every preceding literal.
         u32 first_elem_shape_index = 0xffffffffu;
         for (u32 i = 0; i < expr.args.len; i++) {
             auto elem = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
@@ -13267,19 +13266,40 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             // tuple layout across the array.
             if (elem->type == HirTypeKind::Unknown || elem->may_error || elem->may_nil)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.args[i]->span);
-            // First element defines the array's element type; subsequent
-            // elements must match its shape exactly.
-            if (i > 0 && !same_hir_type_shape(mod, first_elem_snapshot, elem.value()))
-                return frontend_error(FrontendError::UnsupportedSyntax, expr.args[i]->span);
-            if (i == 0) {
-                first_elem_snapshot = elem.value();
-                first_elem_shape_index = elem->shape_index;
-            }
             if (!route->exprs.push(elem.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             if (!out.args.push(&route->exprs[route->exprs.len - 1]))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
         }
+        HirExpr first_elem_snapshot = *out.args[0];
+        HirTypeKind integer_target = HirTypeKind::Unknown;
+        for (i64 i = 0; i < out.args.len; i++) {
+            auto* elem = out.args[i];
+            if (integer_bits(elem->type) && !elem->bare_integer) {
+                if (integer_target == HirTypeKind::Unknown) integer_target = elem->type;
+            }
+        }
+        if (integer_target == HirTypeKind::Unknown && integer_bits(first_elem_snapshot.type)) {
+            integer_target = first_elem_snapshot.type;
+            for (i64 i = 1; i < out.args.len; i++) {
+                auto* elem = out.args[i];
+                if (integer_bits(elem->type) > integer_bits(integer_target))
+                    integer_target = elem->type;
+            }
+        }
+        if (integer_target != HirTypeKind::Unknown) {
+            for (i64 i = 0; i < out.args.len; i++) {
+                if (out.args[i]->bare_integer) adopt_literal(*out.args[i], integer_target);
+            }
+            first_elem_snapshot = *out.args[0];
+        }
+        // All elements must agree after contextual literal adoption. This
+        // also rejects a non-literal width mismatch and out-of-range literal.
+        for (i64 i = 1; i < out.args.len; i++) {
+            if (!same_hir_type_shape(mod, first_elem_snapshot, *out.args[i]))
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.args[i]->span);
+        }
+        first_elem_shape_index = first_elem_snapshot.shape_index;
         // Element's shape_index is the canonical carrier. If the first
         // element didn't have a shape interned (e.g., primitive that bypassed
         // shape interning), intern it now to keep the array shape well-formed.
@@ -15027,7 +15047,8 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
         }
         const auto lhs_state = known_value_state(*lhs, locals, local_count, 0);
-        if (lhs_state == KnownValueState::Nil || lhs_state == KnownValueState::Error) {
+        if ((lhs_state == KnownValueState::Nil || lhs_state == KnownValueState::Error) &&
+            !hir_requires_ordered_evaluation(*lhs)) {
             HirExpr folded = *rhs;
             folded.span = expr.span;
             return folded;
@@ -15167,7 +15188,8 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         }
 
         const auto lhs_state = known_value_state(*lhs, locals, local_count, 0);
-        if (lhs_state == KnownValueState::Nil || lhs_state == KnownValueState::Error) {
+        if ((lhs_state == KnownValueState::Nil || lhs_state == KnownValueState::Error) &&
+            !hir_requires_ordered_evaluation(*lhs)) {
             HirExpr folded = *lhs;
             if (lhs_state == KnownValueState::Error) {
                 if (const HirExpr* err = known_error_expr(*lhs, locals, local_count, 0))
@@ -18959,7 +18981,8 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                     }
                 }
 
-                if (can_use_known_error_shortcut) {
+                if (can_use_known_error_shortcut &&
+                    !hir_requires_ordered_evaluation(subject.value())) {
                     if (selected_arm == nullptr) selected_arm = wildcard_arm;
                     if (selected_arm == nullptr)
                         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
