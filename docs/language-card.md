@@ -806,7 +806,11 @@ route GET "/users" use chain observability { return forward(users, load_balance:
 ```
 
 `before` helpers may gate a route; `after` currently supports Response header
-effects only. Full buffered body/status middleware remains ⏳.
+effects only. A chain-after helper whose lexical body contains checked arithmetic
+or an integer cast in a local initializer is rejected during analysis; this keeps
+evaluation ordering explicit until lexical checked-helper materialization is
+implemented. Ordinary literal/string header expressions remain supported. Full
+buffered body/status middleware remains ⏳.
 
 ## Explicit load balancing at each forward call
 

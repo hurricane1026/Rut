@@ -684,13 +684,8 @@ static FrontendResult<const rir::Type*> rir_type_for_shape(
         if (!ty) return frontend_error(FrontendError::OutOfMemory, span);
         return ty.value();
     }
-    if (type == MirTypeKind::I32) {
-        auto ty = b.make_type(rir::TypeKind::I32);
-        if (!ty) return frontend_error(FrontendError::OutOfMemory, span);
-        return ty.value();
-    }
-    if (type == MirTypeKind::I64) {
-        auto ty = b.make_type(rir::TypeKind::I64);
+    if (integer_bits(type)) {
+        auto ty = b.make_type(integer_kind<rir::TypeKind>(type));
         if (!ty) return frontend_error(FrontendError::OutOfMemory, span);
         return ty.value();
     }
@@ -887,9 +882,8 @@ static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
     if ((type == MirTypeKind::Struct && !struct_slot.try_set(struct_index)) ||
         (type == MirTypeKind::Variant && !variant_slot.try_set(variant_index)))
         return frontend_error(FrontendError::UnsupportedSyntax, span);
-    if (type == MirTypeKind::Bool || type == MirTypeKind::I32 || type == MirTypeKind::I64 ||
-        type == MirTypeKind::Str || type == MirTypeKind::Method || type == MirTypeKind::ByteSize ||
-        type == MirTypeKind::IP) {
+    if (type == MirTypeKind::Bool || integer_bits(type) || type == MirTypeKind::Str ||
+        type == MirTypeKind::Method || type == MirTypeKind::ByteSize || type == MirTypeKind::IP) {
         auto cmp = b.emit_cmp(rir::Opcode::CmpEq, lhs, rhs, {span.line, span.col});
         if (!cmp) return frontend_error(FrontendError::OutOfMemory, span);
         return cmp.value();
@@ -1133,8 +1127,7 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
     if ((type == MirTypeKind::Struct && !struct_slot.try_set(struct_index)) ||
         (type == MirTypeKind::Variant && !variant_slot.try_set(variant_index)))
         return frontend_error(FrontendError::UnsupportedSyntax, span);
-    if (type == MirTypeKind::I32 || type == MirTypeKind::I64 || type == MirTypeKind::Str ||
-        type == MirTypeKind::ByteSize) {
+    if (integer_bits(type) || type == MirTypeKind::Str || type == MirTypeKind::ByteSize) {
         auto op = less_than ? rir::Opcode::CmpLt : rir::Opcode::CmpGt;
         auto cmp = b.emit_cmp(op, lhs, rhs, {span.line, span.col});
         if (!cmp) return frontend_error(FrontendError::OutOfMemory, span);
@@ -1619,6 +1612,10 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                      ? b.emit_const_bytesize(value.int_value, {span.line, span.col})
                  : value.type == MirTypeKind::I64
                      ? b.emit_const_i64(value.int_value, {span.line, span.col})
+                 : value.type != MirTypeKind::I32
+                     ? b.emit_integer(integer_kind<rir::TypeKind>(value.type),
+                                      value.wide_value.value(),
+                                      {span.line, span.col})
                      : b.emit_const_i32(static_cast<i32>(value.int_value), {span.line, span.col});
         if (!v) return frontend_error(FrontendError::OutOfMemory, span);
         return v.value();
@@ -2318,6 +2315,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         const auto type = value.type == MirTypeKind::Bool  ? rir::TypeKind::Bool
                           : value.type == MirTypeKind::I64 ? rir::TypeKind::I64
                           : value.type == MirTypeKind::I32 ? rir::TypeKind::I32
+                          : value.type == MirTypeKind::Int ? rir::TypeKind::Int
                                                            : rir::TypeKind::Str;
         auto result = b.emit_json(static_cast<u32>(value.int_value),
                                   type,
@@ -3565,7 +3563,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!zero) return frontend_error(FrontendError::OutOfMemory, span);
         return zero.value();
     }
-    if (value.kind == MirValueKind::WidenI64 || value.kind == MirValueKind::BytesCount) {
+    if (value.kind == MirValueKind::WidenI64 || value.kind == MirValueKind::IntegerCast ||
+        value.kind == MirValueKind::BytesCount) {
         auto operand = materialize_value(*value.lhs,
                                          mir,
                                          variant_infos,
@@ -3582,6 +3581,10 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!operand) return core::make_unexpected(operand.error());
         auto out = value.kind == MirValueKind::BytesCount
                        ? b.emit_str_length(operand.value(), {span.line, span.col})
+                   : value.kind == MirValueKind::IntegerCast
+                       ? b.emit_integer_cast(integer_kind<rir::TypeKind>(value.type),
+                                             operand.value(),
+                                             {span.line, span.col})
                        : b.emit_sext_i64(operand.value(), {span.line, span.col});
         if (!out) return frontend_error(FrontendError::OutOfMemory, span);
         return out.value();
@@ -3845,9 +3848,10 @@ static FrontendResult<rir::ValueId> materialize_local_init(
         }
         const rir::TypeKind inner_kind = shape.type == MirTypeKind::Bool  ? rir::TypeKind::Bool
                                          : shape.type == MirTypeKind::Str ? rir::TypeKind::Str
-                                         : shape.type == MirTypeKind::I64 ? rir::TypeKind::I64
-                                         : shape.type == MirTypeKind::IP  ? rir::TypeKind::IP
-                                                                          : rir::TypeKind::I32;
+                                         : integer_bits(shape.type)
+                                             ? integer_kind<rir::TypeKind>(shape.type)
+                                         : shape.type == MirTypeKind::IP ? rir::TypeKind::IP
+                                                                         : rir::TypeKind::I32;
         auto inner = b.make_type(inner_kind);
         if (!inner) return frontend_error(FrontendError::OutOfMemory, span);
         return inner.value();
@@ -4064,10 +4068,10 @@ static FrontendResult<rir::ValueId> materialize_local_init(
                                  local_count,
                                  local.span);
 
-    if (local_shape.type != MirTypeKind::Bool && local_shape.type != MirTypeKind::I32 &&
-        local_shape.type != MirTypeKind::I64 && local_shape.type != MirTypeKind::Str &&
-        local_shape.type != MirTypeKind::Variant && local_shape.type != MirTypeKind::Struct &&
-        local_shape.type != MirTypeKind::Collected && local_shape.type != MirTypeKind::IP)
+    if (local_shape.type != MirTypeKind::Bool && !integer_bits(local_shape.type) &&
+        local_shape.type != MirTypeKind::Str && local_shape.type != MirTypeKind::Variant &&
+        local_shape.type != MirTypeKind::Struct && local_shape.type != MirTypeKind::Collected &&
+        local_shape.type != MirTypeKind::IP)
         return frontend_error(FrontendError::UnsupportedSyntax, local.span);
 
     auto inner = make_inner_type(local_shape, local.span);
@@ -4870,45 +4874,47 @@ static bool mir_forward_preflight_lowering_shape_valid(const MirModule& module,
            policy_bundle_valid;
 }
 
-[[nodiscard]] static bool mir_has_http_call(const MirValue& value, i64 depth = 0) {
-    range_int<0, 130> bounded_depth;
-    if (!bounded_depth.try_set(depth) || depth > 128) return true;
-    const auto next_depth = bounded_depth + range_constant<1>();
+template <typename Predicate>
+[[nodiscard]] static bool mir_has_operation(const MirValue& value,
+                                            Predicate includes,
+                                            i64 depth = 0) {
+    if (depth > 128) return true;
     if (value.kind == MirValueKind::BoundValue) return false;
-    if (value.kind == MirValueKind::JsonOp &&
-        (value.int_value == u8(json::Op::HttpCall) ||
-         (value.int_value >= u8(json::Op::NetTcp) && value.int_value <= u8(json::Op::NetClose)) ||
-         value.int_value == u8(json::Op::NetRelease)))
-        return true;
-    if (value.lhs && mir_has_http_call(*value.lhs, next_depth.value())) return true;
-    if (value.rhs && mir_has_http_call(*value.rhs, next_depth.value())) return true;
+    if (includes(value)) return true;
+    if (value.lhs && mir_has_operation(*value.lhs, includes, depth + 1)) return true;
+    if (value.rhs && mir_has_operation(*value.rhs, includes, depth + 1)) return true;
     for (u32 i = 0; i < value.args.len; ++i)
-        if (value.args[i] && mir_has_http_call(*value.args[i], next_depth.value())) return true;
-    for (u32 i = 0; i < value.field_inits.len; ++i)
-        if (value.field_inits[i].value &&
-            mir_has_http_call(*value.field_inits[i].value, next_depth.value()))
-            return true;
+        if (value.args[i] && mir_has_operation(*value.args[i], includes, depth + 1)) return true;
+    for (i64 i = 0; i < value.field_inits.len; ++i) {
+        auto field = value.field_inits[i].value;
+        if (field && mir_has_operation(*field, includes, depth + 1)) return true;
+    }
     return false;
 }
-[[nodiscard]] static bool mir_has_timer_operation(const MirValue& value, i64 depth = 0) {
-    range_int<0, 130> bounded_depth;
-    if (!bounded_depth.try_set(depth) || depth > 128) return true;
-    const auto next_depth = bounded_depth + range_constant<1>();
-    if (value.kind == MirValueKind::BoundValue) return false;
-    if (value.kind == MirValueKind::TimerSchedule ||
-        value.kind == MirValueKind::TimerHandleCancel ||
-        value.kind == MirValueKind::TimerHandleReschedule)
-        return true;
-    if (value.lhs && mir_has_timer_operation(*value.lhs, next_depth.value())) return true;
-    if (value.rhs && mir_has_timer_operation(*value.rhs, next_depth.value())) return true;
-    for (u32 i = 0; i < value.args.len; ++i)
-        if (value.args[i] && mir_has_timer_operation(*value.args[i], next_depth.value()))
-            return true;
-    for (u32 i = 0; i < value.field_inits.len; ++i)
-        if (value.field_inits[i].value &&
-            mir_has_timer_operation(*value.field_inits[i].value, next_depth.value()))
-            return true;
-    return false;
+
+[[nodiscard]] static bool mir_has_http_call(const MirValue& value) {
+    return mir_has_operation(value, [](const MirValue& node) {
+        return node.kind == MirValueKind::JsonOp && (node.int_value == u8(json::Op::HttpCall) ||
+                                                     (node.int_value >= u8(json::Op::NetTcp) &&
+                                                      node.int_value <= u8(json::Op::NetClose)) ||
+                                                     node.int_value == u8(json::Op::NetRelease));
+    });
+}
+
+[[nodiscard]] static bool mir_has_timer_operation(const MirValue& value) {
+    return mir_has_operation(value, [](const MirValue& node) {
+        return node.kind == MirValueKind::TimerSchedule ||
+               node.kind == MirValueKind::TimerHandleCancel ||
+               node.kind == MirValueKind::TimerHandleReschedule;
+    });
+}
+
+[[nodiscard]] static bool mir_has_checked_arithmetic(const MirValue& value) {
+    return mir_has_operation(value, [](const MirValue& node) {
+        return node.kind == MirValueKind::Add || node.kind == MirValueKind::Sub ||
+               node.kind == MirValueKind::Mul || node.kind == MirValueKind::Div ||
+               node.kind == MirValueKind::Mod || node.kind == MirValueKind::IntegerCast;
+    });
 }
 
 static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
@@ -5313,8 +5319,12 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                         return frontend_error(FrontendError::OutOfMemory,
                                               mir.structs[index.index()].span);
                     field_ty = ty.value();
-                } else if (field_shape.type == MirTypeKind::I32) {
-                    field_ty = i32_ty.value();
+                } else if (integer_bits(field_shape.type)) {
+                    auto ty = b.make_type(integer_kind<rir::TypeKind>(field_shape.type));
+                    if (!ty)
+                        return frontend_error(FrontendError::OutOfMemory,
+                                              mir.structs[index.index()].span);
+                    field_ty = ty.value();
                 } else if (field_shape.type == MirTypeKind::Str) {
                     field_ty = str_ty.value();
                 } else if (field_shape.type == MirTypeKind::Variant) {
@@ -6413,11 +6423,17 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             return !has_recovering_or_use(ci) || has_non_recovering_use(ci);
         };
 
-        u32 error_local_count = 0;
-        for (u32 li = 0; li < mir.functions[i].locals.len; li++) {
+        i64 error_local_count = 0;
+        for (i64 li = 0; li < mir.functions[i].locals.len; li++) {
             if (local_needs_error_prelude(mir.functions[i].locals[li])) error_local_count++;
         }
-        const bool has_error_prelude = error_local_count != 0;
+        bool checked_locals = false;
+        for (i64 j = 0; j < mir.functions[i].locals.len; ++j)
+            checked_locals |= mir_has_checked_arithmetic(mir.functions[i].locals[j].init);
+        const bool checked_wait_locals = checked_locals && mir.functions[i].waits.len != 0;
+        const bool lexical_checks =
+            checked_locals && (mir.functions[i].waits.len == 0 || checked_wait_locals);
+        const bool has_error_prelude = error_local_count != 0 && !lexical_checks;
         bool has_action_managed_local = false;
         bool action_managed_local_ref[MirFunction::kMaxLocals]{};
         for (i64 abi = 0; abi < mir.functions[i].blocks.len; ++abi) {
@@ -6454,22 +6470,33 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                   mir.functions[i].span,
                                   lit_str("timer operations require explicit error recovery "
                                           "outside WebSocket callbacks"));
+        const bool persistent_frame_locals =
+            (timer_locals || checked_wait_locals) && mir.functions[i].waits.len != 0;
         const bool persistent_timer_locals = timer_locals && mir.functions[i].waits.len != 0;
-        if (persistent_timer_locals) {
+        i64 frame_slots[MirFunction::kMaxLocals]{};
+        if (persistent_frame_locals) {
+            i64 next_slot = kPersistentLocalSlotBase;
             static_assert(MirFunction::kMaxLocals <= kMaxPersistentScalarLocals);
             for (u32 li = 0; li < mir.functions[i].locals.len; ++li) {
                 const auto& local = mir.functions[i].locals[li];
-                if (local.ref_index >= kMaxPersistentScalarLocals || local.may_nil ||
-                    local.may_error ||
-                    (local.type != MirTypeKind::Bool && local.type != MirTypeKind::I32 &&
-                     local.type != MirTypeKind::I64))
+                const bool scalar = !local.may_nil && !local.may_error &&
+                                    (local.type == MirTypeKind::Bool || integer_bits(local.type));
+                if (timer_locals && (local.ref_index >= kMaxPersistentScalarLocals || !scalar))
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           local.span,
                                           lit_str("timer wait routes preserve only nonoptional "
                                                   "Bool, integer and timer-handle locals"));
+                if (!scalar) continue;
+                const i64 slots = local.type == MirTypeKind::Int ? 2 : 1;
+                if (slots > kMaxJitHandlerSlots - next_slot)
+                    return frontend_error(FrontendError::TooManyItems,
+                                          local.span,
+                                          lit_str("timer wait locals exceed the handler frame"));
+                frame_slots[li] = next_slot;
+                next_slot += slots;
             }
         }
-        const bool lexical_locals = callout_locals || timer_locals;
+        const bool lexical_locals = callout_locals || timer_locals || lexical_checks;
         u32 local_blocks[MirFunction::kMaxLocals]{};
         if (callout_locals) {
             constexpr auto detail = lit_str(
@@ -6517,7 +6544,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
 
         rir::BlockId frame_gate[rir::Function::kMaxResumeBlocks]{};
         rir::BlockId frame_failure{};
-        if (persistent_timer_locals) {
+        if (persistent_frame_locals) {
             if (!mir.functions[i].has_explicit_resume_blocks)
                 return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
             for (u32 ri = 0; ri <= mir.functions[i].waits.len; ++ri) {
@@ -6553,7 +6580,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     out.destroy();
                     return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
                 }
-                resume_blocks[ri] = persistent_timer_locals
+                resume_blocks[ri] = persistent_frame_locals
                                         ? frame_gate[ri]
                                         : block_ids[mir.functions[i].resume_blocks[ri]];
             }
@@ -6572,7 +6599,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
             }
         }
-        if (persistent_timer_locals) {
+        if (persistent_frame_locals) {
             const rir::SourceLoc location{mir.functions[i].span.line, mir.functions[i].span.col};
             b.set_insert_point(fn.value(), frame_failure);
             if (!b.emit_ret_status(503, location))
@@ -6594,14 +6621,14 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         }
         rir::BlockId error_return_block{};
         rir::BlockId error_check_blocks[MirFunction::kMaxLocals]{};
-        if (has_error_prelude) {
+        if (error_local_count != 0) {
             auto error_block = b.create_block(fn.value(), error_return_label());
             if (!error_block) {
                 out.destroy();
                 return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
             }
             error_return_block = error_block.value();
-            for (u32 ei = 1; ei < error_local_count; ei++) {
+            for (i64 ei = 1; has_error_prelude && ei < error_local_count; ei++) {
                 auto check_block = b.create_block(fn.value(), error_check_label());
                 if (!check_block) {
                     out.destroy();
@@ -6661,18 +6688,55 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
 
         rir::ValueId cfg_zero_i32 = rir::kNoValue;
         rir::ValueId cfg_zero_i64 = rir::kNoValue;
+        rir::ValueId cfg_zero_int = rir::kNoValue;
         if (has_cfg_state) {
             const rir::SourceLoc floc{mir.functions[i].span.line, mir.functions[i].span.col};
             auto z32 = b.emit_const_i32(0, floc);
             auto z64 = b.emit_const_i64(0, floc);
-            if (!z32 || !z64) {
+            auto zi = b.emit_integer(rir::TypeKind::Int, 0, floc);
+            if (!z32 || !z64 || !zi) {
                 out.destroy();
                 return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
             }
             cfg_zero_i32 = z32.value();
             cfg_zero_i64 = z64.value();
+            cfg_zero_int = zi.value();
         }
 
+        auto check_local_error = [&](const MirLocal& local,
+                                     rir::BlockId next_block) -> FrontendResult<void> {
+            const auto local_shape = resolved_shape(mir, local);
+            auto* err_info = error_info_for(local_shape,
+                                            local.error_struct_index,
+                                            error_scalar_infos,
+                                            error_variant_infos,
+                                            error_struct_infos);
+            if (!err_info) {
+                out.destroy();
+                return frontend_error(FrontendError::UnsupportedSyntax, local.span);
+            }
+            auto err = b.emit_struct_field(local_vals[local.ref_index],
+                                           error_field_name(),
+                                           err_info->error_opt_type,
+                                           {local.span.line, local.span.col});
+            if (!err) {
+                out.destroy();
+                return frontend_error(FrontendError::OutOfMemory, local.span);
+            }
+            auto no_error = b.emit_opt_is_nil(err.value(), {local.span.line, local.span.col});
+            if (!no_error) {
+                out.destroy();
+                return frontend_error(FrontendError::OutOfMemory, local.span);
+            }
+            if (!b.emit_br(no_error.value(),
+                           next_block,
+                           error_return_block,
+                           {local.span.line, local.span.col})) {
+                out.destroy();
+                return frontend_error(FrontendError::OutOfMemory, local.span);
+            }
+            return {};
+        };
         const rir::BlockId kLocalContinuation = b.cur_block_id;
         if (has_error_prelude) {
             u32 error_index = 0;
@@ -6683,43 +6747,17 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     out.destroy();
                     return frontend_error(FrontendError::UnsupportedSyntax, local.span);
                 }
-                const auto local_shape = resolved_shape(mir, local);
-                auto* err_info = error_info_for(local_shape,
-                                                local.error_struct_index,
-                                                error_scalar_infos,
-                                                error_variant_infos,
-                                                error_struct_infos);
-                if (!err_info) {
-                    out.destroy();
-                    return frontend_error(FrontendError::UnsupportedSyntax, local.span);
-                }
-                auto err = b.emit_struct_field(local_vals[local.ref_index],
-                                               error_field_name(),
-                                               err_info->error_opt_type,
-                                               {local.span.line, local.span.col});
-                if (!err) {
-                    out.destroy();
-                    return frontend_error(FrontendError::OutOfMemory, local.span);
-                }
-                auto no_error = b.emit_opt_is_nil(err.value(), {local.span.line, local.span.col});
-                if (!no_error) {
-                    out.destroy();
-                    return frontend_error(FrontendError::OutOfMemory, local.span);
-                }
                 const rir::BlockId next_block = error_index + 1 < error_local_count
                                                     ? error_check_blocks[error_index]
                                                     : block_ids[0];
-                if (!b.emit_br(no_error.value(),
-                               next_block,
-                               error_return_block,
-                               {local.span.line, local.span.col})) {
-                    out.destroy();
-                    return frontend_error(FrontendError::OutOfMemory, local.span);
-                }
+                auto checked = check_local_error(local, next_block);
+                if (!checked) return checked;
                 error_index++;
                 if (error_index < error_local_count)
                     b.set_insert_point(fn.value(), error_check_blocks[error_index - 1]);
             }
+        }
+        if (error_local_count != 0) {
             b.set_insert_point(fn.value(), error_return_block);
             if (!b.emit_ret_status(500, {mir.functions[i].span.line, mir.functions[i].span.col})) {
                 out.destroy();
@@ -6746,6 +6784,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         rir::ValueId loop_iter_phi[MirFunction::kMaxBlocks]{};
         i64 loop_iter_phi_inst[MirFunction::kMaxBlocks]{};
         bool loop_is_i64[MirFunction::kMaxBlocks]{};
+        bool loop_is_int[MirFunction::kMaxBlocks]{};
         rir::ValueId loop_start_snapshot[MirFunction::kMaxBlocks]{};
         rir::ValueId loop_end_snapshot[MirFunction::kMaxBlocks]{};
         bool loop_bounds_snapshotted[MirFunction::kMaxBlocks]{};
@@ -6976,21 +7015,19 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     }
                 }
             }
-            if (persistent_timer_locals) {
+            if (persistent_frame_locals) {
                 for (u32 li = 0; li < mir.functions[i].locals.len; ++li) {
                     const auto& local = mir.functions[i].locals[li];
-                    const auto kind = local.type == MirTypeKind::Bool  ? rir::TypeKind::Bool
-                                      : local.type == MirTypeKind::I32 ? rir::TypeKind::I32
-                                                                       : rir::TypeKind::I64;
-                    auto restored =
-                        b.emit_ctx_load_scalar(kPersistentLocalSlotBase + local.ref_index,
-                                               kind,
-                                               {local.span.line, local.span.col});
+                    if (frame_slots[li] == 0) continue;
+                    const auto kind = local.type == MirTypeKind::Bool
+                                          ? rir::TypeKind::Bool
+                                          : integer_kind<rir::TypeKind>(local.type);
+                    auto restored = b.emit_ctx_load_scalar(
+                        frame_slots[li], kind, {local.span.line, local.span.col});
                     if (!restored) return frontend_error(FrontendError::OutOfMemory, local.span);
                     local_vals[local.ref_index] = restored.value();
                 }
             }
-
             if (has_cfg_state && bi > 0 && !persistent_timer_locals &&
                 mir.functions[i].blocks[bi].term.kind != MirTerminatorKind::LoopHeader) {
                 auto restored = restore_cfg_state(bi);
@@ -6999,8 +7036,47 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     return core::make_unexpected(restored.error());
                 }
             }
-            if (lexical_locals) {
-                for (u32 li = 0; li < mir.functions[i].locals.len; ++li) {
+            if (persistent_frame_locals && checked_wait_locals && bi != 0) {
+                bool is_resume_block = false;
+                Span current_wait{};
+                for (i64 ri = 1; ri <= mir.functions[i].waits.len; ++ri) {
+                    if (mir.functions[i].resume_blocks[ri] != bi) continue;
+                    is_resume_block = true;
+                    current_wait = mir.functions[i].waits[ri - 1].span;
+                    break;
+                }
+                if (is_resume_block) {
+                    for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
+                        const auto& local = mir.functions[i].locals[li];
+                        const bool declared_before_wait = local.span.start < current_wait.start;
+                        if (frame_slots[li] != 0 || !declared_before_wait ||
+                            mir_has_http_call(local.init) || mir_has_timer_operation(local.init))
+                            continue;
+                        auto val = materialize_local_init(mir.functions[i].locals[li],
+                                                          mir,
+                                                          variant_infos,
+                                                          tuple_infos,
+                                                          &tuple_info_count,
+                                                          error_scalar_infos,
+                                                          error_variant_infos,
+                                                          error_struct_infos,
+                                                          error_struct_def.value(),
+                                                          user_struct_defs,
+                                                          b,
+                                                          local_vals,
+                                                          MirFunction::kMaxLocals,
+                                                          mir.functions[i].name,
+                                                          out.module.name);
+                        if (!val) return core::make_unexpected(val.error());
+                        local_vals[mir.functions[i].locals[li].ref_index] = val.value();
+                    }
+                }
+            }
+            i64 next_local = 0;
+            auto emit_locals_before = [&](i64 start) -> FrontendResult<void> {
+                if (!lexical_locals) return {};
+                for (; next_local < mir.functions[i].locals.len; ++next_local) {
+                    const auto li = next_local;
                     if (local_blocks[li] != bi) continue;
                     bool action_managed = false;
                     for (i64 abi = 0; abi < mir.functions[i].blocks.len && !action_managed; ++abi)
@@ -7011,6 +7087,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                 action_managed = true;
                     if (action_managed) continue;
                     const auto& local = mir.functions[i].locals[li];
+                    if (local.span.start > start) break;
                     auto val = materialize_local_init(local,
                                                       mir,
                                                       variant_infos,
@@ -7031,13 +7108,20 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                         return core::make_unexpected(val.error());
                     }
                     local_vals[local.ref_index] = val.value();
-                    if (persistent_timer_locals &&
-                        !b.emit_ctx_store_scalar(kPersistentLocalSlotBase + local.ref_index,
-                                                 val.value(),
-                                                 {local.span.line, local.span.col}))
+                    if (lexical_checks && error_local_count && local_needs_error_prelude(local)) {
+                        auto next = b.create_block(fn.value(), error_check_label());
+                        if (!next) return frontend_error(FrontendError::OutOfMemory, local.span);
+                        auto checked = check_local_error(local, next.value());
+                        if (!checked) return checked;
+                        b.set_insert_point(fn.value(), next.value());
+                    }
+                    if (persistent_frame_locals && frame_slots[li] != 0 &&
+                        !b.emit_ctx_store_scalar(
+                            frame_slots[li], val.value(), {local.span.line, local.span.col}))
                         return frontend_error(FrontendError::OutOfMemory, local.span);
                 }
-            }
+                return {};
+            };
             if (has_cfg_state && bi > 0 && persistent_timer_locals &&
                 mir.functions[i].blocks[bi].term.kind != MirTerminatorKind::LoopHeader) {
                 auto restored = restore_cfg_state(bi);
@@ -7053,10 +7137,14 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     preds[bi].list[0] != term.latch_block ? preds[bi].list[0] : preds[bi].list[1];
                 for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
                     local_vals[li] = block_end_locals[pre_idx][li];
-                const bool is_i64 =
-                    term.lhs.type == MirTypeKind::I64 || term.rhs.type == MirTypeKind::I64;
+                const bool is_int =
+                    term.lhs.type == MirTypeKind::Int || term.rhs.type == MirTypeKind::Int;
+                const bool is_i64 = !is_int && (term.lhs.type == MirTypeKind::I64 ||
+                                                term.rhs.type == MirTypeKind::I64);
                 const rir::SourceLoc loc{term.span.line, term.span.col};
-                const rir::ValueId zero_val = is_i64 ? cfg_zero_i64 : cfg_zero_i32;
+                const rir::ValueId zero_val = is_int   ? cfg_zero_int
+                                              : is_i64 ? cfg_zero_i64
+                                                       : cfg_zero_i32;
                 auto iter_phi_res = b.emit_phi(
                     zero_val, rir_exit_block[pre_idx], zero_val, block_ids[term.latch_block], loc);
                 if (!iter_phi_res) {
@@ -7066,6 +7154,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 loop_iter_phi[bi] = iter_phi_res.value();
                 loop_iter_phi_inst[bi] = b.cur_block->inst_count - 1;
                 loop_is_i64[bi] = is_i64;
+                loop_is_int[bi] = is_int;
                 for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
                     if (!mir.functions[i].locals[li].is_mutable) continue;
                     const i64 ref = mir.functions[i].locals[li].ref_index;
@@ -7084,11 +7173,12 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     local_vals[ref] = vphi.value();
                 }
                 auto bound_res =
-                    is_i64 ? b.emit_const_i64(rir::kMaxVerifiedLoopBound, loc)
-                           : b.emit_const_i32(
-                                 range_constant<rir::kMaxVerifiedLoopBound>()
-                                     .to<decltype(rir::Instruction::Immediate{}.i32_val)>(),
-                                 loc);
+                    is_int   ? b.emit_integer(rir::TypeKind::Int, rir::kMaxVerifiedLoopBound, loc)
+                    : is_i64 ? b.emit_const_i64(rir::kMaxVerifiedLoopBound, loc)
+                             : b.emit_const_i32(
+                                   range_constant<rir::kMaxVerifiedLoopBound>()
+                                       .to<decltype(rir::Instruction::Immediate{}.i32_val)>(),
+                                   loc);
                 auto cond_bound =
                     bound_res
                         ? b.emit_cmp(
@@ -7119,21 +7209,70 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 }
                 const rir::ValueId start_v = loop_start_snapshot[bi];
                 const rir::ValueId end_v = loop_end_snapshot[bi];
-                auto diff_v = b.emit_arith(rir::Opcode::Sub, end_v, start_v, loc);
-                if (!diff_v) {
-                    out.destroy();
-                    return frontend_error(FrontendError::OutOfMemory, term.span);
-                }
                 const i64 max_span =
                     term.use_cmp ? rir::kMaxVerifiedLoopBound - 1 : rir::kMaxVerifiedLoopBound;
                 auto max_span_v =
                     term.use_cmp
-                        ? (is_i64 ? b.emit_const_i64(max_span, loc)
-                                  : b.emit_const_i32(
-                                        range_constant<rir::kMaxVerifiedLoopBound - 1>()
-                                            .to<decltype(rir::Instruction::Immediate{}.i32_val)>(),
-                                        loc))
+                        ? (is_int ? b.emit_integer(rir::TypeKind::Int, max_span, loc)
+                           : is_i64
+                               ? b.emit_const_i64(max_span, loc)
+                               : b.emit_const_i32(
+                                     range_constant<rir::kMaxVerifiedLoopBound - 1>()
+                                         .to<decltype(rir::Instruction::Immediate{}.i32_val)>(),
+                                     loc))
                         : bound_res;
+                rir::ValueId safe_start = start_v;
+                rir::ValueId safe_end = end_v;
+                if (!unsigned_integer(term.lhs.type)) {
+                    auto neg_start = b.emit_cmp(rir::Opcode::CmpLt, start_v, zero_val, loc);
+                    auto pos_end = b.emit_cmp(rir::Opcode::CmpGe, end_v, zero_val, loc);
+                    auto false_v = b.emit_const_bool(false, loc);
+                    auto true_v = b.emit_const_bool(true, loc);
+                    auto crossing =
+                        neg_start && pos_end
+                            ? b.emit_select(
+                                  neg_start.value(), pos_end.value(), false_v.value(), loc)
+                            : rir::Result<rir::ValueId>{};
+                    auto neg_limit = is_int   ? b.emit_integer(rir::TypeKind::Int, -max_span, loc)
+                                     : is_i64 ? b.emit_const_i64(-max_span, loc)
+                                              : b.emit_const_i32(-max_span, loc);
+                    auto too_negative =
+                        neg_limit ? b.emit_cmp(rir::Opcode::CmpLt, start_v, neg_limit.value(), loc)
+                                  : rir::Result<rir::ValueId>{};
+                    auto too_positive =
+                        max_span_v ? b.emit_cmp(rir::Opcode::CmpGt, end_v, max_span_v.value(), loc)
+                                   : rir::Result<rir::ValueId>{};
+                    auto crossing_large =
+                        too_negative && too_positive
+                            ? b.emit_select(
+                                  too_negative.value(), true_v.value(), too_positive.value(), loc)
+                            : rir::Result<rir::ValueId>{};
+                    auto overflow =
+                        crossing && crossing_large
+                            ? b.emit_select(
+                                  crossing.value(), crossing_large.value(), false_v.value(), loc)
+                            : rir::Result<rir::ValueId>{};
+                    if (!neg_start || !pos_end || !false_v || !true_v || !crossing || !neg_limit ||
+                        !too_negative || !too_positive || !crossing_large || !overflow)
+                        return frontend_error(FrontendError::OutOfMemory, term.span);
+                    auto clamped_start = b.emit_select(overflow.value(), zero_val, start_v, loc);
+                    auto clamped_end =
+                        b.emit_select(overflow.value(), max_span_v.value(), end_v, loc);
+                    if (!clamped_start || !clamped_end)
+                        return frontend_error(FrontendError::OutOfMemory, term.span);
+                    safe_start = clamped_start.value();
+                    safe_end = clamped_end.value();
+                }
+                auto reversed = b.emit_cmp(rir::Opcode::CmpLe, safe_end, safe_start, loc);
+                if (!reversed) return frontend_error(FrontendError::OutOfMemory, term.span);
+                auto nonnegative_end = b.emit_select(reversed.value(), safe_start, safe_end, loc);
+                if (!nonnegative_end) return frontend_error(FrontendError::OutOfMemory, term.span);
+                safe_end = nonnegative_end.value();
+                auto diff_v = b.emit_arith(rir::Opcode::Sub, safe_end, safe_start, loc);
+                if (!diff_v) {
+                    out.destroy();
+                    return frontend_error(FrontendError::OutOfMemory, term.span);
+                }
                 auto too_many =
                     max_span_v
                         ? b.emit_cmp(rir::Opcode::CmpGe, diff_v.value(), max_span_v.value(), loc)
@@ -7154,7 +7293,9 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 }
                 rir::ValueId span_v = safe_span.value();
                 if (term.use_cmp) {
-                    auto one_v = is_i64 ? b.emit_const_i64(1, loc) : b.emit_const_i32(1, loc);
+                    auto one_v = is_int   ? b.emit_integer(rir::TypeKind::Int, 1, loc)
+                                 : is_i64 ? b.emit_const_i64(1, loc)
+                                          : b.emit_const_i32(1, loc);
                     auto sum_v = one_v ? b.emit_arith(rir::Opcode::Add, span_v, one_v.value(), loc)
                                        : rir::Result<rir::ValueId>{};
                     if (!one_v || !sum_v) {
@@ -7171,9 +7312,14 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     trip_v
                         ? b.emit_cmp(rir::Opcode::CmpLt, iter_phi_res.value(), trip_v.value(), loc)
                         : rir::Result<rir::ValueId>{};
+                auto safe_iter =
+                    cond_trip
+                        ? b.emit_select(cond_trip.value(), iter_phi_res.value(), zero_val, loc)
+                        : rir::Result<rir::ValueId>{};
                 auto loop_var_v =
-                    b.emit_arith(rir::Opcode::Add, start_v, iter_phi_res.value(), loc);
-                if (!pos_v || !trip_v || !cond_trip || !loop_var_v ||
+                    safe_iter ? b.emit_arith(rir::Opcode::Add, start_v, safe_iter.value(), loc)
+                              : rir::Result<rir::ValueId>{};
+                if (!pos_v || !trip_v || !cond_trip || !safe_iter || !loop_var_v ||
                     !b.emit_br(cond_trip.value(),
                                edge_target[bi][term.then_block],
                                trip_exit_blk.value(),
@@ -7369,6 +7515,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             }
             for (u32 ei = 0; ei < mir.functions[i].blocks[bi].effects.len; ei++) {
                 const auto& effect = mir.functions[i].blocks[bi].effects[ei];
+                auto ready = emit_locals_before(effect.span.start);
+                if (!ready) return ready;
                 if (effect.value_index >= mir.functions[i].values.len) {
                     out.destroy();
                     return frontend_error(FrontendError::UnsupportedSyntax, effect.span);
@@ -7401,6 +7549,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     b.value_bindings = &binding;
                 }
             }
+            auto ready = emit_locals_before(UINT32_MAX);
+            if (!ready) return ready;
             if (has_cfg_state) {
                 const auto& bterm = mir.functions[i].blocks[bi].term;
                 if (bterm.kind == MirTerminatorKind::Jump &&
@@ -7453,8 +7603,9 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     mir.functions[i].blocks[bterm.then_block].term.latch_block == bi) {
                     const i64 h = bterm.then_block;
                     const rir::SourceLoc loc{bterm.span.line, bterm.span.col};
-                    auto one_c =
-                        loop_is_i64[h] ? b.emit_const_i64(1, loc) : b.emit_const_i32(1, loc);
+                    auto one_c = loop_is_int[h]   ? b.emit_integer(rir::TypeKind::Int, 1, loc)
+                                 : loop_is_i64[h] ? b.emit_const_i64(1, loc)
+                                                  : b.emit_const_i32(1, loc);
                     auto iter_next =
                         one_c ? b.emit_arith(rir::Opcode::Add, loop_iter_phi[h], one_c.value(), loc)
                               : rir::Result<rir::ValueId>{};

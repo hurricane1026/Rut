@@ -3145,6 +3145,11 @@ stabilizes request-derived values across rewrites. Existing HTTP wait/for
 restrictions still apply. Mutations cannot rewrite protected 101 Connection,
 Upgrade or Sec-WebSocket handshake fields after negotiation; they fail before
 publishing the handshake. HTTP response effects never become message captures.
+Chain-after helper analysis currently rejects lexical local initializers containing
+checked arithmetic (`+`, `-`, `*`, `/`, `%`) or integer casts. This is an explicit
+unsupported case rather than a permission to reorder or discard those effects;
+ordinary response-header expressions remain available while ordered lexical
+materialization is developed.
 
 ```swift
 upstream chat at "127.0.0.1:9000"
