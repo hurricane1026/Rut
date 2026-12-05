@@ -2616,6 +2616,35 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             if (!field) return frontend_error(FrontendError::OutOfMemory, span);
             return field.value();
         }
+        if (value.lhs->may_error && value.lhs->error_struct_index != 0xffffffffu &&
+            value.lhs->error_struct_index < mir.structs.len) {
+            const auto* custom = user_struct_defs[value.lhs->error_struct_index];
+            if (custom == nullptr)
+                return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+            i64 field_index = custom->field_count;
+            for (i64 i = 0; i < custom->field_count; ++i) {
+                if (custom->fields()[i].name.eq(value.str_value)) {
+                    field_index = i;
+                    break;
+                }
+            }
+            if (field_index == custom->field_count)
+                return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+            auto payload = b.emit_struct_field(lhs.value(),
+                                               error_payload_field_name(),
+                                               err_info->payload_opt_type,
+                                               {span.line, span.col});
+            if (!payload) return frontend_error(FrontendError::OutOfMemory, span);
+            auto payload_value = b.emit_opt_unwrap(
+                payload.value(), err_info->payload_inner_type, {span.line, span.col});
+            if (!payload_value) return frontend_error(FrontendError::OutOfMemory, span);
+            auto field = b.emit_struct_field(payload_value.value(),
+                                             custom->fields()[field_index].name,
+                                             custom->fields()[field_index].type,
+                                             {span.line, span.col});
+            if (!field) return frontend_error(FrontendError::OutOfMemory, span);
+            return field.value();
+        }
         if (lhs_shape.type == MirTypeKind::Struct && lhs_shape.struct_index < mir.structs.len) {
             const auto& st = mir.structs[lhs_shape.struct_index];
             u32 field_index = st.fields.len;

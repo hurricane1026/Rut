@@ -1178,7 +1178,10 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
     }
     if (expr.kind == HirExprKind::Nil) {
         v.kind = MirValueKind::Nil;
-        v.type = MirTypeKind::Unknown;
+        // Contextualized nils (for example the result of an eager `all`
+        // fold) carry the selected optional element shape through MIR so a
+        // lexical initializer can materialize the correct optional carrier.
+        v.type = mir_type_kind(expr.type);
         return v;
     }
     if (expr.kind == HirExprKind::Error) {
