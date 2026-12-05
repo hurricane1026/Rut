@@ -3841,8 +3841,9 @@ static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
                                                          const HirModule& mod,
                                                          HirRoute* route,
                                                          const HirLocal* locals,
-                                                         u32 local_count,
-                                                         u32 depth);
+                                                         i64 local_count,
+                                                         i64 depth,
+                                                         bool keep_constructor);
 static FrontendResult<void> analyze_guard_fail_body(const AstStatement& stmt,
                                                     HirGuardBody* body,
                                                     HirRoute* route,
@@ -6510,8 +6511,9 @@ static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
                                                          const HirModule& mod,
                                                          HirRoute* route,
                                                          const HirLocal* locals,
-                                                         u32 local_count,
-                                                         u32 depth) {
+                                                         i64 local_count,
+                                                         i64 depth,
+                                                         bool keep_constructor) {
     if (depth > 8) return frontend_error(FrontendError::UnsupportedSyntax, span);
     if (base.kind == HirExprKind::LocalRef) {
         if (base.local_index >= local_count)
@@ -6523,7 +6525,8 @@ static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
                                          route,
                                          locals,
                                          local_count,
-                                         depth + 1);
+                                         depth + 1,
+                                         keep_constructor);
     }
     if (base.kind != HirExprKind::Error)
         return frontend_error(FrontendError::UnsupportedSyntax, span);
@@ -6563,7 +6566,7 @@ static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
         out.type = HirTypeKind::I32;
         out.int_value = base.int_value;
         out.span = span;
-        return retain_constructor(out);
+        return keep_constructor ? retain_constructor(out) : FrontendResult<HirExpr>(out);
     }
     if (field_name.eq({"msg", 3})) {
         HirExpr out{};
@@ -6571,7 +6574,7 @@ static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
         out.type = HirTypeKind::Str;
         out.str_value = base.msg;
         out.span = span;
-        return retain_constructor(out);
+        return keep_constructor ? retain_constructor(out) : FrontendResult<HirExpr>(out);
     }
     if (field_name.eq({"line", 4})) {
         HirExpr out{};
@@ -6579,7 +6582,7 @@ static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
         out.type = HirTypeKind::I32;
         out.int_value = static_cast<i32>(base.span.line);
         out.span = span;
-        return retain_constructor(out);
+        return keep_constructor ? retain_constructor(out) : FrontendResult<HirExpr>(out);
     }
     if (field_name.eq({"file", 4}) || field_name.eq({"func", 4}))
         return frontend_error(FrontendError::UnsupportedSyntax, span);
@@ -6589,10 +6592,14 @@ static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
     const HirExpr* field_init = find_error_field_init(base, field_name);
     if (!field_init) return frontend_error(FrontendError::UnsupportedSyntax, span, field_name);
     HirExpr out = *field_init;
+    if (!keep_constructor) {
+        out.span = span;
+        return out;
+    }
     out.kind = HirExprKind::Field;
     out.span = span;
     out.str_value = field_name;
-    return retain_constructor(out);
+    return keep_constructor ? retain_constructor(out) : FrontendResult<HirExpr>(out);
 }
 
 static bool is_standard_error_field(Str field_name) {
@@ -13019,10 +13026,30 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             return out;
         }
         const auto known_state = known_value_state(base.value(), locals, local_count, 0);
-        if (known_state == KnownValueState::Error && base->kind != HirExprKind::LocalRef &&
+        bool bound_error_has_checked_init = false;
+        if (base->kind == HirExprKind::LocalRef && base->local_index < local_count) {
+            i64 local_index = base->local_index;
+            for (i64 depth = 0; depth <= local_count; ++depth) {
+                const auto& init = locals[local_index].init;
+                if (hir_requires_ordered_evaluation(init)) {
+                    bound_error_has_checked_init = true;
+                    break;
+                }
+                if (init.kind != HirExprKind::LocalRef || init.local_index >= local_count) break;
+                local_index = init.local_index;
+            }
+        }
+        if (known_state == KnownValueState::Error && !bound_error_has_checked_init &&
             !expr.name.eq({"file", 4}) && !expr.name.eq({"func", 4}))
-            return analyze_known_error_field(
-                base.value(), expr.name, expr.span, mod, route, locals, local_count, 0);
+            return analyze_known_error_field(base.value(),
+                                             expr.name,
+                                             expr.span,
+                                             mod,
+                                             route,
+                                             locals,
+                                             local_count,
+                                             0,
+                                             base->kind != HirExprKind::LocalRef);
         if (base->type == HirTypeKind::Struct && !base->may_error) {
             if (base->struct_index >= mod.structs.len)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
