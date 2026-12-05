@@ -159,6 +159,15 @@ route POST "/control" {
     }
     return 204
 }
+route POST "/break" {
+    guard let request = json.parse(req.body) else { return 400 }
+    for i in 0..<3 {
+        let result = httpCall(env("CALLOUT_FIRST"), request, 300)
+        guard result != nil else { return 503 }
+        guard i != 0 else { break }
+    }
+    return 204
+}
 route POST "/failure" {
     guard let request = json.parse(req.body) else { return 400 }
     let result = httpCall(env("CALLOUT_FIRST"), request, 300)
@@ -391,6 +400,9 @@ route POST "/param/:id" {
                 before = len(received)
                 assert request('/control')[0] == 204
                 assert len(received) == before + 3, received
+                before = len(received)
+                assert request('/break')[0] == 204
+                assert len(received) == before + 1, received
                 before = len(received)
                 assert request('/failure', mode='deny')[0] == 403
                 assert len(received) == before + 1, received
