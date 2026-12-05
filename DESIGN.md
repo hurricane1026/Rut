@@ -11328,9 +11328,14 @@ resumes at the pending call site and loads previously evaluated values; it does
 not rerun the route prelude. Compiler lowering retains lexical guard order for
 locals and lowers selected callout branches as control flow. Phi inputs are
 stored at incoming edges. This preserves request views across H2's initial
-stack-built request and subsequent synthesized-buffer parking. Explicit event
-waits, specialized authentication prefixes and non-HTTP callbacks remain outside
-this first profile. Separate verifier and codegen checks enforce that boundary.
+stack-built request and subsequent synthesized-buffer parking. Bounded runtime
+range loops may make sequential calls with current loop-carried values; each
+request has at most 16 semantic dynamic HTTP invocations, while pending repolls
+do not consume another invocation. The seventeenth invocation returns the
+existing capacity result without starting a worker operation. Explicit event
+waits, specialized authentication prefixes and non-HTTP callbacks remain
+outside this first profile. Separate verifier and codegen checks enforce that
+boundary.
 
 Each requiring shard owns a fixed-capacity HTTPS worker through the existing
 asynchronous-service lifecycle host. Cold worker storage is allocated from the

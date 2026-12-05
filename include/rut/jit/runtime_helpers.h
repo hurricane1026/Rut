@@ -82,6 +82,7 @@ rut::i32 rut_helper_net_error(void* connection);
                                             const char* request,
                                             rut::i64 request_len,
                                             rut::u32 timeout,
+                                            void* call_frame,
                                             rut::u8* has,
                                             const char** out,
                                             rut::i64* length);

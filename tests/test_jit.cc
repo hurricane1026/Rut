@@ -10013,6 +10013,50 @@ TEST(helpers, http_call_frame_reanchors_only_request_backed_route_params) {
     pool.destroy();
 }
 
+TEST(helpers, http_call_budget_caps_semantic_invocations_per_request) {
+    SlicePool pool;
+    REQUIRE(pool.init(64));
+    Connection conn;
+    conn.json_arena.backend.pool = &pool;
+    HttpCallFrameHeader frame{};
+    u8 present = 0;
+    const char* output = nullptr;
+    i64 length = 0;
+    for (u32 i = 0; i < 16; ++i) {
+        CHECK_EQ(rut_helper_http_call(&conn,
+                                      "invalid",
+                                      7,
+                                      "{\"method\":\"GET\"}",
+                                      16,
+                                      100,
+                                      &frame,
+                                      &present,
+                                      &output,
+                                      &length),
+                 0u);
+        CHECK(present);
+        CHECK_EQ(frame.http_calls_started, i + 1);
+        CHECK_EQ(frame.http_call_active, 0u);
+    }
+    CHECK_EQ(rut_helper_http_call(&conn,
+                                  "invalid",
+                                  7,
+                                  "{\"method\":\"GET\"}",
+                                  16,
+                                  100,
+                                  &frame,
+                                  &present,
+                                  &output,
+                                  &length),
+             0u);
+    CHECK(present);
+    CHECK_EQ(frame.http_calls_started, 16u);
+    CHECK_EQ(frame.http_call_active, 0u);
+    CHECK((Str{output, length}.eq(lit_str("{\"ok\":false,\"status\":0,\"error\":\"capacity\"}"))));
+    conn.json_arena.destroy();
+    pool.destroy();
+}
+
 TEST(helpers, req_cookie_from_request_bytes) {
     static const char req[] =
         "GET / HTTP/1.1\r\n"
@@ -35630,8 +35674,9 @@ TEST(helpers, net_and_http_call_reject_invalid_wide_spans_before_publication) {
     present = 1;
     output = reinterpret_cast<const char*>(1);
     length = INT64_MAX;
-    CHECK_EQ(rut_helper_http_call(&conn, "x", INT64_MIN, "x", 1, 1, &present, &output, &length),
-             0u);
+    CHECK_EQ(
+        rut_helper_http_call(&conn, "x", INT64_MIN, "x", 1, 1, nullptr, &present, &output, &length),
+        0u);
     CHECK_EQ(present, 0u);
     CHECK(output == nullptr);
     CHECK_EQ(length, 0);

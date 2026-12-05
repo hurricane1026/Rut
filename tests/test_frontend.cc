@@ -52563,6 +52563,33 @@ TEST(frontend, configurable_ast_limits_and_var_range_loops) {
     rir.destroy();
 }
 
+TEST(frontend, range_loop_http_call_preserves_loop_carrier) {
+    const char* source = R"(
+        route GET "/" {
+            guard let request = json.parse("{\"method\":\"GET\"}") else { return 400 }
+            var completed = 0
+            for i in 0..<2 {
+                let pending = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100)
+                guard let reply = pending else { continue }
+                completed = completed + i
+            }
+            if completed == 1 { return 200 } else { return 500 }
+        }
+    )";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
 TEST(frontend, configured_upstream_backend_limit_cannot_exceed_ast_storage) {
     std::string source = "upstream api { backends: [";
     for (int i = 0; i < 9; ++i) {

@@ -3,6 +3,7 @@
 func callAuth(_ request: Json) -> Json {
     httpCall(env("CALL_AUTH"), request, 1000)
 }
+
 func field(_ reply: Json, _ path: str) -> str {
     guard let value = json.get(reply, path) else { nil }
     json.string(value)
@@ -25,4 +26,18 @@ route POST "/authorize-and-audit" {
     let auditResult = httpCall(env("CALL_AUDIT"), auditRequest, 1000)
     guard let audit = auditResult else { return 503 }
     if succeeded(audit) { return 204 } else { return 502 }
+}
+
+// A bounded runtime range may make sequential callouts. The loop index and
+// current locals are reevaluated on each continuation; a completed response
+// can update the payload used by the next iteration.
+route POST "/bounded-audit" {
+    guard let request = json.parse(req.body) else { return 400 }
+    var payload = request
+    for i in 0..<2 {
+        let result = httpCall(env("CALL_AUDIT"), payload, 1000)
+        guard let reply = result else { return 503 }
+        payload = json.set(payload, "/body", json.get(reply, "/body").or(payload)).or(payload)
+    }
+    return 204
 }
