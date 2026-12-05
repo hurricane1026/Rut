@@ -629,13 +629,13 @@ extern "C" i32 rut_helper_net_error(void* connection) {
     return net_error_for_request(connection);
 }
 
-extern "C" [[nodiscard]] u64 rut_helper_http_call(void* connection,
+extern "C" [[nodiscard]] u64 rut_helper_http_call(ConnectionBase* connection,
                                                   const char* policy,
                                                   i64 policy_len,
                                                   const char* request,
                                                   i64 request_len,
-                                                  u32 timeout,
-                                                  void* call_frame,
+                                                  JitHttpCallTimeoutMs timeout,
+                                                  HttpCallFrameHeader* frame,
                                                   u8* has,
                                                   const char** out,
                                                   i64* length) {
@@ -645,31 +645,22 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(void* connection,
     if (!connection || policy_len < 0 || request_len < 0 || (policy_len != 0 && !policy) ||
         (request_len != 0 && !request))
         return 0;
-    auto* frame = static_cast<HttpCallFrameHeader*>(call_frame);
+    HttpCallReply reply;
+    bool budget_exhausted = false;
     if (frame != nullptr && frame->http_call_active == 0) {
         if (frame->http_calls_started >= 16) {
-            const Str result = lit_str("{\"ok\":false,\"status\":0,\"error\":\"capacity\"}");
-            auto& arena = static_cast<ConnectionBase*>(connection)->json_arena;
-            range_int<0, 262145> result_size;
-            if (!result_size.try_set(result.len.value()) || !arena.backend.pool ||
-                (!arena.current && !arena.init(arena.backend.pool)) ||
-                arena.space_used() > (range_int<262144, 262145>{} - result_size).to_u64())
-                return 0;
-            void* raw_storage = arena.alloc(result_size);
-            if (!raw_storage) return 0;
-            __builtin_memcpy(raw_storage, result.ptr, result_size.to_u64());
-            *has = 1;
-            *out = static_cast<const char*>(raw_storage);
-            *length = result.len.value();
-            return 0;
+            reply.status = -3;
+            budget_exhausted = true;
+        } else {
+            frame->http_calls_started++;
+            frame->http_call_active = 1;
         }
-        frame->http_calls_started++;
-        frame->http_call_active = 1;
     }
-    HttpsEndpoint endpoint;
-    HttpCallReply reply;
-    if (http_call_policy({policy, policy_len}, endpoint))
-        reply = http_call_for_request(connection, endpoint, {request, request_len}, timeout);
+    if (!budget_exhausted) {
+        HttpsEndpoint endpoint;
+        if (http_call_policy({policy, policy_len}, endpoint))
+            reply = http_call_for_request(connection, endpoint, {request, request_len}, timeout);
+    }
     if (reply.status == static_cast<i32>(0x80000000u))
         return (u64{reply.retry_ms} << 32) | 0x80000000u;
     Str result{reply.document, reply.length};
@@ -681,7 +672,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(void* connection,
                      ? lit_str("{\"ok\":false,\"status\":0,\"error\":\"invalidRequest\"}")
                      : lit_str("{\"ok\":false,\"status\":0,\"error\":\"transport\"}");
     }
-    auto& arena = static_cast<ConnectionBase*>(connection)->json_arena;
+    auto& arena = connection->json_arena;
     range_int<0, 262145> result_size;
     if (!result_size.try_set(result.len.value()) || !arena.backend.pool ||
         (!arena.current && !arena.init(arena.backend.pool)) ||
@@ -689,7 +680,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(void* connection,
         if (frame) frame->http_call_active = 0;
         return 0;
     }
-    void* raw_storage = arena.alloc(result_size.to<u32>());
+    void* raw_storage = arena.alloc(result_size);
     if (!raw_storage) {
         if (frame) frame->http_call_active = 0;
         return 0;

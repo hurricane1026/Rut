@@ -6,6 +6,8 @@ namespace rut {
 template <typename Backend>
 struct Arena;
 struct SlicePoolBackend;
+struct ConnectionBase;
+struct HttpCallFrameHeader;
 using SliceArena = Arena<SlicePoolBackend>;
 // Generated and native HTTP handler/helper calls carry request length as LLVM i32.
 using JitIpv4Address = u32;        // RUT_32BIT: PROTOCOL IPv4 network-order address.
@@ -17,6 +19,7 @@ using JitJsonCount = i32;          // RUT_32BIT: ABI generated WebSocket JSON co
 using JitJsonPathLength = u32;     // RUT_32BIT: ABI generated WebSocket JSON path i32 length.
 using JitJsonOperandLength = u32;  // RUT_32BIT: ABI generated WebSocket JSON value i32 length.
 using JitRequestLength = u32;      // RUT_32BIT: ABI generated HTTP handler request-length argument.
+using JitHttpCallTimeoutMs = u32;  // RUT_32BIT: ABI generated HTTP-call timeout argument.
 using JitRoutingSelector = i32;    // RUT_32BIT: ABI generated routing-selector i32 argument.
 using JitJwtTtlSeconds = i32;      // RUT_32BIT: ABI generated JWT TTL i32 argument.
 using JitHeaderCount = i32;        // RUT_32BIT: ABI generated header-count i32 return.
@@ -76,13 +79,13 @@ extern "C" {
                                            const char** out,
                                            rut::i64* length);
 rut::i32 rut_helper_net_error(void* connection);
-[[nodiscard]] rut::u64 rut_helper_http_call(void* conn,
+[[nodiscard]] rut::u64 rut_helper_http_call(rut::ConnectionBase* conn,
                                             const char* policy,
                                             rut::i64 policy_len,
                                             const char* request,
                                             rut::i64 request_len,
-                                            rut::u32 timeout,
-                                            void* call_frame,
+                                            rut::JitHttpCallTimeoutMs timeout,
+                                            rut::HttpCallFrameHeader* call_frame,
                                             rut::u8* has,
                                             const char** out,
                                             rut::i64* length);
