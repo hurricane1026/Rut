@@ -50942,10 +50942,10 @@ TEST(frontend, mir_materializes_tuple_destructuring_carrier_once) {
         REQUIRE(mir);
         FrontendRirModule rir{};
         REQUIRE(lower_to_rir(mir.value(), rir));
-        u32 clock_reads = 0;
+        i64 clock_reads = 0;
         const auto& fn = rir.module.functions[0];
-        for (u32 bi = 0; bi < fn.block_count; bi++) {
-            for (u32 ii = 0; ii < fn.blocks[bi].inst_count; ii++) {
+        for (i64 bi = 0; bi < fn.block_count; bi++) {
+            for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ii++) {
                 if (fn.blocks[bi].insts[ii].op == rir::Opcode::TimeNowMicros) clock_reads++;
             }
         }
