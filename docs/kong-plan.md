@@ -49,7 +49,7 @@ guards/loop control、#1392 FNV builtins 也已合并。它们不等于 M1 或�
 
 剩余需补齐的正交底座原语分为 5 组：
 
-1. **异步出站能力的剩余缺口**：顺序、固定端点的 `httpCall` 已接入 codegen/runtime；仍需补齐有界响应消费、独立配额的非阻塞 `fire`，以及解除 `wait` 路由对 `Cache`/`uuid()`/`hash`/`chain after` 的互斥。
+1. **异步出站能力的剩余缺口**：顺序、固定端点的 `httpCall` 已接入 codegen/runtime，status/headers/body/JSON 已可按现有边界消费；仍需补齐有界循环内的顺序组合与每请求动态 HTTP budget（S2.1a）、独立配额的非阻塞 `fire`，以及解除 `wait` 路由对 `Cache`/`uuid()`/`hash`/`chain after` 的互斥。
 2. **Stream-owned `Response` 与流式体处理**：`forward(..., buffered: true)` 返回与 `response()` 统一的可读写响应对象；`chain after` 支持读取/改写状态码与有界响应体（含 `wait`/`for` 路由）；按**实际接收字节**限制请求体（chunked/H2 DATA）；有界 `gzip`/`brotli`；SSE/LLM Token 流式分块钩子与 WS 帧改写。
 3. **补齐标量/时间/密码/网络原语**：S1.2 已完成 `IpInCidr`、handler 局部 `var`/有界范围循环、墙钟 `time.nowUnix()` 与 `randomBytes(n)`；仍需 `aesGcm`、`jwtSign`、RSA-OAEP、通用运行时动态地址 `tcp()`/`udp()`（突破 [net-clients.md](net-clients.md) 固定端点限制）。
 4. **最小精确状态表**：严格不丢失的 `Hash<K, V>`（满即显式报错）、`LRU<K, V>`（TTL + 回源合并）、连接托管 `Gauge`（断连自动单次释放）、`Set<CIDR>`（LPM）。#1387 的可配置 JSON/AST 限制已合并；剩余的 callout header/body、wire、envelope 与 inbound snapshot/value-frame 边界是各协议的独立容量约束，不作为一个未实现的全局配置项追踪。
