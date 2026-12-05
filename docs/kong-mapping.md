@@ -29,7 +29,7 @@ S1.3 的相关 PR 已合并；本表只记录当前 main 已验证的边界，�
 | K001 | REST API 统一入口、HTTP/HTTPS 反向代理 | 部分支持 | H1/H2 下游、固定端点 H1 HTTPS 转发、`forward(up, load_balance:)`、连接池 | 缺 TLS 连接复用/动态身份与可选 `host:` 索引（`P5`） | S3.2 |
 | K002 | HTTP/2、gRPC 服务入口 | 已支持 | [examples/grpc.rut](../examples/grpc.rut)、`callbacks_grpc.h`（h2c/TLS/mTLS 上游 + deadline + 指标） | 非透传的请求/响应体改写需 `P2` | S2.3 |
 | K003 | 浏览器 gRPC-Web | 缺失 | 仅 H2 原生透传 | `P2`（帧/trailer 改写）+ `.rut` 模块 | S4.1 |
-| K004 | HTTP/JSON 到 gRPC 转码 | 部分支持 | 有界 JSON（≤8KB）与原生 gRPC；可组合固定出站调用 | 缺响应体编排、循环与可配置 JSON 上限（`P1`–`P4`）+ `.rut` 模块 | S4.1 |
+| K004 | HTTP/JSON 到 gRPC 转码 | 部分支持 | 有界且可配置边界的 JSON 与原生 gRPC；可组合固定出站调用、handler-local `var` 与有界循环 | 缺响应体编排与完整 `.rut` 转码模块（`P1`–`P3`） | S4.1 |
 | K005 | WebSocket 长连接代理 | 已支持 | `websocket(up)` 透传与 [websocket-terminate.md](websocket-terminate.md) | 高阶帧改写见 K006 | — |
 | K006 | WebSocket 逐消息大小限制与内容校验 | 部分支持 | 分片检查（`WsForward`/`WsClose`/`WsMessageField`）与 `message.forward(text)`、`message.forward(bytes)` 消息级替换 | 缺主动帧注入与大消息流式校验（`P2`） | S4.1 |
 | K007 | SSE、流式接口 | 部分支持 | 透明 `forward` 可流式透传 | 缺流式分块钩子、背压与取消控制（`P2`） | S4.1 |
@@ -44,7 +44,7 @@ S1.3 的相关 PR 已合并；本表只记录当前 main 已验证的边界，�
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
 | K013 | Host 多域名、路径、请求方法路由 | 部分支持 | `@host("...") route`、ART 分段前缀、`:param`、方法匹配、`RouteTable::lookup` 精确/通配/全局回退 | 缺可选 `host:` 字段迁移与完整兼容优先序 | S3.2 |
-| K014 | 请求头、查询条件与表达式路由 | 部分支持 | handler 内可用 `if`/`guard`/`match` 读头/query/多值集合（`ReqHeaderAll`/`ReqQueryAll`） | 缺循环/复杂规则完备度（`P3`） | S1.2 |
+| K014 | 请求头、查询条件与表达式路由 | 部分支持 | handler 内可用 `if`/`guard`/`match`、已合并 indexed/multi-value header/query reads 与有界循环 | 缺生产级复杂规则集合/容量与组合审计（`P3`/`P4`） | S1.3 / S3.1 |
 | K015 | API 多版本共存 | 部分支持 | 扁平路径前缀路由 + `ReqSetPath` | 缺生产级路由容量扩展（`P4`） | S1.2 |
 | K016 | URL 前缀剥离、Host/URI 重写 | 部分支持 | `ReqSetPath`、`ReqSetOwnedHeader`、`StrTrimPrefix`/`StrRegexReplace` | 缺动态 `req.setMethod`/查询串整体重写缺口审计 | S1.2 |
 | K017 | 多实例与加权负载均衡 | 部分支持 | `.roundRobin`/`.leastRequests`、静态权重与禁用目标（[kong-upstream-weights.md](kong-upstream-weights.md)） | 缺可编程 `forward(backend: idx)`（`P5`）+ 解除后端数量上限（`P4`） | S1.2 / S3.2 |
@@ -88,11 +88,11 @@ S1.3 的相关 PR 已合并；本表只记录当前 main 已验证的边界，�
 | K045 | Consumer 访问限制与 ACL | 部分支持 | 静态 Consumer/Group 与 `jwtHasGroup` | 同 K034，需动态注册表（`P4`） | S3.1 |
 | K046 | CSRF | 缺失 | `randomBytes(n)` 已合并（[#1383](https://github.com/hurricane1026/Rut/pull/1383)），`hmac` 与 `constantTimeEqual` 已支持 | 缺 `P4`（精确状态）+ `.rut` CSRF 模块 | S3.1 |
 | K047 | 请求体大小限制 | 部分支持 | `req.contentLength` 比较与固定 body 缓冲限制 | 缺按**实际接收字节**限流（含 chunked/H2 DATA，`P2`） | S2.3 |
-| K048 | 请求字段与结构校验 | 部分支持 | `JsonOp`、`StrRegexMatch` | `P3`（有界循环）+ `P4`（放宽 JSON 上限）+ `.rut` 模块 | S1.2 / S2.3 |
-| K049 | OpenAPI 请求校验 | 缺失 | 无 | `P3` + `P4`（解除 JSON 8KB 上限）+ `.rut` 模块 | S1.2 / S2.3 |
-| K050 | OpenAPI 响应校验 | 缺失 | 无 | 同 K049 + `P2`（stream-owned `Response` 读取体） | S2.3 |
-| K051 | JSON/XML 结构、深度与大小防护 | 部分支持 | JSON 解析已内置 ≤8KB / ≤2048 节点 / ≤64 深度防护 | XML 有界解析（`P3`）与可配 JSON 上限（`P4`） | S1.2 / S3.3 |
-| K052 | 注入攻击与 Bot 防护 | 部分支持 | Vectorscan 正则、`StrRegexMatch`、`StrTransform` | 缺规则集遍历（`P3`）+ `.rut` 规则模块 | S1.2 |
+| K048 | 请求字段与结构校验 | 部分支持 | `JsonOp`、`StrRegexMatch`、有界循环与可配置 JSON/AST limits | 缺完整 `.rut` schema/结构校验模块及 XML 边界（`P3`） | S2.3 |
+| K049 | OpenAPI 请求校验 | 缺失 | 无 OpenAPI schema validator；底座 JSON/循环原语已存在 | `P3` `.rut` validator 模块与负面/容量测试 | S2.3 |
+| K050 | OpenAPI 响应校验 | 缺失 | 无 OpenAPI response validator；固定 `httpCall` 可消费 bounded response | `P2` stream-owned Response 与 `P3` `.rut` validator 模块 | S2.3 |
+| K051 | JSON/XML 结构、深度与大小防护 | 部分支持 | JSON 解析有可配置的字节/节点/深度边界与失败语义 | XML 有界解析（`P3`）及各协议独立 envelope/body 边界 | S3.3 |
+| K052 | 注入攻击与 Bot 防护 | 部分支持 | Vectorscan 正则、`StrRegexMatch`、`StrTransform` 与已合并有界循环 | 缺规则集/策略模块与生产容量审计（`P3`） | S3.1 |
 | K053 | WAF/WAAP/API 安全集成 | 缺失 | 无 | `P1`（`httpCall`）+ `P2`（体读取）+ `.rut` 连接器 | S2.3 |
 | K054 | Webhook 签名规范验证 | 部分支持 | GitHub Webhook、`StandardWebhookValid`、`SignedRequestValid`、`webhook-durable-replay-auth.rut` 持久 claim profiles | 缺自动 failover、stale-replica fencing 等强一致保证 | S3.1 |
 | K055 | TLS 证书、自动签发/轮换、OCSP、握手与证书元数据 | 部分支持 | 已有下游客户端证书指纹与上游主动探活 SNI/TLS | 缺下游 SNI 多证书、OCSP、ACME 与热重载（`P5`） | S3.2 / S4.2 |
@@ -119,10 +119,10 @@ S1.3 的相关 PR 已合并；本表只记录当前 main 已验证的边界，�
 |---|---|---|---|---|---|
 | K067 | 请求头、查询参数增删改；Host、URI、方法重写 | 部分支持 | `ReqSetOwnedHeader`/`ReqAddOwnedHeader`/`ReqRemoveHeader`/`ReqSetPath`/`ReqSetBody`；`set_path` 可替换完整 origin-form target（含 query） | 缺结构化 query helpers 与 `req.setMethod` | S1.2 |
 | K068 | 响应头、状态码、响应体修改 | 部分支持 | `chain after` 与直连 `response()` 支持头改写 | 缺 `forward(buffered: true)`、改状态码与改响应体（`P2`） | S2.3 |
-| K069 | JSON/XML 等结构转换 | 部分支持 | JSON 读写已支持（≤8KB） | 缺 `P2`（响应体读写）+ `P4`（放宽 JSON 上限）+ XML（`P3`） | S2.3 |
-| K070 | 复杂 JSON 处理（jq 类） | 部分支持 | `JsonOp` 基础操作 | 缺 `P3`（循环）+ `P2`（响应体绑定）+ `.rut` 变换函数 | S2.3 |
+| K069 | JSON/XML 等结构转换 | 部分支持 | JSON 读写与可配置边界已支持 | 缺 `P2`（响应体读写）+ XML（`P3`） | S2.3 |
+| K070 | 复杂 JSON 处理（jq 类） | 部分支持 | `JsonOp` 基础操作与已合并有界循环 | 缺 `P2`（响应体绑定）+ `.rut` 变换函数与 schema 语义 | S2.3 |
 | K071 | 自定义网关错误、维护页、固定响应 | 部分支持 | `response(status, body:)` 与严格本地响应策略 | 缺拦截上游 4xx/5xx 并替换为自定义体（`P2`） | S2.3 |
-| K072 | URL 重定向与 HTTP 跳转 HTTPS | 部分支持 | `return redirect({...})`（仅 H1 明文静态） | 缺动态目标构造与 H2 支持（`P2`） | S2.3 |
+| K072 | URL 重定向与 HTTP 跳转 HTTPS | 部分支持 | H1 cleartext `return redirect({...})` serialization 支持 `authority: .requestHost`、`port: .actualListener`、`query: .preserveRaw`，并有 inline/forward sibling 覆盖 | 缺任意表达式目标、HTTPS upgrade policy 与 H2 redirect coverage（`P2`） | S2.3 |
 | K073 | REST/GraphQL 适配 | 缺失 | 无 | `P1` + `P2` + `P3` + `.rut` 模块 | S4.1 |
 | K074 | 批量 HTTP 请求及响应汇总 | 缺失 | 当前仅有固定端点、顺序 `httpCall`；parallel fanout/handles 未实现 | `P1`（`submit`/`wait` 扇出）+ `.rut` 模块 | S2.1 |
 | K075 | 外部 API Callout、结果参与后续处理 | 部分支持 | 固定端点 `httpCall(policy, request, timeoutMs)` 已由 codegen/runtime 实现并有 `test_http_call.py` 双后端覆盖；可顺序消费 bounded response | 缺通用异步 response handles、fanout/submit/wait-any、取消与配额组合 | S2.1a / S2.1 |
