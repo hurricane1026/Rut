@@ -551,7 +551,8 @@ struct Builder {
         if (!name.ptr || name.len == 0) return err(RirError::InvalidState);
         for (i64 i = 0; i < name.len.value(); ++i)
             if (!is_http_tchar(byte_value(name.ptr[i]))) return err(RirError::InvalidState);
-        if (!val_has_type(index, TypeKind::I32) && !val_has_type(index, TypeKind::I64))
+        if (!val_has_type(index, TypeKind::I32) && !val_has_type(index, TypeKind::I64) &&
+            !val_has_type(index, TypeKind::Int))
             return err(RirError::InvalidState);
         auto* inner = TRY(make_type(TypeKind::Str));
         auto* ty = TRY(make_type(TypeKind::Optional, inner));
@@ -572,7 +573,8 @@ struct Builder {
 
     [[nodiscard]] Result<ValueId> emit_req_query_at(Str name, ValueId index, SourceLoc loc = {}) {
         if (!http_query_name_valid(name)) return err(RirError::InvalidState);
-        if (!val_has_type(index, TypeKind::I32) && !val_has_type(index, TypeKind::I64))
+        if (!val_has_type(index, TypeKind::I32) && !val_has_type(index, TypeKind::I64) &&
+            !val_has_type(index, TypeKind::Int))
             return err(RirError::InvalidState);
         auto* inner = TRY(make_type(TypeKind::Str));
         auto* ty = TRY(make_type(TypeKind::Optional, inner));

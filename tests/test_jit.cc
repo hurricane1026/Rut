@@ -37535,9 +37535,15 @@ TEST(jit, request_indexed_header_and_query_reads_execute_at_both_opt_levels) {
             let h0 = req.headerAt("X-Tag", 0).or("missing")
             let h1 = req.headerAt("X-Tag", 1).or("missing")
             let h_oob = req.headerAt("X-Tag", 2).or("oob")
+            let inferred = 1
+            let h_inferred = req.headerAt("X-Tag", inferred).or("oob")
             let idx = parseInt(req.query("idx").or("0")).or(0)
             let qv = req.queryAt("tag", idx).or("oob")
-            if hc == 2 && qc == 2 && h0 == "one" && h1 == "two" && h_oob == "oob" && qv == "b" {
+            let q_inferred = req.queryAt("tag", inferred).or("oob")
+            let q_wide = req.queryAt("tag", 2147483648).or("wide-oob")
+            if hc == 2 && qc == 2 && h0 == "one" && h1 == "two" && h_oob == "oob" &&
+                h_inferred == "two" && qv == "b" && q_inferred == "b" &&
+                q_wide == "wide-oob" {
                 return 200
             } else {
                 return 403

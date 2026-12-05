@@ -1734,7 +1734,20 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.make_global_str(name, is_query ? "qry.at.name" : "hdr.at.name");
             LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.value(), 0);
             LLVMValueRef idx = c.get_value(inst.operands[0]);
-            if (c.cur_fn->values[inst.operands[0].id].type->kind == rir::TypeKind::I32)
+            const auto index_kind = c.cur_fn->values[inst.operands[0].id].type->kind;
+            if (index_kind == rir::TypeKind::Int) {
+                auto wide_ty = LLVMInt128TypeInContext(c.llvm_ctx);
+                auto max_i64 = LLVMConstInt(wide_ty, 9223372036854775807ULL, 0);
+                auto zero = LLVMConstNull(wide_ty);
+                auto wide = idx;
+                auto nonnegative =
+                    LLVMBuildICmp(c.builder, LLVMIntSGE, wide, zero, "idx.nonnegative");
+                auto within_i64 = LLVMBuildICmp(c.builder, LLVMIntSLE, wide, max_i64, "idx.i64");
+                auto valid = LLVMBuildAnd(c.builder, nonnegative, within_i64, "idx.valid");
+                auto narrowed = LLVMBuildIntCast2(c.builder, wide, c.i64_ty, 1, "idx.narrow");
+                auto invalid = LLVMConstInt(c.i64_ty, 18446744073709551615ULL, 1);
+                idx = LLVMBuildSelect(c.builder, valid, narrowed, invalid, "idx.safe");
+            } else if (index_kind == rir::TypeKind::I32)
                 idx = LLVMBuildSExt(c.builder, idx, c.i64_ty, "idx.i64");
             LLVMValueRef out_has = LLVMBuildAlloca(c.builder, c.i8_ty, "at.has");
             LLVMValueRef out_ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "at.ptr");

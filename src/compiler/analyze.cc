@@ -3836,14 +3836,14 @@ static void patch_named_error_variant(
     u32 variant_index,
     const FixedVec<RouteNamedErrorCase, HirVariant::kMaxCases>& cases);
 [[nodiscard]] static FrontendResult<HirExpr> analyze_known_error_field(const HirExpr& base,
-                                                         Str field_name,
-                                                         Span span,
-                                                         const HirModule& mod,
-                                                         HirRoute* route,
-                                                         const HirLocal* locals,
-                                                         i64 local_count,
-                                                         i64 depth,
-                                                         bool keep_constructor);
+                                                                       Str field_name,
+                                                                       Span span,
+                                                                       const HirModule& mod,
+                                                                       HirRoute* route,
+                                                                       const HirLocal* locals,
+                                                                       i64 local_count,
+                                                                       i64 depth,
+                                                                       bool keep_constructor);
 [[nodiscard]] static FrontendResult<void> analyze_guard_fail_body(
     const AstStatement& stmt,
     HirGuardBody* body,
@@ -5670,11 +5670,11 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         auto idx = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
         if (!idx) return core::make_unexpected(idx.error());
         if (idx->may_nil || idx->may_error ||
-            (idx->type != HirTypeKind::I32 && idx->type != HirTypeKind::I64)) {
-            return frontend_error(
-                FrontendError::UnsupportedSyntax,
-                expr.args[1]->span,
-                lit_str("indexed request lookup expects non-optional i32 or i64"));
+            (idx->type != HirTypeKind::I32 && idx->type != HirTypeKind::I64 &&
+             idx->type != HirTypeKind::Int)) {
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  expr.args[1]->span,
+                                  lit_str("indexed request lookup expects non-optional integer"));
         }
         if (!route->exprs.push(idx.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
