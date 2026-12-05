@@ -132,6 +132,10 @@ inline bool collected_element_layout(const Type* type, CollectedElementLayout* o
         out->width = out->alignment = 8;
         return true;
     }
+    if (type->kind == TypeKind::Int && !type->struct_def) {
+        out->width = out->alignment = 16;
+        return true;
+    }
     if (type->kind == TypeKind::Str && !type->struct_def) {
         out->width = sizeof(Str);
         out->alignment = alignof(Str);

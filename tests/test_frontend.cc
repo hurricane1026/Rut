@@ -49569,6 +49569,33 @@ route POST "/" {
     rir.destroy();
 }
 
+TEST(frontend, bounded_collections_accept_inferred_default_int_items) {
+    const char* source = R"rut(
+func step(_ bytes: Bytes, _ position: i32) {
+    let item = 7
+    guard let value = bytes[position] else { nil }
+    (position + 1, item, position + 1 == bytes.count)
+}
+route POST "/" {
+    guard let values = collectBytes(req.bodyBytes, 0, 8, step) else { return 400 }
+    guard values.count == 1 && values.get(0).or(-1) == 7 else { return 422 }
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
 TEST(frontend, bounded_collections_reject_unbounded_calls_and_wrong_collection_types) {
     const char* prefix = R"rut(
 func step(_ bytes: Bytes, _ state: i32) -> (i32, i32, bool) { (state, 42, true) }
