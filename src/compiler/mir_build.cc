@@ -3135,6 +3135,19 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 };
                 return resolve_array(resolve_array, fl.iter_expr, 0);
             };
+            auto iter_array_order_start = [&](const HirForLoop& fl) {
+                auto resolve_start = [&](auto&& self, const HirExpr& expr, i64 depth) -> i64 {
+                    if (depth > source_route.locals.len + HirRoute::kMaxLocals)
+                        return expr.span.start;
+                    if (expr.kind != HirExprKind::LocalRef) return expr.span.start;
+                    for (u32 li = 0; li < source_route.locals.len; li++) {
+                        const auto& local = source_route.locals[li];
+                        if (local.ref_index == expr.local_index) return local.span.start;
+                    }
+                    return expr.span.start;
+                };
+                return resolve_start(resolve_start, fl.iter_expr, 0);
+            };
             struct RouteStep {
                 enum class Kind : u8 {
                     Guard,
@@ -3260,7 +3273,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         effect.kind = RouteStep::Kind::Effect;
                         effect.effect_value_index = fn.values.len - 1;
                         effect.span = iter_array->args[ai]->span;
-                        effect.order_start = order_start;
+                        effect.order_start = iter_array_order_start(fl);
                         effect.order_seq = route_step_seq++;
                         effect.top_loop = top_loop;
                         if (!steps.push(effect))
