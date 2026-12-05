@@ -21451,7 +21451,6 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             HirLocal local{};
             local.span = bstmt.span;
             local.name = bstmt.name;
-            local.ref_index = next_local_ref_index(route, route->locals.data, route->locals.len);
             route->timer_operation_expr =
                 bstmt.expr.kind == AstExprKind::MethodCall ? &bstmt.expr : nullptr;
             route->timer_loop_stmt_ok = true;
@@ -21511,6 +21510,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 carrier_ref.field_inits.len = 0;
                 init.value() = carrier_ref;
             }
+            local.ref_index = next_local_ref_index(route, route->locals.data, route->locals.len);
             const bool timer_effect = init->kind == HirExprKind::TimerSchedule ||
                                       init->kind == HirExprKind::TimerHandleCancel ||
                                       init->kind == HirExprKind::TimerHandleReschedule;

@@ -35559,6 +35559,12 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             }
             if n == 0 { return 200 } else { return 400 }
         }
+        route GET "/named_tuple_optional_guard" {
+            for i in 0..<1 { let pair = (i, 2) }
+            let header = req.header("X")
+            guard let found = header else { return 400 }
+            return 200
+        }
     )";
 
     auto lexed = lex(lit(kSource));
@@ -35592,6 +35598,8 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         auto mixed_loop_bind_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_7"));
         auto named_tuple_snapshot_fn =
             reinterpret_cast<HandlerFn>(engine.lookup("handler_route_8"));
+        auto named_tuple_optional_guard_fn =
+            reinterpret_cast<HandlerFn>(engine.lookup("handler_route_9"));
         REQUIRE(sum_fn);
         REQUIRE(closed_fn);
         REQUIRE(rules_fn);
@@ -35601,6 +35609,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         REQUIRE(bind_after_loop_fn);
         REQUIRE(mixed_loop_bind_fn);
         REQUIRE(named_tuple_snapshot_fn);
+        REQUIRE(named_tuple_optional_guard_fn);
 
         auto conn = std::make_unique<ConnectionBase>();
         SlicePool pool;
@@ -35685,6 +35694,26 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
                                              reinterpret_cast<const u8*>(req_named_tuple),
                                              strlen(req_named_tuple),
                                              nullptr))
+                     .status_code,
+                 200u);
+        const char* req_optional_missing =
+            "GET /named_tuple_optional_guard HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(named_tuple_optional_guard_fn(
+                                           conn.get(),
+                                           nullptr,
+                                           reinterpret_cast<const u8*>(req_optional_missing),
+                                           strlen(req_optional_missing),
+                                           nullptr))
+                     .status_code,
+                 400u);
+        const char* req_optional_present =
+            "GET /named_tuple_optional_guard HTTP/1.1\r\nHost: local\r\nX: present\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(named_tuple_optional_guard_fn(
+                                           conn.get(),
+                                           nullptr,
+                                           reinterpret_cast<const u8*>(req_optional_present),
+                                           strlen(req_optional_present),
+                                           nullptr))
                      .status_code,
                  200u);
 
