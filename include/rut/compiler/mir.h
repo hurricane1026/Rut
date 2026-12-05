@@ -17,6 +17,7 @@
 #include "rut/common/ws_message.h"
 #include "rut/compiler/ast.h"
 #include "rut/compiler/diagnostic.h"
+#include "rut/compiler/integer_type.h"
 #include "rut/compiler/node_pool.h"
 
 namespace rut {
@@ -82,6 +83,7 @@ enum class MirValueKind : u8 {
     RegexReplace,     // owned bounded RE2 replacement, optional str
     Tuple,
     TupleSlot,
+    RespondGuardThen,
     VariantCase,
     IfElse,
     StructInit,
@@ -140,6 +142,7 @@ enum class MirValueKind : u8 {
     Mul,
     Div,
     Mod,
+    IntegerCast,
     WidenI64,
     TimeNowMicros,
     TimeNowUnix,
@@ -201,6 +204,13 @@ enum class MirTypeKind : u8 {
     ByteSize,
     IP,
     Collected,
+    Int,
+    I8,
+    I16,
+    U8,
+    U16,
+    U32,
+    U64,
 };
 
 struct MirTypeShape {
@@ -271,6 +281,17 @@ struct MirStruct {
     FixedVec<FieldDecl, kMaxFields> fields;
 };
 
+struct MirRespondHeader {
+    Str key{};
+    Str value{};
+};
+
+struct MirRespondMetadata {
+    i16 status_code = 0;
+    Str body{};
+    FixedVec<MirRespondHeader, 16> headers;
+};
+
 struct MirValue {
     struct FieldInit {
         Str name{};
@@ -284,6 +305,7 @@ struct MirValue {
     bool may_error = false;
     bool bool_value = false;
     i64 int_value = 0;
+    WideIntegerBits wide_value{};
     Str str_value{};
     Str msg{};
     u32 local_index = 0;
@@ -303,6 +325,9 @@ struct MirValue {
     MirValue* rhs = nullptr;
     bool is_pipe_conditional = false;
     bool is_eager_fallback = false;
+    i16 respond_status_code = 0;
+    Str respond_response_body{};
+    MirRespondMetadata* respond_metadata = nullptr;
     // Explicit expression branches execute only the selected value-producing
     // arm. Eager fallback operators retain their separate evaluation contract.
     bool is_branch_conditional = false;
@@ -469,6 +494,7 @@ struct MirFunction {
     // temporaries for each pointer operation and decoded field.
     static constexpr u32 kMaxWaits = kMaxRouteWaits;
     NodePool<MirValue> values;
+    NodePool<MirRespondMetadata> respond_metadata;
     FixedVec<MirLocal, kMaxLocals> locals;
     FixedVec<MirBlock, kMaxBlocks> blocks;
     FixedVec<Wait, kMaxWaits> waits;
@@ -503,6 +529,7 @@ struct MirFunction {
           host(other.host),
           name(other.name),
           values(other.values),
+          respond_metadata(other.respond_metadata),
           locals(other.locals),
           blocks(other.blocks),
           waits(other.waits),
@@ -532,6 +559,7 @@ struct MirFunction {
         host = other.host;
         name = other.name;
         values = other.values;
+        respond_metadata = other.respond_metadata;
         locals = other.locals;
         blocks = other.blocks;
         waits = other.waits;
@@ -561,6 +589,7 @@ struct MirFunction {
           host(other.host),
           name(other.name),
           values(other.values),
+          respond_metadata(other.respond_metadata),
           locals(other.locals),
           blocks(other.blocks),
           waits(other.waits),
@@ -590,6 +619,7 @@ struct MirFunction {
         host = other.host;
         name = other.name;
         values = other.values;
+        respond_metadata = other.respond_metadata;
         locals = other.locals;
         blocks = other.blocks;
         waits = other.waits;
@@ -622,6 +652,11 @@ private:
     }
 
     void rebase_value(MirValue& value, const MirFunction& other) {
+        if (value.respond_metadata != nullptr) {
+            const auto index = other.respond_metadata.index_of(value.respond_metadata);
+            value.respond_metadata =
+                index < respond_metadata.len ? &respond_metadata[index] : nullptr;
+        }
         rebase_value_ptr(other, value.lhs);
         rebase_value_ptr(other, value.rhs);
         for (u32 i = 0; i < value.field_inits.len; i++) {

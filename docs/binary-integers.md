@@ -36,10 +36,7 @@ allocate memory or change `netError()`. Callers explicitly choose each offset.
 NUL bytes and high-bit bytes have their full binary meaning.
 
 Unsigned 32-bit readers produce i64 values, preserving values above 2147483647.
-Source `i64` annotations remain unsupported. Unsigned 64-bit values above
-9223372036854775807 cannot fit Rut's implemented signed scalar types. There is
-no unsigned 64-bit reader or silent narrowing to negative values; supporting
-that full range needs a separate numeric-type design.
+Unsigned 64-bit decoding remains pending.
 
 TCP callers must first acquire a complete field using `readExactly` or an
 existing buffered protocol read. The decoders accept the returned Bytes but do

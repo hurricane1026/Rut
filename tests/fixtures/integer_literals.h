@@ -14,8 +14,8 @@ route GET "/" {
     guard let value = parseInt(req.header("X-Value").or("")) else { return 0x190 }
     let packed = bitwise.or(bitwise.shiftLeft(i64(value), 0x20), 0xffff_ffff)
     guard bitwise.shiftRight(packed, 0o40) == i64(value) else { return 500 }
-    let wrapped = 0x7fff_ffff_ffff_ffff + i64(value)
-    guard wrapped == -0x8000_0000_0000_0000 + i64(value) - 1 else { return 500 }
+    let wide = 0x7fff_ffff_ffff_ffff + int(value)
+    guard wide == 0x8000_0000_0000_0000 + int(value) - 1 else { return 500 }
     match classify(value) {
         0o310 => return 0xC8
         0x190 => return 0b110010000

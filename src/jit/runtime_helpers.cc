@@ -1,6 +1,7 @@
 #include "rut/jit/runtime_helpers.h"
 
 #include "core/placement_new.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/forward_target.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/http_query.h"
@@ -73,6 +74,28 @@
 #include <time.h>
 
 using namespace rut;
+
+extern "C" [[nodiscard]] u8 rut_helper_checked_wide(u8 op,
+                                                    const __int128* a,
+                                                    const __int128* b,
+                                                    __int128* out) {
+    if (!a || !b || !out) return 0;
+    if (op == 0) {
+        if (mul_overflow(*a, *b, out)) return 0;
+        return 1;
+    }
+    if (op > 2 || *b == 0) return 0;
+    if (*b == -1) {
+        if (op == 1) {
+            if (sub_overflow(__int128{0}, *a, out)) return 0;
+            return 1;
+        }
+        *out = 0;
+    } else {
+        *out = op == 1 ? *a / *b : *a % *b;
+    }
+    return 1;
+}
 
 namespace {
 [[nodiscard]] bool narrow_helper_len(i64 value, u32* narrowed) {
@@ -4351,5 +4374,14 @@ extern "C" [[nodiscard]] const char* rut_helper_bytes_concat(void* conn,
     char buffer[rut::kFormatIntegerBufferSize];
     const rut::Str kText = rut::format_integer(value, buffer);
     const rut::RawStr raw{kText.ptr, kText.len.value()};
+    return rut_helper_str_concat(conn, arena, &raw, 1, out_ptr, out_size);
+}
+
+[[nodiscard]] rut::u8 rut_helper_format_wide_int(
+    void* conn, void* arena, __int128 value, const char** out_ptr, rut::i64* out_size) {
+    if (!out_ptr || !out_size) return 0;
+    char buffer[rut::kWideFormatIntegerBufferSize];
+    const rut::Str text = rut::format_integer_wide(value, buffer);
+    const rut::RawStr raw{text.ptr, text.len.value()};
     return rut_helper_str_concat(conn, arena, &raw, 1, out_ptr, out_size);
 }

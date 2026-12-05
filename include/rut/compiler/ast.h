@@ -14,6 +14,7 @@
 #include "rut/common/upstream_health.h"
 #include "rut/common/upstream_tls.h"
 #include "rut/compiler/diagnostic.h"
+#include "rut/compiler/integer_type.h"
 
 namespace rut {
 
@@ -158,6 +159,7 @@ struct AstHeaderKV {
 enum class AstExprKind : u8 {
     BoolLit,
     IntLit,
+    WideIntLit,
     // `64b` / `16kb` / `2mb` / `1gb` — byte-size literal. `int_value` holds the
     // decoded byte count. The unit must be adjacent to the digits; a spaced
     // unit stays an identifier (config kwargs keep their own `<IntLit><unit>`
@@ -252,6 +254,7 @@ struct AstExpr {
     // Distinguish logical negation from Optional<Bool> equality with false.
     bool is_synthesized_negation = false;
     i64 int_value = 0;
+    WideIntegerBits wide_value{};
     Str str_value{};
     Str msg{};
     Str name{};

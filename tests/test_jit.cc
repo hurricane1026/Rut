@@ -638,6 +638,389 @@ route GET "/sleep" { wait(1000) return 200 }
     rir.destroy();
 }
 
+TEST(jit, bytes_find_and_collect_bytes_default_integer_regressions) {
+    const char* source = R"rut(
+func step(_ bytes: Bytes, _ position: i32) {
+    guard let value = bytes[position] else { nil }
+    (position + 1, i64(value), position + 1 == bytes.count)
+}
+func inferred_step(_ bytes: Bytes, _ position: i32) {
+    let item = 7
+    guard let value = bytes[position] else { nil }
+    (position + 1, item, position + 1 == bytes.count)
+}
+route GET "/find" {
+    let start = 2
+    guard let at = b"xyxy".find(b"y", start) else { return 400 }
+    if at == 3 { return 204 } else { return 422 }
+}
+route GET "/collect" {
+    guard let values = collectBytes(b"x", 0, 8, step) else { return 400 }
+    guard let value = values.get(0) else { return 404 }
+    if value == 120 { return 204 } else { return 422 }
+}
+route GET "/collect-int" {
+    guard let values = collectBytes(b"x", 0, 8, inferred_step) else { return 400 }
+    guard let value = values.get(0) else { return 404 }
+    if value == 7 { return 204 } else { return 422 }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    Connection connection;
+    connection.reset();
+    SlicePool pool;
+    REQUIRE(pool.init(16));
+    connection.json_arena.backend.pool = &pool;
+    for (i64 route = 0; route < 3; ++route) {
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup((std::string("handler_route_") + std::to_string(route)).c_str()));
+        REQUIRE(handler);
+        auto result = HandlerResult::unpack(handler(&connection,
+                                                    connection.reset_jit_ctx(),
+                                                    reinterpret_cast<const u8*>(kGetRootRequest),
+                                                    sizeof(kGetRootRequest) - 1,
+                                                    nullptr));
+        CHECK_EQ(result.status_code, 204u);
+        connection.reset();
+        connection.json_arena.backend.pool = &pool;
+    }
+    pool.destroy();
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, optional_equality_evaluates_both_operands_once) {
+    const char* source = R"rut(
+route GET "/left" {
+    let zero: i32 = 0
+    if parseInt(req.header("X-Value").or("bad")) == 10 / zero { return 200 }
+    else { return 204 }
+}
+route GET "/right" {
+    let zero: i32 = 0
+    if 10 / zero == parseInt(req.header("X-Value").or("bad")) { return 200 }
+    else { return 204 }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    for (i64 route = 0; route < 2; ++route) {
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup((std::string("handler_route_") + std::to_string(route)).c_str()));
+        REQUIRE(handler);
+        auto result = HandlerResult::unpack(handler(nullptr,
+                                                    nullptr,
+                                                    reinterpret_cast<const u8*>(kGetApiRequest),
+                                                    sizeof(kGetApiRequest) - 1,
+                                                    nullptr));
+        CHECK_EQ(result.status_code, 500u);
+    }
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, wildcard_only_match_evaluates_checked_subject) {
+    const char* source = R"rut(
+route GET "/" {
+    let zero = req.remotePort
+    match 10 / zero {
+        _ => return 204
+    }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    REQUIRE(handler);
+    auto result = HandlerResult::unpack(handler(nullptr,
+                                                nullptr,
+                                                reinterpret_cast<const u8*>(kGetApiRequest),
+                                                sizeof(kGetApiRequest) - 1,
+                                                nullptr));
+    CHECK_EQ(result.status_code, 500u);
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, static_match_arm_checked_local_respects_guard_order) {
+    const struct {
+        const char* source;
+        u16 status;
+    } cases[] = {
+        {R"rut(route GET "/" {
+    let zero: i32 = 0
+    for item in [1] {
+        match 10 / zero {
+            _ => { return 204 }
+        }
+    }
+    return 204
+}
+)rut",
+         500},
+        {R"rut(route GET "/" {
+    let zero: i32 = 0
+    for item in [1] {
+        match item {
+            1 => {
+                guard false else { return 403 }
+                let unused = 10 / zero
+                return 204
+            }
+            _ => { return 404 }
+        }
+    }
+    return 204
+}
+)rut",
+         403},
+        {R"rut(route GET "/" {
+    let zero: i32 = 0
+    for item in [1] {
+        match item {
+            1 => {
+                let unused = 10 / zero
+                guard false else { return 403 }
+                return 204
+            }
+            _ => { return 404 }
+        }
+    }
+    return 204
+}
+)rut",
+         500},
+        {R"rut(route GET "/" {
+    let zero: i32 = 0
+    for item in [1] {
+        match item {
+            1 if false => { let unused = 10 / zero return 204 }
+            _ => { return 404 }
+        }
+    }
+    return 204
+}
+)rut",
+         404},
+        {R"rut(route GET "/" {
+    let zero: i32 = 0
+    for item in [1] {
+        match item {
+            1 => {
+                let one: i32 = 1
+                guard false else { return 402 }
+                let unused = 10 / zero
+                guard true else { return 403 }
+                return 204
+            }
+            _ => { return 404 }
+        }
+    }
+    return 204
+}
+)rut",
+         402},
+    };
+    for (const auto& test_case : cases) {
+        auto tokens = lex(lit(test_case.source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+        auto result = HandlerResult::unpack(handler(nullptr,
+                                                    nullptr,
+                                                    reinterpret_cast<const u8*>(kGetApiRequest),
+                                                    sizeof(kGetApiRequest) - 1,
+                                                    nullptr));
+        CHECK_EQ(result.status_code, test_case.status);
+        engine.shutdown();
+        rir.destroy();
+    }
+}
+
+TEST(jit, round10_static_iterable_and_struct_field_order) {
+    const struct {
+        const char* source;
+        u16 status;
+    } cases[] = {
+        {R"rut(route GET "/" {
+    let zero: i32 = 0
+    for item in [10 / zero] { return 204 }
+    return 204
+}
+)rut",
+         500},
+        {R"rut(route GET "/" {
+    let zero: i32 = 0
+    for item in [1, 10 / zero] { return 204 }
+    return 204
+}
+)rut",
+         500},
+        {R"rut(route GET "/" {
+    let zero: i32 = 0
+    let items = [10 / zero]
+    guard false else { return 422 }
+    for item in items { return 204 }
+    return 204
+}
+)rut",
+         500},
+        {R"rut(struct Pair { first: i32 second: u8 }
+func deny(n: i32) -> i32 { guard n != 0 else { respond 403 } n + 1 }
+route GET "/" {
+    let n: i32 = 256
+    let pair = Pair(second: n, first: deny(0))
+    return 204
+}
+)rut",
+         500},
+    };
+    for (const auto& test_case : cases) {
+        auto tokens = lex(lit(test_case.source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+        auto result = HandlerResult::unpack(handler(nullptr,
+                                                    nullptr,
+                                                    reinterpret_cast<const u8*>(kGetApiRequest),
+                                                    sizeof(kGetApiRequest) - 1,
+                                                    nullptr));
+        CHECK_EQ(result.status_code, test_case.status);
+        engine.shutdown();
+        rir.destroy();
+    }
+}
+
+TEST(jit, checked_respond_helper_preserves_unused_arithmetic) {
+    const char* source = R"rut(
+func checked(n: i32) -> i32 {
+    guard n > 0 else { respond 403 }
+    let unused = 10 / (n - 1)
+    7
+}
+func post_guard(n: i32) -> i32 {
+    guard n > 0 else { respond 403 }
+    let unused = 10 / n
+    7
+}
+func pre_guard(n: i32) -> i32 {
+    let unused = 10 / n
+    guard n > 0 else { respond 403 }
+    7
+}
+func guard_only(_ n: i32, _ unused: i32) -> i32 {
+    guard n > 0 else { respond 403 }
+    7
+}
+route GET "/r0-zero" { let value = checked(0) return 204 }
+route GET "/r1-one" { let value = checked(1) return 204 }
+route GET "/r2-two" { let value = checked(2) return 204 }
+route GET "/r3-post-zero" { let value = post_guard(0) return 204 }
+route GET "/r4-post-one" { let value = post_guard(1) return 204 }
+route GET "/r5-pre-zero" { let value = pre_guard(0) return 204 }
+route GET "/r6-checked-argument" {
+    let zero: i32 = 0
+    let value = guard_only(0, 10 / zero)
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    const u16 expected[] = {403, 500, 204, 403, 204, 500, 500};
+    for (i64 route = 0; route < 7; ++route) {
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup((std::string("handler_route_") + std::to_string(route)).c_str()));
+        REQUIRE(handler);
+        auto result = HandlerResult::unpack(handler(nullptr,
+                                                    nullptr,
+                                                    reinterpret_cast<const u8*>(kGetRootRequest),
+                                                    sizeof(kGetRootRequest) - 1,
+                                                    nullptr));
+        CHECK_EQ(result.status_code, expected[route]);
+    }
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, codegen_rejects_yielding_cycle_and_returns_counterexample) {
     auto lexed = lex(lit("route GET \"/sleep\" { wait(1000) return 200 }"));
     REQUIRE(lexed);
@@ -1773,7 +2156,7 @@ TEST(jit, frontend_bitwise_pipe_stage_executes) {
 
 TEST(jit, frontend_bitwise_shift_saturation_executes) {
     const char* src =
-        "route GET \"/users\" { let one = 1 let big = 40 let neg = bitwise.flip(7) "
+        "route GET \"/users\" { let one: i32 = 1 let big: i32 = 40 let neg = bitwise.flip(7) "
         "if bitwise.shiftLeft(one, big) == 0 && bitwise.shiftRight(neg, big) == "
         "bitwise.flip(0) && bitwise.shiftLeft(one, 4) == 16 { return 200 } else { return "
         "500 } }\n";
@@ -2380,13 +2763,12 @@ TEST(jit, frontend_for_loop_tuple_destructuring_executes) {
     rir.destroy();
 }
 
-TEST(jit, frontend_arith_div_mod_guards_execute) {
-    // Runtime operands (locals don't fold at use sites), so the codegen
-    // select guards — not the analyze fold — produce these results.
+TEST(jit, frontend_arith_zero_divisor_fails) {
+    // Reaching a dynamic zero divisor terminates this handler.
     const char* src =
         "route GET \"/users\" { let z = 0 let a = 7 let m = -2147483648 let n = -1 "
         "if a / z == 0 && a % z == 0 && m / n == -2147483648 && m % n == 0 { return 200 } "
-        "else { return 500 } }\n";
+        "else { return 404 } }\n";
 
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
@@ -2417,7 +2799,7 @@ TEST(jit, frontend_arith_div_mod_guards_execute) {
                                            sizeof(kGetApiRequest) - 1,
                                            nullptr));
     CHECK(r.action == HandlerAction::ReturnStatus);
-    CHECK(r.status_code == 200);
+    CHECK(r.status_code == 500);
 
     engine.shutdown();
     rir.destroy();
@@ -2506,15 +2888,635 @@ TEST(jit, frontend_i64_arith_and_compares_execute) {
     rir.destroy();
 }
 
-TEST(jit, frontend_i64_div_mod_guards_and_wrap_execute) {
-    // Runtime operands (locals don't fold at use sites): the width-aware
-    // codegen guards must produce the defined results at INT64 boundaries,
-    // and overflow must wrap at 64 bits.
+TEST(jit, checked_integer_effects_are_preserved_at_request_boundaries) {
+    const char* source = R"rut(
+func ignore(_ value: i32) -> i32 => 7
+func helper(_ value: i32) -> i32 { let unused = 10 / value 7 }
+route GET "/ignored" { let zero: i32 = 0 let result = ignore(10 / zero) if result == 7 { return 204 } else { return 500 } }
+route GET "/helper" { let result = helper(0) if result == 7 { return 204 } else { return 500 } }
+route GET "/json" {
+    let value = 9223372036854775808
+    let signed: i8 = -1
+    let unsigned: u64 = 18446744073709551615
+    guard let body = json({ value: value, signed: signed, unsigned: unsigned }) else { return 500 }
+    return response(200, body: body)
+}
+route GET "/mixed-wait" {
+    let label = req.header("X-Label").or("preserve")
+    let zero: i32 = 1
+    guard zero != 0 else { return 422 }
+    let quotient = 10 / zero
+    wait(1ms)
+    if label == "preserve" && quotient == 10 { return 204 } else { return 500 }
+}
+route GET "/mixed-guard" {
+    let label = req.header("X-Label").or("preserve")
+    let zero: i32 = 0
+    guard zero != 0 else { return 422 }
+    let quotient = 10 / zero
+    wait(1ms)
+    if label == "preserve" && quotient == 10 { return 204 } else { return 500 }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+        auto request_status = [&](const char* symbol) -> u16 {
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(symbol));
+            if (!handler) return 0;
+            return HandlerResult::unpack(handler(nullptr,
+                                                 nullptr,
+                                                 reinterpret_cast<const u8*>(kGetRootRequest),
+                                                 sizeof(kGetRootRequest) - 1,
+                                                 nullptr))
+                .status_code;
+        };
+        CHECK_EQ(request_status("handler_route_0"), 500u);
+        CHECK_EQ(request_status("handler_route_1"), 500u);
+
+        auto json_handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
+        REQUIRE(json_handler);
+        SlicePool pool;
+        REQUIRE(pool.init(16));
+        auto connection = std::make_unique<Connection>();
+        connection->reset();
+        connection->json_arena.backend.pool = &pool;
+        auto json_result =
+            HandlerResult::unpack(json_handler(connection.get(),
+                                               nullptr,
+                                               reinterpret_cast<const u8*>(kGetRootRequest),
+                                               sizeof(kGetRootRequest) - 1,
+                                               nullptr));
+        CHECK_EQ(json_result.status_code, 200u);
+        CHECK(connection->jit_response_body_valid);
+        CHECK(connection->jit_response_body.eq(lit_str(
+            "{\"value\":9223372036854775808,\"signed\":-1,\"unsigned\":18446744073709551615}")));
+        connection->reset();
+        pool.destroy();
+
+        auto wait_handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_3"));
+        REQUIRE(wait_handler);
+        Connection wait_connection;
+        wait_connection.reset();
+        auto* wait_ctx = wait_connection.reset_jit_ctx();
+        auto yielded =
+            HandlerResult::unpack(wait_handler(&wait_connection,
+                                               wait_ctx,
+                                               reinterpret_cast<const u8*>(kGetRootRequest),
+                                               sizeof(kGetRootRequest) - 1,
+                                               nullptr));
+        CHECK(yielded.action == HandlerAction::Yield);
+        wait_ctx->state = yielded.next_state;
+        auto resumed =
+            HandlerResult::unpack(wait_handler(&wait_connection,
+                                               wait_ctx,
+                                               reinterpret_cast<const u8*>(kGetRootRequest),
+                                               sizeof(kGetRootRequest) - 1,
+                                               nullptr));
+        CHECK(resumed.action == HandlerAction::ReturnStatus);
+        CHECK_EQ(resumed.status_code, 204u);
+
+        auto guard_handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_4"));
+        REQUIRE(guard_handler);
+        Connection guard_connection;
+        guard_connection.reset();
+        auto* guard_ctx = guard_connection.reset_jit_ctx();
+        auto guarded =
+            HandlerResult::unpack(guard_handler(&guard_connection,
+                                                guard_ctx,
+                                                reinterpret_cast<const u8*>(kGetRootRequest),
+                                                sizeof(kGetRootRequest) - 1,
+                                                nullptr));
+        CHECK_EQ(guarded.status_code, 422u);
+
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
+TEST(jit, any_preserves_checked_named_error_field_at_runtime) {
+    const char* source = R"rut(
+struct AuthError { err: Error retry: i32 }
+route GET "/" {
+    let zero: i32 = 0
+    let unused = any(error(AuthError, .timeout, "oops", retry: 10 / zero), 7)
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+        auto result = HandlerResult::unpack(handler(nullptr,
+                                                    nullptr,
+                                                    reinterpret_cast<const u8*>(kGetRootRequest),
+                                                    sizeof(kGetRootRequest) - 1,
+                                                    nullptr));
+        CHECK_EQ(result.status_code, 500u);
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
+TEST(jit, all_and_known_error_projection_preserve_checked_fields) {
+    const char* source = R"rut(
+struct AuthError { err: Error, retry: i32 }
+route GET "/all" {
+    let zero: i32 = 0
+    let value = all(nil, 10 / zero)
+    return 204
+}
+route GET "/projection" {
+    let zero: i32 = 0
+    let retry = error(AuthError, .timeout, "oops", retry: 10 / zero).retry
+    return 204
+}
+route GET "/local-projection" {
+    let zero: i32 = 0
+    let failed = error(AuthError, .timeout, "oops", retry: 10 / zero)
+    let retry = failed.retry
+    return 204
+}
+route GET "/safe-local-projection" {
+    let two: i32 = 2
+    let failed = error(AuthError, .timeout, "oops", retry: 12 / two)
+    let retry = failed.retry
+    if retry == 6 { return 200 } else { return 500 }
+}
+route GET "/safe-inline-projection" {
+    let two: i32 = 2
+    let retry = error(AuthError, .timeout, "oops", retry: 12 / two).retry
+    if retry == 6 { return 200 } else { return 500 }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    i64 divisions = 0;
+    for (i64 fi = 0; fi < rir.module.func_count; ++fi)
+        for (i64 bi = 0; bi < rir.module.functions[fi].block_count; ++bi)
+            for (i64 ii = 0; ii < rir.module.functions[fi].blocks[bi].inst_count; ++ii)
+                if (rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::Div)
+                    ++divisions;
+    CHECK_EQ(divisions, 5);
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        const u16 expected[] = {500, 500, 500, 200, 200};
+        for (i64 route = 0; route < 5; ++route) {
+            const char* symbol = route == 0   ? "handler_route_0"
+                                 : route == 1 ? "handler_route_1"
+                                 : route == 2 ? "handler_route_2"
+                                 : route == 3 ? "handler_route_3"
+                                              : "handler_route_4";
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(symbol));
+            REQUIRE(handler);
+            auto result =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(kGetRootRequest),
+                                              sizeof(kGetRootRequest) - 1,
+                                              nullptr));
+            CHECK_EQ(result.status_code, expected[route]);
+        }
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
+TEST(jit, known_error_nil_comparisons_preserve_checked_fields) {
+    const char* source = R"rut(
+struct AuthError { err: Error, retry: i32 }
+route GET "/inline-eq" {
+    let zero: i32 = 0
+    let failed = error(AuthError, .timeout, "oops", retry: 10 / zero)
+    if failed == nil { return 200 } else { return 204 }
+}
+route GET "/nil-eq" {
+    let zero: i32 = 0
+    if nil == error(AuthError, .timeout, "oops", retry: 10 / zero) { return 200 } else { return 204 }
+}
+route GET "/neq" {
+    let zero: i32 = 0
+    let failed = error(AuthError, .timeout, "oops", retry: 10 / zero)
+    if failed != nil { return 200 } else { return 204 }
+}
+route GET "/safe" {
+    let two: i32 = 2
+    if error(AuthError, .timeout, "oops", retry: 12 / two) == nil { return 200 } else { return 204 }
+}
+route GET "/short-circuit" {
+    let zero: i32 = 0
+    if true || (error(AuthError, .timeout, "oops", retry: 10 / zero) == nil) { return 200 } else { return 204 }
+}
+route GET "/unused-inline" {
+    let zero: i32 = 0
+    let unused = error(AuthError, .timeout, "oops", retry: 10 / zero) == nil
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        const u16 expected[] = {500, 500, 500, 200, 200, 500};
+        for (i64 route = 0; route < 6; ++route) {
+            const char* symbol = route == 0   ? "handler_route_0"
+                                 : route == 1 ? "handler_route_1"
+                                 : route == 2 ? "handler_route_2"
+                                 : route == 3 ? "handler_route_3"
+                                 : route == 4 ? "handler_route_4"
+                                              : "handler_route_5";
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(symbol));
+            REQUIRE(handler);
+            auto result =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(kGetRootRequest),
+                                              sizeof(kGetRootRequest) - 1,
+                                              nullptr));
+            CHECK_EQ(result.status_code, expected[route]);
+        }
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
+TEST(jit, dynamic_fallbacks_evaluate_rhs_but_if_stays_lazy) {
+    const char* source = R"rut(
+route GET "/" {
+    let zero: i32 = 0
+    let n = any(all(parseInt("bad"), 10 / zero), 7)
+    return 204
+}
+route GET "/sibling" {
+    let zero: i32 = 0
+    let unused = any(parseInt("7"), all(10 / zero, error(.timeout)))
+    return 204
+}
+route GET "/if" {
+    let zero: i32 = 0
+    if req.http11 { return 204 } else { let fail = 10 / zero
+        return 400 }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    const char http10[] = "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n";
+    const char http11[] = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    for (i64 route = 0; route < 3; ++route) {
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup(route == 0   ? "handler_route_0"
+                                                                 : route == 1 ? "handler_route_1"
+                                                                              : "handler_route_2"));
+        REQUIRE(handler);
+        auto result = HandlerResult::unpack(handler(
+            nullptr, nullptr, reinterpret_cast<const u8*>(http10), sizeof(http10) - 1, nullptr));
+        CHECK_EQ(result.status_code, 500);
+        result = HandlerResult::unpack(handler(
+            nullptr, nullptr, reinterpret_cast<const u8*>(http11), sizeof(http11) - 1, nullptr));
+        CHECK_EQ(result.status_code, route == 2 ? 204 : 500);
+    }
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, named_error_fields_evaluate_in_source_order) {
+    const char* source = R"rut(
+struct AuthError { err: Error, first: i32, second: u8 }
+func deny(_ value: i32) -> i32 {
+    guard value != 0 else { respond 403 }
+    value + 1
+}
+route GET "/" {
+    let n = 256
+    let unused = error(AuthError, .timeout, "oops", second: n, first: deny(0))
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    REQUIRE(handler);
+    auto result = HandlerResult::unpack(handler(nullptr,
+                                                nullptr,
+                                                reinterpret_cast<const u8*>(kGetRootRequest),
+                                                sizeof(kGetRootRequest) - 1,
+                                                nullptr));
+    CHECK_EQ(result.status_code, 500);
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, known_state_guard_let_preserves_checked_initializer) {
+    const char* source = R"rut(
+struct AuthError { err: Error, first: i32, second: u8 }
+route GET "/" {
+    let zero: i32 = 0
+    if let failed = error(AuthError, .timeout, "oops", second: 7, first: 10 / zero) {
+        return 204
+    } else {
+        return 422
+    }
+}
+route GET "/available" {
+    let two = parseInt(req.header("X-Two").or("2")).or(2)
+    if let value = 10 / two {
+        if value == 5 { return 204 } else { return 409 }
+    } else {
+        return 422
+    }
+}
+route GET "/guard" {
+    let two = parseInt(req.header("X-Two").or("2")).or(2)
+    guard let value = 10 / two else { return 422 }
+    if value == 5 { return 204 } else { return 409 }
+}
+route GET "/unused" {
+    let two = parseInt(req.header("X-Two").or("2")).or(2)
+    if let unused = 10 / two { return 204 } else { return 422 }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    i64 divisions = 0;
+    for (i64 fi = 0; fi < rir.module.func_count; ++fi)
+        for (i64 bi = 0; bi < rir.module.functions[fi].block_count; ++bi)
+            for (i64 ii = 0; ii < rir.module.functions[fi].blocks[bi].inst_count; ++ii)
+                if (rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::Div)
+                    ++divisions;
+    CHECK_EQ(divisions, 4);
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        for (i64 route = 0; route < 4; ++route) {
+            auto handler =
+                reinterpret_cast<HandlerFn>(engine.lookup(route == 0   ? "handler_route_0"
+                                                          : route == 1 ? "handler_route_1"
+                                                          : route == 2 ? "handler_route_2"
+                                                                       : "handler_route_3"));
+            REQUIRE(handler);
+            auto result =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(kGetRootRequest),
+                                              sizeof(kGetRootRequest) - 1,
+                                              nullptr));
+            CHECK_EQ(result.status_code, route == 0 ? 500u : 204u);
+        }
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
+TEST(jit, optional_method_pipe_infers_integer_method_result) {
+    const char* source = R"rut(
+protocol MaybeCode { func code() }
+struct Box { value: int }
+Box impl MaybeCode {
+    func code(self: Box) => 7
+}
+func maybeBox(_ ok: bool) -> Box {
+    if ok { Box(value: 7) } else { nil }
+}
+route GET "/" {
+    let value = maybeBox(req.http11) | _.code()
+    let safe = value.or(200)
+    guard safe == 7 else { return 422 }
+    return 204
+}
+route GET "/absent" {
+    let value = maybeBox(false) | _.code()
+    guard value.or(200) == 200 else { return 422 }
+    return 205
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    REQUIRE(handler);
+    const char http10[] = "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n";
+    const char http11[] = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    auto result = HandlerResult::unpack(handler(
+        nullptr, nullptr, reinterpret_cast<const u8*>(http11), sizeof(http11) - 1, nullptr));
+    CHECK_EQ(result.status_code, 204);
+    result = HandlerResult::unpack(handler(
+        nullptr, nullptr, reinterpret_cast<const u8*>(http10), sizeof(http10) - 1, nullptr));
+    CHECK_EQ(result.status_code, 422);
+    handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(handler);
+    result = HandlerResult::unpack(handler(
+        nullptr, nullptr, reinterpret_cast<const u8*>(http11), sizeof(http11) - 1, nullptr));
+    CHECK_EQ(result.status_code, 205);
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, checked_integer_builtin_boundaries_remain_eager) {
+    const char* source = R"rut(
+route GET "/format-low" {
+    let value = -170141183460469231731687303715884105728
+    guard let text = formatInt(value) else { return 500 }
+    return response(200, body: text)
+}
+route GET "/format-high" {
+    let value = 170141183460469231731687303715884105727
+    guard let text = formatInt(value) else { return 500 }
+    return response(200, body: text)
+}
+route GET "/any" {
+    let zero: i32 = 0
+    let value = any(7, 10 / zero)
+    if value == 7 { return 204 } else { return 500 }
+}
+route GET "/all" {
+    let zero: i32 = 0
+    let value = all(10 / zero, 7)
+    if value == 7 { return 204 } else { return 500 }
+}
+route GET "/loop" {
+    let zero: i32 = 0
+    for item in [1] {
+        let unused = 10 / zero
+        guard item == 1 else { return 400 }
+    }
+    return 204
+}
+route GET "/tuple" {
+    let zero: i32 = 0
+    let value = (10 / zero, 7).1
+    if value == 7 { return 204 } else { return 500 }
+}
+route GET "/slice-range" {
+    let start = 170141183460469231731687303715884105727
+    let value = "abc".slice(start, 2)
+    guard let value else { return 500 }
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        Connection connection;
+        connection.reset();
+        auto* jit_ctx = connection.reset_jit_ctx();
+        SlicePool pool;
+        REQUIRE(pool.init(16));
+        connection.json_arena.backend.pool = &pool;
+        for (i64 route = 0; route < 7; ++route) {
+            auto handler = reinterpret_cast<HandlerFn>(
+                engine.lookup((std::string("handler_route_") + std::to_string(route)).c_str()));
+            REQUIRE(handler);
+            auto result =
+                HandlerResult::unpack(handler(&connection,
+                                              jit_ctx,
+                                              reinterpret_cast<const u8*>(kGetRootRequest),
+                                              sizeof(kGetRootRequest) - 1,
+                                              nullptr));
+            // Route symbols retain source order: /format-low, /format-high,
+            // /cast-any, /cast-loop, /any, /all, /loop.
+            CHECK_EQ(result.status_code, route < 2 ? 200u : 500u);
+            if (route == 0)
+                CHECK(connection.jit_response_body.eq(
+                    lit_str("-170141183460469231731687303715884105728")));
+            if (route == 1)
+                CHECK(connection.jit_response_body.eq(
+                    lit_str("170141183460469231731687303715884105727")));
+            connection.reset();
+            connection.json_arena.backend.pool = &pool;
+        }
+        pool.destroy();
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
+TEST(jit, frontend_i64_addition_overflow_fails) {
     const char* src =
         "route GET \"/users\" { let z = i64(0) let a = i64(7) "
-        "let max = 9223372036854775807 let one = i64(1) let m = max + one let n = i64(0) - one "
+        "let max = i64(9223372036854775807) let one = i64(1) let m = max + one let n = i64(0) - "
+        "one "
         "if a / z == z && a % z == z && m / n == m && m % n == z && max + one == m "
-        "{ return 200 } else { return 500 } }\n";
+        "{ return 200 } else { return 404 } }\n";
 
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
@@ -2545,7 +3547,7 @@ TEST(jit, frontend_i64_div_mod_guards_and_wrap_execute) {
                                            sizeof(kGetApiRequest) - 1,
                                            nullptr));
     CHECK(r.action == HandlerAction::ReturnStatus);
-    CHECK(r.status_code == 200);
+    CHECK(r.status_code == 500);
 
     engine.shutdown();
     rir.destroy();
@@ -2948,10 +3950,10 @@ route GET "/sleep" { let big = 2147483648 wait(1000) if big == 2147483648 { retu
     rir.destroy();
 }
 
-TEST(jit, frontend_arith_overflow_wraps_executes) {
+TEST(jit, frontend_arithmetic_crosses_both_i32_bounds) {
     const char* src =
         "route GET \"/users\" { let big = 2147483647 let one = 1 "
-        "if big + one == -2147483648 && (0 - big) - 2 == 2147483647 { return 200 } else { "
+        "if big + one == 2147483648 && (0 - big) - 2 == -2147483649 { return 200 } else { "
         "return 500 } }\n";
 
     auto lexed = lex(lit(src));
@@ -5119,7 +6121,8 @@ route GET "/" {
     let value = expand(1)
     guard scopedValue == 9 || scopedValue == 7 else { return 500 }
     guard let values = collect(b"ab") else { return 500 }
-    guard value == 256 && values.count == 2 && values.get(0).or(-1) == 97 && values.get(1).or(-1) == 98 else { return 500 }
+    let idx = 0
+    guard value == 256 && values.count == 2 && values.get(idx).or(-1) == 97 && values.get(1).or(-1) == 98 else { return 500 }
     if scopedValue == 9 { return 200 } else { return 201 }
 }
 )rut";
@@ -8970,6 +9973,68 @@ TEST(jit, frontend_guard_else_block_with_let) {
     CHECK(r.action == HandlerAction::ReturnStatus);
     CHECK(r.status_code == 401);
 
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, guard_failure_checked_initializer_executes_before_return) {
+    const char* src = R"rut(
+route GET "/fail" {
+    let zero = 0
+    guard false else { let unused = 10 / zero return 422 }
+    return 204
+}
+route GET "/pass" {
+    let zero = 0
+    guard true else { let unused = 10 / zero return 422 }
+    return 204
+}
+route GET "/narrow" {
+    let source = parseInt(req.header("X-Value").or("256")).or(256)
+    guard false else { let unused: u8 = source return 422 }
+    return 204
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto fail_handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto pass_handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    auto narrow_handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
+    REQUIRE(fail_handler);
+    REQUIRE(pass_handler);
+    REQUIRE(narrow_handler);
+    auto failed = HandlerResult::unpack(fail_handler(nullptr,
+                                                     nullptr,
+                                                     reinterpret_cast<const u8*>(kGetApiRequest),
+                                                     sizeof(kGetApiRequest) - 1,
+                                                     nullptr));
+    auto passed = HandlerResult::unpack(pass_handler(nullptr,
+                                                     nullptr,
+                                                     reinterpret_cast<const u8*>(kGetApiRequest),
+                                                     sizeof(kGetApiRequest) - 1,
+                                                     nullptr));
+    auto narrowed =
+        HandlerResult::unpack(narrow_handler(nullptr,
+                                             nullptr,
+                                             reinterpret_cast<const u8*>(kGetApiRequest),
+                                             sizeof(kGetApiRequest) - 1,
+                                             nullptr));
+    CHECK_EQ(failed.status_code, 500);
+    CHECK_EQ(passed.status_code, 204);
+    CHECK_EQ(narrowed.status_code, 500);
     engine.shutdown();
     rir.destroy();
 }
@@ -20597,7 +21662,7 @@ route GET "/users" {
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
     CHECK(
         hir.error().detail.eq(lit("pipe method stage with nil/error propagation must return bool, "
-                                  "i32, str, variant, or struct")));
+                                  "i32, int, str, variant, or struct")));
 }
 TEST(jit, frontend_pipe_method_stage_slot_two_is_rejected) {
     const auto src = R"(
@@ -20707,7 +21772,7 @@ route GET "/users" {
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
     CHECK(
         hir.error().detail.eq(lit("pipe method stage with nil/error propagation must return bool, "
-                                  "i32, str, variant, or struct")));
+                                  "i32, int, str, variant, or struct")));
 }
 TEST(jit, frontend_pipe_method_stage_known_error_tuple_return_is_rejected) {
     const auto src = R"(
@@ -20731,7 +21796,7 @@ route GET "/users" {
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
     CHECK(
         hir.error().detail.eq(lit("pipe method stage with nil/error propagation must return bool, "
-                                  "i32, str, variant, or struct")));
+                                  "i32, int, str, variant, or struct")));
 }
 TEST(jit, frontend_pipe_different_error_variants_in_method_stage_is_rejected) {
     const auto src = R"(
@@ -35631,7 +36696,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
     static constexpr const char* kSource = R"(
         route GET "/sum" {
             let n = parseInt(req.query("n").or("0")).or(0)
-            var acc = 0
+            var acc: i32 = 0
             for i in 0..<n {
                 guard i != 2 else { continue }
                 acc = acc + i
@@ -35641,7 +36706,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         }
         route GET "/closed" {
             let n = parseInt(req.query("n").or("0")).or(0)
-            var acc = 0
+            var acc: i32 = 0
             for i in 1...n {
                 acc = acc + i
             }
@@ -35651,7 +36716,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             let raw = req.header("X-Rules").or("[]")
             guard let doc = json.parse(raw) else { return 400 }
             let count = json.count(doc).or(0)
-            var blocked = 0
+            var blocked: i32 = 0
             for i in 0..<count {
                 guard let elem = json.at(doc, i) else { continue }
                 let text = json.string(elem).or("")
@@ -35660,7 +36725,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             if blocked > 0 { return 403 } else { return 200 }
         }
         route GET "/range_cap" {
-            var count = 0
+            var count: i32 = 0
             for i in -9000000000000000000..<9000000000000000000 {
                 count = count + 1
             }
@@ -35669,7 +36734,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         route GET "/range_snapshot" {
             var low = 0
             var high = 3
-            var count = 0
+            var count: i32 = 0
             for i in low..<high {
                 low = 2
                 high = 1
@@ -35684,7 +36749,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             if observed == 2 { return 200 } else { return 400 }
         }
         route GET "/bind_after_loop" {
-            var count = 0
+            var count: i32 = 0
             for i in 0..<3 { count = count + 1 }
             var observed = count
             if observed == 3 { return 200 } else { return 400 }
@@ -35712,6 +36777,19 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             let header = req.header("X")
             guard let found = header else { return 400 }
             return 200
+        }
+        route GET "/typed_wide_range" {
+            let lo: i64 = -9000000000000000000
+            let hi: i64 = 9000000000000000000
+            var count: i32 = 0
+            for i in lo..<hi { count = count + 1 }
+            if count == 1024 { return 200 } else { return 400 }
+        }
+        route GET "/closed_max_range" {
+            let max: i64 = 9223372036854775807
+            var count: i32 = 0
+            for i in max...max { count = count + 1 }
+            if count == 1 { return 200 } else { return 400 }
         }
     )";
 
@@ -35748,6 +36826,8 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             reinterpret_cast<HandlerFn>(engine.lookup("handler_route_8"));
         auto named_tuple_optional_guard_fn =
             reinterpret_cast<HandlerFn>(engine.lookup("handler_route_9"));
+        auto typed_wide_range_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_10"));
+        auto closed_max_range_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_11"));
         REQUIRE(sum_fn);
         REQUIRE(closed_fn);
         REQUIRE(rules_fn);
@@ -35758,6 +36838,8 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         REQUIRE(mixed_loop_bind_fn);
         REQUIRE(named_tuple_snapshot_fn);
         REQUIRE(named_tuple_optional_guard_fn);
+        REQUIRE(typed_wide_range_fn);
+        REQUIRE(closed_max_range_fn);
 
         auto conn = std::make_unique<ConnectionBase>();
         SlicePool pool;
@@ -35864,6 +36946,24 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
                                            nullptr))
                      .status_code,
                  200u);
+        const char* req_typed_wide = "GET /typed_wide_range HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(
+            HandlerResult::unpack(typed_wide_range_fn(conn.get(),
+                                                      nullptr,
+                                                      reinterpret_cast<const u8*>(req_typed_wide),
+                                                      strlen(req_typed_wide),
+                                                      nullptr))
+                .status_code,
+            200u);
+        const char* req_closed_max = "GET /closed_max_range HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(
+            HandlerResult::unpack(closed_max_range_fn(conn.get(),
+                                                      nullptr,
+                                                      reinterpret_cast<const u8*>(req_closed_max),
+                                                      strlen(req_closed_max),
+                                                      nullptr))
+                .status_code,
+            200u);
 
         // Empty range 1...0: acc = 0 != 15 -> 400
         const char* req_empty = "GET /closed?n=0 HTTP/1.1\r\nHost: local\r\n\r\n";
@@ -35890,6 +36990,357 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
                                                  nullptr));
         CHECK_EQ(r6.status_code, 200u);
 
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
+TEST(jit, checked_integer_fields_and_dynamic_boundaries) {
+    const char* source = R"rut(
+struct Counts { retries: u8 total: int }
+func total(_ c: Counts) -> int => c.total
+route POST "/wide" {
+    guard let n = parseInt(req.body) else { return 400 }
+    let counts = Counts(retries: n, total: int(n) + 9223372036854775807)
+    if total(counts) == 9223372036854775808 { return 204 } else { return 409 }
+}
+route POST "/upper" {
+    guard let n = parseInt(req.body) else { return 400 }
+    let x = 170141183460469231731687303715884105727
+    if (x + int(n)) - int(n) == x { return 204 } else { return 409 }
+}
+route POST "/lower" {
+    guard let n = parseInt(req.body) else { return 400 }
+    let x = -170141183460469231731687303715884105728
+    if x - int(n) < 0 { return 204 } else { return 409 }
+}
+route POST "/narrow" {
+    guard let n = parseInt(req.body) else { return 400 }
+    let c = Counts(retries: n, total: 0)
+    if c.retries + 1 > 0 { return 204 } else { return 409 }
+}
+route POST "/product" {
+    guard let n = parseInt(req.body) else { return 400 }
+    let x = 170141183460469231731687303715884105727
+    if x * int(n) / int(n) == x { return 204 } else { return 409 }
+}
+route POST "/remainder" {
+    guard let n = parseInt(req.body) else { return 400 }
+    if -170141183460469231731687303715884105728 % int(n) == 0 { return 204 } else { return 409 }
+}
+route POST "/guard" {
+    guard let n = parseInt(req.body) else { return 400 }
+    guard n != 0 else { return 422 }
+    let quotient = 10 / n
+    if quotient > 0 { return 204 } else { return 409 }
+}
+route POST "/proven" {
+    guard let n = parseInt(req.body) else { return 400 }
+    if int(n) + int(n) == 4294967294 { return 204 } else { return 409 }
+}
+route POST "/min-division" {
+    guard let n = parseInt(req.body) else { return 400 }
+    if -170141183460469231731687303715884105728 / int(n) < 0 { return 204 } else { return 409 }
+}
+)rut";
+    struct Case {
+        const char* symbol;
+        const char* body;
+        u16 status;
+    };
+    const Case cases[] = {
+        {"handler_route_0", "1", 204},
+        {"handler_route_0", "256", 500},
+        {"handler_route_1", "1", 500},
+        {"handler_route_1", "0", 204},
+        {"handler_route_2", "1", 500},
+        {"handler_route_2", "-1", 204},
+        {"handler_route_3", "255", 500},
+        {"handler_route_3", "254", 204},
+        {"handler_route_4", "2", 500},
+        {"handler_route_4", "1", 204},
+        {"handler_route_5", "-1", 204},
+        {"handler_route_5", "0", 500},
+        {"handler_route_6", "0", 422},
+        {"handler_route_6", "1", 204},
+        {"handler_route_7", "2147483647", 204},
+        {"handler_route_8", "-1", 500},
+        {"handler_route_8", "1", 204},
+    };
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        auto proven = LLVMGetNamedFunction(cg.mod, "handler_route_7");
+        REQUIRE(proven);
+        char* ir = LLVMPrintValueToString(proven);
+        CHECK(strstr(ir, "add i64") != nullptr);
+        LLVMDisposeMessage(ir);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        for (const auto& item : cases) {
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(item.symbol));
+            REQUIRE(handler);
+            const auto body_len = strlen(item.body);
+            std::string request =
+                "POST / HTTP/1.1\r\nHost: local\r\nContent-Length: " + std::to_string(body_len) +
+                "\r\n\r\n" + item.body;
+            const auto result =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(request.data()),
+                                              request.size(),
+                                              nullptr));
+            CHECK_EQ(result.status_code, item.status);
+        }
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+TEST(jit, guard_tuple_inferred_int_and_static_loop_checks) {
+    const char* source = R"rut(
+func take(_ value: i32) -> i32 { value }
+func code(_ ok: bool) {
+    let n = 18446744073709551617
+    guard ok else { error(.timeout) }
+    n
+}
+route GET "/tuple" {
+    let zero: i32 = 0
+    guard let value = (10 / zero, 5) else { return 422 }
+    return 204
+}
+route GET "/wide" {
+    if let value = code(true) {
+        if value == 18446744073709551617 { return 204 } else { return 422 }
+    } else { return 400 }
+}
+route GET "/failure" {
+    if let value = code(false) { return 204 } else { return 422 }
+}
+route GET "/loop" {
+    for item in [1] {
+        let n = 1
+        let x: i32 = n
+        let y = take(x)
+        guard y == 1 else { return 422 }
+    }
+    return 204
+}
+route GET "/loop-fail" {
+    for item in [1] {
+        let n = 2147483648
+        let x: i32 = n
+        let y = take(x)
+        guard y == 1 else { return 422 }
+    }
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    i64 divisions = 0;
+    for (i64 fi = 0; fi < rir.module.func_count; ++fi)
+        for (i64 bi = 0; bi < rir.module.functions[fi].block_count; ++bi)
+            for (i64 ii = 0; ii < rir.module.functions[fi].blocks[bi].inst_count; ++ii)
+                if (rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::Div)
+                    ++divisions;
+    CHECK_EQ(divisions, 1);
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        const u16 expected[] = {500, 204, 422, 204, 500};
+        for (i64 route = 0; route < 5; ++route) {
+            const char* symbol = route == 0   ? "handler_route_0"
+                                 : route == 1 ? "handler_route_1"
+                                 : route == 2 ? "handler_route_2"
+                                 : route == 3 ? "handler_route_3"
+                                              : "handler_route_4";
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(symbol));
+            REQUIRE(handler);
+            auto result =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(kGetRootRequest),
+                                              sizeof(kGetRootRequest) - 1,
+                                              nullptr));
+            CHECK_EQ(result.status_code, expected[route]);
+        }
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
+TEST(jit, chain_after_checked_initializer_is_rejected_and_literal_headers_work) {
+    const auto src = R"rut(
+func decorate(_ req: i32, _ resp: Response) -> i32 {
+    let divisor: i32 = 1
+    let value = 10 / divisor
+    let text = formatInt(value).or("bad")
+    resp.add("X-Test", text)
+    0
+}
+func reject(_ req: i32, _ resp: Response) -> i32 {
+    let divisor: i32 = 0
+    let unused = 10 / divisor
+    resp.add("X-Test", "should-not-commit")
+    0
+}
+chain safe { after decorate(req, resp) }
+chain failed { after reject(req, resp) }
+route GET "/safe" use chain safe { return 204 }
+route GET "/failed" use chain failed { return 204 }
+)rut";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    CHECK_FALSE(hir);
+    if (hir) return;
+    CHECK(hir.error().detail.eq(
+        lit("chain after helpers with checked lexical initializers are not supported")));
+
+    const auto ordinary = R"rut(
+func headers(_ req: i32, _ resp: Response) -> i32 {
+    resp.add("X-Test", "ok")
+    0
+}
+chain ordinary { after headers(req, resp) }
+route GET "/" use chain ordinary { return 204 }
+)rut";
+    auto ordinary_tokens = lex(lit(ordinary));
+    REQUIRE(ordinary_tokens);
+    auto ordinary_ast = parse_file_heap(ordinary_tokens.value());
+    REQUIRE(ordinary_ast);
+    CHECK(analyze_file_heap(ordinary_ast.value()));
+}
+
+TEST(jit, eager_all_and_guard_failure_iflet_preserve_checked_order) {
+    const char* source = R"rut(
+func deny(n: i32) -> i32 {
+    guard n != 0 else { respond 403 }
+    n + 1
+}
+func deny_plain(n: i32) -> i32 {
+    guard n != 0 else { respond 403 }
+    n
+}
+route GET "/" {
+    let zero: i32 = 0
+    let value = all(10 / zero, deny(0))
+    return 204
+}
+route GET "/if" {
+    let zero: i32 = 0
+    guard false else {
+        if let value = 10 / zero { return 204 } else { return 422 }
+    }
+    return 200
+}
+route GET "/reverse" {
+    let zero: i32 = 0
+    let value = all(deny(0), 10 / zero)
+    return 204
+}
+route GET "/pure-reverse" {
+    let zero: i32 = 0
+    let value = all(deny_plain(0), 10 / zero)
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto all_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        auto if_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+        auto reverse_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
+        auto pure_reverse_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_3"));
+        REQUIRE(all_fn);
+        REQUIRE(if_fn);
+        REQUIRE(reverse_fn);
+        REQUIRE(pure_reverse_fn);
+        Connection connection;
+        connection.reset();
+        SlicePool pool;
+        REQUIRE(pool.init(16));
+        connection.json_arena.backend.pool = &pool;
+        const char* all_request = "GET / HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(all_fn(&connection,
+                                              connection.reset_jit_ctx(),
+                                              reinterpret_cast<const u8*>(all_request),
+                                              strlen(all_request),
+                                              nullptr))
+                     .status_code,
+                 500u);
+        connection.reset();
+        connection.json_arena.backend.pool = &pool;
+        const char* reverse_request = "GET /reverse HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(reverse_fn(&connection,
+                                                  connection.reset_jit_ctx(),
+                                                  reinterpret_cast<const u8*>(reverse_request),
+                                                  strlen(reverse_request),
+                                                  nullptr))
+                     .status_code,
+                 403u);
+        connection.reset();
+        connection.json_arena.backend.pool = &pool;
+        const char* pure_reverse_request = "GET /pure-reverse HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(
+            HandlerResult::unpack(pure_reverse_fn(&connection,
+                                                  connection.reset_jit_ctx(),
+                                                  reinterpret_cast<const u8*>(pure_reverse_request),
+                                                  strlen(pure_reverse_request),
+                                                  nullptr))
+                .status_code,
+            403u);
+        connection.reset();
+        connection.json_arena.backend.pool = &pool;
+        const char* if_request = "GET /if HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(if_fn(&connection,
+                                             connection.reset_jit_ctx(),
+                                             reinterpret_cast<const u8*>(if_request),
+                                             strlen(if_request),
+                                             nullptr))
+                     .status_code,
+                 500u);
         engine.shutdown();
     }
     rir.destroy();

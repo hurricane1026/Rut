@@ -1,5 +1,4 @@
 #pragma once
-
 #include "core/expected.h"
 #include "rut/common/failure_policy.h"
 #include "rut/common/forward_preflight.h"
@@ -12,7 +11,9 @@
 #include "rut/common/types.h"
 #include "rut/common/upstream_health.h"
 #include "rut/common/upstream_tls.h"
+#include "rut/common/wait_limits.h"
 #include "rut/common/ws_message.h"
+#include "rut/compiler/integer_type.h"
 #include "rut/runtime/arena.h"
 
 namespace rut {
@@ -65,11 +66,22 @@ enum class TypeKind : u8 {
     Method,
     Bytes,
 
+    Int,
+    I8,
+    I16,
+    U8,
+    U16,
+
     // Composite
     Optional,  // inner type follows
     Struct,    // named struct with fields
     Array,     // element type follows
 };
+
+[[nodiscard]] constexpr bool persistent_scalar_fits(i64 slot, TypeKind kind) {
+    return (kind == TypeKind::Bool || integer_bits(kind)) && slot >= kPersistentLocalSlotBase &&
+           slot < kMaxJitHandlerSlots - (kind == TypeKind::Int ? 1u : 0u);
+}
 
 // Type is arena-allocated and immutable once created.
 // Composite types (Optional, Array) chain to their inner type.
@@ -118,6 +130,10 @@ inline bool collected_element_layout(const Type* type, CollectedElementLayout* o
     }
     if (type->kind == TypeKind::I64 && !type->struct_def) {
         out->width = out->alignment = 8;
+        return true;
+    }
+    if (type->kind == TypeKind::Int && !type->struct_def) {
+        out->width = out->alignment = 16;
         return true;
     }
     if (type->kind == TypeKind::Str && !type->struct_def) {
@@ -193,8 +209,9 @@ struct Value {
 
 enum class Opcode : u8 {
     // ── Constants ──
-    ConstStr,       // %r = const.str "literal"
-    ConstI32,       // %r = const.i32 42
+    ConstStr,  // %r = const.str "literal"
+    ConstI32,  // %r = const.i32 42
+    ConstInteger,
     ConstI64,       // %r = const.i64 42
     ConstBool,      // %r = const.bool true
     ConstDuration,  // %r = const.duration <seconds>  (printed as raw i64)
@@ -298,14 +315,15 @@ enum class Opcode : u8 {
     BitShl,  // %r = bit.shl %a, %n  → operand width (n outside 0..width-1 saturates to 0)
     BitShr,  // %r = bit.shr %a, %n  → operand width (arithmetic; out-of-range → sign fill)
 
-    // ── Arithmetic (i32; overflow wraps two's-complement) ──
-    Add,      // %r = arith.add %a, %b → i32
-    Sub,      // %r = arith.sub %a, %b → i32
-    Mul,      // %r = arith.mul %a, %b → i32
-    Div,      // %r = arith.div %a, %b → i32 (b == 0 → 0; INT_MIN / -1 → INT_MIN)
-    Mod,      // %r = arith.mod %a, %b → i32 (b == 0 → 0; INT_MIN % -1 → 0)
-    MaxInt,   // %r = arith.max %a, %b → operand width (signed)
-    MinInt,   // %r = arith.min %a, %b → operand width (signed)
+    // Checked integer arithmetic preserves the operand domain.
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    MaxInt,  // %r = arith.max %a, %b → operand width (signed)
+    MinInt,  // %r = arith.min %a, %b → operand width (signed)
+    IntegerCast,
     SextI64,  // %r = sext.i64 %a → i64 (sign-extend i32; the `i64(x)` builtin)
 
     // ── Domain operations ──
@@ -423,8 +441,10 @@ struct Instruction {
 
     // Instruction-specific immediate data (tagged by opcode).
     union Immediate {
-        Str str_val;               // ConstStr, ReqHeader, ReqParam, ReqCookie, ReqQuery, etc.
-        i32 i32_val;               // ConstI32, ConstStatus.
+        Str str_val;                  // ConstStr, ReqHeader, ReqParam, ReqCookie, ReqQuery, etc.
+        using RirImmediateI32 = i32;  // RUT_32BIT: ABI RIR immediate encoding.
+        RirImmediateI32 i32_val;      // ConstI32, ConstStatus.
+        WideIntegerBits wide_val;
         i64 i64_val;               // ConstI64, ConstDuration, ConstByteSize;
                                    // RetStatus literal form packs
                                    // (status | body_idx<<16 | headers_idx<<32)

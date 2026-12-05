@@ -305,6 +305,7 @@ static bool forward_preflight_metadata_valid(const MirModule& module, const MirF
 }
 
 static MirTypeKind mir_type_kind(HirTypeKind kind) {
+    if (integer_bits(kind)) return integer_kind<MirTypeKind>(kind);
     return kind == HirTypeKind::Bool ? MirTypeKind::Bool
            : (kind == HirTypeKind::I32 || kind == HirTypeKind::TcpConnection ||
               kind == HirTypeKind::UdpSocket || is_ws_enum_type(kind))
@@ -355,9 +356,8 @@ static bool shape_carrier_ready(const MirModule& mir,
     if (shape_index >= mir.type_shapes.len) return false;
     const auto& shape = mir.type_shapes[shape_index];
     if (!shape.is_concrete) return false;
-    if (shape.type == MirTypeKind::Bool || shape.type == MirTypeKind::I32 ||
-        shape.type == MirTypeKind::I64 || shape.type == MirTypeKind::Str ||
-        shape.type == MirTypeKind::Method)
+    if (shape.type == MirTypeKind::Bool || integer_bits(shape.type) ||
+        shape.type == MirTypeKind::Str || shape.type == MirTypeKind::Method)
         return true;
     if (shape.type == MirTypeKind::Struct)
         return shape.struct_index < mir.structs.len && struct_ready[shape.struct_index];
@@ -384,8 +384,8 @@ static bool shape_slot_carrier_ready(const MirModule& mir,
     const auto& shape = mir.type_shapes[shape_index];
     if (!shape.is_concrete) return false;
     if (shape.type == MirTypeKind::Method) return false;
-    if (shape.type == MirTypeKind::Bool || shape.type == MirTypeKind::I32 ||
-        shape.type == MirTypeKind::I64 || shape.type == MirTypeKind::Str)
+    if (shape.type == MirTypeKind::Bool || integer_bits(shape.type) ||
+        shape.type == MirTypeKind::Str)
         return true;
     if (shape.type == MirTypeKind::Struct)
         return shape.struct_index < mir.structs.len && struct_ready[shape.struct_index];
@@ -600,7 +600,8 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
     }
     if (expr.kind == HirExprKind::IntLit) {
         v.kind = MirValueKind::IntConst;
-        v.type = mir_type_kind(expr.type);  // I32 or I64
+        v.type = mir_type_kind(expr.type);
+        v.wide_value = expr.wide_value;
         v.int_value = expr.int_value;
         return v;
     }
@@ -1177,7 +1178,10 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
     }
     if (expr.kind == HirExprKind::Nil) {
         v.kind = MirValueKind::Nil;
-        v.type = MirTypeKind::Unknown;
+        // Contextualized nils (for example the result of an eager `all`
+        // fold) carry the selected optional element shape through MIR so a
+        // lexical initializer can materialize the correct optional carrier.
+        v.type = mir_type_kind(expr.type);
         return v;
     }
     if (expr.kind == HirExprKind::Error) {
@@ -1333,14 +1337,16 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.error_variant_index = expr.error_variant_index;
         return v;
     }
-    if (expr.kind == HirExprKind::WidenI64 || expr.kind == HirExprKind::BytesCount) {
+    if (expr.kind == HirExprKind::WidenI64 || expr.kind == HirExprKind::IntegerCast ||
+        expr.kind == HirExprKind::BytesCount) {
         auto operand = mir_value(*expr.lhs, module, fn, ctx);
         if (!operand) return core::make_unexpected(operand.error());
         if (!fn->values.push(operand.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        v.kind = expr.kind == HirExprKind::BytesCount ? MirValueKind::BytesCount
-                                                      : MirValueKind::WidenI64;
-        v.type = expr.kind == HirExprKind::BytesCount ? MirTypeKind::I32 : MirTypeKind::I64;
+        v.kind = expr.kind == HirExprKind::BytesCount    ? MirValueKind::BytesCount
+                 : expr.kind == HirExprKind::IntegerCast ? MirValueKind::IntegerCast
+                                                         : MirValueKind::WidenI64;
+        v.type = mir_type_kind(expr.type);
         v.lhs = &fn->values[fn->values.len - 1];
         return v;
     }
@@ -1382,6 +1388,33 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         }
         return v;
     }
+    if (expr.kind == HirExprKind::RespondGuardThen) {
+        auto cond = mir_value(*expr.lhs, module, fn, ctx);
+        if (!cond) return core::make_unexpected(cond.error());
+        auto then_v = mir_value(*expr.rhs, module, fn, ctx);
+        if (!then_v) return core::make_unexpected(then_v.error());
+        if (!fn->values.push(cond.value()) || !fn->values.push(then_v.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        v.kind = MirValueKind::RespondGuardThen;
+        v.type = mir_type_kind(expr.type);
+        v.lhs = &fn->values[fn->values.len - 2];
+        v.rhs = &fn->values[fn->values.len - 1];
+        v.respond_status_code = expr.respond_status_code;
+        v.respond_response_body = expr.respond_response_body;
+        MirRespondMetadata metadata{};
+        metadata.status_code = expr.respond_status_code;
+        metadata.body = expr.respond_response_body;
+        for (i64 hi = 0; hi < expr.respond_response_header_count; ++hi) {
+            const auto& hdr = expr.respond_response_headers[hi];
+            if (!metadata.headers.push({hdr.key, hdr.value}))
+                return frontend_error(FrontendError::TooManyItems, expr.span);
+        }
+        if (!fn->respond_metadata.push(metadata))
+            return frontend_error(FrontendError::TooManyItems, expr.span);
+        v.respond_metadata = &fn->respond_metadata[fn->respond_metadata.len - 1];
+        apply_expr_shape_if_available(module, expr, &v);
+        return v;
+    }
     if (expr.kind == HirExprKind::IfElse) {
         auto cond = mir_value(*expr.lhs, module, fn, ctx);
         if (!cond) return core::make_unexpected(cond.error());
@@ -1399,9 +1432,10 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
             return frontend_error(FrontendError::OutOfMemory, expr.span);
         MirValue* else_ptr = &fn->values[fn->values.len - 1];
         v.kind = MirValueKind::IfElse;
-        v.is_branch_conditional = !expr.is_eager_fallback &&
-                                  (fn->is_ws_callback || expr.type == HirTypeKind::Collected ||
-                                   hir_has_string_construction(expr) || hir_has_http_call(expr));
+        v.is_branch_conditional =
+            !expr.is_eager_fallback &&
+            (fn->is_ws_callback || expr.type == HirTypeKind::Collected ||
+             hir_requires_ordered_evaluation(expr) || hir_has_http_call(expr));
         v.type = mir_type_kind(expr.type);
         v.lhs = cond_ptr;
         v.rhs = then_ptr;
@@ -2073,8 +2107,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 guard.fail_kind == HirGuard::FailKind::LoopContinue)
                 return 0;
             if (guard.fail_kind == HirGuard::FailKind::Body) {
-                const u32 local_blocks =
-                    guard.fail_body.iteration_timer_locals ? guard.fail_body.locals.len : 0;
+                const i64 local_blocks = (guard.fail_body.iteration_timer_locals ||
+                                          guard.fail_body.lexical_checked_locals)
+                                             ? guard.fail_body.locals.len
+                                             : 0;
                 return local_blocks +
                        (guard.fail_body.body_kind == HirGuardBody::BodyKind::If ? 3u : 1u);
             }
@@ -2109,7 +2145,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             if (guard.fail_kind == HirGuard::FailKind::Body) {
                 ForLoopCtx scoped_ctx{};
                 const ForLoopCtx* body_ctx = ctx;
-                if (guard.fail_body.locals.len != 0 && !guard.fail_body.lexical_timer_locals) {
+                if (guard.fail_body.locals.len != 0 && !guard.fail_body.lexical_timer_locals &&
+                    !guard.fail_body.lexical_checked_locals) {
                     if (ctx != nullptr) scoped_ctx = *ctx;
                     body_ctx = &scoped_ctx;
                     for (u32 li = 0; li < guard.fail_body.locals.len; li++) {
@@ -2125,7 +2162,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             return frontend_error(FrontendError::TooManyItems, local.span);
                     }
                 }
-                if (guard.fail_body.iteration_timer_locals) {
+                if (guard.fail_body.iteration_timer_locals ||
+                    guard.fail_body.lexical_checked_locals) {
                     if (ctx != nullptr) scoped_ctx = *ctx;
                     body_ctx = &scoped_ctx;
                     // Each iteration owns fresh initializer identities. Emit every
@@ -2453,6 +2491,15 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     MirBlock case_block{};
                     const auto& arm = source_route.control.match_arms[0];
                     case_block.label = arm.is_wildcard ? match_default_label() : match_case_label();
+                    if (hir_requires_ordered_evaluation(source_route.control.match_expr)) {
+                        if (!fn.values.push(subject.value()))
+                            return frontend_error(FrontendError::OutOfMemory,
+                                                  source_route.control.match_expr.span);
+                        if (!case_block.effects.push(
+                                {fn.values.len - 1, source_route.control.match_expr.span, false}))
+                            return frontend_error(FrontendError::TooManyItems,
+                                                  source_route.control.match_expr.span);
+                    }
                     if (arm.has_arm_guard) {
                         auto guarded =
                             set_match_arm_guard_branch(case_block,
@@ -3031,7 +3078,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     if (depth > source_route.locals.len + HirRoute::kMaxLocals) return nullptr;
                     if (expr.kind == HirExprKind::ArrayLit) return &expr;
                     if (expr.kind != HirExprKind::LocalRef) return nullptr;
-                    for (u32 li = 0; li < source_route.locals.len; li++) {
+                    for (i64 li = 0; li < source_route.locals.len; li++) {
                         const auto& local = source_route.locals[li];
                         if (local.ref_index == expr.local_index)
                             return self(self, local.init, depth + 1);
@@ -3095,6 +3142,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 HirExpr::kMaxArgs + HirExpr::kMaxArgs * HirExpr::kMaxArgs;
             FixedVec<IterSlot, kMaxLoopIterSlots> iter_slots{};
             u32 route_step_seq = 0;
+            MirValue array_local_values[HirRoute::kMaxLocals][HirExpr::kMaxArgs]{};
+            bool array_local_ready[HirRoute::kMaxLocals]{};
             auto set_step_ctx = [&](RouteStep* step,
                                     const ForLoopCtx& ctx) -> FrontendResult<void> {
                 if (step_contexts.size() >= kMaxForRouteSteps)
@@ -3108,6 +3157,19 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 if (!step.has_ctx) return nullptr;
                 if (step.ctx_index >= step_contexts.size()) return nullptr;
                 return &step_contexts[step.ctx_index];
+            };
+            auto array_local_index = [&](auto&& self, const HirExpr& expr, i64 depth) -> i64 {
+                if (depth > source_route.locals.len + HirRoute::kMaxLocals ||
+                    expr.kind != HirExprKind::LocalRef)
+                    return -1;
+                for (i64 li = 0; li < source_route.locals.len; li++) {
+                    if (source_route.locals[li].ref_index != expr.local_index) continue;
+                    if (source_route.locals[li].type == HirTypeKind::Array &&
+                        source_route.locals[li].init.kind == HirExprKind::ArrayLit)
+                        return li;
+                    return self(self, source_route.locals[li].init, depth + 1);
+                }
+                return -1;
             };
             auto push_ctx_binding = [&](ForLoopCtx* ctx,
                                         u32 ref_index,
@@ -3153,6 +3215,35 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         fl.span,
                         lit_str("static for-loop body must contain at least one supported step"));
                 }
+                MirValue iterable_values[HirExpr::kMaxArgs]{};
+                const i64 declared_array = array_local_index(array_local_index, fl.iter_expr, 0);
+                for (i64 ai = 0; ai < iter_array->args.len; ai++) {
+                    if (declared_array >= 0 && array_local_ready[declared_array]) {
+                        iterable_values[ai] = array_local_values[declared_array][ai];
+                        continue;
+                    }
+                    auto elem = mir_value(*iter_array->args[ai], module, &fn, parent_ctx);
+                    if (!elem) return core::make_unexpected(elem.error());
+                    iterable_values[ai] = elem.value();
+                    if (hir_requires_ordered_evaluation(*iter_array->args[ai])) {
+                        if (!fn.values.push(elem.value()))
+                            return frontend_error(FrontendError::OutOfMemory, fl.span);
+                        RouteStep effect{};
+                        effect.kind = RouteStep::Kind::Effect;
+                        effect.effect_value_index = fn.values.len - 1;
+                        effect.span = iter_array->args[ai]->span;
+                        effect.order_start = order_start;
+                        effect.order_seq = route_step_seq++;
+                        effect.top_loop = top_loop;
+                        if (!steps.push(effect))
+                            return frontend_error(FrontendError::TooManyItems, fl.span);
+                        iterable_values[ai] = MirValue{};
+                        iterable_values[ai].kind = MirValueKind::BoundValue;
+                        iterable_values[ai].type = elem->type;
+                        iterable_values[ai].shape_index = elem->shape_index;
+                        iterable_values[ai].lhs = &fn.values[fn.values.len - 1];
+                    }
+                }
                 const u32 iter_count =
                     fl.body.has_term && iter_array->args.len != 0 ? 1u : iter_array->args.len;
                 // One slot per iteration of this loop instance, so a `continue`
@@ -3169,11 +3260,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         iter_slots[slot_base + ai].next_slot = slot_base + ai + 1;
                 }
                 for (u32 ai = 0; ai < iter_count; ai++) {
-                    auto elem = mir_value(*iter_array->args[ai], module, &fn, parent_ctx);
-                    if (!elem) return core::make_unexpected(elem.error());
                     ForLoopCtx ctx = parent_ctx ? *parent_ctx : ForLoopCtx{};
                     auto loop_binding =
-                        push_ctx_binding(&ctx, fl.loop_var_ref_index, elem.value(), fl.span);
+                        push_ctx_binding(&ctx, fl.loop_var_ref_index, iterable_values[ai], fl.span);
                     if (!loop_binding) return core::make_unexpected(loop_binding.error());
                     iter_slots[slot_base + ai].first_rel = u32{steps.len - top_base};
                     const auto stamp = [&](RouteStep* step) {
@@ -3218,8 +3307,32 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 local_value->kind == MirValueKind::TimerSchedule ||
                                 local_value->kind == MirValueKind::TimerHandleCancel ||
                                 local_value->kind == MirValueKind::TimerHandleReschedule;
+                            const auto checked_effect = [&](auto&& self, const MirValue& value) {
+                                switch (value.kind) {
+                                    case MirValueKind::Add:
+                                    case MirValueKind::Sub:
+                                    case MirValueKind::Mul:
+                                    case MirValueKind::Div:
+                                    case MirValueKind::Mod:
+                                    case MirValueKind::IntegerCast:
+                                        return true;
+                                    default:
+                                        break;
+                                }
+                                if (value.lhs && self(self, *value.lhs)) return true;
+                                if (value.rhs && self(self, *value.rhs)) return true;
+                                for (i64 ai = 0; ai < value.args.len; ++ai)
+                                    if (value.args[ai] && self(self, *value.args[ai])) return true;
+                                for (i64 fi = 0; fi < value.field_inits.len; ++fi)
+                                    if (value.field_inits[fi].value &&
+                                        self(self, *value.field_inits[fi].value))
+                                        return true;
+                                return false;
+                            };
+                            const bool checked_arithmetic =
+                                checked_effect(checked_effect, *local_value);
                             MirValue binding_value = local_value.value();
-                            if (timer_effect) {
+                            if (timer_effect || checked_arithmetic) {
                                 if (!fn.values.push(local_value.value()))
                                     return frontend_error(FrontendError::OutOfMemory, local.span);
                                 RouteStep step{};
@@ -3350,6 +3463,34 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     iter_slots[ai].exit_rel = u32{steps.len - top_base};
                 return {};
             };
+            for (i64 li = 0; li < source_route.locals.len; li++) {
+                const auto& local = source_route.locals[li];
+                if (local.type != HirTypeKind::Array || local.init.kind != HirExprKind::ArrayLit)
+                    continue;
+                array_local_ready[li] = true;
+                for (i64 ai = 0; ai < local.init.args.len; ai++) {
+                    auto elem = mir_value(*local.init.args[ai], module, &fn);
+                    if (!elem) return core::make_unexpected(elem.error());
+                    array_local_values[li][ai] = elem.value();
+                    if (hir_requires_ordered_evaluation(*local.init.args[ai])) {
+                        if (!fn.values.push(elem.value()))
+                            return frontend_error(FrontendError::OutOfMemory, local.span);
+                        RouteStep effect{};
+                        effect.kind = RouteStep::Kind::Effect;
+                        effect.effect_value_index = fn.values.len - 1;
+                        effect.span = local.init.args[ai]->span;
+                        effect.order_start = local.span.start;
+                        effect.order_seq = route_step_seq++;
+                        if (!steps.push(effect))
+                            return frontend_error(FrontendError::TooManyItems, local.span);
+                        array_local_values[li][ai] = MirValue{};
+                        array_local_values[li][ai].kind = MirValueKind::BoundValue;
+                        array_local_values[li][ai].type = elem->type;
+                        array_local_values[li][ai].shape_index = elem->shape_index;
+                        array_local_values[li][ai].lhs = &fn.values[fn.values.len - 1];
+                    }
+                }
+            }
             for (u32 gi = 0; gi < source_route.guards.len; gi++) {
                 RouteStep step{};
                 step.kind = RouteStep::Kind::Guard;
@@ -3429,6 +3570,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                               [HirForLoopMatchArm::kMaxPreludeGuards]{};
             u32 body_match_prelude_guard_fail_index[HirForLoopMatch::kMaxMatchArms]
                                                    [HirForLoopMatchArm::kMaxPreludeGuards]{};
+            decltype(body_match_extra_test_index[0] +
+                     0) body_match_arm_local_index[HirForLoopMatch::kMaxMatchArms]
+                                                  [HirForLoopMatchArm::kMaxLocals]{};
+            bool body_match_arm_local_needs_block[HirForLoopMatch::kMaxMatchArms]
+                                                 [HirForLoopMatchArm::kMaxLocals]{};
             u32 body_match_case_index[HirForLoopMatch::kMaxMatchArms]{};
             u32 body_match_then_index[HirForLoopMatch::kMaxMatchArms]{};
             u32 body_match_else_index[HirForLoopMatch::kMaxMatchArms]{};
@@ -3515,6 +3661,14 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     body_match_extra_test_index[ai] =
                         reserve_blocks(&cursor, 1, steps[terminating_step_index].span);
                 }
+                for (i64 ai = 0; ai < body_match.arms.len; ai++)
+                    for (i64 li = 0; li < body_match.arms[ai].locals.len; li++) {
+                        body_match_arm_local_needs_block[ai][li] =
+                            hir_requires_ordered_evaluation(body_match.arms[ai].locals[li].init);
+                        if (body_match_arm_local_needs_block[ai][li])
+                            body_match_arm_local_index[ai][li] =
+                                reserve_blocks(&cursor, 1, body_match.arms[ai].locals[li].span);
+                    }
                 for (u32 ai = 0; ai < body_match.arms.len; ai++) {
                     if (body_match.arms[ai].has_arm_guard)
                         body_match_guard_index[ai] =
@@ -3625,11 +3779,20 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                       block_budget_span,
                                       lit_str("static for-loop block budget exceeded"));
 
+            ForLoopCtx body_match_arm_contexts[HirForLoopMatch::kMaxMatchArms]{};
+            bool body_match_arm_context_ready[HirForLoopMatch::kMaxMatchArms]{};
             auto extend_for_loop_match_arm_ctx =
                 [&](const HirForLoopMatchArm& arm,
                     const ForLoopCtx* base_ctx,
-                    ForLoopCtx* scoped_ctx) -> FrontendResult<const ForLoopCtx*> {
-                if (arm.locals.len == 0) return base_ctx;
+                    ForLoopCtx* scoped_ctx,
+                    i64 arm_index) -> FrontendResult<const ForLoopCtx*> {
+                if (body_match_arm_context_ready[arm_index])
+                    return &body_match_arm_contexts[arm_index];
+                if (arm.locals.len == 0) {
+                    if (base_ctx != nullptr) body_match_arm_contexts[arm_index] = *base_ctx;
+                    body_match_arm_context_ready[arm_index] = true;
+                    return base_ctx != nullptr ? &body_match_arm_contexts[arm_index] : nullptr;
+                }
                 if (base_ctx != nullptr) *scoped_ctx = *base_ctx;
                 const ForLoopCtx* body_ctx = scoped_ctx;
                 for (u32 li = 0; li < arm.locals.len; li++) {
@@ -3644,16 +3807,148 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             };
             auto body_match_arm_entry_index = [&](const HirForLoopMatchArm& arm,
                                                   u32 arm_index) -> u32 {
+                if (arm.locals.len != 0) {
+                    i64 first_effectful = -1;
+                    for (i64 li = 0; li < arm.locals.len; li++)
+                        if (body_match_arm_local_needs_block[arm_index][li]) {
+                            first_effectful = li;
+                            break;
+                        }
+                    if (first_effectful < 0) {
+                        if (arm.has_arm_guard) return body_match_guard_index[arm_index];
+                        if (arm.prelude_guard_count() != 0)
+                            return body_match_prelude_guard_index[arm_index][0];
+                        return body_match_case_index[arm_index];
+                    }
+                    if (arm.body_kind == HirForLoopMatchArm::BodyKind::If &&
+                        arm.cond.span.start < arm.locals[first_effectful].span.start)
+                        return body_match_case_index[arm_index];
+                    const bool locals_before_guards =
+                        arm.has_arm_guard
+                            ? arm.locals[first_effectful].span.start < arm.arm_guard.span.start
+                            : (arm.prelude_guard_count() == 0 ||
+                               arm.locals[first_effectful].span.start < arm.guards[0].span.start);
+                    if (locals_before_guards)
+                        return body_match_arm_local_index[arm_index][first_effectful];
+                }
                 if (arm.has_arm_guard) return body_match_guard_index[arm_index];
                 if (arm.prelude_guard_count() != 0)
                     return body_match_prelude_guard_index[arm_index][0];
                 return body_match_case_index[arm_index];
             };
-            auto body_match_arm_body_index = [&](const HirForLoopMatchArm& arm,
-                                                 u32 arm_index) -> u32 {
-                if (arm.prelude_guard_count() != 0)
-                    return body_match_prelude_guard_index[arm_index][0];
-                return body_match_case_index[arm_index];
+            auto body_match_arm_has_effectful_local = [&](const HirForLoopMatchArm& arm,
+                                                          i64 arm_index) {
+                for (i64 li = 0; li < arm.locals.len; li++)
+                    if (body_match_arm_local_needs_block[arm_index][li]) return true;
+                return false;
+            };
+            auto body_match_next_guard = [&](const HirForLoopMatchArm& arm, Span after) -> i64 {
+                i64 result = -1;
+                i64 result_start = 0x7fffffffffffffffLL;
+                for (i64 gi = 0; gi < arm.prelude_guard_count(); gi++) {
+                    if (arm.guards[gi].span.start > after.start &&
+                        arm.guards[gi].span.start < result_start) {
+                        result = gi;
+                        result_start = arm.guards[gi].span.start;
+                    }
+                }
+                if (arm.has_arm_guard && arm.arm_guard.span.start > after.start &&
+                    arm.arm_guard.span.start < result_start)
+                    result = arm.prelude_guard_count();
+                return result;
+            };
+            auto body_match_guard_target =
+                [&](const HirForLoopMatchArm& arm, i64 arm_index, i64 guard_ordinal) {
+                    const Span guard_span = guard_ordinal < arm.prelude_guard_count()
+                                                ? arm.guards[guard_ordinal].span
+                                                : arm.arm_guard.span;
+                    const i64 next_guard = body_match_next_guard(arm, guard_span);
+                    const i64 next_guard_start = next_guard < 0
+                                                     ? 0x7fffffffffffffffLL
+                                                     : (next_guard < arm.prelude_guard_count()
+                                                            ? arm.guards[next_guard].span.start
+                                                            : arm.arm_guard.span.start);
+                    for (i64 li = 0; li < arm.locals.len; li++) {
+                        if (body_match_arm_local_needs_block[arm_index][li] &&
+                            arm.locals[li].span.start > guard_span.start &&
+                            arm.locals[li].span.start < next_guard_start)
+                            return body_match_arm_local_index[arm_index][li];
+                    }
+                    if (next_guard >= 0) {
+                        return next_guard < arm.prelude_guard_count()
+                                   ? body_match_prelude_guard_index[arm_index][next_guard]
+                                   : body_match_guard_index[arm_index];
+                    }
+                    return body_match_case_index[arm_index];
+                };
+            auto prepare_body_match_arm_contexts =
+                [&](const HirForLoopMatch& body_match,
+                    const ForLoopCtx* ctx) -> FrontendResult<void> {
+                for (i64 ai = 0; ai < body_match.arms.len; ai++) {
+                    const auto& arm = body_match.arms[ai];
+                    auto& scoped_ctx = body_match_arm_contexts[ai];
+                    if (ctx != nullptr) scoped_ctx = *ctx;
+                    for (i64 li = 0; li < arm.locals.len; li++) {
+                        const auto& local = arm.locals[li];
+                        auto value = mir_value(local.init, module, &fn, &scoped_ctx);
+                        if (!value) return core::make_unexpected(value.error());
+                        if (!fn.values.push(value.value()))
+                            return frontend_error(FrontendError::OutOfMemory, local.span);
+                        const auto value_index = fn.values.len - 1;
+                        if (!body_match_arm_local_needs_block[ai][li]) {
+                            ForLoopCtx::LocalBinding binding{};
+                            binding.ref_index = local.ref_index;
+                            binding.value = &fn.values[value_index];
+                            if (!scoped_ctx.locals.push(binding))
+                                return frontend_error(FrontendError::TooManyItems, local.span);
+                            continue;
+                        }
+                        MirBlock local_block{};
+                        local_block.label = cont_label();
+                        if (!local_block.effects.push({value_index, local.span, true}))
+                            return frontend_error(FrontendError::TooManyItems, local.span);
+                        local_block.term.kind = MirTerminatorKind::Branch;
+                        local_block.term.span = local.span;
+                        local_block.term.then_block = [&]() {
+                            const i64 next_guard = body_match_next_guard(arm, local.span);
+                            i64 next_local = li + 1;
+                            while (next_local < arm.locals.len &&
+                                   !body_match_arm_local_needs_block[ai][next_local])
+                                next_local++;
+                            if (next_local < arm.locals.len &&
+                                (next_guard < 0 || arm.locals[next_local].span.start <
+                                                       (next_guard < arm.prelude_guard_count()
+                                                            ? arm.guards[next_guard].span.start
+                                                            : arm.arm_guard.span.start)))
+                                return body_match_arm_local_index[ai][next_local];
+                            if (next_guard >= 0)
+                                return next_guard < arm.prelude_guard_count()
+                                           ? body_match_prelude_guard_index[ai][next_guard]
+                                           : body_match_guard_index[ai];
+                            return body_match_case_index[ai];
+                        }();
+                        local_block.term.else_block = local_block.term.then_block;
+                        local_block.term.cond.kind = MirValueKind::BoolConst;
+                        local_block.term.cond.type = MirTypeKind::Bool;
+                        local_block.term.cond.bool_value = true;
+                        if (!fn.blocks.push(local_block))
+                            return frontend_error(FrontendError::TooManyItems, local.span);
+                        MirValue bound{};
+                        bound.kind = MirValueKind::BoundValue;
+                        bound.type = value->type;
+                        bound.shape_index = value->shape_index;
+                        bound.lhs = &fn.values[value_index];
+                        if (!fn.values.push(bound))
+                            return frontend_error(FrontendError::OutOfMemory, local.span);
+                        ForLoopCtx::LocalBinding binding{};
+                        binding.ref_index = local.ref_index;
+                        binding.value = &fn.values[fn.values.len - 1];
+                        if (!scoped_ctx.locals.push(binding))
+                            return frontend_error(FrontendError::TooManyItems, local.span);
+                    }
+                    body_match_arm_context_ready[ai] = true;
+                }
+                return {};
             };
             auto emit_body_match_prelude_guards =
                 [&](const HirForLoopMatch& body_match,
@@ -3661,7 +3956,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 for (u32 ai = 0; ai < body_match.arms.len; ai++) {
                     const auto& arm = body_match.arms[ai];
                     ForLoopCtx scoped_ctx{};
-                    auto body_ctx = extend_for_loop_match_arm_ctx(arm, ctx, &scoped_ctx);
+                    auto body_ctx = extend_for_loop_match_arm_ctx(arm, ctx, &scoped_ctx, ai);
                     if (!body_ctx) return core::make_unexpected(body_ctx.error());
                     for (u32 gi = 0; gi < arm.prelude_guard_count(); gi++) {
                         MirBlock guard_block{};
@@ -3672,9 +3967,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         if (!cond) return core::make_unexpected(cond.error());
                         guard_block.term.cond = cond.value();
                         guard_block.term.then_block =
-                            gi + 1 < arm.prelude_guard_count()
-                                ? body_match_prelude_guard_index[ai][gi + 1]
-                                : body_match_case_index[ai];
+                            body_match_arm_has_effectful_local(arm, ai)
+                                ? body_match_guard_target(arm, ai, gi)
+                                : (gi + 1 < arm.prelude_guard_count()
+                                       ? body_match_prelude_guard_index[ai][gi + 1]
+                                       : body_match_case_index[ai]);
                         guard_block.term.else_block = body_match_prelude_guard_fail_index[ai][gi];
                         if (!fn.blocks.push(guard_block))
                             return frontend_error(FrontendError::TooManyItems, fn.span);
@@ -3688,7 +3985,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 for (u32 ai = 0; ai < body_match.arms.len; ai++) {
                     const auto& arm = body_match.arms[ai];
                     ForLoopCtx scoped_ctx{};
-                    auto body_ctx = extend_for_loop_match_arm_ctx(arm, ctx, &scoped_ctx);
+                    auto body_ctx = extend_for_loop_match_arm_ctx(arm, ctx, &scoped_ctx, ai);
                     if (!body_ctx) return core::make_unexpected(body_ctx.error());
                     for (u32 gi = 0; gi < arm.prelude_guard_count(); gi++) {
                         auto emitted = emit_guard_fail(arm.guards[gi], body_ctx.value());
@@ -3771,6 +4068,15 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                                           body_match.arms.len - 1);
                     };
                     if (body_match_non_wildcard_count == 0) {
+                        if (hir_requires_ordered_evaluation(body_match.match_expr)) {
+                            if (!fn.values.push(subject.value()))
+                                return frontend_error(FrontendError::OutOfMemory,
+                                                      body_match.match_expr.span);
+                            if (!block.effects.push(
+                                    {fn.values.len - 1, body_match.match_expr.span, false}))
+                                return frontend_error(FrontendError::TooManyItems,
+                                                      body_match.match_expr.span);
+                        }
                         block.term.kind = MirTerminatorKind::Branch;
                         block.term.cond.kind = MirValueKind::BoolConst;
                         block.term.cond.type = MirTypeKind::Bool;
@@ -3862,12 +4168,16 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     if (!fn.blocks.push(test_block))
                         return frontend_error(FrontendError::TooManyItems, fn.span);
                 }
+                auto prepared_arm_contexts =
+                    prepare_body_match_arm_contexts(body_match, terminating_ctx);
+                if (!prepared_arm_contexts)
+                    return core::make_unexpected(prepared_arm_contexts.error());
                 for (u32 ai = 0; ai < body_match.arms.len; ai++) {
                     const auto& arm = body_match.arms[ai];
                     if (!arm.has_arm_guard) continue;
                     ForLoopCtx scoped_ctx{};
                     auto body_ctx =
-                        extend_for_loop_match_arm_ctx(arm, terminating_ctx, &scoped_ctx);
+                        extend_for_loop_match_arm_ctx(arm, terminating_ctx, &scoped_ctx, ai);
                     if (!body_ctx) return core::make_unexpected(body_ctx.error());
                     MirBlock guard_block{};
                     guard_block.label = cont_label();
@@ -3877,7 +4187,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     if (!guard) return core::make_unexpected(guard.error());
                     guard_block.term.cond = guard.value();
                     guard_block.term.then_block =
-                        body_match_arm_body_index(body_match.arms[ai], ai);
+                        body_match_arm_has_effectful_local(arm, ai)
+                            ? body_match_guard_target(arm, ai, arm.prelude_guard_count())
+                            : (arm.prelude_guard_count() != 0
+                                   ? body_match_prelude_guard_index[ai][0]
+                                   : body_match_case_index[ai]);
                     guard_block.term.else_block = body_match_fallthrough_target(ai);
                     if (!fn.blocks.push(guard_block))
                         return frontend_error(FrontendError::TooManyItems, fn.span);
@@ -3888,7 +4202,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     const auto& arm = body_match.arms[ai];
                     ForLoopCtx scoped_ctx{};
                     auto body_ctx =
-                        extend_for_loop_match_arm_ctx(arm, terminating_ctx, &scoped_ctx);
+                        extend_for_loop_match_arm_ctx(arm, terminating_ctx, &scoped_ctx, ai);
                     if (!body_ctx) return core::make_unexpected(body_ctx.error());
                     if (arm.timer_body_index != 0xffffffffu) {
                         auto emitted =
@@ -3905,6 +4219,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         if (!cond) return core::make_unexpected(cond.error());
                         case_block.term.cond = cond.value();
                         case_block.term.then_block = body_match_then_index[ai];
+                        for (i64 li = 0; li < arm.locals.len; li++)
+                            if (body_match_arm_local_needs_block[ai][li] &&
+                                arm.locals[li].span.start > arm.cond.span.start) {
+                                case_block.term.then_block = body_match_arm_local_index[ai][li];
+                                break;
+                            }
                         case_block.term.else_block = body_match_else_index[ai];
                     } else {
                         set_term_from_hir(&case_block.term, arm.direct_term, body_ctx.value());
@@ -3974,6 +4294,16 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         const auto& arm = source_route.control.match_arms[0];
                         body_block.label =
                             arm.is_wildcard ? match_default_label() : match_case_label();
+                        if (hir_requires_ordered_evaluation(source_route.control.match_expr)) {
+                            if (!fn.values.push(subject.value()))
+                                return frontend_error(FrontendError::OutOfMemory,
+                                                      source_route.control.match_expr.span);
+                            if (!body_block.effects.push({fn.values.len - 1,
+                                                          source_route.control.match_expr.span,
+                                                          false}))
+                                return frontend_error(FrontendError::TooManyItems,
+                                                      source_route.control.match_expr.span);
+                        }
                         if (arm.has_arm_guard) {
                             auto guarded = set_match_arm_guard_branch(
                                 body_block,
@@ -4467,6 +4797,16 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     MirBlock case_block{};
                     const auto& arm = source_route.control.match_arms[ai];
                     case_block.label = arm.is_wildcard ? match_default_label() : match_case_label();
+                    if (kTestCount == 0 &&
+                        hir_requires_ordered_evaluation(source_route.control.match_expr)) {
+                        if (!fn.values.push(subject.value()))
+                            return frontend_error(FrontendError::OutOfMemory,
+                                                  source_route.control.match_expr.span);
+                        if (!case_block.effects.push(
+                                {fn.values.len - 1, source_route.control.match_expr.span, false}))
+                            return frontend_error(FrontendError::TooManyItems,
+                                                  source_route.control.match_expr.span);
+                    }
                     if (arm.has_arm_guard) {
                         auto guarded = set_match_arm_guard_branch(
                             case_block, arm, arm_guard_index[ai][0], arm_body_index[ai], [&] {
@@ -4611,6 +4951,15 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 MirBlock case_block{};
                 const auto& arm = source_route.control.match_arms[0];
                 case_block.label = arm.is_wildcard ? match_default_label() : match_case_label();
+                if (hir_requires_ordered_evaluation(source_route.control.match_expr)) {
+                    if (!fn.values.push(subject.value()))
+                        return frontend_error(FrontendError::OutOfMemory,
+                                              source_route.control.match_expr.span);
+                    if (!case_block.effects.push(
+                            {fn.values.len - 1, source_route.control.match_expr.span, false}))
+                        return frontend_error(FrontendError::TooManyItems,
+                                              source_route.control.match_expr.span);
+                }
                 if (arm.has_arm_guard) {
                     auto guarded = set_match_arm_guard_branch(
                         case_block, arm, arm_guard_index[0][0], arm_body_index[0], [&] {
