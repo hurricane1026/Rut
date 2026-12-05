@@ -2401,6 +2401,35 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             };
             RouteStep steps[HirRoute::kMaxGuards + HirRoute::kMaxWaits]{};
             u32 step_count = 0;
+            for (i64 li = 0; li < source_route.locals.len; li++) {
+                const auto& local = source_route.locals[li];
+                if (local.type != HirTypeKind::Array || local.init.kind != HirExprKind::ArrayLit)
+                    continue;
+                array_local_lengths[li] = local.init.args.len;
+                array_local_ready[li] = true;
+                for (i64 ai = 0; ai < local.init.args.len; ai++) {
+                    auto elem = mir_value(*local.init.args[ai], module, &fn);
+                    if (!elem) return core::make_unexpected(elem.error());
+                    array_local_values[li][ai] = elem.value();
+                    if (hir_requires_ordered_evaluation(*local.init.args[ai])) {
+                        if (!fn.values.push(elem.value()))
+                            return frontend_error(FrontendError::OutOfMemory, local.span);
+                        RouteStep effect{};
+                        effect.kind = RouteStep::Kind::Effect;
+                        effect.effect_value_index = fn.values.len - 1;
+                        effect.span = local.init.args[ai]->span;
+                        effect.order_start = local.span.start;
+                        effect.order_seq = route_step_seq++;
+                        if (!steps.push(effect))
+                            return frontend_error(FrontendError::TooManyItems, local.span);
+                        array_local_values[li][ai] = MirValue{};
+                        array_local_values[li][ai].kind = MirValueKind::BoundValue;
+                        array_local_values[li][ai].type = elem->type;
+                        array_local_values[li][ai].shape_index = elem->shape_index;
+                        array_local_values[li][ai].lhs = &fn.values[fn.values.len - 1];
+                    }
+                }
+            }
             for (u32 gi = 0; gi < source_route.guards.len; gi++) {
                 steps[step_count++] = {RouteStep::Kind::Guard, gi, source_route.guards[gi].span};
             }
@@ -3203,6 +3232,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 HirExpr::kMaxArgs + HirExpr::kMaxArgs * HirExpr::kMaxArgs;
             FixedVec<IterSlot, kMaxLoopIterSlots> iter_slots{};
             u32 route_step_seq = 0;
+            MirValue array_local_values[HirRoute::kMaxLocals][HirExpr::kMaxArgs]{};
+            i64 array_local_lengths[HirRoute::kMaxLocals]{};
+            bool array_local_ready[HirRoute::kMaxLocals]{};
             auto set_step_ctx = [&](RouteStep* step,
                                     const ForLoopCtx& ctx) -> FrontendResult<void> {
                 if (step_contexts.size() >= kMaxForRouteSteps)
@@ -3216,6 +3248,17 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 if (!step.has_ctx) return nullptr;
                 if (step.ctx_index >= step_contexts.size()) return nullptr;
                 return &step_contexts[step.ctx_index];
+            };
+            auto array_local_index = [&](auto&& self, const HirExpr& expr, i64 depth) -> i64 {
+                if (depth > source_route.locals.len + HirRoute::kMaxLocals ||
+                    expr.kind != HirExprKind::LocalRef)
+                    return -1;
+                for (i64 li = 0; li < source_route.locals.len; li++) {
+                    if (source_route.locals[li].ref_index != expr.local_index) continue;
+                    if (source_route.locals[li].type == HirTypeKind::Array) return li;
+                    return self(self, source_route.locals[li].init, depth + 1);
+                }
+                return -1;
             };
             auto push_ctx_binding = [&](ForLoopCtx* ctx,
                                         u32 ref_index,
@@ -3262,7 +3305,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         lit_str("static for-loop body must contain at least one supported step"));
                 }
                 MirValue iterable_values[HirExpr::kMaxArgs]{};
+                const i64 declared_array = array_local_index(array_local_index, fl.iter_expr, 0);
                 for (i64 ai = 0; ai < iter_array->args.len; ai++) {
+                    if (declared_array >= 0 && array_local_ready[declared_array]) {
+                        iterable_values[ai] = array_local_values[declared_array][ai];
+                        continue;
+                    }
                     auto elem = mir_value(*iter_array->args[ai], module, &fn, parent_ctx);
                     if (!elem) return core::make_unexpected(elem.error());
                     iterable_values[ai] = elem.value();
@@ -3275,11 +3323,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         effect.span = iter_array->args[ai]->span;
                         effect.order_start = iter_array_order_start(fl);
                         effect.order_seq = route_step_seq++;
-                        // The initializer belongs to the array declaration, not
-                        // to any particular loop iteration. Keep it as a
-                        // route-level effect so guards between declaration and
-                        // loop cannot move ahead of its checked elements.
-                        effect.top_loop = 0xffffffffu;
+                        effect.top_loop = top_loop;
                         if (!steps.push(effect))
                             return frontend_error(FrontendError::TooManyItems, fl.span);
                         iterable_values[ai] = MirValue{};
