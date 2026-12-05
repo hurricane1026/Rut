@@ -21531,7 +21531,54 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     bstmt.expr.span,
                     lit_str("static for-loop body bindings must be non-allocating; bind the "
                             "value before the loop"));
-            auto cond = build_guard_cond_from_analyzed(bound.value(),
+            HirExpr bound_expr = bound.value();
+            if (is_range_loop && bstmt.bind_value && !static_for_init_repeatable(bound_expr)) {
+                HirLocal carrier{};
+                carrier.span = bstmt.span;
+                carrier.ref_index =
+                    next_local_ref_index(route, route->locals.data, route->locals.len);
+                carrier.type = bound_expr.type;
+                carrier.generic_index = bound_expr.generic_index;
+                carrier.associated_name = bound_expr.associated_name;
+                carrier.generic_has_error_constraint = bound_expr.generic_has_error_constraint;
+                carrier.generic_has_eq_constraint = bound_expr.generic_has_eq_constraint;
+                carrier.generic_has_ord_constraint = bound_expr.generic_has_ord_constraint;
+                carrier.generic_protocol_index = bound_expr.generic_protocol_index;
+                carrier.generic_protocol_count = bound_expr.generic_protocol_count;
+                for (i64 cpi = 0; cpi < carrier.generic_protocol_count; cpi++)
+                    carrier.generic_protocol_indices[cpi] =
+                        bound_expr.generic_protocol_indices[cpi];
+                carrier.may_nil = bound_expr.may_nil;
+                carrier.may_error = bound_expr.may_error;
+                carrier.variant_index = bound_expr.variant_index;
+                carrier.struct_index = bound_expr.struct_index;
+                carrier.tuple_len = bound_expr.tuple_len;
+                for (i64 ti = 0; ti < carrier.tuple_len; ti++) {
+                    carrier.tuple_types[ti] = bound_expr.tuple_types[ti];
+                    carrier.tuple_variant_indices[ti] = bound_expr.tuple_variant_indices[ti];
+                    carrier.tuple_struct_indices[ti] = bound_expr.tuple_struct_indices[ti];
+                }
+                carrier.error_struct_index = bound_expr.error_struct_index;
+                carrier.error_variant_index = bound_expr.error_variant_index;
+                carrier.shape_index = bound_expr.shape_index;
+                carrier.init = bound_expr;
+                const i64 carrier_index = loop.body.locals.len;
+                if (!route->locals.push(carrier) || !loop.body.locals.push(carrier))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                HirForLoopBody::Step carrier_step{};
+                carrier_step.kind = HirForLoopBody::Step::Kind::Let;
+                carrier_step.index = static_cast<decltype(carrier_step.index)>(carrier_index);
+                carrier_step.span = bstmt.span;
+                if (!loop.body.steps.push(carrier_step))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                bound_expr.kind = HirExprKind::LocalRef;
+                bound_expr.local_index = carrier.ref_index;
+                bound_expr.lhs = nullptr;
+                bound_expr.rhs = nullptr;
+                bound_expr.args.len = 0;
+                bound_expr.field_inits.len = 0;
+            }
+            auto cond = build_guard_cond_from_analyzed(bound_expr,
                                                        bstmt.expr.span,
                                                        route,
                                                        route->locals.data,
@@ -21544,9 +21591,9 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             if (bstmt.match_arms.len != 0) {
                 if (bound->may_error) {
                     guard.fail_kind = HirGuard::FailKind::Match;
-                    guard.fail_match_expr = bound.value();
+                    guard.fail_match_expr = bound_expr;
                     auto fail_match = analyze_guard_match_arms(bstmt.match_arms,
-                                                               bound.value(),
+                                                               bound_expr,
                                                                route,
                                                                mod,
                                                                route->locals.data,
@@ -21598,7 +21645,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             // success path (and with it the binding) is unreachable — skip it,
             // matching the route/function/match-arm guard-let paths.
             if (bstmt.bind_value &&
-                known_value_state(bound.value(), route->locals.data, route->locals.len, 0) !=
+                known_value_state(bound_expr, route->locals.data, route->locals.len, 0) !=
                     KnownValueState::Error) {
                 for (u32 li = 0; li < route->locals.len; li++) {
                     if (route->locals[li].name.len.value() != 0 &&
@@ -21610,32 +21657,32 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 local.name = bstmt.name;
                 local.ref_index =
                     next_local_ref_index(route, route->locals.data, route->locals.len);
-                local.type = bound->type;
-                local.generic_index = bound->generic_index;
-                local.associated_name = bound->associated_name;
-                local.generic_has_error_constraint = bound->generic_has_error_constraint;
-                local.generic_has_eq_constraint = bound->generic_has_eq_constraint;
-                local.generic_has_ord_constraint = bound->generic_has_ord_constraint;
-                local.generic_protocol_index = bound->generic_protocol_index;
-                local.generic_protocol_count = bound->generic_protocol_count;
+                local.type = bound_expr.type;
+                local.generic_index = bound_expr.generic_index;
+                local.associated_name = bound_expr.associated_name;
+                local.generic_has_error_constraint = bound_expr.generic_has_error_constraint;
+                local.generic_has_eq_constraint = bound_expr.generic_has_eq_constraint;
+                local.generic_has_ord_constraint = bound_expr.generic_has_ord_constraint;
+                local.generic_protocol_index = bound_expr.generic_protocol_index;
+                local.generic_protocol_count = bound_expr.generic_protocol_count;
                 for (u32 cpi = 0; cpi < local.generic_protocol_count; cpi++)
-                    local.generic_protocol_indices[cpi] = bound->generic_protocol_indices[cpi];
+                    local.generic_protocol_indices[cpi] = bound_expr.generic_protocol_indices[cpi];
                 // Success path: HasValue conds rule out both missing channels,
                 // so the bound value is usable regardless of the source kind.
                 local.may_nil = false;
                 local.may_error = false;
-                local.variant_index = bound->variant_index;
-                local.struct_index = bound->struct_index;
-                local.tuple_len = bound->tuple_len;
-                for (u32 ti = 0; ti < bound->tuple_len; ti++) {
-                    local.tuple_types[ti] = bound->tuple_types[ti];
-                    local.tuple_variant_indices[ti] = bound->tuple_variant_indices[ti];
-                    local.tuple_struct_indices[ti] = bound->tuple_struct_indices[ti];
+                local.variant_index = bound_expr.variant_index;
+                local.struct_index = bound_expr.struct_index;
+                local.tuple_len = bound_expr.tuple_len;
+                for (i64 ti = 0; ti < bound_expr.tuple_len; ti++) {
+                    local.tuple_types[ti] = bound_expr.tuple_types[ti];
+                    local.tuple_variant_indices[ti] = bound_expr.tuple_variant_indices[ti];
+                    local.tuple_struct_indices[ti] = bound_expr.tuple_struct_indices[ti];
                 }
-                local.error_struct_index = bound->error_struct_index;
+                local.error_struct_index = bound_expr.error_struct_index;
                 local.error_variant_index = 0xffffffffu;
-                local.shape_index = bound->shape_index;
-                auto init = make_guard_bound_init(route, bound.value(), bstmt.span);
+                local.shape_index = bound_expr.shape_index;
+                auto init = make_guard_bound_init(route, bound_expr, bstmt.span);
                 if (!init) return core::make_unexpected(init.error());
                 local.init = init.value();
                 const u32 local_index = loop.body.locals.len;

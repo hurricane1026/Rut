@@ -752,6 +752,32 @@ TEST(frontend, error_carrier_assignment_preserves_guarded_value) {
     }
 }
 
+TEST(frontend, range_guard_allocating_initializer_materializes_once) {
+    const auto source =
+        lit("route GET \"/\" { for i in 0..<2 { guard let encoded = json({ n: i }) else { "
+            "continue } } return 200 }\n");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    i64 json_ops = 0;
+    const auto& fn = rir.module.functions[0];
+    for (i64 bi = 0; bi < fn.block_count; bi++)
+        for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ii++)
+            if (fn.blocks[bi].insts[ii].op == rir::Opcode::JsonOp) ++json_ops;
+    // One JSON construction sequence has four bounded JsonOp instructions;
+    // the guard condition and successful ValueOf must share it.
+    CHECK_EQ(json_ops, 4);
+    rir.destroy();
+}
+
 TEST(frontend, assignment_resolves_the_nearest_guard_let_binding) {
     const char* source =
         "route GET \"/\" { var x = req.header(\"X\") "
