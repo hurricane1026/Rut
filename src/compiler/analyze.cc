@@ -18359,6 +18359,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                     return frontend_error(FrontendError::UnsupportedSyntax, inner.expr.span);
                 auto typed = apply_declared_type_to_expr(&init.value(), mod, inner, *route);
                 if (!typed) return core::make_unexpected(typed.error());
+                body->lexical_checked_locals |= hir_has_checked_arithmetic(init.value());
                 local.type = init->type;
                 local.generic_index = init->generic_index;
                 local.generic_has_error_constraint = init->generic_has_error_constraint;
@@ -18447,7 +18448,8 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                                     "Bool/i32/i64/Str or timer-handle locals"));
                 }
             }
-            if (result && body->lexical_timer_locals && !body->iteration_timer_locals) {
+            if (result && body->lexical_timer_locals && !body->lexical_checked_locals &&
+                !body->iteration_timer_locals) {
                 // Keep actual bindings for effectful fail bodies. Pure fail-body
                 // locals otherwise use expression substitution during MIR building.
                 for (u32 bi = 0; bi < body->locals.len; ++bi)
@@ -28071,6 +28073,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 auto target = analyze_expr(
                     *stmt.notify_target, &route, mod, route.locals.data, route.locals.len, nullptr);
                 if (!target) return core::make_unexpected(target.error());
+                if (target->type == HirTypeKind::Int) {
+                    auto converted = convert_integer(target.value(), HirTypeKind::I64, route);
+                    if (!converted) return core::make_unexpected(converted.error());
+                }
                 if ((target->type != HirTypeKind::I32 && target->type != HirTypeKind::I64) ||
                     target->may_nil || target->may_error)
                     return frontend_error(

@@ -2119,7 +2119,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 return 0;
             if (guard.fail_kind == HirGuard::FailKind::Body) {
                 const i64 local_blocks =
-                    guard.fail_body.iteration_timer_locals ? guard.fail_body.locals.len : 0;
+                    (guard.fail_body.iteration_timer_locals || guard.fail_body.lexical_checked_locals)
+                        ? guard.fail_body.locals.len
+                        : 0;
                 i64 check_fail_blocks = 0;
                 for (i64 li = 0; li < guard.fail_body.locals.len; ++li)
                     if (guard.fail_body.locals[li].timer_guard_failure_status != 0)
@@ -2159,7 +2161,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             if (guard.fail_kind == HirGuard::FailKind::Body) {
                 ForLoopCtx scoped_ctx{};
                 const ForLoopCtx* body_ctx = ctx;
-                if (guard.fail_body.locals.len != 0 && !guard.fail_body.lexical_timer_locals) {
+                if (guard.fail_body.locals.len != 0 && !guard.fail_body.lexical_timer_locals &&
+                    !guard.fail_body.lexical_checked_locals) {
                     if (ctx != nullptr) scoped_ctx = *ctx;
                     body_ctx = &scoped_ctx;
                     for (u32 li = 0; li < guard.fail_body.locals.len; li++) {
@@ -2175,7 +2178,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             return frontend_error(FrontendError::TooManyItems, local.span);
                     }
                 }
-                if (guard.fail_body.iteration_timer_locals) {
+                if (guard.fail_body.iteration_timer_locals ||
+                    guard.fail_body.lexical_checked_locals) {
                     if (ctx != nullptr) scoped_ctx = *ctx;
                     body_ctx = &scoped_ctx;
                     // Each iteration owns fresh initializer identities. Emit every
