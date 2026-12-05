@@ -311,6 +311,7 @@ struct HirTupleShapeView {
                                                           i64 variant_index,
                                                           i64 struct_index,
                                                           const HirTupleShapeView& tuple) {
+    if (integer_bits(type)) return true;
     switch (type) {
         case HirTypeKind::Bool:
         case HirTypeKind::I32:

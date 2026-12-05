@@ -852,6 +852,15 @@ TEST(jit, round10_static_iterable_and_struct_field_order) {
 }
 )rut",
          500},
+        {R"rut(route GET "/" {
+    let zero: i32 = 0
+    let items = [10 / zero]
+    guard false else { return 422 }
+    for item in items { return 204 }
+    return 204
+}
+)rut",
+         500},
         {R"rut(struct Pair { first: i32 second: u8 }
 func deny(n: i32) -> i32 { guard n != 0 else { respond 403 } n + 1 }
 route GET "/" {
