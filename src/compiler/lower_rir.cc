@@ -3926,23 +3926,40 @@ static FrontendResult<rir::ValueId> materialize_local_init(
                 if (!custom_struct_def)
                     return frontend_error(FrontendError::UnsupportedSyntax, local.span);
                 rir::ValueId custom_fields[MirStruct::kMaxFields]{};
-                for (u32 fi = 0; fi < mir.structs[local.init.error_struct_index].fields.len; fi++) {
+                bool field_set[MirStruct::kMaxFields]{};
+                for (i64 fi = 0; fi < mir.structs[local.init.error_struct_index].fields.len; ++fi) {
                     const auto& field = mir.structs[local.init.error_struct_index].fields[fi];
                     if (field.name.eq({"err", 3}) && field.is_error_type) {
                         custom_fields[fi] = error_val.value();
-                        continue;
+                        field_set[fi] = true;
+                        break;
                     }
-                    u32 init_index = local.init.field_inits.len;
-                    for (u32 ii = 0; ii < local.init.field_inits.len; ii++) {
-                        if (local.init.field_inits[ii].name.eq(field.name)) {
-                            init_index = ii;
+                }
+                // Evaluate user fields in source order, then pack them into
+                // the declaration-order ABI layout below.  This matters for
+                // checked conversions and other observable initializers.
+                for (i64 ii = 0; ii < local.init.field_inits.len; ++ii) {
+                    const auto& init = local.init.field_inits[ii];
+                    i64 field_index = -1;
+                    for (i64 fi = 0; fi < mir.structs[local.init.error_struct_index].fields.len;
+                         ++fi) {
+                        if (mir.structs[local.init.error_struct_index].fields[fi].name.eq(
+                                init.name)) {
+                            field_index = fi;
                             break;
                         }
                     }
-                    if (init_index == local.init.field_inits.len)
+                    if (field_index < 0)
                         return frontend_error(
-                            FrontendError::UnsupportedSyntax, local.span, field.name);
-                    auto field_value = materialize_value(*local.init.field_inits[init_index].value,
+                            FrontendError::UnsupportedSyntax, local.span, init.name);
+                    const auto& field =
+                        mir.structs[local.init.error_struct_index].fields[field_index];
+                    if (field.name.eq({"err", 3}) && field.is_error_type) {
+                        custom_fields[field_index] = error_val.value();
+                        field_set[field_index] = true;
+                        continue;
+                    }
+                    auto field_value = materialize_value(*init.value,
                                                          mir,
                                                          variant_infos,
                                                          tuple_infos,
@@ -3956,8 +3973,15 @@ static FrontendResult<rir::ValueId> materialize_local_init(
                                                          local_count,
                                                          local.span);
                     if (!field_value) return core::make_unexpected(field_value.error());
-                    custom_fields[fi] = field_value.value();
+                    custom_fields[field_index] = field_value.value();
+                    field_set[field_index] = true;
                 }
+                for (i64 fi = 0; fi < mir.structs[local.init.error_struct_index].fields.len; ++fi)
+                    if (!field_set[fi])
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            local.span,
+                            mir.structs[local.init.error_struct_index].fields[fi].name);
                 auto custom_error =
                     b.emit_struct_create(custom_struct_def,
                                          custom_fields,
