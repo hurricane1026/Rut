@@ -3659,7 +3659,7 @@ route GET "/sleep" { let a = 5 let w = i64(a) wait(1000) if w == i64(5) { return
                                             reinterpret_cast<const u8*>(kGetRootRequest),
                                             sizeof(kGetRootRequest) - 1,
                                             nullptr));
-    CHECK_EQ(static_cast<u8>(r0.action), static_cast<u8>(HandlerAction::Yield));
+    CHECK_EQ(r0.action, HandlerAction::Yield);
     CHECK_EQ(r0.next_state, 1);
 
     ctx.state = 1;
@@ -3668,7 +3668,7 @@ route GET "/sleep" { let a = 5 let w = i64(a) wait(1000) if w == i64(5) { return
                                             reinterpret_cast<const u8*>(kGetRootRequest),
                                             sizeof(kGetRootRequest) - 1,
                                             nullptr));
-    CHECK_EQ(static_cast<u8>(r1.action), static_cast<u8>(HandlerAction::ReturnStatus));
+    CHECK_EQ(r1.action, HandlerAction::ReturnStatus);
     CHECK_EQ(r1.status_code, 200);
 
     engine.shutdown();
