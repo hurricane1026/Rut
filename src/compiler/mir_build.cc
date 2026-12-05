@@ -3857,7 +3857,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 }
                 if (arm.has_arm_guard && arm.arm_guard.span.start > after.start &&
                     arm.arm_guard.span.start < result_start)
-                    result = i64{arm.prelude_guard_count()};
+                    result = arm.prelude_guard_count();
                 return result;
             };
             auto body_match_guard_target =
