@@ -104,7 +104,7 @@ S1.3 的相关 PR 已合并；本表只记录当前 main 已验证的边界，�
 |---|---|---|---|---|---|
 | K057 | 按 API、Consumer、IP 等维度限流 | 部分支持 | `@rateLimit`（最多 4 条）、`examples/ratelimit.rut` | 缺按动态验证后 Consumer ID 精确限流（`P4`） | S3.1 |
 | K058 | 周期调用配额与多个限制窗口 | 部分支持 | 固定窗口与 GCRA（lossy `Cache` / 8192 槽内置表） | 缺精确不丢失配额表（`P4`） | S3.1 |
-| K059 | 跨实例共享计数 | 缺失 | 仅进程内 `scope: global` 与单节点 `CacheNotify` | `P3`（动态 `tcp`）+ `.rut` Redis 客户端 + 故障降级策略 | S3.1 |
+| K059 | 跨实例共享计数 | 部分支持 | `examples/clients/redis-client.rut` 已提供 bounded Redis `redisIncr`/`redisDecr`，含 signed-i64 结果与 Redis overflow/error 传播；配置的 shared Redis endpoint 可跨 gateway instance 使用 | 缺 middleware/gateway integration、明确的故障降级与 retry/fencing 保证；动态 `tcp` 不是该 Redis client 的前置条件 | S3.1 |
 | K060 | 滑动窗口与高级分布式限流 | 缺失 | 无 | `P4`（精确状态）+ Redis `.rut` 模块 | S3.1 |
 | K061 | 平滑突发与漏桶 | 部分支持 | GCRA 已内置及有 `.rut` 示例 | 缺延迟排队的真漏桶阻塞能力（`P1` `wait` 结合 `P4`） | S3.1 |
 | K062 | 并发限制（`limit-conn`） | 部分支持 | `UpstreamTarget::max_inflight` | 缺可编程连接托管 `Gauge`（断连自动单次释放，`P4`） | S3.1 |
