@@ -2121,10 +2121,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 guard.fail_kind == HirGuard::FailKind::LoopContinue)
                 return 0;
             if (guard.fail_kind == HirGuard::FailKind::Body) {
-                const i64 local_blocks =
-                    (guard.fail_body.iteration_timer_locals || guard.fail_body.lexical_checked_locals)
-                        ? guard.fail_body.locals.len
-                        : 0;
+                const i64 local_blocks = (guard.fail_body.iteration_timer_locals ||
+                                          guard.fail_body.lexical_checked_locals)
+                                             ? guard.fail_body.locals.len
+                                             : 0;
                 i64 check_fail_blocks = 0;
                 for (i64 li = 0; li < guard.fail_body.locals.len; ++li)
                     if (guard.fail_body.locals[li].timer_guard_failure_status != 0)
