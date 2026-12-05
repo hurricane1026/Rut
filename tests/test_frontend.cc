@@ -21211,6 +21211,29 @@ TEST(frontend, let_if_lowers_to_branching_rir) {
     CHECK_EQ(static_cast<u8>(fn.blocks[2].insts[1].op), static_cast<u8>(rir::Opcode::RetForward));
     rir.destroy();
 }
+TEST(frontend, conditional_pipe_accepts_inferred_default_int_return) {
+    const char* src = R"rut(
+func seven(_ value: i32) => 7
+route GET "/" {
+    guard let code = parseInt("1") | seven(_) else { return 500 }
+    guard code == 7 else { return 501 }
+    return 204
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
 TEST(frontend, route_if_branch_block_with_let_lowers_via_match_shape) {
     const char* src =
         "route GET \"/users\" { let ok = true if ok { let code = 200 if code == 200 { return 200 } "

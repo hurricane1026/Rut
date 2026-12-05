@@ -16561,8 +16561,8 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
 
             auto ret = concrete_return_expr();
             if (!ret) return core::make_unexpected(ret.error());
-            if (ret->type != HirTypeKind::I32 && ret->type != HirTypeKind::Str &&
-                ret->type != HirTypeKind::Variant)
+            if (ret->type != HirTypeKind::Int && ret->type != HirTypeKind::I32 &&
+                ret->type != HirTypeKind::Str && ret->type != HirTypeKind::Variant)
                 return fail_call(expr.span, "pipe return type unsupported", nullptr);
 
             if (fn.respond_guards.len != 0)
