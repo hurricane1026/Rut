@@ -1070,6 +1070,25 @@ TEST(frontend, timer_scalar_match_can_end_in_break_and_continue) {
     }
 }
 
+TEST(frontend, timer_scalar_match_accepts_inferred_int_selector) {
+    const char* source =
+        "timer tick { return 204 } route POST \"/\" { let code = 1 "
+        "for n in [1] { match code { 1 => { let h = tick.schedule(after: 100) "
+        "h.cancel() break } _ => break } } return 204 }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
 TEST(frontend, timer_match_loop_control_rejects_unimplemented_selector_shapes) {
     const char* sources[] = {
         "timer tick { return 204 } route POST \"/\" { for n in [1] { match n { "

@@ -23773,7 +23773,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 if (body_match.arms.len != 2 || body_match.arms[0].is_wildcard ||
                     !body_match.arms[1].is_wildcard ||
                     (subject->type != HirTypeKind::Bool && subject->type != HirTypeKind::I32 &&
-                     subject->type != HirTypeKind::Str))
+                     subject->type != HirTypeKind::Int && subject->type != HirTypeKind::Str))
                     return frontend_error(
                         FrontendError::UnsupportedSyntax,
                         bstmt.span,
