@@ -492,6 +492,22 @@ route GET "/selected" {
     rir.destroy();
 }
 
+TEST(frontend, static_array_loop_if_assignments_remain_rejected) {
+    const char* source =
+        "route GET \"/\" { var total = 0 "
+        "for i in [0, 1] { if i == 1 { total = total + 10 } "
+        "else { total = total + 1 } } return 200 }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE_FALSE(hir);
+    CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+    CHECK(hir.error().detail.eq(
+        lit("static array for-loop if branches do not support var assignments")));
+}
+
 TEST(frontend, listen_declaration_preserves_span_and_bounds) {
     for (const char* source : {"listen :0\n", "listen : 0\n", "listen :00000\n"}) {
         auto lexed = lex(lit(source));
@@ -52623,4 +52639,24 @@ TEST(frontend, request_indexed_header_and_query_reads_lower_and_validate) {
         REQUIRE(ba);
         CHECK_FALSE(analyze_file_heap(ba.value()));
     }
+}
+
+TEST(frontend, range_loop_if_direct_assignments_lower_and_verify) {
+    const char* source =
+        "route GET \"/\" { var total = 0 "
+        "for i in 0..<3 { if i == 1 { total = total + 10 } "
+        "else { total = total + 1 } } "
+        "if total == 12 { return 200 } else { return 400 } }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
 }

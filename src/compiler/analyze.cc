@@ -21978,7 +21978,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                       HirForLoopIf::BranchKind kind,
                                       HirTerminator* term,
                                       u32* body_index) -> FrontendResult<void> {
-                if (branch.kind == AstStmtKind::Break || branch.kind == AstStmtKind::Continue)
+                if (branch.kind == AstStmtKind::Break || branch.kind == AstStmtKind::Continue ||
+                    kind == HirForLoopIf::BranchKind::Assign)
                     return {};
                 if (is_ast_hir_terminator(branch)) {
                     auto analyzed = analyze_term(branch, mod);
