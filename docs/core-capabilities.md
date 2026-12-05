@@ -3,6 +3,12 @@
 Rut should keep the gateway capabilities needed for production, but each
 capability needs one canonical syntax and one verifier-visible meaning.
 
+The pinned `main` baseline for the current capability audit is
+`cf0b5ae6b3b062da1b7608bc67d5deb12bb7a4e3`. It includes the merged S1.2
+primitive batches (#1380/#1381/#1383/#1387), indexed reads and timer loop
+control (#1389/#1391), and FNV builtins (#1392). These additions do not make
+the whole M1 surface or the 140-item compatibility map complete.
+
 ## Core Surface
 
 The stable core surface should prioritize features that lower directly to a
@@ -41,6 +47,20 @@ one-off outbound HTTP calls are required capabilities, but they should share the
 same explicit async discipline before they are treated as stable core syntax.
 They must produce verifier-visible operations, replay events, and fail-closed
 paths.
+
+The next proposed S2.1a slice is narrower: bounded sequential `httpCall`
+composition using the existing canonical syntax and loop model. Its observable
+contract must cover different bounded request inputs per iteration, an immutable
+inbound `frame->request` snapshot, zero-trip loops, pending-resume without
+replay, response consumption, failure short-circuit, and cancellation on both
+backends. The dynamic per-request HTTP budget applies only to `httpCall` and is
+16 semantic invocations per request, including immediate invalid/capacity/
+transport outcomes; pending repoll is not charged. It is independent of the
+unchanged static combined HTTP/network limit (16), loop limit (1024), and
+network-client semantics. The seventeenth call returns bounded-capacity JSON
+without submitting worker/network work; only arena-copy allocation failure is
+`nil`. `submit`, parallel fanout, `wait any`, and callback mixing remain future,
+unimplemented forms.
 
 ## Optional And Fallback
 

@@ -1,6 +1,8 @@
 # Rut 支持 Kong 全场景开发计划与进度表（AI-First 收敛版）
 
-基线：`origin/main`（`02b9d1ef4`，含 `#1376`）。
+基线：pinned `main` `cf0b5ae6b3b062da1b7608bc67d5deb12bb7a4e3`（含已合并
+#1380/#1381/#1383/#1387/#1389/#1391/#1392）。后续状态以该提交及其后续
+main 为准，不把已合并 PR 继续列为“已提交”。
 关联文档：[TODO.md](../TODO.md)（140 项场景与 M0–M9 总目标）、[scenario-audit-index.md](scenario-audit-index.md)（K001–K140 固定编号）、[kong-mapping.md](kong-mapping.md)（140 项映射台账）、[auth-coverage.md](auth-coverage.md)、[core-capabilities.md](core-capabilities.md)、[design-goals.md](design-goals.md)、[state-types.md](state-types.md)、[language-card.md](language-card.md)、[net-clients.md](net-clients.md)。
 
 ## 1. 核心指导原则
@@ -35,25 +37,31 @@
 
 上述校正不扩大语言表面，也不改变“Swift-exact or absent”约束；每个剩余缺口仍需代码、双后端测试和负面用例证明。
 
-## 3. 底座仍需补齐的最小正交原语（相对 `main` `#1376`）
+## 3. 底座仍需补齐的最小正交原语（相对 pinned `main`）
 
-`main` 已具备动态请求头/路径/体/Hash 改写（`ReqSetOwnedHeader`/`ReqAddOwnedHeader`/`ReqSetPath`/`ReqSetBody`/`ReqSetHash`）、多值头与 query 读取（`ReqHeaderAll`/`ReqQueryAll`/`ReqUniqueCookie`）、字符串操作与正则替换提取（`StrSplit`/`StrTransform`/`StrRegexReplace`/`StrRegexCapture`/`StrTrim*`）、有界 `Array`、固定端点的 `net-clients`（TCP/TLS/UDP）、主动健康检查（`epoll`/`io_uring`/`kqueue`）、静态权重/一致性哈希/DNS 刷新、`CacheNotify`、mTLS 客户端证书 SHA-256 指纹及 ES256/RS256 JWT。
+`main` 已具备动态请求头/路径/体/Hash 改写（`ReqSetOwnedHeader`/`ReqAddOwnedHeader`/`ReqSetPath`/`ReqSetBody`/`ReqSetHash`）、多值头与 query 读取（`ReqHeaderAll`/`ReqQueryAll`/`ReqUniqueCookie`）、字符串操作与正则替换提取（`StrSplit`/`StrTransform`/`StrRegexReplace`/`StrRegexCapture`/`StrTrim*`）、有界 `Array`、固定配置端点的 `net-clients`（TCP/TLS/UDP，ASCII DNS A/CNAME 解析与可选 `poolIdleMs` TCP 复用）、主动健康检查（`epoll`/`io_uring`/`kqueue`）、静态权重/一致性哈希/DNS 刷新、`CacheNotify`、mTLS 客户端证书 SHA-256 指纹及 ES256/RS256 JWT。
+
+S1.2 已在上述 main 中完成其四个合并子批次：#1380 `ipInCidr`、#1381
+`time.nowUnix`、#1383 `randomBytes`、#1387 handler-local `var`/有界范围循环与
+可配置 JSON/AST 限制。后续 S1.3 的 #1389 indexed header/query reads、#1391 timer-body
+guards/loop control、#1392 FNV builtins 也已合并。它们不等于 M1 或全部 140
+项完成，剩余边界仍按下表与 mapping 追踪。
 
 剩余需补齐的正交底座原语分为 5 组：
 
 1. **异步出站能力的剩余缺口**：顺序、固定端点的 `httpCall` 已接入 codegen/runtime；仍需补齐有界响应消费、独立配额的非阻塞 `fire`，以及解除 `wait` 路由对 `Cache`/`uuid()`/`hash`/`chain after` 的互斥。
 2. **Stream-owned `Response` 与流式体处理**：`forward(..., buffered: true)` 返回与 `response()` 统一的可读写响应对象；`chain after` 支持读取/改写状态码与有界响应体（含 `wait`/`for` 路由）；按**实际接收字节**限制请求体（chunked/H2 DATA）；有界 `gzip`/`brotli`；SSE/LLM Token 流式分块钩子与 WS 帧改写。
-3. **补齐标量/时间/密码/网络原语**：`IpInCidr` 接入 codegen、handler 局部 `var` 与运行时有界范围循环、墙钟 `time.nowUnix()`、`randomBytes(n)`、`aesGcm`、`jwtSign`、RSA-OAEP、通用运行时动态地址 `tcp()`/`udp()`（突破 [net-clients.md](net-clients.md) 固定端点限制）。
+3. **补齐标量/时间/密码/网络原语**：S1.2 已完成 `IpInCidr`、handler 局部 `var`/有界范围循环、墙钟 `time.nowUnix()` 与 `randomBytes(n)`；仍需 `aesGcm`、`jwtSign`、RSA-OAEP、通用运行时动态地址 `tcp()`/`udp()`（突破 [net-clients.md](net-clients.md) 固定端点限制）。
 4. **最小精确状态表**：严格不丢失的 `Hash<K, V>`（满即显式报错）、`LRU<K, V>`（TTL + 回源合并）、连接托管 `Gauge`（断连自动单次释放）、`Set<CIDR>`（LPM）、以及可配置的编译器/JSON 容量上限（解除 `8192B` JSON 等原型上限）。
 5. **传输、可观测与控制面底座**：在已有 HTTP/1 上游 TLS 基础上补下游 SNI 多证书 + 完整 mTLS SAN/Issuer 身份映射、通用 `forward(up, backend: idx)` + `upstream.setHealthy`、L4 TCP/UDP Stream 入口、`log.emit` + 预声明 `metric.*`、RCU 热发布与运行时密钥/证书重载 API。
 
 ## 4. 里程碑现状总览（对应 TODO.md M0–M9）
 
-| 里程碑 | 对应 Kong 能力域 | 状态 | `main`（`#1376`）已有真实代码证据 | 当前核心缺口 |
+| 里程碑 | 对应 Kong 能力域 | 状态 | pinned `main` 已有真实代码证据 | 当前核心缺口 |
 |---|---|---|---|---|
 | **M0 基线与映射** | 140 项台账 | ✅ 已完成 | [kong-compatibility-baseline.md](kong-compatibility-baseline.md)、[scenario-audit-index.md](scenario-audit-index.md)、[kong-mapping.md](kong-mapping.md)、[auth-coverage.md](auth-coverage.md)；已纠偏 [DESIGN.md §3.10](../DESIGN.md#L5372-L5422) 与 [chains.md](chains.md) | 后续每批同步更新台账状态 |
-| **M1 通用原语** | 全场景底座 | 🟡 过半完成 | 已落地：`ReqSetOwnedHeader`/`ReqAddOwnedHeader`/`ReqSetPath`/`ReqSetBody`、`ReqHeaderAll`/`ReqQueryAll`、`Array*`、`StrSplit`/`StrTransform`/`StrRegex*`、`IpParse`、`CacheNotify`、`net-clients`（固定端点）、HIR/MIR 增长池 | `IpInCidr` codegen、`var` 与有界循环、异步 `httpCall`/`fire`、Stream-owned `Response`、精确状态表（`Hash`/`LRU`/`Gauge`/`Set<CIDR>`）、`randomBytes`/`aesGcm`/`jwtSign`/墙钟、解除 JSON/AST 容量上限 |
-| **M2 基础入口与流量策略** | 路由/转换/CORS/访问控制 | 🟡 进行中 | 已落地：动态请求头/路径/体改写、统一 CORS、显式重定向/严格响应、`ReqRoutingString`、`uuid()` 透传、WS 分片检查 | `IpInCidr`/CIDR 规则、按实际接收字节限流、缓冲响应改写（Response/Exit Transformer）、Traffic Mirror（`fire`）、Mock/故障注入/OAS 校验 |
+| **M1 通用原语** | 全场景底座 | 🟡 过半完成 | 已落地：上述 S1.2 四批次、indexed reads、timer guards/loop control、FNV builtins，以及既有请求/字符串/Array/net-client 原语 | `aesGcm`/`jwtSign`/RSA-OAEP、Stream-owned `Response`、精确状态表（`Hash`/`LRU`/`Gauge`/`Set<CIDR>`）、`fire`/动态地址、解除其余 JSON/AST 与协议边界；不把 M1 标为整体完成 |
+| **M2 基础入口与流量策略** | 路由/转换/CORS/访问控制 | 🟡 进行中 | 已落地：动态请求头/路径/体改写、统一 CORS、已合并 `ipInCidr`、显式重定向/严格响应、`ReqRoutingString`、`uuid()` 透传、WS 分片检查 | `Set<CIDR>` 高基数规则、按实际接收字节限流、缓冲响应改写（Response/Exit Transformer）、Traffic Mirror（`fire`）、Mock/故障注入/OAS 校验 |
 | **M3 状态、限流与高可用** | LB/限流/熔断/缓存 | 🟡 进展显著 | 已落地：静态权重、一致性哈希、双后端主动健康检查、DNS 刷新、`CacheNotify`、公开 `@cache`，以及 bounded Redis client/replay profiles | 精确单机与分布式 Redis 限流、gateway-cache integration（并发/响应计量/滑动窗口）、`forward(backend: idx)`、安全重试预算、Proxy Cache Advanced（Vary/304/Stale/Purge） |
 | **M4 身份与安全** | Auth/ACL/TLS/校验 | 🟡 进展最快 | 已落地：API Key/Basic/Multi-Auth/Anonymous/静态分组、Forward Auth/OPA/OAuth/JWT HS256 profiles、Remote-JWKS policy/store refresh、JWT session/replay 子集、下游客端证书 SHA-256 指纹 | 动态 Consumer/ACL、OIDC discovery/refresh、运行时 key/config reload beyond existing policy、Remote-JWKS stale/failover boundaries、JWT 任意 claims/非对称签发/JWE、mTLS SAN/Issuer 映射/SNI/ACME、直连 LDAP、SAML/CAS |
 | **M5 转换、编排与可观测性** | Transformer/Datakit/O11y | ⚪ 待异步原语 | 已落地：固定端点 `httpCall` 的 status/headers/body 绑定、固定格式 `accessLog`、固定基数 `/metrics` | 通用异步 response handles/fanout、`forward(buffered: true)` 体改写/脱敏、Batch/Workflow、`log.emit` + 自定义 `metric.*`、OTLP/Zipkin/Syslog 批量导出 |
@@ -68,13 +76,15 @@
 
 | Batch | 状态 | 交付内容 | 依赖 | 准出门槛 |
 |---|---|---|---|---|
-| **S0.1** | ✅ 已完成 | 建立 [kong-mapping.md](kong-mapping.md)（K001–K140 台账，衔接 [scenario-audit-index.md](scenario-audit-index.md)）；纠偏 [DESIGN.md §3.10](../DESIGN.md#L5372-L5422)、[chains.md](chains.md) 与 [core-capabilities.md](core-capabilities.md) | 无 | 140 项全部落位；文档与 `main`（`#1376`）真实 codegen/runtime 零矛盾 |
+| **S0.1** | ✅ 已完成 | 建立 [kong-mapping.md](kong-mapping.md)（K001–K140 台账，衔接 [scenario-audit-index.md](scenario-audit-index.md)）；纠偏 [DESIGN.md §3.10](../DESIGN.md#L5372-L5422)、[chains.md](chains.md) 与 [core-capabilities.md](core-capabilities.md) | 无 | 140 项全部落位；文档与 pinned `main` 真实 codegen/runtime 零矛盾 |
 | **S1.1** | ✅ 已在 `main` 落地 | 动态请求头/路径/体改写（`ReqSetOwnedHeader`/`ReqAddOwnedHeader`/`ReqSetPath`/`ReqSetBody`）、多值头与 query 读取（`ReqHeaderAll`/`ReqQueryAll`） | — | 已合入 `main` |
-| **S1.2a** | 🟡 PR 已提交（[#1380](https://github.com/hurricane1026/Rut/pull/1380)） | **IPv4 CIDR 匹配**：`ipInCidr(ip, cidr) -> bool` 端到端接入（`parse_ipv4_cidr`、`rut_helper_ip_in_cidr`、`codegen.cc`、语言卡与测试） | S0.1 | `test_rir` / `test_frontend` / `test_jit` + `clang-format` 通过（已验证） |
-| **S1.2b** | 🟡 PR 已提交（[#1381](https://github.com/hurricane1026/Rut/pull/1381)） | **墙钟时间**：`time.nowUnix() -> i64?` 端到端接入（`CLOCK_REALTIME`、与单调 `time.nowMicros()` 分离、测试 hook、语言卡与测试） | S0.1 | `test_rir` / `test_frontend` / `test_jit` + `clang-format` 通过（已验证） |
-| **S1.2c** | 🟡 PR 已提交（[#1383](https://github.com/hurricane1026/Rut/pull/1383)） | **密码学随机数**：`randomBytes(n) -> str?` 端到端接入（OS CSPRNG、1..4096B 上限、`SliceArena` 拥有、栈缓冲区清零、语言卡与测试） | S0.1 | `test_rir` / `test_frontend` / `test_jit` + `clang-format` 通过（已验证） |
-| **S1.2d** | 🔜 下一批 | **剩余同步原语与循环**：handler 局部 `var` + 运行时有界范围循环、可配置的 JSON/AST 容量上限（解除 `8192B` 等原型硬上限） | S0.1 | 无热路径堆分配；verifier 证明循环有界；纯 `.rut` 交付动态长度规则校验 |
-| **S2.1** | 🟡 已有固定端点 `httpCall` | **统一异步 HTTP Callout**：已有顺序 `httpCall` 可绑定 status/headers/body；继续接入通用 response handles、`submit`/`wait`/`wait any` 与 fanout，并解除现有限制 | S1.2 | `epoll` + `io_uring` 覆盖超时、拒绝、reset、客户端断连取消、缓冲生命周期与独立配额 |
+| **S1.2a** | ✅ 已合并（[#1380](https://github.com/hurricane1026/Rut/pull/1380)） | **IPv4 CIDR 匹配**：`ipInCidr(ip, cidr) -> bool` 端到端接入 | S0.1 | 合并前 `test_rir` / `test_frontend` / `test_jit` + `clang-format` 通过 |
+| **S1.2b** | ✅ 已合并（[#1381](https://github.com/hurricane1026/Rut/pull/1381)） | **墙钟时间**：`time.nowUnix() -> i64?`，与单调时钟分离 | S0.1 | 合并前 focused compiler/JIT tests 与格式检查通过 |
+| **S1.2c** | ✅ 已合并（[#1383](https://github.com/hurricane1026/Rut/pull/1383)） | **密码学随机数**：`randomBytes(n) -> str?`，有界 OS CSPRNG 与拥有语义 | S0.1 | 合并前 focused compiler/JIT tests 与格式检查通过 |
+| **S1.2d** | ✅ 已合并（[#1387](https://github.com/hurricane1026/Rut/pull/1387)） | handler-local `var`、验证器证明的有界范围循环、可配置 JSON/AST 容量 | S0.1 | 合并前 compiler/JIT/runtime 回归与策略检查通过 |
+| **S1.3** | ✅ 已合并（[#1389](https://github.com/hurricane1026/Rut/pull/1389)、[#1391](https://github.com/hurricane1026/Rut/pull/1391)、[#1392](https://github.com/hurricane1026/Rut/pull/1392)） | indexed header/query reads、timer-body guards/loop control、纯 `fnv32`/`fnv64` builtins | S1.2d | 各 PR 的 focused frontend/JIT/RIR/runtime 测试与策略检查通过；不扩大为通用动态集合或并行异步 |
+| **S2.1a** | 🔜 下一批（未实现） | **顺序 HTTP Callout 的有界循环组合**：对每次迭代使用不同的有界请求输入，顺序执行现有固定端点 `httpCall` 并消费 bounded response；入站 `frame->request` 保持不可变快照，不按迭代重置。验证零次迭代、pending resume 不重放、失败短路与操作预算/取消；不引入 fanout/并行 handles/新语法 | S1.3 | 每请求动态 HTTP budget 为 16 次语义调用（含立即 invalid/capacity/transport；pending repoll 不计费），独立于既有静态 combined HTTP/net≤16 与 loop 上限；第 17 次返回 bounded-capacity JSON（仅 allocation failure 为 nil）。`epoll`/`io_uring` 覆盖 success/timeout/refusal/reset/cancel、响应生命周期和双后端集成测试；Sol/CI 证据后方可标记完成 |
+| **S2.1** | 📋 规划中 | **通用异步 HTTP Callout**：在 S2.1a 之后再评估 response handles、`submit`/`wait any`、fanout、取消与独立配额；这些形式当前仍是语言卡 ⏳ 目标，不是已实现能力 | S2.1a | 仅在语法、verifier、双后端生命周期与配额测试实际合入后更新状态 |
 | **S2.2** | 🟡 已有固定端点 [net-clients.md](net-clients.md) | **非阻塞旁路 `fire` + 动态地址 `tcp`/`udp`**：对动态选定 endpoint 提供独立队列上限/超时/丢弃计数；固定端点 Redis client 不依赖本批动态 TCP 前置条件 | S2.1 | 慢/黑洞对端不阻塞主请求、无 fd 泄漏；纯 `.rut` 交付 Traffic Mirror 与异步日志发送 |
 | **S2.3** | 🟡 已有 `chain after` 头改写 | **统一 Stream-owned `Response` + 实际体限长 + `gzip`**：`forward(..., buffered: true)` 产出可读写 `Response`；按实际接收字节限流（chunked/H2 DATA）；有界 `gzip` 压缩/解压 | S2.1 | 覆盖 H1.0/HEAD/204/304/H2 流控取消；纯 `.rut` 交付 Response/Exit Transformer、OAS 校验、脱敏 |
 | **S2.4** | 🟡 已有 bounded auth profiles | **密码补齐 + 外部鉴权 `.rut` 模块**：已有 Remote JWKS policy/store background refresh/rotation/removal 不再作为新交付；继续补运行时 key/config reload、OIDC discovery、任意 claims 与非对称 JWT 签发、`aesGcm`、RSA-OAEP、JWE | S2.1, S1.2 | 满足 [auth-coverage.md](auth-coverage.md#L173-L194) Gate 2–3（RFC 测试向量、防伪造、IdP 宕机 fail-closed、双后端取消） |

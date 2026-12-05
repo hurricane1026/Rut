@@ -1,6 +1,6 @@
 # Kong / APISIX 140 项场景映射台账（S0.1 基线）
 
-基线：`origin/main`（`02b9d1ef4`，含 `#1376`）。
+基线：pinned `main` `cf0b5ae6b3b062da1b7608bc67d5deb12bb7a4e3`。
 固定编号继承自 [scenario-audit-index.md](scenario-audit-index.md)（`K001`–`K140`），对应收敛计划见 [kong-plan.md](kong-plan.md) 与 [TODO.md](../TODO.md#L308-L581)。
 
 ## 图例
@@ -17,6 +17,10 @@
 > 台账状态必须区分“已有受限实现”和“缺失”。当前基线已具备固定端点、顺序 `httpCall`、HTTP/1 上游 TLS、Host-scoped route、消息级 WebSocket payload rewrite、Redis/JWT/OAuth/session/replay 的多个 `.rut` profiles，以及 `forward(..., set_path:)` 的完整 target replacement。对应条目只安排其剩余边界（响应消费、动态地址/注册、缓存/刷新、结构化 query 编辑、主动注帧等），不得把这些能力重新列为初始实现。
 
 ---
+
+基线 pinned `main`：`cf0b5ae6b3b062da1b7608bc67d5deb12bb7a4e3`。S1.2a–d、
+S1.3 的相关 PR 已合并；本表只记录当前 main 已验证的边界，不把合并状态
+误写成 140 项整体完成。
 
 ## 1. 流量入口与协议（K001–K012）
 
@@ -47,7 +51,7 @@
 | K018 | 根据客户端或请求属性进行哈希、保持后端选择 | 部分支持 | 显式 `.consistentHash` 与加权 rendezvous（[consistent-hash-design.md](consistent-hash-design.md)） | 完整 Kong Ketama 等价性与自定义动态路由需 `P5` | S3.2 |
 | K019 | 主动健康检查、被动失败检测、故障摘除与恢复 | 部分支持 | `epoll`/`io_uring`/`kqueue` 均支持主动探测（[kong-active-health.md](kong-active-health.md)）与被动阈值 | 缺 HTTPS 探活完整策略、控制面与 `.rut` 熔断写（`P5`） | S3.2 |
 | K020 | 上游连接/读写超时与重试 | 部分支持 | 分阶段超时（connect/header/body_idle/write）与 connect deadline 重试（`#1373`） | 缺通用请求级重试条件/退避/预算（`P5`） | S3.2 |
-| K021 | DNS 服务发现 | 部分支持 | 启动快照 + opted-in 单地址运行时 DNS 刷新（`#1376`） | 缺 SRV 权重、多记录与 IPv6 DNS（`P5`） | S3.2 |
+| K021 | DNS 服务发现 | 部分支持 | 配置端点支持 ASCII DNS A/CNAME 解析、TTL 边界与可选 TCP `poolIdleMs` 复用；上游仍有启动快照/受限刷新 | 缺 SRV 权重、多记录与 IPv6 DNS、通用发现注册中心 | S3.2 |
 | K022 | 注册中心发现（Consul/Nacos/Eureka/K8s） | 缺失 | 无 | `P1`（`httpCall`）+ `timer` + RCU 上游刷新（`P5`）+ `.rut` | S4.2 |
 | K023 | 蓝绿、金丝雀发布 | 部分支持 | 可在 handler 内按头/哈希/比例分支到不同 `forward` | 缺通用 `forward(backend: idx)`（`P5`）与动态配置发布 | S3.2 |
 | K024 | 按用户或请求条件灰度 | 部分支持 | 可基于头/方法/`ReqSetHash` 分支转发 | 完整流量标签与动态策略依赖 `P1`/`P5` | S3.2 |
@@ -61,7 +65,7 @@
 | K027 | API Key、Basic、JWT、HMAC | 部分支持 | Bearer/Basic/HeaderKey、GitHub & Standard Webhooks、`SignedRequestValid`、HS256–512、RS256 & ES256 JWT、Remote-JWKS policy/store refresh | 动态注册表（`P4`）、发现/轮换缓存与故障 fencing（`P1`） | S2.4 / S3.1 |
 | K028 | LDAP 企业目录 | 缺失 | 无 | `P3`（动态 `tcp`）+ `.rut` ASN.1/BER 协议模块 | S3.3 |
 | K029 | OIDC 单点登录、OAuth2 Token 内省 | 部分支持 | [examples/middleware/opa.rut](../examples/middleware/opa.rut)、[examples/middleware/introspection.rut](../examples/middleware/introspection.rut) 与 OAuth introspection examples 组合固定 `httpCall` | 缺 OIDC 登录/发现、精确 Session、缓存和完整 fail-closed 生命周期 | S2.4 / S3.3 |
-| K030 | 网关 OAuth2 认证端点 | 缺失 | `randomBytes(n)` PR 已提交（[#1383](https://github.com/hurricane1026/Rut/pull/1383)） | 缺 `P4`（精确状态）+ `.rut` OAuth2 端点模块 | S1.2c (#1383) / S3.3 |
+| K030 | 网关 OAuth2 认证端点 | 缺失 | `randomBytes(n)` 已合并（[#1383](https://github.com/hurricane1026/Rut/pull/1383)），但没有 OAuth2 端点本身 | 缺 `P4`（精确状态）+ `.rut` OAuth2 端点模块 | S3.3 |
 | K031 | SAML 单点登录 | 缺失 | 无 | `P3`（有界 XML/签名）+ `P4`（防重放）+ `.rut` 模块 | S3.3 |
 | K032 | CAS、Keycloak、Casdoor | 缺失 | 无 | 复用 K029/K031 底座 + `.rut` 适配器 | S3.3 |
 | K033 | 多种认证共存与匿名回退策略 | 部分支持 | `auth.multiAuth`、`auth.apiKeyOrAnonymous`、`auth.headerKeyAndBasic` | 缺动态数量 Consumer 注册表（`P4`） | S3.1 |
@@ -79,10 +83,10 @@
 
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
-| K043 | CORS、IP 白/黑名单 | 部分支持 | 统一 CORS 模块已支持；`ipInCidr(ip, cidr)` PR 已提交（[#1380](https://github.com/hurricane1026/Rut/pull/1380)） | 缺 `Set<CIDR>` LPM 高基数表（`P4`） | S1.2a (#1380) / S3.1 |
+| K043 | CORS、IP 白/黑名单 | 部分支持 | 统一 CORS 模块与已合并的 `ipInCidr(ip, cidr)`（[#1380](https://github.com/hurricane1026/Rut/pull/1380)） | 缺 `Set<CIDR>` LPM 高基数表（`P4`） | S3.1 |
 | K044 | URI、User-Agent、Referer 规则拦截 | 部分支持 | `re"..."`、`StrPredicate`、`StrHasPrefix`、`StrTransform` | 缺动态规则列表与循环遍历（`P3`） | S1.2 |
 | K045 | Consumer 访问限制与 ACL | 部分支持 | 静态 Consumer/Group 与 `jwtHasGroup` | 同 K034，需动态注册表（`P4`） | S3.1 |
-| K046 | CSRF | 缺失 | `randomBytes(n)` PR 已提交（[#1383](https://github.com/hurricane1026/Rut/pull/1383)），`hmac` 与 `constantTimeEqual` 已支持 | 缺 `P4`（精确状态）+ `.rut` CSRF 模块 | S1.2c (#1383) / S3.1 |
+| K046 | CSRF | 缺失 | `randomBytes(n)` 已合并（[#1383](https://github.com/hurricane1026/Rut/pull/1383)），`hmac` 与 `constantTimeEqual` 已支持 | 缺 `P4`（精确状态）+ `.rut` CSRF 模块 | S3.1 |
 | K047 | 请求体大小限制 | 部分支持 | `req.contentLength` 比较与固定 body 缓冲限制 | 缺按**实际接收字节**限流（含 chunked/H2 DATA，`P2`） | S2.3 |
 | K048 | 请求字段与结构校验 | 部分支持 | `JsonOp`、`StrRegexMatch` | `P3`（有界循环）+ `P4`（放宽 JSON 上限）+ `.rut` 模块 | S1.2 / S2.3 |
 | K049 | OpenAPI 请求校验 | 缺失 | 无 | `P3` + `P4`（解除 JSON 8KB 上限）+ `.rut` 模块 | S1.2 / S2.3 |
@@ -120,9 +124,9 @@
 | K071 | 自定义网关错误、维护页、固定响应 | 部分支持 | `response(status, body:)` 与严格本地响应策略 | 缺拦截上游 4xx/5xx 并替换为自定义体（`P2`） | S2.3 |
 | K072 | URL 重定向与 HTTP 跳转 HTTPS | 部分支持 | `return redirect({...})`（仅 H1 明文静态） | 缺动态目标构造与 H2 支持（`P2`） | S2.3 |
 | K073 | REST/GraphQL 适配 | 缺失 | 无 | `P1` + `P2` + `P3` + `.rut` 模块 | S4.1 |
-| K074 | 批量 HTTP 请求及响应汇总 | 缺失 | 无 | `P1`（`submit`/`wait` 扇出）+ `P3`（循环）+ `.rut` 模块 | S2.1 |
-| K075 | 外部 API Callout、结果参与后续处理 | 部分支持 | 固定端点 `httpCall(policy, request, timeoutMs)` 已由 codegen/runtime 实现并有 `test_http_call.py` 双后端覆盖 | 缺通用异步 response handles、fanout/submit/wait-any、取消与配额组合 | S2.1 |
-| K076 | 条件工作流 | 部分支持 | handler 内 `if`/`match`/`guard` | 结合 `P1`（`httpCall`）与 `P2`（`Response`）即可完整编排 | S2.1 / S2.3 |
+| K074 | 批量 HTTP 请求及响应汇总 | 缺失 | 当前仅有固定端点、顺序 `httpCall`；parallel fanout/handles 未实现 | `P1`（`submit`/`wait` 扇出）+ `.rut` 模块 | S2.1 |
+| K075 | 外部 API Callout、结果参与后续处理 | 部分支持 | 固定端点 `httpCall(policy, request, timeoutMs)` 已由 codegen/runtime 实现并有 `test_http_call.py` 双后端覆盖；可顺序消费 bounded response | 缺通用异步 response handles、fanout/submit/wait-any、取消与配额组合 | S2.1a / S2.1 |
+| K076 | 条件工作流 | 部分支持 | handler 内 `if`/`match`/`guard`，以及已合并的局部 `var`/有界范围循环 | 顺序 callout 组合仍需明确上限与响应生命周期证明；并行/回调工作流不支持 | S2.1a / S2.3 |
 | K077 | API Mock | 部分支持 | 可直接 `return response(200, body: ...)` | 结合 `P3`/`P4`（动态 JSON 生成） | S1.2 |
 | K078 | 故障、延迟注入 | 部分支持 | 已有 `wait(ms)` 与 `return status` | 解除 `wait` 路由限制（`P1`）+ 百分比随机（`P3`） | S1.2 / S2.1 |
 
