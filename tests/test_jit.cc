@@ -37338,6 +37338,10 @@ func deny(n: i32) -> i32 {
     guard n != 0 else { respond 403 }
     n + 1
 }
+func deny_plain(n: i32) -> i32 {
+    guard n != 0 else { respond 403 }
+    n
+}
 route GET "/" {
     let zero: i32 = 0
     let value = all(10 / zero, deny(0))
@@ -37353,6 +37357,11 @@ route GET "/if" {
 route GET "/reverse" {
     let zero: i32 = 0
     let value = all(deny(0), 10 / zero)
+    return 204
+}
+route GET "/pure-reverse" {
+    let zero: i32 = 0
+    let value = all(deny_plain(0), 10 / zero)
     return 204
 }
 )rut";
@@ -37376,9 +37385,11 @@ route GET "/reverse" {
         auto all_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
         auto if_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
         auto reverse_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
+        auto pure_reverse_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_3"));
         REQUIRE(all_fn);
         REQUIRE(if_fn);
         REQUIRE(reverse_fn);
+        REQUIRE(pure_reverse_fn);
         Connection connection;
         connection.reset();
         SlicePool pool;
@@ -37402,6 +37413,17 @@ route GET "/reverse" {
                                                   nullptr))
                      .status_code,
                  403u);
+        connection.reset();
+        connection.json_arena.backend.pool = &pool;
+        const char* pure_reverse_request = "GET /pure-reverse HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(
+            HandlerResult::unpack(pure_reverse_fn(&connection,
+                                                  connection.reset_jit_ctx(),
+                                                  reinterpret_cast<const u8*>(pure_reverse_request),
+                                                  strlen(pure_reverse_request),
+                                                  nullptr))
+                .status_code,
+            403u);
         connection.reset();
         connection.json_arena.backend.pool = &pool;
         const char* if_request = "GET /if HTTP/1.1\r\nHost: local\r\n\r\n";
