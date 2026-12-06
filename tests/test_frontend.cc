@@ -23289,6 +23289,42 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
     CHECK_EQ(
         mir->functions[0].values[mir->functions[0].waits[0].arms[0].timeout_value_index].int_value,
         100);
+
+    auto expect_bad = [&](auto mutate) {
+        auto bad = std::make_unique<HirModule>(*hir);
+        mutate(bad->routes[0]);
+        CHECK_FALSE(build_mir_heap(*bad).has_value());
+    };
+    expect_bad([&](HirRoute& r) { r.waits[0].arms[0].policy_expr_index = r.exprs.len; });
+    expect_bad([&](HirRoute& r) {
+        r.exprs[r.waits[0].arms[0].timeout_expr_index].type = HirTypeKind::I64;
+    });
+    expect_bad([&](HirRoute& r) { r.exprs[r.waits[0].arms[0].timeout_expr_index].int_value = 0; });
+    expect_bad(
+        [&](HirRoute& r) { r.exprs[r.waits[0].arms[0].timeout_expr_index].int_value = 60001; });
+    expect_bad([&](HirRoute& r) {
+        r.waits[0].arms[0].kind = WaitArmKind::Timer;
+        r.waits[0].arms[0].payload = 100;
+        r.waits[0].arms[1].kind = WaitArmKind::Timer;
+        r.waits[0].arms[1].payload = 100;
+    });
+    expect_bad([&](HirRoute& r) { r.waits[0].arms[0].kind = static_cast<WaitArmKind>(99); });
+    expect_bad([&](HirRoute& r) { r.waits[0].kind = static_cast<WaitKind>(99); });
+    expect_bad(
+        [&](HirRoute& r) { r.exprs[r.waits[0].arms[0].policy_expr_index].str_value = lit("{}"); });
+    expect_bad([&](HirRoute& r) {
+        r.exprs[r.waits[0].arms[0].request_expr_index].type = HirTypeKind::Str;
+    });
+    auto timer_hir = std::make_unique<HirModule>(*hir);
+    timer_hir->routes[0].waits[0].arms[1].kind = WaitArmKind::Timer;
+    timer_hir->routes[0].waits[0].arms[1].payload = 250;
+    timer_hir->routes[0].waits[0].arms[1].policy_expr_index = 0xffffffffu;
+    timer_hir->routes[0].waits[0].arms[1].request_expr_index = 0xffffffffu;
+    timer_hir->routes[0].waits[0].arms[1].timeout_expr_index = 0xffffffffu;
+    auto timer_mir = build_mir_heap(*timer_hir);
+    REQUIRE(timer_mir);
+    CHECK_EQ(timer_mir->functions[0].waits[0].arms[1].payload, 250u);
+    CHECK_EQ(timer_mir->functions[0].waits[0].arms[1].policy_value_index, 0xffffffffu);
 }
 TEST(frontend, route_match_arm_direct_nested_match_lowers) {
     const char* src =

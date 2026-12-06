@@ -2554,6 +2554,15 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             const u32 indices[3] = {source_arm.policy_expr_index,
                                                     source_arm.request_expr_index,
                                                     source_arm.timeout_expr_index};
+                            const HirExpr& policy_expr = source_route.exprs[indices[0]];
+                            const HirExpr& request_expr = source_route.exprs[indices[1]];
+                            const HirExpr& timeout_expr = source_route.exprs[indices[2]];
+                            if (policy_expr.type != HirTypeKind::Str || policy_expr.may_nil ||
+                                policy_expr.may_error || request_expr.type != HirTypeKind::Json ||
+                                request_expr.may_nil || request_expr.may_error ||
+                                timeout_expr.type != HirTypeKind::I32 || timeout_expr.may_nil ||
+                                timeout_expr.may_error)
+                                return frontend_error(FrontendError::UnsupportedSyntax, wait.span);
                             MirValue* outputs[3] = {nullptr, nullptr, nullptr};
                             u32 output_indices[3]{};
                             for (u32 value = 0; value < 3; value++) {
