@@ -17,11 +17,14 @@ func resp2Select(_ condition: bool, _ yes: i32, _ no: i32) -> i32 {
 // Parse one complete token without advancing aggregate state. Shared by the
 // ordinary decoder and bounded multi-reply/request scans.
 func resp2TokenBulk(_ bytes: Bytes, _ length: i32, _ start: i32) -> Resp2Token {
-    guard length > -1 && !(length > bytes.count - start - 2) else { nil }
+    guard start >= 0 && length >= 0 else { nil }
     let end = start + length
-    guard bytes.slice(end, end + 2) == b"\r\n" else { nil }
-    guard let payload = bytes.slice(start, end) else { nil }
-    Resp2Token(kind: 4, data: payload, next: end + 2, children: 0)
+    let next = end + 2
+    guard !end.overflow else { nil }
+    guard !next.overflow else { nil }
+    guard bytes.slice(end.value, next.value) == b"\r\n" else { nil }
+    guard let payload = bytes.slice(start, end.value) else { nil }
+    Resp2Token(kind: 4, data: payload, next: next.value, children: 0)
 }
 func resp2TokenLength(_ bytes: Bytes, _ prefix: i32, _ text: Bytes, _ next: i32) -> Resp2Token {
     if text == b"-1" {
@@ -39,12 +42,10 @@ func resp2TokenLength(_ bytes: Bytes, _ prefix: i32, _ text: Bytes, _ next: i32)
         }
     }
 }
-func resp2Token(_ bytes: Bytes, _ offset: i32) -> Resp2Token {
-    guard offset > -1 else { nil }
-    guard let prefix = bytes[offset] else { nil }
-    guard let lineEnd = bytes.find(b"\r\n", offset + 1) else { nil }
-    guard let text = bytes.slice(offset + 1, lineEnd) else { nil }
-    let next = lineEnd + 2
+func resp2TokenLine(_ bytes: Bytes, _ prefix: i32, _ text: Bytes, _ lineEnd: i32) -> Resp2Token {
+    let afterLine = lineEnd + 2
+    guard !afterLine.overflow else { nil }
+    let next = afterLine.value
     if prefix == 43 || prefix == 45 {
         guard text.find(b"\r") == nil && text.find(b"\n") == nil else { nil }
         let kind = resp2Select(prefix == 43, 1, 2)
@@ -59,10 +60,21 @@ func resp2Token(_ bytes: Bytes, _ offset: i32) -> Resp2Token {
         }
     }
 }
+func resp2Token(_ bytes: Bytes, _ offset: i32) -> Resp2Token {
+    guard offset > -1 else { nil }
+    guard let prefix = bytes[offset] else { nil }
+    let bodyStart = offset + 1
+    guard !bodyStart.overflow else { nil }
+    guard let lineEnd = bytes.find(b"\r\n", bodyStart.value) else { nil }
+    guard let text = bytes.slice(bodyStart.value, lineEnd) else { nil }
+    resp2TokenLine(bytes, prefix, text, lineEnd)
+}
 func resp2Step(_ bytes: Bytes, _ state: Resp2State) -> (Resp2State, Resp2Token, bool) {
     guard state.pending > 0 else { nil }
     guard let token = resp2Token(bytes, state.offset) else { nil }
-    let pending = state.pending - 1 + token.children
+    let pendingResult = state.pending - 1 + token.children
+    guard !pendingResult.overflow else { nil }
+    let pending = pendingResult.value
     guard pending > -1 && !(pending > 64) else { nil }
     (Resp2State(offset: token.next, pending: pending), token, pending == 0)
 }
@@ -70,7 +82,7 @@ func resp2Step(_ bytes: Bytes, _ state: Resp2State) -> (Resp2State, Resp2Token, 
 // A nesting chain consumes one node per level and is bounded by the same limit.
 func decodeResp2(_ bytes: Bytes) {
     guard let tokens = collectBytes(bytes, Resp2State(offset: 0, pending: 1), 64, resp2Step) else { nil }
-    guard let last = tokens.get(tokens.count - 1) else { nil }
+    guard let last = tokens.get((tokens.count - 1).value) else { nil }
     guard last.next == bytes.count else { nil }
     tokens
 }
@@ -108,25 +120,48 @@ func resp2StreamStop(_ state: Resp2Cursor, _ status: i32, _ search: i32, _ bulkE
     resp2StreamPair(Resp2Cursor(offset: state.offset, pending: state.pending, nodes: state.nodes,
         status: status, search: search, bulkEnd: bulkEnd, limit: state.limit), true)
 }
-func resp2StreamAdvance(_ state: Resp2Cursor, _ offset: i32, _ children: i32) -> (Resp2Cursor, Resp2Cursor, bool) {
-    let pending = state.pending - 1 + children
-    let nodes = state.nodes + 1
-    if pending < 0 || nodes + pending > 64 {
+func resp2StreamAdvanceChecked(_ state: Resp2Cursor, _ offset: i32, _ pending: i32, _ nodes: i32, _ total: i32) -> (Resp2Cursor, Resp2Cursor, bool) {
+    if pending < 0 || total > 64 {
         resp2StreamStop(state, -1, state.search, state.bulkEnd)
     } else {
+        let search = offset + 1
+        guard !search.overflow else { resp2StreamStop(state, -1, state.search, state.bulkEnd) }
         resp2StreamPair(Resp2Cursor(offset: offset, pending: pending, nodes: nodes,
-            status: resp2Select(pending == 0, 1, 0), search: offset + 1, bulkEnd: -1, limit: state.limit), pending == 0)
+            status: resp2Select(pending == 0, 1, 0), search: search.value, bulkEnd: -1, limit: state.limit), pending == 0)
     }
 }
+func resp2StreamAdvance(_ state: Resp2Cursor, _ offset: i32, _ children: i32) -> (Resp2Cursor, Resp2Cursor, bool) {
+    let pendingResult = state.pending - 1 + children
+    let nodesResult = state.nodes + 1
+    let total = nodesResult + pendingResult
+    guard !pendingResult.overflow else { resp2StreamStop(state, -1, state.search, state.bulkEnd) }
+    guard !nodesResult.overflow else { resp2StreamStop(state, -1, state.search, state.bulkEnd) }
+    guard !total.overflow else { resp2StreamStop(state, -1, state.search, state.bulkEnd) }
+    resp2StreamAdvanceChecked(state, offset, pendingResult.value, nodesResult.value, total.value)
+}
 func resp2StreamBulk(_ bytes: Bytes, _ state: Resp2Cursor, _ end: i32) -> (Resp2Cursor, Resp2Cursor, bool) {
-    if bytes.count < end + 2 {
+    let afterBulk = end + 2
+    guard !afterBulk.overflow else { resp2StreamStop(state, -1, state.search, end) }
+    let next = afterBulk.value
+    if bytes.count < next {
         resp2StreamStop(state, 0, state.search, end)
     } else {
-        if bytes.slice(end, end + 2) == b"\r\n" {
-            resp2StreamAdvance(state, end + 2, 0)
+        if bytes.slice(end, next) == b"\r\n" {
+            resp2StreamAdvance(state, next, 0)
         } else {
             resp2StreamStop(state, -1, state.search, end)
         }
+    }
+}
+func resp2StreamSizedBulk(_ bytes: Bytes, _ state: Resp2Cursor, _ next: i32, _ length: i32) -> (Resp2Cursor, Resp2Cursor, bool) {
+    let end = next + length
+    let afterBulk = end + 2
+    guard !end.overflow else { resp2StreamStop(state, -1, state.search, -1) }
+    guard !afterBulk.overflow else { resp2StreamStop(state, -1, state.search, -1) }
+    if afterBulk.value > state.limit {
+        resp2StreamStop(state, -1, state.search, -1)
+    } else {
+        resp2StreamBulk(bytes, state, end.value)
     }
 }
 func resp2StreamLength(_ bytes: Bytes, _ state: Resp2Cursor, _ prefix: i32, _ text: Bytes, _ next: i32) -> (Resp2Cursor, Resp2Cursor, bool) {
@@ -137,17 +172,35 @@ func resp2StreamLength(_ bytes: Bytes, _ state: Resp2Cursor, _ prefix: i32, _ te
         guard first > 47 && first < 58 else { resp2StreamStop(state, -1, state.search, -1) }
         guard let length = parseInt(text) else { resp2StreamStop(state, -1, state.search, -1) }
         if prefix == 36 {
-            if length > state.limit - next - 2 {
-                resp2StreamStop(state, -1, state.search, -1)
-            } else {
-                resp2StreamBulk(bytes, state, next + length)
-            }
+            resp2StreamSizedBulk(bytes, state, next, length)
         } else {
             if length > 64 {
                 resp2StreamStop(state, -1, state.search, -1)
             } else {
                 resp2StreamAdvance(state, next, length)
             }
+        }
+    }
+}
+func resp2StreamCompleteLine(_ bytes: Bytes, _ state: Resp2Cursor, _ prefix: i32, _ text: Bytes, _ end: i32) -> (Resp2Cursor, Resp2Cursor, bool) {
+    let afterLine = end + 2
+    guard !afterLine.overflow else { resp2StreamStop(state, -1, state.search, -1) }
+    let next = afterLine.value
+    if prefix == 43 || prefix == 45 {
+        if text.find(b"\r") != nil || text.find(b"\n") != nil {
+            resp2StreamStop(state, -1, state.search, -1)
+        } else {
+            resp2StreamAdvance(state, next, 0)
+        }
+    } else {
+        if prefix == 58 {
+            if parseInt64(text) == nil {
+                resp2StreamStop(state, -1, state.search, -1)
+            } else {
+                resp2StreamAdvance(state, next, 0)
+            }
+        } else {
+            resp2StreamLength(bytes, state, prefix, text, next)
         }
     }
 }
@@ -162,28 +215,14 @@ func resp2StreamStep(_ bytes: Bytes, _ state: Resp2Cursor) -> (Resp2Cursor, Resp
             guard prefix == 43 || prefix == 45 || prefix == 58 || prefix == 36 || prefix == 42 else {
                 resp2StreamStop(state, -1, state.search, -1)
             }
+            let bodyStart = state.offset + 1
+            guard !bodyStart.overflow else { resp2StreamStop(state, -1, state.search, -1) }
+            let lastByte = bytes.count - 1
             guard let end = bytes.find(b"\r\n", state.search) else {
-                resp2StreamStop(state, 0, max(state.offset + 1, bytes.count - 1), -1)
+                resp2StreamStop(state, 0, max(bodyStart.value, lastByte.value), -1)
             }
-            let text = bytes.slice(state.offset + 1, end).or(b"")
-            let next = end + 2
-            if prefix == 43 || prefix == 45 {
-                if text.find(b"\r") != nil || text.find(b"\n") != nil {
-                    resp2StreamStop(state, -1, state.search, -1)
-                } else {
-                    resp2StreamAdvance(state, next, 0)
-                }
-            } else {
-                if prefix == 58 {
-                    if parseInt64(text) == nil {
-                        resp2StreamStop(state, -1, state.search, -1)
-                    } else {
-                        resp2StreamAdvance(state, next, 0)
-                    }
-                } else {
-                    resp2StreamLength(bytes, state, prefix, text, next)
-                }
-            }
+            let text = bytes.slice(bodyStart.value, end).or(b"")
+            resp2StreamCompleteLine(bytes, state, prefix, text, end)
         }
     }
 }
@@ -193,18 +232,33 @@ func resp2StreamFinish(_ bytes: Bytes, _ cursor: Resp2Cursor) {
     let final = Resp2Cursor(offset: cursor.offset, pending: cursor.pending, nodes: cursor.nodes,
         status: status, search: cursor.search, bulkEnd: cursor.bulkEnd, limit: cursor.limit)
     Resp2Stream(bytes: bytes, cursor: final)
-}// Empty feeds preserve NeedMore. Completed/invalid states reject further feeds;
+}
+func resp2PositionValid(_ stream: Resp2Stream) -> bool {
+    let state = stream.cursor
+    let total = state.nodes + state.pending
+    let lastSearch = stream.bytes.count + 1
+    let lastBulkEnd = state.limit - 2
+    guard !total.overflow else { false }
+    guard !lastSearch.overflow else { false }
+    guard !lastBulkEnd.overflow else { false }
+    total.value <= 64 && state.search > state.offset && state.search <= lastSearch.value &&
+        state.bulkEnd > -2 && state.bulkEnd <= lastBulkEnd.value
+}
+func resp2CanFeed(_ stream: Resp2Stream) -> bool {
+    let state = stream.cursor
+    guard state.status == 0 && state.limit > 0 && !(state.limit > 8192) else { false }
+    guard state.offset > -1 && !(state.offset > stream.bytes.count) && state.nodes > -1 && state.nodes < 64 &&
+        state.pending > 0 && !(state.pending > 64) else { false }
+    resp2PositionValid(stream)
+}
+// Empty feeds preserve NeedMore. Completed/invalid states reject further feeds;
 // consume the completed frame and start a new parser for its remainder instead.
 func resp2Feed(_ stream: Resp2Stream, _ chunk: Bytes) {
+    guard resp2CanFeed(stream) else { nil }
     let state = stream.cursor
-    guard state.status == 0 && state.limit > 0 && !(state.limit > 8192) else { nil }
-    guard state.offset > -1 && !(state.offset > stream.bytes.count) && state.nodes > -1 && state.nodes < 64 &&
-        state.pending > 0 && !(state.pending > 64) && !(state.nodes + state.pending > 64) else { nil }
-    guard state.search > state.offset && !(state.search > stream.bytes.count + 1) &&
-        state.bulkEnd > -2 && !(state.bulkEnd > state.limit - 2) else { nil }
     guard let bytes = concatBytes(stream.bytes, chunk, state.limit) else { nil }
     guard let steps = collectBytes(bytes, state, 64, resp2StreamStep) else { nil }
-    guard let cursor = steps.get(steps.count - 1) else { nil }
+    guard let cursor = steps.get((steps.count - 1).value) else { nil }
     resp2StreamFinish(bytes, cursor)
 }
 
@@ -224,9 +278,16 @@ func resp2Finished(_ stream: Resp2Stream) -> bool {
 
 // Perform at most one receive. Completed/invalid parsers perform no I/O.
 // Call sites choose a finite read budget under the existing callout limit.
+func resp2ReadChunk(_ connection: TcpConnection, _ stream: Resp2Stream) {
+    let available = stream.cursor.limit - stream.bytes.count
+    guard !available.overflow else { nil }
+    let pending = connection.receive(available.value, 1000)
+    guard let chunk = pending else { nil }
+    chunk
+}
 func resp2Receive(_ connection: TcpConnection, _ stream: Resp2Stream) {
     if stream.cursor.status == 0 {
-        let pending = connection.receive(stream.cursor.limit - stream.bytes.count, 1000)
+        let pending = resp2ReadChunk(connection, stream)
         guard let chunk = pending else { nil }
         guard chunk.count > 0 else { nil }
         resp2Feed(stream, chunk)
@@ -240,7 +301,9 @@ func resp2Receive(_ connection: TcpConnection, _ stream: Resp2Stream) {
 func redisRequestStep(_ bytes: Bytes, _ state: Resp2State) -> (Resp2State, Resp2Token, bool) {
     let expected = resp2Select(state.offset == 0, 42, 36)
     guard bytes[state.offset] == expected else { nil }
-    guard let digit = bytes[state.offset + 1] else { nil }
+    let digitOffset = state.offset + 1
+    guard !digitOffset.overflow else { nil }
+    guard let digit = bytes[digitOffset.value] else { nil }
     guard digit > 47 && digit < 58 else { nil }
     resp2Step(bytes, state)
 }
@@ -248,8 +311,9 @@ func redisRequestValid(_ request: Bytes) -> bool {
     guard request.count > 0 && !(request.count > 8192) else { false }
     guard let values = collectBytes(request, Resp2State(offset: 0, pending: 1), 64, redisRequestStep) else { false }
     guard let root = values.get(0) else { false }
-    guard let last = values.get(values.count - 1) else { false }
-    root.kind == 5 && root.children > 0 && root.children == values.count - 1 && last.next == request.count
+    guard let last = values.get((values.count - 1).value) else { false }
+    let children = values.count - 1
+    root.kind == 5 && root.children > 0 && root.children == children.value && last.next == request.count
 }
 
 // One SET result, one array and two integer children are the entire frame.
@@ -257,12 +321,12 @@ func resp2AofAppend(_ stream: Resp2Stream, _ chunk: Bytes) {
     guard chunk.count > 0 else { nil }
     guard let bytes = concatBytes(stream.bytes, chunk, stream.cursor.limit) else { nil }
     guard let steps = collectBytes(bytes, stream.cursor, 4, resp2StreamStep) else { nil }
-    guard let cursor = steps.get(steps.count - 1) else { nil }
+    guard let cursor = steps.get((steps.count - 1).value) else { nil }
     resp2StreamFinish(bytes, cursor)
 }
 func redisReplayDurableReceive(_ connection: TcpConnection, _ stream: Resp2Stream) {
     if stream.cursor.status == 0 {
-        let reading = connection.receive(stream.cursor.limit - stream.bytes.count, 1000)
+        let reading = resp2ReadChunk(connection, stream)
         guard let chunk = reading else { nil }
         resp2AofAppend(stream, chunk)
     } else { stream }
@@ -290,7 +354,9 @@ func resp2ReadLocalAofReply(_ connection: TcpConnection) -> Bytes {
 // Literal deadlines and four receive sites keep each profile within its I/O budget.
 func resp2ReplicatedAofReceive(_ connection: TcpConnection, _ stream: Resp2Stream) {
     if stream.cursor.status == 0 {
-        let reading = connection.receive(stream.cursor.limit - stream.bytes.count, 2000)
+        let available = stream.cursor.limit - stream.bytes.count
+        guard !available.overflow else { nil }
+        let reading = connection.receive(available.value, 2000)
         guard let chunk = reading else { nil }
         resp2AofAppend(stream, chunk)
     } else { stream }

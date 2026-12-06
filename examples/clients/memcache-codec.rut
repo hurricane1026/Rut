@@ -14,10 +14,24 @@ func memcacheKeyOctet(_ key: Bytes, _ offset: i32) -> bool {
     let octet = key[offset].or(33)
     octet > 32 && octet != 127
 }
+func memcacheOffsetStep(_ offset: i32, _ amount: i32) {
+    let result = offset + amount
+    guard !result.overflow else { nil }
+    result.value
+}
+func memcacheRemaining(_ limit: i32, _ offset: i32, _ trailer: i32) {
+    let remaining = limit - offset - trailer
+    guard !remaining.overflow else { nil }
+    remaining.value
+}
 func memcacheKeyStep(_ key: Bytes, _ offset: i32) -> (i32, i32, bool) {
-    guard memcacheKeyOctet(key, offset) && memcacheKeyOctet(key, offset + 1) &&
-        memcacheKeyOctet(key, offset + 2) && memcacheKeyOctet(key, offset + 3) else { nil }
-    (offset + 4, offset, offset + 4 >= key.count)
+    guard let one = memcacheOffsetStep(offset, 1) else { nil }
+    guard let two = memcacheOffsetStep(offset, 2) else { nil }
+    guard let three = memcacheOffsetStep(offset, 3) else { nil }
+    guard let next = memcacheOffsetStep(offset, 4) else { nil }
+    guard memcacheKeyOctet(key, offset) && memcacheKeyOctet(key, one) &&
+        memcacheKeyOctet(key, two) && memcacheKeyOctet(key, three) else { nil }
+    (next, offset, next >= key.count)
 }
 func memcacheKeyValid(_ key: Bytes) -> bool {
     guard key.count > 0 && !(key.count > 250) else { false }
@@ -169,20 +183,24 @@ func memcacheValueBody(_ bytes: Bytes, _ start: i32, _ digits: Bytes, _ flags: B
     guard let first = digits[0] else { memcacheEmptyReply(-1) }
     guard first > 47 && first < 58 else { memcacheEmptyReply(-1) }
     guard let length = parseInt(digits) else { memcacheEmptyReply(-1) }
-    guard length > -1 && !(length > 8192 - start - 7) else { memcacheEmptyReply(-1) }
-    let end = start + length
-    if bytes.count < end + 7 { memcacheEmptyReply(0) } else {
-        guard bytes.count == end + 7 && bytes.slice(end, end + 7) == b"\r\nEND\r\n" else { memcacheEmptyReply(-1) }
+    guard let remaining = memcacheRemaining(8192, start, 7) else { memcacheEmptyReply(-1) }
+    guard length > -1 && !(length > remaining) else { memcacheEmptyReply(-1) }
+    guard let end = memcacheOffsetStep(start, length) else { memcacheEmptyReply(-1) }
+    guard let frame_end = memcacheOffsetStep(end, 7) else { memcacheEmptyReply(-1) }
+    if bytes.count < frame_end { memcacheEmptyReply(0) } else {
+        guard bytes.count == frame_end && bytes.slice(end, frame_end) == b"\r\nEND\r\n" else { memcacheEmptyReply(-1) }
         MemcacheReply(kind: 1, data: bytes.slice(start, end).or(b""), flags: flags)
     }
 }
 func memcacheValueReply(_ bytes: Bytes, _ line: Bytes, _ key: Bytes, _ start: i32) -> MemcacheReply {
     guard let keyEnd = line.find(b" ", 6) else { memcacheEmptyReply(-1) }
     guard line.slice(6, keyEnd) == key else { memcacheEmptyReply(-1) }
-    guard let flagEnd = line.find(b" ", keyEnd + 1) else { memcacheEmptyReply(-1) }
-    let flags = line.slice(keyEnd + 1, flagEnd).or(b"")
+    guard let flagStart = memcacheOffsetStep(keyEnd, 1) else { memcacheEmptyReply(-1) }
+    guard let flagEnd = line.find(b" ", flagStart) else { memcacheEmptyReply(-1) }
+    let flags = line.slice(flagStart, flagEnd).or(b"")
     guard memcacheFlagsValid(flags) else { memcacheEmptyReply(-1) }
-    guard let digits = line.slice(flagEnd + 1, line.count) else { memcacheEmptyReply(-1) }
+    guard let digitStart = memcacheOffsetStep(flagEnd, 1) else { memcacheEmptyReply(-1) }
+    guard let digits = line.slice(digitStart, line.count) else { memcacheEmptyReply(-1) }
     memcacheValueBody(bytes, start, digits, flags)
 }
 func memcacheParse(_ bytes: Bytes, _ key: Bytes) -> MemcacheReply {
@@ -191,10 +209,11 @@ func memcacheParse(_ bytes: Bytes, _ key: Bytes) -> MemcacheReply {
     }
     let line = bytes.slice(0, end).or(b"")
     guard line.find(b"\r") == nil && line.find(b"\n") == nil else { memcacheEmptyReply(-1) }
+    guard let cursor = memcacheOffsetStep(end, 2) else { memcacheEmptyReply(-1) }
     if line.slice(0, 6) == b"VALUE " {
-        memcacheValueReply(bytes, line, key, end + 2)
+        memcacheValueReply(bytes, line, key, cursor)
     } else {
-        guard end + 2 == bytes.count else { memcacheEmptyReply(-1) }
+        guard cursor == bytes.count else { memcacheEmptyReply(-1) }
         memcacheStatusReply(line)
     }
 }
@@ -283,7 +302,8 @@ func memcacheKeysAdd(_ keys: MemcacheKeys, _ key: Bytes) {
     guard keys.count > -1 && keys.count < 8 && (keys.count != 0 || keys.bytes.count == 0) else { nil }
     guard memcacheKeyValid(key) && !memcacheKeyContains(keys.bytes, key).or(true) else { nil }
     guard let bytes = memcacheKeysJoin(keys, key) else { nil }
-    MemcacheKeys(bytes: bytes, count: keys.count + 1)
+    guard let count = memcacheOffsetStep(keys.count, 1) else { nil }
+    MemcacheKeys(bytes: bytes, count: count)
 }
 // A flat control-character check avoids a nested collector in the key-list
 // scanner. Space is its sole delimiter; all other key restrictions are kept.
@@ -309,7 +329,9 @@ func memcacheKeysStep(_ bytes: Bytes, _ state: MemcacheKeyScan) -> (MemcacheKeyS
     guard key.count > 0 && !(key.count > 250) && state.count < 8 else { nil }
     guard let previous = bytes.slice(0, state.offset) else { nil }
     guard !memcacheKeyContains(previous, key).or(true) else { nil }
-    (MemcacheKeyScan(offset: end + 1, count: state.count + 1), state.count + 1, end == bytes.count)
+    guard let next_offset = memcacheOffsetStep(end, 1) else { nil }
+    guard let next_count = memcacheOffsetStep(state.count, 1) else { nil }
+    (MemcacheKeyScan(offset: next_offset, count: next_count), next_count, end == bytes.count)
 }
 func memcacheKeysValid(_ keys: MemcacheKeys) -> bool {
     guard keys.count > 0 && keys.count < 9 && keys.bytes.count > 0 && !(keys.bytes.count > 2007) else { false }
@@ -318,28 +340,32 @@ func memcacheKeysValid(_ keys: MemcacheKeys) -> bool {
     guard let values = collectBytes(keys.bytes, MemcacheKeyScan(offset: 0, count: 0), 8, memcacheKeysStep) else { false }
     values.get(values.count - 1) == keys.count
 }
+func memcacheTail(_ bytes: Bytes, _ end: i32) {
+    guard let start = memcacheOffsetStep(end, 1) else { nil }
+    bytes.slice(start, bytes.count)
+}
 func memcacheKeyAt(_ keys: Bytes, _ index: i32) -> Bytes {
     let first = keys.find(b" ").or(keys.count)
     if index == 0 { keys.slice(0, first) } else {
-        guard let tail1 = keys.slice(first + 1, keys.count) else { nil }
+        guard let tail1 = memcacheTail(keys, first) else { nil }
         let second = tail1.find(b" ").or(tail1.count)
         if index == 1 { tail1.slice(0, second) } else {
-            guard let tail2 = tail1.slice(second + 1, tail1.count) else { nil }
+            guard let tail2 = memcacheTail(tail1, second) else { nil }
             let third = tail2.find(b" ").or(tail2.count)
             if index == 2 { tail2.slice(0, third) } else {
-                guard let tail3 = tail2.slice(third + 1, tail2.count) else { nil }
+                guard let tail3 = memcacheTail(tail2, third) else { nil }
                 let fourth = tail3.find(b" ").or(tail3.count)
                 if index == 3 { tail3.slice(0, fourth) } else {
-                    guard let tail4 = tail3.slice(fourth + 1, tail3.count) else { nil }
+                    guard let tail4 = memcacheTail(tail3, fourth) else { nil }
                     let fifth = tail4.find(b" ").or(tail4.count)
                     if index == 4 { tail4.slice(0, fifth) } else {
-                        guard let tail5 = tail4.slice(fifth + 1, tail4.count) else { nil }
+                        guard let tail5 = memcacheTail(tail4, fifth) else { nil }
                         let sixth = tail5.find(b" ").or(tail5.count)
                         if index == 5 { tail5.slice(0, sixth) } else {
-                            guard let tail6 = tail5.slice(sixth + 1, tail5.count) else { nil }
+                            guard let tail6 = memcacheTail(tail5, sixth) else { nil }
                             let seventh = tail6.find(b" ").or(tail6.count)
                             if index == 6 { tail6.slice(0, seventh) } else {
-                                guard let tail7 = tail6.slice(seventh + 1, tail6.count) else { nil }
+                                guard let tail7 = memcacheTail(tail6, seventh) else { nil }
                                 tail7.slice(0, tail7.find(b" ").or(tail7.count))
                             }
                         }
@@ -423,7 +449,7 @@ func memcacheValueLength(_ line: Bytes, _ key: Bytes, _ flags: Bytes, _ start: i
     guard let digits = line.slice(start, end) else { nil }
     guard digits[0].or(0) > 47 && digits[0].or(0) < 58 else { nil }
     guard let size = parseInt(digits) else { nil }
-    let cas = line.slice(end + 1, line.count).or(b"")
+    let cas = memcacheTail(line, end).or(b"")
     guard (withCas && memcacheUnsignedValid(cas)) || (!withCas && end == line.count) else { nil }
     MemcacheValueHeader(key: key, flags: flags, size: size, cas: cas)
 }
@@ -431,18 +457,22 @@ func memcacheValueHeader(_ line: Bytes, _ withCas: bool) -> MemcacheValueHeader 
     guard let keyEnd = line.find(b" ", 6) else { nil }
     guard let key = line.slice(6, keyEnd) else { nil }
     guard key.count > 0 && !(key.count > 250) else { nil }
-    guard let flagEnd = line.find(b" ", keyEnd + 1) else { nil }
-    guard let flags = line.slice(keyEnd + 1, flagEnd) else { nil }
+    guard let flagStart = memcacheOffsetStep(keyEnd, 1) else { nil }
+    guard let flagEnd = line.find(b" ", flagStart) else { nil }
+    guard let flags = line.slice(flagStart, flagEnd) else { nil }
     guard memcacheFlagsValid(flags) else { nil }
-    memcacheValueLength(line, key, flags, flagEnd + 1, withCas)
+    guard let digitStart = memcacheOffsetStep(flagEnd, 1) else { nil }
+    memcacheValueLength(line, key, flags, digitStart, withCas)
 }
 func memcacheValueContent(_ bytes: Bytes, _ header: MemcacheValueHeader, _ start: i32) -> MemcacheValueToken {
-    guard header.size > -1 && !(header.size > 8192 - start - 2) else { memcacheValueEmpty(-1, start, b"") }
-    let end = start + header.size
-    if bytes.count < end + 2 { memcacheValueEmpty(0, start, b"") } else {
-        guard bytes.slice(end, end + 2) == b"\r\n" else { memcacheValueEmpty(-1, end, b"") }
+    guard let remaining = memcacheRemaining(8192, start, 2) else { memcacheValueEmpty(-1, start, b"") }
+    guard header.size > -1 && !(header.size > remaining) else { memcacheValueEmpty(-1, start, b"") }
+    guard let end = memcacheOffsetStep(start, header.size) else { memcacheValueEmpty(-1, start, b"") }
+    guard let next = memcacheOffsetStep(end, 2) else { memcacheValueEmpty(-1, end, b"") }
+    if bytes.count < next { memcacheValueEmpty(0, start, b"") } else {
+        guard bytes.slice(end, next) == b"\r\n" else { memcacheValueEmpty(-1, end, b"") }
         guard let data = bytes.slice(start, end) else { memcacheValueEmpty(-1, end, b"") }
-        MemcacheValueToken(kind: 1, key: header.key, data: data, flags: header.flags, cas: header.cas, next: end + 2)
+        MemcacheValueToken(kind: 1, key: header.key, data: data, flags: header.flags, cas: header.cas, next: next)
     }
 }
 func memcacheValueStatus(_ kind: i32) -> i32 {
@@ -454,12 +484,13 @@ func memcacheValueToken(_ bytes: Bytes, _ offset: i32, _ withCas: bool) -> Memca
     guard let end = bytes.find(b"\r\n", offset) else { memcacheValueEmpty(0, offset, b"") }
     guard let line = bytes.slice(offset, end) else { memcacheValueEmpty(-1, offset, b"") }
     guard line.find(b"\r") == nil && line.find(b"\n") == nil else { memcacheValueEmpty(-1, end, b"") }
+    guard let cursor = memcacheOffsetStep(end, 2) else { memcacheValueEmpty(-1, end, b"") }
     if line.slice(0, 6) == b"VALUE " {
         guard let header = memcacheValueHeader(line, withCas) else { memcacheValueEmpty(-1, end, b"") }
-        memcacheValueContent(bytes, header, end + 2)
+        memcacheValueContent(bytes, header, cursor)
     } else {
         let status = memcacheStatusReply(line)
-        memcacheValueEmpty(memcacheValueStatus(status.kind), end + 2, status.data)
+        memcacheValueEmpty(memcacheValueStatus(status.kind), cursor, status.data)
     }
 }
 func memcacheManyValue(_ bytes: Bytes, _ state: MemcacheManyState, _ token: MemcacheValueToken) -> (MemcacheManyState, MemcacheValueToken, bool) {
@@ -468,7 +499,8 @@ func memcacheManyValue(_ bytes: Bytes, _ state: MemcacheManyState, _ token: Memc
     guard index > -1 else { nil }
     let bit = bitwise.shiftLeft(1, index)
     guard bitwise.and(state.seen, bit) == 0 else { nil }
-    (MemcacheManyState(offset: token.next, count: state.count + 1,
+    guard let count = memcacheOffsetStep(state.count, 1) else { nil }
+    (MemcacheManyState(offset: token.next, count: count,
         seen: bitwise.or(state.seen, bit), keys: state.keys, withCas: state.withCas), token, false)
 }
 func memcacheManyStep(_ bytes: Bytes, _ state: MemcacheManyState) -> (MemcacheManyState, MemcacheValueToken, bool) {
@@ -483,14 +515,18 @@ func memcacheManyScan(_ bytes: Bytes, _ keys: Bytes, _ withCas: bool) {
     collectBytes(bytes, MemcacheManyState(offset: 0, count: 0, seen: 0, keys: keys, withCas: withCas), 9, memcacheManyStep)
 }
 func memcacheManyFeed(_ bytes: Bytes, _ keys: Bytes, _ withCas: bool) -> MemcacheManyStream {
-    guard let tokens = memcacheManyScan(bytes, keys, withCas) else { MemcacheManyStream(bytes: bytes, kind: -1, count: 0) }
-    guard let last = tokens.get(tokens.count - 1) else { MemcacheManyStream(bytes: bytes, kind: -1, count: 0) }
-    MemcacheManyStream(bytes: bytes, kind: last.kind, count: tokens.count - 1)
+    let scanned = memcacheManyScan(bytes, keys, withCas)
+    guard let tokens = scanned else { MemcacheManyStream(bytes: bytes, kind: -1, count: 0) }
+    let count = (tokens.count - 1).value
+    guard let last = tokens.get(count) else { MemcacheManyStream(bytes: bytes, kind: -1, count: 0) }
+    MemcacheManyStream(bytes: bytes, kind: last.kind, count: count)
 }
 func memcacheManyItem(_ reply: MemcacheManyReply, _ index: i32) -> MemcacheValueToken {
     guard index > -1 && index < reply.count else { nil }
-    guard let tokens = memcacheManyScan(reply.frame, reply.keys, reply.withCas) else { nil }
-    guard let last = tokens.get(tokens.count - 1) else { nil }
-    guard last.kind == 2 && tokens.count - 1 == reply.count else { nil }
+    let scanned = memcacheManyScan(reply.frame, reply.keys, reply.withCas)
+    guard let tokens = scanned else { nil }
+    let count = (tokens.count - 1).value
+    guard let last = tokens.get(count) else { nil }
+    guard last.kind == 2 && count == reply.count else { nil }
     tokens.get(index)
 }
