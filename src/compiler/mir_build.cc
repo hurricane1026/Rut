@@ -2141,13 +2141,20 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 bind_expr.wait_index >= source_route.waits.len ||
                 source_route.waits[bind_expr.wait_index].kind != WaitKind::HttpRace)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+            const auto& subject = source_route.control.match_expr;
+            if (subject.kind != HirExprKind::WaitField ||
+                !subject.str_value.eq(lit_str("winner")) ||
+                subject.wait_index != bind_expr.wait_index || subject.lhs == nullptr ||
+                subject.lhs->kind != HirExprKind::WaitResult ||
+                arm.pattern.kind != HirExprKind::IntLit || arm.pattern.type != HirTypeKind::I32 ||
+                arm.pattern.int_value < 0 || arm.pattern.int_value > 1)
+                return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
             bool matching_arm = false;
             const auto& wait = source_route.waits[bind_expr.wait_index];
-            for (u32 wi = 0; wi < wait.arm_count; ++wi) {
-                if (wait.arms[wi].kind == WaitArmKind::HttpCall &&
-                    wait.arms[wi].bind_ref_index == arm.bind_ref_index)
-                    matching_arm = true;
-            }
+            const u32 arm_index = static_cast<u32>(arm.pattern.int_value);
+            if (arm_index < wait.arm_count && wait.arms[arm_index].kind == WaitArmKind::HttpCall &&
+                wait.arms[arm_index].bind_ref_index == arm.bind_ref_index)
+                matching_arm = true;
             if (!matching_arm) return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
             auto value = mir_value(source_route.exprs[arm.bind_expr_index], module, &fn);
             if (!value) return core::make_unexpected(value.error());
