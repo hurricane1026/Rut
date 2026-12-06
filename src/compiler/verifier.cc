@@ -17,6 +17,38 @@
 
 namespace rut::rir {
 
+static bool valid_http_race_result(const Function& fn, const Instruction& inst) {
+    if (inst.result == kNoValue || inst.result.id >= fn.value_count || !fn.values) return false;
+    const Type* type = fn.values[inst.result.id].type;
+    if (!type || type->kind != TypeKind::Struct || !type->struct_def ||
+        type->struct_def->field_count != 3)
+        return false;
+    const auto* fields = type->struct_def->fields();
+    if (!fields[0].name.eq(lit_str("outcome")) || fields[0].type->kind != TypeKind::I32 ||
+        !fields[1].name.eq(lit_str("winner")) || fields[1].type->kind != TypeKind::I32 ||
+        !fields[2].name.eq(lit_str("reply")) || fields[2].type->kind != TypeKind::Optional ||
+        !fields[2].type->inner || fields[2].type->inner->kind != TypeKind::Str)
+        return false;
+    return true;
+}
+
+static bool valid_http_race_instruction(const Function& fn, const Instruction& inst) {
+    if (inst.op != Opcode::YieldHttpRace || !valid_http_race_result(fn, inst) ||
+        (inst.operand_count != 3 && inst.operand_count != 6) ||
+        (inst.operand_count > kMaxInlineOperands && !inst.extra_operands))
+        return false;
+    for (u32 i = 0; i < inst.operand_count; ++i) {
+        const auto id = inst.operand(i);
+        if (id == kNoValue || id.id >= fn.value_count || !fn.values[id.id].type ||
+            fn.values[id.id].type->kind != (i % 3 == 2 ? TypeKind::I64 : TypeKind::Str))
+            return false;
+    }
+    const u32 timer_ms = static_cast<u32>(inst.imm.i64_val & 0xffffff);
+    const u8 timer_arm = static_cast<u8>((inst.imm.i64_val >> 24) & 1);
+    if (inst.operand_count == 6) return timer_ms == 0 && timer_arm == 0;
+    return timer_ms != 0 && timer_arm <= 1;
+}
+
 VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptions options) {
     VerifySummary summary{};
     summary.function_count = 1;
@@ -79,6 +111,9 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
         }
         for (u32 ii = 0; ii < block.inst_count; ii++) {
             const Instruction& inst = block.insts[ii];
+            if (inst.op == Opcode::YieldHttpRace && !valid_http_race_instruction(*fn, inst))
+                return verify_fail(
+                    summary, VerifyIssueCode::UnsupportedYieldTerminator, function_index, bi, ii);
             if (inst.op == Opcode::Phi && !verify_phi(*fn, bi, ii))
                 return verify_fail(summary, VerifyIssueCode::InvalidPhi, function_index, bi, ii);
             if (inst.op == Opcode::WsForward || inst.op == Opcode::WsClose) {
@@ -220,7 +255,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                    static_cast<u32>(policy_id));
             }
         } else if (term.is_yield()) {
-            if (term.op != Opcode::YieldTimer) {
+            if (term.op != Opcode::YieldTimer && term.op != Opcode::YieldHttpRace) {
                 return verify_fail(summary,
                                    VerifyIssueCode::UnsupportedYieldTerminator,
                                    function_index,
@@ -228,7 +263,24 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                    block.inst_count - 1,
                                    static_cast<u32>(term.op));
             }
-            if (term.op == Opcode::YieldTimer) {
+            if (term.op == Opcode::YieldHttpRace) {
+                if (!valid_http_race_instruction(*fn, term))
+                    return verify_fail(summary,
+                                       VerifyIssueCode::UnsupportedYieldTerminator,
+                                       function_index,
+                                       bi,
+                                       block.inst_count - 1);
+                const u16 next_state = static_cast<u16>((term.imm.i64_val >> 32) & 0xffff);
+                if (next_state == 0 || next_state > fn->yield_count ||
+                    seen_yield_next_state[next_state])
+                    return verify_fail(summary,
+                                       VerifyIssueCode::InvalidYieldNextState,
+                                       function_index,
+                                       bi,
+                                       block.inst_count - 1,
+                                       next_state);
+                seen_yield_next_state[next_state] = true;
+            } else if (term.op == Opcode::YieldTimer) {
                 const u8 kind = verify_yield_timer_kind(term);
                 if (!verify_valid_yield_kind(kind)) {
                     return verify_fail(summary,

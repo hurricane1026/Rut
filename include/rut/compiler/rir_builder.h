@@ -2039,7 +2039,8 @@ struct Builder {
                                          SourceLoc loc = {}) {
         if (!cur_func || !result_type || !operands || (operand_count != 6 && operand_count != 3) ||
             (operand_count == 3 && timer_arm > 1) || next_state == 0 ||
-            next_state > cur_func->yield_count || timer_ms == 0)
+            next_state > cur_func->yield_count ||
+            (operand_count == 3 ? timer_ms == 0 : timer_ms != 0))
             return err(RirError::InvalidState);
         for (u32 i = 0; i < operand_count; ++i)
             if (!valid_val(operands[i])) return err(RirError::InvalidState);
