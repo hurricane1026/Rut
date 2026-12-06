@@ -7337,6 +7337,7 @@ static bool uses_lexical_values(const HirRoute* route) {
 
 [[nodiscard]] static bool hir_contains_checked_carrier(const HirExpr& value, i64 depth = 0) {
     if (depth > 128) return true;
+    if (value.type != HirTypeKind::Tuple) return false;
     if (value.checked_arithmetic) return true;
     if (value.lhs && hir_contains_checked_carrier(*value.lhs, depth + 1)) return true;
     if (value.rhs && hir_contains_checked_carrier(*value.rhs, depth + 1)) return true;

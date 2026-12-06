@@ -284,6 +284,12 @@ type's minimum, division by −1 fails and remainder by −1 yields zero. The sa
 rules apply at both ends of the signed 128-bit range. Expressions such as
 `(x + 1) - 1` check the inner addition even when the final value would fit.
 
+Standalone narrowing casts retain their existing conversion contract; they do not
+implicitly become arithmetic operators or provide an overflow proof for a later
+operator. A checked carrier may be projected into an ordinary tuple only after
+the successful result has been proven, and branch merges do not erase carrier
+provenance.
+
 When modular rollover is intentional, Swift-exact `&+`, `&-` and `&*` return
 the operand width's wrapped scalar value and do not produce an overflow status.
 

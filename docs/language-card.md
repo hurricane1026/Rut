@@ -360,6 +360,11 @@ operation's width and its remainder is zero. Intentional modular arithmetic
 uses Swift-exact `&+`, `&-` and `&*`, which return the wrapped operand-width
 scalar without an overflow status.
 
+Standalone narrowing casts keep their existing conversion behavior; they are
+not replacements for checked arithmetic. After a successful `.overflow` check,
+`.value` may be used in an ordinary tuple or branch result, but a branch merge
+must not erase the checked carrier provenance.
+
 Direct integer variant payloads and integer bindings for generic type parameters
 currently require `i32`. To carry another width in a variant, put it in a
 concrete struct field and use that struct as the payload.

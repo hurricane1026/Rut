@@ -53358,6 +53358,33 @@ route GET "/" {
     CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
 }
 
+TEST(frontend, checked_arithmetic_value_can_enter_proven_plain_tuple_branch) {
+    const auto source = lit(R"rut(
+func choose(_ n: i32, _ flag: bool) -> (i32, bool) {
+    let result = n + 1
+    guard !result.overflow else { return (0, true) }
+    if flag { (result.value, false) } else { (result.value, false) }
+}
+route GET "/" {
+    let n = parseInt(req.header("X").or("1")).or(1)
+    let result = choose(n, req.http11)
+    return response(204, body: formatInt(result.0).or(""))
+}
+)rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
 TEST(frontend, named_tuple_checked_initializer_is_eager_and_reused) {
     // Keep the tuple in one carrier: both projections must observe the same
     // initializer, and the checked initializer must remain before the guards.
