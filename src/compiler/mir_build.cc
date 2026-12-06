@@ -2263,8 +2263,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 if (++scoped_read_visits > 4096 || depth > 64) return false;
                 if (root.kind == HirExprKind::LocalRef) {
                     for (u32 li = 0; li < source_route.locals.len; ++li)
-                        if (source_route.locals[li].ref_index == root.local_index)
-                            return !source_route.locals[li].is_mutable;
+                        if (source_route.locals[li].ref_index == root.local_index) return true;
                     for (u32 prior = 0; prior < bind_index; ++prior)
                         if (arm.scoped_binds[prior].ref_index == root.local_index &&
                             arm.scoped_binds[prior].phase <= phase)
@@ -2303,6 +2302,57 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         return true;
                 return false;
             };
+            const auto same_value_shape = [](const HirExpr& lhs, const HirExpr& rhs) {
+                if (lhs.generic_protocol_count > HirExpr::kMaxGenericProtocols ||
+                    rhs.generic_protocol_count > HirExpr::kMaxGenericProtocols ||
+                    lhs.tuple_len > kMaxTupleSlots || rhs.tuple_len > kMaxTupleSlots)
+                    return false;
+                if (lhs.type != rhs.type || lhs.generic_index != rhs.generic_index ||
+                    !lhs.associated_name.eq(rhs.associated_name) ||
+                    lhs.is_json_encoded != rhs.is_json_encoded ||
+                    lhs.generic_has_error_constraint != rhs.generic_has_error_constraint ||
+                    lhs.generic_has_eq_constraint != rhs.generic_has_eq_constraint ||
+                    lhs.generic_has_ord_constraint != rhs.generic_has_ord_constraint ||
+                    lhs.variant_index != rhs.variant_index ||
+                    lhs.struct_index != rhs.struct_index || lhs.shape_index != rhs.shape_index ||
+                    lhs.tuple_len != rhs.tuple_len ||
+                    lhs.error_struct_index != rhs.error_struct_index ||
+                    lhs.generic_protocol_index != rhs.generic_protocol_index ||
+                    lhs.generic_protocol_count != rhs.generic_protocol_count)
+                    return false;
+                for (u32 pi = 0; pi < lhs.generic_protocol_count; ++pi)
+                    if (lhs.generic_protocol_indices[pi] != rhs.generic_protocol_indices[pi])
+                        return false;
+                for (u32 ti = 0; ti < lhs.tuple_len; ++ti)
+                    if (lhs.tuple_types[ti] != rhs.tuple_types[ti] ||
+                        lhs.tuple_variant_indices[ti] != rhs.tuple_variant_indices[ti] ||
+                        lhs.tuple_struct_indices[ti] != rhs.tuple_struct_indices[ti])
+                        return false;
+                return true;
+            };
+            const auto same_carrier_metadata = [&](const HirExpr& lhs, const HirExpr& rhs) {
+                return same_value_shape(lhs, rhs) && lhs.may_nil == rhs.may_nil &&
+                       lhs.may_error == rhs.may_error &&
+                       lhs.error_variant_index == rhs.error_variant_index;
+            };
+            const auto resolve_carrier_definition = [&](u32 ref_index,
+                                                        u32 guard_index) -> const HirExpr* {
+                for (u32 bi = 0; bi < arm.scoped_binds.len; ++bi) {
+                    const auto& bind = arm.scoped_binds[bi];
+                    if (bind.ref_index == ref_index && bind.phase <= guard_index)
+                        return &source_route.exprs[bind.expr_index];
+                }
+                for (u32 prior = 0; prior < guard_index && prior < arm.guards.len; ++prior) {
+                    const auto& guard = arm.guards[prior];
+                    if (guard.success_bind_ref_index == ref_index &&
+                        guard.success_bind_expr_index < source_route.exprs.len)
+                        return &source_route.exprs[guard.success_bind_expr_index];
+                }
+                for (u32 li = 0; li < source_route.locals.len; ++li)
+                    if (source_route.locals[li].ref_index == ref_index)
+                        return &source_route.locals[li].init;
+                return nullptr;
+            };
             for (u32 gi = 0; gi < arm.guards.len; ++gi) {
                 const auto& guard = arm.guards[gi];
                 const bool empty =
@@ -2329,7 +2379,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     guard.cond.lhs->kind == HirExprKind::LocalRef &&
                     success.kind == HirExprKind::ValueOf && success.lhs != nullptr &&
                     success.lhs->kind == HirExprKind::LocalRef &&
-                    success.type == success.lhs->type &&
+                    same_value_shape(success, *success.lhs) &&
+                    same_value_shape(*guard.cond.lhs, *success.lhs) &&
                     guard.cond.lhs->local_index == success.lhs->local_index) {
                     carrier_ref = guard.cond.lhs->local_index;
                 } else if (guard.cond.kind == HirExprKind::BoolLit && guard.cond.bool_value &&
@@ -2338,12 +2389,22 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 } else {
                     return frontend_error(FrontendError::UnsupportedSyntax, guard.span);
                 }
+                const HirExpr* carrier_definition = resolve_carrier_definition(carrier_ref, gi);
+                const HirExpr* success_carrier =
+                    success.kind == HirExprKind::ValueOf ? success.lhs : &success;
+                if (carrier_definition == nullptr ||
+                    (guard.cond.kind == HirExprKind::HasValue &&
+                     !same_carrier_metadata(*guard.cond.lhs, *carrier_definition)) ||
+                    success_carrier == nullptr ||
+                    !same_carrier_metadata(*success_carrier, *carrier_definition))
+                    return frontend_error(FrontendError::UnsupportedSyntax, guard.span);
+                if (success.kind == HirExprKind::ValueOf &&
+                    success.error_variant_index != 0xffffffffu)
+                    return frontend_error(FrontendError::UnsupportedSyntax, guard.span);
                 if (carrier_ref >= HirRoute::kMaxLocals ||
                     (!has_scoped_definition(carrier_ref, gi) && ![&] {
                         for (u32 li = 0; li < source_route.locals.len; ++li)
-                            if (source_route.locals[li].ref_index == carrier_ref &&
-                                !source_route.locals[li].is_mutable)
-                                return true;
+                            if (source_route.locals[li].ref_index == carrier_ref) return true;
                         for (u32 prior = 0; prior < gi; ++prior)
                             if (arm.guards[prior].success_bind_ref_index == carrier_ref)
                                 return true;

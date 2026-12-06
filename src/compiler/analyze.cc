@@ -18550,8 +18550,8 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
 
     // A `websocket(x) { ... }` terminate handler is only supported as the route's tail
     // terminator (handled in analyze_control_stmt, which builds both the ordinary direct HTTP
-    // forward and the separate HirWsHandler). Reaching analyze_term means it appears in a nested
-    // terminator position, which this bounded admission slice does not support.
+    // forward and the separate HirWsHandler). Reaching analyze_term means it appears in a
+    // nested terminator position, which this bounded admission slice does not support.
     if (stmt.kind == AstStmtKind::WsTerminate) {
         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
     }
@@ -19741,8 +19741,27 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                     hidden.span = inner.span;
                     hidden.ref_index = hidden_ref;
                     hidden.type = bound->type;
+                    hidden.generic_index = bound->generic_index;
+                    hidden.generic_has_error_constraint = bound->generic_has_error_constraint;
+                    hidden.generic_has_eq_constraint = bound->generic_has_eq_constraint;
+                    hidden.generic_has_ord_constraint = bound->generic_has_ord_constraint;
+                    hidden.generic_protocol_index = bound->generic_protocol_index;
+                    hidden.generic_protocol_count = bound->generic_protocol_count;
+                    for (u32 cpi = 0; cpi < hidden.generic_protocol_count; ++cpi)
+                        hidden.generic_protocol_indices[cpi] = bound->generic_protocol_indices[cpi];
                     hidden.may_nil = bound->may_nil;
                     hidden.may_error = bound->may_error;
+                    hidden.variant_index = bound->variant_index;
+                    hidden.struct_index = bound->struct_index;
+                    hidden.tuple_len = bound->tuple_len;
+                    for (u32 ti = 0; ti < hidden.tuple_len; ++ti) {
+                        hidden.tuple_types[ti] = bound->tuple_types[ti];
+                        hidden.tuple_variant_indices[ti] = bound->tuple_variant_indices[ti];
+                        hidden.tuple_struct_indices[ti] = bound->tuple_struct_indices[ti];
+                    }
+                    hidden.shape_index = bound->shape_index;
+                    hidden.error_struct_index = bound->error_struct_index;
+                    hidden.error_variant_index = bound->error_variant_index;
                     hidden.init = route->exprs[hidden_expr];
                     if (scoped_locals.len <= hidden_ref) scoped_locals.len = hidden_ref + 1;
                     scoped_locals[hidden_ref] = hidden;
@@ -19790,8 +19809,12 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                     }
                 } else {
                     if (is_ast_hir_terminator(*inner.else_stmt)) {
-                        auto fail_term = analyze_term(
-                            *inner.else_stmt, mod, route, locals, local_count, binding);
+                        auto fail_term = analyze_term(*inner.else_stmt,
+                                                      mod,
+                                                      route,
+                                                      scoped_locals.data,
+                                                      scoped_locals.len,
+                                                      binding);
                         if (!fail_term) return core::make_unexpected(fail_term.error());
                         guard.fail_term = fail_term.value();
                     } else {
@@ -22965,11 +22988,24 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
     bool has_http_arm = false;
     for (u32 ai = 0; ai < stmt.match_arms.len; ++ai) {
         const auto* pattern = stmt.match_arms[ai].pattern;
-        if (pattern && pattern->kind == AstExprKind::Call && pattern->name.eq(lit_str("httpCall")))
+        if (pattern && pattern->kind == AstExprKind::Call &&
+            pattern->name.eq(lit_str("httpCall")) &&
+            !user_bound_ident_name(
+                mod, route.locals.data, route.locals.len, nullptr, pattern->name))
             has_http_arm = true;
     }
     if (has_http_arm) {
-        if (route.waits.len != 0)
+        if (route.waits.len != 0 || route.is_timer || route.is_ws_callback ||
+            route.is_lexical_helper || route.for_loops.len != 0 || route.has_password_prefix)
+            return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+        const auto has_resumable_value = [&]() {
+            for (u32 li = 0; li < route.locals.len; ++li)
+                if (hir_has_resumable_call(route.locals[li].init)) return true;
+            for (u32 ei = 0; ei < route.exprs.len; ++ei)
+                if (hir_has_resumable_call(route.exprs[ei])) return true;
+            return false;
+        };
+        if (has_resumable_value())
             return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
         HirRoute::Wait wait{};
         wait.span = stmt.span;
@@ -22980,6 +23016,8 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
         for (u32 ai = 0; ai < 2; ++ai) {
             const auto& ast_arm = stmt.match_arms[ai];
             u32 timer_value = 0;
+            if (ast_arm.has_guard)
+                return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
             if (ast_arm.pattern && wait_timer_call_ms(*ast_arm.pattern, timer_value)) {
                 if (has_http_arm && timer_value == 0)
                     return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
@@ -23111,6 +23149,8 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
                 *ast_arm.stmt, &arm, &route, mod, scoped.data, scoped.len, nullptr);
             route.locals.len = saved;
             if (!body) return core::make_unexpected(body.error());
+            if (has_resumable_value())
+                return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
             if (!route.control.match_arms.push(arm))
                 return frontend_error(FrontendError::TooManyItems, ast_arm.span);
         }

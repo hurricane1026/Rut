@@ -49791,19 +49791,74 @@ route POST "/" {
     REQUIRE(hir);
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
-    u32 bind_blocks = 0;
-    for (u32 bi = 0; bi < mir->functions[0].blocks.len; ++bi) {
-        const auto& block = mir->functions[0].blocks[bi];
-        for (u32 ai = 0; ai < block.actions.len; ++ai) {
-            const auto& action = block.actions[ai];
-            if (action.kind != MirBlock::Action::Kind::Bind || action.local_slot != -1) continue;
-            CHECK(block.term.kind == MirTerminatorKind::Branch);
-            REQUIRE(action.value_index >= 0);
-            REQUIRE(action.value_index < mir->functions[0].values.len);
-            bind_blocks++;
+    const auto& arm = hir->routes[0].control.match_arms[0];
+    REQUIRE_EQ(arm.guards.len, 2u);
+    auto reachable_bind_count = [&](u32 start, i64 ref_index) {
+        bool seen[MirFunction::kMaxBlocks]{};
+        u32 work[MirFunction::kMaxBlocks]{};
+        u32 work_len = 0;
+        if (start < mir->functions[0].blocks.len) work[work_len++] = start;
+        u32 count = 0;
+        while (work_len != 0) {
+            const u32 index = work[--work_len];
+            if (index >= mir->functions[0].blocks.len || seen[index]) continue;
+            seen[index] = true;
+            const auto& block = mir->functions[0].blocks[index];
+            for (u32 ai = 0; ai < block.actions.len; ++ai)
+                if (block.actions[ai].kind == MirBlock::Action::Kind::Bind &&
+                    block.actions[ai].local_ref_index == ref_index)
+                    count++;
+            if (block.term.kind == MirTerminatorKind::Branch) {
+                if (work_len + 2 <= MirFunction::kMaxBlocks) {
+                    work[work_len++] = block.term.then_block;
+                    work[work_len++] = block.term.else_block;
+                }
+            } else if (block.term.kind == MirTerminatorKind::Jump &&
+                       work_len < MirFunction::kMaxBlocks) {
+                work[work_len++] = block.term.then_block;
+            }
         }
+        return count;
+    };
+    for (u32 gi = 0; gi < arm.guards.len; ++gi) {
+        const auto& guard = arm.guards[gi];
+        u32 branch_index = MirFunction::kMaxBlocks;
+        for (u32 bi = 0; bi < mir->functions[0].blocks.len; ++bi) {
+            const auto& block = mir->functions[0].blocks[bi];
+            if (block.term.kind == MirTerminatorKind::Branch &&
+                block.term.span.line == guard.span.line && block.term.span.col == guard.span.col) {
+                branch_index = bi;
+                break;
+            }
+        }
+        REQUIRE(branch_index < mir->functions[0].blocks.len);
+        const auto& branch = mir->functions[0].blocks[branch_index];
+        REQUIRE(branch.term.cond.lhs != nullptr);
+        CHECK_EQ(branch.term.cond.kind, MirValueKind::HasValue);
+        CHECK_EQ(reachable_bind_count(branch.term.else_block,
+                                      static_cast<i64>(guard.success_bind_ref_index)),
+                 0u);
+        CHECK_EQ(reachable_bind_count(branch.term.then_block,
+                                      static_cast<i64>(guard.success_bind_ref_index)),
+                 1u);
+        bool saw_success = false;
+        for (u32 bi = 0; bi < mir->functions[0].blocks.len; ++bi)
+            for (u32 ai = 0; ai < mir->functions[0].blocks[bi].actions.len; ++ai) {
+                const auto& action = mir->functions[0].blocks[bi].actions[ai];
+                if (action.kind != MirBlock::Action::Kind::Bind ||
+                    action.local_ref_index != static_cast<i64>(guard.success_bind_ref_index))
+                    continue;
+                REQUIRE(action.value_index >= 0);
+                REQUIRE(action.value_index < mir->functions[0].values.len);
+                const auto& value = mir->functions[0].values[action.value_index];
+                CHECK_EQ(value.kind, MirValueKind::ValueOf);
+                REQUIRE(value.lhs != nullptr);
+                CHECK_EQ(value.lhs->kind, MirValueKind::LocalRef);
+                CHECK_EQ(value.lhs->local_index, branch.term.cond.lhs->local_index);
+                saw_success = true;
+            }
+        CHECK(saw_success);
     }
-    CHECK(bind_blocks >= 2);
     auto rir_module = std::make_unique<FrontendRirModule>();
     REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), *rir_module));
     u32 stringify_count = 0;
@@ -49848,6 +49903,141 @@ route POST "/" {
                 mir->functions[0].blocks[bi].actions[ai].kind == MirBlock::Action::Kind::Bind &&
                 mir->functions[0].blocks[bi].actions[ai].local_slot == -1;
     CHECK_EQ(bind_count, 4u);
+}
+
+TEST(frontend, analyze_http_race_arm_guards_resolve_failure_locals) {
+    const char* sources[] = {
+        R"rut(
+upstream api { backends: ["127.0.0.1:9001", "127.0.0.1:9002"] }
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      let key = req.path
+      guard req.http11 else { return forward(api, load_balance: .consistentHash, hash_key: key, hash_seed: "0123456789abcdef0123456789abcdef") }
+      return 204
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut",
+        R"rut(
+upstream api { backends: ["127.0.0.1:9001", "127.0.0.1:9002"] }
+func maybeText(ok: bool) -> str { if ok { "key" } else { nil } }
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      guard let key = maybeText(req.http11) else { return 400 }
+      guard req.http11 else { return forward(api, load_balance: .consistentHash, hash_key: key, hash_seed: "0123456789abcdef0123456789abcdef") }
+      return 204
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut",
+        R"rut(
+upstream api { backends: ["127.0.0.1:9001", "127.0.0.1:9002"] }
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  var gate = req.http11
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      let saved = gate
+      guard saved else { return 503 }
+      return 204
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut",
+    };
+    for (const char* source : sources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
+        rir::VerifyOptions internal{};
+        internal.allow_unlowered_http_race = true;
+        CHECK(rir::verify_function(&rir.module.functions[0], 0, internal).ok);
+        rir.destroy();
+    }
+    const char* failure_only = R"rut(
+upstream api { backends: ["127.0.0.1:9001", "127.0.0.1:9002"] }
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      guard req.http11 else { let failure = req.path return forward(api, load_balance: .consistentHash, hash_key: failure, hash_seed: "0123456789abcdef0123456789abcdef") }
+      guard req.http11 else { return forward(api, load_balance: .consistentHash, hash_key: failure, hash_seed: "0123456789abcdef0123456789abcdef") }
+      return 204
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    auto tokens = lex(lit(failure_only));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    CHECK_FALSE(analyze_file_heap(ast.value()));
+}
+
+TEST(frontend, analyze_http_call_shadowing_and_context_restrictions) {
+    const char* shadow = R"rut(
+func httpCall(_ policy: str, _ request: Json, _ timeout: i32) -> Json { request }
+route GET "/plain" {
+  guard let request = json.parse("{\"ok\":true}") else { return 400 }
+  let result = httpCall("policy", request, 100)
+  return 204
+}
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => { return 204 }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    auto shadow_tokens = lex(lit(shadow));
+    REQUIRE(shadow_tokens);
+    auto shadow_ast = parse_file_heap(shadow_tokens.value());
+    REQUIRE(shadow_ast);
+    CHECK_FALSE(analyze_file_heap(shadow_ast.value()));
+    const char* plain = R"rut(
+func httpCall(_ policy: str, _ request: Json, _ timeout: i32) -> Json { request }
+route GET "/plain" {
+  guard let request = json.parse("{\"ok\":true}") else { return 400 }
+  let result = httpCall("policy", request, 100)
+  return 204
+}
+)rut";
+    auto plain_tokens = lex(lit(plain));
+    REQUIRE(plain_tokens);
+    auto plain_ast = parse_file_heap(plain_tokens.value());
+    REQUIRE(plain_ast);
+    REQUIRE(analyze_file_heap(plain_ast.value()));
+
+    const char* invalid_contexts[] = {
+        R"rut(timer tick, every: 1s { guard let request = json.parse("{\"ok\":true}") else { return 400 } wait any { a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => { return 204 } timer(50) => { return 504 } } })rut",
+        R"rut(route POST "/" { let auth = forwardAuthHeader("Authorization", "{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\",\"identityHeader\":\"X-ID\"}", 1000) guard let request = json.parse("{\"ok\":true}") else { return 400 } wait any { a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => { return 204 } timer(50) => { return 504 } } })rut",
+        R"rut(route POST "/" { guard let request = json.parse("{\"ok\":true}") else { return 400 } for x in [1] { wait any { a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => { return 204 } timer(50) => { return 504 } } } })rut",
+        R"rut(route POST "/" { guard let request = json.parse("{\"ok\":true}") else { return 400 } let prior = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) wait any { a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => { return 204 } timer(50) => { return 504 } } })rut",
+        R"rut(route POST "/" { guard let request = json.parse("{\"ok\":true}") else { return 400 } let conn = tcp("127.0.0.1:9001", 100) wait any { a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => { return 204 } timer(50) => { return 504 } } })rut",
+    };
+    for (const char* source : invalid_contexts) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        CHECK_FALSE(analyze_file_heap(ast.value()));
+    }
 }
 
 TEST(frontend, build_mir_rejects_malformed_http_race_bind_metadata) {
@@ -49904,13 +50094,60 @@ route POST "/" {
                 if (!route.exprs.push(detached)) return false;
                 route.control.match_arms[0].guards[1].cond.lhs = &route.exprs[route.exprs.len - 1];
             } break;
+            case 8:
+                arm.guards[1].success_bind_ref_index = 0xffffffffu;
+                break;
+            case 9:
+                route.control.match_arms[1].pattern.int_value = 0;
+                break;
+            case 10:
+                route.control.match_arms[1].is_wildcard = true;
+                break;
+            case 11:
+                route.control.match_arms[1].bind_expr_index = arm.bind_expr_index;
+                route.control.match_arms[1].bind_ref_index = arm.bind_ref_index;
+                break;
+            case 12: {
+                auto& read = route.exprs[arm.scoped_binds[1].expr_index];
+                read.kind = HirExprKind::LocalRef;
+                read.local_index = arm.scoped_binds[2].ref_index;
+                read.lhs = nullptr;
+                read.rhs = nullptr;
+                read.args.len = 0;
+                read.field_inits.len = 0;
+                break;
+            }
+            case 13:
+                route.exprs[arm.guards[1].success_bind_expr_index].type = HirTypeKind::I32;
+                break;
+            case 14:
+                route.exprs[arm.guards[1].success_bind_expr_index].shape_index++;
+                break;
+            case 15: {
+                HirExpr detached = *route.exprs[arm.bind_expr_index].lhs;
+                if (!route.exprs.push(detached)) return false;
+                route.exprs[arm.bind_expr_index].lhs = &route.exprs[route.exprs.len - 1];
+                break;
+            }
+            case 16: {
+                auto& guard = arm.guards[1];
+                HirExpr fake_cond = *guard.cond.lhs;
+                fake_cond.local_index = arm.scoped_binds[0].ref_index;
+                if (!route.exprs.push(fake_cond)) return false;
+                guard.cond.lhs = &route.exprs[route.exprs.len - 1];
+                HirExpr fake_value = *route.exprs[guard.success_bind_expr_index].lhs;
+                fake_value.local_index = arm.scoped_binds[0].ref_index;
+                if (!route.exprs.push(fake_value)) return false;
+                route.exprs[guard.success_bind_expr_index].lhs = &route.exprs[route.exprs.len - 1];
+                break;
+            }
             default:
                 break;
         }
         return build_mir_heap(hir.value()).has_value();
     };
-    REQUIRE(build_mutated(8));
-    for (u32 mutation = 0; mutation < 8; ++mutation) CHECK_FALSE(build_mutated(mutation));
+    REQUIRE(build_mutated(17));
+    for (u32 mutation = 0; mutation < 17; ++mutation) CHECK_FALSE(build_mutated(mutation));
 }
 
 TEST(frontend, http_call_profile_requires_static_destinations_and_rejects_ambiguous_resume) {
