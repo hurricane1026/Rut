@@ -62,10 +62,19 @@ public:
                                      const Str* requests,
                                      u64 now_ms,
                                      TimeoutMs timeout_ms);
+    [[nodiscard]] bool publish_batch(BatchReservation reservation,
+                                     const HttpsEndpoint* endpoints,
+                                     const Str* requests,
+                                     u64 now_ms,
+                                     const TimeoutMs* timeout_ms);
     [[nodiscard]] BatchPoll poll_batch(BatchReservation reservation,
                                        u8 arm,
                                        HttpCallReply& reply,
                                        u64 now_ms = 0);
+    [[nodiscard]] BatchPoll poll_race(BatchReservation reservation,
+                                      u64 now_ms,
+                                      u8& winner,
+                                      HttpCallReply& reply);
     [[nodiscard]] bool cancel_batch_arm(BatchReservation reservation, u8 arm);
     [[nodiscard]] bool cancel_batch(BatchReservation reservation);
     [[nodiscard]] bool retire_batch(BatchReservation reservation);
