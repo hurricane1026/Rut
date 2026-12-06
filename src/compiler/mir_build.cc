@@ -2523,12 +2523,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     if (wait.kind == WaitKind::HttpRace) {
                         if (wait.arm_count != 2)
                             return frontend_error(FrontendError::UnsupportedSyntax, wait.span);
-                        step_block.term.race_arm_count = wait.arm_count;
-                        step_block.term.race_timer_arm = 0xff;
+                        step_block.term.yield_wait_index = steps[si].index;
                         for (u32 arm = 0; arm < 2; arm++) {
                             const auto& source_arm = source_route.waits[steps[si].index].arms[arm];
                             if (source_arm.kind == WaitArmKind::Timer) {
-                                step_block.term.race_timer_arm = static_cast<u8>(arm);
                                 if (source_arm.payload == 0 || source_arm.payload > 60000)
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           wait.span);
@@ -2543,11 +2541,13 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                                     source_arm.request_expr_index,
                                                     source_arm.timeout_expr_index};
                             MirValue* outputs[3] = {nullptr, nullptr, nullptr};
+                            u32 output_indices[3]{};
                             for (u32 value = 0; value < 3; value++) {
                                 auto materialized =
                                     mir_value(source_route.exprs[indices[value]], module, &fn);
                                 if (!materialized)
                                     return core::make_unexpected(materialized.error());
+                                output_indices[value] = fn.values.len;
                                 if (!fn.values.push(materialized.value()))
                                     return frontend_error(FrontendError::TooManyItems, wait.span);
                                 outputs[value] = &fn.values[fn.values.len - 1];
@@ -2555,9 +2555,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             if (outputs[2]->kind != MirValueKind::IntConst ||
                                 outputs[2]->int_value < 1 || outputs[2]->int_value > 60000)
                                 return frontend_error(FrontendError::UnsupportedSyntax, wait.span);
-                            step_block.term.race_policy[arm] = outputs[0];
-                            step_block.term.race_request[arm] = outputs[1];
-                            step_block.term.race_timeout[arm] = outputs[2];
+                            auto& materialized_arm = fn.waits[steps[si].index].arms[arm];
+                            materialized_arm.policy_value_index = output_indices[0];
+                            materialized_arm.request_value_index = output_indices[1];
+                            materialized_arm.timeout_value_index = output_indices[2];
                         }
                     }
                     fn.resume_blocks[wait_ordinal] = next_index;

@@ -23232,6 +23232,63 @@ TEST(frontend, build_mir_rejects_last_match_arm_guard_fallthrough) {
     REQUIRE_FALSE(mir.has_value());
     CHECK_EQ(static_cast<u8>(mir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
 }
+
+TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
+    auto hir = std::make_unique<HirModule>();
+    HirRoute route{};
+    route.span = {1, 1, 1, 1};
+    route.method = 'G';
+    route.path = lit("/race");
+    const u32 policy0 = route.exprs.len;
+    HirExpr policy;
+    policy.kind = HirExprKind::StrLit;
+    policy.type = HirTypeKind::Str;
+    policy.str_value = lit("https://example.com");
+    REQUIRE(route.exprs.push(policy));
+    const u32 request0 = route.exprs.len;
+    HirExpr request = policy;
+    request.type = HirTypeKind::Json;
+    request.str_value = lit("{}");
+    REQUIRE(route.exprs.push(request));
+    const u32 timeout0 = route.exprs.len;
+    HirExpr timeout;
+    timeout.kind = HirExprKind::IntLit;
+    timeout.type = HirTypeKind::I32;
+    timeout.int_value = 100;
+    REQUIRE(route.exprs.push(timeout));
+    const u32 policy1 = route.exprs.len;
+    REQUIRE(route.exprs.push(policy));
+    const u32 request1 = route.exprs.len;
+    REQUIRE(route.exprs.push(request));
+    const u32 timeout1 = route.exprs.len;
+    REQUIRE(route.exprs.push(timeout));
+    HirRoute::Wait wait{};
+    wait.kind = WaitKind::HttpRace;
+    wait.arm_count = 2;
+    wait.arms[0].kind = WaitArmKind::HttpCall;
+    wait.arms[0].policy_expr_index = policy0;
+    wait.arms[0].request_expr_index = request0;
+    wait.arms[0].timeout_expr_index = timeout0;
+    wait.arms[1].kind = WaitArmKind::HttpCall;
+    wait.arms[1].policy_expr_index = policy1;
+    wait.arms[1].request_expr_index = request1;
+    wait.arms[1].timeout_expr_index = timeout1;
+    REQUIRE(route.waits.push(wait));
+    route.control.direct_term.kind = HirTerminatorKind::ReturnStatus;
+    route.control.direct_term.status_code = 200;
+    REQUIRE(hir->routes.push(route));
+    auto mir = build_mir_heap(*hir);
+    REQUIRE(mir);
+    REQUIRE_EQ(mir->functions[0].waits.len, 1u);
+    CHECK(mir->functions[0].waits[0].kind == WaitKind::HttpRace);
+    CHECK(mir->functions[0].blocks[0].term.kind == MirTerminatorKind::YieldHttpRace);
+    CHECK_EQ(mir->functions[0].blocks[0].term.yield_wait_index, 0u);
+    CHECK(mir->functions[0].waits[0].arms[0].policy_value_index !=
+          mir->functions[0].waits[0].arms[1].policy_value_index);
+    CHECK_EQ(
+        mir->functions[0].values[mir->functions[0].waits[0].arms[0].timeout_value_index].int_value,
+        100);
+}
 TEST(frontend, route_match_arm_direct_nested_match_lowers) {
     const char* src =
         "variant Auth { ok, denied }\n"

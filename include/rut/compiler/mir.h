@@ -405,11 +405,7 @@ struct MirTerminator {
     u32 yield_ms = 0;
     u8 yield_arm_mask = kWaitEventArmTimer;
     u16 yield_next_state = 0;
-    MirValue* race_policy[2]{};
-    MirValue* race_request[2]{};
-    MirValue* race_timeout[2]{};
-    u8 race_arm_count = 0;
-    u8 race_timer_arm = 0xff;
+    u32 yield_wait_index = 0xffffffffu;
     // Optional response body literal — carried verbatim from HIR for
     // ReturnStatus terminators. lower_rir maps identical literals to a
     // shared body_idx that codegen packs into HandlerResult.upstream_id.
