@@ -980,6 +980,9 @@ struct HirLocal {
     // carrier is false.  This is deliberately tied to the local producer;
     // checking another carrier must not authorize this one.
     bool checked_arithmetic_success = false;
+    bool integer_range_known = false;
+    __int128 integer_range_lo = 0;
+    __int128 integer_range_hi = 0;
     bool run_at_route_return = false;
     WaitEventKind wait_event_kind = WaitEventKind::Timer;
     u32 wait_payload = 0;

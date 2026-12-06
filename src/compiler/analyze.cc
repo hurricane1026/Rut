@@ -4284,8 +4284,11 @@ struct IntegerRange {
                 const HirLocal& local = locals[i - 1];
                 if (local.ref_index == expr.local_index && !local.is_mutable &&
                     !(local.init.kind == HirExprKind::LocalRef &&
-                      local.init.local_index == local.ref_index))
+                      local.init.local_index == local.ref_index)) {
+                    if (local.integer_range_known)
+                        return {local.integer_range_lo, local.integer_range_hi, true};
                     return integer_range(local.init, locals, local_count, depth + 1);
+                }
             }
             return {};
         default:
@@ -29540,6 +29543,48 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             if (route.locals[li].ref_index == producer &&
                                 route.locals[li].init.checked_arithmetic) {
                                 route.locals[li].checked_arithmetic_success = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!stmt.bind_value &&
+                    (bound->kind == HirExprKind::Lt || bound->kind == HirExprKind::Gt) &&
+                    bound->lhs && bound->rhs) {
+                    const HirExpr* local_expr = nullptr;
+                    const HirExpr* limit_expr = nullptr;
+                    bool upper = bound->kind == HirExprKind::Lt;
+                    if (bound->lhs->kind == HirExprKind::LocalRef &&
+                        bound->rhs->kind == HirExprKind::IntLit) {
+                        local_expr = bound->lhs;
+                        limit_expr = bound->rhs;
+                    } else if (bound->rhs->kind == HirExprKind::LocalRef &&
+                               bound->lhs->kind == HirExprKind::IntLit) {
+                        local_expr = bound->rhs;
+                        limit_expr = bound->lhs;
+                        upper = !upper;
+                    }
+                    if (local_expr && limit_expr) {
+                        __int128 endpoint = integer_value(*limit_expr);
+                        __int128 adjusted = endpoint;
+                        const bool valid =
+                            upper ? !__builtin_sub_overflow(endpoint, __int128{1}, &adjusted)
+                                  : !__builtin_add_overflow(endpoint, __int128{1}, &adjusted);
+                        if (valid) {
+                            for (u32 li = 0; li < route.locals.len; ++li) {
+                                auto& local = route.locals[li];
+                                if (local.ref_index != local_expr->local_index ||
+                                    local.is_mutable || !integer_bits(local.type))
+                                    continue;
+                                auto current = integer_type_range(local.type);
+                                if (!current.known) continue;
+                                local.integer_range_known = true;
+                                local.integer_range_lo = upper                   ? current.lo
+                                                         : adjusted > current.lo ? adjusted
+                                                                                 : current.lo;
+                                local.integer_range_hi =
+                                    upper ? adjusted < current.hi ? adjusted : current.hi
+                                          : current.hi;
                                 break;
                             }
                         }
