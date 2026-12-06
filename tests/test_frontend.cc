@@ -50040,6 +50040,55 @@ route GET "/plain" {
     }
 }
 
+TEST(frontend, hir_terminal_decision_route_copy_rebases_owned_expressions) {
+    const char* source = R"rut(
+route GET "/" { let value = req.path return 204 }
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto& route = hir->routes[0];
+    REQUIRE(route.locals.len != 0);
+    REQUIRE(route.exprs.push(route.locals[0].init));
+    HirTerminalDecision decision{};
+    decision.kind = HirTerminalDecision::Kind::Match;
+    decision.subject.lhs = &route.exprs[0];
+    decision.subject.type = route.exprs[0].type;
+    HirMatchArm child{};
+    child.pattern.lhs = &route.exprs[0];
+    child.pattern.type = route.exprs[0].type;
+    child.body_kind = HirMatchArm::BodyKind::Direct;
+    child.direct_term.kind = HirTerminatorKind::ReturnStatus;
+    child.direct_term.status_code = 204;
+    REQUIRE(decision.arms.push(child));
+    REQUIRE(route.terminal_decisions.push(decision));
+    CHECK(route.terminal_decisions.ok());
+
+    HirRoute copied(route);
+    REQUIRE(copied.terminal_decisions.ok());
+    REQUIRE_EQ(copied.terminal_decisions.len, 1u);
+    const auto& copied_decision = copied.terminal_decisions[0];
+    REQUIRE(copied_decision.subject.lhs != nullptr);
+    CHECK_EQ(copied.exprs.index_of(copied_decision.subject.lhs), 0u);
+    REQUIRE(copied_decision.arms[0].pattern.lhs != nullptr);
+    CHECK_EQ(copied.exprs.index_of(copied_decision.arms[0].pattern.lhs), 0u);
+
+    HirRoute pseudo_moved;
+    {
+        HirRoute assigned;
+        assigned = copied;
+        REQUIRE(assigned.terminal_decisions.ok());
+        REQUIRE_EQ(assigned.terminal_decisions.len, 1u);
+        CHECK_EQ(assigned.exprs.index_of(assigned.terminal_decisions[0].subject.lhs), 0u);
+        pseudo_moved = assigned;
+    }
+    REQUIRE(pseudo_moved.terminal_decisions.ok());
+    CHECK_EQ(pseudo_moved.exprs.index_of(pseudo_moved.terminal_decisions[0].subject.lhs), 0u);
+}
+
 TEST(frontend, build_mir_rejects_malformed_http_race_bind_metadata) {
     const char* source = R"rut(
 route POST "/" {

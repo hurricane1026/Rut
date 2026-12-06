@@ -1144,6 +1144,7 @@ struct HirMatchArm {
     enum class BodyKind : u8 {
         Direct,
         If,
+        Decision,
     };
 
     Span span{};
@@ -1183,6 +1184,23 @@ struct HirMatchArm {
     HirTerminator then_term{};
     HirTerminator else_term{};
     HirTerminator direct_term{};
+    u32 decision_index = 0xffffffffu;
+};
+
+// Route-owned recursive terminal decision tree. Indices are local to the
+// owning HirRoute; no decision node may be shared between arms or routes.
+struct HirTerminalDecision {
+    enum class Kind : u8 { If, Match };
+    static constexpr u32 kMaxArms = 8;
+    Span span{};
+    Kind kind = Kind::Match;
+    HirExpr subject{};
+    FixedVec<HirMatchArm, kMaxArms> arms;
+    u32 owner_wait_index = 0xffffffffu;
+    u8 owner_arm = 0;
+    u8 depth = 0;
+    u8 nested_arm_count = 0;
+    bool complete = false;
 };
 
 enum class HirControlKind : u8 {
@@ -1605,6 +1623,8 @@ struct HirRoute {
     u32 decorator_guard_count = 0;
     FixedVec<Wait, kMaxWaits> waits;
     FixedVec<HirForLoop, kMaxForLoops> for_loops;
+    static constexpr u32 kMaxTerminalDecisions = 8;
+    NodePool<HirTerminalDecision> terminal_decisions;
     HirControl control{};
     bool allow_respond_effects = false;
     u32 error_variant_index = 0xffffffffu;
@@ -1654,6 +1674,7 @@ struct HirRoute {
           decorator_guard_count(other.decorator_guard_count),
           waits(other.waits),
           for_loops(other.for_loops),
+          terminal_decisions(other.terminal_decisions),
           control(other.control),
           allow_respond_effects(other.allow_respond_effects),
           error_variant_index(other.error_variant_index),
@@ -1688,6 +1709,7 @@ struct HirRoute {
         decorator_guard_count = other.decorator_guard_count;
         waits = other.waits;
         for_loops = other.for_loops;
+        terminal_decisions = other.terminal_decisions;
         control = other.control;
         allow_respond_effects = other.allow_respond_effects;
         error_variant_index = other.error_variant_index;
@@ -1722,6 +1744,7 @@ struct HirRoute {
           decorator_guard_count(other.decorator_guard_count),
           waits(other.waits),
           for_loops(other.for_loops),
+          terminal_decisions(other.terminal_decisions),
           control(other.control),
           allow_respond_effects(other.allow_respond_effects),
           error_variant_index(other.error_variant_index),
@@ -1756,6 +1779,7 @@ struct HirRoute {
         decorator_guard_count = other.decorator_guard_count;
         waits = other.waits;
         for_loops = other.for_loops;
+        terminal_decisions = other.terminal_decisions;
         control = other.control;
         allow_respond_effects = other.allow_respond_effects;
         error_variant_index = other.error_variant_index;
@@ -1806,6 +1830,13 @@ private:
         rebase_expr(guard.fail_body.cond, other);
     }
 
+    void rebase_match_arm(HirMatchArm& arm, const HirRoute& other) {
+        rebase_expr(arm.pattern, other);
+        rebase_expr(arm.arm_guard, other);
+        for (u32 gi = 0; gi < arm.guards.len; ++gi) rebase_guard(arm.guards[gi], other);
+        rebase_expr(arm.cond, other);
+    }
+
     void rebase_from(const HirRoute& other) {
         for (u32 i = 0; i < exprs.len; i++) rebase_expr(exprs[i], other);
         for (u32 i = 0; i < locals.len; i++) rebase_expr(locals[i].init, other);
@@ -1851,12 +1882,12 @@ private:
         rebase_expr(control.cond, other);
         rebase_expr(control.match_expr, other);
         for (u32 i = 0; i < control.match_arms.len; i++) {
-            rebase_expr(control.match_arms[i].pattern, other);
-            rebase_expr(control.match_arms[i].arm_guard, other);
-            for (u32 gi = 0; gi < control.match_arms[i].guards.len; gi++) {
-                rebase_guard(control.match_arms[i].guards[gi], other);
-            }
-            rebase_expr(control.match_arms[i].cond, other);
+            rebase_match_arm(control.match_arms[i], other);
+        }
+        for (u32 di = 0; di < terminal_decisions.len; ++di) {
+            rebase_expr(terminal_decisions[di].subject, other);
+            for (u32 ai = 0; ai < terminal_decisions[di].arms.len; ++ai)
+                rebase_match_arm(terminal_decisions[di].arms[ai], other);
         }
     }
 };

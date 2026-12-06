@@ -1632,7 +1632,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
     for (u32 i = 0; i < module.functions.len; ++i)
         if (!module.functions[i].exprs.ok()) return frontend_error(FrontendError::OutOfMemory);
     for (u32 i = 0; i < module.routes.len; ++i)
-        if (!module.routes[i].exprs.ok()) return frontend_error(FrontendError::OutOfMemory);
+        if (!module.routes[i].exprs.ok() || !module.routes[i].terminal_decisions.ok())
+            return frontend_error(FrontendError::OutOfMemory);
+    for (u32 i = 0; i < module.routes.len; ++i)
+        if (module.routes[i].terminal_decisions.len != 0)
+            return frontend_error(FrontendError::UnsupportedSyntax);
     if (standalone_route != nullptr && !standalone_route->exprs.ok())
         return frontend_error(FrontendError::OutOfMemory, standalone_route->span);
     const bool strict_table_valid =
