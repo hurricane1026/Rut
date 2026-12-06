@@ -27,6 +27,17 @@ public:
     static constexpr i64 kMaxTimeoutMs = 60000;
     using ConnectionId = range_int<0, kMaxConnectionCapacity>;
     using TimeoutMs = range_int<1, kMaxTimeoutMs + 1>;
+    struct BatchReservation {
+        HttpCallWorker* owner = nullptr;
+        ConnectionId connection_id;
+        u64 generation = 0;
+        u64 race_epoch = 0;
+        u8 count = 0;
+        u8 slots[2]{};
+        [[nodiscard]] bool valid() const {
+            return owner != nullptr && generation != 0 && race_epoch != 0 && count == 2;
+        }
+    };
     HttpCallWorker() = default;
     HttpCallWorker(const HttpCallWorker&) = delete;
     HttpCallWorker& operator=(const HttpCallWorker&) = delete;
@@ -40,13 +51,19 @@ public:
                                      u64 now_ms,
                                      TimeoutMs timeout_ms);
     void cancel(ConnectionId connection_id, u64 generation = 0);
+    [[nodiscard]] BatchReservation reserve_batch(ConnectionId connection_id,
+                                                 u64 generation,
+                                                 u64 race_epoch);
+    [[nodiscard]] bool release_batch(BatchReservation reservation);
 
 private:
-    enum State : u8 { Empty, Queued, Running, Done, Cancelled };
+    enum State : u8 { Empty, Reserved, Queued, Running, Done, Cancelled };
     struct Slot {
         u32 state = Empty;
         ConnectionId connection_id;
         u64 generation = 0;
+        u64 race_epoch = 0;
+        u8 arm = 0;
         u64 started = 0;
         TimeoutMs timeout_ms;
         HttpsEndpoint endpoint{};

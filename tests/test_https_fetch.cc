@@ -1222,6 +1222,35 @@ TEST(https_fetch, callout_worker_deadline_capacity_cancellation_and_owned_result
     worker.stop();
 }
 
+TEST(https_fetch, callout_worker_batch_reservation_is_atomic_and_epoch_bound) {
+    HttpCallWorker worker;
+    REQUIRE(worker.start().has_value());
+    using ConnectionId = HttpCallWorker::ConnectionId;
+    constexpr auto kConnection = ConnectionId::constant<1>();
+    auto first = worker.reserve_batch(kConnection, 11, 101);
+    REQUIRE(first.valid());
+    CHECK_EQ(first.count, 2);
+    auto second = worker.reserve_batch(kConnection, 11, 102);
+    REQUIRE(second.valid());
+    auto filled = worker.reserve_batch(kConnection, 11, 103);
+    REQUIRE(filled.valid());
+    auto full = worker.reserve_batch(kConnection, 11, 104);
+    REQUIRE(full.valid());
+    auto rejected = worker.reserve_batch(kConnection, 11, 105);
+    CHECK(!rejected.valid());
+    CHECK(worker.release_batch(second));
+    CHECK(worker.release_batch(filled));
+    CHECK(worker.release_batch(full));
+    CHECK(worker.release_batch(first));
+    auto third = worker.reserve_batch(kConnection, 11, 103);
+    REQUIRE(third.valid());
+    auto forged = third;
+    forged.race_epoch = 104;
+    CHECK(!worker.release_batch(forged));
+    CHECK(worker.release_batch(third));
+    worker.stop();
+}
+
 TEST(net_client, fixed_endpoint_policy_rejects_unknown_duplicate_and_unsafe_tls_fields) {
     NetEndpoint endpoint;
     CHECK(net_endpoint(lit_str(R"({"address":"127.0.0.1","port":6379})"), false, endpoint));

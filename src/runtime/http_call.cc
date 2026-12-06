@@ -284,6 +284,44 @@ void HttpCallWorker::cancel(ConnectionId connection_id, u64 generation) {
         }
     }
 }
+HttpCallWorker::BatchReservation HttpCallWorker::reserve_batch(ConnectionId connection_id,
+                                                               u64 generation,
+                                                               u64 race_epoch) {
+    BatchReservation reservation{this, connection_id, generation, race_epoch, 0, {}};
+    if (!started || !generation || !race_epoch) return {};
+    for (u32 i = 0; i < kCapacity && reservation.count < 2; ++i) {
+        auto& slot = slots[i];
+        u32 expected = Empty;
+        if (!__atomic_compare_exchange_n(
+                &slot.state, &expected, u32{Reserved}, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            continue;
+        slot.connection_id = connection_id;
+        slot.generation = generation;
+        slot.race_epoch = race_epoch;
+        slot.arm = reservation.count;
+        reservation.slots[reservation.count++] = static_cast<u8>(i);
+    }
+    if (reservation.count == 2) return reservation;
+    (void)release_batch(reservation);
+    return {};
+}
+bool HttpCallWorker::release_batch(BatchReservation reservation) {
+    if (!reservation.valid() || reservation.owner != this) return false;
+    bool released = true;
+    for (u8 n = 0; n < reservation.count; ++n) {
+        auto& slot = slots[reservation.slots[n]];
+        if (slot.generation != reservation.generation ||
+            slot.race_epoch != reservation.race_epoch) {
+            released = false;
+            continue;
+        }
+        u32 expected = Reserved;
+        if (!__atomic_compare_exchange_n(
+                &slot.state, &expected, u32{Empty}, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+            released = false;
+    }
+    return released;
+}
 [[nodiscard]] HttpCallReply HttpCallWorker::call(ConnectionId connection_id,
                                                  u64 generation,
                                                  const HttpsEndpoint& endpoint,
@@ -296,7 +334,7 @@ void HttpCallWorker::cancel(ConnectionId connection_id, u64 generation) {
     for (u32 i = 0; i < kCapacity; ++i) {
         auto& slot = slots[i];
         const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
-        if (state == Empty || state == Cancelled ||
+        if (state == Empty || state == Reserved || state == Cancelled ||
             slot.connection_id.value() != connection_id.value())
             continue;
         if (slot.generation == generation)
@@ -362,7 +400,7 @@ void HttpCallWorker::run() {
             auto& slot = slots[i];
             auto& fetch = fetches[i];
             const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
-            if (state == Empty || state == Done) continue;
+            if (state == Empty || state == Reserved || state == Done) continue;
             if (state == Cancelled) {
                 fetch.~HttpsFetch();
                 ::new (&fetch) HttpsFetch();
