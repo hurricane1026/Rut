@@ -4301,6 +4301,10 @@ static FrontendResult<rir::ValueId> materialize_local_init(
     return wrapped.value();
 }
 
+struct RaceLowered {
+    rir::ValueId aggregate = rir::kNoValue;
+};
+
 [[nodiscard]]
 static FrontendResult<void> emit_term(const MirTerminator& term,
                                       const MirFunction& function,
@@ -4316,7 +4320,8 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                       rir::Function* fn,
                                       const rir::BlockId* block_ids,
                                       const rir::ValueId* locals,
-                                      i64 local_count) {
+                                      i64 local_count,
+                                      rir::ValueId* race_aggregate_out = nullptr) {
     if (local_count < 0 || local_count > MirFunction::kMaxLocals)
         return frontend_error(FrontendError::UnsupportedSyntax, term.span);
     if (term.kind == MirTerminatorKind::Jump) {
@@ -4907,14 +4912,15 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                 timer_arm = static_cast<u8>(arm);
                 timer_ms = wait.arms[arm].payload;
             }
-        if (!b.emit_yield_http_race(result_type.value(),
-                                    operands,
-                                    operand_count,
-                                    timer_arm,
-                                    timer_ms,
-                                    term.yield_next_state,
-                                    {term.span.line, term.span.col}))
-            return frontend_error(FrontendError::OutOfMemory, term.span);
+        auto race_result = b.emit_yield_http_race(result_type.value(),
+                                                  operands,
+                                                  operand_count,
+                                                  timer_arm,
+                                                  timer_ms,
+                                                  term.yield_next_state,
+                                                  {term.span.line, term.span.col});
+        if (!race_result) return frontend_error(FrontendError::OutOfMemory, term.span);
+        if (race_aggregate_out) *race_aggregate_out = race_result.value();
         return {};
     }
     return frontend_error(FrontendError::UnsupportedSyntax, term.span);
@@ -6839,6 +6845,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             frame_failure = failure.value();
         }
         rir::BlockId block_ids[MirFunction::kMaxBlocks]{};
+        RaceLowered race_lowered[MirFunction::kMaxWaits]{};
         for (u32 bi = 0; bi < mir.functions[i].blocks.len; bi++) {
             auto block = b.create_block(fn.value(), mir.functions[i].blocks[bi].label);
             if (!block) {
@@ -7980,21 +7987,26 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     continue;
                 }
             }
-            auto emitted = emit_term(mir.functions[i].blocks[bi].term,
-                                     mir.functions[i],
-                                     mir,
-                                     variant_infos,
-                                     tuple_infos,
-                                     &tuple_info_count,
-                                     error_scalar_infos,
-                                     error_variant_infos,
-                                     error_struct_infos,
-                                     user_struct_defs,
-                                     b,
-                                     fn.value(),
-                                     has_cfg_state ? edge_target[bi] : block_ids,
-                                     local_vals,
-                                     MirFunction::kMaxLocals);
+            auto emitted = emit_term(
+                mir.functions[i].blocks[bi].term,
+                mir.functions[i],
+                mir,
+                variant_infos,
+                tuple_infos,
+                &tuple_info_count,
+                error_scalar_infos,
+                error_variant_infos,
+                error_struct_infos,
+                user_struct_defs,
+                b,
+                fn.value(),
+                has_cfg_state ? edge_target[bi] : block_ids,
+                local_vals,
+                MirFunction::kMaxLocals,
+                mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::YieldHttpRace &&
+                        mir.functions[i].blocks[bi].term.yield_wait_index < MirFunction::kMaxWaits
+                    ? &race_lowered[mir.functions[i].blocks[bi].term.yield_wait_index].aggregate
+                    : nullptr);
             if (!emitted) {
                 out.destroy();
                 return core::make_unexpected(emitted.error());
