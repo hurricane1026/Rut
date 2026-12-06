@@ -1309,8 +1309,13 @@ struct Builder {
                                ValueId rhs,
                                SourceLoc loc = {},
                                bool checked_result = false,
-                               bool proven_safe = false) {
+                               bool proven_safe = false,
+                               bool wrapping = false) {
         if (!is_arith_opcode(arith_op) || !valid_val(lhs) || !valid_val(rhs))
+            return err(RirError::InvalidState);
+        if (wrapping &&
+            (checked_result || proven_safe ||
+             (arith_op != Opcode::Add && arith_op != Opcode::Sub && arith_op != Opcode::Mul)))
             return err(RirError::InvalidState);
         auto* ty = cur_func->values[lhs.id].type;
         if (!ty || !integer_bits(ty->kind) || !val_has_type(rhs, ty->kind))
@@ -1321,6 +1326,7 @@ struct Builder {
         inst->operand_count = 2;
         inst->checked_arithmetic_result = checked_result;
         inst->proven_safe_arithmetic = proven_safe;
+        inst->wrapping_arithmetic = wrapping;
         return vid;
     }
 

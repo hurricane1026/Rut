@@ -306,6 +306,7 @@ struct MirValue {
     bool may_nil = false;
     bool may_error = false;
     bool checked_arithmetic = false;
+    bool wrapping_arithmetic = false;
     bool checked_arithmetic_safe = false;
     bool checked_arithmetic_folded = false;
     bool checked_arithmetic_proven_safe = false;

@@ -2809,6 +2809,16 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::Add:
         case rir::Opcode::Sub:
         case rir::Opcode::Mul: {
+            if (inst.wrapping_arithmetic) {
+                LLVMValueRef a = c.get_value(inst.operands[0]);
+                LLVMValueRef b = c.get_value(inst.operands[1]);
+                LLVMValueRef result =
+                    inst.op == rir::Opcode::Add   ? LLVMBuildAdd(c.builder, a, b, "arith.wrap.add")
+                    : inst.op == rir::Opcode::Sub ? LLVMBuildSub(c.builder, a, b, "arith.wrap.sub")
+                                                  : LLVMBuildMul(c.builder, a, b, "arith.wrap.mul");
+                c.set_value(inst.result, result);
+                break;
+            }
             if (inst.proven_safe_arithmetic && !inst.checked_arithmetic_result) {
                 emit_proven_fixed(c, inst);
                 break;

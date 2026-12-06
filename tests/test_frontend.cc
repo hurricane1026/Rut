@@ -3978,6 +3978,29 @@ TEST(frontend, ordinary_arithmetic_extends_beyond_i32) {
     CHECK_EQ(hir->routes[0].locals[2].init.args[0]->int_value, 4294967296LL);
 }
 
+TEST(frontend, wrapping_arithmetic_preserves_integer_width_without_overflow) {
+    const char* src =
+        "route GET \"/\" { let a = i8(127) &+ i8(1) let b = u8(0) &- u8(1) let c = "
+        "u8(255) &+ u8(1) return 200 }\n";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes[0].locals.len, 3u);
+    CHECK_EQ(hir->routes[0].locals[0].init.int_value, -128);
+    CHECK_EQ(hir->routes[0].locals[1].init.int_value, 255);
+    CHECK_EQ(hir->routes[0].locals[2].init.int_value, 0);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK_FALSE(function_has_op(rir.module.functions[0], rir::Opcode::ArithmeticOverflow));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
 TEST(frontend, parse_negative_int_literals_and_unary_minus) {
     const char* src =
         "route GET \"/x\" { let x = -2147483648 let y = - -5 let z = 2 - -3 return 200 }\n";

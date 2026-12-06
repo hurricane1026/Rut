@@ -464,6 +464,7 @@ struct Instruction {
     // Arithmetic instructions used to construct an explicit checked carrier
     // retain their failure bit for the following ArithmeticOverflow opcode.
     bool checked_arithmetic_result = false;
+    bool wrapping_arithmetic = false;
     bool proven_safe_arithmetic = false;
 
     // Access operand by index, handling inline vs overflow.

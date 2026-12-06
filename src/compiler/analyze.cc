@@ -4366,10 +4366,19 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         case AstExprKind::Add:
             arith_kind = HirExprKind::Add;
             break;
+        case AstExprKind::WrappingAdd:
+            arith_kind = HirExprKind::Add;
+            break;
         case AstExprKind::Sub:
             arith_kind = HirExprKind::Sub;
             break;
+        case AstExprKind::WrappingSub:
+            arith_kind = HirExprKind::Sub;
+            break;
         case AstExprKind::Mul:
+            arith_kind = HirExprKind::Mul;
+            break;
+        case AstExprKind::WrappingMul:
             arith_kind = HirExprKind::Mul;
             break;
         case AstExprKind::Div:
@@ -4419,6 +4428,9 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         out.rhs = &route->exprs[route->exprs.len - 1];
         return out;
     }
+    const bool wrapping = expr.kind == AstExprKind::WrappingAdd ||
+                          expr.kind == AstExprKind::WrappingSub ||
+                          expr.kind == AstExprKind::WrappingMul;
     const bool lhs_checked = lhs->type == HirTypeKind::Tuple && lhs->checked_arithmetic;
     const bool rhs_checked = rhs->type == HirTypeKind::Tuple && rhs->checked_arithmetic;
     if ((lhs_checked && (lhs->tuple_len != 2 || lhs->tuple_types[1] != HirTypeKind::Bool)) ||
@@ -4439,6 +4451,43 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithOperandDetail);
     if (lhs_type != rhs_type)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithMixedWidthDetail);
+    if (wrapping && (lhs_checked || rhs_checked))
+        return frontend_error(FrontendError::UnsupportedSyntax,
+                              expr.span,
+                              lit_str("wrapping arithmetic requires an explicit checked value"));
+    if (wrapping && (arith_kind == HirExprKind::Div || arith_kind == HirExprKind::Mod))
+        return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+    if (wrapping && lhs->kind == HirExprKind::IntLit && rhs->kind == HirExprKind::IntLit) {
+        const u32 bits = integer_bits(lhs_type);
+        const __uint128_t mask = bits == 128 ? ~__uint128_t{0} : (__uint128_t{1} << bits) - 1;
+        __uint128_t a = __uint128_t(integer_value(*lhs)) & mask;
+        __uint128_t b = __uint128_t(integer_value(*rhs)) & mask;
+        __uint128_t raw = arith_kind == HirExprKind::Add   ? a + b
+                          : arith_kind == HirExprKind::Sub ? a - b
+                                                           : a * b;
+        raw &= mask;
+        __int128 result = __int128(raw);
+        if (!unsigned_integer(lhs_type) && bits < 128 && (raw & (__uint128_t{1} << (bits - 1))))
+            result -= __int128{1} << bits;
+        HirExpr out{};
+        out.kind = HirExprKind::IntLit;
+        out.type = lhs_type;
+        out.span = expr.span;
+        store_integer(out, lhs_type, result);
+        return out;
+    }
+    if (wrapping) {
+        HirExpr out{};
+        out.kind = arith_kind;
+        out.type = lhs_type;
+        out.wrapping_arithmetic = true;
+        out.span = expr.span;
+        if (!route->exprs.push(lhs.value()) || !route->exprs.push(rhs.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        out.lhs = &route->exprs[route->exprs.len - 2];
+        out.rhs = &route->exprs[route->exprs.len - 1];
+        return out;
+    }
     if (!lhs_checked && !rhs_checked && lhs->kind == HirExprKind::IntLit &&
         rhs->kind == HirExprKind::IntLit) {
         __int128 result = 0;
@@ -7059,9 +7108,10 @@ static bool uses_lexical_values(const HirRoute* route) {
 [[nodiscard]] static bool hir_has_checked_arithmetic(const HirExpr& value, i64 depth = 0) {
     if (depth > 128) return true;
     if (value.checked_arithmetic && !value.checked_arithmetic_folded) return true;
-    if (value.kind == HirExprKind::Add || value.kind == HirExprKind::Sub ||
-        value.kind == HirExprKind::Mul || value.kind == HirExprKind::Div ||
-        value.kind == HirExprKind::Mod || value.kind == HirExprKind::IntegerCast)
+    if (!value.wrapping_arithmetic &&
+        (value.kind == HirExprKind::Add || value.kind == HirExprKind::Sub ||
+         value.kind == HirExprKind::Mul || value.kind == HirExprKind::Div ||
+         value.kind == HirExprKind::Mod || value.kind == HirExprKind::IntegerCast))
         return true;
     if (value.lhs && hir_has_checked_arithmetic(*value.lhs, depth + 1)) return true;
     if (value.rhs && hir_has_checked_arithmetic(*value.rhs, depth + 1)) return true;
@@ -14670,9 +14720,10 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         out.rhs = rhs_ptr;
         return out;
     }
-    if (expr.kind == AstExprKind::Add || expr.kind == AstExprKind::Sub ||
-        expr.kind == AstExprKind::Mul || expr.kind == AstExprKind::Div ||
-        expr.kind == AstExprKind::Mod)
+    if (expr.kind == AstExprKind::Add || expr.kind == AstExprKind::WrappingAdd ||
+        expr.kind == AstExprKind::Sub || expr.kind == AstExprKind::WrappingSub ||
+        expr.kind == AstExprKind::Mul || expr.kind == AstExprKind::WrappingMul ||
+        expr.kind == AstExprKind::Div || expr.kind == AstExprKind::Mod)
         return analyze_arith_expr(expr, route, mod, locals, local_count, binding);
     // Scan newest-first so a same-name rebinding (e.g. the `guard let x`
     // shorthand's narrowed local) shadows the earlier binding.

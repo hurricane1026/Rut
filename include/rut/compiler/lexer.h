@@ -100,8 +100,11 @@ enum class TokenType : u8 {
     LtEq,
     GtEq,
     Plus,
+    WrappingPlus,  // &+ (wrapping integer addition)
     Minus,
+    WrappingMinus,  // &- (wrapping integer subtraction)
     Star,
+    WrappingStar,  // &* (wrapping integer multiplication)
     Slash,
     Percent,
     Amp,

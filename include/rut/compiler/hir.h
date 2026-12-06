@@ -589,6 +589,7 @@ struct HirExpr {
     // two-slot tuple.  The value slot is only readable after the producer's
     // failure bit has been proven false (unless this is a folded constant).
     bool checked_arithmetic = false;
+    bool wrapping_arithmetic = false;
     bool checked_arithmetic_safe = false;
     bool checked_arithmetic_folded = false;
     // The operation is still represented as a (value, failed) carrier, but

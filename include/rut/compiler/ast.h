@@ -211,8 +211,11 @@ enum class AstExprKind : u8 {
     // reaches the AST: the parser fuses `-<intlit>` into a negative IntLit
     // and desugars other `-x` to Sub(IntLit 0, x).
     Add,
+    WrappingAdd,
     Sub,
+    WrappingSub,
     Mul,
+    WrappingMul,
     Div,
     Mod,
     And,

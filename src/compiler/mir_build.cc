@@ -699,6 +699,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.kind = MirValueKind::Tuple;
         v.type = MirTypeKind::Tuple;
         v.checked_arithmetic = expr.checked_arithmetic;
+        v.wrapping_arithmetic = expr.wrapping_arithmetic;
         v.checked_arithmetic_safe = expr.checked_arithmetic_safe;
         v.checked_arithmetic_folded = expr.checked_arithmetic_folded;
         v.checked_arithmetic_proven_safe = expr.checked_arithmetic_proven_safe;
@@ -1331,6 +1332,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
                             expr.kind == HirExprKind::Gt;
         // Bit ops stay I32; arith carries the operand width (I32 or I64).
         v.type = is_cmp ? MirTypeKind::Bool : mir_type_kind(expr.type);
+        v.wrapping_arithmetic = expr.wrapping_arithmetic;
         v.lhs = lhs_ptr;
         v.rhs = rhs_ptr;
         if (expr.kind == HirExprKind::StandardWebhookValid ||

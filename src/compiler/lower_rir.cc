@@ -3549,7 +3549,13 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         else if (value.kind == MirValueKind::MinInt)
             op = rir::Opcode::MinInt;
         auto out = rir::Builder::is_arith_opcode(op)
-                       ? b.emit_arith(op, lhs.value(), rhs.value(), {span.line, span.col})
+                       ? b.emit_arith(op,
+                                      lhs.value(),
+                                      rhs.value(),
+                                      {span.line, span.col},
+                                      false,
+                                      false,
+                                      value.wrapping_arithmetic)
                        : b.emit_bit(op, lhs.value(), rhs.value(), {span.line, span.col});
         if (!out) return frontend_error(FrontendError::OutOfMemory, span);
         return out.value();

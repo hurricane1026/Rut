@@ -1713,6 +1713,8 @@ struct Parser {
             AstExprKind kind = AstExprKind::Ident;
             if (take(TokenType::Star))
                 kind = AstExprKind::Mul;
+            else if (take(TokenType::WrappingStar))
+                kind = AstExprKind::WrappingMul;
             else if (take(TokenType::Slash))
                 kind = AstExprKind::Div;
             else if (take(TokenType::Percent))
@@ -1753,8 +1755,12 @@ struct Parser {
             }
             if (take(TokenType::Plus))
                 kind = AstExprKind::Add;
+            else if (take(TokenType::WrappingPlus))
+                kind = AstExprKind::WrappingAdd;
             else if (take(TokenType::Minus))
                 kind = AstExprKind::Sub;
+            else if (take(TokenType::WrappingMinus))
+                kind = AstExprKind::WrappingSub;
             else
                 break;
             auto rhs = parse_mul_expr();

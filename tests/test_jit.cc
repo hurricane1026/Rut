@@ -3670,6 +3670,49 @@ route GET "/chain" {
     rir.destroy();
 }
 
+TEST(jit, wrapping_arithmetic_returns_width_wrapped_values) {
+    const auto src = R"rut(
+route GET "/i8" {
+    if i8(127) &+ i8(1) == i8(-128) { return 204 } else { return 500 }
+}
+route GET "/u8sub" {
+    if u8(0) &- u8(1) == u8(255) { return 204 } else { return 500 }
+}
+route GET "/u8add" {
+    if u8(255) &+ u8(1) == u8(0) { return 204 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    for (u32 route = 0; route < 3; ++route) {
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup((std::string("handler_route_") + std::to_string(route)).c_str()));
+        REQUIRE(handler);
+        const auto result =
+            HandlerResult::unpack(handler(nullptr,
+                                          nullptr,
+                                          reinterpret_cast<const u8*>(kGetRootRequest),
+                                          sizeof(kGetRootRequest) - 1,
+                                          nullptr));
+        CHECK_EQ(result.status_code, 204u);
+    }
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, frontend_i64_runtime_widen_across_wait_executes) {
     // A RUNTIME-widened i64 (WidenI64/sext, not a folded literal) used
     // after a wait. MIR substitutes LocalRefs with the local's init tree at
