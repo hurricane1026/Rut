@@ -49792,7 +49792,7 @@ route POST "/" {
             bind_count +=
                 mir->functions[0].blocks[bi].actions[ai].kind == MirBlock::Action::Kind::Bind &&
                 mir->functions[0].blocks[bi].actions[ai].local_slot == -1;
-    CHECK_EQ(bind_count, 2u);
+    CHECK_EQ(bind_count, 4u);
 }
 
 TEST(frontend, http_call_profile_requires_static_destinations_and_rejects_ambiguous_resume) {

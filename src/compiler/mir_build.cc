@@ -2182,6 +2182,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
             auto append_expr =
                 [&](u32 expr_index, u32 ref_index, Span span) -> FrontendResult<void> {
+                if (expr_index == 0xffffffffu && ref_index == 0xffffffffu) return {};
                 if (expr_index == 0xffffffffu || ref_index == 0xffffffffu ||
                     expr_index >= source_route.exprs.len || ref_index >= HirRoute::kMaxLocals)
                     return frontend_error(FrontendError::UnsupportedSyntax, span);
@@ -2491,8 +2492,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 guard_block.term.then_block =
                     gi + 1 < arm.guards.len ? guard_index[ai][gi + 1] : body_index[ai];
                 guard_block.term.else_block = guard_fail_index[ai][gi];
-                auto binding = append_phase_binds(guard_block, arm, gi);
-                if (!binding) return core::make_unexpected(binding.error());
+                if (gi != 0 || arm.has_arm_guard) {
+                    auto binding = append_phase_binds(guard_block, arm, gi);
+                    if (!binding) return core::make_unexpected(binding.error());
+                }
                 if (!fn.blocks.push(guard_block))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
             }
@@ -2793,6 +2796,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         } else {
                             set_term_from_hir(&body_block.term, arm.direct_term);
                         }
+                        auto binding = append_phase_binds(body_block, arm, arm.guards.len);
+                        if (!binding) return core::make_unexpected(binding.error());
                         auto effects = set_arm_effects(&body_block, arm);
                         if (!effects) return core::make_unexpected(effects.error());
                         if (!fn.blocks.push(body_block))
@@ -2897,6 +2902,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             } else {
                                 set_term_from_hir(&body_block.term, arm.direct_term);
                             }
+                            auto binding = append_phase_binds(body_block, arm, arm.guards.len);
+                            if (!binding) return core::make_unexpected(binding.error());
                             auto effects = set_arm_effects(&body_block, arm);
                             if (!effects) return core::make_unexpected(effects.error());
                             if (!fn.blocks.push(body_block))
@@ -4589,7 +4596,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         } else {
                             set_term_from_hir(&body_block.term, arm.direct_term);
                         }
-                        auto binding = append_phase_binds(body_block, arm, arm.guards.len);
+                        auto binding = append_phase_binds(body_block, arm, 0);
                         if (!binding) return core::make_unexpected(binding.error());
                         if (!fn.blocks.push(body_block))
                             return frontend_error(FrontendError::TooManyItems, fn.span);
@@ -5130,6 +5137,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         } else {
                             set_term_from_hir(&body_block.term, arm.direct_term);
                         }
+                        auto binding = append_phase_binds(body_block, arm, arm.guards.len);
+                        if (!binding) return core::make_unexpected(binding.error());
                         auto effects = set_arm_effects(&body_block, arm);
                         if (!effects) return core::make_unexpected(effects.error());
                         if (!fn.blocks.push(body_block))
@@ -5285,6 +5294,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     } else {
                         set_term_from_hir(&body_block.term, arm.direct_term);
                     }
+                    auto binding = append_phase_binds(body_block, arm, arm.guards.len);
+                    if (!binding) return core::make_unexpected(binding.error());
                     auto effects = set_arm_effects(&body_block, arm);
                     if (!effects) return core::make_unexpected(effects.error());
                     if (!fn.blocks.push(body_block))
@@ -5380,6 +5391,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         } else {
                             set_term_from_hir(&body_block.term, arm.direct_term);
                         }
+                        auto binding = append_phase_binds(body_block, arm, arm.guards.len);
+                        if (!binding) return core::make_unexpected(binding.error());
                         auto effects = set_arm_effects(&body_block, arm);
                         if (!effects) return core::make_unexpected(effects.error());
                         if (!fn.blocks.push(body_block))
