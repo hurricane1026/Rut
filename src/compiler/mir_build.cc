@@ -3142,6 +3142,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                              u32 owner_wait,
                                              u8 owner_arm,
                                              u8 depth,
+                                             const u32* inherited_refs,
+                                             u32 inherited_count,
                                              auto&& self) -> bool {
                         if (index >= source_route.terminal_decisions.len ||
                             index >= HirRoute::kMaxTerminalDecisions || depth >= 4)
@@ -3187,6 +3189,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 if (root.kind == HirExprKind::LocalRef) {
                                     for (u32 li = 0; li < source_route.locals.len; ++li)
                                         if (source_route.locals[li].ref_index == root.local_index)
+                                            return true;
+                                    for (u32 inherited = 0; inherited < inherited_count;
+                                         ++inherited)
+                                        if (inherited_refs[inherited] == root.local_index)
                                             return true;
                                     if (root.local_index == node.subject_ref_index) return true;
                                     for (u32 prior = 0; prior < bind_limit; ++prior)
@@ -3277,11 +3283,31 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 return false;
                             if (child.body_kind == HirMatchArm::BodyKind::Decision) {
                                 if (child.decision_index == kSentinel ||
-                                    child.decision_index >= HirRoute::kMaxTerminalDecisions ||
-                                    !self(child.decision_index,
+                                    child.decision_index >= HirRoute::kMaxTerminalDecisions)
+                                    return false;
+                                u32 child_defs[32]{};
+                                u32 child_def_count = inherited_count;
+                                for (u32 inherited = 0; inherited < inherited_count; ++inherited)
+                                    child_defs[inherited] = inherited_refs[inherited];
+                                if (child_def_count >= 32) return false;
+                                child_defs[child_def_count++] = node.subject_ref_index;
+                                for (u32 bind = 0; bind < child.scoped_binds.len; ++bind) {
+                                    if (child_def_count >= 32) return false;
+                                    child_defs[child_def_count++] =
+                                        child.scoped_binds[bind].ref_index;
+                                }
+                                for (u32 guard = 0; guard < child.guards.len; ++guard)
+                                    if (child.guards[guard].success_bind_ref_index != kSentinel) {
+                                        if (child_def_count >= 32) return false;
+                                        child_defs[child_def_count++] =
+                                            child.guards[guard].success_bind_ref_index;
+                                    }
+                                if (!self(child.decision_index,
                                           owner_wait,
                                           owner_arm,
                                           static_cast<u8>(depth + 1),
+                                          child_defs,
+                                          child_def_count,
                                           self))
                                     return false;
                             } else if (child.body_kind != HirMatchArm::BodyKind::Direct &&
@@ -3296,11 +3322,26 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     for (u32 ai = 0; ai < match_arm_count; ++ai) {
                         const auto& root = source_route.control.match_arms[ai];
                         if (root.body_kind != HirMatchArm::BodyKind::Decision) continue;
+                        u32 root_defs[32]{};
+                        u32 root_def_count = 0;
+                        for (u32 local = 0; local < source_route.locals.len; ++local)
+                            if (root_def_count < 32)
+                                root_defs[root_def_count++] = source_route.locals[local].ref_index;
+                        for (u32 bind = 0; bind < root.scoped_binds.len; ++bind)
+                            if (root_def_count < 32)
+                                root_defs[root_def_count++] = root.scoped_binds[bind].ref_index;
+                        for (u32 guard = 0; guard < root.guards.len; ++guard)
+                            if (root.guards[guard].success_bind_ref_index != kSentinel &&
+                                root_def_count < 32)
+                                root_defs[root_def_count++] =
+                                    root.guards[guard].success_bind_ref_index;
                         if (root.decision_index >= source_route.terminal_decisions.len ||
                             !validate_node(root.decision_index,
                                            root.race_wait_index,
                                            root.race_logical_arm,
                                            0,
+                                           root_defs,
+                                           root_def_count,
                                            validate_node)) {
                             return frontend_error(FrontendError::UnsupportedSyntax, root.span);
                         }
