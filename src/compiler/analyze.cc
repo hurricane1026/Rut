@@ -19701,6 +19701,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
         subject_local.init = route->exprs[subject_index];
         if (!decision_locals.push(subject_local))
             return frontend_error(FrontendError::TooManyItems, stmt.span);
+        const u32 decision_index = route->terminal_decisions.len;
         HirTerminalDecision* decision = route->terminal_decisions.emplace();
         if (decision == nullptr) return frontend_error(FrontendError::TooManyItems, stmt.span);
         decision->span = stmt.span;
@@ -19850,7 +19851,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
         decision->nested_arm_count = static_cast<u8>(subtree_arms);
         decision->complete = true;
         arm->body_kind = HirMatchArm::BodyKind::Decision;
-        arm->decision_index = route->terminal_decisions.len - 1;
+        arm->decision_index = decision_index;
         return {};
     }
     if (stmt.kind == AstStmtKind::Block) {

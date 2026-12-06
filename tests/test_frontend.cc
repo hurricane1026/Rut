@@ -50106,8 +50106,13 @@ route POST "/" {
       let saved = req.http11
       guard saved else { return 503 }
       match saved {
-        true => { return 204 }
-        false => { return 205 }
+        true => {
+          match saved {
+            true => { return 204 }
+            false => { return 205 }
+          }
+        }
+        false => { return 206 }
       }
     }
     timer(50) => { return 504 }
@@ -50120,8 +50125,17 @@ route POST "/" {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
-    REQUIRE_EQ(hir->routes[0].terminal_decisions.len, 1u);
+    REQUIRE_EQ(hir->routes[0].terminal_decisions.len, 2u);
     CHECK(hir->routes[0].terminal_decisions.ok());
+    const auto& root_arm = hir->routes[0].control.match_arms[0];
+    REQUIRE_EQ(root_arm.body_kind, HirMatchArm::BodyKind::Decision);
+    REQUIRE_EQ(root_arm.decision_index, 0u);
+    const auto& root_decision = hir->routes[0].terminal_decisions[0];
+    REQUIRE_EQ(root_decision.depth, 0u);
+    REQUIRE_EQ(root_decision.owner_wait_index, 0u);
+    REQUIRE_EQ(root_decision.arms[0].body_kind, HirMatchArm::BodyKind::Decision);
+    REQUIRE_EQ(root_decision.arms[0].decision_index, 1u);
+    CHECK_EQ(hir->routes[0].terminal_decisions[1].depth, 1u);
     CHECK_FALSE(build_mir_heap(hir.value()));
 }
 
