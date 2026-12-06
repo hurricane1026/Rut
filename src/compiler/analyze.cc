@@ -17022,11 +17022,15 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         if (!route || pipe_lhs || first_arg_override || expr.args.len != 3)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         HirExpr values[3]{};
+        i64 guard_begin[3]{};
+        i64 guard_end[3]{};
         for (u32 i = 0; i < 3; ++i) {
             if (!expr.args[i])
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
+            guard_begin[i] = route->guards.len;
             auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
             if (!value) return core::make_unexpected(value.error());
+            guard_end[i] = route->guards.len;
             if (i == 2 && value->type == HirTypeKind::Int) {
                 auto converted = convert_integer(value.value(), HirTypeKind::I32, *route);
                 if (!converted) return core::make_unexpected(converted.error());
@@ -17036,6 +17040,14 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
             values[i] = value.value();
         }
+        for (u32 i = 0; i < 3; ++i) {
+            if (guard_end[i] == guard_begin[i]) continue;
+            auto wrapped =
+                embed_operand_guards(values[i], *route, mod, guard_begin[i], guard_end[i]);
+            if (!wrapped) return core::make_unexpected(wrapped.error());
+            values[i] = wrapped.value();
+        }
+        while (route->guards.len > guard_begin[0]) route->guards.len--;
         return make_json_op(json::Op::BytesConcat,
                             HirTypeKind::Bytes,
                             true,
