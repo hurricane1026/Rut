@@ -21236,6 +21236,51 @@ route GET "/users" {
     rir.destroy();
 }
 
+TEST(jit, frontend_constant_time_equal_pipe_evaluates_source_once) {
+    const auto src = R"rut(
+func text() -> str {
+    let now = time.nowMicros()
+    if now >= 0 { return "a" } else { return "a" }
+}
+route GET "/" {
+    let equal = (text(), "a") | constantTimeEqual(_1, _2)
+    if equal { return 204 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    i64 now_reads = 0;
+    for (i64 fi = 0; fi < rir.module.func_count; ++fi)
+        for (i64 bi = 0; bi < rir.module.functions[fi].block_count; ++bi)
+            for (i64 ii = 0; ii < rir.module.functions[fi].blocks[bi].inst_count; ++ii)
+                now_reads +=
+                    rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::TimeNowMicros;
+    CHECK_EQ(now_reads, 1);
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    REQUIRE(handler);
+    const auto result = HandlerResult::unpack(handler(nullptr,
+                                                      nullptr,
+                                                      reinterpret_cast<const u8*>(kGetRootRequest),
+                                                      sizeof(kGetRootRequest) - 1,
+                                                      nullptr));
+    CHECK_EQ(result.status_code, 204u);
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, frontend_pipe_chained_stages) {
     const auto src = R"(
 func id(x: i32) -> i32 => x
