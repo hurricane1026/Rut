@@ -3136,11 +3136,55 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         if (total_arms > 16) return false;
                         if (node.kind == HirTerminalDecision::Kind::If && node.arms.len != 2)
                             return false;
+                        constexpr u32 kLocalSentinel = 0xffffffffu;
+                        u32 previous_phase = 0;
+                        bool first_bind = true;
+                        u32 owned_refs[HirMatchArm::kMaxScopedBinds +
+                                       HirMatchArm::kMaxPreludeGuards]{};
+                        u32 owned_ref_count = 0;
                         for (u32 ai = 0; ai < node.arms.len; ++ai) {
                             const auto& child = node.arms[ai];
                             if (child.race_wait_index != owner_wait ||
-                                child.race_logical_arm != owner_arm)
+                                child.race_logical_arm != owner_arm ||
+                                child.guards.len > HirMatchArm::kMaxPreludeGuards ||
+                                child.scoped_binds.len > HirMatchArm::kMaxScopedBinds ||
+                                child.effect_expr_indices.len > HirMatchArm::kMaxEffects)
                                 return false;
+                            for (u32 bi = 0; bi < child.scoped_binds.len; ++bi) {
+                                const auto& bind = child.scoped_binds[bi];
+                                if (bind.expr_index >= source_route.exprs.len ||
+                                    bind.ref_index == kLocalSentinel ||
+                                    bind.ref_index >= HirRoute::kMaxLocals ||
+                                    bind.phase > child.guards.len ||
+                                    (!first_bind && bind.phase < previous_phase))
+                                    return false;
+                                first_bind = false;
+                                previous_phase = bind.phase;
+                                for (u32 ri = 0; ri < owned_ref_count; ++ri)
+                                    if (owned_refs[ri] == bind.ref_index) return false;
+                                owned_refs[owned_ref_count++] = bind.ref_index;
+                            }
+                            for (u32 gi = 0; gi < child.guards.len; ++gi) {
+                                const auto& guard = child.guards[gi];
+                                const bool expr_empty =
+                                    guard.success_bind_expr_index == kLocalSentinel;
+                                const bool ref_empty =
+                                    guard.success_bind_ref_index == kLocalSentinel;
+                                if (expr_empty != ref_empty ||
+                                    (!expr_empty &&
+                                     (guard.success_bind_expr_index >= source_route.exprs.len ||
+                                      guard.success_bind_ref_index >= HirRoute::kMaxLocals)))
+                                    return false;
+                                if (!expr_empty) {
+                                    for (u32 ri = 0; ri < owned_ref_count; ++ri)
+                                        if (owned_refs[ri] == guard.success_bind_ref_index)
+                                            return false;
+                                    owned_refs[owned_ref_count++] = guard.success_bind_ref_index;
+                                }
+                            }
+                            for (u32 ei = 0; ei < child.effect_expr_indices.len; ++ei)
+                                if (child.effect_expr_indices[ei] >= source_route.exprs.len)
+                                    return false;
                             if (child.body_kind == HirMatchArm::BodyKind::Decision) {
                                 if (child.decision_index == kSentinel ||
                                     child.decision_index >= HirRoute::kMaxTerminalDecisions ||
