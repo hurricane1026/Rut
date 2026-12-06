@@ -2953,9 +2953,9 @@ TEST(jit, frontend_i64_arith_and_compares_execute) {
 TEST(jit, checked_integer_effects_are_preserved_at_request_boundaries) {
     const char* source = R"rut(
 func ignore(_ value: i32) -> i32 => 7
-func helper(_ value: i32) -> i32 { let unused = 10 / value 7 }
-route GET "/ignored" { let zero: i32 = 0 let result = ignore(10 / zero) if result == 7 { return 204 } else { return 500 } }
-route GET "/helper" { let result = helper(0) if result == 7 { return 204 } else { return 500 } }
+func helper(_ value: i32) -> i32 { let unused = i32(i8(value)) 7 }
+route GET "/ignored" { let large = parseInt(req.header("X-N").or("128")).or(128) let result = ignore(i32(i8(large))) if result == 7 { return 204 } else { return 500 } }
+route GET "/helper" { let result = helper(parseInt(req.header("X-N").or("128")).or(128)) if result == 7 { return 204 } else { return 500 } }
 route GET "/json" {
     let value = 9223372036854775808
     let signed: i8 = -1
@@ -2967,17 +2967,19 @@ route GET "/mixed-wait" {
     let label = req.header("X-Label").or("preserve")
     let zero: i32 = 1
     guard zero != 0 else { return 422 }
-    let quotient = 10 / zero
+    let quotient = (10 / zero).value
     wait(1ms)
     if label == "preserve" && quotient == 10 { return 204 } else { return 500 }
 }
 route GET "/mixed-guard" {
     let label = req.header("X-Label").or("preserve")
-    let zero: i32 = 0
+    let zero = parseInt(req.header("X-Divisor").or("0")).or(0)
     guard zero != 0 else { return 422 }
-    let quotient = 10 / zero
+    let result = 10 / zero
     wait(1ms)
-    if label == "preserve" && quotient == 10 { return 204 } else { return 500 }
+    if result.overflow { return 422 } else {
+        if label == "preserve" && result.value == 10 { return 204 } else { return 500 }
+    }
 }
 )rut";
     auto tokens = lex(lit(source));
@@ -3822,14 +3824,19 @@ import * as math from "../lib/math.rut"
 route GET "/math" {
     let count = req.headerCount("X-Tag")
     let signed = count - 4
+    let upper = count + 2
+    let expected = req.headerCount("X-Expected") - 4
+    guard !signed.overflow else { return 500 }
+    guard !upper.overflow else { return 500 }
+    guard !expected.overflow else { return 500 }
     let now = time.nowMicros()
     if max(now, 0) >= now && min(now, 0) == 0 &&
        math.min(count, 4) == min(count, 4) &&
        math.max(count, 4) == max(count, 4) &&
        math.clamp(count, 2, 6) == req.headerCount("X-Expected") &&
-       math.clamp(4, count, count + 2) == max(count, min(4, count + 2)) &&
-       math.clamp(4, count + 2, count) == count + 2 &&
-       math.clamp(signed, -2, 2) == req.headerCount("X-Expected") - 4 &&
+       math.clamp(4, count, upper.value) == max(count, min(4, upper.value)) &&
+       math.clamp(4, upper.value, count) == upper.value &&
+       math.clamp(signed.value, -2, 2) == expected.value &&
        math.clamp(count, 4, 4) == 4 &&
        math.clamp(count, 6, 2) == 6 &&
        math.min(-2147483648, 2147483647) == -2147483648 &&
@@ -3902,8 +3909,11 @@ TEST(jit, frontend_time_minmax_gcra_shape_executes) {
         "if t2 == t1 { return 200 } else { return 500 } }\n"
         "route GET \"/b\" { let t1 = time.nowMicros() "
         "if t1 > 0 { return 200 } else { return 500 } }\n"
-        "route GET \"/c\" { let t1 = time.nowMicros() let tat = max(t1 + 5, t1) "
-        "if tat - t1 == 5 { return 200 } else { return 500 } }\n";
+        "route GET \"/c\" { let t1 = time.nowMicros() let future = t1 + 5 "
+        "guard !future.overflow else { return 500 } "
+        "let tat = max(future.value, t1) let elapsed = tat - t1 "
+        "guard !elapsed.overflow else { return 500 } "
+        "if elapsed.value == 5 { return 200 } else { return 500 } }\n";
 
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
@@ -4003,8 +4013,12 @@ let buckets = Cache<IP, i64>(capacity: 4096)
 route GET "/users" {
     let now = time.nowMicros()
     let tat = max(buckets.get(req.remoteAddr).or(0), now)
-    if tat - now <= 600000000 {
-        buckets.set(req.remoteAddr, tat + 600000000)
+    let delay = tat - now
+    let next = tat + 600000000
+    guard !delay.overflow else { return 429 }
+    guard !next.overflow else { return 429 }
+    if delay.value <= 600000000 {
+        buckets.set(req.remoteAddr, next.value)
         return 200
     } else {
         return 429
