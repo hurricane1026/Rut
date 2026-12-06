@@ -4326,25 +4326,24 @@ struct IntegerRange {
     }
     if (unsigned_integer(type)) {
         if (bits > 64) return false;
-        const __uint128_t max_value = (__uint128_t{1} << bits) - 1;
-        const __uint128_t values[] = {
-            __uint128_t(lhs.lo), __uint128_t(lhs.hi), __uint128_t(rhs.lo), __uint128_t(rhs.hi)};
-        if (kind == HirExprKind::Add) return values[1] <= max_value - values[3];
-        if (kind == HirExprKind::Sub) return values[0] >= values[3];
-        return values[1] == 0 || values[3] <= max_value / values[1];
+        const __int128 max_value = (__int128{1} << bits) - 1;
+        if (kind == HirExprKind::Add) {
+            __int128 out = 0;
+            return !add_overflow(lhs.hi, rhs.hi, &out) && out <= max_value;
+        }
+        if (kind == HirExprKind::Sub) return lhs.lo >= rhs.hi;
+        if (lhs.hi == 0 || rhs.hi == 0) return true;
+        __int128 product = 0;
+        return !mul_overflow(lhs.hi, rhs.hi, &product) && product <= max_value;
     }
     if (bits == 128) {
         __int128 out = 0;
         if (kind == HirExprKind::Add)
-            return !__builtin_add_overflow(lhs.lo, rhs.lo, &out) &&
-                   !__builtin_add_overflow(lhs.hi, rhs.hi, &out);
+            return !add_overflow(lhs.lo, rhs.lo, &out) && !add_overflow(lhs.hi, rhs.hi, &out);
         if (kind == HirExprKind::Sub)
-            return !__builtin_sub_overflow(lhs.lo, rhs.hi, &out) &&
-                   !__builtin_sub_overflow(lhs.hi, rhs.lo, &out);
-        return !__builtin_mul_overflow(lhs.lo, rhs.lo, &out) &&
-               !__builtin_mul_overflow(lhs.lo, rhs.hi, &out) &&
-               !__builtin_mul_overflow(lhs.hi, rhs.lo, &out) &&
-               !__builtin_mul_overflow(lhs.hi, rhs.hi, &out);
+            return !sub_overflow(lhs.lo, rhs.hi, &out) && !sub_overflow(lhs.hi, rhs.lo, &out);
+        return !mul_overflow(lhs.lo, rhs.lo, &out) && !mul_overflow(lhs.lo, rhs.hi, &out) &&
+               !mul_overflow(lhs.hi, rhs.lo, &out) && !mul_overflow(lhs.hi, rhs.hi, &out);
     }
     __int128 lo = 0;
     __int128 hi = 0;
@@ -4474,13 +4473,20 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
     if (wrapping && lhs->kind == HirExprKind::IntLit && rhs->kind == HirExprKind::IntLit) {
         const u32 bits = integer_bits(lhs_type);
         const __uint128_t mask = bits == 128 ? ~__uint128_t{0} : (__uint128_t{1} << bits) - 1;
-        __uint128_t a = __uint128_t(integer_value(*lhs)) & mask;
-        __uint128_t b = __uint128_t(integer_value(*rhs)) & mask;
+        const __int128 lhs_value = integer_value(*lhs);
+        const __int128 rhs_value = integer_value(*rhs);
+        __uint128_t a{};
+        __uint128_t b{};
+        __builtin_memcpy(&a, &lhs_value, sizeof(a));
+        __builtin_memcpy(&b, &rhs_value, sizeof(b));
+        a &= mask;
+        b &= mask;
         __uint128_t raw = arith_kind == HirExprKind::Add   ? a + b
                           : arith_kind == HirExprKind::Sub ? a - b
                                                            : a * b;
         raw &= mask;
-        __int128 result = __int128(raw);
+        __int128 result{};
+        __builtin_memcpy(&result, &raw, sizeof(result));
         if (!unsigned_integer(lhs_type) && bits < 128 && (raw & (__uint128_t{1} << (bits - 1))))
             result -= __int128{1} << bits;
         HirExpr out{};
@@ -29719,9 +29725,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     if (local_expr && limit_expr) {
                         __int128 endpoint = integer_value(*limit_expr);
                         __int128 adjusted = endpoint;
-                        const bool valid =
-                            upper ? !__builtin_sub_overflow(endpoint, __int128{1}, &adjusted)
-                                  : !__builtin_add_overflow(endpoint, __int128{1}, &adjusted);
+                        const bool valid = upper ? !sub_overflow(endpoint, __int128{1}, &adjusted)
+                                                 : !add_overflow(endpoint, __int128{1}, &adjusted);
                         if (valid) {
                             for (u32 li = 0; li < route.locals.len; ++li) {
                                 auto& local = route.locals[li];

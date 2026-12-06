@@ -173,6 +173,18 @@ inline bool valid_bytes_construction(const Function& fn, const Instruction& inst
         return result && result->kind == TypeKind::Bool && !result->inner && !result->struct_def &&
                input && integer_bits(input->kind) != 0 && !input->inner && !input->struct_def;
     }
+    const bool arithmetic = inst.op >= Opcode::Add && inst.op <= Opcode::MinInt;
+    const bool flagged =
+        inst.checked_arithmetic_result || inst.wrapping_arithmetic || inst.proven_safe_arithmetic;
+    if (flagged && !arithmetic) return false;
+    if (inst.wrapping_arithmetic &&
+        (inst.checked_arithmetic_result || inst.proven_safe_arithmetic ||
+         (inst.op != Opcode::Add && inst.op != Opcode::Sub && inst.op != Opcode::Mul)))
+        return false;
+    if ((inst.checked_arithmetic_result || inst.proven_safe_arithmetic) && inst.op != Opcode::Add &&
+        inst.op != Opcode::Sub && inst.op != Opcode::Mul && inst.op != Opcode::Div &&
+        inst.op != Opcode::Mod)
+        return false;
     const bool constant = inst.op == Opcode::ConstInteger;
     const bool cast = inst.op == Opcode::IntegerCast;
     if (!constant && !cast && !(inst.op >= Opcode::Add && inst.op <= Opcode::MinInt)) return true;
