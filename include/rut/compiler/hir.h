@@ -591,6 +591,10 @@ struct HirExpr {
     bool checked_arithmetic = false;
     bool checked_arithmetic_safe = false;
     bool checked_arithmetic_folded = false;
+    // The operation is still represented as a (value, failed) carrier, but
+    // its operand ranges prove that failed is always false.  Lowering may
+    // use the native arithmetic path while retaining the carrier shape.
+    bool checked_arithmetic_proven_safe = false;
     bool bool_value = false;
     i64 int_value = 0;
     WideIntegerBits wide_value{};

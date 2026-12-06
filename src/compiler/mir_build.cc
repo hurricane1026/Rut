@@ -701,6 +701,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.checked_arithmetic = expr.checked_arithmetic;
         v.checked_arithmetic_safe = expr.checked_arithmetic_safe;
         v.checked_arithmetic_folded = expr.checked_arithmetic_folded;
+        v.checked_arithmetic_proven_safe = expr.checked_arithmetic_proven_safe;
         v.int_value = expr.int_value;
         v.tuple_len = expr.tuple_len;
         for (u32 i = 0; i < expr.tuple_len; i++) {

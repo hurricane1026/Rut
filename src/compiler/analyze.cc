@@ -4203,6 +4203,100 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b) {
 template <typename T>
 [[nodiscard]] static bool fold_arith(HirExprKind kind, T a, T b, T* out);
 
+struct IntegerRange {
+    __int128 lo = 0;
+    __int128 hi = 0;
+    bool known = false;
+};
+
+[[nodiscard]] static IntegerRange integer_range(const HirExpr& expr,
+                                                const HirLocal* locals,
+                                                u32 local_count,
+                                                u32 depth = 0) {
+    if (depth > 16 || !integer_bits(expr.type) || integer_bits(expr.type) > 64) return {};
+    const u32 bits = integer_bits(expr.type);
+    const __int128 one = 1;
+    const __int128 max_unsigned = (one << bits) - 1;
+    IntegerRange result{};
+    if (unsigned_integer(expr.type)) {
+        result.lo = 0;
+        result.hi = max_unsigned;
+    } else {
+        result.lo = -(one << (bits - 1));
+        result.hi = (one << (bits - 1)) - 1;
+    }
+    switch (expr.kind) {
+        case HirExprKind::IntLit:
+            result.lo = result.hi = integer_value(expr);
+            result.known = true;
+            return result;
+        case HirExprKind::IntegerCast:
+        case HirExprKind::WidenI64: {
+            if (!expr.lhs) return {};
+            auto source = integer_range(*expr.lhs, locals, local_count, depth + 1);
+            if (!source.known || !integer_bits(expr.lhs->type)) return {};
+            if (integer_bits(expr.type) >= integer_bits(expr.lhs->type) &&
+                unsigned_integer(expr.type) == unsigned_integer(expr.lhs->type)) {
+                result.lo = source.lo;
+                result.hi = source.hi;
+                result.known = true;
+            }
+            return result;
+        }
+        case HirExprKind::LocalRef:
+            for (u32 i = local_count; i != 0; --i) {
+                const HirLocal& local = locals[i - 1];
+                if (local.ref_index == expr.local_index && !local.is_mutable &&
+                    !(local.init.kind == HirExprKind::LocalRef &&
+                      local.init.local_index == local.ref_index))
+                    return integer_range(local.init, locals, local_count, depth + 1);
+            }
+            return {};
+        default:
+            return {};
+    }
+}
+
+[[nodiscard]] static bool arithmetic_range_safe(HirExprKind kind,
+                                                HirTypeKind type,
+                                                IntegerRange lhs,
+                                                IntegerRange rhs) {
+    if (!lhs.known || !rhs.known || !integer_bits(type) || integer_bits(type) > 64 ||
+        unsigned_integer(type))
+        return false;
+    if (kind == HirExprKind::Div || kind == HirExprKind::Mod) {
+        if (rhs.lo <= 0 && rhs.hi >= 0) return false;
+        if (lhs.lo == -(static_cast<__int128>(1) << (integer_bits(type) - 1)) && rhs.lo <= -1 &&
+            rhs.hi >= -1)
+            return false;
+        return true;
+    }
+    __int128 lo = 0;
+    __int128 hi = 0;
+    if (kind == HirExprKind::Add) {
+        lo = lhs.lo + rhs.lo;
+        hi = lhs.hi + rhs.hi;
+    } else if (kind == HirExprKind::Sub) {
+        lo = lhs.lo - rhs.hi;
+        hi = lhs.hi - rhs.lo;
+    } else {
+        const __int128 values[] = {
+            lhs.lo * rhs.lo, lhs.lo * rhs.hi, lhs.hi * rhs.lo, lhs.hi * rhs.hi};
+        lo = values[0];
+        hi = values[0];
+        for (u32 i = 1; i < 4; ++i) {
+            if (values[i] < lo) lo = values[i];
+            if (values[i] > hi) hi = values[i];
+        }
+    }
+    const __int128 min_value =
+        unsigned_integer(type) ? 0 : -(static_cast<__int128>(1) << (integer_bits(type) - 1));
+    const __int128 max_value = unsigned_integer(type)
+                                   ? (static_cast<__int128>(1) << integer_bits(type)) - 1
+                                   : (static_cast<__int128>(1) << (integer_bits(type) - 1)) - 1;
+    return lo >= min_value && hi <= max_value;
+}
+
 static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                                                   HirRoute* route,
                                                   const HirModule& mod,
@@ -4341,6 +4435,14 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                     : arith_kind == HirExprKind::Div ? 3
                                                      : 4;
     out.span = expr.span;
+    if (!lhs_checked && !rhs_checked) {
+        out.checked_arithmetic_proven_safe =
+            arithmetic_range_safe(arith_kind,
+                                  lhs_type,
+                                  integer_range(*lhs, locals, local_count),
+                                  integer_range(*rhs, locals, local_count));
+        if (out.checked_arithmetic_proven_safe) out.checked_arithmetic_safe = true;
+    }
     if (lhs_checked && rhs->kind == HirExprKind::IntLit) adopt_literal(rhs.value(), lhs_type);
     if (rhs_checked && lhs->kind == HirExprKind::IntLit) adopt_literal(lhs.value(), rhs_type);
     if (!route->exprs.push(lhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]) ||
@@ -6906,6 +7008,20 @@ static bool uses_lexical_values(const HirRoute* route) {
     for (i64 i = 0; i < value.field_inits.len; ++i)
         if (value.field_inits[i].value &&
             hir_has_checked_arithmetic(*value.field_inits[i].value, depth + 1))
+            return true;
+    return false;
+}
+
+[[nodiscard]] static bool hir_has_checked_carrier(const HirExpr& value, i64 depth = 0) {
+    if (depth > 128) return true;
+    if (value.checked_arithmetic) return true;
+    if (value.lhs && hir_has_checked_carrier(*value.lhs, depth + 1)) return true;
+    if (value.rhs && hir_has_checked_carrier(*value.rhs, depth + 1)) return true;
+    for (u32 i = 0; i < value.args.len; ++i)
+        if (value.args[i] && hir_has_checked_carrier(*value.args[i], depth + 1)) return true;
+    for (u32 i = 0; i < value.field_inits.len; ++i)
+        if (value.field_inits[i].value &&
+            hir_has_checked_carrier(*value.field_inits[i].value, depth + 1))
             return true;
     return false;
 }
@@ -12525,7 +12641,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     route->exprs.len = saved_expr_count;
                     route->guards.len = saved_guard_count;
                     if (!field_value) return core::make_unexpected(field_value.error());
-                    if (hir_has_checked_arithmetic(field_value.value()))
+                    if (hir_has_checked_carrier(field_value.value()))
                         return frontend_error(
                             FrontendError::UnsupportedSyntax,
                             expr.field_inits[fi].value->span,
@@ -12614,7 +12730,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             auto field_value =
                 analyze_expr(*expr.field_inits[fi].value, route, mod, locals, local_count, binding);
             if (!field_value) return core::make_unexpected(field_value.error());
-            if (hir_has_checked_arithmetic(field_value.value()))
+            if (hir_has_checked_carrier(field_value.value()))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
                     expr.field_inits[fi].value->span,
@@ -14536,6 +14652,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             out.checked_arithmetic = locals[i].init.checked_arithmetic;
             out.checked_arithmetic_safe = locals[i].init.checked_arithmetic_safe;
             out.checked_arithmetic_folded = locals[i].init.checked_arithmetic_folded;
+            out.checked_arithmetic_proven_safe = locals[i].init.checked_arithmetic_proven_safe;
             out.is_wait_result = locals[i].is_wait_result;
             out.wait_event_kind = locals[i].wait_event_kind;
             out.wait_payload = locals[i].wait_payload;
@@ -17140,7 +17257,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 return fail_call(expr.args[i]->span, "arg has nil or error", nullptr);
             analyzed_args[param_index] = arg.value();
         }
-        if (hir_has_checked_arithmetic(analyzed_args[param_index]))
+        if (hir_has_checked_carrier(analyzed_args[param_index]))
             return fail_call(expr.args[i]->span,
                              "checked arithmetic results cannot escape through a function call",
                              nullptr);

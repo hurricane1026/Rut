@@ -1308,7 +1308,8 @@ struct Builder {
                                ValueId lhs,
                                ValueId rhs,
                                SourceLoc loc = {},
-                               bool checked_result = false) {
+                               bool checked_result = false,
+                               bool proven_safe = false) {
         if (!is_arith_opcode(arith_op) || !valid_val(lhs) || !valid_val(rhs))
             return err(RirError::InvalidState);
         auto* ty = cur_func->values[lhs.id].type;
@@ -1319,6 +1320,7 @@ struct Builder {
         inst->operands[1] = rhs;
         inst->operand_count = 2;
         inst->checked_arithmetic_result = checked_result;
+        inst->proven_safe_arithmetic = proven_safe;
         return vid;
     }
 

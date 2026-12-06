@@ -1219,6 +1219,32 @@ static void emit_proven_i64(Ctx& c, const rir::Instruction& inst) {
                 LLVMBuildSExt(c.builder, result, LLVMInt128TypeInContext(c.llvm_ctx), "int.value"));
 }
 
+static void emit_proven_fixed(Ctx& c, const rir::Instruction& inst) {
+    auto a = c.get_value(inst.operands[0]);
+    auto b = c.get_value(inst.operands[1]);
+    LLVMValueRef result = nullptr;
+    switch (inst.op) {
+        case rir::Opcode::Add:
+            result = LLVMBuildAdd(c.builder, a, b, "fixed.add");
+            break;
+        case rir::Opcode::Sub:
+            result = LLVMBuildSub(c.builder, a, b, "fixed.sub");
+            break;
+        case rir::Opcode::Mul:
+            result = LLVMBuildMul(c.builder, a, b, "fixed.mul");
+            break;
+        case rir::Opcode::Div:
+            result = LLVMBuildSDiv(c.builder, a, b, "fixed.div");
+            break;
+        case rir::Opcode::Mod:
+            result = LLVMBuildSRem(c.builder, a, b, "fixed.mod");
+            break;
+        default:
+            break;
+    }
+    c.set_value(inst.result, result);
+}
+
 // Wide multiply/divide can lower to target-specific compiler runtime symbols.
 // Use the shared native helper registry so ORC and precompiled handlers agree.
 static CheckedArithmeticResult emit_wide_helper(Ctx& c, const rir::Instruction& inst) {
@@ -2779,6 +2805,10 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::Add:
         case rir::Opcode::Sub:
         case rir::Opcode::Mul: {
+            if (inst.proven_safe_arithmetic && !inst.checked_arithmetic_result) {
+                emit_proven_fixed(c, inst);
+                break;
+            }
             if (!inst.checked_arithmetic_result && can_compute_i64(*c.cur_fn, inst)) {
                 emit_proven_i64(c, inst);
                 break;
@@ -2818,6 +2848,10 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
         case rir::Opcode::Div:
         case rir::Opcode::Mod: {
+            if (inst.proven_safe_arithmetic && !inst.checked_arithmetic_result) {
+                emit_proven_fixed(c, inst);
+                break;
+            }
             if (!inst.checked_arithmetic_result && can_compute_i64(*c.cur_fn, inst)) {
                 emit_proven_i64(c, inst);
                 break;

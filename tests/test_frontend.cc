@@ -53109,8 +53109,8 @@ TEST(frontend, checked_arithmetic_value_requires_its_own_success_proof) {
     CHECK(analyze_file_heap(guarded_ast.value()));
 
     const char* escapes[] = {
-        R"rut(func expose(_ pair: (i8, bool)) -> i8 { pair.0 } route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let escaped = expose(result) return 204 })rut",
-        R"rut(struct Wrapper { pair: (i8, bool) } route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let wrapped = Wrapper(pair: result) let value = wrapped.pair.0 return 204 })rut",
+        R"rut(func expose(_ pair: (i8, bool)) -> i8 { pair.0 } route GET "/" { let result = i8(127) + i8(1) let escaped = expose(result) return 204 })rut",
+        R"rut(struct Wrapper { pair: (i8, bool) } route GET "/" { let result = i8(127) + i8(1) let wrapped = Wrapper(pair: result) let value = wrapped.pair.0 return 204 })rut",
     };
     for (const char* source : escapes) {
         auto escape_tokens = lex(lit(source));
@@ -53119,6 +53119,30 @@ TEST(frontend, checked_arithmetic_value_requires_its_own_success_proof) {
         REQUIRE(escape_ast);
         CHECK_FALSE(analyze_file_heap(escape_ast.value()));
     }
+}
+
+TEST(frontend, checked_arithmetic_elides_provably_safe_widened_range) {
+    const auto source = lit(R"rut(
+route GET "/" {
+    let narrow: i8 = 7
+    let result = i64(narrow) + 1
+    let value = result.value
+    return 204
+}
+)rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK_FALSE(function_has_op(rir.module.functions[0], rir::Opcode::ArithmeticOverflow));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
 }
 
 TEST(frontend, named_tuple_checked_initializer_is_eager_and_reused) {
