@@ -50464,6 +50464,50 @@ route POST "/" {
     }
 }
 
+TEST(frontend, build_mir_rejects_null_guard_valueof_lhs_after_valid_baseline) {
+    const char* source = R"rut(
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      guard let reply = a else { return 502 }
+      match req.http11 {
+        true => {
+          guard let text = json.stringify(reply) else { return 503 }
+          return 204
+        }
+        false => { return 205 }
+      }
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_GT(hir->routes[0].terminal_decisions.len, 0u);
+    auto baseline_mir = build_mir_heap(hir.value());
+    REQUIRE(baseline_mir);
+    FrontendRirModule baseline_rir{};
+    REQUIRE(lower_to_rir_for_internal_propagation(baseline_mir.value(), baseline_rir));
+    rir::VerifyOptions baseline_options{};
+    baseline_options.allow_unlowered_http_race = true;
+    REQUIRE(rir::verify_module_for_internal_propagation(baseline_rir.module, baseline_options).ok);
+    baseline_rir.destroy();
+    auto& route = hir->routes[0];
+    auto& decision = route.terminal_decisions[0];
+    REQUIRE_GT(decision.arms.len, 0u);
+    auto& nested_arm = decision.arms[0];
+    REQUIRE_GT(nested_arm.guards.len, 0u);
+    REQUIRE(nested_arm.guards[0].success_bind_expr_index < route.exprs.len);
+    route.exprs[nested_arm.guards[0].success_bind_expr_index].lhs = nullptr;
+    CHECK_FALSE(build_mir_heap(hir.value()).has_value());
+}
+
 TEST(frontend, http_call_profile_requires_static_destinations_and_rejects_ambiguous_resume) {
     const std::string call =
         R"rut(httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100))rut";

@@ -3458,6 +3458,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                         if (guard.cond.lhs == nullptr ||
                                             guard.cond.lhs->kind != HirExprKind::LocalRef ||
                                             success.kind != HirExprKind::ValueOf ||
+                                            success.lhs == nullptr ||
                                             success.lhs->kind != HirExprKind::LocalRef ||
                                             guard.cond.lhs->local_index != success.lhs->local_index)
                                             return false;
