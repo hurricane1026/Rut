@@ -5105,9 +5105,11 @@ template <typename Predicate>
 
 [[nodiscard]] static bool mir_has_checked_arithmetic(const MirValue& value) {
     return mir_has_operation(value, [](const MirValue& node) {
-        return node.kind == MirValueKind::Add || node.kind == MirValueKind::Sub ||
-               node.kind == MirValueKind::Mul || node.kind == MirValueKind::Div ||
-               node.kind == MirValueKind::Mod || node.kind == MirValueKind::IntegerCast;
+        if (node.checked_arithmetic && !node.checked_arithmetic_folded) return true;
+        return !node.wrapping_arithmetic &&
+               (node.kind == MirValueKind::Add || node.kind == MirValueKind::Sub ||
+                node.kind == MirValueKind::Mul || node.kind == MirValueKind::Div ||
+                node.kind == MirValueKind::Mod || node.kind == MirValueKind::IntegerCast);
     });
 }
 
@@ -6668,6 +6670,11 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             (timer_locals || checked_wait_locals) && mir.functions[i].waits.len != 0;
         const bool persistent_timer_locals = timer_locals && mir.functions[i].waits.len != 0;
         i64 frame_slots[MirFunction::kMaxLocals]{};
+        auto is_checked_frame_local = [](const MirLocal& local) {
+            return local.type == MirTypeKind::Tuple && local.init.checked_arithmetic &&
+                   local.init.tuple_len == 2 && integer_bits(local.init.tuple_types[0]) &&
+                   local.init.tuple_types[1] == MirTypeKind::Bool;
+        };
         if (persistent_frame_locals) {
             i64 next_slot = kPersistentLocalSlotBase;
             static_assert(MirFunction::kMaxLocals <= kMaxPersistentScalarLocals);
@@ -6675,13 +6682,18 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 const auto& local = mir.functions[i].locals[li];
                 const bool scalar = !local.may_nil && !local.may_error &&
                                     (local.type == MirTypeKind::Bool || integer_bits(local.type));
-                if (timer_locals && (local.ref_index >= kMaxPersistentScalarLocals || !scalar))
-                    return frontend_error(FrontendError::UnsupportedSyntax,
-                                          local.span,
-                                          lit_str("timer wait routes preserve only nonoptional "
-                                                  "Bool, integer and timer-handle locals"));
-                if (!scalar) continue;
-                const i64 slots = local.type == MirTypeKind::Int ? 2 : 1;
+                const bool checked_result = is_checked_frame_local(local);
+                if (timer_locals &&
+                    (local.ref_index >= kMaxPersistentScalarLocals || (!scalar && !checked_result)))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        local.span,
+                        lit_str("timer wait routes preserve only nonoptional "
+                                "Bool, integer, checked result and timer-handle locals"));
+                if (!scalar && !checked_result) continue;
+                const auto type = checked_result ? local.init.tuple_types[0] : local.type;
+                const i64 scalar_slots = type == MirTypeKind::Int ? 2 : 1;
+                const i64 slots = scalar_slots + (checked_result ? 1 : 0);
                 if (slots > kMaxJitHandlerSlots - next_slot)
                     return frontend_error(FrontendError::TooManyItems,
                                           local.span,
@@ -7170,6 +7182,30 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             }
         };
 
+        auto persist_local = [&](i64 li, rir::ValueId value) -> FrontendResult<void> {
+            const auto& local = mir.functions[i].locals[li];
+            if (!persistent_frame_locals || frame_slots[li] == 0) return {};
+            const rir::SourceLoc location{local.span.line, local.span.col};
+            if (!is_checked_frame_local(local)) {
+                if (!b.emit_ctx_store_scalar(frame_slots[li], value, location))
+                    return frontend_error(FrontendError::OutOfMemory, local.span);
+                return {};
+            }
+            const auto* tuple_type = fn.value()->values[value.id].type;
+            if (tuple_type->kind != rir::TypeKind::Struct || tuple_type->struct_def == nullptr ||
+                tuple_type->struct_def->field_count != 2)
+                return frontend_error(FrontendError::UnsupportedSyntax, local.span);
+            const auto* fields = tuple_type->struct_def->fields();
+            auto payload = b.emit_struct_field(value, fields[0].name, fields[0].type, location);
+            auto flag = b.emit_struct_field(value, fields[1].name, fields[1].type, location);
+            if (!payload || !flag) return frontend_error(FrontendError::OutOfMemory, local.span);
+            const bool wide = local.init.tuple_types[0] == MirTypeKind::Int;
+            if (!b.emit_ctx_store_scalar(frame_slots[li], payload.value(), location) ||
+                !b.emit_ctx_store_scalar(frame_slots[li] + (wide ? 2 : 1), flag.value(), location))
+                return frontend_error(FrontendError::OutOfMemory, local.span);
+            return {};
+        };
+
         for (u32 bi = 0; bi < mir.functions[i].blocks.len; bi++) {
             b.set_insert_point(fn.value(),
                                bi == 0 && !has_error_prelude && mir.functions[i].waits.len == 0 &&
@@ -7213,13 +7249,38 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 for (u32 li = 0; li < mir.functions[i].locals.len; ++li) {
                     const auto& local = mir.functions[i].locals[li];
                     if (frame_slots[li] == 0) continue;
-                    const auto kind = local.type == MirTypeKind::Bool
-                                          ? rir::TypeKind::Bool
-                                          : integer_kind<rir::TypeKind>(local.type);
-                    auto restored = b.emit_ctx_load_scalar(
-                        frame_slots[li], kind, {local.span.line, local.span.col});
+                    const bool checked_result = is_checked_frame_local(local);
+                    const auto type = checked_result ? local.init.tuple_types[0] : local.type;
+                    const auto kind = type == MirTypeKind::Bool ? rir::TypeKind::Bool
+                                                                : integer_kind<rir::TypeKind>(type);
+                    const rir::SourceLoc location{local.span.line, local.span.col};
+                    auto restored = b.emit_ctx_load_scalar(frame_slots[li], kind, location);
                     if (!restored) return frontend_error(FrontendError::OutOfMemory, local.span);
                     local_vals[local.ref_index] = restored.value();
+                    if (checked_result) {
+                        auto flag = b.emit_ctx_load_scalar(
+                            frame_slots[li] + (type == MirTypeKind::Int ? 2 : 1),
+                            rir::TypeKind::Bool,
+                            location);
+                        if (!flag) return frontend_error(FrontendError::OutOfMemory, local.span);
+                        const auto shape = resolved_shape(mir, local.init);
+                        auto tuple = get_or_create_tuple_lowering(shape.tuple_len,
+                                                                  shape.tuple_types,
+                                                                  shape.tuple_variant_indices,
+                                                                  shape.tuple_struct_indices,
+                                                                  variant_infos,
+                                                                  user_struct_defs,
+                                                                  tuple_infos,
+                                                                  &tuple_info_count,
+                                                                  b,
+                                                                  local.span);
+                        if (!tuple) return core::make_unexpected(tuple.error());
+                        rir::ValueId fields[] = {restored.value(), flag.value()};
+                        auto record =
+                            b.emit_struct_create((*tuple)->struct_def, fields, 2, location);
+                        if (!record) return frontend_error(FrontendError::OutOfMemory, local.span);
+                        local_vals[local.ref_index] = record.value();
+                    }
                 }
             }
             if (has_cfg_state && bi > 0 && !persistent_timer_locals &&
@@ -7309,10 +7370,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                         if (!checked) return checked;
                         b.set_insert_point(fn.value(), next.value());
                     }
-                    if (persistent_frame_locals && frame_slots[li] != 0 &&
-                        !b.emit_ctx_store_scalar(
-                            frame_slots[li], val.value(), {local.span.line, local.span.col}))
-                        return frontend_error(FrontendError::OutOfMemory, local.span);
+                    auto persisted = persist_local(li, val.value());
+                    if (!persisted) return persisted;
                 }
                 return {};
             };
@@ -7597,6 +7656,10 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 }();
                 if (!emitted) return core::make_unexpected(emitted.error());
                 local_vals[local_ref] = emitted.value();
+                if (target) {
+                    const i64 local_slot = target - mir.functions[i].locals.data;
+                    return persist_local(local_slot, emitted.value());
+                }
                 return {};
             };
             for (i64 xi = 0; xi < mir.functions[i].blocks[bi].actions.len; ++xi) {
@@ -7651,6 +7714,10 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                         return core::make_unexpected(result.error());
                     }
                     local_vals[action.local_ref_index] = result.value();
+                    if (target) {
+                        auto persisted = persist_local(action.local_slot, result.value());
+                        if (!persisted) return persisted;
+                    }
                 } else {
                     auto result = emit_assignment(
                         action.local_ref_index, target, action.value_index, action.span);

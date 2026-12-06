@@ -403,7 +403,12 @@ static HeapFrontendResult<MirModule> build_mir_heap_for_internal_propagation(
 #if RUT_ENABLE_WEBSOCKET
 TEST(frontend, websocket_inputs_lower_through_shared_typed_mir_and_rir) {
     const char* source = R"rut(
-func score(_ msg: WebSocketMessage) -> i64 => i64(msg.payload.count * 2) + msg.len
+func score(_ msg: WebSocketMessage) -> i64 {
+    let count = i64(msg.payload.count) * 2
+    let size = count + msg.len
+    guard !size.overflow else { i64(0) }
+    size.value
+}
 )rut";
     auto tokens = lex(lit(source));
     REQUIRE(tokens);
@@ -419,7 +424,9 @@ func score(_ msg: WebSocketMessage) -> i64 => i64(msg.payload.count * 2) + msg.l
     result.name = lit("decision");
     result.type = HirTypeKind::I64;
     result.ref_index = 0;
-    result.init = hir->functions[0].body;
+    const auto& score = hir->functions[0];
+    REQUIRE_LT(score.lexical_body_index, score.exprs.len);
+    result.init = score.exprs[score.lexical_body_index];
     REQUIRE(callback->locals.push(result));
     callback->control.kind = HirControlKind::Direct;
     callback->control.direct_term.kind = HirTerminatorKind::ReturnStatus;
@@ -453,19 +460,23 @@ func score(_ msg: WebSocketMessage) -> i64 => i64(msg.payload.count * 2) + msg.l
 
     // Type and receiver validation remain at the MIR boundary too, rather than
     // accepting a forged view or manufacturing a stored message carrier.
-    HirExpr* field = nullptr;
-    for (u32 i = 0; i < hir->functions[0].exprs.len; ++i)
-        if (hir->functions[0].exprs[i].kind == HirExprKind::WsMessageField) {
-            field = &hir->functions[0].exprs[i];
-            break;
-        }
-    REQUIRE(field != nullptr);
-    const HirTypeKind kType = field->type;
-    field->type = HirTypeKind::I64;
+    std::vector<HirExpr*> payload_fields;
+    for (u32 i = 0; i < score.exprs.len; ++i) {
+        auto& field = hir->functions[0].exprs[i];
+        if (field.kind == HirExprKind::WsMessageField && field.str_value.eq(lit("payload")))
+            payload_fields.push_back(&field);
+    }
+    REQUIRE(!payload_fields.empty());
+    for (auto* field : payload_fields) {
+        REQUIRE_EQ(field->type, HirTypeKind::Bytes);
+        field->type = HirTypeKind::I64;
+    }
     CHECK_FALSE(build_mir_route(hir.value(), *callback));
-    field->type = kType;
-    REQUIRE(field->lhs != nullptr);
-    field->lhs->local_index = 1;
+    for (auto* field : payload_fields) {
+        field->type = HirTypeKind::Bytes;
+        REQUIRE(field->lhs != nullptr);
+        field->lhs->local_index = 1;
+    }
     CHECK_FALSE(build_mir_route(hir.value(), *callback));
 }
 
@@ -781,7 +792,7 @@ TEST(frontend, range_loop_without_reachable_backedge_is_rejected) {
 TEST(frontend, bounded_loop_reuses_unchanged_mutable_local_phi_input) {
     const char* source =
         "route GET \"/\" { var n = 3 var acc = 0 "
-        "for i in 0..<n { acc = acc + 1 } "
+        "for i in 0..<n { acc = acc &+ 1 } "
         "var later = acc "
         "if later == 3 { return 200 } else { return 400 } }";
     auto tokens = lex(lit(source));
@@ -4262,8 +4273,11 @@ let buckets = Cache<IP, i64>(capacity: 1024)
 
 route GET "/x" {
     let prev = buckets.get(req.remoteAddr).or(0)
-    buckets.set(req.remoteAddr, prev + 1)
-    if prev + 1 > 2 { return 429 } else { return 200 }
+    let next = prev + 1
+    if next.overflow { return 429 } else {
+        buckets.set(req.remoteAddr, next.value)
+        if next.value > 2 { return 429 } else { return 200 }
+    }
 }
 )rut";
     auto lexed = lex(lit(src));
@@ -4492,7 +4506,7 @@ let buckets = Cache<IP, i64>(capacity: 64)
 route GET "/x" {
     let prev = buckets.get(req.remoteAddr).or(0)
     if prev < 2 {
-        buckets.set(req.remoteAddr, prev + 1)
+        buckets.set(req.remoteAddr, prev &+ 1)
         return 200
     } else {
         return 429
@@ -5441,8 +5455,8 @@ TEST(frontend, parse_rejects_duration_literal_arith) {
 
 TEST(frontend, lex_minus_vs_thin_arrow_and_slash_vs_comment) {
     const char* src =
-        "func dec(_ a: i32) -> i32 => a - 1\n"
-        "route GET \"/x\" { let x = 6 / 3 // half\n return 200 }\n";
+        "func dec(_ a: i32) -> i64 => (i64(a) - 1).value\n"
+        "route GET \"/x\" { let x: i32 = 6 / 3 // half\n return 200 }\n";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
     auto ast = parse_file_heap(lexed.value());
@@ -5544,14 +5558,14 @@ route GET "/x" { if pick(5) == 4 { return 204 } else { return 500 } }
     REQUIRE(lexed);
     auto ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
-    auto hir = analyze_file_heap(ast.value());
-    REQUIRE(hir);
-    auto mir = build_mir_heap(hir.value());
-    REQUIRE(mir);
-    FrontendRirModule rir{};
-    auto lowered = lower_to_rir(mir.value(), rir);
-    REQUIRE(lowered);
-    rir.destroy();
+    const auto* body = ast->items[0].func.body;
+    REQUIRE(body);
+    REQUIRE_EQ(body->block_stmts.len, 1u);
+    const auto* match = body->block_stmts[0];
+    REQUIRE(match);
+    REQUIRE_EQ(match->match_arms.len, 2u);
+    REQUIRE(match->match_arms[0].stmt);
+    CHECK_EQ(match->match_arms[0].stmt->expr.kind, AstExprKind::Sub);
 }
 
 TEST(frontend, bare_match_arm_negative_pattern_after_value_body) {
@@ -9767,7 +9781,9 @@ route GET "/ws" { return websocket(ws) { message in
           "guard let document = json.parse(message.text) else { message.drop() }\n"
           "guard let field = json.get(document, \"/count\") else { message.drop() }\n"
           "guard let count = json.int(field) else { message.drop() }\n"
-          "guard count + 1 == 2 else { message.drop() }"}) {
+          "let next = count + 1\n"
+          "guard !next.overflow else { message.drop() }\n"
+          "guard next.value == 2 else { message.drop() }"}) {
         std::string invalid =
             "upstream ws\nroute GET \"/ws\" { return websocket(ws) { message in\n";
         invalid += invalid_guards;
@@ -10817,7 +10833,7 @@ TEST(frontend, bytes_fields_preserve_optional_types_and_compose_with_integer_par
     const char* source = R"rut(
 func field(_ bytes: Bytes, _ start: i32, _ end: i32) -> Bytes => bytes.slice(start, end)
 protocol Finder { func find(_ index: i32) -> i32 }
-i32 impl Finder { func find(self: i32, _ index: i32) -> i32 => self + index }
+i32 impl Finder { func find(self: i32, _ index: i32) -> i32 => self &+ index }
 route POST "/field" {
     let data = req.bodyBytes
     guard let end = data.find(b"\r\n") else { return 400 }
@@ -10930,8 +10946,8 @@ TEST(frontend, decimal_integer_builtins_require_one_unwrapped_text_or_bytes_argu
         CHECK_FALSE(analyze_file_heap(ast.value()));
     }
     const char* source = R"rut(
-func parseInt(_ value: i32) -> i32 { value + 1 }
-func parseInt64(_ value: i32) -> i32 { value + 2 }
+func parseInt(_ value: i32) -> i32 { value &+ 1 }
+func parseInt64(_ value: i32) -> i32 { value &+ 2 }
 route GET "/" {
     guard parseInt(1) == 2 else { return 500 }
     guard parseInt64(1) == 3 else { return 500 }
@@ -11001,7 +11017,7 @@ TEST(frontend, bytes_integer_methods_reject_wrong_offsets_and_preserve_ordinary_
     }
     const char* source = R"rut(
 protocol Reader { func readU16BE(_ offset: i32) -> i32 }
-i32 impl Reader { func readU16BE(self: i32, _ offset: i32) -> i32 => self + offset }
+i32 impl Reader { func readU16BE(self: i32, _ offset: i32) -> i32 => self &+ offset }
 route GET "/" {
     guard (1).readU16BE(2) == 3 else { return 500 }
     guard b"\x01\x2c".readU16BE(0).or(0) == 300 else { return 500 }
@@ -19660,8 +19676,8 @@ TEST(frontend, any_preserves_checked_named_error_fields) {
     const char* src = R"rut(
 struct AuthError { err: Error, retry: i32 }
 route GET "/users" {
-    let zero: i32 = 0
-    let failed = error(AuthError, .timeout, "timed out", retry: 10 / zero)
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let failed = error(AuthError, .timeout, "timed out", retry: i32(i8(large)))
     let result = any(failed, 7)
     return 200
 }
@@ -47423,7 +47439,7 @@ TEST(frontend, jwt_decode_requires_two_unwrapped_strings) {
 TEST(frontend, jwt_decode_algorithm_policy_is_an_unwrapped_string) {
     const char* valid[] = {
         "route GET \"/\" { let c = jwtDecode(\"t\", \"s\", \"HS256\") return 200 }",
-        "func jwtDecode(_ a: i32, _ b: i32, _ c: i32) -> i32 => a + b + c\n"
+        "func jwtDecode(_ a: i32, _ b: i32, _ c: i32) -> i32 => a &+ b &+ c\n"
         "route GET \"/\" { let n = jwtDecode(1, 2, 3) return 200 }",
     };
     for (const char* source : valid) {
@@ -47488,7 +47504,9 @@ route GET "/admin" {
     }
     guard let claims = json.decode(Claims, document) else { return 401 }
     guard let expires = json.int(claims.exp) else { return 401 }
-    guard expires * i64(1000000) > time.nowMicros() else { return 401 }
+    let expiryMicros = expires * i64(1000000)
+    guard !expiryMicros.overflow else { return 401 }
+    guard expiryMicros.value > time.nowMicros() else { return 401 }
     guard claims.role == "admin" else { return 403 }
     return forward(api, load_balance: .roundRobin)
 }
@@ -50686,7 +50704,7 @@ TEST(frontend, string_trim_rejects_wrong_arity_types_and_wrapped_values) {
 TEST(frontend, string_trim_is_pure_in_bounded_parser_steps) {
     const char* source = R"rut(
 func step(_ data: Bytes, _ state: i32) -> (i32, str, bool) {
-    (state + 1, "prefix:value:suffix".trimPrefix("prefix:").trimSuffix(":suffix"), true)
+    (state &+ 1, "prefix:value:suffix".trimPrefix("prefix:").trimSuffix(":suffix"), true)
 }
 route POST "/" {
     guard let values = collectBytes(req.bodyBytes, 0, 1, step) else { return 400 }
@@ -50823,7 +50841,7 @@ TEST(frontend, string_slice_preserves_optional_text_through_helpers_and_user_met
            } })",
 #endif
         R"(protocol Slicer { func slice(_ start: i32, _ end: i32) -> i32 }
-           i32 impl Slicer { func slice(self: i32, _ start: i32, _ end: i32) -> i32 => self + start + end }
+           i32 impl Slicer { func slice(self: i32, _ start: i32, _ end: i32) -> i32 => self &+ start &+ end }
            route GET "/" {
                guard (3).slice(1, 2) == 6 else { return 500 }
                guard let empty = "".slice(0, 0) else { return 500 }
@@ -50893,7 +50911,7 @@ TEST(frontend, string_find_preserves_optional_offsets_and_composes_with_slices) 
                hash_key: req.path.slice(0, req.path.find("?").or(req.path.len)).or("fallback"),
                hash_seed: "0123456789abcdef0123456789abcdef") })",
         R"(protocol Finder { func find(_ delta: i32) -> i32 }
-           i32 impl Finder { func find(self: i32, _ delta: i32) -> i32 => self + delta }
+           i32 impl Finder { func find(self: i32, _ delta: i32) -> i32 => self &+ delta }
            route POST "/" {
                guard (3).find(1) == 4 else { return 500 }
                let position: i32 = req.body.find(":")
@@ -51612,7 +51630,7 @@ TEST(frontend, analyze_tuple_destructuring_let) {
         "guard n == 1 else { return 401 } return 200 }\n",
         // The initializer runs once into a hidden carrier, so a non-literal
         // tuple local can be destructured too.
-        "route GET \"/x\" { let pair = (100 + 100, 1 + 1) let (a, b) = pair "
+        "route GET \"/x\" { let pair = ((100 + 100).value, (1 + 1).value) let (a, b) = pair "
         "guard a == 200 else { return 402 } guard b == 2 else { return 403 } return 200 }\n",
         "route GET \"/x\" { let (tag, n) = (\"ok\", 1) guard tag == \"ok\" else { return 404 } "
         "return 200 }\n",
@@ -52887,7 +52905,7 @@ TEST(frontend, configurable_ast_limits_and_var_range_loops) {
         lex(lit("route GET \"/\" {\n"
                 "    var total = 0\n"
                 "    for i in 0..<5 {\n"
-                "        total = total + i\n"
+                "        total = total &+ i\n"
                 "    }\n"
                 "    if total == 10 { return 200 } else { return 400 }\n"
                 "}\n"));
@@ -53077,8 +53095,8 @@ TEST(frontend, fnv32_and_fnv64_builtins_lower_and_validate) {
 TEST(frontend, range_loop_if_direct_assignments_lower_and_verify) {
     const char* source =
         "route GET \"/\" { var total = 0 "
-        "for i in 0..<3 { if i == 1 { total = total + 10 } "
-        "else { total = total + 1 } } "
+        "for i in 0..<3 { if i == 1 { total = total &+ 10 } "
+        "else { total = total &+ 1 } } "
         "if total == 12 { return 200 } else { return 400 } }";
     auto tokens = lex(lit(source));
     REQUIRE(tokens);
@@ -53298,7 +53316,7 @@ TEST(frontend, named_tuple_checked_initializer_is_eager_and_reused) {
     const auto source = lit(R"rut(
 route GET "/" {
     let divisor = parseInt(req.header("X-Divisor").or("1")).or(1)
-    let pair = (10 / divisor, 7)
+    let pair = (i32(i8(divisor)), 7)
     guard pair.1 == 7 else { return 403 }
     guard pair.1 == 7 else { return 409 }
     return 204
@@ -53430,7 +53448,7 @@ route GET "/" {
     const char* bitwise_source = R"rut(
 route GET "/" {
     let divisor = parseInt(req.query("d").or("1")).or(1)
-    let value = (10 / divisor, 1) | bitwise.and(_1, _2)
+    let value = (i32(i8(divisor)), 1) | bitwise.and(_1, _2)
     return 204
 }
 )rut";
@@ -53444,19 +53462,20 @@ route GET "/" {
     REQUIRE(bitwise_mir);
     FrontendRirModule bitwise_rir{};
     REQUIRE(lower_to_rir(bitwise_mir.value(), bitwise_rir));
-    i64 divisions = 0;
+    i64 casts = 0;
     for (i64 fi = 0; fi < bitwise_rir.module.func_count; ++fi)
         for (i64 bi = 0; bi < bitwise_rir.module.functions[fi].block_count; ++bi)
             for (i64 ii = 0; ii < bitwise_rir.module.functions[fi].blocks[bi].inst_count; ++ii)
-                if (bitwise_rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::Div)
-                    ++divisions;
-    CHECK_EQ(divisions, 1);
+                if (bitwise_rir.module.functions[fi].blocks[bi].insts[ii].op ==
+                    rir::Opcode::IntegerCast)
+                    ++casts;
+    CHECK_EQ(casts, 2);
     bitwise_rir.destroy();
 
     const char* tuple_max_source = R"rut(
 route GET "/" {
     let divisor = parseInt(req.query("d").or("1")).or(1)
-    let value = (10 / divisor, 2) | max(_1, _2)
+    let value = (i32(i8(divisor)), 2) | max(_1, _2)
     return 204
 }
 )rut";
@@ -53471,19 +53490,19 @@ route GET "/" {
     FrontendRirModule tuple_max_rir{};
     REQUIRE(lower_to_rir(tuple_max_mir.value(), tuple_max_rir));
     CHECK(rir::verify_module(tuple_max_rir.module).ok);
-    i64 tuple_max_divisions = 0;
+    i64 tuple_max_casts = 0;
     for (i64 fi = 0; fi < tuple_max_rir.module.func_count; ++fi)
         for (i64 bi = 0; bi < tuple_max_rir.module.functions[fi].block_count; ++bi)
             for (i64 ii = 0; ii < tuple_max_rir.module.functions[fi].blocks[bi].inst_count; ++ii)
-                if (tuple_max_rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::Div)
-                    ++tuple_max_divisions;
-    CHECK_EQ(tuple_max_divisions, 1);
+                if (tuple_max_rir.module.functions[fi].blocks[bi].insts[ii].op ==
+                    rir::Opcode::IntegerCast)
+                    ++tuple_max_casts;
+    CHECK_EQ(tuple_max_casts, 2);
     tuple_max_rir.destroy();
 
     const char* chain_source = R"rut(
 func decorate(_ req: i32, _ resp: Response) -> i32 {
-    let zero: i32 = 0
-    let unused = 10 / zero
+    let unused = i8(req)
     resp.add("X-Test", "v")
     0
 }

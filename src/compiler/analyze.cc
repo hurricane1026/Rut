@@ -4289,7 +4289,7 @@ struct IntegerRange {
         (integer_bits(expr.type) > 64 && expr.kind != HirExprKind::IntLit &&
          expr.kind != HirExprKind::LocalRef && expr.kind != HirExprKind::IntegerCast &&
          expr.kind != HirExprKind::WidenI64))
-        return {};
+        return integer_type_range(expr.type);
     if (expr.checked_arithmetic && expr.tuple_len == 2 && expr.args.len >= 2 &&
         expr.args[0] != nullptr && expr.args[1] != nullptr) {
         const HirTypeKind value_type = expr.tuple_types[0];
@@ -4339,18 +4339,9 @@ struct IntegerRange {
             if (!expr.lhs) return {};
             auto source = integer_range(*expr.lhs, locals, local_count, depth + 1, binding);
             if (!integer_bits(expr.lhs->type)) return {};
-            if (!source.known && expr.kind == HirExprKind::IntegerCast)
-                return integer_type_range(expr.type);
-            if (!source.known && integer_bits(expr.lhs->type) < integer_bits(expr.type) &&
-                unsigned_integer(expr.lhs->type) == unsigned_integer(expr.type))
-                source = integer_type_range(expr.lhs->type);
-            if (!source.known) return {};
-            if (integer_bits(expr.type) >= integer_bits(expr.lhs->type) &&
-                unsigned_integer(expr.type) == unsigned_integer(expr.lhs->type)) {
-                result.lo = source.lo;
-                result.hi = source.hi;
-                result.known = true;
-            }
+            if (!source.known) source = integer_type_range(expr.lhs->type);
+            if (source.known && result.known && source.lo >= result.lo && source.hi <= result.hi)
+                return source;
             return result;
         }
         case HirExprKind::LocalRef:
@@ -4361,11 +4352,43 @@ struct IntegerRange {
                         return {local.integer_range_lo, local.integer_range_hi, true};
                     if (local.init.kind == HirExprKind::LocalRef &&
                         local.init.local_index == local.ref_index)
-                        return {};
-                    return integer_range(local.init, locals, local_count, depth + 1, binding);
+                        return result;
+                    const auto init =
+                        integer_range(local.init, locals, local_count, depth + 1, binding);
+                    return init.known ? init : result;
                 }
             }
-            return {};
+            return result;
+        case HirExprKind::ValueOf: {
+            const HirExpr* source = expr.lhs;
+            for (u32 hops = depth; source && source->kind == HirExprKind::LocalRef && hops < 16;
+                 ++hops) {
+                const HirExpr* initializer = nullptr;
+                for (u32 i = local_count; i != 0; --i) {
+                    const HirLocal& local = locals[i - 1];
+                    if (local.ref_index == source->local_index && !local.is_mutable) {
+                        initializer = &local.init;
+                        break;
+                    }
+                }
+                if (!initializer || initializer == source) break;
+                source = initializer;
+            }
+            if (!source || source->kind != HirExprKind::JsonOp ||
+                source->int_value != u8(json::Op::BytesFind) || source->args.len != 3 ||
+                source->args[1] == nullptr)
+                return result;
+            const auto& delimiter = *source->args[1];
+            if (delimiter.kind != HirExprKind::BytesLit && delimiter.kind != HirExprKind::StrLit)
+                return result;
+            // rut_helper_bytes_find admits at most INT32_MAX bytes. A
+            // successful offset leaves room for the entire literal delimiter.
+            const i64 width = delimiter.str_value.len.value();
+            if (width > result.hi) return result;
+            result.lo = 0;
+            result.hi -= width;
+            return result;
+        }
         case HirExprKind::CollectedCount:
             // Collected values are bounded by the fixed array capacity used
             // by the collection lowering, so count - 1 is always safe.
@@ -4398,7 +4421,7 @@ struct IntegerRange {
             return integer_range(*subject->lhs, locals, local_count, depth + 1);
         }
         default:
-            return {};
+            return result;
     }
 }
 
@@ -5859,7 +5882,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
             auto first = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
             if (!first) return core::make_unexpected(first.error());
-            if (kSlicing && first->type == HirTypeKind::Int) {
+            if (kSlicing &&
+                (first->type == HirTypeKind::Int ||
+                 (first->checked_arithmetic && (first->tuple_types[0] == HirTypeKind::I32 ||
+                                                first->tuple_types[0] == HirTypeKind::Int)))) {
                 auto converted = convert_integer(first.value(), HirTypeKind::I32, *route);
                 if (!converted) return core::make_unexpected(converted.error());
             }
@@ -5874,7 +5900,9 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 auto value = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
                 if (!value) return core::make_unexpected(value.error());
                 last = value.value();
-                if (last.type == HirTypeKind::Int) {
+                if (last.type == HirTypeKind::Int ||
+                    (last.checked_arithmetic && (last.tuple_types[0] == HirTypeKind::I32 ||
+                                                 last.tuple_types[0] == HirTypeKind::Int))) {
                     auto converted = convert_integer(last, HirTypeKind::I32, *route);
                     if (!converted) return core::make_unexpected(converted.error());
                 }

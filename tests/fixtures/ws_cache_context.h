@@ -12,7 +12,9 @@ route GET "/ws" { return websocket(ws) { msg in
     guard msg.text != "skip" else { msg.drop() }
     let key = msg.connection.remoteAddr
     let before = counts.get(key).or(0)
-    counts.set(key, before + 1)
+    let next = before + 1
+    guard !next.overflow else { msg.drop() }
+    counts.set(key, next.value)
     if before < 2 { msg.forward() } else { msg.drop() }
 } }
 route GET "/selected" { return websocket(ws) { msg in
