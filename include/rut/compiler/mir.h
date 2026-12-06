@@ -65,6 +65,7 @@ enum class MirTerminatorKind : u8 {
     ForwardUpstream,
     Redirect,
     YieldTimer,
+    YieldHttpRace,
 };
 
 enum class MirValueKind : u8 {
@@ -404,6 +405,11 @@ struct MirTerminator {
     u32 yield_ms = 0;
     u8 yield_arm_mask = kWaitEventArmTimer;
     u16 yield_next_state = 0;
+    MirValue* race_policy[2]{};
+    MirValue* race_request[2]{};
+    MirValue* race_timeout[2]{};
+    u8 race_arm_count = 0;
+    u8 race_timer_arm = 0xff;
     // Optional response body literal — carried verbatim from HIR for
     // ReturnStatus terminators. lower_rir maps identical literals to a
     // shared body_idx that codegen packs into HandlerResult.upstream_id.
@@ -491,6 +497,7 @@ struct MirFunction {
             u32 bind_ref_index = 0xffffffffu;
         };
         Span span{};
+        WaitKind kind = WaitKind::Event;
         WaitEventKind event_kind = WaitEventKind::Timer;
         u32 ms = 0;
         u8 arm_mask = kWaitEventArmTimer;

@@ -1558,6 +1558,7 @@ struct HirRoute {
             u32 bind_ref_index = 0xffffffffu;
         };
         Span span{};
+        WaitKind kind = WaitKind::Event;
         WaitEventKind event_kind = WaitEventKind::Timer;
         u32 ms = 0;  // duration in milliseconds; packed into the u32 yield
                      // payload (status_code + upstream_id) at codegen time.

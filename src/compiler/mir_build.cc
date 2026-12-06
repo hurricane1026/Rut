@@ -1903,9 +1903,16 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
         for (u32 wi = 0; wi < source_route.waits.len; wi++) {
             MirFunction::Wait w{};
             w.span = source_route.waits[wi].span;
+            w.kind = source_route.waits[wi].kind;
             w.event_kind = source_route.waits[wi].event_kind;
             w.ms = source_route.waits[wi].ms;
             w.arm_mask = source_route.waits[wi].arm_mask;
+            w.arm_count = source_route.waits[wi].arm_count;
+            for (u32 arm = 0; arm < 2; arm++) {
+                w.arms[arm].kind = source_route.waits[wi].arms[arm].kind;
+                w.arms[arm].payload = source_route.waits[wi].arms[arm].payload;
+                w.arms[arm].bind_ref_index = source_route.waits[wi].arms[arm].bind_ref_index;
+            }
             if (!fn.waits.push(w)) return frontend_error(FrontendError::TooManyItems, w.span);
         }
 
@@ -2505,12 +2512,54 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 } else {
                     const auto& wait = fn.waits[steps[si].index];
                     wait_ordinal++;
-                    step_block.term.kind = MirTerminatorKind::YieldTimer;
+                    step_block.term.kind = wait.kind == WaitKind::HttpRace
+                                               ? MirTerminatorKind::YieldHttpRace
+                                               : MirTerminatorKind::YieldTimer;
                     step_block.term.span = wait.span;
                     step_block.term.yield_event_kind = wait.event_kind;
                     step_block.term.yield_ms = wait.ms;
                     step_block.term.yield_arm_mask = wait.arm_mask;
                     step_block.term.yield_next_state = static_cast<u16>(wait_ordinal);
+                    if (wait.kind == WaitKind::HttpRace) {
+                        if (wait.arm_count != 2)
+                            return frontend_error(FrontendError::UnsupportedSyntax, wait.span);
+                        step_block.term.race_arm_count = wait.arm_count;
+                        step_block.term.race_timer_arm = 0xff;
+                        for (u32 arm = 0; arm < 2; arm++) {
+                            const auto& source_arm = source_route.waits[steps[si].index].arms[arm];
+                            if (source_arm.kind == WaitArmKind::Timer) {
+                                step_block.term.race_timer_arm = static_cast<u8>(arm);
+                                if (source_arm.payload == 0 || source_arm.payload > 60000)
+                                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                                          wait.span);
+                                continue;
+                            }
+                            if (source_arm.kind != WaitArmKind::HttpCall ||
+                                source_arm.policy_expr_index >= source_route.exprs.len ||
+                                source_arm.request_expr_index >= source_route.exprs.len ||
+                                source_arm.timeout_expr_index >= source_route.exprs.len)
+                                return frontend_error(FrontendError::UnsupportedSyntax, wait.span);
+                            const u32 indices[3] = {source_arm.policy_expr_index,
+                                                    source_arm.request_expr_index,
+                                                    source_arm.timeout_expr_index};
+                            MirValue* outputs[3] = {nullptr, nullptr, nullptr};
+                            for (u32 value = 0; value < 3; value++) {
+                                auto materialized =
+                                    mir_value(source_route.exprs[indices[value]], module, &fn);
+                                if (!materialized)
+                                    return core::make_unexpected(materialized.error());
+                                if (!fn.values.push(materialized.value()))
+                                    return frontend_error(FrontendError::TooManyItems, wait.span);
+                                outputs[value] = &fn.values[fn.values.len - 1];
+                            }
+                            if (outputs[2]->kind != MirValueKind::IntConst ||
+                                outputs[2]->int_value < 1 || outputs[2]->int_value > 60000)
+                                return frontend_error(FrontendError::UnsupportedSyntax, wait.span);
+                            step_block.term.race_policy[arm] = outputs[0];
+                            step_block.term.race_request[arm] = outputs[1];
+                            step_block.term.race_timeout[arm] = outputs[2];
+                        }
+                    }
                     fn.resume_blocks[wait_ordinal] = next_index;
                 }
                 if (!fn.blocks.push(step_block))
