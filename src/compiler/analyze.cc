@@ -20229,6 +20229,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
             if (decision == nullptr) return frontend_error(FrontendError::TooManyItems, stmt.span);
             decision->span = stmt.span;
             decision->kind = HirTerminalDecision::Kind::If;
+            decision->bind_value = stmt.bind_value;
             decision->subject = route->exprs[subject_index];
             decision->subject_expr_index = subject_index;
             decision->subject_ref_index = subject_ref;
@@ -20272,12 +20273,15 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
             if (!decision_locals.push(subject_local))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
             FixedVec<HirLocal, HirRoute::kMaxLocals> then_locals;
+            FixedVec<HirLocal, HirRoute::kMaxLocals> else_locals;
+            for (i64 li = 0; li < decision_locals.len; ++li) {
+                if (!then_locals.push(decision_locals[li]) ||
+                    !else_locals.push(decision_locals[li]))
+                    return frontend_error(FrontendError::TooManyItems, stmt.span);
+            }
             u32 if_let_expr_index = 0xffffffffu;
             u32 if_let_ref_index = 0xffffffffu;
             if (stmt.bind_value) {
-                for (u32 li = 0; li < decision_locals.len; ++li)
-                    if (!then_locals.push(decision_locals[li]))
-                        return frontend_error(FrontendError::TooManyItems, stmt.span);
                 FixedVec<HirLocal, HirRoute::kMaxLocals> reserved_locals;
                 for (u32 li = 0; li < decision_locals.len; ++li)
                     if (!reserved_locals.push(decision_locals[li]))
@@ -20309,6 +20313,9 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 narrowed->init = route->exprs[if_let_expr_index];
                 if (!then_locals.push(narrowed.value()))
                     return frontend_error(FrontendError::TooManyItems, stmt.span);
+            } else {
+                install_arithmetic_facts(cond_expr, true, then_locals.data, then_locals.len);
+                install_arithmetic_facts(cond_expr, false, else_locals.data, else_locals.len);
             }
             for (u32 branch = 0; branch < 2; ++branch) {
                 if (decision->arms.len >= HirTerminalDecision::kMaxArms)
@@ -20321,10 +20328,8 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 const auto* branch_stmt = branch == 0 ? stmt.then_stmt : stmt.else_stmt;
                 if (branch_stmt == nullptr)
                     return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
-                const HirLocal* branch_locals =
-                    branch == 0 && stmt.bind_value ? then_locals.data : decision_locals.data;
-                const u32 branch_local_count =
-                    branch == 0 && stmt.bind_value ? then_locals.len : decision_locals.len;
+                const HirLocal* branch_locals = branch == 0 ? then_locals.data : else_locals.data;
+                const auto branch_local_count = branch == 0 ? then_locals.len : else_locals.len;
                 if (branch == 0 && stmt.bind_value &&
                     !child->scoped_binds.push({if_let_expr_index, if_let_ref_index, 0, stmt.span}))
                     return frontend_error(FrontendError::TooManyItems, stmt.span);

@@ -1195,6 +1195,7 @@ struct HirTerminalDecision {
     static constexpr u32 kMaxArms = 8;
     Span span{};
     Kind kind = Kind::Match;
+    bool bind_value = false;
     HirExpr subject{};
     u32 subject_expr_index = 0xffffffffu;
     // Stable LocalRef carrier for payload expressions.  The raw subject is

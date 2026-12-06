@@ -1953,7 +1953,8 @@ wait(downstream.recv())
 wait(downstream.send()) // even an empty send resumes on a later loop turn
 // Scheduler safety/progress has bounded TLC coverage plus concrete runtime tests.
 
-// Implemented bounded OR wait: downstream recv versus timer (integer ms).
+// Implemented bounded OR waits: downstream recv vs timer (integer ms),
+// or terminal two-arm httpCall/httpCall and httpCall/timer races.
 wait any {
     downstream.recv() => { return 204 }
     timer(250) => { return 408 }
@@ -4017,17 +4018,60 @@ request snapshot and generated value frame are each limited to 8192 bytes,
 within the shared 256 KiB request budget; frame exhaustion returns 503 before a
 call. HTTP/2 retains its single suspended-stream restriction.
 
-This slice supports sequential calls and bounded runtime range loops. Each
-request permits at most 16 semantic dynamic HTTP invocations, including
-immediate invalid, capacity and transport outcomes; a pending repoll does not
-consume another invocation, and the seventeenth invocation returns the existing
-capacity result without contacting the worker. Loop payloads are evaluated from
-the current iteration and completed responses may feed the next iteration. It
-still does not support parallel
-fan-out, streaming callout bodies, explicit `wait` mixed with calls, timer or
-WebSocket callbacks, or the specialized password/forward-auth prefix in the same
-handler. Direct `guard let x = httpCall(...)` and equivalent unbound calls in
-conditions are rejected: use `let result = ...` then `guard let x = result`.
+This slice supports sequential calls, bounded runtime range loops, and a
+terminal two-arm `wait any` race combining either two `httpCall(...)` arms or one
+`httpCall(...)` arm with one `timer(ms)` arm (in either source order):
+
+```rut
+route POST "/race" {
+    guard let request = json.parse(req.body) else { return 400 }
+    wait any {
+        reply = httpCall(env("PRIMARY"), request, 500) => {
+            guard let doc = reply else { return 502 }
+            guard let body = json(doc) else { return 502 }
+            return response(200, body: body)
+        }
+        timer(250) => { return 504 }
+    }
+}
+```
+
+- **Shared per-request HTTP budget (16 max):** every request permits at most 16
+  semantic dynamic HTTP invocations, including immediate `invalidRequest`,
+  `capacity` and `transport` outcomes. Sequential calls and HTTP/`timer` races
+  consume 1 invocation; a two-HTTP `wait any` checks and consumes 2 before
+  worker submission. Pending repolls consume 0; exceeding the remaining budget
+  returns `capacity` (on arm 0 for races) without starting any worker call.
+- **Race admission limits:** `wait any` with `httpCall` requires exactly 2 arms,
+  no `where` arm guards, literal `httpCall` timeouts and `timer(ms)` literals in
+  `1..60000` ms (no timer binding), optional `name = httpCall(...)` binding
+  (optional `Json`), and one race at route tail with no preceding/nested sequential calls, loops, other waits, cache ops, or
+  specialized password/forward-auth prefix, outside helpers and timer/WebSocket
+  callbacks. Each arm body admits bounded `let`, `guard`, `if`, `if let`, and
+  nested `match` (decision depth <= 4, <= 16 leaf arms per subtree, <= 8 route
+  decisions) ending in terminal `return`, `forward`, or `redirect`.
+- **Source-order selection & loser cancellation:** polls check arms in source
+  order, so arm 0 wins same-poll ties. Two-HTTP races reserve 2 of the 8
+  per-shard slots atomically and validate both requests before publishing either
+  (insufficient free slots returns `capacity` and validation errors return
+  `invalidRequest` on arm 0 without starting either call). Once a winner is
+  selected (or on downstream close/`RST_STREAM`), the losing HTTP slot is
+  cancelled immediately and any late loser reply is discarded.
+- **Timeouts & error handling:** completed 2xx–5xx exchanges and `transport`
+  failures complete their HTTP arm as eligible to win. In a two-HTTP race, per-arm
+  `timeoutMs` expiry cancels both arms and runs the timed-out arm (arm 0 on a
+  tie) with `{"ok":false,"status":0,"error":"timeout"}`. In an HTTP/`timer`
+  race, `timer` expiration cancels the HTTP arm and enters the timer arm
+  (when `timer` is arm 0 and already expired on poll entry, it wins before HTTP),
+  while an HTTP arm completing or hitting `timeoutMs` first enters that HTTP arm
+  with its normal optional `Json` envelope.
+
+Loop payloads are evaluated from the current iteration and completed responses
+may feed the next iteration. Explicit `wait(...)` mixed with sequential
+calls, streaming callout bodies, helper `wait any`, timer or WebSocket callbacks,
+and the specialized password/forward-auth prefix in the same handler remain
+outside this profile. Direct `guard let x = httpCall(...)` and equivalent unbound
+calls in conditions are rejected: use `let result = ...` then `guard let x = result`.
 
 ## JWT group exclusion policy
 

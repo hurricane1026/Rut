@@ -7899,37 +7899,53 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     return frontend_error(FrontendError::UnsupportedSyntax, action.span);
                 }
                 if (action.kind == MirBlock::Action::Kind::Bind) {
+                    MirLocal race_local{};
+                    const MirLocal* init_local = target;
+                    if (!init_local) {
+                        const auto& init = mir.functions[i].values[action.value_index];
+                        race_local.span = action.span;
+                        race_local.ref_index =
+                            static_cast<decltype(race_local.ref_index)>(action.local_ref_index);
+                        race_local.type = init.type;
+                        race_local.shape_index = init.shape_index;
+                        race_local.may_nil = init.may_nil;
+                        race_local.may_error = init.may_error;
+                        race_local.variant_index = init.variant_index;
+                        race_local.struct_index = init.struct_index;
+                        race_local.tuple_len = init.tuple_len;
+                        for (i64 ti = 0; ti < init.tuple_len; ++ti) {
+                            race_local.tuple_types[ti] = init.tuple_types[ti];
+                            race_local.tuple_variant_indices[ti] = init.tuple_variant_indices[ti];
+                            race_local.tuple_struct_indices[ti] = init.tuple_struct_indices[ti];
+                        }
+                        race_local.error_struct_index = init.error_struct_index;
+                        race_local.error_variant_index = init.error_variant_index;
+                        race_local.is_wait_result = init.is_wait_result;
+                        race_local.is_mutable = init.is_mutable;
+                        race_local.wait_event_kind = init.wait_event_kind;
+                        race_local.wait_payload = init.wait_payload;
+                        race_local.wait_arm_mask = init.wait_arm_mask;
+                        race_local.wait_index = init.wait_index;
+                        race_local.init = init;
+                        init_local = &race_local;
+                    }
                     FrontendResult<rir::ValueId> result =
-                        target ? materialize_local_init(*target,
-                                                        mir,
-                                                        variant_infos,
-                                                        tuple_infos,
-                                                        &tuple_info_count,
-                                                        error_scalar_infos,
-                                                        error_variant_infos,
-                                                        error_struct_infos,
-                                                        error_struct_def.value(),
-                                                        user_struct_defs,
-                                                        b,
-                                                        local_vals,
-                                                        MirFunction::kMaxLocals,
-                                                        mir.functions[i].name,
-                                                        out.module.name,
-                                                        &race_ctx)
-                               : materialize_value(mir.functions[i].values[action.value_index],
-                                                   mir,
-                                                   variant_infos,
-                                                   tuple_infos,
-                                                   &tuple_info_count,
-                                                   error_scalar_infos,
-                                                   error_variant_infos,
-                                                   error_struct_infos,
-                                                   user_struct_defs,
-                                                   b,
-                                                   local_vals,
-                                                   MirFunction::kMaxLocals,
-                                                   action.span,
-                                                   &race_ctx);
+                        materialize_local_init(*init_local,
+                                               mir,
+                                               variant_infos,
+                                               tuple_infos,
+                                               &tuple_info_count,
+                                               error_scalar_infos,
+                                               error_variant_infos,
+                                               error_struct_infos,
+                                               error_struct_def.value(),
+                                               user_struct_defs,
+                                               b,
+                                               local_vals,
+                                               MirFunction::kMaxLocals,
+                                               mir.functions[i].name,
+                                               out.module.name,
+                                               &race_ctx);
                     if (!result) {
                         out.destroy();
                         return core::make_unexpected(result.error());

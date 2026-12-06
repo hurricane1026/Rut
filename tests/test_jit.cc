@@ -38984,3 +38984,135 @@ TEST(jit, http_race_two_and_timer_compile_at_both_opt_levels_and_require_gateway
         }
     }
 }
+
+TEST(jit, http_race_compound_if_let_and_error_carrier_execute_expected_arms) {
+    struct Case {
+        const char* source;
+        i64 expected_status;
+    };
+    static constexpr Case kCases[] = {
+        {
+            R"rut(
+            route GET "/race" {
+                guard let request = json.parse("{\"method\":\"GET\"}") else { return 400 }
+                wait any {
+                    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/a\"}", request, 200) => {
+                        if let value = false {
+                            let saved = value
+                            if saved { return 418 } else { return 200 }
+                        } else {
+                            return 500
+                        }
+                    }
+                    b = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/b\"}", request, 200) => {
+                        return 504
+                    }
+                }
+            }
+            )rut",
+            200u,
+        },
+        {
+            R"rut(
+            route GET "/race" {
+                guard let request = json.parse("{\"method\":\"GET\"}") else { return 400 }
+                wait any {
+                    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/a\"}", request, 200) => {
+                        let flag = false
+                        if flag {
+                            let copy = flag
+                            if copy { return 500 } else { return 418 }
+                        } else {
+                            return 201
+                        }
+                    }
+                    b = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/b\"}", request, 200) => {
+                        return 504
+                    }
+                }
+            }
+            )rut",
+            201u,
+        },
+        {
+            R"rut(
+            variant Failure { timeout, unavailable }
+            route GET "/race" {
+                guard let request = json.parse("{\"method\":\"GET\"}") else { return 400 }
+                wait any {
+                    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/a\"}", request, 200) => {
+                        let failed = error(Failure.timeout)
+                        guard match failed else {
+                            .timeout => return 503
+                            _ => return 500
+                        }
+                        return 200
+                    }
+                    b = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/b\"}", request, 200) => {
+                        return 504
+                    }
+                }
+            }
+            )rut",
+            503u,
+        },
+        {
+            R"rut(
+            variant Failure { timeout, unavailable }
+            route GET "/race" {
+                guard let request = json.parse("{\"method\":\"GET\"}") else { return 400 }
+                wait any {
+                    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/a\"}", request, 200) => {
+                        let missing: i32 = nil
+                        guard let present = missing else { return 404 }
+                        return 200
+                    }
+                    b = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/b\"}", request, 200) => {
+                        return 504
+                    }
+                }
+            }
+            )rut",
+            404u,
+        },
+    };
+    const auto request = lit_str("GET /race HTTP/1.1\r\nHost: test\r\n\r\n");
+    for (const auto& test_case : kCases) {
+        auto lexed = lex(lit(test_case.source));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        for (int opt = 0; opt <= 1; ++opt) {
+            FrontendRirModule rir{};
+            REQUIRE(lower_to_rir(mir.value(), rir));
+            REQUIRE(rir::verify_module(rir.module).ok);
+            auto cg = codegen(rir.module);
+            REQUIRE(cg.ok);
+            JitEngine engine;
+            REQUIRE(engine.init());
+            engine.opt_level = opt == 0 ? OptLevel::O0 : OptLevel::O2;
+            REQUIRE(engine.compile(cg.mod, cg.ctx));
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+            REQUIRE(handler != nullptr);
+            SlicePool pool;
+            REQUIRE(pool.init(32));
+            auto conn = std::make_unique<Connection>();
+            conn->json_arena.backend.pool = &pool;
+            auto* ctx = conn->reset_jit_ctx();
+            auto result = HandlerResult::unpack(handler(conn.get(),
+                                                        ctx,
+                                                        reinterpret_cast<const u8*>(request.ptr),
+                                                        request.len.value(),
+                                                        nullptr));
+            CHECK_EQ(static_cast<i64>(result.status_code), test_case.expected_status);
+            conn->json_arena.destroy();
+            pool.destroy();
+            engine.shutdown();
+            rir.destroy();
+        }
+    }
+}

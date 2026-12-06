@@ -50511,6 +50511,128 @@ route POST "/" {
     CHECK_FALSE(build_mir_heap(hir.value()).has_value());
 }
 
+TEST(frontend, http_race_compound_if_let_preserves_usable_value_vs_plain_if) {
+    const char* source = R"rut(
+route GET "/race" {
+  guard let request = json.parse("{\"method\":\"GET\"}") else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      if let value = false {
+        let saved = value
+        if saved { return 418 } else { return 200 }
+      } else {
+        return 500
+      }
+    }
+    timer(50) => {
+      let flag = false
+      if flag {
+        let copy = flag
+        if copy { return 501 } else { return 502 }
+      } else {
+        return 204
+      }
+    }
+  }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes[0].terminal_decisions.len, 2u);
+    CHECK_EQ(hir->routes[0].terminal_decisions[0].kind, HirTerminalDecision::Kind::If);
+    CHECK(hir->routes[0].terminal_decisions[0].bind_value);
+    CHECK_EQ(hir->routes[0].terminal_decisions[1].kind, HirTerminalDecision::Kind::If);
+    CHECK_FALSE(hir->routes[0].terminal_decisions[1].bind_value);
+
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    bool saw_available_if_let_branch = false;
+    bool saw_plain_if_branch = false;
+    for (i64 bi = 0; bi < mir->functions[0].blocks.len; ++bi) {
+        const auto& term = mir->functions[0].blocks[bi].term;
+        if (term.kind != MirTerminatorKind::Branch || term.use_cmp) continue;
+        if (term.cond.kind == MirValueKind::BoolConst && term.cond.bool_value)
+            saw_available_if_let_branch = true;
+        if (term.cond.kind == MirValueKind::LocalRef) saw_plain_if_branch = true;
+    }
+    CHECK(saw_available_if_let_branch);
+    CHECK(saw_plain_if_branch);
+
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, http_race_arm_local_preserves_error_and_optional_carriers_for_guards) {
+    const char* source = R"rut(
+variant Failure { timeout, unavailable }
+route GET "/race" {
+  guard let request = json.parse("{\"method\":\"GET\"}") else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      let failed = error(Failure.timeout)
+      guard match failed else {
+        .timeout => return 503
+        _ => return 500
+      }
+      return 200
+    }
+    timer(50) => {
+      let typed: i32 = error(Failure.unavailable)
+      guard match typed else {
+        .timeout => return 504
+        _ => return 502
+      }
+      let missing: i32 = nil
+      guard let present = missing else { return 404 }
+      return 200
+    }
+  }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    bool saw_error_carrier_bind = false;
+    bool saw_typed_error_bind = false;
+    bool saw_nil_optional_bind = false;
+    for (i64 bi = 0; bi < mir->functions[0].blocks.len; ++bi) {
+        const auto& block = mir->functions[0].blocks[bi];
+        for (i64 ai = 0; ai < block.actions.len; ++ai) {
+            const auto& action = block.actions[ai];
+            if (action.kind != MirBlock::Action::Kind::Bind || action.local_slot != -1) continue;
+            const auto& init = mir->functions[0].values[action.value_index];
+            if (init.kind == MirValueKind::Error && init.may_error &&
+                init.error_variant_index != 0xffffffffu) {
+                if (init.type == MirTypeKind::Unknown)
+                    saw_error_carrier_bind = true;
+                else if (init.type == MirTypeKind::I32)
+                    saw_typed_error_bind = true;
+            }
+            if (init.kind == MirValueKind::Nil && init.may_nil && init.type == MirTypeKind::I32)
+                saw_nil_optional_bind = true;
+        }
+    }
+    CHECK(saw_error_carrier_bind);
+    CHECK(saw_typed_error_bind);
+    CHECK(saw_nil_optional_bind);
+
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
 TEST(frontend, http_call_profile_requires_static_destinations_and_rejects_ambiguous_resume) {
     const std::string call =
         R"rut(httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100))rut";
