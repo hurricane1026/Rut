@@ -2128,8 +2128,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             }
             return {};
         };
-        auto append_arm_bind = [&](MirBlock& block,
-                                   const HirMatchArm& arm) -> FrontendResult<void> {
+        auto validate_race_arm_binds = [&](const HirMatchArm& arm) -> FrontendResult<void> {
             if (arm.bind_expr_index == 0xffffffffu) return {};
             if (arm.bind_expr_index >= source_route.exprs.len ||
                 arm.bind_ref_index == 0xffffffffu || arm.bind_ref_index >= HirRoute::kMaxLocals)
@@ -2162,22 +2161,13 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 wait.arms[arm_index].bind_ref_index == arm.bind_ref_index)
                 matching_arm = true;
             if (!matching_arm) return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
-            auto value = mir_value(source_route.exprs[arm.bind_expr_index], module, &fn);
-            if (!value) return core::make_unexpected(value.error());
-            const i64 value_index = fn.values.len;
-            if (!fn.values.push(value.value()))
-                return frontend_error(FrontendError::TooManyItems, arm.span);
-            if (!block.actions.push({MirBlock::Action::Kind::Bind,
-                                     -1,
-                                     static_cast<i64>(arm.bind_ref_index),
-                                     value_index,
-                                     arm.span}))
-                return frontend_error(FrontendError::TooManyItems, arm.span);
             return {};
         };
         auto append_phase_binds =
             [&](MirBlock& block, const HirMatchArm& arm, u32 phase) -> FrontendResult<void> {
             if (arm.race_wait_index == 0xffffffffu) return {};
+            auto valid_race = validate_race_arm_binds(arm);
+            if (!valid_race) return core::make_unexpected(valid_race.error());
             if (phase > arm.guards.len)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
             auto append_expr =
