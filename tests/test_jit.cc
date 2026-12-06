@@ -38023,6 +38023,27 @@ route GET "/error-cast-first" {
     let missing = error(PairError, .timeout, "oops", second: n, first: deny(0)) == nil
     return 204
 }
+route GET "/tuple-unused" {
+    let n = 2147483648
+    let pair = (i32(n), 5)
+    return 204
+}
+route GET "/tuple-read" {
+    let n = 2147483648
+    let pair = (i32(n), 5)
+    if pair.1 == 5 { return 204 } else { return 409 }
+}
+route GET "/tuple-read-twice" {
+    let n = parseInt64(req.header("X-N").or("7")).or(7)
+    let pair = (i32(n), 5)
+    let first = pair.0
+    let second = pair.0
+    if first == second && first == 7 { return 204 } else { return 409 }
+}
+route GET "/tuple-responder" {
+    let pair = (deny(0), 1)
+    return 204
+}
 )rut";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
@@ -38034,6 +38055,15 @@ route GET "/error-cast-first" {
     REQUIRE(mir);
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
+    constexpr i64 kRepeatedTupleRoute = 19;
+    REQUIRE(rir.module.func_count > kRepeatedTupleRoute);
+    const auto& tuple_route = rir.module.functions[kRepeatedTupleRoute];
+    i64 narrowing_casts = 0;
+    for (i64 block = 0; block < tuple_route.block_count; ++block)
+        for (i64 instruction = 0; instruction < tuple_route.blocks[block].inst_count; ++instruction)
+            narrowing_casts +=
+                tuple_route.blocks[block].insts[instruction].op == rir::Opcode::IntegerCast;
+    CHECK_EQ(narrowing_casts, 1);
     auto cg = codegen(rir.module);
     REQUIRE(cg.ok);
     JitEngine engine;
@@ -38078,6 +38108,13 @@ route GET "/error-cast-first" {
         "GET /error-deny-first HTTP/1.1\r\nHost: local\r\n\r\n";
     static constexpr const char kErrorCastFirst[] =
         "GET /error-cast-first HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kTupleUnused[] =
+        "GET /tuple-unused HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kTupleRead[] = "GET /tuple-read HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kTupleReadTwice[] =
+        "GET /tuple-read-twice HTTP/1.1\r\nHost: local\r\nX-N: 7\r\n\r\n";
+    static constexpr const char kTupleResponder[] =
+        "GET /tuple-responder HTTP/1.1\r\nHost: local\r\n\r\n";
     const Case cases[] = {{0, kAll, sizeof(kAll) - 1, 422},
                           {1, kDenyFirst, sizeof(kDenyFirst) - 1, 403},
                           {2, kCastFirst, sizeof(kCastFirst) - 1, 500},
@@ -38096,7 +38133,11 @@ route GET "/error-cast-first" {
                           {13, kStructDenyFirst, sizeof(kStructDenyFirst) - 1, 403},
                           {14, kStructCastFirst, sizeof(kStructCastFirst) - 1, 500},
                           {15, kErrorDenyFirst, sizeof(kErrorDenyFirst) - 1, 403},
-                          {16, kErrorCastFirst, sizeof(kErrorCastFirst) - 1, 500}};
+                          {16, kErrorCastFirst, sizeof(kErrorCastFirst) - 1, 500},
+                          {17, kTupleUnused, sizeof(kTupleUnused) - 1, 500},
+                          {18, kTupleRead, sizeof(kTupleRead) - 1, 500},
+                          {kRepeatedTupleRoute, kTupleReadTwice, sizeof(kTupleReadTwice) - 1, 204},
+                          {20, kTupleResponder, sizeof(kTupleResponder) - 1, 403}};
     for (const auto& test : cases) {
         auto handler = reinterpret_cast<HandlerFn>(
             engine.lookup((std::string("handler_route_") + std::to_string(test.route)).c_str()));

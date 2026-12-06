@@ -693,6 +693,21 @@ struct HirExpr {
     return false;
 }
 
+[[nodiscard]] inline bool hir_contains_respond_guard_then(const HirExpr& value, i64 depth = 0) {
+    if (depth > 128) return true;
+    if (value.kind == HirExprKind::RespondGuardThen) return true;
+    if (value.lhs && hir_contains_respond_guard_then(*value.lhs, depth + 1)) return true;
+    if (value.rhs && hir_contains_respond_guard_then(*value.rhs, depth + 1)) return true;
+    for (i64 i = 0; i < value.args.len; ++i)
+        if (value.args[i] && hir_contains_respond_guard_then(*value.args[i], depth + 1))
+            return true;
+    for (i64 i = 0; i < value.field_inits.len; ++i)
+        if (value.field_inits[i].value &&
+            hir_contains_respond_guard_then(*value.field_inits[i].value, depth + 1))
+            return true;
+    return false;
+}
+
 struct HirFunction {
     static constexpr u32 kMaxTypeParams = 4;
     struct TypeParamDecl {

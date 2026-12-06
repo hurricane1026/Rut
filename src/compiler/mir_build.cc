@@ -1911,12 +1911,13 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
 
         for (u32 li = 0; li < source_route.locals.len; li++) {
             if (source_route.locals[li].run_at_route_return) continue;
-            // Tuple-valued locals have no runtime carrier except the hidden
-            // destructuring carrier emitted by `let (a, b) = pair`, which the
-            // slot locals read through LocalRef so the tuple is built once.
+            // Pure named tuples are substituted at reads. Keep the runtime bindings for
+            // destructuring, checked arithmetic, and initializers with ordered effects.
             if (source_route.locals[li].type == HirTypeKind::Tuple &&
                 !source_route.locals[li].is_runtime_synthetic &&
-                !source_route.locals[li].init.checked_arithmetic)
+                !source_route.locals[li].init.checked_arithmetic &&
+                !hir_requires_ordered_evaluation(source_route.locals[li].init) &&
+                !hir_contains_respond_guard_then(source_route.locals[li].init))
                 continue;
             // Array locals are compile-time constants for for-loop unroll
             // only. They have no runtime MirValue carrier yet, so do not

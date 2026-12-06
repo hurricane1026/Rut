@@ -3941,7 +3941,6 @@ static bool bitwise_namespace_receiver(const AstExpr& lhs) {
 static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
 [[nodiscard]] static FrontendResult<HirExpr> embed_operand_guards(
     HirExpr value, HirRoute& route, const HirModule& mod, i64 guard_begin, i64 guard_end);
-[[nodiscard]] static bool hir_contains_respond_guard_then(const HirExpr& value, i64 depth = 0);
 
 // Builtin `bitwise` namespace (DESIGN.md §3.2.1): the only bit-operation
 // surface — the symbol forms (& | ^ ~ << >>) are lexer fix-its. All ops are
@@ -7428,21 +7427,6 @@ static bool uses_lexical_values(const HirRoute* route) {
     for (i64 i = 0; i < value.field_inits.len; ++i)
         if (value.field_inits[i].value &&
             hir_contains_checked_carrier(*value.field_inits[i].value, depth + 1))
-            return true;
-    return false;
-}
-
-[[nodiscard]] static bool hir_contains_respond_guard_then(const HirExpr& value, i64 depth) {
-    if (depth > 128) return true;
-    if (value.kind == HirExprKind::RespondGuardThen) return true;
-    if (value.lhs && hir_contains_respond_guard_then(*value.lhs, depth + 1)) return true;
-    if (value.rhs && hir_contains_respond_guard_then(*value.rhs, depth + 1)) return true;
-    for (i64 i = 0; i < value.args.len; ++i)
-        if (value.args[i] && hir_contains_respond_guard_then(*value.args[i], depth + 1))
-            return true;
-    for (i64 i = 0; i < value.field_inits.len; ++i)
-        if (value.field_inits[i].value &&
-            hir_contains_respond_guard_then(*value.field_inits[i].value, depth + 1))
             return true;
     return false;
 }
@@ -15210,7 +15194,9 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         const u32 i = ri - 1;
         if (locals[i].name.eq(expr.name)) {
             if (locals[i].type == HirTypeKind::Tuple && !locals[i].is_runtime_synthetic &&
-                (!locals[i].init.checked_arithmetic || locals[i].init.checked_arithmetic_folded)) {
+                (!locals[i].init.checked_arithmetic || locals[i].init.checked_arithmetic_folded) &&
+                !hir_requires_ordered_evaluation(locals[i].init) &&
+                !hir_contains_respond_guard_then(locals[i].init)) {
                 HirExpr tuple = locals[i].init;
                 tuple.span = expr.span;
                 return tuple;
