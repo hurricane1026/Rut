@@ -3991,6 +3991,7 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
                                   lit_str("placeholder slot exceeds tuple arity"));
         const u32 slot_index = static_cast<u32>(arg.int_value - 1);
         if (pipe_lhs->args.len == pipe_lhs->tuple_len && pipe_lhs->args[slot_index] != nullptr &&
+            (!pipe_lhs->checked_arithmetic || pipe_lhs->checked_arithmetic_folded) &&
             !hir_requires_ordered_evaluation(*pipe_lhs))
             return *pipe_lhs->args[slot_index];
         HirExpr slot{};
@@ -6433,7 +6434,8 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 return frontend_error(FrontendError::OutOfMemory, arg.span);
             HirExpr* source = &route->exprs[route->exprs.len - 1];
             const u32 kSlotIndex = static_cast<u32>(kSlot - 1);
-            if (source->args.len == source->tuple_len && source->args[kSlotIndex] != nullptr)
+            if (source->args.len == source->tuple_len && source->args[kSlotIndex] != nullptr &&
+                (!source->checked_arithmetic || source->checked_arithmetic_folded))
                 return *source->args[kSlotIndex];
             HirExpr out{};
             out.kind = HirExprKind::TupleSlot;
@@ -7972,6 +7974,7 @@ struct LexicalCallArguments {
         if (slot >= lhs->tuple_len)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
         if (lhs->args.len == lhs->tuple_len && lhs->args[slot] != nullptr &&
+            (!lhs->checked_arithmetic || lhs->checked_arithmetic_folded) &&
             !hir_requires_ordered_evaluation(*lhs)) {
             HirExpr out_elem = *lhs->args[slot];
             out_elem.span = expr.span;
@@ -8394,6 +8397,7 @@ static FrontendResult<HirExpr> normalize_expr(const HirExpr& expr,
         if (slot >= lhs->tuple_len)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
         if (lhs->args.len == lhs->tuple_len && lhs->args[slot] != nullptr &&
+            (!lhs->checked_arithmetic || lhs->checked_arithmetic_folded) &&
             !hir_requires_ordered_evaluation(*lhs)) {
             HirExpr out_elem = *lhs->args[slot];
             out_elem.span = expr.span;
@@ -15750,6 +15754,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                                   lit_str("placeholder slot exceeds tuple arity"));
         const u32 slot_index = static_cast<u32>(arg.int_value - 1);
         if (source->args.len == source->tuple_len && source->args[slot_index] != nullptr &&
+            (!source->checked_arithmetic || source->checked_arithmetic_folded) &&
             !hir_requires_ordered_evaluation(*source))
             return *source->args[slot_index];
         HirExpr out{};
@@ -17332,6 +17337,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             return fail_call(span, "placeholder slot exceeds tuple arity", nullptr);
         const u32 slot_index = static_cast<u32>(slot - 1);
         if (source.args.len == source.tuple_len && source.args[slot_index] != nullptr &&
+            (!source.checked_arithmetic || source.checked_arithmetic_folded) &&
             !hir_requires_ordered_evaluation(source))
             return *source.args[slot_index];
         HirExpr out{};

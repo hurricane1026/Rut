@@ -3844,6 +3844,66 @@ route GET "/error" {
     rir.destroy();
 }
 
+TEST(jit, checked_projection_is_not_folded_from_operands_in_helpers) {
+    const auto src = R"rut(
+func zero(_ n: i32) -> i32 => (n * 0).value
+func wouldOverflow(_ n: i8) -> bool => (n + 1).overflow
+route GET "/zero" {
+    let n = parseInt(req.header("X-N").or("0")).or(0)
+    if zero(n) == 0 { return 204 } else { return 409 }
+}
+route GET "/overflow" {
+    let n = parseInt(req.header("X-N").or("7")).or(7)
+    guard n >= -128 else { return 500 }
+    guard n <= 127 else { return 500 }
+    if wouldOverflow(i8(n)) { return 422 } else { return 204 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    static constexpr const char kZero7[] = "GET /zero HTTP/1.1\r\nHost: local\r\nX-N: 7\r\n\r\n";
+    static constexpr const char kZeroNeg[] = "GET /zero HTTP/1.1\r\nHost: local\r\nX-N: -8\r\n\r\n";
+    static constexpr const char kOverflow[] =
+        "GET /overflow HTTP/1.1\r\nHost: local\r\nX-N: 127\r\n\r\n";
+    static constexpr const char kSafe[] = "GET /overflow HTTP/1.1\r\nHost: local\r\nX-N: 7\r\n\r\n";
+    struct Case {
+        i64 route;
+        const char* request;
+        u64 request_len;
+        u16 status;
+    };
+    const Case cases[] = {{0, kZero7, sizeof(kZero7) - 1, 204},
+                          {0, kZeroNeg, sizeof(kZeroNeg) - 1, 204},
+                          {1, kOverflow, sizeof(kOverflow) - 1, 422},
+                          {1, kSafe, sizeof(kSafe) - 1, 204}};
+    for (const auto& test : cases) {
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup((std::string("handler_route_") + std::to_string(test.route)).c_str()));
+        REQUIRE(handler);
+        const auto result = HandlerResult::unpack(handler(nullptr,
+                                                          nullptr,
+                                                          reinterpret_cast<const u8*>(test.request),
+                                                          test.request_len,
+                                                          nullptr));
+        CHECK_EQ(result.status_code, test.status);
+    }
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, wrapping_arithmetic_returns_width_wrapped_values) {
     const auto src = R"rut(
 route GET "/i8" {
