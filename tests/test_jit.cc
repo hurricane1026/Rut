@@ -2270,8 +2270,11 @@ TEST(jit, frontend_bitwise_shift_saturation_executes) {
 
 TEST(jit, frontend_arith_ops_execute) {
     const char* src =
-        "route GET \"/users\" { let a = 7 let b = 3 if a + b == 10 && a - b == 4 && "
-        "a * b == 21 && a / b == 2 && a % b == 1 { return 200 } else { return 500 } }\n";
+        "route GET \"/users\" { let a = i32(7) let b = i32(3) let p = 2 + 3 * 4 "
+        "let q = 2 * 3 + 4 guard !p.overflow else {return 500} guard !q.overflow else "
+        "{return 500} if p.value == 14 && q.value == 10 && (a+b).value == 10 && "
+        "(a-b).value == 4 && (a*b).value == 21 && (a/b).value == 2 && "
+        "(a%b).value == 1 {return 200} else {return 500} }";
 
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
@@ -2838,9 +2841,9 @@ TEST(jit, frontend_for_loop_tuple_destructuring_executes) {
 TEST(jit, frontend_arith_zero_divisor_fails) {
     // Reaching a dynamic zero divisor terminates this handler.
     const char* src =
-        "route GET \"/users\" { let z = 0 let a = 7 let m = -2147483648 let n = -1 "
-        "if a / z == 0 && a % z == 0 && m / n == -2147483648 && m % n == 0 { return 200 } "
-        "else { return 404 } }\n";
+        "route GET \"/users\" { let z = parseInt(req.header(\"X-Divisor\").or(\"0\")).or(0) "
+        "let quotient = 7 / z let remainder = 7 % z if quotient.overflow && remainder.overflow "
+        "{return 422} else {return 404} }";
 
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
@@ -2871,7 +2874,7 @@ TEST(jit, frontend_arith_zero_divisor_fails) {
                                            sizeof(kGetApiRequest) - 1,
                                            nullptr));
     CHECK(r.action == HandlerAction::ReturnStatus);
-    CHECK(r.status_code == 500);
+    CHECK(r.status_code == 422);
 
     engine.shutdown();
     rir.destroy();
@@ -2921,9 +2924,10 @@ TEST(jit, frontend_i64_arith_and_compares_execute) {
     // Runtime i64 values crossing the i32 boundary: widen, arithmetic, and
     // ordered compares all at 64-bit width.
     const char* src =
-        "route GET \"/users\" { let a = 2147483647 let w = i64(a) let big = w + 1 "
-        "if big == 2147483648 && big > w && w < big && big * 2 == 4294967296 "
-        "{ return 200 } else { return 500 } }\n";
+        "route GET \"/users\" { let a = 2147483647 let w = i64(a) let result = w + 1 "
+        "guard !result.overflow else {return 500} let big = result.value let doubled = big * 2 "
+        "guard !doubled.overflow else {return 500} if big == 2147483648 && big > w && "
+        "w < big && doubled.value == 4294967296 {return 200} else {return 500} }";
 
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
@@ -3584,11 +3588,9 @@ route GET "/slice-range" {
 
 TEST(jit, frontend_i64_addition_overflow_fails) {
     const char* src =
-        "route GET \"/users\" { let z = i64(0) let a = i64(7) "
-        "let max = i64(9223372036854775807) let one = i64(1) let m = max + one let n = i64(0) - "
-        "one "
-        "if a / z == z && a % z == z && m / n == m && m % n == z && max + one == m "
-        "{ return 200 } else { return 404 } }\n";
+        "route GET \"/users\" { let max = i64(9223372036854775807) let increment = "
+        "i64(parseInt(req.header(\"X-Increment\").or(\"1\")).or(1)) let result = max + increment "
+        "if result.overflow {return 422} else {return 404} }";
 
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
@@ -3619,7 +3621,7 @@ TEST(jit, frontend_i64_addition_overflow_fails) {
                                            sizeof(kGetApiRequest) - 1,
                                            nullptr));
     CHECK(r.action == HandlerAction::ReturnStatus);
-    CHECK(r.status_code == 500);
+    CHECK(r.status_code == 422);
 
     engine.shutdown();
     rir.destroy();
@@ -4116,9 +4118,8 @@ route GET "/sleep" { let big = 2147483648 wait(1000) if big == 2147483648 { retu
 
 TEST(jit, frontend_arithmetic_crosses_both_i32_bounds) {
     const char* src =
-        "route GET \"/users\" { let big = 2147483647 let one = 1 "
-        "if big + one == 2147483648 && (0 - big) - 2 == -2147483649 { return 200 } else { "
-        "return 500 } }\n";
+        "route GET \"/users\" { let big = 2147483647 let one = 1 if (big + one).value == "
+        "2147483648 && ((0 - big) - 2).value == -2147483649 { return 200 } else { return 500 } }";
 
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
