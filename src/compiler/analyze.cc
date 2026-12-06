@@ -6014,9 +6014,11 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
     if (expr.name.eq(lit_str("slice")) || expr.name.eq(lit_str("find"))) {
         const u32 kSavedExprs = route->exprs.len;
         const u32 kSavedGuards = route->guards.len;
+        const i64 guard_begin = route->guards.len;
         auto receiver = receiver_override
                             ? FrontendResult<HirExpr>(*receiver_override)
                             : analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
+        const i64 receiver_guard_end = route->guards.len;
         const bool kSlicing = expr.name.eq(lit_str("slice"));
         if (receiver &&
             (receiver->type == HirTypeKind::Bytes || receiver->type == HirTypeKind::Str)) {
@@ -6034,6 +6036,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
             auto first = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
             if (!first) return core::make_unexpected(first.error());
+            const i64 first_guard_end = route->guards.len;
             if (kSlicing &&
                 (first->type == HirTypeKind::Int ||
                  (first->checked_arithmetic && (first->tuple_types[0] == HirTypeKind::I32 ||
@@ -6048,10 +6051,12 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             last.kind = HirExprKind::IntLit;
             last.type = HirTypeKind::I32;
             last.span = expr.span;
+            i64 last_guard_end = first_guard_end;
             if (expr.args.len == 2) {
                 auto value = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
                 if (!value) return core::make_unexpected(value.error());
                 last = value.value();
+                last_guard_end = route->guards.len;
                 if (last.type == HirTypeKind::Int ||
                     (last.checked_arithmetic && (last.tuple_types[0] == HirTypeKind::I32 ||
                                                  last.tuple_types[0] == HirTypeKind::Int))) {
@@ -6061,6 +6066,21 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             }
             if (last.type != HirTypeKind::I32 || last.may_nil || last.may_error)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
+            if (last_guard_end != guard_begin) {
+                auto wrapped_receiver = embed_operand_guards(
+                    receiver.value(), *route, mod, guard_begin, receiver_guard_end);
+                if (!wrapped_receiver) return core::make_unexpected(wrapped_receiver.error());
+                auto wrapped_first = embed_operand_guards(
+                    first.value(), *route, mod, receiver_guard_end, first_guard_end);
+                if (!wrapped_first) return core::make_unexpected(wrapped_first.error());
+                auto wrapped_last =
+                    embed_operand_guards(last, *route, mod, first_guard_end, last_guard_end);
+                if (!wrapped_last) return core::make_unexpected(wrapped_last.error());
+                receiver.value() = wrapped_receiver.value();
+                first.value() = wrapped_first.value();
+                last = wrapped_last.value();
+                while (route->guards.len > guard_begin) route->guards.len--;
+            }
             return make_json_op(kSlicing ? json::Op::BytesSlice : json::Op::BytesFind,
                                 kSlicing ? receiver->type : HirTypeKind::I32,
                                 true,
@@ -6095,9 +6115,11 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         if (!expr.name.eq(reader.name)) continue;
         const u32 saved_exprs = route->exprs.len;
         const u32 saved_guards = route->guards.len;
+        const i64 guard_begin = route->guards.len;
         auto receiver = receiver_override
                             ? FrontendResult<HirExpr>(*receiver_override)
                             : analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
+        const i64 receiver_guard_end = route->guards.len;
         if (receiver && receiver->type == HirTypeKind::Bytes) {
             constexpr auto detail =
                 lit_str("Bytes integer reads require unwrapped Bytes and one unwrapped i32 offset");
@@ -6105,12 +6127,24 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
             auto offset = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
             if (!offset) return core::make_unexpected(offset.error());
+            const i64 offset_guard_end = route->guards.len;
             if (offset->type == HirTypeKind::Int) {
                 auto converted = convert_integer(offset.value(), HirTypeKind::I32, *route);
                 if (!converted) return core::make_unexpected(converted.error());
             }
             if (offset->type != HirTypeKind::I32 || offset->may_nil || offset->may_error)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+            if (offset_guard_end != guard_begin) {
+                auto wrapped_receiver = embed_operand_guards(
+                    receiver.value(), *route, mod, guard_begin, receiver_guard_end);
+                if (!wrapped_receiver) return core::make_unexpected(wrapped_receiver.error());
+                auto wrapped_offset = embed_operand_guards(
+                    offset.value(), *route, mod, receiver_guard_end, offset_guard_end);
+                if (!wrapped_offset) return core::make_unexpected(wrapped_offset.error());
+                receiver.value() = wrapped_receiver.value();
+                offset.value() = wrapped_offset.value();
+                while (route->guards.len > guard_begin) route->guards.len--;
+            }
             const auto spec = json::bytes_read_spec(reader.operation);
             return make_json_op(reader.operation,
                                 spec.wide ? HirTypeKind::I64 : HirTypeKind::I32,

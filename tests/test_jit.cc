@@ -1615,6 +1615,86 @@ TEST(jit, bytes_subscripts_execute_without_arena_and_reject_malformed_rir) {
     tc.destroy();
 }
 
+TEST(jit, bytes_subscript_evaluates_receiver_before_checked_index) {
+    const char* source = R"rut(
+func guarded(_ n: i32) -> Bytes {
+    guard n != 0 else { respond 403 }
+    b"x"
+}
+route GET "/receiver-first" {
+    let n = 2147483648
+    let value = guarded(0)[i32(n)]
+    return 204
+}
+route GET "/index-first" {
+    let n = 2147483648
+    let value = b"x"[i32(n)]
+    return 204
+}
+route GET "/safe" {
+    let value = guarded(1)[0]
+    return 204
+}
+route GET "/reader-first" {
+    let n = 2147483648
+    let value = guarded(0).readU16BE(i32(n))
+    return 204
+}
+route GET "/slice-first" {
+    let n = 2147483648
+    let value = guarded(0).slice(i32(n), i32(n))
+    return 204
+}
+route GET "/find-first" {
+    let n = 2147483648
+    let value = guarded(0).find(b"x", i32(n))
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    struct Case {
+        i64 route;
+        const char* path;
+        u16 status;
+    };
+    const Case cases[] = {{0, "/receiver-first", 403},
+                          {1, "/index-first", 500},
+                          {2, "/safe", 204},
+                          {3, "/reader-first", 403},
+                          {4, "/slice-first", 403},
+                          {5, "/find-first", 403}};
+    for (const auto& test : cases) {
+        const auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup((std::string("handler_route_") + std::to_string(test.route)).c_str()));
+        REQUIRE(handler);
+        const std::string request =
+            std::string("GET ") + test.path + " HTTP/1.1\r\nHost: local\r\n\r\n";
+        const auto result =
+            HandlerResult::unpack(handler(nullptr,
+                                          nullptr,
+                                          reinterpret_cast<const u8*>(request.data()),
+                                          request.size(),
+                                          nullptr));
+        CHECK_EQ(result.status_code, test.status);
+    }
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, bytes_find_checks_raw_spans_and_protected_page_boundaries) {
     CHECK_EQ(rut_helper_bytes_find(nullptr, 0, nullptr, 0, 0), 0);
     CHECK_EQ(rut_helper_bytes_find("x", -1, "x", 1, 0), -1);
