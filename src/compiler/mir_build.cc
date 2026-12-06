@@ -2491,6 +2491,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 guard_block.term.then_block =
                     gi + 1 < arm.guards.len ? guard_index[ai][gi + 1] : body_index[ai];
                 guard_block.term.else_block = guard_fail_index[ai][gi];
+                auto binding = append_phase_binds(guard_block, arm, gi);
+                if (!binding) return core::make_unexpected(binding.error());
                 if (!fn.blocks.push(guard_block))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
             }
@@ -4587,7 +4589,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         } else {
                             set_term_from_hir(&body_block.term, arm.direct_term);
                         }
-                        auto binding = append_phase_binds(body_block, arm, 0);
+                        auto binding = append_phase_binds(body_block, arm, arm.guards.len);
                         if (!binding) return core::make_unexpected(binding.error());
                         if (!fn.blocks.push(body_block))
                             return frontend_error(FrontendError::TooManyItems, fn.span);
