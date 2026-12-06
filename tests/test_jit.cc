@@ -34680,6 +34680,56 @@ TEST(jit, bytes_concat_rir_requires_exact_operand_and_optional_result_shapes) {
     tc.destroy();
 }
 
+TEST(jit, concat_bytes_evaluates_guarded_operands_before_limit_conversion) {
+    const char* source = R"rut(
+func denyBytes(_ n: i32) -> Bytes {
+    guard n != 0 else { respond 403 }
+    b"hello"
+}
+route GET "/first" {
+    let value = concatBytes(denyBytes(0), b"world", 2147483648)
+    return 204
+}
+route GET "/safe" {
+    let value = concatBytes(denyBytes(1), b"world", 7)
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    const char* paths[] = {"/first", "/safe"};
+    const u16 statuses[] = {403, 204};
+    for (i64 i = 0; i < 2; ++i) {
+        const auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup((std::string("handler_route_") + std::to_string(i)).c_str()));
+        REQUIRE(handler);
+        const std::string request =
+            std::string("GET ") + paths[i] + " HTTP/1.1\r\nHost: local\r\n\r\n";
+        const auto result =
+            HandlerResult::unpack(handler(nullptr,
+                                          nullptr,
+                                          reinterpret_cast<const u8*>(request.data()),
+                                          request.size(),
+                                          nullptr));
+        CHECK_EQ(result.status_code, statuses[i]);
+    }
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, bytes_construction_validates_direct_rir_operand_and_result_shapes) {
     for (const auto op : {json::Op::FormatInt, json::Op::BytesFromString}) {
         TestContext tc;
