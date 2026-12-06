@@ -1234,6 +1234,10 @@ TEST(https_fetch, callout_worker_batch_reservation_is_atomic_and_epoch_bound) {
     auto forged = first;
     forged.slots[0] = 255;
     CHECK(!worker.release_batch(forged));
+    HttpCallReply forged_reply;
+    CHECK(worker.poll_batch(forged, 0, forged_reply) == HttpCallWorker::BatchPoll::Invalid);
+    CHECK(!worker.cancel_batch_arm(forged, 0));
+    CHECK(!worker.retire_batch(forged));
     forged = first;
     forged.slots[1] = forged.slots[0];
     CHECK(!worker.release_batch(forged));

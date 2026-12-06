@@ -75,6 +75,7 @@ private:
         u64 generation = 0;
         u64 race_epoch = 0;
         u8 arm = 0;
+        u8 batch_peer = 0xff;
         u64 started = 0;
         TimeoutMs timeout_ms;
         HttpsEndpoint endpoint{};
