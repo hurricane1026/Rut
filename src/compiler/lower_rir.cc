@@ -2695,6 +2695,28 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         WaitIndex wait_index;
         if (!wait_index.try_set(value.wait_index))
             return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+        if (race_ctx && race_ctx->function && value.wait_index < race_ctx->function->waits.len &&
+            race_ctx->function->waits[value.wait_index].kind == WaitKind::HttpRace) {
+            const auto& race = race_ctx->waits[value.wait_index];
+            if (!race.projected)
+                return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+            if (value.str_value.eq({"outcome", 7})) {
+                if (race.outcome == rir::kNoValue)
+                    return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+                return race.outcome;
+            }
+            if (value.str_value.eq({"winner", 6})) {
+                if (race.winner == rir::kNoValue)
+                    return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+                return race.winner;
+            }
+            if (value.str_value.eq({"reply", 5})) {
+                if (race.reply == rir::kNoValue)
+                    return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+                return race.reply;
+            }
+            return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+        }
         if (value.str_value.eq({"kind", 4})) {
             auto v = b.emit_ctx_load_slot_i32(
                 wait_kind_slot(wait_index).to<decltype(value.wait_index)>(), {span.line, span.col});
@@ -4400,7 +4422,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                       const rir::ValueId* locals,
                                       i64 local_count,
                                       RaceLoweringContext* race_ctx,
-                                      rir::ValueId* race_aggregate_out = nullptr) {
+                                      rir::ValueId* race_aggregate_out) {
     if (local_count < 0 || local_count > MirFunction::kMaxLocals)
         return frontend_error(FrontendError::UnsupportedSyntax, term.span);
     if (term.kind == MirTerminatorKind::Jump) {
@@ -6968,12 +6990,11 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
                 }
                 resume_blocks[ri] =
-                    (ri > 0 && ri - 1 < mir.functions[i].waits.len &&
-                     mir.functions[i].waits[ri - 1].kind == WaitKind::HttpRace)
+                    ri > 0 && ri - 1 < mir.functions[i].waits.len &&
+                            mir.functions[i].waits[ri - 1].kind == WaitKind::HttpRace
                         ? race_ctx.waits[ri - 1].resume_gate
-                        : (persistent_frame_locals
-                               ? frame_gate[ri]
-                               : block_ids[mir.functions[i].resume_blocks[ri]]);
+                        : (persistent_frame_locals ? frame_gate[ri]
+                                                   : block_ids[mir.functions[i].resume_blocks[ri]]);
             }
             if (has_error_prelude) resume_blocks[0] = prelude_block;
             if (!b.set_explicit_resume_blocks(
@@ -7408,6 +7429,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     if (mir.functions[i]
                             .resume_blocks[(wait_index + range_constant<1>()).index()] != bi)
                         continue;
+                    if (mir.functions[i].waits[wi].kind == WaitKind::HttpRace) continue;
                     // Slot persistence is optional at runtime: some callers run
                     // handlers without frame slots by leaving ctx.slot_count==0.
                     // Codegen defends against this by guarding slot writes with
@@ -8126,6 +8148,34 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 out.destroy();
                 return core::make_unexpected(emitted.error());
             }
+            const auto& lowered_term = mir.functions[i].blocks[bi].term;
+            if (lowered_term.kind == MirTerminatorKind::YieldHttpRace &&
+                lowered_term.yield_wait_index < mir.functions[i].waits.len &&
+                race_ctx.waits[lowered_term.yield_wait_index].resume_gate != rir::kNoBlock) {
+                auto& race = race_ctx.waits[lowered_term.yield_wait_index];
+                if (race.aggregate == rir::kNoValue || race.continuation == rir::kNoBlock) {
+                    out.destroy();
+                    return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
+                }
+                const rir::BlockId source_block = b.cur_block_id;
+                b.set_insert_point(fn.value(), race.resume_gate);
+                const auto* race_def = fn.value()->values[race.aggregate.id].type->struct_def;
+                auto outcome = b.emit_struct_field(
+                    race.aggregate, lit_str("outcome"), race_def->fields()[0].type);
+                auto winner = b.emit_struct_field(
+                    race.aggregate, lit_str("winner"), race_def->fields()[1].type);
+                auto reply = b.emit_struct_field(
+                    race.aggregate, lit_str("reply"), race_def->fields()[2].type);
+                if (!outcome || !winner || !reply || !b.emit_jmp(race.continuation)) {
+                    out.destroy();
+                    return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
+                }
+                race.outcome = outcome.value();
+                race.winner = winner.value();
+                race.reply = reply.value();
+                race.projected = true;
+                b.set_insert_point(fn.value(), source_block);
+            }
             if (mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::Branch ||
                 mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::Jump)
                 record_rir_exit_block(bi);
@@ -8133,30 +8183,11 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         for (u32 wi = 0; wi < mir.functions[i].waits.len; ++wi) {
             auto& race = race_ctx.waits[wi];
             if (race.resume_gate == rir::kNoBlock) continue;
-            if (race.aggregate == rir::kNoValue || race.continuation == rir::kNoBlock) {
+            if (race.aggregate == rir::kNoValue || race.continuation == rir::kNoBlock ||
+                !race.projected) {
                 out.destroy();
                 return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
             }
-            b.set_insert_point(fn.value(), race.resume_gate);
-            auto outcome = b.emit_struct_field(
-                race.aggregate,
-                lit_str("outcome"),
-                fn.value()->values[race.aggregate.id].type->struct_def->fields()[0].type);
-            auto winner = b.emit_struct_field(
-                race.aggregate,
-                lit_str("winner"),
-                fn.value()->values[race.aggregate.id].type->struct_def->fields()[1].type);
-            auto reply = b.emit_struct_field(
-                race.aggregate,
-                lit_str("reply"),
-                fn.value()->values[race.aggregate.id].type->struct_def->fields()[2].type);
-            if (!outcome || !winner || !reply || !b.emit_jmp(race.continuation)) {
-                out.destroy();
-                return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
-            }
-            race.outcome = outcome.value();
-            race.winner = winner.value();
-            race.reply = reply.value();
         }
         b.value_bindings = nullptr;
     }

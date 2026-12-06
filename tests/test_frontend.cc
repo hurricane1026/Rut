@@ -23275,8 +23275,35 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
     wait.arms[1].request_expr_index = request1;
     wait.arms[1].timeout_expr_index = timeout1;
     REQUIRE(route.waits.push(wait));
-    route.control.direct_term.kind = HirTerminatorKind::ReturnStatus;
-    route.control.direct_term.status_code = 200;
+    const u32 wait_result_index = route.exprs.len;
+    HirExpr wait_result;
+    wait_result.kind = HirExprKind::WaitResult;
+    wait_result.type = HirTypeKind::Unknown;
+    wait_result.wait_index = 0;
+    REQUIRE(route.exprs.push(wait_result));
+    HirExpr winner;
+    winner.kind = HirExprKind::WaitField;
+    winner.type = HirTypeKind::I32;
+    winner.str_value = lit("winner");
+    winner.wait_index = 0;
+    winner.lhs = &route.exprs[wait_result_index];
+    REQUIRE(route.exprs.push(winner));
+    route.control.kind = HirControlKind::Match;
+    route.control.match_expr = route.exprs[route.exprs.len - 1];
+    HirMatchArm arm0{};
+    arm0.pattern.kind = HirExprKind::IntLit;
+    arm0.pattern.type = HirTypeKind::I32;
+    arm0.pattern.int_value = 0;
+    arm0.direct_term.kind = HirTerminatorKind::ReturnStatus;
+    arm0.direct_term.status_code = 204;
+    REQUIRE(route.control.match_arms.push(arm0));
+    HirMatchArm arm1{};
+    arm1.pattern.kind = HirExprKind::IntLit;
+    arm1.pattern.type = HirTypeKind::I32;
+    arm1.pattern.int_value = 1;
+    arm1.direct_term.kind = HirTerminatorKind::ReturnStatus;
+    arm1.direct_term.status_code = 503;
+    REQUIRE(route.control.match_arms.push(arm1));
     REQUIRE(hir->routes.push(route));
     auto mir = build_mir_heap(*hir);
     REQUIRE(mir);
@@ -23299,11 +23326,21 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
         if (term && term->op == rir::Opcode::YieldHttpRace) found_race = true;
     }
     REQUIRE(found_race);
+    const auto default_checked = rir::verify_function(&rir.module.functions[0]);
+    CHECK_FALSE(default_checked.ok);
     rir::VerifyOptions internal_verify{};
     internal_verify.allow_unlowered_http_race = true;
     const auto checked = rir::verify_function(&rir.module.functions[0], 0, internal_verify);
     REQUIRE(checked.ok);
     const auto& race_fn = rir.module.functions[0];
+    CHECK(race_fn.block_count >= 4);
+    for (u32 bi = 0; bi < race_fn.block_count; ++bi) {
+        for (u32 ii = 0; ii < race_fn.blocks[bi].inst_count; ++ii) {
+            CHECK(race_fn.blocks[bi].insts[ii].op != rir::Opcode::ResumeEventKind);
+            CHECK(race_fn.blocks[bi].insts[ii].op != rir::Opcode::ResumeEventResult);
+            CHECK(race_fn.blocks[bi].insts[ii].op != rir::Opcode::CtxStoreSlotI32);
+        }
+    }
     const u32 gate_id = race_fn.resume_blocks[1];
     REQUIRE(gate_id < race_fn.block_count);
     const auto& gate = race_fn.blocks[gate_id];
