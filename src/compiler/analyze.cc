@@ -3544,6 +3544,9 @@ static bool bind_named_generic_shape(const HirModule& mod,
 [[nodiscard]] static FrontendResult<void> convert_integer(HirExpr& expr,
                                                           HirTypeKind target,
                                                           HirRoute& route);
+[[nodiscard]] static FrontendResult<void> convert_fallible_integer_payload(HirExpr& expr,
+                                                                           HirTypeKind target,
+                                                                           HirRoute& route);
 template <typename Value>
 [[nodiscard]] static __int128 integer_value(const Value& expr) {
     return expr.type == HirTypeKind::Int || expr.type == HirTypeKind::U64 ? expr.wide_value.value()
@@ -3589,7 +3592,7 @@ static void adopt_literal(HirExpr& expr, HirTypeKind type);
                                           stmt.span,
                                           &array_elem_shape_index);
     if (!declared) return core::make_unexpected(declared.error());
-    auto conversion = convert_integer(*expr, declared.value(), route);
+    auto conversion = convert_fallible_integer_payload(*expr, declared.value(), route);
     if (!conversion) return core::make_unexpected(conversion.error());
     expr->bare_integer = false;
     auto declared_shape =
@@ -22937,7 +22940,10 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             auto rhs = analyze_expr(
                 bstmt.expr, route, mod, route->locals.data, route->locals.len, nullptr);
             if (!rhs) return core::make_unexpected(rhs.error());
-            auto conversion = convert_integer(rhs.value(), target->type, *route);
+            auto conversion =
+                rhs->may_nil && !rhs->may_error && target->may_nil
+                    ? convert_fallible_integer_payload(rhs.value(), target->type, *route)
+                    : convert_integer(rhs.value(), target->type, *route);
             if (!conversion) return core::make_unexpected(conversion.error());
             if (rhs->may_error || rhs->type != target->type ||
                 !same_hir_type_shape(mod, target->init, rhs.value()) ||
@@ -23605,7 +23611,10 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 auto rhs = analyze_expr(
                     branch.expr, route, mod, route->locals.data, route->locals.len, nullptr);
                 if (!rhs) return core::make_unexpected(rhs.error());
-                auto conversion = convert_integer(rhs.value(), target->type, *route);
+                auto conversion =
+                    rhs->may_nil && !rhs->may_error && target->may_nil
+                        ? convert_fallible_integer_payload(rhs.value(), target->type, *route)
+                        : convert_integer(rhs.value(), target->type, *route);
                 if (!conversion) return core::make_unexpected(conversion.error());
                 if (rhs->may_error || rhs->type != target->type ||
                     !same_hir_type_shape(mod, target->init, rhs.value()) ||
@@ -30007,7 +30016,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 auto rhs = analyze_expr(
                     stmt.expr, &route, mod, route.locals.data, route.locals.len, nullptr);
                 if (!rhs) return core::make_unexpected(rhs.error());
-                auto conversion = convert_integer(rhs.value(), target->type, route);
+                auto conversion =
+                    rhs->may_nil && !rhs->may_error && target->may_nil
+                        ? convert_fallible_integer_payload(rhs.value(), target->type, route)
+                        : convert_integer(rhs.value(), target->type, route);
                 if (!conversion) return core::make_unexpected(conversion.error());
                 if (rhs->may_error || rhs->type != target->type ||
                     !same_hir_type_shape(mod, target->init, rhs.value()) ||

@@ -3773,6 +3773,15 @@ func maybeError(_ ok: bool) -> i32 {
     guard ok else { error(.timeout) }
     n
 }
+func inferredOptional(_ ok: bool) {
+    let n = 7
+    if ok { n } else { nil }
+}
+func inferredError(_ ok: bool) {
+    let n = 7
+    guard ok else { error(.timeout) }
+    n
+}
 route GET "/assign" {
     let input = parseInt(req.header("X-Count").or("7")).or(0)
     var count = 0
@@ -3782,6 +3791,11 @@ route GET "/assign" {
         if i == 1 { count = input } else { count = 0 }
     }
     if count == 7 { return 204 } else { return 400 }
+}
+route GET "/optional-assign" {
+    var result = parseInt(req.header("X-N").or("7"))
+    result = inferredOptional(req.header("X-Ok").or("") == "yes")
+    if result.or(0) == 7 { return 204 } else { return 409 }
 }
 route GET "/optional" {
     let value = maybe(req.header("X-Ok").or("") == "yes").or(9)
@@ -3795,6 +3809,15 @@ route GET "/error" {
     let value = maybeError(req.header("X-Ok").or("") == "yes")
     guard match value else { .timeout => return 503 _ => return 500 }
     if value.or(0) == 7 { return 204 } else { return 400 }
+}
+route GET "/typed-local" {
+    let result: i32 = inferredOptional(req.header("X-Ok").or("") == "yes")
+    if result.or(0) == 7 { return 204 } else { return 409 }
+}
+route GET "/typed-error" {
+    let result: i32 = inferredError(req.header("X-Ok").or("") == "yes")
+    guard match result else { .timeout => return 503 _ => return 500 }
+    if result.or(0) == 7 { return 204 } else { return 400 }
 }
 )rut";
     auto lexed = lex(lit(src));
@@ -3821,11 +3844,17 @@ route GET "/error" {
     const Case cases[] = {
         {"handler_route_0", "X-Count: 7", 204},
         {"handler_route_0", "X-Count: 8", 400},
-        {"handler_route_1", "X-Ok: yes", 204},
-        {"handler_route_1", "X-Ok: no", 409},
+        {"handler_route_1", "X-N: 7\r\nX-Ok: yes", 204},
+        {"handler_route_1", "X-N: 7\r\nX-Ok: no", 409},
+        {"handler_route_2", "X-Ok: yes", 204},
         {"handler_route_2", "X-Ok: no", 409},
-        {"handler_route_3", "X-Ok: yes", 204},
-        {"handler_route_3", "X-Ok: no", 503},
+        {"handler_route_3", "X-Ok: no", 409},
+        {"handler_route_4", "X-Ok: yes", 204},
+        {"handler_route_4", "X-Ok: no", 503},
+        {"handler_route_5", "X-Ok: yes", 204},
+        {"handler_route_5", "X-Ok: no", 409},
+        {"handler_route_6", "X-Ok: yes", 204},
+        {"handler_route_6", "X-Ok: no", 503},
     };
     for (const auto& test : cases) {
         auto handler = reinterpret_cast<HandlerFn>(engine.lookup(test.handler));
