@@ -9470,6 +9470,30 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                         return frontend_error(FrontendError::TooManyItems, inner.span);
                 }
 
+                // Preserve the checked-arithmetic success fact on the helper
+                // body's successful continuation. The failure continuation is
+                // analyzed separately below and must never inherit it.
+                if (!inner.bind_value && cond->kind == HirExprKind::Eq && cond->lhs && cond->rhs) {
+                    const HirExpr* slot = nullptr;
+                    if (cond->lhs->kind == HirExprKind::TupleSlot && cond->lhs->int_value == 1 &&
+                        cond->rhs->kind == HirExprKind::BoolLit && !cond->rhs->bool_value)
+                        slot = cond->lhs;
+                    else if (cond->rhs->kind == HirExprKind::TupleSlot &&
+                             cond->rhs->int_value == 1 && cond->lhs->kind == HirExprKind::BoolLit &&
+                             !cond->lhs->bool_value)
+                        slot = cond->rhs;
+                    if (slot != nullptr && slot->lhs != nullptr &&
+                        slot->lhs->kind == HirExprKind::LocalRef) {
+                        for (u32 li = 0; li < succ_count; ++li) {
+                            if (succ_locals[li].ref_index == slot->lhs->local_index &&
+                                succ_locals[li].init.checked_arithmetic) {
+                                succ_locals[li].checked_arithmetic_success = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
                 if (inner.match_arms.len == 0 && inner.else_stmt != nullptr &&
                     inner.else_stmt->kind == AstStmtKind::RespondStatus) {
                     const auto& respond = *inner.else_stmt;
@@ -18823,6 +18847,30 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                                                                  scoped_locals.len,
                                                                  binding);
                         if (!fail_body) return core::make_unexpected(fail_body.error());
+                    }
+                }
+                // A helper-body guard has the same success-edge proof
+                // semantics as a route guard. Install it only after the
+                // failure body is analyzed, so `.value` in that body cannot
+                // borrow the guard's success fact.
+                if (!inner.bind_value && cond->kind == HirExprKind::Eq && cond->lhs && cond->rhs) {
+                    const HirExpr* slot = nullptr;
+                    if (cond->lhs->kind == HirExprKind::TupleSlot && cond->lhs->int_value == 1 &&
+                        cond->rhs->kind == HirExprKind::BoolLit && !cond->rhs->bool_value)
+                        slot = cond->lhs;
+                    else if (cond->rhs->kind == HirExprKind::TupleSlot &&
+                             cond->rhs->int_value == 1 && cond->lhs->kind == HirExprKind::BoolLit &&
+                             !cond->lhs->bool_value)
+                        slot = cond->rhs;
+                    if (slot != nullptr && slot->lhs != nullptr &&
+                        slot->lhs->kind == HirExprKind::LocalRef) {
+                        for (u32 li = 0; li < scoped_locals.len; ++li) {
+                            if (scoped_locals[li].ref_index == slot->lhs->local_index &&
+                                scoped_locals[li].init.checked_arithmetic) {
+                                scoped_locals[li].checked_arithmetic_success = true;
+                                break;
+                            }
+                        }
                     }
                 }
                 if (!arm->guards.push(guard))
