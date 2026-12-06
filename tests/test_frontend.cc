@@ -53246,6 +53246,15 @@ TEST(frontend, checked_arithmetic_value_requires_its_own_success_proof) {
             R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 guard !result.overflow else { let bad = result.value return 500 } let value = result.value return 204 })rut",
             R"rut(route GET "/" { let result = i8(127) + i8(1) let value = result.value return 204 })rut",
             R"rut(route GET "/" { let result = i8(1) / i8(0) let value = result.value return 204 })rut",
+            R"rut(route GET "/" {
+                let n: i8 = 127
+                let result = n + 0
+                if true {
+                    let result = n + 1
+                    let value = result.value
+                    if value == i8(-128) { return 204 } else { return 409 }
+                } else { return 205 }
+            })rut",
         }) {
         auto tokens = lex(lit(source));
         REQUIRE(tokens);

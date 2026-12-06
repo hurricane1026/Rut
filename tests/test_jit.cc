@@ -37976,6 +37976,31 @@ route GET "/eq-safe" {
     let equal = deny(7) == i32(7)
     if equal { return 204 } else { return 409 }
 }
+route GET "/max-deny-first" {
+    let n = 2147483648
+    let value = max(deny(0), i32(n))
+    if value == i32(0) { return 204 } else { return 409 }
+}
+route GET "/bitwise-deny-first" {
+    let n = 2147483648
+    let value = bitwise.and(deny(0), i32(n))
+    if value == i32(0) { return 204 } else { return 409 }
+}
+route GET "/pipe-max-deny-first" {
+    let n = 2147483648
+    let value = deny(0) | max(_, i32(n))
+    if value == i32(0) { return 204 } else { return 409 }
+}
+route GET "/pipe-max-reverse" {
+    let n = 2147483648
+    let value = deny(0) | max(i32(n), _)
+    if value == i32(0) { return 204 } else { return 409 }
+}
+route GET "/pipe-bitwise-reverse" {
+    let n = 2147483648
+    let value = deny(0) | bitwise.and(i32(n), _)
+    if value == i32(0) { return 204 } else { return 409 }
+}
 )rut";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
@@ -38013,6 +38038,16 @@ route GET "/eq-safe" {
     static constexpr const char kEqCastFirst[] =
         "GET /eq-cast-first HTTP/1.1\r\nHost: local\r\n\r\n";
     static constexpr const char kEqSafe[] = "GET /eq-safe HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kMaxDenyFirst[] =
+        "GET /max-deny-first HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kBitwiseDenyFirst[] =
+        "GET /bitwise-deny-first HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kPipeMaxDenyFirst[] =
+        "GET /pipe-max-deny-first HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kPipeMaxReverse[] =
+        "GET /pipe-max-reverse HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kPipeBitwiseReverse[] =
+        "GET /pipe-bitwise-reverse HTTP/1.1\r\nHost: local\r\n\r\n";
     const Case cases[] = {{0, kAll, sizeof(kAll) - 1, 422},
                           {1, kDenyFirst, sizeof(kDenyFirst) - 1, 403},
                           {2, kCastFirst, sizeof(kCastFirst) - 1, 500},
@@ -38022,7 +38057,12 @@ route GET "/eq-safe" {
                           {4, kLoopOverflow, sizeof(kLoopOverflow) - 1, 422},
                           {5, kEqDenyFirst, sizeof(kEqDenyFirst) - 1, 403},
                           {6, kEqCastFirst, sizeof(kEqCastFirst) - 1, 500},
-                          {7, kEqSafe, sizeof(kEqSafe) - 1, 204}};
+                          {7, kEqSafe, sizeof(kEqSafe) - 1, 204},
+                          {8, kMaxDenyFirst, sizeof(kMaxDenyFirst) - 1, 403},
+                          {9, kBitwiseDenyFirst, sizeof(kBitwiseDenyFirst) - 1, 403},
+                          {10, kPipeMaxDenyFirst, sizeof(kPipeMaxDenyFirst) - 1, 403},
+                          {11, kPipeMaxReverse, sizeof(kPipeMaxReverse) - 1, 403},
+                          {12, kPipeBitwiseReverse, sizeof(kPipeBitwiseReverse) - 1, 403}};
     for (const auto& test : cases) {
         auto handler = reinterpret_cast<HandlerFn>(
             engine.lookup((std::string("handler_route_") + std::to_string(test.route)).c_str()));
