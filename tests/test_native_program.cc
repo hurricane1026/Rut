@@ -870,8 +870,8 @@ TEST(native_program, timer_cache_activation_and_fail_closed) {
         source.append("let buckets = Cache<IP, i64>(capacity: 128)\n"
                       "timer cleanup, every: 5s, shard: 0 { }\n"
                       "route GET \"/\" { let n = buckets.get(req.remoteAddr).or(0) "
-                      "let next = n + 1 if !next.overflow { "
-                      "buckets.set(req.remoteAddr, next.value) } return 200 }\n"));
+                      "let next = n + 1 if next.overflow { return 200 } else { "
+                      "buckets.set(req.remoteAddr, next.value) return 200 } }\n"));
     Program owner;
     REQUIRE(owner.p);
     REQUIRE(load(source, *owner.p, 1));
