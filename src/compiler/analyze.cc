@@ -14887,7 +14887,10 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             LexicalCallArguments pipe_binding{route, {}};
             HirExpr bound_lhs{};
             const HirExpr* stage_lhs = &lhs.value();
-            if (lhs->type == HirTypeKind::Tuple && !lhs->may_nil && !lhs->may_error) {
+            if (lhs->type == HirTypeKind::Tuple && !lhs->may_nil && !lhs->may_error &&
+                (hir_requires_ordered_evaluation(lhs.value()) ||
+                 hir_has_resumable_call(lhs.value()) || hir_has_net_error_query(lhs.value()) ||
+                 hir_contains_respond_guard_then(lhs.value()))) {
                 bound_lhs = lhs.value();
                 auto bound = pipe_binding.bind(bound_lhs);
                 if (!bound) return core::make_unexpected(bound.error());

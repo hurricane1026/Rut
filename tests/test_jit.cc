@@ -21239,12 +21239,12 @@ route GET "/users" {
 TEST(jit, frontend_constant_time_equal_pipe_evaluates_source_once) {
     const auto src = R"rut(
 func text() -> str {
-    let now = time.nowMicros()
-    if now >= 0 { return "a" } else { return "a" }
+    let value: int = time.nowMicros()
+    "a"
 }
 route GET "/" {
     let equal = (text(), "a") | constantTimeEqual(_1, _2)
-    if equal { return 204 } else { return 500 }
+    if equal { return 204 } else { return 409 }
 }
 )rut";
     auto lexed = lex(lit(src));
