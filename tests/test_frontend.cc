@@ -50055,11 +50055,11 @@ route GET "/" { let value = req.path return 204 }
     REQUIRE(route.exprs.push(route.locals[0].init));
     HirTerminalDecision decision{};
     decision.kind = HirTerminalDecision::Kind::Match;
-    decision.subject.lhs = &route.exprs[0];
-    decision.subject.type = route.exprs[0].type;
+    decision.subject = route.exprs[0];
     HirMatchArm child{};
-    child.pattern.lhs = &route.exprs[0];
-    child.pattern.type = route.exprs[0].type;
+    child.pattern = route.exprs[0];
+    child.arm_guard.lhs = &route.exprs[0];
+    child.cond.lhs = &route.exprs[0];
     child.body_kind = HirMatchArm::BodyKind::Direct;
     child.direct_term.kind = HirTerminatorKind::ReturnStatus;
     child.direct_term.status_code = 204;
@@ -50071,10 +50071,10 @@ route GET "/" { let value = req.path return 204 }
     REQUIRE(copied.terminal_decisions.ok());
     REQUIRE_EQ(copied.terminal_decisions.len, 1u);
     const auto& copied_decision = copied.terminal_decisions[0];
-    REQUIRE(copied_decision.subject.lhs != nullptr);
-    CHECK_EQ(copied.exprs.index_of(copied_decision.subject.lhs), 0u);
-    REQUIRE(copied_decision.arms[0].pattern.lhs != nullptr);
-    CHECK_EQ(copied.exprs.index_of(copied_decision.arms[0].pattern.lhs), 0u);
+    REQUIRE(copied_decision.arms[0].arm_guard.lhs != nullptr);
+    CHECK_EQ(copied.exprs.index_of(copied_decision.arms[0].arm_guard.lhs), 0u);
+    REQUIRE(copied_decision.arms[0].cond.lhs != nullptr);
+    CHECK_EQ(copied.exprs.index_of(copied_decision.arms[0].cond.lhs), 0u);
 
     HirRoute pseudo_moved;
     {
@@ -50082,11 +50082,19 @@ route GET "/" { let value = req.path return 204 }
         assigned = copied;
         REQUIRE(assigned.terminal_decisions.ok());
         REQUIRE_EQ(assigned.terminal_decisions.len, 1u);
-        CHECK_EQ(assigned.exprs.index_of(assigned.terminal_decisions[0].subject.lhs), 0u);
+        CHECK_EQ(assigned.exprs.index_of(assigned.terminal_decisions[0].arms[0].cond.lhs), 0u);
         pseudo_moved = assigned;
     }
     REQUIRE(pseudo_moved.terminal_decisions.ok());
-    CHECK_EQ(pseudo_moved.exprs.index_of(pseudo_moved.terminal_decisions[0].subject.lhs), 0u);
+    CHECK_EQ(pseudo_moved.exprs.index_of(pseudo_moved.terminal_decisions[0].arms[0].arm_guard.lhs),
+             0u);
+
+    auto module_copy = std::make_unique<HirModule>(hir.value());
+    hir.reset();
+    REQUIRE(module_copy->routes[0].terminal_decisions.ok());
+    CHECK_EQ(module_copy->routes[0].exprs.index_of(
+                 module_copy->routes[0].terminal_decisions[0].arms[0].cond.lhs),
+             0u);
 }
 
 TEST(frontend, analyze_race_terminal_match_records_route_decision_failclosed) {

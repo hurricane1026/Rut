@@ -1637,11 +1637,23 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
     for (u32 i = 0; i < module.routes.len; ++i)
         if (module.routes[i].terminal_decisions.len != 0)
             return frontend_error(FrontendError::UnsupportedSyntax);
+    for (u32 i = 0; i < module.routes.len; ++i)
+        for (u32 ai = 0; ai < module.routes[i].control.match_arms.len; ++ai)
+            if (module.routes[i].control.match_arms[ai].body_kind ==
+                HirMatchArm::BodyKind::Decision)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      module.routes[i].control.match_arms[ai].span);
     if (standalone_route != nullptr &&
         (!standalone_route->exprs.ok() || !standalone_route->terminal_decisions.ok()))
         return frontend_error(FrontendError::OutOfMemory, standalone_route->span);
     if (standalone_route != nullptr && standalone_route->terminal_decisions.len != 0)
         return frontend_error(FrontendError::UnsupportedSyntax, standalone_route->span);
+    if (standalone_route != nullptr)
+        for (u32 ai = 0; ai < standalone_route->control.match_arms.len; ++ai)
+            if (standalone_route->control.match_arms[ai].body_kind ==
+                HirMatchArm::BodyKind::Decision)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      standalone_route->control.match_arms[ai].span);
     const bool strict_table_valid =
         internal_strict_local_response_propagation
             ? strict_local_response_source_table_valid_for_internal_propagation(
